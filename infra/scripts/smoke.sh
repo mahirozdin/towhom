@@ -23,7 +23,7 @@ if [ ! -f infra/smoke/run.sh ]; then
 fi
 
 SMOKE_TMP=$(mktemp -d -t towhom-smoke.XXXXXX)
-T3_RESOURCE=${T3_RESOURCE:-/home/mahir/.local/bin/t3-resource}
+T3_RESOURCE=${T3_RESOURCE:-$(command -v t3-resource 2>/dev/null || echo "$HOME/.local/bin/t3-resource")}
 STARTED=()   # "rm:<resource-id>" or "pid:<pid>"
 
 # start_server NAME -- COMMAND ARGS…
