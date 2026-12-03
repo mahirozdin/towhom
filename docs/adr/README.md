@@ -1,0 +1,67 @@
+# Architecture Decision Records
+
+> Last updated: 2026-12-03 — P0.02
+> Source: blueprint §19.3, §0.2 · Owner of: the ADR index and how to add an ADR
+
+An ADR records a binding architectural decision for ToWhom, or a deviation from the frozen
+[blueprint](../blueprint/email-client-blueprint-v2.0.md). Owner decisions are never changed silently: a
+change to a `[DECISION]` needs an explicit owner decision recorded as an ADR; a deviation from a `[DESIGN]`
+needs an ADR. The same table (without summaries) appears in [`ARCHITECTURE.md`](../../ARCHITECTURE.md).
+
+## Index
+
+| # | Title | Status | Summary | Pending gate |
+|---|---|---|---|---|
+| 0001 | [Single client codebase: React/TypeScript, Electron and Capacitor shells](0001-single-client-codebase.md) | Accepted (decision); evidence pending G-01 | All feature code once in `apps/client`; shells are config, packaging and thin adapters | G-01 |
+| 0002 | [Local store: SQLite WASM/OPFS, FTS tokenizer, encryption per surface](0002-local-store.md) | Proposed — pending G-02 | SQLite WASM + FTS5 on OPFS behind `LocalStore`; native plugin fallback per failing surface | G-02 |
+| 0003 | [HTML reader sandbox, two-pass sanitization, image proxy](0003-html-reader-sandbox.md) | Proposed — pending G-03 | Server sanitizer + DOMPurify, sandboxed iframe, remote images only via backend proxy | G-03 |
+| 0004 | [Composer library](0004-composer-library.md) | Proposed — pending G-04 | TipTap (ProseMirror) first candidate, Lexical alternative | G-04 |
+| 0005 | [Server-side sync ownership, no body persistence, credential vault](0005-server-side-sync-and-credential-vault.md) | Accepted | Backend is the single sync hub; bodies transient; credentials only in the envelope-encrypted vault | — |
+| 0006 | [Canonical message IDs, threading, draft and sync protocol](0006-canonical-ids-threading-sync-protocol.md) | Accepted (design) | Opaque provider IDs, provider-thread-first threading, own monotonic change sequence | — |
+| 0007 | [PostgreSQL jobs/outbox, at-least-once consistency, connection-manager leasing](0007-postgres-jobs-outbox-leasing.md) | Accepted (design) | Transactional outbox and leased jobs in PostgreSQL; fenced account leases | — |
+| 0008 | [Decision model: selection criteria, benchmark corpus, licenses, serving runtime](0008-decision-model.md) | Accepted (constraints); model choice pending G-06 | One small open-weights model on the backend; no LLM, no rule engine | G-06 |
+| 0009 | [Provider presets and authentication methods](0009-provider-presets-and-auth.md) | Accepted; live evidence pending G-05, G-08 | IMAP/SMTP and JMAP only; Gmail app password, Microsoft XOAUTH2 | G-05, G-08 |
+| 0010 | [Tenancy, roles, grants, policy engine, audit](0010-tenancy-roles-policy-audit.md) | Accepted | Organization-aware schema and API from the first migration; personal org = same path | — |
+| 0011 | [API contracts, scopes, event schemas, approval and automation safety](0011-api-contracts-scopes-approvals.md) | Accepted | OpenAPI first; one service layer for UI/REST/MCP; draft-only MVP with per-action approval | — |
+| 0012 | [Billing, credits and plan entitlements](0012-billing-credits-entitlements.md) | Accepted (contract); numbers TBD | Server-side entitlements, append-only credit ledger, free classifier and BYOK | — (numbers in [open items](../reference/open-items.md)) |
+| 0013 | [Custom server address and self-hosted push relay](0013-self-hosted-push-relay-custom-server.md) | Accepted (custom server); relay pending G-07 | Custom address isolates all traffic; mobile push for self-hosted pending relay gate | G-07 |
+| 0014 | [Project license, CLA, dependency policy](0014-license-cla-dependency-policy.md) | Accepted (class); exact text pending G-10 | One source-available license, mandatory CLA, permissive/weak-copyleft dependencies only | G-10 |
+| 0015 | [Metadata retention, deletion, backup, data region](0015-retention-deletion-backup-region.md) | Proposed defaults | No content persisted; config-driven retention; single EU region proposed | — (owner confirmation) |
+| 0016 | [Project system: layered verification, phase workflow, root budget, docs layout](0016-project-system.md) | Accepted | blueprint-system v3: small root, K1–K4, phase chains; records layout deviations | — |
+| 0017 | [Brand "ToWhom" and public repository from day one](0017-brand-towhom-and-public-repository.md) | Accepted (owner, 2026-12-03) | Name is ToWhom; repo public before G-10 with provisional all-rights-reserved `LICENSE` | — |
+| 0018 | [CI: self-hosted, manual dispatch; local K2 is the merge gate](0018-ci-self-hosted-manual-local-merge-gate.md) | Accepted (owner standing rule) | Self-hosted runners only, `workflow_dispatch`; "CI gates" run inside `verify:batch` | — |
+| 0019 | [Virtual boxes never mutate provider state](0019-virtual-boxes-never-mutate-provider.md) | Accepted | Classification, boxes, Screener and snooze are views; provider changes only on explicit action | — |
+
+## Blueprint numbering
+
+Blueprint `ADR-001` … `ADR-015` (blueprint §19.3) are files `0001` … `0015` here, in the same order.
+ADRs `0016` and later were added during project setup or later development.
+
+## How to add an ADR
+
+1. Take the next free number (`NNNN`, four digits) and a short kebab-case slug: `docs/adr/NNNN-slug.md`.
+2. Use the template — the five `##` headings are checked by a gate:
+
+   ```markdown
+   # ADR-NNNN: <Title>
+
+   - **Status:** Proposed | Accepted | Accepted (…); … pending G-xx | Superseded by ADR-NNNN
+   - **Date:** YYYY-MM-DD
+   - **Sources:** blueprint §…, owner decisions D-…
+   - **Invariants:** I-..
+
+   ## Context
+   ## Decision
+   ## Alternatives
+   ## Consequences
+   ## Enforcement
+   ```
+
+   `Enforcement` names a gate or test (existing, or the `TODO.md` phase that wires it); an unenforceable
+   decision is a wish. An ADR pending a gate adds `### Pending evidence (G-xx)`: question, evidence required,
+   blueprint fallback, result.
+3. Link the living doc that holds the detail instead of restating it.
+4. Add a row to the index above **and** to the ADR table in [`ARCHITECTURE.md`](../../ARCHITECTURE.md).
+5. Run `npm run docs:check`: it compares the `docs/adr/NNNN-*.md` files with both tables.
+
+Superseding: never delete an ADR; set the old one's status to "Superseded by ADR-NNNN" and update both tables.

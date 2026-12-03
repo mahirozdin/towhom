@@ -1,0 +1,78 @@
+# ADR-0009: Provider presets and authentication methods
+
+- **Status:** Accepted; live evidence pending G-05, G-08
+- **Date:** 2026-12-03
+- **Sources:** blueprint §7.2–7.4, §7.5, §7.6, §9.3, §14.4, §19.1, §20.2, §20.3; owner decisions D-12, D-13, D-14, D-15, D-24
+- **Invariants:** I-04, I-10
+
+## Context
+
+v1.0 planned Gmail REST API and Microsoft Graph adapters next to IMAP/SMTP and JMAP. v2.0 keeps **IMAP/SMTP and JMAP only**;
+Gmail, Workspace, Outlook.com and Microsoft 365 are reached over IMAP/SMTP (D-14, [decision log](../reference/decisions.md)).
+
+Forces ([providers](../architecture/providers.md)):
+
+- Gmail/Workspace IMAP with OAuth needs the *restricted* scope `https://mail.google.com/`; a public app must pass Google OAuth
+  verification and, because access goes through a server, the annual third-party security assessment (CASA). Unverified
+  clients are capped and show a warning screen.
+- Microsoft switched off password sign-in for IMAP/SMTP; an Entra ID app registration is required.
+- No external legal opinion is commissioned (D-12); provider-term risks are **[RISK-ACCEPTED]**.
+- First enterprise target is Google Workspace (D-24); agents use only ToWhom's MCP/REST, no Google MCP (D-13).
+
+## Decision
+
+- **[DECISION] Only IMAP/SMTP and JMAP.** No Gmail REST API and no Microsoft Graph adapter. Presets (full table in
+  [providers](../architecture/providers.md)): Gmail — app password (guided setup) with Gmail IMAP extensions; Google
+  Workspace — app password where the admin allows it, organization-owned OAuth client post-MVP; Outlook.com/Hotmail and
+  Microsoft 365 — OAuth 2.0 (XOAUTH2) only; iCloud, Yahoo — app-specific password; Fastmail — JMAP preferred (API token / OAuth
+  as offered); Stalwart, Thundermail, other JMAP — per server; Other — manual host/port/security with autodiscovery.
+- **[DECISION] MVP does not pursue Google verification** (D-15): Gmail is connected with an app password through a guided,
+  step-by-step screen (requires 2-Step Verification; not available under Advanced Protection; Workspace admins can block it).
+- **[GATE] Microsoft:** an Entra ID multi-tenant app registration with delegated `IMAP.AccessAsUser.All`, `SMTP.Send`,
+  `offline_access`. Microsoft presets ship only when the registration exists and live sign-in is verified, with clear errors
+  for admin-consent required, IMAP disabled and SMTP AUTH disabled.
+- **[RISK-ACCEPTED] No Graph:** a Microsoft 365 tenant that disables SMTP AUTH cannot send; the capability is reported as
+  `send: unavailable` with an explanation for the admin.
+- OAuth flows use the system browser, PKCE (S256), state and nonce, exact redirect URIs, refresh single-flight and a reconnect
+  flow. Passwords and app passwords are accepted only over TLS, never logged, stored only in the credential vault (I-10,
+  [ADR-0005](0005-server-side-sync-and-credential-vault.md)); the UI explains this before submission.
+- Transport: TLS only (IMAPS 993 or STARTTLS; SMTP 587 STARTTLS or 465); no plaintext fallback; port 25 relay never used.
+  SSRF/egress control on every user-supplied host and discovered JMAP URL.
+- **[DECISION] Workspace post-MVP path** (D-24): organization-owned *Internal* OAuth client entered in organization settings;
+  admin-provisioned mailboxes via service account with domain-wide delegation only after a validating spike. OAuth client
+  configuration is stored at organization scope from the first migration (`idp_configs`, [ADR-0010](0010-tenancy-roles-policy-audit.md)).
+- **Open:** Microsoft publisher verification for work/school tenants is [TBD] (personal accounts first); the verified Google
+  OAuth client is not planned and needs an owner decision ([open items](../reference/open-items.md)).
+
+### Pending evidence (G-05, G-08)
+
+- **G-05 question:** IMAP/SMTP + JMAP against Gmail (app password, Gmail extensions), Outlook.com and Microsoft 365 (XOAUTH2),
+  iCloud, Yahoo, Fastmail, Stalwart; connection-scale test. **Fallback:** preset-specific limitations documented; preset removed
+  from launch if unusable.
+- **G-08 question:** Microsoft Entra registration live; Gmail app-password guided flow usability tested. **Fallback:**
+  Microsoft presets postponed; improved guidance.
+- **Evidence required:** live contract-suite results per preset and the connection-scale measurement, in `docs/benchmarks/` and this ADR.
+- **Result:** Not yet run.
+
+## Alternatives
+
+- **Gmail REST API and Microsoft Graph adapters (v1.0)** — removed from product (D-14).
+- **Verified public Google OAuth client ("Sign in with Google")** — optional later track needing a legal entity, verified domain,
+  privacy policy, scope justification, demo video and yearly CASA; not pursued in MVP.
+- **Google Workspace MCP integration** — removed from product (D-13).
+
+## Consequences
+
+- **[RISK-ACCEPTED]** Gmail depends on app passwords ("not recommended" by Google, need 2-Step Verification, blockable by
+  admins or withdrawable); tenants with IMAP or SMTP AUTH disabled cannot be fully served; provider terms are not externally
+  reviewed ([risks](../reference/risks.md)).
+- App passwords are full-mailbox credentials, raising the stakes of the vault (High risk).
+- Latency and connection limits are provider-dependent and shown honestly.
+
+## Enforcement
+
+- `invariants:check` **INV-PROVIDER** (dependency/URL denylist: no Gmail REST, no Graph, no Google Workspace MCP) — I-04.
+- Provider contract tests (`tests/provider-contracts/`): Stalwart (IMAP + JMAP) as real server, scrubbed fixtures, live sandbox
+  accounts; tests never send unsolicited mail ([testing](../quality/testing.md)). Acceptance **E02** provider presets.
+- Vault access tests and log allowlist scan (I-10). Path rule `.claude/rules/sync-send.md`.
+- Phase wiring (TODO): G-05 in P2; G-08 in P3; IMAP/SMTP adapter in P7; JMAP and presets in P8; E02 in P17.
