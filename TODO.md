@@ -1,0 +1,857 @@
+# ToWhom Master TODO — P0 → P19
+
+- **Plan sürümü:** 1.0 · **Baseline:** 2026-12-03 · **Kaynak blueprint:** v2.0 ([docs/blueprint/email-client-blueprint-v2.0.md](docs/blueprint/email-client-blueprint-v2.0.md))
+- **Genel durum:** Project system set up (P0.01–P0.06 done), no product code yet; next: feasibility P1/P2; P0.07/P0.08 wait on M01/M02.
+
+> Structural keywords stay Turkish because the task tooling parses them; all else is English. Phases are an order, not a schedule.
+
+## Durum sözlüğü
+
+`NOT_STARTED` · `IN_PROGRESS` · `BLOCKED` (only manual-blocked left) · `DONE` (all closed + K2 green). `[x]` done with K1 proof · `[~]` skipped with reason · `⏸M04` waits for M04 · `⛓P2.03` waits for P2.03 · `Kritik yol.` = critical path. K2 = `verify:batch` + `verify:smoke`.
+
+## Durum özeti
+
+| Faz | Durum | Tema | Sıradaki tamamlanmamış iş |
+|---|---|---|---|
+| P0 | IN_PROGRESS | Project system | P0.07 (⏸M01), P0.08 (⏸M02) |
+| P1 | NOT_STARTED | Feasibility: client | P1.01 |
+| P2 | NOT_STARTED | Feasibility: backend, model, push | P2.01 |
+| P3 | NOT_STARTED | Feasibility: external gates, exit | P3.01 |
+| P4 | NOT_STARTED | Foundation: monorepo, gates | P4.01 |
+| P5 | NOT_STARTED | Foundation: backend core | P5.01 |
+| P6 | NOT_STARTED | Foundation: client core | P6.01 |
+| P7 | NOT_STARTED | Providers: MIME, IMAP/SMTP | P7.01 |
+| P8 | NOT_STARTED | Providers: JMAP, sync, send | P8.01 |
+| P9 | NOT_STARTED | Smart mail: decision engine | P9.01 |
+| P10 | NOT_STARTED | Smart mail: boxes, push | P10.01 |
+| P11 | NOT_STARTED | Product UX: inbox, reader, search | P11.01 |
+| P12 | NOT_STARTED | Product UX: compose, settings | P12.01 |
+| P13 | NOT_STARTED | AI | P13.01 |
+| P14 | NOT_STARTED | Agents | P14.01 |
+| P15 | NOT_STARTED | Commerce | P15.01 |
+| P16 | NOT_STARTED | Self-hosting, distribution | P16.01 |
+| P17 | NOT_STARTED | Hardening, beta | P17.01 |
+| P18 | NOT_STARTED | GA | P18.01 |
+| P19 | NOT_STARTED | Post-MVP | P19.01 |
+
+## Sıradaki iş
+
+`npm run next` (one task) · `npm run next -- --list` (all agent-doable) · `npm run next -- --summary` · workflow: `/isler` (chain plan), `/faz zincir`
+
+## Blueprint phase → TODO phases
+
+| Blueprint | TODO |
+|---|---|
+| — | P0 |
+| P0 Feasibility | P1, P2, P3 |
+| P1 Foundation | P4, P5, P6 |
+| P2 Providers | P7, P8 |
+| P3 Smart mail | P9, P10 |
+| P4 Product UX | P11, P12 |
+| P5 AI + agents | P13, P14 (credits: P15) |
+| P6 Hosting + commerce | P15, P16 |
+| P7 Hardening + beta | P17 |
+| P8 GA | P18 |
+| Post-MVP | P19 |
+
+## P0 — Project system
+
+- **ID:** P0
+- **Durum:** IN_PROGRESS
+- **Bağımlılık:** —
+- **Amaç:** A lossless, gate-enforced project system lets agents build ToWhom one verified task at a time.
+- **Blueprint:** — · docs: [workflow](docs/development/workflow.md), [ADR-0016](docs/adr/0016-project-system.md)
+
+### Alt işler
+- [x] **P0.01 — Freeze the blueprint.** Bit-identical copy + `SHA256SUMS`; prove `blueprint:check` fails on a one-byte edit (I-17).
+- [x] **P0.02 — Living docs tree and traceability matrix.** Every blueprint section mapped in `docs/reference/blueprint-map.md`, loss = 0; `docs:check` green.
+- [x] **P0.03 — ADR library and ARCHITECTURE.md.** ADR-0001…0019 with the five checked headings and a named Enforcement; `ARCHITECTURE.md` links them.
+- [x] **P0.04 — Root contract and path rules.** `AGENTS.md`, `CLAUDE.md`, `.claude/rules/*.md`, root budget gate; prove the gate fails on an oversized root file.
+- [x] **P0.05 — Gates and entry points.** `next`, `docs:check`, `blueprint:check`, `invariants:check`, `ci:guard`, `verify:*`, `gates:test`; each proven red once.
+- [x] **P0.06 — TODO.md and first full verification.** This file passes `next --check-budget`/`--summary`; first `verify:batch` result in `RUNLOG.md`.
+- [ ] ⏸M01 **P0.07 — First CI run on the self-hosted runner.** Dispatch `ci.yml` manually once the runner exists; record PASS/FAIL or NOT RUN + reason (I-18).
+- [ ] ⏸M02 **P0.08 — Publish the repository.** Push to `github.com/mahirozdin/towhom` (ADR-0017); verify M02 settings via `gh api`, record result.
+
+### Kabul kriterleri
+- All gates green, each shown red once; traceability matrix has no unplaced line.
+
+### Doğrulama
+```bash
+npm run docs:check && npm run blueprint:check && npm run invariants:check
+npm run ci:guard && npm run gates:test && npm run verify:batch
+```
+
+### Artifact'ler
+`docs/**`, `AGENTS.md`, `.claude/rules/*`, `infra/scripts/*`, `RUNLOG.md`.
+
+### Riskler
+Doc drift → traceability matrix, `blueprint:check`.
+
+### Handoff
+P1 and P2 can run in parallel.
+
+## P1 — Feasibility: client (G-01…G-04)
+
+- **ID:** P1
+- **Durum:** NOT_STARTED
+- **Bağımlılık:** P0
+- **Amaç:** G-01…G-04 answered with measured evidence; fallback applied where a gate fails.
+- **Blueprint:** P0 Feasibility · docs: [client](docs/architecture/client.md), [ADR-0002](docs/adr/0002-local-store.md)
+
+### Alt işler
+- [ ] **P1.01 — G-01 one-build shell spike.** `spikes/G-01/`: one Vite/React build unmodified in browser, Electron, Capacitor Android emulator; launch script per shell.
+- [ ] **P1.02 — G-01 mobile scroll and start-up.** 100k-row list in Android WebView: frame ≤16.7 ms, warm start ≤800 ms [TARGET]; setup + numbers in `docs/benchmarks/`.
+- [ ] **P1.03 — G-01/G-02 Apple run kit.** Script + checklist for iOS (WKWebView) and macOS (Electron) runs on the owner's Mac mini; add MV-01; results feed ADR-0001/0002.
+- [ ] **P1.04 — G-02 SQLite WASM + FTS5 + OPFS.** Worker store on Chromium, Firefox, WebKit, Electron, Android WebView: persistence, quota, eviction, 100k-row timings.
+- [ ] **P1.05 — G-02 tokenizer, encryption, verdict.** ı/İ ş ğ ç ö ü + CJK tests, tokenizer choice, at-rest key per surface incl. FTS index, plugin fallback; ADR-0002 verdict.
+- [ ] **P1.06 — G-03 reader spike and verdict.** Golden corpus seed, sandboxed iframe + DOMPurify + CSP snapshots on all engines, escape probes, fuzz smoke; ADR-0003 verdict.
+- [ ] **P1.07 — G-04 composer bake-off.** TipTap vs Lexical: paste hygiene, IME, RTL, CID images, typing ≤30 ms on a huge quoted thread; verdict in ADR-0004.
+
+### Kabul kriterleri
+- ADR-0001…0004 state pass, fail + fallback, or "pending MV-01" with numbers; no native code (I-01).
+
+### Doğrulama
+```bash
+npm run verify:task -- spikes/G-01
+npm run docs:check
+```
+
+### Artifact'ler
+`spikes/G-01…G-04/`, `docs/benchmarks/*`, ADR-0001…0004.
+
+### Riskler
+Mobile WebView speed; OPFS on WKWebView.
+
+### Handoff
+Verdicts fix P4/P6 stack choices.
+
+## P2 — Feasibility: backend, model, push (G-05…G-07)
+
+- **ID:** P2
+- **Durum:** NOT_STARTED
+- **Bağımlılık:** P0
+- **Amaç:** G-05…G-07 answered with evidence in their ADRs and `docs/benchmarks/`.
+- **Blueprint:** P0 Feasibility · docs: [providers](docs/architecture/providers.md), [ADR-0008](docs/adr/0008-decision-model.md)
+
+### Alt işler
+- [ ] **P2.01 — Spike toolchain and Stalwart.** Rust via rustup (user-level, pinned); Stalwart in Docker (fixed tag, `t3.project=towhom`); cargo test logs in via IMAP + JMAP.
+- [ ] **P2.02 — G-05 crate audit and IMAP/SMTP spike.** License/upkeep of §5.4 crate candidates; Stalwart: UIDVALIDITY, QRESYNC, IDLE, MOVE, APPEND, lost `DATA` reply; cargo tests.
+- [ ] **P2.03 — G-05 JMAP spike and connection scale.** Discovery, `Email/changes`, `cannotCalculateChanges`, EventSource, `ifInState`; bytes per idle connection (§16.2).
+- [ ] ⏸M05,M06 **P2.04 — G-05 live preset probes.** Read-only probes of every G-05 preset (Gmail app password, XOAUTH2, iCloud, Yahoo, Fastmail); verdicts in ADR-0009.
+- [ ] **P2.05 — G-06 corpus and evaluator.** Synthetic EN+TR corpus over §10.6 strata + other-language samples, datasheet, leak-free splits, locked hold-out; §10.6 metrics tested.
+- [ ] **P2.06 — G-06 license audit and bake-off.** §10.2 candidates: license/provenance, zero-shot on taxonomy v1 with sample sizes; results in `docs/benchmarks/`.
+- [ ] **P2.07 — G-06 serving runtime.** ONNX parity, ONNX Runtime vs `gliner2` sidecar: p95 vs <50/<150/<5 ms, cold start, RSS, INT8/FP32, cost/1M; interim verdict in ADR-0008.
+- [ ] ⏸M15 **P2.08 — G-06 licensed evaluation.** Two-annotator EN/TR set + adjudication, re-run bake-off, fine-tune dry run; final verdict + language proposal in ADR-0008.
+- [ ] **P2.09 — G-07 Web Push and relay design.** VAPID push from Rust to Chromium/Firefox with opaque event ID; relay options A/B/C threat analysis + degraded mode in ADR-0013.
+- [ ] ⏸M07,M08 **P2.10 — G-07 APNs and FCM.** Opaque wake-ups from the spike backend to Android (FCM) and iPhone (APNs); delivery recorded in ADR-0013.
+
+### Kabul kriterleri
+- Evidence in ADR-0006/0008/0009/0013; live parts marked pending their M row; only synthetic/licensed data (I-15).
+
+### Doğrulama
+```bash
+npm run verify:task -- spikes/G-05
+python3 -m pytest spikes/G-06
+```
+
+### Artifact'ler
+`spikes/G-05…G-07/`, `docs/benchmarks/*`.
+
+### Riskler
+Zero-shot Turkish quality; connection memory.
+
+### Handoff
+P7–P9 use the chosen crates, model, runtime.
+
+## P3 — Feasibility: external gates (G-08…G-10) + exit
+
+- **ID:** P3
+- **Durum:** NOT_STARTED
+- **Bağımlılık:** P1, P2
+- **Amaç:** G-08…G-10 closed or explicitly pending; every gate ADR states its outcome.
+- **Blueprint:** P0 Feasibility · docs: [ADR-0009](docs/adr/0009-provider-presets-and-auth.md), [licensing](docs/self-hosting/licensing.md)
+
+### Alt işler
+- [ ] ⏸M05 **P3.01 — G-08 Microsoft sign-in live.** Entra app with the §7.3 delegated permissions, system browser + PKCE; work/school consent behaviour in ADR-0009.
+- [ ] **P3.02 — G-08 Gmail app-password flow.** Clickable guided flow (2SV, Advanced Protection, admin block, storage note) + usability script; add MV-02; verdict in ADR-0009.
+- [ ] **P3.03 — G-09 store review and signing dry run.** Store policy checklist; local signing scripts for five packaged targets with unsigned mode, never CI (I-18).
+- [ ] ⏸M07,M08,M09 **P3.04 — G-09 signed builds.** Notarized macOS + iOS archive on the Mac mini, signed AAB, signed Windows installer; G-09 verdict in ADR-0001.
+- [ ] **P3.05 — G-10 dependency audit tool.** `tools/license-audit` (npm + cargo) per §15.1 allow/deny list; prove with a deliberate GPL dependency.
+- [ ] **P3.06 — G-10 license comparison.** Sustainable Use class vs PolyForm Shield 1.0.0 vs §15.1 terms, CLA options; recommendation in ADR-0014 for M04.
+- [ ] ⏸M04 **P3.07 — G-10 apply license.** `LICENSE`, `NOTICE`, `CLA.md`, SPDX header check in `invariants:check`; G-10 verdict in ADR-0014.
+- [ ] **P3.08 — Feasibility exit.** All G-01…G-10 ADRs carry pass, fail + fallback or "pending M.."; gate table in `docs/reference/implementation-plan.md` updated.
+
+### Kabul kriterleri
+- Blueprint P0 exit gate: ADRs with pass/fail evidence, no hidden blocker; each fallback is an ADR decision.
+
+### Doğrulama
+```bash
+npm run verify:task -- tools/license-audit
+npm run docs:check && npm run invariants:check
+```
+
+### Artifact'ler
+Gate ADRs, `tools/license-audit/`, signing scripts.
+
+### Riskler
+Store rejection of WebView apps.
+
+### Handoff
+Foundation starts on the decided stack.
+
+## P4 — Foundation: monorepo, contracts, gates
+
+- **ID:** P4
+- **Durum:** NOT_STARTED
+- **Bağımlılık:** P1, P2
+- **Amaç:** A pinned monorepo whose K1/K2 entry points run real lint, type, test, build and gates.
+- **Blueprint:** P1 Foundation · docs: [conventions](docs/development/conventions.md), [verification](docs/development/verification.md)
+
+### Alt işler
+- [ ] **P4.01 — Toolchains.** Install pnpm (corepack) and Rust (rustup) if absent; pin Node, pnpm, Rust (`rust-toolchain.toml`); prove versions match pins in a fresh shell.
+- [ ] **P4.02 — Client workspace.** pnpm workspace + `apps/client` (Vite, React, strict TS) with the §18.1 `src/` folders; one vitest test; build green.
+- [ ] **P4.03 — Backend workspace.** Cargo workspace with the §5.5 crates + `bin/{api,worker}`; arch test: `domain` has no HTTP/DB deps; `cargo test --workspace` green.
+- [ ] **P4.04 — Real verify:batch.** eslint, tsc, vitest workers, clippy, parallel cargo tests, gates, build in `verify.sh`; ≤ ~10 min; prove a planted lint error fails it.
+- [ ] **P4.05 — Real verify:smoke.** Start backend with fake-provider stub + web client, Playwright drives start page, stop; prove it fails with backend down.
+- [ ] **P4.06 — OpenAPI skeleton.** `contracts/openapi.yaml`: capabilities, error shape, §13.2 headers and status map; generated TS + Rust clients. Kritik yol.
+- [ ] ⛓P4.06 **P4.07 — Contract drift gate (I-16).** Regenerate-and-diff in K2; prove a hand edit of generated code fails it. Kritik yol.
+- [ ] **P4.08 — i18n scaffolding (I-14).** EN/TR catalogues, lint against literal UI strings, key-parity gate; prove with a missing TR key and a literal JSX string.
+- [ ] **P4.09 — Design tokens (§3.1).** Themes, contrast, type scale, density, 8-pt spacing, one accent, semantic colours, 100–200 ms motion + reduced motion; snapshots.
+- [ ] **P4.10 — License and supply-chain gates (I-13).** License audit, INV-TERMS, frozen lockfiles, secret/vuln scans, bundle budget (§16.1); each proven red once.
+- [ ] **P4.11 — Architecture gates (I-05, I-11).** `decision-engine` ↛ `ai-gateway`; REST/MCP only via service layer; features ↛ network/DB; each proven red once.
+- [ ] **P4.12 — Bootstrap and CI jobs.** extend `infra/scripts/bootstrap.sh` (deps, Postgres + Stalwart, `.env` template, idempotent) + real `ci.yml` jobs; `ci:guard` green.
+
+### Kabul kriterleri
+- Fresh checkout → bootstrap → green K2; I-05/I-11/I-13/I-14/I-16 gates each shown red once.
+
+### Doğrulama
+```bash
+cargo test --workspace && pnpm --filter client test
+npm run verify:batch && npm run verify:smoke
+```
+
+### Artifact'ler
+Workspace manifests, `contracts/openapi.yaml`, `tools/*`.
+
+### Riskler
+K2 runtime growth → parallel runners.
+
+### Handoff
+P5/P6 build inside this skeleton.
+
+## P5 — Foundation: backend core
+
+- **ID:** P5
+- **Durum:** NOT_STARTED
+- **Bağımlılık:** P4
+- **Amaç:** The backend core is proven by security-boundary and cross-tenant tests.
+- **Blueprint:** P1 Foundation · docs: [data model](docs/architecture/data-model.md), [ADR-0010](docs/adr/0010-tenancy-roles-policy-audit.md)
+
+### Alt işler
+- [ ] **P5.01 — Domain model.** Canonical IDs (UUID/ULID), mail/thread model, commands, capabilities, §7.1 error taxonomy; property tests.
+- [ ] **P5.02 — Storage and migrations.** SQLx, migration runner, fresh + upgrade migration harness; `timestamptz`, `revision BIGINT`, tombstones. Kritik yol.
+- [ ] **P5.03 — Tenancy schema.** organizations, users, memberships, teams, idp_configs (incl. mail OAuth client), policies, devices; tenant FKs + RLS. Kritik yol.
+- [ ] **P5.04 — Authorization + cross-tenant harness (I-09).** RLS + explicit checks, personal org, role map; harness over all endpoints/tools; unchecked route fails. Kritik yol.
+- [ ] **P5.05 — Mailbox and metadata schema.** §9.4 mailbox and message tables (no body), `provider_secrets` with own role, field encryption + keyed hash. Kritik yol.
+- [ ] **P5.06 — Remaining §9.4 schema.** All other §9.4 table groups (classification to consent/deletion) + index plan; migration tests. Kritik yol.
+- [ ] **P5.07 — Auth.** OIDC/OAuth 2.1 + PKCE in system browser, rotating refresh tokens, step-up, session/device revoke (§14.3); CSRF/substitution tests. Kritik yol.
+- [ ] **P5.08 — Credential vault (I-10).** Envelope encryption, KMS/file KEK, single writer, own DB role, decrypt only in connection-manager; prove other decrypts fail. Kritik yol.
+- [ ] **P5.09 — Log and telemetry allowlist (I-10, I-15).** Allowlisted log schema; scan logs for secrets, body, subject, sender; deliberately logged secret fails. Kritik yol.
+- [ ] **P5.10 — Jobs and outbox.** §8.3 leased job states, jittered backoff, Retry-After, coalescing, priority lanes, ID-only dead letters; crash-before-ack test. Kritik yol.
+- [ ] **P5.11 — Change feed and live channel.** Monotonic `change_seq`, signed tenant-bound cursors, event dedupe, `WS /v1/live` with reconnect cursor. Kritik yol.
+- [ ] **P5.12 — Provider trait and fake provider.** `ProviderAdapter`, capabilities, typed errors; deterministic fake provider with scripted failures (§15.2). Kritik yol.
+- [ ] **P5.13 — API core and sync endpoints.** Shared service layer + quota; capabilities, me, snapshot, changes, idempotent `POST /v1/actions` (409), operations, health. Kritik yol.
+- [ ] **P5.14 — No-body gates (I-06, E08).** Schema scan (no body/MIME/prompt/embedding column or backend FTS) + canary leak scan of DB, jobs, logs, traces; red once. Kritik yol.
+- [ ] **P5.15 — Audit writer.** Immutable `audit_events` (§9.3 fields, never body/prompt), append-only test; audited least-privilege operator access.
+
+### Kabul kriterleri
+- Cross-tenant negatives pass for every endpoint (blueprint P1 exit gate, security part).
+- I-06/I-09/I-10/I-15 gates in K2, each shown red once.
+
+### Doğrulama
+```bash
+cargo test -p tenancy -p storage -p auth -p events
+npm run verify:batch && npm run verify:smoke
+```
+
+### Artifact'ler
+`backend/crates/*`, `backend/migrations/`.
+
+### Riskler
+RLS gaps; secrets in logs.
+
+### Handoff
+P6 uses sync endpoints; P7 implements `ProviderAdapter`.
+
+## P6 — Foundation: client core and shells
+
+- **ID:** P6
+- **Durum:** NOT_STARTED
+- **Bağımlılık:** P4, P5
+- **Amaç:** One client core runs in all three shells and passes the offline round-trip.
+- **Blueprint:** P1 Foundation · docs: [client](docs/architecture/client.md), [sync](docs/architecture/sync.md)
+
+### Alt işler
+- [ ] **P6.01 — LocalStore.** SQLite WASM/FTS5 Worker (ADR-0002), §9.5 schema per instance + org, encrypted caches, purge + crypto-erase, sign-out purge; migration tests.
+- [ ] **P6.02 — PlatformAdapter + web adapter.** Capability flags; Service Worker, Web Push, WebCrypto, File System Access; lint: features never branch on platform.
+- [ ] **P6.03 — Backend-only network layer (I-03).** Generated client over HTTPS + WSS, CSP `connect-src` = backend; prove a deliberate provider-host call is refused. Kritik yol.
+- [ ] **P6.04 — Sync engine.** §8.3 page application in a Worker (atomic, `next_cursor`, dedupe, `reset_required` → snapshot); property tests. Kritik yol.
+- [ ] **P6.05 — Outbox and optimistic projection.** §8.4 `local_action` states, per-account order, desired state, two-device merge rules; property tests. Kritik yol.
+- [ ] **P6.06 — Sign-in and server address.** OIDC in system browser; address control (empty = official): HTTPS, cert, capability handshake, identity, cached, own profile.
+- [ ] **P6.07 — Basic inbox, reader, compose.** Virtualized cursor-paged list from Worker DTOs, sandboxed reader with skeleton fetch, plain compose with offline pending send.
+- [ ] **P6.08 — Electron shell.** contextIsolation, sandbox, no nodeIntegration, IPC allowlist, locked navigation, bundled app, `safeStorage`; INV-SHELL green. Kritik yol.
+- [ ] **P6.09 — Capacitor shell.** Bundled app, locked navigation, Keychain/Keystore + push plugins; Android debug build, iOS project generated; INV-SHELL green. Kritik yol.
+- [ ] ⛓P6.07 **P6.10 — Offline round-trip e2e (E04).** Offline archive + compose → restart → reconciled exactly once (fake provider, web + Electron) in `verify:smoke`. Kritik yol.
+
+### Kabul kriterleri
+- Blueprint P1 exit gate: offline round-trip with fake provider in `verify:smoke`; boundary (I-03, CSP) and cross-tenant tests green; I-01/I-02 gates green.
+
+### Doğrulama
+```bash
+pnpm exec playwright test apps/client/e2e/offline.spec.ts
+npm run verify:batch && npm run verify:smoke
+```
+
+### Artifact'ler
+`apps/client/src/{store,platform,sync}`, `apps/shell-*`.
+
+### Riskler
+Engine-specific Worker/OPFS quirks.
+
+### Handoff
+P11/P12 build only on these interfaces.
+
+## P7 — Providers: MIME + IMAP/SMTP
+
+- **ID:** P7
+- **Durum:** NOT_STARTED
+- **Bağımlılık:** P5
+- **Amaç:** RAM-only MIME and TLS-only IMAP/SMTP pass the Stalwart suite and fuzzing.
+- **Blueprint:** P2 Providers · docs: [providers](docs/architecture/providers.md), [ADR-0006](docs/adr/0006-canonical-ids-threading-sync-protocol.md)
+
+### Alt işler
+- [ ] **P7.01 — MIME parse and canonicalize.** Decoding, nested multipart, charsets/UTF-8, attachment descriptors, bounded sizes; property tests. Kritik yol.
+- [ ] **P7.02 — Server sanitizer and text extraction.** HTML first pass, inert remote URLs, pixels blocked; HTML→text, quote/signature segmentation, language tag. Kritik yol.
+- [ ] **P7.03 — MIME/HTML fuzzing.** cargo-fuzz: malformed MIME/HTML/UTF-8, header injection, decompression bombs, time/memory bounds; short run in K2. Kritik yol.
+- [ ] **P7.04 — SSRF egress guard.** §14.1 deny rules, DNS rebinding, redirect guard, self-host opt-in; shared by mail hosts, webhooks, BYOK, image proxy. Kritik yol.
+- [ ] **P7.05 — IMAP connect and IDs.** TLS only, CAPABILITY, special-use LIST, `(account, mailbox, uidvalidity, uid)` + `X-GM-MSGID`; legacy IMAP4rev1 test. Kritik yol.
+- [ ] **P7.06 — IMAP delta and IDLE.** CONDSTORE/QRESYNC, expunge tombstones, UIDVALIDITY re-map + pending review, bounded IDLE + backoff, polling; IDLE-drop test. Kritik yol.
+- [ ] **P7.07 — IMAP mutations and search.** Flags, MOVE/UIDPLUS, safe copy+delete (no global EXPUNGE), archive map, APPEND, `SEARCH`/`X-GM-RAW`. Kritik yol.
+- [ ] **P7.08 — SMTP submission.** 587/465 TLS, SMTPUTF8/SIZE, stable Message-ID, BCC envelope-only; lost `DATA` reply → reconcile via Sent, never retry. Kritik yol.
+
+### Kabul kriterleri
+- Stalwart IMAP/SMTP contract suite + fuzz smoke green; no plaintext fallback; I-04 and leak scan green.
+
+### Doğrulama
+```bash
+cargo test -p mime -p provider-imap
+npm run verify:batch
+```
+
+### Artifact'ler
+`backend/crates/{mime,provider-imap}`, `tests/provider-contracts/`.
+
+### Riskler
+Quirks beyond Stalwart → scrubbed fixtures.
+
+### Handoff
+P8 adds JMAP, presets, sync.
+
+## P8 — Providers: JMAP, presets, sync, send
+
+- **ID:** P8
+- **Durum:** NOT_STARTED
+- **Bağımlılık:** P7
+- **Amaç:** Multi-account IMAP/SMTP + JMAP sync with presets, leased connections, drafts and send.
+- **Blueprint:** P2 Providers · docs: [sync](docs/architecture/sync.md), [ADR-0009](docs/adr/0009-provider-presets-and-auth.md)
+
+### Alt işler
+- [ ] **P8.01 — JMAP adapter.** Guarded discovery, query/get/changes, `cannotCalculateChanges` → snapshot, limits, EventSource, `ifInState`, streamed blobs. Kritik yol.
+- [ ] **P8.02 — Presets.** All §7.2 presets incl. Other + autodiscovery: auth method, limits, archive map, capabilities; table tests. Kritik yol.
+- [ ] **P8.03 — Connection manager.** Fenced leases, IDLE/poll scheduling, per-account/provider limits, backoff, circuit breakers; two-worker lease test. Kritik yol.
+- [ ] **P8.04 — Connect and disconnect.** `POST /v1/accounts` (credential → vault, OAuth start); `DELETE` + step-up runs the §9.2 disconnect cascade. Kritik yol.
+- [ ] **P8.05 — XOAUTH2 flow.** PKCE S256, state/nonce, exact redirects, single-flight refresh, reconnect; admin-consent/IMAP/SMTP-off errors; mock IdP. Kritik yol.
+- [ ] **P8.06 — Initial sync (E05).** §8.2 watermark, newest pages first, scoped bodies, replay of snapshot-time changes, duplicate-safe resume; race test. Kritik yol.
+- [ ] **P8.07 — Delta sync, backfill, batch.** §8.1–8.3 delta pipeline, atomic cursor commit, reconciliation, scoped resync; staged backfill; per-mailbox batch. Kritik yol.
+- [ ] **P8.08 — Threading and streaming.** §8.6 threading, never cross-account; short-lived scoped body/attachment streams with limits. Kritik yol.
+- [ ] **P8.09 — Drafts and send state machine.** `/v1/drafts` → APPEND/`Email/set`; §8.5 send states + `operation_dedupe`; property test: no automatic duplicate send. Kritik yol.
+- [ ] **P8.10 — Scheduled send.** §8.5 rules: `waiting_for_sync`, transient fetch or native scheduling, external-edit pause, atomic cancel, revoke cancels. Kritik yol.
+- [ ] **P8.11 — Sync chaos suite.** Random ops converge (provider = backend = client) under duplicate/reordered/lost events, crashes, stale cursor, expired lease, revoke.
+- [ ] ⏸M05,M06 **P8.12 — Live contract suites (E02).** Opt-in runs for every §7.2 launch preset; no unsolicited mail; limits in ADR-0009. Kritik yol.
+
+### Kabul kriterleri
+- Blueprint P2 exit gate: live suites green for all launch presets (unusable presets removed by ADR); chaos suite green.
+
+### Doğrulama
+```bash
+cargo test -p provider-jmap -p connection-manager -p provider-sync
+npm run verify:batch && npm run verify:smoke
+```
+
+### Artifact'ler
+`backend/crates/{provider-*,connection-manager}`, `tests/chaos/`.
+
+### Riskler
+App-password/SMTP AUTH limits [RISK-ACCEPTED].
+
+### Handoff
+P9 consumes new-message events.
+
+## P9 — Smart mail: decision engine
+
+- **ID:** P9
+- **Durum:** NOT_STARTED
+- **Bağımlılık:** P8, P2
+- **Amaç:** One calibrated open-weights model classifies every message, with no LLM and no rules.
+- **Blueprint:** P3 Smart mail · docs: [decision engine](docs/architecture/decision-engine.md), [ADR-0008](docs/adr/0008-decision-model.md)
+
+### Alt işler
+- [ ] **P9.01 — Preprocessing, state, sender context.** Deterministic clean text, truncation, trusted header facts, decayed `sender_context`; golden tests; p95 < 5 ms. Kritik yol.
+- [ ] **P9.02 — Model artifact.** Checksum-pinned ADR-0008 weights + card, license, datasheet in `models/registry`; image; load fails on mismatch. Kritik yol.
+- [ ] **P9.03 — Serving and task registry.** Warm pool, one batched pass for taxonomy v1 + bounded custom labels; p95 latency bench recorded. Kritik yol.
+- [ ] **P9.04 — Calibration and commit.** Scores → important/not_important/needs_review/pending, bounded per-user shift; commit only on matching revision + model. Kritik yol.
+- [ ] **P9.05 — Availability and overload (E06).** Model down → visible `pending`; overload → visible delay, new mail first; flood test hides nothing. Kritik yol.
+- [ ] **P9.06 — No-LLM, no-rule test (I-05, E11).** Egress spy + arch test in K2; a deliberate LLM call and rule branch both fail. Kritik yol.
+- [ ] **P9.07 — Model regression gate.** §10.6 metrics per language on the locked hold-out on model/preprocessing change; fast subset in K2. Kritik yol.
+- [ ] ⏸M15 **P9.08 — Fine-tune if G-06 requires.** Reproducible `models/training` run on licensed/synthetic data per §10.6; hold-out untouched. Kritik yol.
+- [ ] **P9.09 — Rollout and cost.** Versioned models, shadow/canary on aggregates, instant rollback, no forced reprocessing; throughput/RSS/cost per 1M recorded. Kritik yol.
+
+### Kabul kriterleri
+- E06 and E11 green in K2; latency and quality recorded per language with sample sizes.
+
+### Doğrulama
+```bash
+cargo test -p decision-engine
+npm run verify:batch
+```
+
+### Artifact'ler
+`backend/crates/decision-engine`, `models/*`.
+
+### Riskler
+Turkish/importance quality.
+
+### Handoff
+P10 builds on classification events.
+
+## P10 — Smart mail: boxes, Screener, push
+
+- **ID:** P10
+- **Durum:** NOT_STARTED
+- **Bağımlılık:** P9, P6
+- **Amaç:** Smart views work end to end without ever mutating the provider.
+- **Blueprint:** P3 Smart mail · docs: [smart boxes](docs/product/smart-boxes.md), [ADR-0019](docs/adr/0019-virtual-boxes-never-mutate-provider.md)
+
+### Alt işler
+- [ ] **P10.01 — Importance, overrides, virtual boxes.** Reason codes, §10.5 override API (newest wins, survives upgrades), §4.1 box groups with consistent counts.
+- [ ] **P10.02 — Provider-immutability test (I-07, E09).** Mutation spy over classification, overrides, Screener, snooze in K2; deliberate flag write fails.
+- [ ] **P10.03 — Custom box contract.** `contracts/box-schema`: typed allowlisted filter AST, limits, no SQL/regex/code, tenant isolation, `view_only`; fuzz tests. Kritik yol.
+- [ ] **P10.04 — Custom box scoring and API.** Label as model task, versioned score cache, low-priority rescoring with partial coverage, `/v1/smart-boxes`, clarification step.
+- [ ] **P10.05 — Smart boxes UI (UX-07, E10).** Create from natural language, preview on existing mail, explanation, correction, drag reorder; e2e.
+- [ ] **P10.06 — Screener (UX-10).** Default off; first-time senders wait for allow/deny stored as override; nothing deleted or moved; e2e.
+- [ ] **P10.07 — Action views and safety net (UX-08).** Action Required / Awaiting Reply (date filter, one-action correction, uncertain shown); "possibly missed" list.
+- [ ] **P10.08 — Push delivery (E07).** Web Push/APNs/FCM with opaque ID + type, opt-in previews, encrypted tokens, delta reconcile; mock gateways; devices-off test. Kritik yol.
+- [ ] **P10.09 — EN+TR quality review.** Evaluator + latency run vs [TARGET] thresholds per language; report in `docs/benchmarks/` (E12 classification).
+
+### Kabul kriterleri
+- Blueprint P3 exit gate: EN + TR quality/latency review recorded; E09 green (boxes never mutate the provider).
+- E06, E07, E10 green.
+
+### Doğrulama
+```bash
+pnpm exec playwright test apps/client/e2e/boxes.spec.ts
+npm run verify:batch && npm run verify:smoke
+```
+
+### Artifact'ler
+`contracts/box-schema/`, `apps/client/src/features/*`.
+
+### Riskler
+Important false negatives.
+
+### Handoff
+P11 surfaces Important and boxes.
+
+## P11 — Product UX: inbox, reader, search
+
+- **ID:** P11
+- **Durum:** NOT_STARTED
+- **Bağımlılık:** P6, P8
+- **Amaç:** Reading and finding mail works on every surface within the performance budget.
+- **Blueprint:** P4 Product UX · docs: [ux](docs/product/ux.md), [ADR-0003](docs/adr/0003-html-reader-sandbox.md)
+
+### Alt işler
+- [ ] **P11.01 — Important + Unified Inbox (UX-01).** All active mailboxes, account filter, pending/needs-review surface, unread counter, "Why important?"; component + e2e.
+- [ ] **P11.02 — Folders and layouts (UX-02).** Provider folders + virtual map, mailbox identity; three/two/one-pane responsive tree; visual regression light/dark/RTL/density.
+- [ ] **P11.03 — Reader (UX-03).** UX-03 criteria: thread, real sender + Reply-To, DOMPurify in sandboxed iframe + CSP, headers/source, collapsed quotes. Kritik yol.
+- [ ] **P11.04 — Remote content, links, unsubscribe.** Images on action via backend proxy; links in system browser; RFC 8058 one-click only, never for suspected spam. Kritik yol.
+- [ ] **P11.05 — Reader corpus gate.** Golden-corpus visual regression on three engines + Electron and sandbox-escape tests (`tests/html-corpus`) in K2. Kritik yol.
+- [ ] **P11.06 — Optimistic actions.** Archive/delete/move/star/read ≤50 ms feedback, undo, batch partial success, mark-read preference, cache-first open; e2e.
+- [ ] **P11.07 — Search (UX-05).** Local FTS5 + filters, local-first + coverage indicator, `POST /v1/search` fallback; Turkish casing/diacritics + CJK tests (E12).
+- [ ] **P11.08 — Attachments and contacts (UX-11).** Attachment explorer + correspondent history from metadata; sandboxed preview, no executable auto-open.
+- [ ] **P11.09 — Offline scope and sync health (UX-13).** Per-mailbox scope (§6.4 defaults), quota/eviction notice; offline, last sync, pending, outage, retry.
+- [ ] **P11.10 — Client perf benches.** List ≤50 ms (100k), open ≤100 ms, search ≤100/300 ms, frame ≤16.7 ms with recorded setup; regression gate after baseline.
+
+### Kabul kriterleri
+- UX-01/02/03/05/11/13 met in e2e on three engines + Electron; reader corpus and escape tests green.
+
+### Doğrulama
+```bash
+pnpm exec playwright test apps/client/e2e/inbox.spec.ts
+npm run verify:batch && npm run verify:smoke
+```
+
+### Artifact'ler
+`apps/client/src/{features,reader}`, `tests/html-corpus/`.
+
+### Riskler
+XSS in the shared client.
+
+### Handoff
+P12 completes compose and settings.
+
+## P12 — Product UX: compose, settings, onboarding
+
+- **ID:** P12
+- **Durum:** NOT_STARTED
+- **Bağımlılık:** P11, P10
+- **Amaç:** Writing, settings, accessibility and onboarding complete the six-surface journeys.
+- **Blueprint:** P4 Product UX · docs: [ux](docs/product/ux.md), [ADR-0004](docs/adr/0004-composer-library.md)
+
+### Alt işler
+- [ ] **P12.01 — Composer (UX-04).** ADR-0004 editor: To/CC/BCC, reply/all/forward, rich + plain, signature + alias, attachments, provider draft autosave, offline pending send.
+- [ ] **P12.02 — Compose safety and Undo Send.** Sanitized paste, CID images, size limits, Reply-All preview, external-domain + BCC guards, 5–30 s undo delay; typing ≤30 ms.
+- [ ] **P12.03 — Palette, shortcuts, gestures (UX-06).** Command palette, remappable Cmd/Ctrl shortcuts with collision check, gestures with non-gesture alternatives.
+- [ ] **P12.04 — Snooze, scheduled, follow-up (UX-09).** Virtual `snoozed_until` + push, capability-aware scheduled view with cancel, follow-up states, working hours.
+- [ ] **P12.05 — Settings (UX-12).** Every UX-12 section incl. server address, notification preview opt-in, AI/BYOK, agent access, export/delete.
+- [ ] **P12.06 — Onboarding (§3.2).** Steps 1–6; guided Gmail app password, Microsoft sign-in, Other IMAP/JMAP with autodiscovery, plain-language credential note; e2e.
+- [ ] **P12.07 — Device security.** Session/device list + revoke, optional app lock, "public computer" mode with no persistent cache; tests.
+- [ ] **P12.08 — Accessibility and Turkish.** ARIA, focus order, RTL, high contrast, reduced motion/transparency, type scaling; axe in Playwright; complete TR strings (E12 UI).
+- [ ] **P12.09 — Six-surface journeys (E01).** Three engines + Electron in `verify:smoke`, Android via optional `verify:smoke mobile`, rest MV-03; publish capability matrix.
+
+### Kabul kriterleri
+- Blueprint P4 exit gate: six-surface journeys (machine part green, devices in MV-03) and capability matrix.
+- UX-04/06/09/12 met; axe has no serious violation.
+
+### Doğrulama
+```bash
+pnpm --filter client test -- src/composer
+npm run verify:batch && npm run verify:smoke
+```
+
+### Artifact'ler
+`apps/client/src/{composer,features}`.
+
+### Riskler
+Composer latency with huge quotes.
+
+### Handoff
+P13 adds AI; P16 packages.
+
+## P13 — AI: context, gateway, features, injection defense
+
+- **ID:** P13
+- **Durum:** NOT_STARTED
+- **Bağımlılık:** P11
+- **Amaç:** MVP AI returns drafts or read-only answers and resists prompt injection.
+- **Blueprint:** P5 AI + agents · docs: [AI gateway](docs/architecture/ai-gateway.md), [threat model](docs/security/threat-model.md)
+
+### Alt işler
+- [ ] **P13.01 — Context builder.** §11.3 representations, spans, reported omissions, token estimate; `POST /v1/context`; ≥50 % reduction bench [TARGET]. Kritik yol.
+- [ ] **P13.02 — Gateway interface and registry.** §11.1 interface, dynamic model registry + `GET /v1/models`, deterministic mock provider. Kritik yol.
+- [ ] **P13.03 — Router and AI policy.** §11.1 auto router, no silent provider switch, org AI policy; prove mail works with AI off. Kritik yol.
+- [ ] **P13.04 — BYOK (E13).** Vault key with consent, never logged/echoed, revoke, SSRF-checked custom URLs, no credit use; tests. Kritik yol.
+- [ ] **P13.05 — Request lifecycle.** `POST /v1/ai/requests` per §11.4: checks → context → reserve → invoke → schema → settle; leak scan extended. Kritik yol.
+- [ ] **P13.06 — AI features and panel (UX-14).** Summary, reply draft, rewrite, translate with sources; model choice, credit indicator, preview, separately authorized apply.
+- [ ] **P13.07 — AI search.** Lexical candidates + provider search + transient rerank, `searched_scope` + `coverage`; test: no persistent embeddings or vector index.
+- [ ] **P13.08 — Injection defense and red-team gate.** §11.5 controls; `tests/injection-suite` (zero-click exfiltration) in K2, proven by weakening a guard. Kritik yol.
+- [ ] **P13.09 — AI eval suite.** §17.1 AI evaluation class on deterministic mocks; opt-in real-provider runs.
+- [ ] ⏸M13 **P13.10 — Managed AI vendors.** Adapters for approved vendors with no-training terms verified per model/region; opt-in live eval recorded. Kritik yol.
+
+### Kabul kriterleri
+- Blueprint P5 exit gate (AI part): AI eval + injection suite green; nothing auto-sent (I-08); nothing persisted (I-06).
+
+### Doğrulama
+```bash
+cargo test -p ai-gateway
+npm run verify:batch && npm run verify:smoke
+```
+
+### Artifact'ler
+`backend/crates/ai-gateway`, `tests/injection-suite/`.
+
+### Riskler
+Injection via mail content.
+
+### Handoff
+P14 reuses the context builder.
+
+## P14 — Agents: REST, MCP, webhooks, approvals
+
+- **ID:** P14
+- **Durum:** NOT_STARTED
+- **Bağımlılık:** P13, P10
+- **Amaç:** Agents reach mail only through ToWhom's own REST/MCP/webhooks, scoped and approved.
+- **Blueprint:** P5 AI + agents · docs: [REST](docs/api/rest.md), [MCP](docs/api/mcp.md)
+
+### Alt işler
+- [ ] **P14.01 — REST surface.** Remaining §13.2 groups (tenancy, grants, policies, mail, events, audit) in OpenAPI + clients; contract tests. Kritik yol.
+- [ ] **P14.02 — Scopes, grants, limits.** Audience-bound tokens, scopes, `/v1/agent-grants` (instant revoke), per-principal limits + 429; ungranted accounts hidden. Kritik yol.
+- [ ] **P14.03 — Approval queue (UX-16).** Approval bound to draft hash, account, recipients, action, expiry (§12.2); first-party decide; exact-preview UI. Kritik yol.
+- [ ] **P14.04 — MCP server and tools.** Streamable HTTP + OAuth (audience, no passthrough, per-call authz), consent, read-only profile, stdio bridge; §13.3 tools. Kritik yol.
+- [ ] **P14.05 — Webhooks.** Challenge, HMAC-SHA256, secret rotation, SSRF guard, retries, dead letter, log, replay, scope re-check; §13.4 event schemas. Kritik yol.
+- [ ] **P14.06 — Developer settings (UX-15).** Tokens and scopes, MCP instructions, webhook secret rotation, delivery log, revoke; e2e.
+- [ ] ⛓P14.03 **P14.07 — Draft-only test (I-08, E15).** No MVP send without a human; agent send needs high-risk scope + approval; injected mail can't change recipients; bypass fails. Kritik yol.
+- [ ] **P14.08 — One-gateway test (I-11, E16).** UI/REST/MCP share service layer, authz, quotas; all plans within limits; replay works; a bypassing handler fails. Kritik yol.
+- [ ] **P14.09 — Tenancy acceptance (E17).** Personal org = team path; §9.3 grant scopes enforced; audit recorded; cross-tenant negatives for every endpoint/tool. Kritik yol.
+- [ ] **P14.10 — Automation policies (draft-only).** `/v1/automations` + policy schema, dry run, version/expiry/kill switch, send modes → 422; §12.3 guardrails. Kritik yol.
+
+### Kabul kriterleri
+- Blueprint P5 exit gate (agent part): scope/security review done; E15, E16, E17 green in K2.
+
+### Doğrulama
+```bash
+cargo test -p agent-api -p events
+npm run verify:batch && npm run verify:smoke
+```
+
+### Artifact'ler
+`backend/crates/agent-api`, `contracts/{mcp,event-schemas,policy-schema}`.
+
+### Riskler
+Agent overreach.
+
+### Handoff
+P16 ships these when self-hosted.
+
+## P15 — Commerce: entitlements, credits, billing
+
+- **ID:** P15
+- **Durum:** NOT_STARTED
+- **Bağımlılık:** P5, P13
+- **Amaç:** Server-side entitlements and an append-only ledger enforce plans without deleting mail.
+- **Blueprint:** P6 Hosting + commerce · docs: [commercial model](docs/product/commercial-model.md), [ADR-0012](docs/adr/0012-billing-credits-entitlements.md)
+
+### Alt işler
+- [ ] **P15.01 — Entitlements.** `GET /v1/entitlements` from config-driven §2.1 matrix; client claims never grant; classifier identical on every plan. Kritik yol.
+- [ ] **P15.02 — Credit ledger.** Append-only integer units, reserve → settle/release, `GET /v1/credits`, hard caps; concurrent-reservation tests; BYOK never debits. Kritik yol.
+- [ ] **P15.03 — Subscriptions and billing webhooks.** §2.2 state machine from verified, deduplicated events + reconciliation; fake vendor. Kritik yol.
+- [ ] ⏸M10 **P15.04 — Payment vendor.** Web/desktop checkout adapter on the chosen vendor's sandbox; reconciliation test. Kritik yol.
+- [ ] ⏸M07,M08,M10 **P15.05 — Store purchases.** StoreKit + Play Billing server-side receipt validation, restore, per-region rules; device checks in MV-05. Kritik yol.
+- [ ] **P15.06 — Limits, trial, plan UI (E14, E18).** §2.2 over-limit grace without data loss, 7-day AI trial, top-ups, plan/credit UI; tests on fakes. Kritik yol.
+- [ ] **P15.07 — Self-host entitlements and abuse controls.** All-unlocked local provider never calls official billing; §14.1 free-tier abuse controls. Kritik yol.
+
+### Kabul kriterleri
+- Credit integrity (blueprint P5 exit gate): no double charge, no stuck reservation; billing sandbox part of the P6 exit gate green on fakes.
+
+### Doğrulama
+```bash
+cargo test -p billing
+npm run verify:batch
+```
+
+### Artifact'ler
+`backend/crates/billing`.
+
+### Riskler
+Billing races.
+
+### Handoff
+P17 runs E13/E14/E18 fully.
+
+## P16 — Self-hosting + distribution
+
+- **ID:** P16
+- **Durum:** NOT_STARTED
+- **Bağımlılık:** P12, P14
+- **Amaç:** A fresh self-hosted stack works with the official apps; every surface packages reproducibly.
+- **Blueprint:** P6 Hosting + commerce · docs: [deployment](docs/self-hosting/deployment.md), [distribution](docs/self-hosting/distribution.md)
+
+### Alt işler
+- [ ] **P16.01 — Images and production compose.** Non-root pinned images (api serves web client) + §15.2 production compose; boot test.
+- [ ] **P16.02 — Backup and restore CLI.** Encrypted metadata/secrets/billing backup; restore re-applies tombstones and revocations; tested drill script.
+- [ ] **P16.03 — Custom server address (E03, I-12).** CORS allowlist, compat window (current + previous minor), egress spy; a deliberate official call fails.
+- [ ] ⛓P16.01 **P16.04 — Fresh self-host e2e.** Clean compose up → official web client + Electron sign in, connect Stalwart, read, send; in `verify:smoke`.
+- [ ] **P16.05 — Push degraded mode.** Capability flag + documented degraded notifications per surface (option C); Web Push with the instance's own VAPID keys.
+- [ ] ⏸M17 **P16.06 — Push relay.** Chosen relay option per ADR-0013 (A: consent, opaque wake-ups, scoped installation token, rate limits); tests.
+- [ ] **P16.07 — Web and desktop packaging.** §15.4 web and Electron targets (macOS arch decision, Flatpak evaluated); signed auto-update + rollback.
+- [ ] **P16.08 — Release metadata.** Hashes, SBOM, source tag, changelog, migration notes, provenance signing; minimum OS/browser pins; own-build guide.
+- [ ] **P16.09 — Store-ready apps.** In-app account deletion, privacy declarations, AAB/APK and iOS archive via P3.03 scripts; device checks in MV-03.
+
+### Kabul kriterleri
+- Blueprint P6 exit gate: fresh self-host works with official apps in `verify:smoke`; E03 green.
+
+### Doğrulama
+```bash
+docker compose -f infra/compose/compose.yaml config -q
+npm run verify:batch && npm run verify:smoke
+```
+
+### Artifact'ler
+`infra/{compose,images,deployment}`, release scripts.
+
+### Riskler
+Mobile push parity before relay A.
+
+### Handoff
+P17 hardens the packaged builds.
+
+## P17 — Hardening + beta
+
+- **ID:** P17
+- **Durum:** NOT_STARTED
+- **Bağımlılık:** P15, P16
+- **Amaç:** Evidence brings E01–E20 to pass or approved exception.
+- **Blueprint:** P7 Hardening + beta · docs: [testing](docs/quality/testing.md), [observability](docs/operations/observability.md)
+
+### Alt işler
+- [ ] **P17.01 — Load, capacity, chaos.** `tests/load` + `tests/chaos`: connections, inference, §16.1 backend budgets, restarts, outages; measurements replace §16.2 examples.
+- [ ] **P17.02 — Performance budget (E19).** All §16.1 metrics with recorded setup; mobile gates in MV-07; regressions block release.
+- [ ] **P17.03 — Privacy lifecycle (E08).** Export, `DELETE /v1/me`, deletion jobs, consent records, §9.2 retention, disconnect cascade; full leak scan incl. backups.
+- [ ] **P17.04 — Restore-with-purge drill.** Backup → delete user → restore → purge re-applied; RPO/RTO 1 h / 4 h [PROPOSED] measured.
+- [ ] **P17.05 — Security suite.** §17.1 security class in `tests/security` (SAST, scans, scopes, SSRF, replay, vault, leaks); signatures verified.
+- [ ] **P17.06 — Observability, telemetry, environments (I-15).** §18.3 redacted OTel metrics, alerts, cost kill switches, runbooks; opt-in §1.6 telemetry allowlist (violation fails); env isolation, canaries.
+- [ ] **P17.07 — Accessibility audit.** Full axe, keyboard-only and screen-reader scripts; fixes; VoiceOver/TalkBack/NVDA in MV-04.
+- [ ] ⏸M18 **P17.08 — Penetration test.** Scope document, external test, fixes and retest; no open critical vulnerability.
+- [ ] ⏸M22 **P17.09 — Staged beta.** Cohort rollout, crash-free and override-burden metrics, findings triaged into TODO.
+- [ ] **P17.10 — E01–E20 run.** `docs/quality/acceptance-matrix.md` with pass/fail/approved exception; free-tier cost go/no-go data pack.
+
+### Kabul kriterleri
+- Blueprint P7 exit gate: E01–E20 passed or explicitly approved; no critical vulnerability; restore-with-purge drill done.
+
+### Doğrulama
+```bash
+npm run verify:task -- tests/security
+npm run verify:batch && npm run verify:smoke
+```
+
+### Artifact'ler
+`tests/{load,chaos,security}`, `infra/observability/`.
+
+### Riskler
+Credential store is the top target.
+
+### Handoff
+P18 when yayın blokajları are clear.
+
+## P18 — GA
+
+- **ID:** P18
+- **Durum:** NOT_STARTED
+- **Bağımlılık:** P17
+- **Amaç:** Signed six-surface releases roll out staged and reversibly.
+- **Blueprint:** P8 GA · docs: [distribution](docs/self-hosting/distribution.md), [observability](docs/operations/observability.md)
+
+### Alt işler
+- [ ] ⏸M03,M12 **P18.01 — Production deploy.** EU region, KMS/secret store, deploy job on `towhom-deploy`, migrations, rollback drill.
+- [ ] ⏸M03,M21 **P18.02 — Status, docs, support.** Aggregate status page, user/self-host/API/MCP docs, disclosure policy before production, owner-approved support model; no unverified SLA.
+- [ ] ⏸M07,M08,M09,M19 **P18.03 — Signed releases and store submissions (E20).** Six surfaces from one client build; disclosures, signing, notarization, approvals recorded.
+- [ ] ⏸M14 **P18.04 — Legal texts.** Privacy policy and terms in app, web and store listings with consent versions.
+- [ ] ⏸M11,M16 **P18.05 — GA gate.** Staged rollout per surface, monitoring live, rollback ready, all yayın blokajları clear incl. terminology scan.
+
+### Kabul kriterleri
+- Blueprint P8 exit gate: store approvals, production monitoring, rollback ready.
+
+### Doğrulama
+```bash
+npm run invariants:check
+npm run verify:batch && npm run verify:smoke
+```
+
+### Artifact'ler
+Release tags, listings, status page, runbooks.
+
+### Riskler
+Six-surface release load.
+
+### Handoff
+Post-MVP only after M20.
+
+## P19 — Post-MVP
+
+- **ID:** P19
+- **Durum:** NOT_STARTED
+- **Bağımlılık:** P18
+- **Amaç:** Post-MVP items get their own plans and gates once the owner decides to go.
+- **Blueprint:** Post-MVP · docs: [vision](docs/product/vision-and-scope.md), [automation](docs/architecture/automation.md)
+
+### Alt işler
+- [ ] ⏸M20 **P19.01 — Daily brief.** Morning/evening digest with links; nothing sent or changed.
+- [ ] ⏸M20 **P19.02 — Calendar awareness and extraction.** §11.2 calendar features and structured extraction with user confirmation.
+- [ ] ⏸M20 **P19.03 — Policy-bound auto-send.** §12.2 policy and order: fixed template, allowlisted recipients, approval tokens, kill switch.
+- [ ] ⏸M20 **P19.04 — Team UI, admin console, SSO/SCIM.** Shared inbox, assignment, comments, roles/policy/audit UI; OIDC/SAML SSO + SCIM on `idp_configs`.
+- [ ] ⏸M20 **P19.05 — Workspace onboarding.** Organization-owned Internal OAuth client; domain-wide-delegation spike before promising it.
+- [ ] ⏸M20 **P19.06 — Team plan.** Per-seat price, pooled credits, organization limits.
+- [ ] ⏸M20 **P19.07 — Verified Google OAuth track.** Only on owner opt-in: verification, CASA, policy gates.
+
+### Kabul kriterleri
+- Each item has its own plan and gates before work starts.
+
+### Doğrulama
+```bash
+npm run verify:batch && npm run verify:smoke
+```
+
+### Artifact'ler
+Per-item plans.
+
+### Riskler
+Scope creep into MVP.
+
+### Handoff
+—
+
+<a id="manuel-isler"></a>
+## Manuel işler — sistem dışı
+
+| # | İş | Neden gerekli | Bloke ettiği | Durum |
+|---|---|---|---|---|
+| M01 | Self-hosted runner, labels `self-hosted, linux, towhom-ci` (location: owner; default this machine) | K3 CI (ADR-0018) | P0.07 | OPEN |
+| M02 | GitHub: create public `mahirozdin/towhom`, topics/description, Actions budget $0 + stop at limit, CodeQL default setup / Copilot review off, fork-PR approval required, branch protection | Public repo (ADR-0017) | P0.08 | OPEN |
+| M03 | Domain and trademark for "ToWhom" (D-03) | Web origin, redirects, security contact | P18.01, P18.02 | OPEN |
+| M04 | Exact license text (Sustainable Use class vs PolyForm Shield 1.0.0) + CLA wording (G-10) | License files, contributions | P3.07 | OPEN |
+| M05 | Microsoft Entra multi-tenant app registration; publisher verification decision (G-08) | Microsoft presets | P2.04, P3.01, P8.12 | OPEN |
+| M06 | Sandbox mail accounts: Gmail (app password), Workspace, Outlook.com, Microsoft 365, iCloud, Yahoo, Fastmail | Live contract tests (G-05, E02) | P2.04, P8.12 | OPEN |
+| M07 | Apple Developer account, bundle IDs, APNs key, notarization credentials | iOS/macOS signing, APNs, StoreKit | P2.10, P3.04, P15.05, P18.03 | OPEN |
+| M08 | Google Play Console + FCM project | Android signing, FCM, Play Billing | P2.10, P3.04, P15.05, P18.03 | OPEN |
+| M09 | Windows code-signing certificate | Signed installer | P3.04, P18.03 | OPEN |
+| M10 | Payment vendor, exact prices, store price tiers | Checkout, store billing | P15.04, P15.05 | OPEN |
+| M11 | Confirm plan entitlements (§2.1 [PROPOSED]) | Config defaults until then | P18.05 | OPEN |
+| M12 | Official cloud hosting (EU region), KMS/secret store, deploy runner `towhom-deploy` | Production | P18.01 | OPEN |
+| M13 | Managed-AI vendor accounts, no-training terms, credit amounts | Managed AI | P13.10 | OPEN |
+| M14 | Privacy policy and terms texts (owner, D-12) | Stores, GA | P18.04 | OPEN |
+| M15 | Licensed/consented training + evaluation data and annotators | G-06, fine-tune | P2.08, P9.08 | OPEN |
+| M16 | Approve launch language list (G-06) | E12 release gate | P18.05 | OPEN |
+| M17 | Self-hosted push relay decision A/B/C (G-07) | Relay build | P16.06 | OPEN |
+| M18 | Penetration test before GA | Release blocker | P17.08 | OPEN |
+| M19 | Approve store submissions | Owner-only publishing | P18.03 | OPEN |
+| M20 | Post-MVP go decision | Gates all of P19 | P19.01–P19.07 | OPEN |
+| M21 | Support model and SLA ([TBD]) | GA support | P18.02 | OPEN |
+| M22 | Recruit staged-beta cohort | Real users | P17.09 | OPEN |
+
+## Manuel doğrulama kuyruğu
+
+| # | İş | Adımlar (kısa) | Platform | Durum |
+|---|---|---|---|---|
+| MV-01 | P1.03 | G-01/G-02 kit on the Mac mini: scroll, start-up, OPFS | iOS, macOS | OPEN |
+| MV-02 | P3.02 | Gmail app-password flow with a real person; note friction | Web | OPEN |
+| MV-03 | P12.09 | Six-surface journeys on real iPhone, Android, macOS, Windows, Linux | all | OPEN |
+| MV-04 | P17.07 | VoiceOver, TalkBack, NVDA pass on key journeys | iOS, Android, Windows | OPEN |
+| MV-05 | P15.05 | StoreKit / Play Billing sandbox purchase, restore, refund | iOS, Android | OPEN |
+| MV-06 | P10.08 | Real-device push: opaque lock screen, preview opt-in, delta on open | iOS, Android | OPEN |
+| MV-07 | P17.02 | Mobile scroll/start budgets on mid-range Android, older iPhone | iOS, Android | OPEN |
+
+## Faz üstü yayın blokajları
+
+- Any I-01…I-18 invariant gate red.
+- E01–E20 not passed and not explicitly approved as exceptions.
+- An open critical vulnerability, or no penetration test.
+- English or Turkish quality targets not met (E12).
+- License text or CLA not final (G-10).
+- Any open row in the Manuel doğrulama kuyruğu.
+- Restore-with-purge drill not done.
+- Wording that breaks the terminology rule (source-available, self-hostable). <!-- terminology-ok -->
+
+## Run Log
+
+Log in `RUNLOG.md` (append-only). Archive: `docs/run-log/`. Closed phases: `docs/todo/archive.md`.
