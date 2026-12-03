@@ -1,0 +1,23 @@
+ToWhom — provisional license notice
+
+Copyright (c) 2026 Mahir Taha Özdin. All rights reserved.
+
+This repository is public so that the design of ToWhom can be read and discussed.
+The final license text has not been selected yet (release gate G-10, see
+docs/self-hosting/licensing.md and docs/adr/0014-license-cla-dependency-policy.md).
+
+Until this file is replaced by the final license:
+
+- No license to use, copy, modify, distribute or host this software or its
+  documentation is granted, except the rights GitHub's Terms of Service give
+  every user to view and fork a public repository on GitHub.
+- No external contribution can be merged, because the Contributor License
+  Agreement does not exist yet (see CONTRIBUTING.md).
+
+Intended license (owner decision D-22, not yet in force): one project-wide
+source-available license — free for individuals and for an organization's own
+internal use, modification allowed, no commercial productization by others.
+The intended terms create no rights until the final license text is committed
+in place of this notice.
+
+"ToWhom" and its logo are not licensed by this file.
