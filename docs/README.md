@@ -1,6 +1,6 @@
 # Documentation map
 
-> Last updated: 2026-12-03 — P0.02
+> Last updated: 2026-12-03 — P0.09
 > Source: project system ([ADR-0016](adr/0016-project-system.md)) · Owner of: the "if you are asking X, look at Y" map of every project document and the source-priority order
 
 One topic lives in one file. Find your question below, open that file, and follow its links. Agents start
@@ -60,7 +60,7 @@ from the task slice (`npm run next`) and open only what the slice points to.
 
 | If you are asking… | Look at |
 |---|---|
-| What is the license class, the terminology rule, the CLA and the dependency license policy? | [self-hosting/licensing.md](self-hosting/licensing.md) |
+| What is the license (AGPL-3.0-only), what may others do with ToWhom, what is the contributor agreement status and the dependency license policy? | [self-hosting/licensing.md](self-hosting/licensing.md) |
 | How is the backend deployed with Compose; how does a custom server address work; how does self-hosted push work? | [self-hosting/deployment.md](self-hosting/deployment.md) |
 | How is each surface packaged, signed and released? | [self-hosting/distribution.md](self-hosting/distribution.md) |
 

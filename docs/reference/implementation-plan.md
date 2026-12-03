@@ -1,6 +1,6 @@
 # Implementation plan and release gates
 
-> Last updated: 2026-12-03 — P0.02
+> Last updated: 2026-12-03 — P0.09
 > Source: blueprint §19 (intro, §19.1–§19.3) · Owner of: feasibility gates G-01…G-10, the blueprint phase plan, the blueprint phase → TODO.md phase mapping and the first ADRs
 
 Phases are a development order, not a schedule; there are no date commitments. All six surfaces reach GA
@@ -29,7 +29,7 @@ Answered during the Feasibility phase with evidence recorded in the gate's ADR a
 | G-07 Push | Web Push, APNs, FCM from the backend; self-hosted relay design | Degraded background notifications documented per surface |
 | G-08 Provider sign-in | Microsoft Entra registration live; Gmail app-password guided flow usability tested | Microsoft presets postponed; improved guidance |
 | G-09 Stores and signing | Capacitor apps acceptable to stores; signing/notarization pipelines for five packaged targets | Additional native-capability integration via existing plugins |
-| G-10 License | Final license text, CLA and dependency audit | — (blocks making the repository public) — superseded 2026-12-03: repository public from day one with provisional all-rights-reserved notice ([ADR-0017](../adr/0017-brand-towhom-and-public-repository.md)); G-10 still gates the final license text, CLA and dependency audit |
+| G-10 License | Final license text, CLA and dependency audit | — (blocks making the repository public) — status 2026-12-03: license text resolved (AGPL-3.0-only, [ADR-0014](../adr/0014-license-cla-dependency-policy.md)) before the public repository ([ADR-0017](../adr/0017-brand-towhom-and-public-repository.md)); remaining: CLA decision, dependency audit |
 
 <sub>Blueprint §19.1</sub>
 

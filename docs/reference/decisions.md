@@ -1,6 +1,6 @@
 # Decisions
 
-> Last updated: 2026-12-03 — P0.02
+> Last updated: 2026-12-03 — P0.09
 > Source: blueprint §0.1, §0.3, §20.1 · Owner of: the tag legend, the owner decision log (D-01…D-25 and later) and what changed from blueprint v1.0
 
 ## Tag legend
@@ -57,8 +57,10 @@ The name part of D-03 is resolved by the 2026-12-03 decision below; the exact-ma
 | Date | Decision | Record |
 |---|---|---|
 | 2026-12-03 | Product name **ToWhom** (resolves the name part of D-03) | [ADR-0017](../adr/0017-brand-towhom-and-public-repository.md) |
-| 2026-12-03 | Repository public from day one at `github.com/mahirozdin/towhom`, with a provisional all-rights-reserved notice (supersedes the blueprint default "repository stays private until fixed"; license text still gate G-10) | [ADR-0017](../adr/0017-brand-towhom-and-public-repository.md) |
+| 2026-12-03 | Repository public from day one at `github.com/mahirozdin/towhom` under AGPL-3.0-only, license fixed before publication (supersedes the blueprint default "repository stays private until fixed") | [ADR-0017](../adr/0017-brand-towhom-and-public-repository.md) |
+| 2026-12-03 | License: **AGPL-3.0-only** for the whole repository, copyright holder BUBIAPPS BILGI TEKNOLOJILERI ARGE LTD. STI.; ToWhom is described as open source. Supersedes D-22 and the wording "source-available" in D-01; contributor agreement (CLA / DCO / none) still open (G-10 remainder, M04) | [ADR-0014](../adr/0014-license-cla-dependency-policy.md) |
 | 2026-12-03 | CI is self-hosted and manually dispatched; the local K2 run (`verify:batch` + `verify:smoke`) is the merge gate | [ADR-0018](../adr/0018-ci-self-hosted-manual-local-merge-gate.md) |
+| 2026-12-03 | CI runner location: this development machine (M01) | [ADR-0018](../adr/0018-ci-self-hosted-manual-local-merge-gate.md) |
 
 ## What changed from v1.0
 
@@ -78,7 +80,7 @@ The name part of D-03 is resolved by the 2026-12-03 decision below; the exact-ma
 | New MVP features | — | Screener (default off), enterprise-ready tenancy schema and API (no UI) |
 | Post-MVP | — | Daily brief, calendar awareness, auto-send, team UI, SSO/SCIM |
 | Pricing | Free / Cloud $9.99 / AI Pro $19.99; 1/5/20 accounts | Free / **Pro ~$12** / **AI ~$25** / **Team per user** (post-MVP) |
-| License | Client Apache-2.0, backend AGPL-3.0 | **One project-wide source-available license**: free for personal and internal business use, no commercial productization |
+| License | Client Apache-2.0, backend AGPL-3.0 | **One project-wide source-available license**: free for personal and internal business use, no commercial productization (superseded by [ADR-0014](../adr/0014-license-cla-dependency-policy.md): AGPL-3.0-only) |
 | Legal review | Hard gates on provider/legal review | Owner declined external legal opinion: provider-terms risks are **[RISK-ACCEPTED]** |
 | Language | Turkish document | English document |
 

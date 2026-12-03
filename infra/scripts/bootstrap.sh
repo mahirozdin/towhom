@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # infra/scripts/bootstrap.sh — "where am I?" check for a new developer or agent session.
 # Idempotent and read-only: checks that tools actually RUN (not just exist), then runs all gates.
 # Never deletes or installs anything.   ✓ ok · ! attention (not blocking) · ✗ blocking

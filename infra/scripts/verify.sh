@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # infra/scripts/verify.sh — layered verification entry point for ToWhom.
 #   K1: npm run verify:task -- [paths…]   narrowest check for the current change
 #   K2: npm run verify:batch              full local set (merge gate, together with verify:smoke)

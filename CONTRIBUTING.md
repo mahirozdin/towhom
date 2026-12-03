@@ -7,11 +7,11 @@ Thank you for your interest. Please read this short page before opening anything
 ToWhom is at the **design stage**: the repository holds the frozen product blueprint, living documents, ADRs and
 the task plan, but no product code yet.
 
-ToWhom is **source-available** (see [LICENSE](LICENSE) and
-[docs/self-hosting/licensing.md](docs/self-hosting/licensing.md)). A **Contributor License Agreement (CLA) will be
-mandatory** for every external contribution: without it the owner would be bound by the same restrictions on
-contributed code and could not operate the paid official cloud or grant commercial licenses. The CLA text does
-not exist yet (release gate G-10), so **external pull requests cannot be merged for now**.
+ToWhom is **open source** under the GNU Affero General Public License v3.0 (`AGPL-3.0-only`; see
+[LICENSE](LICENSE), [NOTICE](NOTICE) and [docs/self-hosting/licensing.md](docs/self-hosting/licensing.md)).
+Contributions are accepted under `AGPL-3.0-only`. Which **contributor agreement** applies (a Contributor License
+Agreement, a Developer Certificate of Origin, or none) is still an open owner decision (remainder of release
+gate G-10). Until it is decided and its text exists, **external pull requests cannot be merged**.
 
 ## What is welcome today
 
@@ -27,9 +27,11 @@ not exist yet (release gate G-10), so **external pull requests cannot be merged 
 - **Conventional commits** (`feat: …`, `fix: …`, `docs: …`, `chore: …`).
 - **Deviations from the blueprint are ADRs.** The frozen blueprint is never edited; record the decision in
   [docs/adr/](docs/adr/README.md).
+- **SPDX header:** every new source file starts with `SPDX-License-Identifier: AGPL-3.0-only` (checked by
+  `invariants:check` INV-LICENSE).
 - **Dependencies:** permissive or weak-copyleft licenses only (MIT, Apache-2.0, BSD, ISC, Zlib, MPL-2.0 as an
-  unmodified library); no GPL, AGPL or SSPL code. Every new dependency passes a license, size and security review.
-- **Terminology:** describe ToWhom as "source-available" and "self-hostable", never as "open source". <!-- terminology-ok -->
+  unmodified library); no GPL, AGPL or SSPL code linked into the product, unless an ADR changes the policy. Every
+  new dependency passes a license, size and security review.
 - **Documents change with the code** in the same commit: [doc protocol](docs/development/doc-protocol.md).
 - **The binding contract** for agents and contributors — invariants, critical paths, Definition of Done — is
   [AGENTS.md](AGENTS.md).

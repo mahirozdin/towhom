@@ -1,6 +1,6 @@
 # Commands
 
-> Last updated: 2026-12-03 — P0.02
+> Last updated: 2026-12-03 — P0.09
 > Source: project system ([ADR-0016](../adr/0016-project-system.md)) · Owner of: every `npm run` entry point, its verification layer and its flags
 
 The root [`package.json`](../../package.json) holds the entry points; the scripts live in `infra/scripts/`
@@ -14,7 +14,7 @@ The root [`package.json`](../../package.json) holds the entry points; the script
 | `npm run next` | — | Prints the next ready task from `TODO.md` plus its phase's acceptance/verification block (`infra/scripts/next_task.py`). |
 | `npm run docs:check` | K1 (docs change), K2 | `docs_check.py` (D0–D6: required files, links, blueprint traceability, ADR set, this table, living-doc headers, root contract) + `doc_budget.py` (root file size budget) + `next_task.py --check-budget` (`TODO.md` budget). |
 | `npm run blueprint:check` | K1 (`docs/blueprint/**` touched), K2 | Verifies `docs/blueprint/SHA256SUMS` against every frozen blueprint file (I-17). |
-| `npm run invariants:check` | K1 (always), K2 | Repository-wide scan: INV-LANG, INV-SHELL, INV-CLIENT-AI, INV-PROVIDER, INV-TERMS, INV-SECRETS, INV-NO-BODY-COLS. |
+| `npm run invariants:check` | K1 (always), K2 | Repository-wide scan: INV-LANG, INV-SHELL, INV-CLIENT-AI, INV-PROVIDER, INV-LICENSE (L1–L4), INV-SECRETS, INV-NO-BODY-COLS. |
 | `npm run ci:guard` | K1 (`.github/**` touched), K2 | Workflows run only on `[self-hosted, linux, towhom-ci]`, no hosted labels, no foreign reusable workflows, no mobile/Apple builds (E1–E4, W1). |
 | `npm run gates:test` | K1 (`infra/scripts/**` touched), K2 | Runs every `infra/scripts/test_*.py` — the proof-by-violation regression tests of the gates themselves. |
 | `npm run verify:task` | K1 | Change-driven narrow check: `npm run verify:task -- <path> [<path>…]`. Picks gates from the changed files and the narrowest component test for the given paths. |

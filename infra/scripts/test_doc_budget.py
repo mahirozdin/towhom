@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
 """doc_budget.py regresyon testi: `python3 test_doc_budget.py` (çıkış 0 = geçti)."""
 import os
 import subprocess

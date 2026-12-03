@@ -1,6 +1,6 @@
 # References
 
-> Last updated: 2026-12-03 — P0.02
+> Last updated: 2026-12-03 — P0.09
 > Source: blueprint §21 · Owner of: the external and internal reference list R1…R20
 
 Re-verify every link and policy at implementation and at launch. Links are references, not copied text.
@@ -23,7 +23,7 @@ Re-verify every link and policy at implementation and at launch. Links are refer
 - **R14** Apple App Review Guidelines — https://developer.apple.com/app-store/review/guidelines/ ; Google Play Developer Program Policy — https://support.google.com/googleplay/android-developer/answer/18265346
 - **R15** MCP specification — https://modelcontextprotocol.io/specification/ ; OWASP MCP security cheat sheet — https://cheatsheetseries.owasp.org/cheatsheets/MCP_Security_Cheat_Sheet.html
 - **R16** GLiNER2.5-Decide model card — https://huggingface.co/fastino/GLiNER2.5-Decide ; GLiNER2.5-multi-Decide — https://huggingface.co/fastino/GLiNER2.5-multi-Decide ; ONNX Runtime — https://onnxruntime.ai/docs/
-- **R17** PolyForm Shield 1.0.0 — https://polyformproject.org/licenses/shield/1.0.0 ; Sustainable Use License (published by n8n; locate and verify the canonical text before adoption)
+- **R17** PolyForm Shield 1.0.0 — https://polyformproject.org/licenses/shield/1.0.0 ; Sustainable Use License (published by n8n; locate and verify the canonical text before adoption) — *historical: the blueprint's proposed license texts, superseded by AGPL-3.0-only ([ADR-0014](../adr/0014-license-cla-dependency-policy.md)); not needed for adoption*
 - **R18** Stalwart mail server (CI reference server for IMAP/JMAP) — https://stalw.art
 - **R19** Internal: "Competitive and technology research for Blueprint v2.0", December 2026 (competitor profiles, pricing, provider constraints)
 - **R20** Internal: Blueprint v1.0, 1 December 2026 (superseded)

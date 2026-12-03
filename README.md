@@ -2,8 +2,8 @@
 
 # ToWhom
 
-One fast, AI-native email client for all of your accounts — source-available, self-hostable, and an auditable
-gateway for AI agents.
+One fast, AI-native email client for all of your accounts — open source, self-hostable, and an auditable gateway
+for AI agents.
 
 > **Status: design / pre-alpha.** This repository currently contains the product blueprint, architecture
 > documents, Architecture Decision Records (ADRs) and the task plan. There is no working software yet, and no
@@ -11,7 +11,7 @@ gateway for AI agents.
 
 ## What ToWhom is
 
-ToWhom is a planned **AI email client** that brings all of your mailboxes into one **unified inbox**. It will
+ToWhom is a planned **open-source AI email client** that brings all of your mailboxes into one **unified inbox**. It will
 connect to any provider over standard protocols — **IMAP/SMTP and JMAP** — so Gmail, Google Workspace,
 Outlook.com, Microsoft 365, iCloud Mail, Yahoo Mail and Fastmail are reached through provider presets on those
 two protocol families, alongside any other IMAP or JMAP server. A built-in decision model sorts mail into an
@@ -86,16 +86,16 @@ sign-in screen of every official app so they can connect to your own instance. N
 
 ## License
 
-ToWhom is **source-available**: the intended license is free for personal use and for an organization's own
-internal business use, with modification allowed and no commercial productization by others. The exact license
-text is not final yet (release gate G-10); until it is committed, all rights are reserved. See
-[LICENSE](LICENSE) and [docs/self-hosting/licensing.md](docs/self-hosting/licensing.md).
+ToWhom is open source under the GNU Affero General Public License v3.0 (`AGPL-3.0-only`). Copyright © 2026
+BUBIAPPS BILGI TEKNOLOJILERI ARGE LTD. STI. See [LICENSE](LICENSE) and [NOTICE](NOTICE). The name "ToWhom" and
+the logo are trademarks and are not licensed by the AGPL. Details, including what the AGPL requires when you
+offer a modified version as a network service: [docs/self-hosting/licensing.md](docs/self-hosting/licensing.md).
 
 ## Contributing
 
-Feedback on the blueprint and the documents is welcome through issues and discussions. A Contributor License
-Agreement will be required, so external pull requests cannot be merged yet. See
-[CONTRIBUTING.md](CONTRIBUTING.md).
+Feedback on the blueprint and the documents is welcome through issues and discussions. Contributions are
+accepted under `AGPL-3.0-only`; the contributor agreement question (CLA, DCO or none) is still open, so external
+pull requests cannot be merged yet. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Security
 

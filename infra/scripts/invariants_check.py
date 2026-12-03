@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
 """Repository-wide invariant scan for ToWhom (`npm run invariants:check`).
 
 Scans every file from `git ls-files -co --exclude-standard` (the whole repository, not a narrow
@@ -11,8 +12,15 @@ directory; directory walk outside git). Rules — each hit prints `RULE path:lin
   INV-CLIENT-AI    I-02  root + apps/** package.json: no client-side inference packages
   INV-PROVIDER     I-04  no Gmail REST / Microsoft Graph SDKs (any package.json, any Cargo.toml) and no
                          source file calling their API hosts
-  INV-TERMS        I-13  forbidden licensing terminology in product/repo/marketing copy
-                         (exempt: lines carrying the marker `terminology-ok`)
+  INV-LICENSE      I-13  the repository is AGPL-3.0-only (owner decision 2026-12-03):
+                         L1 root LICENSE starts with the GNU AGPL v3 header (missing = violation)
+                         L2 root package.json license == AGPL-3.0-only; any other package.json /
+                            Cargo.toml that declares a license declares exactly AGPL-3.0-only
+                         L3 SPDX header `AGPL-3.0-only` in the first 5 lines of every source file
+                            (exempt: generated, vendored/third_party, node_modules/target/dist/build,
+                            Capacitor-generated ios/android, spikes/**)
+                         L4 no stale license wording in public-facing files (exempt: lines carrying
+                            the marker `license-history-ok`; history docs are never scanned)
   INV-SECRETS      —     private-key blocks, live-token patterns, real-looking values in .env.example
   INV-NO-BODY-COLS I-06  backend/migrations/**/*.sql: no columns that persist bodies, raw MIME,
                          attachment bytes, prompts/completions or embeddings
@@ -61,12 +69,21 @@ PROVIDER_CRATES = ('google-gmail1', 'graph-rs-sdk')
 PROVIDER_HOSTS = re.compile(r'gmail\.googleapis\.com|graph\.microsoft\.com', re.I)
 SOURCE_EXT = ('.rs', '.ts', '.tsx', '.js', '.mjs', '.cjs', '.py')
 
-# ── INV-TERMS ────────────────────────────────────────────────────────────────────────────
-TERMS_RE = re.compile(r'\bopen[\s-]?source\b|\bOSS\b', re.I)
-TERMS_MARKER = 'terminology-ok'
-TERMS_ROOT_FILES = {'README.md', 'package.json', 'CONTRIBUTING.md', 'SECURITY.md', 'docs/README.md'}
-TERMS_NEVER = ('docs/blueprint/', 'docs/adr/', 'docs/reference/')
-TERMS_NEVER_FILES = {'docs/self-hosting/licensing.md'} | SELF_FILES
+# ── INV-LICENSE ──────────────────────────────────────────────────────────────────────────
+LICENSE_ID = 'AGPL-3.0-only'
+LICENSE_HEADER = ('GNU AFFERO GENERAL PUBLIC LICENSE', 'Version 3, 19 November 2007')
+LICENSE_HEAD_LINES = 3          # L1: the header must sit in the first non-empty lines
+SPDX_RE = re.compile(r'SPDX-License-Identifier:\s*([^\s*/>-][^\s*/>]*)')
+SPDX_HEAD_LINES = 5             # L3
+SPDX_EXT = ('.py', '.sh', '.rs', '.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.sql')
+SPDX_WORKFLOW_RE = re.compile(r'^\.github/workflows/[^/]+\.ya?ml$')
+EXEMPT_SEGMENTS = {'generated', 'node_modules', 'target', 'dist', 'build', 'vendor', 'third_party'}
+SPDX_EXEMPT_PREFIX = CAP_GENERATED + ('spikes/',)
+STALE_RE = re.compile(r'source[\s-]+available|fair[\s-]+code|all\s+rights\s+reserved', re.I)
+STALE_MARKER = 'license-history-ok'
+STALE_ROOT_FILES = {'README.md', 'package.json', 'CONTRIBUTING.md', 'SECURITY.md', 'NOTICE', 'docs/README.md'}
+STALE_NEVER = ('docs/blueprint/', 'docs/adr/', 'docs/reference/')
+STALE_NEVER_FILES = {'docs/self-hosting/licensing.md'} | SELF_FILES
 
 # ── INV-SECRETS ──────────────────────────────────────────────────────────────────────────
 SECRET_PATTERNS = [
@@ -223,29 +240,133 @@ def check_provider_hosts(root, files, hits):
                 hits.add('INV-PROVIDER', f, n, f'API host "{m.group(0)}" — no Gmail REST / Microsoft Graph (I-04)')
 
 
-def terms_scope(f):
-    if f in TERMS_NEVER_FILES or f.startswith(TERMS_NEVER):
+def read_head(root, rel, n):
+    """First n lines of a file regardless of its size (L1/L3 headers)."""
+    try:
+        with open(os.path.join(root, rel), 'rb') as f:
+            data = f.read(8192)
+    except OSError:
+        return None
+    if b'\0' in data:
+        return None
+    return data.decode('utf-8', errors='replace').splitlines()[:n]
+
+
+def generated_or_vendored(f):
+    return bool(set(f.split('/')[:-1]) & EXEMPT_SEGMENTS) or f.startswith(CAP_GENERATED)
+
+
+def check_license_file(root, files, hits):
+    """L1: the root LICENSE is the GNU AGPL v3 text (a missing required input is a failure)."""
+    if 'LICENSE' not in files:
+        hits.add('INV-LICENSE', 'LICENSE', 1, f'L1 license file missing — the repository is {LICENSE_ID} (I-13)')
+        return
+    text = read_text(root, 'LICENSE') or ''
+    head = [(n, l) for n, l in enumerate(text.splitlines(), 1) if l.strip()][:LICENSE_HEAD_LINES]
+    joined = ' '.join(' '.join(l.split()) for _, l in head)
+    missing = [h for h in LICENSE_HEADER if h not in joined]
+    if missing:
+        hits.add('INV-LICENSE', 'LICENSE', head[0][0] if head else 1,
+                 f'L1 license file does not start with the GNU AGPL v3 header (missing "{missing[0]}") (I-13)')
+
+
+def cargo_licenses(text):
+    """(line, key, value) for license declarations in [package] / [workspace.package]."""
+    table = ''
+    for n, line in enumerate(text.splitlines(), 1):
+        code = line.split('#', 1)[0].strip()
+        m = re.match(r'^\[\s*([^\]]+?)\s*\]$', code)
+        if m:
+            table = m.group(1).replace('"', '').replace("'", '')
+            continue
+        if table not in ('package', 'workspace.package'):
+            continue
+        m = re.match(r'^(license(?:-file)?)(\.workspace)?\s*=\s*(.*)$', code)
+        if not m:
+            continue
+        key, ws, val = m.group(1), m.group(2), m.group(3).strip()
+        if ws or re.fullmatch(r'\{\s*workspace\s*=\s*true\s*\}', val):
+            continue  # inherits the workspace license, which is checked where it is declared
+        yield n, key, val.strip('"\'')
+
+
+def check_license_manifests(root, files, hits):
+    """L2: manifests declare AGPL-3.0-only (root package.json must; others only if they declare)."""
+    if 'package.json' not in files:
+        hits.add('INV-LICENSE', 'package.json', 1, f'L2 root package.json missing — it must declare "license": "{LICENSE_ID}" (I-13)')
+    for f in files:
+        base = os.path.basename(f)
+        if base not in ('package.json', 'Cargo.toml') or generated_or_vendored(f):
+            continue
+        text = read_text(root, f) or ''
+        if base == 'package.json':
+            try:
+                pkg = json.loads(text)
+            except ValueError:
+                continue  # reported as INV-PARSE by check_manifests
+            if not isinstance(pkg, dict):
+                continue
+            if 'licenses' in pkg:
+                hits.add('INV-LICENSE', f, line_of(text, '"licenses"'),
+                         f'L2 deprecated "licenses" field — declare "license": "{LICENSE_ID}" (I-13)')
+            if f == 'package.json' and pkg.get('license') != LICENSE_ID:
+                hits.add('INV-LICENSE', f, line_of(text, '"license"'),
+                         f'L2 root manifest license is {json.dumps(pkg.get("license"))}, expected "{LICENSE_ID}" (I-13)')
+            elif f != 'package.json' and 'license' in pkg and pkg['license'] != LICENSE_ID:
+                hits.add('INV-LICENSE', f, line_of(text, '"license"'),
+                         f'L2 manifest license is {json.dumps(pkg["license"])}, expected "{LICENSE_ID}" (I-13)')
+        else:
+            for n, key, val in cargo_licenses(text):
+                if key == 'license-file' or val != LICENSE_ID:
+                    hits.add('INV-LICENSE', f, n, f'L2 crate {key} = "{val}", expected license = "{LICENSE_ID}" (I-13)')
+
+
+def spdx_scope(f):
+    if not (f.lower().endswith(SPDX_EXT) or SPDX_WORKFLOW_RE.match(f)):
         return False
-    if f in TERMS_ROOT_FILES or f.startswith(('apps/', 'infra/')):
+    return not (generated_or_vendored(f) or f.startswith(SPDX_EXEMPT_PREFIX))
+
+
+def check_spdx(root, files, hits):
+    """L3: every hand-written source file carries the SPDX header in its first lines."""
+    for f in files:
+        if not spdx_scope(f):
+            continue
+        head = read_head(root, f, SPDX_HEAD_LINES) or []
+        ids = [(n, m.group(1)) for n, l in enumerate(head, 1) for m in [SPDX_RE.search(l)] if m]
+        if not ids:
+            hits.add('INV-LICENSE', f, 1, f'L3 no "SPDX-License-Identifier: {LICENSE_ID}" in the first '
+                                          f'{SPDX_HEAD_LINES} lines (I-13)')
+        elif all(i != LICENSE_ID for _, i in ids):
+            hits.add('INV-LICENSE', f, ids[0][0], f'L3 SPDX identifier "{ids[0][1]}", expected "{LICENSE_ID}" (I-13)')
+
+
+def stale_scope(f):
+    if f in STALE_NEVER_FILES or f.startswith(STALE_NEVER):
+        return False
+    if f in STALE_ROOT_FILES:
+        return True
+    if f.startswith('apps/') and not generated_or_vendored(f):
         return True
     parts = f.split('/')[:-1]
     return 'marketing' in parts or 'store' in parts
 
 
-def check_terms(root, files, hits):
+def check_stale_wording(root, files, hits):
+    """L4: no pre-AGPL license wording in public-facing copy."""
     for f in files:
-        if not terms_scope(f):
+        if not stale_scope(f):
             continue
         text = read_text(root, f)
         if text is None:
             continue
         for n, line in enumerate(text.splitlines(), 1):
-            if TERMS_MARKER in line:
+            if STALE_MARKER in line:
                 continue
-            m = TERMS_RE.search(line)
+            m = STALE_RE.search(line)
             if m:
-                hits.add('INV-TERMS', f, n, f'"{m.group(0)}" — ToWhom is "source-available" and '
-                                            f'"self-hostable" (I-13, blueprint §15.1)')
+                hits.add('INV-LICENSE', f, n, f'L4 stale license wording "{m.group(0)}" — ToWhom is open source '
+                                              f'under {LICENSE_ID} (I-13; history: mark the line `{STALE_MARKER}`)')
 
 
 def entropy(s):
@@ -355,13 +476,16 @@ def main():
     check_lang_shell(files, hits)
     check_manifests(root, files, hits)
     check_provider_hosts(root, files, hits)
-    check_terms(root, files, hits)
+    check_license_file(root, files, hits)
+    check_license_manifests(root, files, hits)
+    check_spdx(root, files, hits)
+    check_stale_wording(root, files, hits)
     check_secrets(root, files, hits)
     n_mig = check_migrations(root, files, hits)
     if a.json:
         print(json.dumps(dict(files=len(files), migrations=n_mig, hits=hits.items), ensure_ascii=False))
         return 1 if hits.items else 0
-    rules = ['INV-LANG', 'INV-SHELL', 'INV-CLIENT-AI', 'INV-PROVIDER', 'INV-TERMS', 'INV-SECRETS',
+    rules = ['INV-LANG', 'INV-SHELL', 'INV-CLIENT-AI', 'INV-PROVIDER', 'INV-LICENSE', 'INV-SECRETS',
              'INV-NO-BODY-COLS', 'INV-PARSE']
     for r in rules:
         rh = [h for h in hits.items if h['rule'] == r]

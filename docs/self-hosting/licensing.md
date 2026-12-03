@@ -1,12 +1,81 @@
 # Licensing
 
-> Last updated: 2026-12-03 — P0.02
-> Source: blueprint §15.1 · Owner of: the project-wide license decision, license text class, terminology rule, CLA, dependency license policy, LICENSE/NOTICE/SPDX, service contract vs license gating
+> Last updated: 2026-12-03 — P0.09
+> Source: blueprint §15.1, superseded in part by owner decision 2026-12-03 ([ADR-0014](../adr/0014-license-cla-dependency-policy.md)) · Owner of: the project license (AGPL-3.0-only), copyright holder, what users may do, trademark, service contract vs license gating, LICENSE/NOTICE/SPDX, dependency license policy, contributor agreement status
 
 Enforced by invariant **I-13**. Decision record: [ADR-0014](../adr/0014-license-cla-dependency-policy.md)
-(class accepted; exact text pending gate G-10). Owner decision D-22 in the [decision log](../reference/decisions.md).
+(license accepted 2026-12-03; contributor agreement pending, remainder of gate G-10). Owner decisions in the
+[decision log](../reference/decisions.md).
 
-## License decision
+## License
+
+**[DECISION] ToWhom is open source under the GNU Affero General Public License v3.0** (SPDX `AGPL-3.0-only`).
+The license covers the entire repository: client, backend, shared code and docs.
+
+- **Copyright holder:** BUBIAPPS BILGI TEKNOLOJILERI ARGE LTD. STI.
+- Owner decision 2026-12-03; it replaces the blueprint's source-available license
+  ([historical section below](#what-the-blueprint-originally-specified-superseded-2026-12-03)).
+- The repository is public from day one ([ADR-0017](../adr/0017-brand-towhom-and-public-repository.md)); the
+  license was fixed before publication.
+
+## What you may do
+
+- Use, modify and self-host ToWhom, for personal, internal business or any other purpose.
+- Offer ToWhom as a network service or commercially, **provided you comply with the AGPL** — in particular,
+  you must offer the corresponding source of your modified version to the users of your network service.
+- The blueprint's "no commercial productization by others" no longer holds.
+
+## Trademark
+
+The trademark "ToWhom" and the logo are **not** licensed by the AGPL. The source license does not grant the
+right to use the name or logo for your own product or service.
+
+## Service contract vs license gating
+
+The official cloud's paid plans are a service contract, not license gating: a self-hosted instance has no
+feature or usage limits and does not depend on any proprietary control plane. Plans themselves are described
+in the [commercial model](../product/commercial-model.md).
+
+BUBIAPPS, as copyright holder, may grant separate commercial licenses for code it owns.
+
+## LICENSE, NOTICE and SPDX
+
+- `LICENSE` at the repository root holds the unmodified AGPL v3 text.
+- `NOTICE` holds the copyright line and third-party attributions.
+- Every source file carries `SPDX-License-Identifier: AGPL-3.0-only`.
+- Machine-checked by `invariants:check` **INV-LICENSE** (LICENSE header, manifest license field, SPDX headers,
+  no stale license wording in public-facing files).
+
+## Dependency policy
+
+Unchanged from the blueprint for now:
+
+- Only permissive or weak-copyleft dependencies: MIT, Apache-2.0, BSD, ISC, Zlib, MPL-2.0 as an unmodified
+  library.
+- No GPL, AGPL or SSPL code linked into the product.
+- Every new dependency passes license, size and security review.
+- Model weights and datasets have their own license review (see the
+  [decision engine](../architecture/decision-engine.md) for model selection).
+- The AGPL would technically permit GPLv3/AGPLv3-compatible dependencies. Relaxing the policy is an owner
+  decision that requires an ADR; until then the policy keeps the copyright holder's ability to grant separate
+  commercial licenses.
+
+## Contributor agreement
+
+- **Status: open (remainder of gate G-10).** The blueprint made a Contributor License Agreement mandatory. The
+  owner has not yet decided which contributor agreement applies under the AGPL (CLA, DCO, or inbound=outbound
+  without an agreement).
+- Until the owner decides and the text exists, the blueprint rule stays in force: **no external contribution
+  is merged.** Tracked as owner manual task M04 in `TODO.md` and in the [open items](../reference/open-items.md).
+
+## What the blueprint originally specified (superseded 2026-12-03)
+
+> Historical record of blueprint §15.1 and owner decision D-22. The license class, the proposed license texts
+> and the terminology rule below were **superseded by owner decision 2026-12-03**
+> ([ADR-0014](../adr/0014-license-cla-dependency-policy.md)) and no longer apply. The CLA rationale is kept
+> because the contributor agreement question is still open.
+
+### License decision (superseded)
 
 **[DECISION] One license for the whole project** (client, backend, shared code, docs):
 
@@ -18,36 +87,26 @@ Enforced by invariant **I-13**. Decision record: [ADR-0014](../adr/0014-license-
 
 <sub>Blueprint §15.1</sub>
 
-## License text
+### License text (superseded)
 
 - **[PROPOSED] License text:** terms of the *Sustainable Use License 1.0* class (use and modification only for
   your own internal business purposes or for non-commercial/personal use; distribution only free of charge
   for non-commercial purposes).
 - **Fallback** if that text cannot be reused cleanly: *PolyForm Shield 1.0.0* (everything allowed except
   competing with the licensor's products).
-- Blueprint wording: "The exact text is fixed before the repository becomes public (gate G-10)." Gate G-10
-  (final license text, CLA and dependency audit) is tracked in the
-  [implementation plan](../reference/implementation-plan.md) and the [open items](../reference/open-items.md).
+- Blueprint wording: "The exact text is fixed before the repository becomes public (gate G-10)."
 
 <sub>Blueprint §15.1</sub>
 
-## Current repository status
+### Terminology rule (superseded)
 
-The repository is **public from day one** by owner decision
-([ADR-0017](../adr/0017-brand-towhom-and-public-repository.md)), which deviates from the blueprint's
-"fixed before the repository becomes public" ordering. The exact license text is still pending gate G-10.
-Until the final text is committed, the `LICENSE` file carries a provisional all-rights-reserved notice.
-
-## Terminology rule
-
-- This license class is *source-available* (also called fair-code).
-- It is **not** OSI-approved open source. <!-- terminology-ok -->
-- Product, repository and marketing copy must say "source-available" and "self-hostable", never "open source". <!-- terminology-ok -->
-- The rule is machine-checked by `invariants:check` (INV-TERMS, invariant I-13).
+- The blueprint's license class was *source-available* (also called fair-code), not OSI-approved open source.
+- Product, repository and marketing copy had to say "source-available" and "self-hostable", never "open
+  source".
 
 <sub>Blueprint §15.1</sub>
 
-## Contributor License Agreement
+### Contributor License Agreement (blueprint rationale)
 
 - **A Contributor License Agreement is mandatory.**
 - Without it the owner would be bound by the same restrictions on contributed code and could not operate the
@@ -56,31 +115,15 @@ Until the final text is committed, the `LICENSE` file carries a provisional all-
 
 <sub>Blueprint §15.1</sub>
 
-## Dependency policy
+### Dependency policy and files (blueprint wording)
 
 - Only permissive or weak-copyleft dependencies that are compatible with a restrictive outbound license:
-  MIT, Apache-2.0, BSD, ISC, Zlib, MPL-2.0 as an unmodified library.
-- No GPL, AGPL or SSPL code linked into the product.
-- Every new dependency passes license, size and security review.
-- Model weights and datasets have their own license review (see the
-  [decision engine](../architecture/decision-engine.md) for model selection).
-
-<sub>Blueprint §15.1</sub>
-
-## LICENSE, NOTICE and SPDX
-
-- Single `LICENSE` file at the repository root.
-- SPDX identifiers in source headers.
-- `NOTICE` for third-party attributions.
-- The trademark is separate from the source license.
-- The owner may grant separate commercial licenses.
-
-<sub>Blueprint §15.1</sub>
-
-## Service contract vs license gating
-
-The official cloud's paid plans are a service contract, not license gating: a self-hosted instance has no
-feature or usage limits and does not depend on any proprietary control plane. Plans themselves are described
-in the [commercial model](../product/commercial-model.md).
+  MIT, Apache-2.0, BSD, ISC, Zlib, MPL-2.0 as an unmodified library. No GPL, AGPL or SSPL code linked into the
+  product. Every new dependency passes license, size and security review. Model weights and datasets have
+  their own license review.
+- Single `LICENSE` file at the repository root; SPDX identifiers in source headers; `NOTICE` for third-party
+  attributions. The trademark is separate from the source license. The owner may grant separate commercial
+  licenses.
+- The official cloud's paid plans are a service contract, not license gating.
 
 <sub>Blueprint §15.1</sub>

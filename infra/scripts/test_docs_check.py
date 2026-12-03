@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
 """docs_check.py regression test (proof by violation): `python3 test_docs_check.py` (exit 0 = passed).
 
 Builds a tiny fake repo (git-initialised, untracked files count), asserts it is clean, then injects

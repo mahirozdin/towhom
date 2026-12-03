@@ -1,6 +1,6 @@
 # Vision and scope
 
-> Last updated: 2026-12-03 — P0.02
+> Last updated: 2026-12-03 — P0.09
 > Source: blueprint header block, §0.2 (removed list), §1.1–§1.6, final product principle · Owner of: what ToWhom is, who it is for, what the MVP contains and what it deliberately does not
 
 ## Document status
@@ -18,7 +18,7 @@
 
 ## Product thesis
 
-**[DECISION] Positioning:** *One fast, AI-native email client for all of your accounts — source-available, self-hostable, and an auditable gateway for AI agents.* ([D-01](../reference/decisions.md))
+**[DECISION] Positioning:** *One fast, AI-native email client for all of your accounts — open source, self-hostable, and an auditable gateway for AI agents.* ([D-01](../reference/decisions.md); "open source" replaces the blueprint's "source-available" since the owner chose AGPL-3.0-only — [ADR-0014](../adr/0014-license-cla-dependency-policy.md))
 
 Email is a deliberate, formal, asynchronous medium. Subject, salutation, To/CC/BCC, threads, attachments, archive, working hours, the freedom not to answer immediately and universal interoperability are preserved. There are no chat bubbles, typing indicators, online presence or forced read receipts. ToWhom gives humans and AI agents email capability; it does not take over their general-purpose work.
 
@@ -26,7 +26,7 @@ Email is a deliberate, formal, asynchronous medium. Subject, salutation, To/CC/B
 
 From the December 2026 competitive research ([R19](../reference/references.md)):
 
-- Premium AI clients (Superhuman, Shortwave) support only Gmail and Microsoft 365 and exclude generic IMAP. Notion Mail shut down (22 Sep 2026); Zero/0.email pivoted to an assistant (Orchid). No mature product combines *all providers + AI + self-hosting + public source*.
+- Premium AI clients (Superhuman, Shortwave) support only Gmail and Microsoft 365 and exclude generic IMAP. Notion Mail shut down (22 Sep 2026); Zero/0.email pivoted to an assistant (Orchid). No mature product combines *all providers + AI + self-hosting + open source*.
 - Platform owners (Gmail AI Inbox, Outlook Copilot) made summaries, drafting and prioritization free and default inside their own clients. Differentiation is therefore not "AI writes a summary" but: the same trustworthy triage across every account, user-owned data, explainable importance, and a policy-controlled agent gateway.
 - Every commercially successful cross-platform client in the research (Superhuman, Shortwave, Missive, Front, Spark desktop) uses web technology for the UI because an email client must render HTML anyway.
 

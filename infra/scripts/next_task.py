@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
 """Sıradaki işi TODO.md'den makineyle seçer (blueprint-system, workflow düzeni).
 
 Neden script: seçim kuralı sohbette yaşarsa bir compact'ta kaybolur; her turda TODO.md'nin

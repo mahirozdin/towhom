@@ -1,6 +1,6 @@
 # Engineering conventions
 
-> Last updated: 2026-12-03 — P0.02
+> Last updated: 2026-12-03 — P0.09
 > Source: blueprint §0.2 (document/ADR/language/quoting rules), §18.1, §18.2, §18.4 · Owner of: document rules, monorepo layout, engineering workflow and the feature Definition of Done
 
 ## Document rules
@@ -30,7 +30,7 @@
 ```text
 towhom/
   README.md
-  LICENSE  NOTICE  CLA.md
+  LICENSE  NOTICE  CLA.md          # LICENSE = AGPL-3.0-only text; CLA.md only if the owner picks a CLA (M04)
   docs/
     adr/  architecture/  security/  api/  self-hosting/  benchmarks/
   apps/

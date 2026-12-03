@@ -23,7 +23,8 @@ evolves, nobody could tell an original decision from a later change. So:
 | Blueprint | Repository | Record |
 |---|---|---|
 | Working codename "Email Client", brand TBD | Product name **ToWhom** | [ADR-0017](../adr/0017-brand-towhom-and-public-repository.md) |
-| Repository private until the license text is fixed (G-10) | Public from day one with a provisional notice | [ADR-0017](../adr/0017-brand-towhom-and-public-repository.md) |
+| One source-available license (D-22), never called "open source" | **AGPL-3.0-only**, open source; copyright BUBIAPPS BILGI TEKNOLOJILERI ARGE LTD. STI. | [ADR-0014](../adr/0014-license-cla-dependency-policy.md) |
+| Repository private until the license text is fixed (G-10) | Public from day one; the license was fixed before publication | [ADR-0017](../adr/0017-brand-towhom-and-public-repository.md) |
 | `docs/BLUEPRINT.md`, repository root `email-client/` | `docs/blueprint/` (frozen + checksum), root `towhom/` | [ADR-0016](../adr/0016-project-system.md) |
 | Phases P0–P8 | `TODO.md` phases P0–P19 (finer split, same order) | [implementation plan](../reference/implementation-plan.md) |
 | Mandatory CI with a build matrix including mobile and desktop builds | Local K2 merge gate; self-hosted, manually dispatched CI | [ADR-0018](../adr/0018-ci-self-hosted-manual-local-merge-gate.md) |

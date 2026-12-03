@@ -1,6 +1,6 @@
 # ToWhom architecture
 
-> Last updated: 2026-12-03 — P0.02 · Not auto-loaded by agents; read it before touching a module boundary.
+> Last updated: 2026-12-03 — P0.09 · Not auto-loaded by agents; read it before touching a module boundary.
 > Binding sources: [`AGENTS.md`](AGENTS.md) (invariants), [ADRs](docs/adr/README.md), the frozen
 > [blueprint](docs/blueprint/email-client-blueprint-v2.0.md).
 
@@ -31,7 +31,7 @@ connection. Detail: [architecture overview](docs/architecture/overview.md).
 | MUST keep provider credentials and BYOK keys only in the envelope-encrypted vault, decrypted only in connection-manager memory. MUST NOT log them or put them on the client. | I-10 |
 | MUST share one service layer, one authorization and one quota system across UI, REST and MCP. | I-11 |
 | MUST require a backend account. With a custom server address MUST NOT call official auth, billing or telemetry. | I-12 |
-| MUST say "source-available"/"self-hostable"; MUST NOT call ToWhom open source; no GPL/AGPL/SSPL dependencies; no merge without CLA. | I-13 | <!-- terminology-ok -->
+| MUST license everything AGPL-3.0-only (unmodified AGPL text in `LICENSE`, SPDX header in every source file); MUST NOT link GPL/AGPL/SSPL dependencies unless an ADR changes the policy; MUST NOT merge an external contribution before the CLA decision. | I-13 |
 | MUST localize every user-facing string in English and Turkish; MUST NOT hard-code UI strings. | I-14 |
 | MUST NOT train or fine-tune a global model on user mail; telemetry is opt-in and never contains body, subject or sender. | I-15 |
 | MUST treat `contracts/openapi.yaml` as source of truth; MUST NOT hand-edit generated clients. | I-16 |
@@ -108,10 +108,10 @@ Detail: [client architecture](docs/architecture/client.md), [conventions](docs/d
 | [0011](docs/adr/0011-api-contracts-scopes-approvals.md) | API contracts, scopes, event schemas, approval and automation safety | Accepted |
 | [0012](docs/adr/0012-billing-credits-entitlements.md) | Billing, credits and plan entitlements | Accepted (contract); numbers TBD |
 | [0013](docs/adr/0013-self-hosted-push-relay-custom-server.md) | Custom server address and self-hosted push relay | Accepted (custom server); relay pending G-07 |
-| [0014](docs/adr/0014-license-cla-dependency-policy.md) | Project license, CLA, dependency policy | Accepted (class); exact text pending G-10 |
+| [0014](docs/adr/0014-license-cla-dependency-policy.md) | Project license, CLA, dependency policy | Accepted (owner, 2026-12-03): AGPL-3.0-only; CLA decision pending (G-10 remainder) |
 | [0015](docs/adr/0015-retention-deletion-backup-region.md) | Metadata retention, deletion, backup, data region | Proposed defaults |
 | [0016](docs/adr/0016-project-system.md) | Project system: layered verification, phase workflow, root budget, docs layout | Accepted |
-| [0017](docs/adr/0017-brand-towhom-and-public-repository.md) | Brand "ToWhom" and public repository from day one | Accepted (owner, 2026-12-03) |
+| [0017](docs/adr/0017-brand-towhom-and-public-repository.md) | Brand "ToWhom" and public repository from day one | Accepted (owner, 2026-12-03); public under AGPL-3.0-only |
 | [0018](docs/adr/0018-ci-self-hosted-manual-local-merge-gate.md) | CI: self-hosted, manual dispatch; local K2 is the merge gate | Accepted (owner standing rule) |
 | [0019](docs/adr/0019-virtual-boxes-never-mutate-provider.md) | Virtual boxes never mutate provider state | Accepted |
 
@@ -122,7 +122,9 @@ Full list with status tags: [open items](docs/reference/open-items.md). Gates: [
 | Decision | Gate / owner | Default until resolved |
 |---|---|---|
 | .com domain and trademark (name resolved: ToWhom, ADR-0017) | Owner | No domain purchase by anyone but the owner |
-| Exact license text and CLA wording | G-10, ADR-0014 | Provisional all-rights-reserved `LICENSE`, repo public (ADR-0017) |
+| Project license | Resolved 2026-12-03: AGPL-3.0-only (ADR-0014) | — |
+| Contributor agreement under AGPL (CLA / DCO / none) | G-10 remainder, owner (M04), ADR-0014 | No external contribution merged |
+| Relaxing the dependency policy (GPLv3/AGPLv3-compatible deps) | Owner decision + ADR (ADR-0014) | Permissive/weak-copyleft only |
 | Plan entitlements (Free 2 mailboxes, 3 custom boxes; Pro unlimited with soft cap; annual −20%; 7-day AI trial) | Owner | As proposed, config-driven |
 | Exact prices, store price tiers, payment vendor | Owner | ~12 / ~25 USD; re-verify competitor pricing |
 | Managed AI credits, rate limits, fair use | Owner | Configurable; no invented entitlement |

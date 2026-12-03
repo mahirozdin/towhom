@@ -71,6 +71,7 @@
 - [x] **P0.06 — TODO.md and first full verification.** This file passes `next --check-budget`/`--summary`; first `verify:batch` result in `RUNLOG.md`.
 - [ ] ⏸M01 **P0.07 — First CI run on the self-hosted runner.** Dispatch `ci.yml` manually once the runner exists; record PASS/FAIL or NOT RUN + reason (I-18).
 - [ ] ⏸M02 **P0.08 — Publish the repository.** Push to `github.com/mahirozdin/towhom` (ADR-0017); verify M02 settings via `gh api`, record result.
+- [x] **P0.09 — Apply AGPL-3.0 license decision.** LICENSE, NOTICE, SPDX headers, INV-LICENSE gate, docs/ADR-0014 wording; prove the gate red once.
 
 ### Kabul kriterleri
 - All gates green, each shown red once; traceability matrix has no unplaced line.
@@ -177,8 +178,8 @@ P7–P9 use the chosen crates, model, runtime.
 - [ ] **P3.03 — G-09 store review and signing dry run.** Store policy checklist; local signing scripts for five packaged targets with unsigned mode, never CI (I-18).
 - [ ] ⏸M07,M08,M09 **P3.04 — G-09 signed builds.** Notarized macOS + iOS archive on the Mac mini, signed AAB, signed Windows installer; G-09 verdict in ADR-0001.
 - [ ] **P3.05 — G-10 dependency audit tool.** `tools/license-audit` (npm + cargo) per §15.1 allow/deny list; prove with a deliberate GPL dependency.
-- [ ] **P3.06 — G-10 license comparison.** Sustainable Use class vs PolyForm Shield 1.0.0 vs §15.1 terms, CLA options; recommendation in ADR-0014 for M04.
-- [ ] ⏸M04 **P3.07 — G-10 apply license.** `LICENSE`, `NOTICE`, `CLA.md`, SPDX header check in `invariants:check`; G-10 verdict in ADR-0014.
+- [ ] **P3.06 — G-10 contributor agreement options.** CLA vs DCO vs none under AGPL-3.0-only; consequences for separate commercial licensing; recommendation in ADR-0014 for M04.
+- [ ] ⏸M04 **P3.07 — G-10 apply contributor agreement.** `CLA.md` or DCO check, CONTRIBUTING update, G-10 verdict in ADR-0014.
 - [ ] **P3.08 — Feasibility exit.** All G-01…G-10 ADRs carry pass, fail + fallback or "pending M.."; gate table in `docs/reference/implementation-plan.md` updated.
 
 ### Kabul kriterleri
@@ -217,7 +218,7 @@ Foundation starts on the decided stack.
 - [ ] ⛓P4.06 **P4.07 — Contract drift gate (I-16).** Regenerate-and-diff in K2; prove a hand edit of generated code fails it. Kritik yol.
 - [ ] **P4.08 — i18n scaffolding (I-14).** EN/TR catalogues, lint against literal UI strings, key-parity gate; prove with a missing TR key and a literal JSX string.
 - [ ] **P4.09 — Design tokens (§3.1).** Themes, contrast, type scale, density, 8-pt spacing, one accent, semantic colours, 100–200 ms motion + reduced motion; snapshots.
-- [ ] **P4.10 — License and supply-chain gates (I-13).** License audit, INV-TERMS, frozen lockfiles, secret/vuln scans, bundle budget (§16.1); each proven red once.
+- [ ] **P4.10 — License and supply-chain gates (I-13).** License audit, INV-LICENSE, frozen lockfiles, secret/vuln scans, bundle budget (§16.1); each proven red once.
 - [ ] **P4.11 — Architecture gates (I-05, I-11).** `decision-engine` ↛ `ai-gateway`; REST/MCP only via service layer; features ↛ network/DB; each proven red once.
 - [ ] **P4.12 — Bootstrap and CI jobs.** extend `infra/scripts/bootstrap.sh` (deps, Postgres + Stalwart, `.env` template, idempotent) + real `ci.yml` jobs; `ci:guard` green.
 
@@ -747,7 +748,7 @@ P18 when yayın blokajları are clear.
 - [ ] ⏸M03,M21 **P18.02 — Status, docs, support.** Aggregate status page, user/self-host/API/MCP docs, disclosure policy before production, owner-approved support model; no unverified SLA.
 - [ ] ⏸M07,M08,M09,M19 **P18.03 — Signed releases and store submissions (E20).** Six surfaces from one client build; disclosures, signing, notarization, approvals recorded.
 - [ ] ⏸M14 **P18.04 — Legal texts.** Privacy policy and terms in app, web and store listings with consent versions.
-- [ ] ⏸M11,M16 **P18.05 — GA gate.** Staged rollout per surface, monitoring live, rollback ready, all yayın blokajları clear incl. terminology scan.
+- [ ] ⏸M11,M16 **P18.05 — GA gate.** Staged rollout per surface, monitoring live, rollback ready, all yayın blokajları clear incl. INV-LICENSE.
 
 ### Kabul kriterleri
 - Blueprint P8 exit gate: store approvals, production monitoring, rollback ready.
@@ -806,10 +807,10 @@ Scope creep into MVP.
 
 | # | İş | Neden gerekli | Bloke ettiği | Durum |
 |---|---|---|---|---|
-| M01 | Self-hosted runner, labels `self-hosted, linux, towhom-ci` (location: owner; default this machine) | K3 CI (ADR-0018) | P0.07 | OPEN |
-| M02 | GitHub: create public `mahirozdin/towhom`, topics/description, Actions budget $0 + stop at limit, CodeQL default setup / Copilot review off, fork-PR approval required, branch protection | Public repo (ADR-0017) | P0.08 | OPEN |
+| M01 | Self-hosted runner, labels `self-hosted, linux, towhom-ci` (location decided: this development machine) | K3 CI (ADR-0018) | P0.07 | OPEN |
+| M02 | GitHub: repo `mahirozdin/towhom` is created and pushed by the agent (public, AGPL); owner-only remainder: Actions budget $0 + stop at limit, CodeQL default setup / Copilot review off, fork-PR approval required, branch protection | Public repo (ADR-0017) | P0.08 | OPEN |
 | M03 | Domain and trademark for "ToWhom" (D-03) | Web origin, redirects, security contact | P18.01, P18.02 | OPEN |
-| M04 | Exact license text (Sustainable Use class vs PolyForm Shield 1.0.0) + CLA wording (G-10) | License files, contributions | P3.07 | OPEN |
+| M04 | Contributor agreement decision under AGPL-3.0-only (CLA / DCO / none) and wording (G-10 remainder) | External contributions | P3.07 | OPEN |
 | M05 | Microsoft Entra multi-tenant app registration; publisher verification decision (G-08) | Microsoft presets | P2.04, P3.01, P8.12 | OPEN |
 | M06 | Sandbox mail accounts: Gmail (app password), Workspace, Outlook.com, Microsoft 365, iCloud, Yahoo, Fastmail | Live contract tests (G-05, E02) | P2.04, P8.12 | OPEN |
 | M07 | Apple Developer account, bundle IDs, APNs key, notarization credentials | iOS/macOS signing, APNs, StoreKit | P2.10, P3.04, P15.05, P18.03 | OPEN |
@@ -847,10 +848,10 @@ Scope creep into MVP.
 - E01–E20 not passed and not explicitly approved as exceptions.
 - An open critical vulnerability, or no penetration test.
 - English or Turkish quality targets not met (E12).
-- License text or CLA not final (G-10).
+- Contributor agreement decision not final (G-10 remainder).
 - Any open row in the Manuel doğrulama kuyruğu.
 - Restore-with-purge drill not done.
-- Wording that breaks the terminology rule (source-available, self-hostable). <!-- terminology-ok -->
+- `INV-LICENSE` red (license file, SPDX headers, stale license wording).
 
 ## Run Log
 

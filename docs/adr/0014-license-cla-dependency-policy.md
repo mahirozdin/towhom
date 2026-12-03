@@ -1,74 +1,99 @@
 # ADR-0014: Project license, CLA, dependency policy
 
-- **Status:** Accepted (class); exact text pending G-10
+- **Status:** Accepted (owner, 2026-12-03) — license AGPL-3.0-only; CLA decision pending (remainder of G-10)
 - **Date:** 2026-12-03
-- **Sources:** blueprint §15.1, §0.3, §10.2, §14.1, §18.1, §19.1 (G-10), §20.2, §20.3, §21 (R17), §19.3 (ADR-014); owner decision D-22
+- **Sources:** owner decision 2026-12-03; supersedes blueprint D-22, §15.1 (license class, proposed texts,
+  terminology rule), the word "source-available" in D-01/§1.1, the §20.2 row "Exact license text" and the
+  §20.3 source-available risk row; still follows blueprint §15.1 (CLA, dependency policy), §0.3, §10.2,
+  §14.1, §18.1, §19.1 (G-10), §21 (R17), §19.3 (ADR-014)
 - **Invariants:** I-13
 
 ## Context
 
-- The owner wants public source that individuals and organizations can use and self-host for free, while the
-  owner alone may run the paid official cloud and grant commercial licenses (D-22,
-  [licensing](../self-hosting/licensing.md), blueprint §15.1).
-- v1.0 used Apache-2.0 for the client and AGPL-3.0 for the backend; v2.0 replaces this with one
-  project-wide license (blueprint §0.3).
-- A restrictive outbound license is incompatible with GPL-family code and with contributions accepted under
-  the same restrictions; model weights and datasets carry their own licenses (blueprint §10.2).
+- The blueprint (owner decision D-22, §15.1) chose one project-wide *source-available* license: public source,
+  free for personal use and for organizations' own internal use, modification allowed, **no commercial
+  productization by others**. Proposed texts were the Sustainable Use License 1.0 class with PolyForm Shield
+  1.0.0 as fallback; copy had to say "source-available", never "open source"; a CLA was mandatory; the exact
+  text was gate G-10 and the repository was to stay private until it was fixed. The full original wording is
+  kept in [licensing](../self-hosting/licensing.md#what-the-blueprint-originally-specified-superseded-2026-12-03).
+- v1.0 used Apache-2.0 for the client and AGPL-3.0 for the backend; v2.0 replaced this with one project-wide
+  license (blueprint §0.3).
+- The repository is public from day one ([ADR-0017](0017-brand-towhom-and-public-repository.md)).
+- On 2026-12-03 the owner replaced the source-available license with the GNU Affero General Public License
+  v3.0 for the entire repository. This resolves the license part of gate G-10; the CLA part remains open.
+- Model weights and datasets carry their own licenses (blueprint §10.2).
 
 ## Decision
 
 Detail: [licensing](../self-hosting/licensing.md).
 
-- **[DECISION] One license for the whole project** (client, backend, shared code, docs): source is public; use
-  is free for individuals and for organizations' own internal use; modification is allowed; commercial
-  productization by others is not allowed (no selling the software, no paid hosting or managed service built on
-  it, no embedding it in a commercial offering).
-- **[PROPOSED] License text:** terms of the *Sustainable Use License 1.0* class; fallback *PolyForm Shield
-  1.0.0* if that text cannot be reused cleanly. The exact text is fixed by gate G-10.
-- **Terminology:** the class is *source-available* (fair-code); it is not OSI-approved open source. <!-- terminology-ok -->
-  Product, repository and marketing copy say "source-available" and "self-hostable" (I-13).
-- **CLA mandatory.** No external contribution is merged without a signed CLA.
-- **[DESIGN] Dependency policy:** only permissive or weak-copyleft dependencies compatible with a restrictive
-  outbound license (MIT, Apache-2.0, BSD, ISC, Zlib, MPL-2.0 as an unmodified library). No GPL, AGPL or SSPL
-  code linked into the product. Every new dependency passes license, size and security review. Model weights
-  and datasets have their own license review; decision-model weights need redistribution rights compatible
-  with the project license ([ADR-0008](0008-decision-model.md)).
-- **Files.** Single `LICENSE` at the repository root, SPDX identifiers in source headers, `NOTICE` for
-  third-party attributions. The trademark is separate from the source license; the owner may grant separate
-  commercial licenses.
-- **No license gating.** Paid official-cloud plans are a service contract; a self-hosted instance has no
-  feature or usage limits and depends on no proprietary control plane
-  ([ADR-0012](0012-billing-credits-entitlements.md)).
-- **Repository visibility** before G-10 closes is governed by
-  [ADR-0017](0017-brand-towhom-and-public-repository.md) (public from day one with a provisional notice).
+- **[DECISION] One license for the whole repository** (client, backend, shared code, docs): **GNU Affero
+  General Public License v3.0, SPDX `AGPL-3.0-only`.** Copyright holder: **BUBIAPPS BILGI TEKNOLOJILERI ARGE
+  LTD. STI.**
+- **Open source.** Because of this license ToWhom is described as **open source** everywhere; the blueprint's
+  "say source-available, never open source" rule is withdrawn. Positioning sentence: *One fast, AI-native
+  email client for all of your accounts — open source, self-hostable, and an auditable gateway for AI agents.*
+- **Files.** `LICENSE` holds the unmodified AGPL v3 text; `NOTICE` holds the copyright line and third-party
+  attributions; every source file carries `SPDX-License-Identifier: AGPL-3.0-only`.
+- **What others may do.** Anyone may use, modify, self-host and also offer ToWhom as a network service or
+  commercially, **provided they comply with the AGPL** — in particular, offering the corresponding source of
+  their modified version to the users of the network service. The blueprint's "no commercial productization
+  by others" no longer holds.
+- **Unchanged.** The trademark "ToWhom" and the logo are not licensed by the AGPL. Paid official-cloud plans
+  are a service contract, not license gating: a self-hosted instance has no feature or usage limits and
+  depends on no proprietary control plane ([ADR-0012](0012-billing-credits-entitlements.md)). BUBIAPPS, as
+  copyright holder, may grant separate commercial licenses for code it owns.
+- **CLA — open (remainder of G-10).** The blueprint made a Contributor License Agreement mandatory. The owner
+  has not revisited this under the AGPL. Until the owner decides (CLA vs DCO vs inbound=outbound without an
+  agreement) and the text exists, the blueprint rule stays in force: **no external contribution is merged.**
+  This is an open item (`TODO.md` M04), not a decision.
+- **[DESIGN] Dependency policy — unchanged for now:** only permissive or weak-copyleft dependencies (MIT,
+  Apache-2.0, BSD, ISC, Zlib, MPL-2.0 as an unmodified library). No GPL, AGPL or SSPL code linked into the
+  product. Every new dependency passes license, size and security review. Model weights and datasets have
+  their own license review; decision-model weights need redistribution rights compatible with the project
+  license ([ADR-0008](0008-decision-model.md)).
+  - The AGPL would technically permit GPLv3/AGPLv3-compatible dependencies. Relaxing the policy is an owner
+    decision that requires an ADR; until then the policy keeps the copyright holder's ability to grant
+    separate commercial licenses.
+- **Repository visibility.** Public from day one ([ADR-0017](0017-brand-towhom-and-public-repository.md));
+  the license was fixed before publication, so no provisional notice exists.
 
-### Pending evidence (G-10)
+### Pending (G-10 remainder)
 
 | Field | Content |
 |---|---|
-| Question | Final license text, CLA and dependency audit |
-| Evidence required | Canonical Sustainable Use License text located and verified (R17) and reusable cleanly, or PolyForm Shield 1.0.0 chosen; CLA wording; a dependency license audit with no GPL/AGPL/SSPL linkage |
-| Blueprint fallback | "— (blocks making the repository public)"; replaced for visibility by ADR-0017: provisional all-rights-reserved `LICENSE` until this gate closes |
+| Question | Contributor agreement under AGPL-3.0-only (CLA / DCO / none) and its wording; dependency license audit |
+| Evidence required | Owner decision and text for the contributor agreement (`TODO.md` M04, P3.06–P3.07); a dependency license audit (`tools/license-audit`, P3.05) with no GPL/AGPL/SSPL linkage |
+| Resolved | License text: AGPL-3.0-only, owner decision 2026-12-03 (this ADR) |
 | Result | Not yet run |
 
 ## Alternatives
 
-- **v1.0 split license (client Apache-2.0, backend AGPL-3.0)** — superseded by D-22.
-- **An OSI-approved license** — rejected: it would allow commercial productization by others.
-- **No CLA** — rejected: the owner would be bound by the same restrictions on contributed code and could not
-  operate the paid official cloud or grant commercial licenses.
+- **v1.0 split license (client Apache-2.0, backend AGPL-3.0)** — superseded by the blueprint's single-license
+  decision (D-22) and now by this ADR's single AGPL-3.0-only license.
+- **The blueprint's source-available class** (Sustainable Use License 1.0 class; fallback PolyForm Shield
+  1.0.0) — rejected by the owner on 2026-12-03 in favour of an OSI-approved copyleft license that lets ToWhom
+  be called open source.
 
 ## Consequences
 
-- A source-available license reduces community adoption and blocks GPL-family dependencies (Medium risk,
-  [risks](../reference/risks.md)); candidate crates and packages must pass the license check at feasibility.
-- The CLA adds friction for outside contributors.
-- Until G-10 closes, third parties have no usage rights ([ADR-0017](0017-brand-towhom-and-public-repository.md)).
+- Third parties may host ToWhom commercially or offer it as a network service, as long as they meet the AGPL
+  obligations (corresponding source of modified versions offered to network users). The blueprint's "no
+  commercial productization by others" no longer holds.
+- ToWhom can be described and discovered as an open-source email client; product, repository and marketing
+  copy say "open source" and "self-hostable".
+- The blueprint risk row "source-available license reduces community adoption and blocks GPL-family
+  dependencies" no longer applies as written ([risks](../reference/risks.md)); GPL-family dependencies stay
+  excluded by policy, not by license incompatibility.
+- No external contribution can be merged until the contributor agreement decision is made and its text exists.
+- Candidate crates and packages must still pass the license check at feasibility.
 
 ## Enforcement
 
-- `invariants:check` **INV-TERMS** blocks "open source" wording for ToWhom (marker-based exceptions only). <!-- terminology-ok -->
-- License audit gate (dependency license allowlist across npm and Cargo lockfiles) wired in `TODO.md` P4
-  (Foundation gate wiring); part of `verify:batch`.
-- G-10 task in `TODO.md` P3 fills the evidence table above and replaces the provisional `LICENSE`.
-- CLA check before merging external contributions: `CONTRIBUTING.md` and owner review (K4).
+- `invariants:check` **INV-LICENSE**: `LICENSE` header is the AGPL v3 text, the manifest license field is
+  `AGPL-3.0-only`, source files carry the SPDX header, and stale wording ("source-available", "fair-code",
+  "all rights reserved") does not reappear in public-facing files.
+- License audit gate (dependency license allowlist across npm and Cargo lockfiles): tool in `TODO.md` P3.05,
+  wired into `verify:batch` in P4.10.
+- Contributor agreement: open owner manual task M04 (`TODO.md`); until it is done, no external pull request is
+  merged (`CONTRIBUTING.md`, owner review K4).

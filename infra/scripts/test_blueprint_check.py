@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
 """blueprint_check.py regression test (proof by violation): `python3 test_blueprint_check.py`.
 
 Clean fixture passes; each violation (edited blueprint, deleted blueprint, unlisted frozen file,

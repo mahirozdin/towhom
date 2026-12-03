@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
 """Her oturumda/her ajanda okunan dosyaların boyut kapısı + büyüyen dosyaların rotasyonu
 (blueprint-system v3).
 

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
 """next_task.py için küçük regresyon testi: `python3 test_next_task.py` (çıkış 0 = geçti).
 
 Senaryo (2026-10 P9 vakası): P2'nin kalanı yalnız manuel işe (⏸ ya da ⛓ zinciriyle) bağlı;

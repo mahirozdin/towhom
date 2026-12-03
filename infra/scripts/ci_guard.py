@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
 """GitHub Actions dakika kapısı (blueprint-system v3).
 
 Kural (kullanıcı kararı 2026-10-18): CI ve deploy yalnız self-hosted runner'larda koşar; GitHub-hosted

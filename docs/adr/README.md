@@ -1,6 +1,6 @@
 # Architecture Decision Records
 
-> Last updated: 2026-12-03 — P0.02
+> Last updated: 2026-12-03 — P0.09
 > Source: blueprint §19.3, §0.2 · Owner of: the ADR index and how to add an ADR
 
 An ADR records a binding architectural decision for ToWhom, or a deviation from the frozen
@@ -25,10 +25,10 @@ needs an ADR. The same table (without summaries) appears in [`ARCHITECTURE.md`](
 | 0011 | [API contracts, scopes, event schemas, approval and automation safety](0011-api-contracts-scopes-approvals.md) | Accepted | OpenAPI first; one service layer for UI/REST/MCP; draft-only MVP with per-action approval | — |
 | 0012 | [Billing, credits and plan entitlements](0012-billing-credits-entitlements.md) | Accepted (contract); numbers TBD | Server-side entitlements, append-only credit ledger, free classifier and BYOK | — (numbers in [open items](../reference/open-items.md)) |
 | 0013 | [Custom server address and self-hosted push relay](0013-self-hosted-push-relay-custom-server.md) | Accepted (custom server); relay pending G-07 | Custom address isolates all traffic; mobile push for self-hosted pending relay gate | G-07 |
-| 0014 | [Project license, CLA, dependency policy](0014-license-cla-dependency-policy.md) | Accepted (class); exact text pending G-10 | One source-available license, mandatory CLA, permissive/weak-copyleft dependencies only | G-10 |
+| 0014 | [Project license, CLA, dependency policy](0014-license-cla-dependency-policy.md) | Accepted (owner, 2026-12-03): AGPL-3.0-only; CLA decision pending | Whole repository open source under AGPL-3.0-only; no external merge before the contributor agreement decision; permissive/weak-copyleft dependencies only | G-10 (CLA remainder) |
 | 0015 | [Metadata retention, deletion, backup, data region](0015-retention-deletion-backup-region.md) | Proposed defaults | No content persisted; config-driven retention; single EU region proposed | — (owner confirmation) |
 | 0016 | [Project system: layered verification, phase workflow, root budget, docs layout](0016-project-system.md) | Accepted | blueprint-system v3: small root, K1–K4, phase chains; records layout deviations | — |
-| 0017 | [Brand "ToWhom" and public repository from day one](0017-brand-towhom-and-public-repository.md) | Accepted (owner, 2026-12-03) | Name is ToWhom; repo public before G-10 with provisional all-rights-reserved `LICENSE` | — |
+| 0017 | [Brand "ToWhom" and public repository from day one](0017-brand-towhom-and-public-repository.md) | Accepted (owner, 2026-12-03) | Name is ToWhom; repository public from day one under AGPL-3.0-only, license fixed before publication | — |
 | 0018 | [CI: self-hosted, manual dispatch; local K2 is the merge gate](0018-ci-self-hosted-manual-local-merge-gate.md) | Accepted (owner standing rule) | Self-hosted runners only, `workflow_dispatch`; "CI gates" run inside `verify:batch` | — |
 | 0019 | [Virtual boxes never mutate provider state](0019-virtual-boxes-never-mutate-provider.md) | Accepted | Classification, boxes, Screener and snooze are views; provider changes only on explicit action | — |
 

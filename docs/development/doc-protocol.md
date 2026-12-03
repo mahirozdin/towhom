@@ -1,6 +1,6 @@
 # Documentation protocol
 
-> Last updated: 2026-12-03 — P0.02
+> Last updated: 2026-12-03 — P0.09
 > Source: project system ([ADR-0016](../adr/0016-project-system.md)), blueprint §0.2, §15.1, §18.1, §18.4 · Owner of: which files must change in the same commit as each kind of change
 
 A task is not done until the documents that describe what it changed are updated **in the same commit**
@@ -45,7 +45,7 @@ file in its row. `npm run docs:check` is part of K1 for any Markdown change.
 - **Point to code, do not copy it.** Docs describe decisions, contracts and flows and link to the source;
   copied code in a doc is the fastest drift source. Contract drafts (schemas, examples) stay until code owns them.
 - **No invention.** No benchmark, price or provider policy is presented as measured or verified; keep
-  `[TARGET]`, `~` and `TBD` until evidence exists. Terminology follows [licensing](../self-hosting/licensing.md#terminology-rule).
+  `[TARGET]`, `~` and `TBD` until evidence exists. License wording follows [licensing](../self-hosting/licensing.md#license) (open source, AGPL-3.0-only).
 - **Never edit the frozen blueprint** (I-17); a deviation is an ADR.
 - **Drift twice → automate.** The first time a document drifts from its source it is fixed by hand; the second
   time the same drift repeats, it becomes a check in `infra/scripts/docs_check.py` (with a test).

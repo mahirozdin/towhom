@@ -1,6 +1,6 @@
 # Verification
 
-> Last updated: 2026-12-03 — P0.02
+> Last updated: 2026-12-03 — P0.09
 > Source: project system ([ADR-0016](../adr/0016-project-system.md), [ADR-0018](../adr/0018-ci-self-hosted-manual-local-merge-gate.md)) · Owner of: verification layers K1–K4, the merge gate, the run test and the status of every machine-enforced gate
 
 A rule that only a document states is a wish; a gate enforces it. Every invariant in [AGENTS.md](../../AGENTS.md)
@@ -101,7 +101,7 @@ fail is not a check until you have seen it fail (a test runner that finds no con
 | INV-SHELL | I-01 no UI feature code in `apps/shell-*` | `invariants:check` | `test_invariants_check.py` | wired |
 | INV-CLIENT-AI | I-02 no client-side inference packages | `invariants:check` | `test_invariants_check.py` | wired |
 | INV-PROVIDER | I-04 no Gmail REST / Microsoft Graph SDKs or API hosts | `invariants:check` | `test_invariants_check.py` | wired |
-| INV-TERMS | I-13 licensing terminology ("source-available", "self-hostable") | `invariants:check` | `test_invariants_check.py` | wired |
+| INV-LICENSE | I-13 open source under AGPL-3.0-only: L1 root `LICENSE` is the GNU AGPL v3 text · L2 manifests declare `AGPL-3.0-only` · L3 SPDX header in every hand-written source file (generated, vendored, `spikes/**` exempt) · L4 no stale license wording in public-facing files | `invariants:check` | `test_invariants_check.py` | wired |
 | INV-SECRETS | no secrets in the repository (blueprint §18.1) | `invariants:check` | `test_invariants_check.py` | wired |
 | INV-NO-BODY-COLS | I-06 schema part: no body/MIME/attachment/prompt/embedding columns in migrations | `invariants:check` | `test_invariants_check.py` | wired (passes trivially until migrations exist) |
 | `ci:guard` E1–E4 (+ W1 warning) | I-18 self-hosted only, no hosted labels, no foreign reusable workflow, no mobile/Apple build | `ci:guard` | `test_ci_guard.py` | wired |
@@ -114,7 +114,7 @@ fail is not a check until you have seen it fail (a test runner that finds no con
 | Client network-layer test (client opens connections only to the configured backend) | I-03 | pending — wired in TODO P6 (Foundation, client core) |
 | i18n key-parity check (English == Turkish keys, no hard-coded UI strings) | I-14 | pending — wired in TODO P4 (Foundation, i18n scaffolding) |
 | OpenAPI generated-code drift check | I-16 | pending — wired in TODO P4 (Foundation, contracts) |
-| License audit gate (permissive/weak-copyleft only; no GPL/AGPL/SSPL) | I-13 | pending — wired in TODO P4 (Foundation, gate wiring) |
+| License audit gate (I-13: open source under AGPL-3.0-only; SPDX headers; permissive-only dependencies; contributor-agreement decision pending) | I-13 | pending — wired in TODO P4 (Foundation, gate wiring; tooling arrives in P3.05) |
 | Vault access tests; log allowlist scan | I-10, I-15 | pending — wired in TODO P5 (Foundation, backend core) |
 | E17 cross-tenant negative tests | I-09 | pending — wired in TODO P5 (tenancy + RLS), extended per endpoint/tool |
 | E08 privacy: schema scan + log/queue/backup leak scan, export and delete | I-06 | pending — schema part already covered by INV-NO-BODY-COLS; leak scan wired in TODO P5, full E08 in TODO P17 |

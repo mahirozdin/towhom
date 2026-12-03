@@ -1,0 +1,21 @@
+ToWhom
+Copyright (C) 2026 BUBIAPPS BILGI TEKNOLOJILERI ARGE LTD. STI.
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU Affero General Public License as published by the Free
+Software Foundation, version 3 of the License only.
+
+This program is distributed in the hope that it will be useful, but WITHOUT
+ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
+FOR A PARTICULAR PURPOSE. See the GNU Affero General Public License in the
+LICENSE file for more details.
+
+SPDX-License-Identifier: AGPL-3.0-only
+
+The name "ToWhom" and the ToWhom logo are trademarks of their owner and are
+not licensed under the GNU Affero General Public License.
+
+Third-party software
+--------------------
+None is bundled yet. Attributions for third-party dependencies are added here
+when the first dependency is introduced (see docs/self-hosting/licensing.md).

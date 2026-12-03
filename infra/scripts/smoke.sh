@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # infra/scripts/smoke.sh — phase-end run test (K2, `npm run verify:smoke`).
 # Start the real app → drive one end-to-end flow → stop it. Deterministic script, not an agent
 # driving a browser by hand. Contract: docs/development/verification.md

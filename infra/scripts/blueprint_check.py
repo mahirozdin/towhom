@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
 """Frozen-blueprint gate for ToWhom (I-17, `npm run blueprint:check`).
 
 docs/blueprint/SHA256SUMS (format of `sha256sum`) pins every frozen blueprint file.
