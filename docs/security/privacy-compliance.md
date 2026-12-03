@@ -1,0 +1,51 @@
+# Privacy and compliance
+
+> Last updated: 2026-12-03 — P0.02
+> Source: blueprint §14.4–14.5 · Owner of: provider/platform compliance stance, privacy policy content, consent, encryption claims, no-training and telemetry rules
+
+## Provider and platform compliance
+
+- **[DECISION] No external legal opinion is commissioned.** Provider terms, data-protection law (GDPR/KVKK)
+  and AI-vendor terms are handled by the owner; residual risk is **[RISK-ACCEPTED]**
+  ([risk register](../reference/risks.md); owner decision D-12 in the [decision log](../reference/decisions.md)).
+  This blueprint makes no claim of legal compliance. ToWhom's documentation therefore makes no compliance
+  claims either.
+- ToWhom does not use Google's REST APIs or a verified Google OAuth client in MVP
+  ([provider authentication](../architecture/providers.md)); Gmail access is IMAP with app passwords. If the
+  optional Google OAuth track is ever started, Google's API user-data policies, verification and annual
+  security assessment become hard gates for that track.
+- Microsoft: Entra app registration is a gate for Microsoft presets
+  ([provider authentication](../architecture/providers.md); gate G-08 in the
+  [implementation plan](../reference/implementation-plan.md)).
+- App Store and Play policies are enforced by the stores and are therefore real gates: privacy declarations,
+  account deletion in-app, purchase rules per region, and for the Capacitor shell the store's
+  minimum-functionality expectations for apps built on web views (gate G-09 in the
+  [implementation plan](../reference/implementation-plan.md)).
+
+<sub>Blueprint §14.4</sub>
+
+## Privacy and lifecycle
+
+### Privacy policy and consent
+
+- Clear privacy policy covering: provider is the source of truth, transient processing, stored metadata,
+  AI vendors and regions, model-provider retention, telemetry, deletion and export.
+- Granular, versioned consent for: core sync, AI, BYOK key storage, external agents, notification previews.
+
+### Encryption claims
+
+- Encryption in transit and at rest.
+- **Not end-to-end encrypted:** the backend must read mail transiently (it never persists bodies — invariant
+  **I-06**). Never advertise E2EE.
+- A user who does not trust the managed operator self-hosts ([deployment](../self-hosting/deployment.md)).
+
+### No training, no ads, no data sale
+
+- No training on customer content, no ads, no data sale.
+- Telemetry is aggregate and opt-in, without body, subject or sender (invariant **I-15**).
+- Managed-AI vendors are used only under no-training terms verified per model and region; for BYOK the UI
+  states that the user's own vendor terms apply ([AI Gateway](../architecture/ai-gateway.md)).
+
+Retention numbers and deletion behaviour are owned by the [data model](../architecture/data-model.md).
+
+<sub>Blueprint §14.5</sub>

@@ -1,0 +1,128 @@
+# Provider integrations (IMAP/SMTP and JMAP)
+
+> Last updated: 2026-12-03 — P0.02
+> Source: blueprint §7.1–§7.6 · Owner of: the canonical `ProviderAdapter` contract, provider presets, provider authentication reality, the Google Workspace path, and the IMAP + SMTP and JMAP adapters.
+
+Related: [system overview](overview.md) · [sync](sync.md) · [data model](data-model.md) · [threat model](../security/threat-model.md)
+
+Invariant **I-04**: providers are IMAP/SMTP and JMAP only. Invariant **I-03**: only the backend connects to providers. Invariant **I-10**: provider credentials live only in the credential vault.
+
+## Canonical contract
+
+ADR: [ADR-0006 Canonical message IDs, threading, draft and sync protocol](../adr/0006-canonical-ids-threading-sync-protocol.md) · Crate: `provider-core`
+
+```rust
+// Draft interface; error and type definitions are completed during implementation.
+trait ProviderAdapter {
+    async fn capabilities(&self, account: AccountRef) -> Result<Capabilities>;
+    async fn bootstrap(&self, account: AccountRef, page: Option<OpaqueCursor>) -> Result<SnapshotPage>;
+    async fn changes(&self, account: AccountRef, cursor: OpaqueCursor) -> Result<ChangePage>;
+    async fn fetch_message(&self, message: ProviderRef, fields: FetchFields) -> Result<MessagePayload>;
+    async fn search(&self, account: AccountRef, query: ProviderQuery) -> Result<SearchPage>;
+    async fn apply(&self, command: ProviderCommand) -> Result<CommandOutcome>;
+    async fn submit(&self, draft: ProviderDraftRef, key: OperationId) -> Result<SubmissionOutcome>;
+}
+```
+
+### Capabilities
+
+- labels vs folders
+- native thread IDs
+- delta support (CONDSTORE/QRESYNC, JMAP state)
+- server search
+- push (IDLE, JMAP EventSource)
+- drafts
+- native scheduled send
+- send-as
+- shared mailboxes
+- MOVE/UIDPLUS
+- attachment size limit
+- archive semantics
+- sent-copy behavior
+- auth methods
+
+The UI and automation never pretend an unsupported capability exists.
+
+### Identity rules
+
+Provider IDs are opaque; an email address is never a primary key.
+
+### Error taxonomy
+
+`unauthorized`, `permission_denied`, `rate_limited`, `cursor_invalid`, `not_found`, `conflict`, `transient`, `unsupported`, `ambiguous_submission`, `permanent`.
+
+<sub>Blueprint §7.1</sub>
+
+## Provider presets
+
+**Status: [DECISION] only IMAP/SMTP and JMAP** — invariant **I-04** · ADR: [ADR-0009 Provider presets and authentication methods](../adr/0009-provider-presets-and-auth.md) · Crate: `provider-presets`
+
+No Gmail REST API and no Microsoft Graph adapter exist in ToWhom.
+
+| Preset | Protocol | Auth in MVP | Notes |
+|---|---|---|---|
+| Gmail (personal) | IMAP + SMTP | App password (guided setup) | Uses Gmail IMAP extensions (`X-GM-MSGID`, `X-GM-THRID`, `X-GM-LABELS`) for stable IDs, native threads and labels; "All Mail" semantics; per-account connection limit |
+| Google Workspace | IMAP + SMTP | App password where the admin allows it; organization-owned OAuth client post-MVP ([Google Workspace path](#google-workspace-as-first-enterprise-target)) | Admin may disable IMAP or app passwords |
+| Outlook.com / Hotmail | IMAP + SMTP | OAuth 2.0 (XOAUTH2) only | Password sign-in for IMAP/SMTP is switched off by Microsoft |
+| Microsoft 365 (work/school) | IMAP + SMTP | OAuth 2.0 (XOAUTH2) only | Tenant may require admin consent; IMAP and SMTP AUTH can be disabled per tenant or mailbox |
+| iCloud Mail, Yahoo Mail | IMAP + SMTP | App-specific password | Standard IMAP |
+| Fastmail | JMAP (preferred) or IMAP | API token / OAuth as offered by provider | Native scheduled send via JMAP submission where available |
+| Stalwart, Thundermail, other JMAP | JMAP | Per server | Stalwart is also the CI reference server (CI model: [ADR-0018](../adr/0018-ci-self-hosted-manual-local-merge-gate.md)) |
+| Other | IMAP + SMTP or JMAP | Password / app password / provider OAuth where supported | Manual host, port and security settings with autodiscovery |
+
+Live validation of these presets (incl. connection-scale test) is Feasibility gate [G-05](../reference/implementation-plan.md); a preset that proves unusable is removed from launch.
+
+<sub>Blueprint §7.2</sub>
+
+## Authentication reality
+
+**Status: [GATE] per preset** — Feasibility gates [G-05 and G-08](../reference/implementation-plan.md) · ADR: [ADR-0009](../adr/0009-provider-presets-and-auth.md)
+
+- **Gmail and Workspace over IMAP with OAuth** require the scope `https://mail.google.com/`, which Google classifies as *restricted*. A publicly distributed app using it must pass Google OAuth verification, and because ToWhom accesses the data through a server it must also pass the annual third-party security assessment (CASA). Unverified clients are capped and show a warning screen.
+- **[DECISION] MVP does not pursue Google verification.** Gmail mailboxes are connected with an **app password** (the Google account needs 2-Step Verification; not available under Advanced Protection; Workspace admins can block it). The connect flow is a guided, step-by-step screen. Google describes app passwords as not recommended; continued availability is a tracked risk ([risk register](../reference/risks.md)).
+- **Optional later track (owner decision required):** obtain a verified public Google OAuth client for one-click "Sign in with Google". This needs a legal entity, verified domain, privacy policy, scope justification, demo video and yearly CASA. Tracked as an [open item](../reference/open-items.md).
+- **Microsoft accounts** have no password option. An Entra ID multi-tenant app registration with delegated permissions `IMAP.AccessAsUser.All`, `SMTP.Send`, `offline_access` is required (free). Personal accounts can consent without publisher verification; work/school tenants generally require a verified publisher or tenant admin consent (publisher verification is an [open item](../reference/open-items.md)). **[GATE]** Microsoft presets ship only when the registration exists and live sign-in is verified ([G-08](../reference/implementation-plan.md)). Clear errors for admin-consent required, IMAP disabled and SMTP AUTH disabled.
+- **Consequence of no Graph adapter [RISK-ACCEPTED]:** a Microsoft 365 tenant that disables SMTP AUTH cannot send through ToWhom. The capability is reported as `send: unavailable` with an explanation for the user's admin. (See [risk register](../reference/risks.md).)
+- OAuth flows always use the system browser, PKCE (S256), state and nonce, exact redirect URIs, refresh single-flight and a reconnect flow.
+- Passwords and app passwords are full-mailbox credentials. They are accepted only over TLS, never logged, stored only in the [credential vault](../security/threat-model.md#credential-vault) (invariant **I-10**), and the UI explains this before the user submits them.
+
+<sub>Blueprint §7.3</sub>
+
+## Google Workspace as first enterprise target
+
+**Status: [DECISION] post-MVP path** — ADR: [ADR-0009](../adr/0009-provider-presets-and-auth.md)
+
+Because ToWhom uses only IMAP/SMTP and holds no verified Google OAuth client, organization onboarding for Workspace uses credentials owned by the customer organization:
+
+1. **Organization-owned OAuth client (bring your own client):** the Workspace admin creates an OAuth client of type *Internal* in their own Google Cloud project and enters client ID and secret in the organization settings. Internal clients are limited to that organization's users and need no Google verification. Members then use "Sign in with Google" for IMAP/SMTP XOAUTH2.
+2. **Admin-provisioned mailboxes** via a service account with domain-wide delegation for IMAP XOAUTH2 — to be validated in a spike before it is promised.
+
+The [tenancy model](data-model.md) stores OAuth client configuration at organization scope from the first migration so this needs no schema change.
+
+<sub>Blueprint §7.4</sub>
+
+## IMAP + SMTP adapter
+
+Crate: `provider-imap` · ADR: [ADR-0006](../adr/0006-canonical-ids-threading-sync-protocol.md)
+
+- TLS only: IMAPS 993 or STARTTLS; SMTP submission 587 STARTTLS or 465 implicit TLS. No plaintext fallback. Port 25 relay is never used.
+- `CAPABILITY`, `LIST` with special-use, `SELECT`, UID / UIDVALIDITY, CONDSTORE/QRESYNC when available, `UID FETCH`, flags, expunge handling with tombstones. Sequence numbers are never persistent IDs. ID key `(account, mailbox, uidvalidity, uid)`; Gmail additionally keyed by `X-GM-MSGID`. A UIDVALIDITY change triggers a scoped re-map of that folder and a review of pending optimistic actions. RFC Message-ID is not assumed unique.
+- IDLE on INBOX (and a bounded set of folders) per connection; reconnect with backoff; polling scheduler for the rest. Latency is provider-dependent and is shown honestly. Legacy IMAP4rev1 servers are tested.
+- `MOVE`/`UIDPLUS` when present; otherwise copy + safe delete only with correct UID mapping; never a global `EXPUNGE`. Archive-folder mapping is chosen per preset or by the user.
+- SMTP: SMTPUTF8/8BITMIME/SIZE capabilities; stable Message-ID; envelope vs header separation (BCC). No final reply after `DATA` = `ambiguous_submission`: reconcile against Sent by Message-ID, never blind-retry. Append to Sent exactly once when the provider does not do it automatically.
+- Drafts are persisted with IMAP `APPEND` to the Drafts folder so scheduled send can work while devices are off ([sending, scheduled send, snooze](sync.md)).
+- Search fallback via IMAP `SEARCH` / Gmail `X-GM-RAW` where available.
+- SSRF and egress control on every user-supplied host ([threat model](../security/threat-model.md)).
+
+<sub>Blueprint §7.5</sub>
+
+## JMAP adapter
+
+Crate: `provider-jmap` · ADR: [ADR-0006](../adr/0006-canonical-ids-threading-sync-protocol.md)
+
+- Session discovery over HTTPS/well-known or manual; discovered URLs pass the SSRF guard ([threat model](../security/threat-model.md)). Capabilities `urn:ietf:params:jmap:mail` and `submission`.
+- `Email/query`, `Email/get`, `Mailbox/get`, `Thread/get`, `Email/changes`, `Email/queryChanges` as supported; state strings are opaque. `cannotCalculateChanges` triggers a controlled snapshot. Batch limits (`maxCallsInRequest`, `maxObjectsInGet`) and upload limits are respected.
+- Push via EventSource (or advertised transport) as a wake-up only. `Email/set` and `EmailSubmission/set` with `ifInState` conflict handling. Blobs are streamed, never stored (invariant **I-06**).
+- If submission is not offered, the user is asked for SMTP settings or sending is reported as unavailable.
+
+<sub>Blueprint §7.6</sub>

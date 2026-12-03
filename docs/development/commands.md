@@ -1,0 +1,51 @@
+# Commands
+
+> Last updated: 2026-12-03 — P0.02
+> Source: project system ([ADR-0016](../adr/0016-project-system.md)) · Owner of: every `npm run` entry point, its verification layer and its flags
+
+The root [`package.json`](../../package.json) holds the entry points; the scripts live in `infra/scripts/`
+(Python stdlib + bash, no dependencies). This table must equal `package.json` `scripts` in both directions —
+`docs:check` (D4) fails otherwise. Layers K1–K4: [verification.md](verification.md).
+
+## Entry points
+
+| Command | Layer | What it does |
+|---|---|---|
+| `npm run next` | — | Prints the next ready task from `TODO.md` plus its phase's acceptance/verification block (`infra/scripts/next_task.py`). |
+| `npm run docs:check` | K1 (docs change), K2 | `docs_check.py` (D0–D6: required files, links, blueprint traceability, ADR set, this table, living-doc headers, root contract) + `doc_budget.py` (root file size budget) + `next_task.py --check-budget` (`TODO.md` budget). |
+| `npm run blueprint:check` | K1 (`docs/blueprint/**` touched), K2 | Verifies `docs/blueprint/SHA256SUMS` against every frozen blueprint file (I-17). |
+| `npm run invariants:check` | K1 (always), K2 | Repository-wide scan: INV-LANG, INV-SHELL, INV-CLIENT-AI, INV-PROVIDER, INV-TERMS, INV-SECRETS, INV-NO-BODY-COLS. |
+| `npm run ci:guard` | K1 (`.github/**` touched), K2 | Workflows run only on `[self-hosted, linux, towhom-ci]`, no hosted labels, no foreign reusable workflows, no mobile/Apple builds (E1–E4, W1). |
+| `npm run gates:test` | K1 (`infra/scripts/**` touched), K2 | Runs every `infra/scripts/test_*.py` — the proof-by-violation regression tests of the gates themselves. |
+| `npm run verify:task` | K1 | Change-driven narrow check: `npm run verify:task -- <path> [<path>…]`. Picks gates from the changed files and the narrowest component test for the given paths. |
+| `npm run verify:batch` | K2 | Full local set: every gate, then Rust (`cargo fmt --check`, `cargo clippy -D warnings`, `cargo test`) and client (`pnpm lint`, `typecheck`, `test`, `build`) once those workspaces exist. |
+| `npm run verify:smoke` | K2 | Phase-end run test of the real app (start → drive → stop). `SKIP` until a runnable app exists. |
+
+Output contract of `verify:*`: one line per step — `PASS <name> (<s>s)`, `FAIL <name> (<s>s)` or
+`SKIP <name> — <reason>` — and the last 40 log lines of a failing step. Logs go to a `mktemp -d` directory
+(respects `TMPDIR`) that is kept only on failure; the path is printed. Exit status is non-zero on any `FAIL`.
+
+## `next` flags
+
+Arguments after `--` reach the script: `npm run next -- --list`.
+
+| Flag | Use |
+|---|---|
+| *(none)* | Next ready task and its phase block. |
+| `--list` | Every task an agent can do now, per phase, with critical-path marks and what each waiting task waits on. |
+| `--summary` | Per-phase status: ready vs. waiting on a manual item. |
+| `--phase P9 --json` | Only that phase (or `P9,P10`), machine-readable — the task slice handed to a phase agent. |
+| `--only P9.03,P9.05` | Only these tasks (freezes a run's scope). |
+| `--batch N` | Up to N ready tasks from the same phase. |
+| `--check-budget` | `TODO.md` size budget (≤ 60 KB, line ≤ 2 KB); part of `docs:check`. |
+
+Exit codes: `0` work available · `3` only manual/blocked work left · `4` nothing open · `5` budget exceeded · `1` error.
+
+## Maintenance scripts (not npm entry points)
+
+| Command | Use |
+|---|---|
+| `python3 infra/scripts/doc_budget.py --archive-phases` | Moves fully closed phases from `TODO.md` to `docs/todo/archive.md`, leaving a one-line link. Run when `docs:check` reports the `TODO.md` budget. |
+| `python3 infra/scripts/doc_budget.py --rotate-runlog` | Keeps the newest ~30 KB of `RUNLOG.md`, moving older rows to `docs/run-log/<YYYY-MM>.md`. |
+| `bash infra/scripts/bootstrap.sh` | "Where am I?" for a new developer or agent session: checks that `python3`, `node`, `npm`, `git` actually run, reports `cargo`/`pnpm` as `! not installed (needed from TODO P4)` without failing, then runs every gate. ✓/!/✗ lines with a hint each. Idempotent; never deletes or installs anything. |
+| `python3 infra/scripts/<gate>.py --root <dir>` | Every gate accepts `--root` (default: the repository root derived from the script path), which is how the regression tests run them against temporary fixture repos. |

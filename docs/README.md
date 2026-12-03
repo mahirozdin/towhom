@@ -1,0 +1,114 @@
+# Documentation map
+
+> Last updated: 2026-12-03 — P0.02
+> Source: project system ([ADR-0016](adr/0016-project-system.md)) · Owner of: the "if you are asking X, look at Y" map of every project document and the source-priority order
+
+One topic lives in one file. Find your question below, open that file, and follow its links. Agents start
+from the task slice (`npm run next`) and open only what the slice points to.
+
+## Root files
+
+| If you are asking… | Look at |
+|---|---|
+| What is ToWhom, what is its status, how do I find my way in? | [README.md](../README.md) |
+| What are the binding rules for agents: invariants, critical paths, commands, Definition of Done? | [AGENTS.md](../AGENTS.md) (Claude entry point: [CLAUDE.md](../CLAUDE.md)) |
+| What are the MUST / MUST NOT rules, trust and module boundaries, and the ADR index? | [ARCHITECTURE.md](../ARCHITECTURE.md) |
+| What is the next task, which phases exist, what is manual or waiting for a device check? | [TODO.md](../TODO.md) |
+| What was done, when, and with which verification result? | [RUNLOG.md](../RUNLOG.md) |
+| How do I report a vulnerability, and which security rules are binding? | [SECURITY.md](../SECURITY.md) |
+| Can I contribute, and under which rules? | [CONTRIBUTING.md](../CONTRIBUTING.md) |
+| Which rules apply when I touch credentials, tenancy, sync, MIME, the decision engine, AI/agents, billing, shells or contracts? | `.claude/rules/*.md` (listed in the critical-path table of [AGENTS.md](../AGENTS.md)) |
+
+## Product
+
+| If you are asking… | Look at |
+|---|---|
+| What is the positioning, who are the users, what is in and out of MVP, what is post-MVP, what is removed from the product? | [product/vision-and-scope.md](product/vision-and-scope.md) |
+| Which plans exist, what do they include, how do entitlements, credits and billing events work? | [product/commercial-model.md](product/commercial-model.md) |
+| What is the design system, the onboarding flow, the screen list (UX-01…UX-16) and their acceptance criteria? | [product/ux.md](product/ux.md) |
+| What is a virtual box, the taxonomy, the importance policy, a natural-language custom box? | [product/smart-boxes.md](product/smart-boxes.md) |
+
+## Architecture
+
+| If you are asking… | Look at |
+|---|---|
+| How do provider, backend and client fit together; which technology and module boundaries; how is it deployed? | [architecture/overview.md](architecture/overview.md) |
+| How does one TypeScript/React codebase run on six surfaces; local store, offline, HTML rendering, notifications? | [architecture/client.md](architecture/client.md) |
+| What does the `ProviderAdapter` contract look like; which presets and auth methods; IMAP/SMTP and JMAP rules? | [architecture/providers.md](architecture/providers.md) |
+| How do sync planes, cursors, offline actions, conflicts, sending, scheduled send, snooze, search and threading work? | [architecture/sync.md](architecture/sync.md) |
+| Which data is stored where, for how long; tenancy model; PostgreSQL and client SQLite schemas? | [architecture/data-model.md](architecture/data-model.md) |
+| How does classification work: model candidates, pipeline, task set, overrides, training and evaluation? | [architecture/decision-engine.md](architecture/decision-engine.md) |
+| How do managed AI and BYOK, AI features, context representations, credits and prompt-injection defense work? | [architecture/ai-gateway.md](architecture/ai-gateway.md) |
+| What may automation do, what is the policy shape, which guardrails apply? | [architecture/automation.md](architecture/automation.md) |
+
+## API
+
+| If you are asking… | Look at |
+|---|---|
+| What are the REST conventions, endpoints, scopes, status codes and error shape? | [api/rest.md](api/rest.md) |
+| Which MCP tools exist, how are they authorized and what needs approval? | [api/mcp.md](api/mcp.md) |
+| Which webhook events exist; how are they signed, delivered, replayed and SSRF-guarded? | [api/webhooks.md](api/webhooks.md) |
+
+## Security
+
+| If you are asking… | Look at |
+|---|---|
+| Which threats and controls exist; how does the credential vault work; how do auth and access work? | [security/threat-model.md](security/threat-model.md) |
+| What do we claim about privacy, consent, encryption (not E2EE) and provider/store compliance? | [security/privacy-compliance.md](security/privacy-compliance.md) |
+
+## Self-hosting
+
+| If you are asking… | Look at |
+|---|---|
+| What is the license class, the terminology rule, the CLA and the dependency license policy? | [self-hosting/licensing.md](self-hosting/licensing.md) |
+| How is the backend deployed with Compose; how does a custom server address work; how does self-hosted push work? | [self-hosting/deployment.md](self-hosting/deployment.md) |
+| How is each surface packaged, signed and released? | [self-hosting/distribution.md](self-hosting/distribution.md) |
+
+## Benchmarks, quality, operations
+
+| If you are asking… | Look at |
+|---|---|
+| Which performance targets exist and how are they measured? (Targets only — nothing is measured yet.) | [benchmarks/performance-budget.md](benchmarks/performance-budget.md) |
+| How do capacity and free-tier cost scale; what is the economics model? | [benchmarks/capacity-and-cost.md](benchmarks/capacity-and-cost.md) |
+| Which kinds of tests exist (unit, property, fuzz, contract, chaos, e2e, security, AI eval)? | [quality/testing.md](quality/testing.md) |
+| Which end-to-end acceptance scenarios (E01…E20) exist and what is each pass condition? | [quality/acceptance-matrix.md](quality/acceptance-matrix.md) |
+| What is observed, alerted and backed up; what never appears in observability? | [operations/observability.md](operations/observability.md) |
+
+## Development
+
+| If you are asking… | Look at |
+|---|---|
+| How do I set up a machine or start a new agent session; local resource and port rules? | [development/setup.md](development/setup.md) |
+| Which `npm run` commands exist and what does each do? | [development/commands.md](development/commands.md) |
+| How is work executed: `/isler`, `/faz`, the phase chain, review and fix loop? | [development/workflow.md](development/workflow.md) |
+| Which verification layer (K1–K4) and which gate runs when? | [development/verification.md](development/verification.md) |
+| I changed X — which documents must change in the same commit? | [development/doc-protocol.md](development/doc-protocol.md) |
+| What are the document rules, monorepo layout, engineering workflow and feature Definition of Done? | [development/conventions.md](development/conventions.md) |
+
+## Reference and decisions
+
+| If you are asking… | Look at |
+|---|---|
+| What do the tags mean; which owner decisions (D-01…D-25) exist; what changed from v1.0? | [reference/decisions.md](reference/decisions.md) |
+| What is still undecided or unmeasured, and what is the default until then? | [reference/open-items.md](reference/open-items.md) |
+| Which risks are tracked or accepted (`[RISK-ACCEPTED]`)? | [reference/risks.md](reference/risks.md) |
+| Which external references (R1…R20) back the design? | [reference/references.md](reference/references.md) |
+| What are the feasibility gates (G-01…G-10), blueprint phases, and how do they map to `TODO.md` phases? | [reference/implementation-plan.md](reference/implementation-plan.md) |
+| Where did each blueprint section go? | [reference/blueprint-map.md](reference/blueprint-map.md) |
+| Why was an architectural decision taken, and what deviates from the blueprint? | [adr/README.md](adr/README.md) |
+| What did the original, frozen blueprint say? (Never edited — I-17.) | [blueprint/email-client-blueprint-v2.0.md](blueprint/email-client-blueprint-v2.0.md) |
+| Where are older run-log rows and closed TODO phases? | `docs/run-log/` and `docs/todo/archive.md` (created by `doc_budget.py` when budgets are exceeded) |
+
+## Source priority
+
+When two sources disagree, the higher one wins:
+
+1. The owner's explicit instruction
+2. [SECURITY.md](../SECURITY.md)
+3. ADRs ([adr/README.md](adr/README.md))
+4. [TODO.md](../TODO.md)
+5. [AGENTS.md](../AGENTS.md)
+6. `docs/` (living documents)
+7. The frozen blueprint ([blueprint/](blueprint/email-client-blueprint-v2.0.md))
+
+Never resolve a conflict silently: record it as an ADR or a `TODO.md` task.

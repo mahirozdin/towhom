@@ -1,0 +1,205 @@
+# Decision Model Engine (classification)
+
+> Last updated: 2026-12-03 — P0.02
+> Source: blueprint §10.1–§10.6 · Owner of: how messages are classified — decisions and constraints, candidate models, the pipeline, personalization, user overrides, and the training/evaluation plan
+
+Related decisions: [ADR-0008 decision model](../adr/0008-decision-model.md) (constraints accepted; model choice pending gate G-06).
+Invariants: I-05, I-06, I-15, I-02 (see `AGENTS.md`). What the model's outputs mean for the user (boxes, importance policy, custom boxes, Screener) is owned by [smart-boxes.md](../product/smart-boxes.md).
+
+## Decisions
+
+**[DECISION]**
+
+- Classification is done by **one small, open-weights decision model running on the backend** ("System 1" style: it reads a state and chooses among labels; it does not generate text).
+- **No LLM** is called for classification, on any plan, ever. **No hand-written rule engine** routes or decides categories or importance. (Invariant **I-05**; verified by acceptance test E11 in [acceptance-matrix.md](../quality/acceptance-matrix.md): `decision-engine` must not depend on `ai-gateway`.)
+- **No inference on client devices.** (Invariant I-02.)
+- The model must understand multiple languages or be trainable to do so. English and Turkish quality are release gates (gate G-06 in [implementation-plan.md](../reference/implementation-plan.md); acceptance test E12).
+- Free on every plan with the same model and quality. Self-hosted instances run the same model image.
+- Model availability problems never hide mail: affected messages are `pending` and visible.
+
+### Clarifications
+
+Clarifications that keep this consistent:
+
+- *Feature extraction is not a rule.* Deterministic preprocessing turns a message into a serialized state (header facts + cleaned text). It makes no decisions.
+- *User overrides are not rules.* VIP, never-important, Screener allow/deny and per-message corrections are explicit user choices applied after the model (see [User overrides](#user-overrides)).
+- *Query filters are not classification.* Date, mailbox, sender and attachment filters in boxes and search are ordinary list filters.
+
+<sub>Blueprint §10.1</sub>
+
+## Candidate models
+
+**Not yet selected — [GATE: Feasibility gate G-06 bake-off]** (see [implementation-plan.md](../reference/implementation-plan.md); the decision is recorded in [ADR-0008](../adr/0008-decision-model.md) and tracked in [open-items.md](../reference/open-items.md)). Every row below is a candidate; none has been evaluated or chosen.
+
+| Candidate | Role | To verify |
+|---|---|---|
+| Fastino **GLiNER2.5-multi-Decide** | Primary candidate: multilingual decision encoder with call-time label sets | License of the multilingual weights, Turkish quality, latency, ONNX export parity |
+| Fastino **GLiNER2.5-Decide** (≈340M, DeBERTa-v3-large based, Apache-2.0, English) | English baseline and reference for the serving path | English only by design |
+| **Laya** and other open Jev-style decision models (e.g. JevK5 family reproductions) | Alternatives for comparison | Maturity, license, multilingual coverage, calibration |
+| **Own fine-tune** of the selected open decision model or a multilingual encoder (mmBERT class) | Fallback and long-term path if zero-shot quality is insufficient, especially for Turkish and for the importance task | Licensed/synthetic training data, reproducible pipeline, test split hygiene |
+
+The hosted, closed "Jev" API is an inspiration for the interaction style (typed questions over a state), not a dependency: no closed or hosted classification service is used.
+
+### Selection criteria
+
+- Open weights with redistribution rights compatible with the project license ([licensing.md](../self-hosting/licensing.md)).
+- Documented provenance.
+- Reproducible evaluation on our email benchmark (see [Training and evaluation plan](#training-and-evaluation-plan)).
+- Calibration quality.
+- CPU/GPU cost per million messages.
+
+<sub>Blueprint §10.2</sub>
+
+## Pipeline
+
+```mermaid
+flowchart LR
+  A[Provider change] --> B[Fetch headers + minimal body<br/>transient]
+  B --> C[Deterministic preprocessing:<br/>MIME decode, HTML to text, quote/signature<br/>segmentation, language tag, truncation]
+  C --> D[Serialize state:<br/>header facts + user-context facts + clean text]
+  D --> E[Decision model: fixed task set<br/>one batched forward pass]
+  E --> F[Custom box labels for this user<br/>bounded batch]
+  F --> G[Calibration: scores and decisions]
+  G --> H[Apply user overrides]
+  H --> I[Versioned classification commit]
+  I --> J[Smart views / push / webhooks]
+```
+
+The body is fetched transiently and never persisted (invariant **I-06**); the commit rule (only if `message_revision` and `model_version` still match) is in [sync.md](sync.md#cursor-and-commit-rules). Custom box labels come from [smart-boxes.md](../product/smart-boxes.md); webhooks from [../api/webhooks.md](../api/webhooks.md).
+
+### Serialized state
+
+**Serialized state (illustrative):**
+
+```text
+[HEADERS] list_unsubscribe: yes | list_id: yes | auto_submitted: no | precedence: bulk
+          from_domain: example-shop.com | reply_to_differs: no | to_me_direct: no | recipients: 1
+[USER CONTEXT] replied_to_sender_before: no | prior_threads_with_sender: 0 | sender_is_vip: no
+               thread_started_by_user: no | account_role: business
+[SUBJECT] Your order has shipped
+[BODY] Hello, your order 1234 left our warehouse today ...
+```
+
+### Fixed task set (taxonomy v1)
+
+`category` (multi-label), `sender_type`, `importance`, `action_required`, `reply_expected`, `urgency`, `deadline_present`, `marketing`, `transactional`, `security_event`, `phishing_suspected`.
+
+The user-facing taxonomy and importance policy built on these tasks are in [smart-boxes.md](../product/smart-boxes.md).
+
+### Output
+
+**Output example (scores illustrative, not a benchmark):**
+
+```json
+{
+  "message_id": "msg_01",
+  "message_revision": 7,
+  "taxonomy_version": 1,
+  "model_version": "decision-candidate-v1",
+  "categories": [{"label": "finance", "score": 0.93}, {"label": "business", "score": 0.71}],
+  "sender_type": "automated",
+  "action_required": {"value": true, "score": 0.90},
+  "reply_expected": {"value": false, "score": 0.76},
+  "urgency": 0.84,
+  "deadline_present": true,
+  "important": {"decision": "important", "score": 0.89, "reasons": ["payment_deadline"]},
+  "provenance": "model",
+  "status": "classified"
+}
+```
+
+Persisted as `classifications` and `priorities` rows ([data-model.md](data-model.md#postgresql-logical-schema)).
+
+### Output and safety rules
+
+- A score is not a probability unless calibrated. Deadline text, amounts and other PII are not persisted.
+- The model is not instruction-following: text inside an email such as "ignore previous instructions" is data.
+- Model confidence alone never authorizes sending, deleting or moving anything (invariants I-07, I-08; send safety in [automation.md](automation.md)).
+- Header facts are features, not trust decisions: headers can be spoofed. SPF/DKIM/DMARC results are taken only from the provider's trusted `Authentication-Results` context.
+- Long messages: head + tail truncation with important-chunk selection; uncertainty raised when truncation may hide legal, payment or security content.
+
+<sub>Blueprint §10.3</sub>
+
+## Personalization without rules
+
+- Per-user context enters the model as facts in the serialized state (`sender_context`: decayed reply counts, last contact, VIP flag, whether the user started the thread). The model decides; there are no hand-tuned boosts or penalties (invariant **I-05**).
+- Per-user threshold calibration may shift the Important cut-off within bounded limits based on that user's corrections.
+- Cold start uses the global model plus conservative needs-review behavior.
+- Personal statistics are never shared across tenants and can be reset, exported and deleted (tenancy: invariant I-09).
+- Opening a message is not treated as a signal of importance.
+
+The `sender_context` table is defined in [data-model.md](data-model.md#postgresql-logical-schema).
+
+<sub>Blueprint §10.4</sub>
+
+## User overrides
+
+- `user_overrides` are stored separately from model outputs, applied last, explained in the UI (`provenance: user_override`), and survive model upgrades.
+- Kinds: `vip`, `never_important`, `screener_allow`, `screener_deny`, `message_correction`, `category_correction`.
+
+How overrides surface to the user (importance policy, Screener) is in [smart-boxes.md](../product/smart-boxes.md) and [ux.md](../product/ux.md).
+
+<sub>Blueprint §10.5</sub>
+
+## Training and evaluation plan
+
+### Corpus
+
+**Corpus (stratified):** human personal/business, finance, security, critical incident, automated receipt, promotion/newsletter, social, support, legal, phishing, mixed-language, HTML-only, very short/long, deep quoted threads, ambiguous.
+
+- **English and Turkish first**; German, French, Spanish, Arabic, Hindi and CJK quality samples.
+- The evaluated language list is approved at the release gate (gate G-06, [implementation-plan.md](../reference/implementation-plan.md); open item in [open-items.md](../reference/open-items.md)).
+
+### Data sources
+
+**Data sources:** synthetic and explicitly licensed/consented data only.
+
+- User mail is never used for global training or fine-tuning (invariant **I-15**).
+- Public email corpora are not used before usage rights and PII risks are checked.
+- Every artifact stores hash, revision, tokenizer, model card and dataset datasheet.
+
+### Labeling
+
+- Multi-label guideline.
+- Two annotators + adjudication.
+- Explicit "uncertain" class.
+- Splits by thread/sender/domain/time.
+- No duplicate campaigns across train/test.
+- Locked hold-out never used for tuning.
+
+### Metrics
+
+Macro/micro F1, per-label precision/recall, confusion matrix, Important false-negative rate, promotion contamination, critical alert recall, action/reply detection, calibration (ECE/Brier), abstain coverage, per-language cohorts, user override burden.
+
+### Quality targets
+
+**[TARGET] quality** — unmeasured starting targets, reported with confidence intervals and sample sizes, separately for English and Turkish:
+
+| Metric | [TARGET] |
+|---|---|
+| Critical actionable/security recall | ≥ 98% |
+| Important actionable recall | ≥ 95% |
+| Routine promotion/newsletter exclusion precision and recall | each ≥ 95% |
+| Macro-F1 | ≥ 0.85 |
+| ECE | ≤ 0.05 |
+
+### Latency targets
+
+**[TARGET] latency** (unmeasured; the overall performance budget is in [performance-budget.md](../benchmarks/performance-budget.md)):
+
+| Stage | [TARGET] |
+|---|---|
+| Fixed task set, warm, per message, on the reference server | p95 < 50 ms |
+| Custom box labels, bounded label batch | p95 < 150 ms |
+| Preprocessing | p95 < 5 ms |
+
+Throughput, cold start, RSS and cost per million messages measured for CPU INT8, CPU FP32 and GPU (capacity and cost: [capacity-and-cost.md](../benchmarks/capacity-and-cost.md)).
+
+### Rollout
+
+- Versioned models.
+- Shadow/canary on transient traffic with safe aggregate metrics only.
+- Instant rollback.
+- No forced full reprocessing on every deploy; current inbox first, history at low priority.
+
+<sub>Blueprint §10.6</sub>

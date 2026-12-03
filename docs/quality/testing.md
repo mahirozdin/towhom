@@ -1,0 +1,102 @@
+# Testing strategy
+
+> Last updated: 2026-12-03 — P0.02
+> Source: blueprint §17.1 · Owner of: the test pyramid, test suites and fixtures every part of ToWhom must have
+
+End-to-end acceptance scenarios E01…E20 live in the [acceptance matrix](acceptance-matrix.md). Shared suites
+live under `tests/` (`fixtures/`, `provider-contracts/`, `e2e/`, `security/`, `load/`, `chaos/`, `html-corpus/`,
+`injection-suite/`) per the [monorepo layout](../development/conventions.md#monorepo-layout).
+
+## Backend unit, property and fuzz tests
+
+- **Backend (Rust) unit and property tests:** MIME parsing, text extraction, quote segmentation, thread IDs,
+  filter AST, permission matrix, policy evaluation, credit ledger, state machines, idempotency.
+- **Fuzzing** of malformed MIME/HTML/UTF-8, nested multipart, header injection, decompression bombs, with time
+  and memory bounds.
+
+<sub>Blueprint §17.1</sub>
+
+## Database tests
+
+Fresh and upgrade migrations, transactional outbox consistency, concurrent credit reservations, RLS
+cross-tenant negative tests (I-09), restore with purge of deleted users.
+
+<sub>Blueprint §17.1</sub>
+
+## Provider contract tests
+
+- Stalwart (IMAP + JMAP) runs in CI as a real server (see [Where these run](#where-these-run)).
+- Recorded, scrubbed fixtures for provider quirks.
+- Live sandbox accounts for Gmail (app password), Outlook.com and Microsoft 365 (XOAUTH2), iCloud, Yahoo,
+  Fastmail.
+- Cases: UIDVALIDITY change, QRESYNC and legacy servers, IDLE disconnects, Gmail labels and All Mail,
+  `cannotCalculateChanges`, ambiguous SMTP `DATA`, throttling, admin-disabled IMAP/SMTP.
+- Tests never send unsolicited mail.
+
+<sub>Blueprint §17.1</sub>
+
+## Sync chaos and property tests
+
+Random operation sequences must converge (provider state = backend metadata = client projection); duplicate,
+out-of-order and lost events; network loss after a side effect; worker crash between commit and ack; stale
+cursor; expired lease; two-device conflicts; revoke and downgrade. Assert no silent loss and no automatic
+duplicate send.
+
+<sub>Blueprint §17.1</sub>
+
+## Client tests (one suite, run on every surface)
+
+- Component and integration tests.
+- Playwright end-to-end on Chromium, WebKit and Firefox.
+- The same end-to-end scenarios driven against the Electron build and the Capacitor builds on emulators and
+  real devices.
+- Visual regression for light/dark/RTL/density.
+- Accessibility audits; keyboard-only journeys.
+- IME and large-paste composer tests.
+- Local DB migration.
+- Offline/online transitions.
+
+<sub>Blueprint §17.1</sub>
+
+## HTML reader tests
+
+Golden corpus of real newsletters and transactional mail with visual regression; sanitizer fuzzing; sandbox
+escape tests.
+
+<sub>Blueprint §17.1</sub>
+
+## Decision model evaluation
+
+The [decision-model metrics](../architecture/decision-engine.md) (training and evaluation plan) per language,
+regression suite on every model or preprocessing change, calibration checks.
+
+<sub>Blueprint §17.1</sub>
+
+## AI evaluation
+
+- Citation correctness, omitted legal/payment text, unsupported claims, schema validity, translation quality,
+  context leakage, budget cancellation.
+- Prompt-injection red-team suite as a CI gate (see [Where these run](#where-these-run)).
+- Deterministic mock providers by default; separate opt-in runs against real providers.
+
+<sub>Blueprint §17.1</sub>
+
+## Security tests
+
+SAST, dependency and secret scanning, tenant and agent scope tests, SSRF/rebinding, webhook replay,
+credential-vault access tests (I-10), log and backup leak scans (I-06), penetration test before GA.
+
+<sub>Blueprint §17.1</sub>
+
+## Where these run
+
+- **Per task (K1):** the narrowest relevant test for the change.
+- **Per phase (K2):** `verify:batch` + `verify:smoke`, run locally, is the **merge gate**.
+- **CI (K3):** self-hosted and manually dispatched only. Where the blueprint says "in CI" or "CI gate" above
+  (Stalwart, injection suite), the suite runs in the local K2 merge gate and in manually dispatched
+  self-hosted CI ([ADR-0018](../adr/0018-ci-self-hosted-manual-local-merge-gate.md)).
+- **Emulator/real-device runs and Apple builds** are never in CI and are not a merge gate. Device, real-account
+  and store checks go to the K4 manual verification queue ("Manuel doğrulama kuyruğu") in
+  [`TODO.md`](../../TODO.md).
+
+Layer definitions and commands: [verification](../development/verification.md).

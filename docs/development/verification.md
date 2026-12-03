@@ -1,0 +1,128 @@
+# Verification
+
+> Last updated: 2026-12-03 — P0.02
+> Source: project system ([ADR-0016](../adr/0016-project-system.md), [ADR-0018](../adr/0018-ci-self-hosted-manual-local-merge-gate.md)) · Owner of: verification layers K1–K4, the merge gate, the run test and the status of every machine-enforced gate
+
+A rule that only a document states is a wish; a gate enforces it. Every invariant in [AGENTS.md](../../AGENTS.md)
+names its enforcement, and this file tracks whether that enforcement exists yet. Commands: [commands.md](commands.md).
+Test strategy and fixtures: [testing.md](../quality/testing.md); release acceptance E01–E20:
+[acceptance-matrix.md](../quality/acceptance-matrix.md).
+
+## Layers
+
+Every task still closes with a real test; what changes is **when** the expensive checks run — once per phase.
+
+| Layer | When | What runs | Who | Then |
+|---|---|---|---|---|
+| **K1 — task** | End of every atomic task | `npm run verify:task -- <path>`: the narrowest test that proves the acceptance criterion (one crate's `cargo test -p`, one client test file) · the cheap gate whose input changed (`*.md` → `docs:check`, `docs/blueprint/**` → `blueprint:check`, `infra/scripts/**` → `gates:test`, `.github/**` → `ci:guard`) · `invariants:check` always · critical path → the area's extra gate from its `.claude/rules/` file | Implementing agent | Checkbox + `RUNLOG.md` row + **local** commit |
+| **Per-task check** | After K1 | Only that task's diff + acceptance criterion + invariants | Short, cheap reviewer | Fix immediately on a violation |
+| **K2 — phase end** | Once, when all tasks of the phase are done | `npm run verify:batch` (all gates, Rust fmt/clippy/test, client lint/typecheck/test/build) + `npm run verify:smoke` (real run) | Test agent (does not fix code) | Review → bounded fix loop → decision layer ([workflow.md](workflow.md)) |
+| **K3 — CI** | Only on manual dispatch (`workflow_dispatch`) or when another workflow calls it (`workflow_call`) | `.github/workflows/ci.yml` → `npm run verify:batch` on `[self-hosted, linux, towhom-ci]` | Whoever wants a clean-environment run | **Not** a merge gate; no PR/push/schedule trigger |
+| **K4 — human** | When a human is available | Real devices and accounts, visual/aesthetic judgment, store and payment flows | Human | `TODO.md` → "Manuel doğrulama kuyruğu" |
+
+K1 "narrow" is not "token": it is the smallest test that really proves the task's acceptance criterion. New
+behavior without a test gets a test first. While `backend/` and the pnpm workspace do not exist, the
+component steps print `SKIP — <component> not present yet`; once a component's manifest exists, a missing tool
+or a missing step script is a `FAIL`, never a skip.
+
+## K2 time budget
+
+- Target: `verify:batch` **≤ ~10 minutes**. If it grows past that, parallelize before accepting it: Rust tests and
+  client test workers run in parallel, heavy integration and performance runs
+  as separate steps. K1 needs no parallelization (narrow target).
+- Temporary files: gate scripts never write fixed `/tmp` paths; they use `mktemp -d`, which follows `TMPDIR`
+  (the phase workflow points it into its own worktree).
+- A budget overrun is a TODO task (`chore(test): parallel K2 …`), never silently accepted; the phase row in
+  `RUNLOG.md` records the K2 duration.
+
+## K2 red
+
+Find the breaking task with `git log --oneline <phase-start>..HEAD`, or `git bisect run` (one commit per task
+makes this cheap). The fix is its own commit + `RUNLOG.md` row. No merge until the phase is green; if fix rounds
+and the decision layer cannot make it green, the phase is parked and the chain continues with independent phases
+([workflow.md](workflow.md)). Long commands run in the background and are awaited, never polled with `sleep`.
+
+## Run test (`verify:smoke`)
+
+A task whose unit tests pass but whose app does not run is not done. `infra/scripts/smoke.sh` is a deterministic
+script, so the test agent only runs it and reads the result:
+
+| State | Result |
+|---|---|
+| No runnable app (`backend/bin/api` and `apps/client/package.json` both absent) | `SKIP smoke — no runnable app yet (wired in TODO P4)`, exit 0 |
+| App exists, `infra/smoke/run.sh` missing | `FAIL smoke — app exists but smoke is not wired`, exit 1 (no permanent fake gate) |
+| App exists, smoke wired | Runs the flow; exit status of the flow |
+
+Once wired (Foundation, TODO P4), `verify:smoke` will: start the backend (`backend/bin/api`) against local
+PostgreSQL and the fake provider through the machine's resource manager (`t3-resource start --name towhom-smoke
+--kind server -- …`; plain child process on the CI runner; never `nohup`/`setsid`) → wait for health → drive the
+critical flow headlessly (sign in → add a fake-provider account → initial sync → inbox lists messages → open the
+reader → save a draft) → stop everything. No paid external call, no real account, no public publish — those are K4.
+Provider-backed flows join the run test as the Providers phases land (Stalwart as the reference JMAP/IMAP server,
+see [testing.md](../quality/testing.md)).
+
+## Mobile and Apple builds
+
+Never in CI and **not a merge gate** (owner rule). Before merge the client runs only the fast local checks:
+lint/typecheck + unit and component tests. Emulator or device runs happen during development when a change needs
+them; iOS/macOS builds run only on the separate Mac. Anything that needs real-device or store evidence becomes a
+row in the K4 queue in `TODO.md`; it blocks the phase/release close, not the merge.
+
+## CI rule
+
+`.github/workflows/ci.yml` runs one job, `gates`, with the literal `runs-on: [self-hosted, linux, towhom-ci]`,
+triggered only by `workflow_dispatch` or `workflow_call`, with `concurrency: ci-${{ github.ref }}`. No hosted
+labels, no matrix, no mobile/Apple build, no reusable workflow from another repository — `ci:guard` enforces
+E1–E4. The merge gate is local K2; if the runner is offline the merge is not blocked (note
+"CI: runner offline, local K2 PASS" in the PR). Rationale and the deviation from blueprint §18.2:
+[ADR-0018](../adr/0018-ci-self-hosted-manual-local-merge-gate.md).
+
+## Gate status
+
+Rule for every new gate: **prove it once with a deliberate violation** — inject a violation, see the gate fail
+with the right code, revert, see it pass — and keep that proof as a regression test (`infra/scripts/test_*.py`,
+run by `gates:test`). Re-prove only when the gate's logic changes. Beware fake gates: a command that does not
+fail is not a check until you have seen it fail (a test runner that finds no config and exits 0 checks nothing).
+
+### Wired
+
+| Gate / check | Enforces | Command | Proof | Status |
+|---|---|---|---|---|
+| D0 required inputs | root contract files exist | `docs:check` | `test_docs_check.py` | wired |
+| D1 relative links | no broken Markdown links/images | `docs:check` | `test_docs_check.py` | wired |
+| D2 traceability matrix | blueprint → living docs, loss = 0 ([blueprint-map.md](../reference/blueprint-map.md)) | `docs:check` | `test_docs_check.py` | wired |
+| D3 ADR consistency | ADR files == ADR index == `ARCHITECTURE.md`; template headings | `docs:check` | `test_docs_check.py` | wired |
+| D4 commands ↔ manifest | [commands.md](commands.md) == `package.json` scripts | `docs:check` | `test_docs_check.py` | wired |
+| D5 living-doc header | "Last updated" header on living docs | `docs:check` | `test_docs_check.py` | wired |
+| D6 root contract references | rule files scoped (`paths:`) and linked from `AGENTS.md`; invariant IDs defined | `docs:check` | `test_docs_check.py` | wired |
+| Doc budget | `AGENTS.md` ≤ 120 lines/10 KB, `CLAUDE.md` ≤ 20 lines, rules ≤ 60 lines, `TODO.md` ≤ 60 KB, `RUNLOG.md` ≤ 40 KB | `docs:check` (`doc_budget.py`, `next_task.py --check-budget`) | `test_doc_budget.py`, `test_next_task.py` | wired |
+| `blueprint:check` (B0–B3) | I-17 frozen blueprint | `blueprint:check` | `test_blueprint_check.py` | wired |
+| INV-LANG | I-01 no Dart/Flutter, no hand-written native code outside Capacitor-generated `ios/`/`android/`, no Rust on the client | `invariants:check` | `test_invariants_check.py` | wired |
+| INV-SHELL | I-01 no UI feature code in `apps/shell-*` | `invariants:check` | `test_invariants_check.py` | wired |
+| INV-CLIENT-AI | I-02 no client-side inference packages | `invariants:check` | `test_invariants_check.py` | wired |
+| INV-PROVIDER | I-04 no Gmail REST / Microsoft Graph SDKs or API hosts | `invariants:check` | `test_invariants_check.py` | wired |
+| INV-TERMS | I-13 licensing terminology ("source-available", "self-hostable") | `invariants:check` | `test_invariants_check.py` | wired |
+| INV-SECRETS | no secrets in the repository (blueprint §18.1) | `invariants:check` | `test_invariants_check.py` | wired |
+| INV-NO-BODY-COLS | I-06 schema part: no body/MIME/attachment/prompt/embedding columns in migrations | `invariants:check` | `test_invariants_check.py` | wired (passes trivially until migrations exist) |
+| `ci:guard` E1–E4 (+ W1 warning) | I-18 self-hosted only, no hosted labels, no foreign reusable workflow, no mobile/Apple build | `ci:guard` | `test_ci_guard.py` | wired |
+| `verify:smoke` fake-gate guard | run test cannot stay `SKIP` once an app exists | `verify:smoke` | manual proof at setup (app stub without `infra/smoke/run.sh` → exit 1) | wired |
+
+### Pending
+
+| Check | Enforces | Status |
+|---|---|---|
+| Client network-layer test (client opens connections only to the configured backend) | I-03 | pending — wired in TODO P6 (Foundation, client core) |
+| i18n key-parity check (English == Turkish keys, no hard-coded UI strings) | I-14 | pending — wired in TODO P4 (Foundation, i18n scaffolding) |
+| OpenAPI generated-code drift check | I-16 | pending — wired in TODO P4 (Foundation, contracts) |
+| License audit gate (permissive/weak-copyleft only; no GPL/AGPL/SSPL) | I-13 | pending — wired in TODO P4 (Foundation, gate wiring) |
+| Vault access tests; log allowlist scan | I-10, I-15 | pending — wired in TODO P5 (Foundation, backend core) |
+| E17 cross-tenant negative tests | I-09 | pending — wired in TODO P5 (tenancy + RLS), extended per endpoint/tool |
+| E08 privacy: schema scan + log/queue/backup leak scan, export and delete | I-06 | pending — schema part already covered by INV-NO-BODY-COLS; leak scan wired in TODO P5, full E08 in TODO P17 |
+| E11 no-LLM, no-rule classification (arch test: `decision-engine` does not depend on `ai-gateway`) | I-05 | pending — wired in TODO P9 |
+| E09 virtual boxes never mutate provider state | I-07 | pending — wired in TODO P10 |
+| E15 draft-only safety | I-08 | pending — wired in TODO P14 |
+| E16 API / MCP / webhooks + shared-service-layer arch test | I-11 | pending — wired in TODO P14 |
+| E03 custom server address (no call to official endpoints) | I-12 | pending — wired in TODO P16 |
+
+The full E01–E20 acceptance run is the Hardening + beta phase (TODO P17). A pending check that turns out to be
+unenforceable is not dropped silently: record an ADR with the fallback.

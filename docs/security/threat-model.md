@@ -1,0 +1,61 @@
+# Threat model and credential security
+
+> Last updated: 2026-12-03 — P0.02
+> Source: blueprint §14.1–14.3 · Owner of: threats and their controls, the credential vault design, product-account auth and operator access
+
+ToWhom's backend holds full-mailbox credentials for every user, which makes it the highest-value security
+target in the system; that risk is tracked in the [risk register](../reference/risks.md). This document is the
+control catalogue that answers it.
+
+## Threat model
+
+| Threat | Control | Invariant / related |
+|---|---|---|
+| Theft of stored mailbox credentials (passwords, app passwords, OAuth tokens) or BYOK keys | Envelope encryption with KMS-held keys, isolated vault DB role and service, per-organization key reference, rotation, immediate revoke, never logged, decrypt only inside the connection manager | I-10; [Credential vault](#credential-vault); ADR [0005](../adr/0005-server-side-sync-and-credential-vault.md) |
+| Cross-tenant access (IDOR), agent overreach | `organization_id` on every row, RLS + explicit checks, scope + account + resource checks, negative tests for every endpoint and tool | I-09; ADR [0010](../adr/0010-tenancy-roles-policy-audit.md) |
+| Malicious HTML / MIME / attachment | Two-pass sanitization, sandboxed iframe, no scripts/forms/iframes, CSP, remote images blocked or proxied, bounded parsers, fuzzing | ADR [0003](../adr/0003-html-reader-sandbox.md) (gate G-03) |
+| XSS in the client (critical: one web codebase holds the session on every surface) | Strict CSP, Trusted Types where supported, no `dangerouslySetInnerHTML` outside the sandboxed reader, dependency review, Electron hardening ([client rules](../architecture/client.md)) | — |
+| SSRF via custom IMAP/SMTP/JMAP host, webhook URL, BYOK URL, image proxy | DNS/IP deny rules for private and metadata networks, DNS rebinding prevention, redirect guard, egress isolation; private targets only by explicit operator config on self-hosted | [Deployment](../self-hosting/deployment.md) |
+| Prompt injection / data exfiltration | [Prompt-injection defense](../architecture/ai-gateway.md): untrusted-content separation, structured outputs, deterministic policy validator, recipient guard, approvals, CI red-team suite | I-08 |
+| OAuth CSRF / token substitution | PKCE S256, state/nonce, exact redirect URIs, issuer/audience validation, short-lived access tokens, refresh rotation | [Provider authentication](../architecture/providers.md) |
+| Replay / duplicate send | Idempotency keys, event dedupe, timestamped signatures, ambiguous-submission reconciliation | — |
+| Free-tier abuse / spam | Verified account, connection quotas, risk checks, per-user send limits, burst controls | — |
+| Supply chain / model artifact tampering | Lockfiles, signed images and releases, SBOM, checksum-pinned model weights, license checks, dependency scanning | I-13; [Licensing](../self-hosting/licensing.md) |
+| Device theft / shared browser | Encrypted local cache, secret storage per surface, session revoke and device list, optional app lock, explicit "public computer" sign-in mode with no persistent cache | ADR [0002](../adr/0002-local-store.md) (gate G-02) |
+| Sensitive logs and backups | Allowlisted log schema, no bodies/secrets, encrypted backups, restore-purge tests | I-06, I-10 |
+| Billing abuse / races | Verified receipts, event dedupe, atomic credit reservations, server-side entitlements | ADR [0012](../adr/0012-billing-credits-entitlements.md) |
+
+The "Invariant / related" column is navigation only; the controls are the blueprint's. "CI red-team suite":
+in this project CI-style gates run in the local K2 gate (`verify:batch`) and in manually dispatched
+self-hosted CI — see [ADR-0018](../adr/0018-ci-self-hosted-manual-local-merge-gate.md) (I-18).
+
+<sub>Blueprint §14.1</sub>
+
+## Credential vault
+
+**[DESIGN]** — enforced by invariant **I-10**; decision recorded in
+[ADR-0005](../adr/0005-server-side-sync-and-credential-vault.md).
+
+- Passwords and app passwords grant full mailbox access and cannot be scoped; they are treated as the most
+  sensitive data in the system.
+- Vault writes go through a single service.
+- Ciphertext, nonce and key version are stored in a table reachable only by a dedicated database role.
+- Data-encryption keys are wrapped by a KMS/secret-store key that never enters the database.
+- Decryption happens only in connection-manager workers and only in memory.
+- Disconnecting a mailbox deletes its secret immediately.
+- The connect screen states in plain language that the credential is stored encrypted on the chosen backend.
+
+How credentials are collected (TLS only, never logged, explained before submission) is described in
+[provider authentication](../architecture/providers.md).
+
+<sub>Blueprint §14.2</sub>
+
+## Auth and access
+
+- OIDC login to the backend through the system browser (never an embedded credential collector for the
+  product account), PKCE, MFA/passkeys evaluated, recent-authentication step-up for high-risk actions,
+  session and device revocation.
+- Product-account identity is separate from mailbox credentials.
+- Operator access is least-privilege with audited support tooling and no default human view of raw mail.
+
+<sub>Blueprint §14.3</sub>

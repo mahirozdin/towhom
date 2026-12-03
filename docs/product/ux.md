@@ -1,0 +1,88 @@
+# Product and user experience
+
+> Last updated: 2026-12-03 — P0.02
+> Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
+
+How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
+
+## Design system — [DECISION] premium, minimal, keyboard-first
+
+- Original design tokens and branding; competitor designs are not copied.
+- One design system in the single codebase: light/dark/system, system contrast, type scaling, compact/comfortable density, 8-point spacing, one accent color, semantic colors.
+- Lists are flat; mail content is highly legible; animations 100–200 ms and interruptible; reduced motion and reduced transparency honored.
+- **Responsive layouts from one component tree:** desktop three panes (sidebar, message list, reader) with resize/collapse; tablet adaptive two panes; phone navigation stack with gesture-first interaction, large touch targets and a non-gesture alternative for every gesture.
+- Accessibility is mandatory: screen readers (ARIA), focus order, full keyboard operability, RTL, IME composition, text selection, high contrast.
+- Platform-appropriate shortcuts (Cmd on macOS, Ctrl elsewhere), user-remappable, with collision detection against browser and OS shortcuts on web.
+
+Every user-facing string is localized in English and Turkish (I-14; [market and language](vision-and-scope.md#market-and-language)).
+
+<sub>Blueprint §3.1</sub>
+
+## Onboarding flow
+
+1. **Sign-in screen with server address (top right).** Empty = official cloud. If the user enters an address: HTTPS required, certificate validated, capability/version handshake (`GET /v1/capabilities`), instance identity shown. The address is cached locally and reused until changed. ([custom server address](../self-hosting/deployment.md); [REST](../api/rest.md))
+2. **Create account / sign in** on that backend (OIDC or the backend's built-in auth; passkeys evaluated). There is no accountless or serverless mode. (I-12)
+3. **Connect a mailbox:** pick a provider preset or "Other (IMAP/JMAP)". Guided credential flow per preset ([provider authentication](../architecture/providers.md)), plain-language explanation of what the backend stores and what it does not. (I-06, I-10)
+4. **First usable inbox:** newest page loads without blocking; metadata and classification results stream in; progress of history coverage visible; offline cache scope and notification permission asked in context.
+5. **Important and All Inbox** introduced; first category explanation; VIP senders; pending classification is always visible, never silently hidden.
+6. **Optional AI setup:** BYOK key or AI plan trial, with data-transfer consent. Nothing sends automatically. (I-08; [commercial model](commercial-model.md))
+
+<sub>Blueprint §3.2</sub>
+
+## Screens and acceptance criteria
+
+| ID | Screen / feature | MVP acceptance criterion |
+|---|---|---|
+| UX-01 | Important + Unified Inbox | Important mail from all active mailboxes; account filter; pending/needs-review surface; unread counter; "Why important?" on every item |
+| UX-02 | All Inbox and provider folders | Correct list against provider state; mailbox identity visible; virtual vs physical clearly distinguished |
+| UX-03 | Reader | Thread view; real sender and Reply-To; sandboxed HTML and plain text; attachments; headers/source view; remote images blocked by default |
+| UX-04 | Compose | To/CC/BCC, subject, Reply / Reply all / Forward, rich and plain text, signature and alias, attachments, drafts, offline pending send |
+| UX-05 | Search | Local full-text; date, from/to, subject, attachment, account, folder, unread filters; local results first; coverage indicator; server-side provider search fallback |
+| UX-06 | Command palette | Switch account, search, compose, archive, snooze, filter, navigate; shortcut remapping |
+| UX-07 | Smart boxes | Create from natural language; preview on existing mail; explanation; correction; drag reorder |
+| UX-08 | Action Required / Awaiting Reply | Date filter; false positives correctable in one action |
+| UX-09 | Scheduled / Snoozed | Capability-aware; state and cancel visible |
+| UX-10 | Screener | Default off. When on, first-time senders wait in a Screener view for allow/deny; nothing is deleted or moved at the provider |
+| UX-11 | Contacts / Attachment explorer | Locally searchable correspondent history and attachment metadata; no attachment copies on the server |
+| UX-12 | Settings | Server address, accounts, offline cache scope, notifications, working hours, signatures, AI/BYOK, agent access, privacy, plan, export/delete |
+| UX-13 | Connection / sync health | Offline state, last successful sync, pending operations, reconnect, provider outage, retry, human-readable errors |
+| UX-14 | AI panel | Summary, draft, rewrite, translate, AI search with sources; model selection; credit indicator; preview then apply |
+| UX-15 | Developer settings | Tokens and scopes, MCP connection instructions, webhook secret rotation, delivery log, revoke |
+| UX-16 | Approval queue | Pending agent or automation actions that need the user's confirmation (send, new recipient, destructive change) with exact content preview |
+
+Invariants behind specific rows: UX-10 never mutates the provider (I-07, [ADR-0019](../adr/0019-virtual-boxes-never-mutate-provider.md)); UX-11 keeps no attachment copies on the server (I-06); UX-16 is the human approval point of the draft-only MVP (I-08, [automation](../architecture/automation.md)). Box semantics behind UX-01, UX-02, UX-07, UX-08: [smart boxes](smart-boxes.md).
+
+<sub>Blueprint §3.3</sub>
+
+## Workflows
+
+### Opening messages
+
+- Opening a message renders from local cache; mark-read follows user preference. If the body is not cached: skeleton, then fetch through the backend. Opening never waits for a full sync. (I-03)
+
+### Mail actions and undo
+
+- Archive, delete, move, star and read are optimistic; undo cancels the pending action. **Undo Send** is a pre-submission delay (5–30 s, configurable), not a recall after the provider accepted the message.
+- Batch actions are split per mailbox, respect provider limits and show partial success. Lists are virtualized with cursor pagination.
+
+### Compose
+
+- Rich compose: sanitized paste, signature separation, inline images by CID, Unicode, provider-specific size limits, drafts auto-saved to the provider where possible, Reply-All preview, external-domain warning, BCC leak prevention. (Composer library: [ADR-0004](../adr/0004-composer-library.md), gate G-04.)
+
+### Follow-up
+
+- Follow-up: a sent message can be `awaiting_reply`; a matching reply closes it; uncertain thread matches are shown as uncertain. Working hours affect only notification and send timing.
+
+### Unsubscribe
+
+- One-click unsubscribe is offered only when RFC 8058 headers and a safe HTTPS POST target exist; never for suspected spam/phishing.
+
+### Remote content and links
+
+- Tracking pixels are blocked by default. Remote content loads only on user action and then through the backend image proxy ([HTML mail rendering](../architecture/client.md)). External links open in the system browser after an explicit action.
+
+### Screener
+
+- Screener: allow/deny is a per-user sender decision stored as a user override ([user overrides](../architecture/decision-engine.md)); it never deletes mail and never changes provider folders (I-07, [ADR-0019](../adr/0019-virtual-boxes-never-mutate-provider.md)).
+
+<sub>Blueprint §3.4</sub>

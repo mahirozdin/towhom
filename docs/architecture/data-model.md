@@ -1,0 +1,167 @@
+# Data model and retention
+
+> Last updated: 2026-12-03 — P0.02
+> Source: blueprint §9.1–§9.5 · Owner of: what data lives where (provider/backend/client), retention defaults, the tenancy model, the PostgreSQL logical schema and the client SQLite schema
+
+Related decisions: [ADR-0005 server-side sync, no body persistence, credential vault](../adr/0005-server-side-sync-and-credential-vault.md) ·
+[ADR-0010 tenancy, roles, grants, policy engine, audit](../adr/0010-tenancy-roles-policy-audit.md) ·
+[ADR-0015 retention, deletion, backup, data region](../adr/0015-retention-deletion-backup-region.md).
+Invariants: I-06, I-09, I-10 (see `AGENTS.md`).
+
+## Data ownership and retention matrix
+
+**[DECISION]** The backend processes mail content transiently; only metadata and classification outputs are persistent. Message bodies, raw MIME, attachments, AI prompts/responses and full-body embeddings are never written to backend disk, persistent queues, logs, backups or third-party observability (invariant **I-06**, verified by acceptance test E08 in [acceptance-matrix.md](../quality/acceptance-matrix.md)). This does not automatically make content-derived fields (subject, snippet) harmless: they are minimized and encrypted.
+
+| Data | Provider | Backend | Client |
+|---|---|---|---|
+| Raw MIME / body | Source of truth | Transient RAM/stream only | Selected offline scope, encrypted |
+| Attachments | Source of truth | Transient stream only | On user download or offline scope, encrypted |
+| IDs, folder/flags, timestamps | Source of truth | Required metadata | Cache |
+| From / To / Subject | Source of truth | Minimum necessary, field-encrypted, access-controlled | Cache + FTS |
+| Snippet, quotes, extracted body text | Source or derived | Not persisted by default | Cache + FTS |
+| Category, scores, task outputs, reason codes | — | Persistent derived metadata | Cache |
+| Full-text / vector embeddings, AI summaries | — | **Never persisted** | Optional summary cache only |
+| Custom box text, automation policy | — | User-saved configuration | Cache |
+| Provider credentials (password, app password, OAuth tokens), BYOK keys | Provider-issued | Envelope-encrypted vault | Never stored on the client |
+| Device/push tokens, agent grants, audit | — | Minimized and protected | UI state only |
+| Billing ledger | — | Statutory retention | Receipt cache |
+
+Provider credentials and BYOK keys follow invariant **I-10**; the vault design is in [threat-model.md](../security/threat-model.md#credential-vault).
+
+### Limits of RAM-only processing
+
+Limits of RAM-only processing: swap, core dumps, APM and request tracing of bodies are disabled; bounded buffers and timeouts; best-effort zeroization (no absolute guarantee). If spilling would be required, stream or use a provider draft instead. Backups contain only permitted metadata, encrypted secrets and billing; a restore re-applies deletion tombstones and revocations.
+
+<sub>Blueprint §9.1</sub>
+
+## Retention defaults
+
+**[PROPOSED], configuration-driven** (see [ADR-0015](../adr/0015-retention-deletion-backup-region.md)):
+
+| Item | Default |
+|---|---|
+| Event replay | 7–30 days |
+| Redacted logs | 7–30 days |
+| Audit | 90 days (longer for organizations by policy) |
+| Backups | 30 days |
+| Deletion | completed within 30 days subject to legal exceptions |
+
+- Disconnecting a mailbox revokes credentials, cancels jobs, deletes its metadata and classification, and removes related webhook/agent access.
+- Account deletion and export are tested end to end.
+
+Privacy lifecycle obligations beyond these defaults are owned by [privacy-compliance.md](../security/privacy-compliance.md).
+
+<sub>Blueprint §9.2</sub>
+
+## Tenancy model
+
+**[DECISION] Enterprise-ready from the first migration.** MVP has no team UI, but the schema, authorization layer and API are multi-tenant and organization-aware from day one. An individual user is the sole member of an automatically created *personal organization*, so there is exactly one code path (invariant **I-09**, [ADR-0010](../adr/0010-tenancy-roles-policy-audit.md); verified by acceptance test E17 in [acceptance-matrix.md](../quality/acceptance-matrix.md)).
+
+```mermaid
+erDiagram
+  ORGANIZATION ||--o{ TEAM : has
+  ORGANIZATION ||--o{ MEMBERSHIP : has
+  USER ||--o{ MEMBERSHIP : holds
+  TEAM ||--o{ TEAM_MEMBER : has
+  MEMBERSHIP ||--o{ TEAM_MEMBER : joins
+  ORGANIZATION ||--o{ MAILBOX_ACCOUNT : owns
+  MAILBOX_ACCOUNT ||--o{ MAILBOX_GRANT : shared_via
+  MEMBERSHIP ||--o{ MAILBOX_GRANT : receives
+  TEAM ||--o{ MAILBOX_GRANT : receives
+  ORGANIZATION ||--o{ POLICY : enforces
+  ORGANIZATION ||--o{ AUDIT_EVENT : records
+  ORGANIZATION ||--o{ IDP_CONFIG : configures
+  MAILBOX_ACCOUNT ||--o{ MESSAGE : contains
+  MESSAGE ||--o{ ASSIGNMENT : may_have
+  MESSAGE ||--o{ INTERNAL_COMMENT : may_have
+```
+
+| Concept | Contract |
+|---|---|
+| Tenant | `organization_id` on every tenant-owned row; PostgreSQL row-level security plus explicit authorization checks; composite foreign keys include the tenant |
+| Roles | `owner`, `admin`, `member` at organization level; team-level `lead`, `member`; extensible role → permission map |
+| Mailbox account | `kind: personal / shared / delegated`. The provider credential belongs to the mailbox account, not to a user |
+| Mailbox grant | `(mailbox_account, grantee: member or team, scope: read / draft / send_as / send_on_behalf / manage)` |
+| Shareable objects | Smart boxes, templates, AI policies and automation policies carry `owner_scope: user / team / organization` |
+| Collaboration (post-MVP UI) | `assignment`, `internal_comment` (always attached to a thread, never free-standing chat), thread status `open / pending / closed` |
+| Policy engine | Organization policies evaluated deterministically: allowed AI providers/models, BYOK allowed or not, agent access, auto-send prohibition, external sharing, retention, notification previews. Every evaluation result is auditable |
+| Identity | `idp_config` rows for OIDC/SAML SSO and SCIM (API reserved; implementation post-MVP). Organization-owned mail OAuth client configuration ([providers.md](providers.md), Google Workspace as first enterprise target) |
+| Keys and region | `kms_key_ref` and `data_region` columns per organization (single region and shared key hierarchy in MVP) |
+| Audit | Immutable `audit_event`: actor (user / agent / automation / system), action, target reference, policy version, approval reference, outcome, request ID, timestamp. Never a body or prompt |
+
+<sub>Blueprint §9.3</sub>
+
+## PostgreSQL logical schema
+
+Migration draft. All tenant-owned tables carry `organization_id` (invariant **I-09**). IDs are UUID/ULID; timestamps are UTC `timestamptz`; soft delete/tombstones with configurable retention; optimistic `revision BIGINT`. Tables marked **no body** / **no bytes** enforce invariant **I-06**.
+
+| Table | Main columns / indexes / invariants |
+|---|---|
+| organizations | id, kind (personal/company), name, plan_ref, data_region, kms_key_ref, status |
+| users | id, primary identity, status, locale |
+| memberships | organization_id, user_id, role, status; unique (org, user) |
+| teams / team_members | organization_id, name / team_id, membership_id, role |
+| idp_configs | organization_id, type (oidc/saml/scim/mail_oauth_client), config_enc, status |
+| policies | organization_id, scope, kind, document, revision, enabled |
+| devices | organization_id, user_id, device_id, platform, push_token_enc, last_seen, revoked_at |
+| mailbox_accounts | id, organization_id, kind, provider_preset, protocol (imap/jmap), external_identity, email_enc, capabilities, connection_state, secret_ref, disabled_at; unique provider identity per org |
+| mailbox_grants | mailbox_account_id, grantee_type, grantee_id, scope, granted_by, expires_at, revoked_at |
+| provider_secrets | id, organization_id, ciphertext, nonce, key_version, auth_method, refresh_status; separate DB role |
+| folders | id, mailbox_account_id, provider_id, name, role, uidvalidity, revision, deleted_at |
+| messages | id, mailbox_account_id, provider_key, thread_id, revision, received_at, subject_enc?, flags, size, metadata_version, deleted_at; **no body** |
+| message_locations | message_id, folder_id, provider_uid, label membership, flags |
+| participants | message_id, role, address_enc, keyed_lookup_hash, display_name_enc?; BCC scope-restricted |
+| threads | id, mailbox_account_id, provider_thread_id?, last_activity, revision, confidence, status |
+| attachment_meta | message_id, provider_attachment_id, filename_enc?, size, mime_type; **no bytes** |
+| classifications | message_id, message_revision, model_version, taxonomy_version, task_outputs (JSONB), sender_type, confidence, reason_codes, updated_at |
+| priorities | user_id, message_id, score, decision, reason_codes, policy_version; unique (user, message) |
+| user_overrides | user_id, message_id or sender_key, kind (vip/never/screener_allow/screener_deny/correction), value, updated_at |
+| sender_context | user_id, mailbox_account_id, sender_lookup_hash, reply_count, last_contact, decayed counters; **no body** |
+| smart_boxes | id, owner_scope, owner_id, name, definition (semantic + filters), version, sort_config, visibility |
+| semantic_box_matches | box_id, box_version, message_id, message_revision, score, model_version |
+| sync_states | mailbox_account_id, folder_scope, cursor_enc, lease_epoch, generation, last_ok |
+| change_log | mailbox_account_id, seq, event_id, kind, entity_id, revision, safe_payload; index (account, seq) |
+| jobs | id, mailbox_account_id?, type, ref_id, status, priority, attempts, lease, next_run, error_code; **no body** |
+| operation_dedupe | mailbox_account_id, key, payload_digest, state, provider_ref?, result_code; unique (account, key) |
+| scheduled_actions | id, user_id, mailbox_account_id, provider_draft_ref, expected_revision, execute_at, state |
+| snoozes / followups | user_id, message_id or thread_id, due_at, state |
+| assignments / internal_comments | thread_id, assignee or author membership_id, state / body_enc, created_at (tables exist in MVP; no UI) |
+| automation_policies / automation_runs | policy definition, triggers, allowed_actions, budget, status, revision / policy_id, trigger_id, operation_id, state, audit_ref |
+| approvals | id, requester (agent/automation), action, exact_payload_hash, mailbox_account_id, recipients_hash, expires_at, decided_by, decision |
+| agent_grants | id, user_id or organization scope, principal_id, scopes, allowed_accounts, allowed_recipients, expires_at, revoked_at |
+| webhook_endpoints / webhook_deliveries | url_enc, secret_ref, filters, enabled / event_id, endpoint_id, attempt, next_run, status, redacted_error |
+| audit_events | organization_id, actor_id, actor_type, action, target_ref, outcome, policy_version, approval_ref, request_id, at; **no body** |
+| subscriptions / entitlements | organization_id or user_id, billing_source, plan, status, renewal_at, config_version |
+| credit_ledger | owner, event_id, amount_units, reservation_id, type, created_at; unique idempotency ref |
+| model_registry | model_id, provider, revision, capabilities, cost_config_version, availability |
+| consent_records / deletion_jobs | user_id, policy_version, purpose, status, at / erase workflow state |
+
+Where these tables are used: sync cursors, `change_log`, `jobs`, `operation_dedupe`, `scheduled_actions`, `snoozes` → [sync.md](sync.md); `classifications`, `priorities`, `user_overrides`, `sender_context`, `semantic_box_matches` → [decision-engine.md](decision-engine.md); `automation_*`, `approvals` → [automation.md](automation.md); `agent_grants`, `webhook_*` → [../api/mcp.md](../api/mcp.md), [../api/webhooks.md](../api/webhooks.md); `subscriptions`, `entitlements`, `credit_ledger`, `model_registry` → [ai-gateway.md](ai-gateway.md), [../product/commercial-model.md](../product/commercial-model.md).
+
+### Encrypted PII lookup and index plan
+
+Encrypted PII fields that need lookup use a tenant-scoped keyed hash with rotation; encryption keys live in a KMS/secret store separate from the database.
+
+Index plan:
+
+- `(mailbox_account_id, received_at DESC, id)`
+- `(mailbox_account_id, thread_id, received_at)`
+- `(folder_id, message_id)`
+- `(user_id, decision, score)`
+- `(mailbox_account_id, seq)`
+- partial index on active jobs
+
+No plaintext full-text index on the backend.
+
+<sub>Blueprint §9.4</sub>
+
+## Client SQLite schema
+
+Tables: `accounts`, `folders`, `messages`, `message_locations`, `threads`, `participants`, `body_cache`, `attachment_cache`, `classifications`, `smart_boxes`, `user_overrides`, `sync_cursors`, `pending_actions`, `local_drafts`, `settings`, `fts_messages`.
+
+- Everything is namespaced by backend instance ID and organization.
+- Purge is transactional; secure deletion on SSDs is not guaranteed, so crypto-erase by key rotation is used.
+
+The local store engine, encryption per surface and FTS tokenizer are decided in [ADR-0002](../adr/0002-local-store.md) (gate G-02, [implementation-plan.md](../reference/implementation-plan.md)); client storage behaviour is in [client.md](client.md).
+
+<sub>Blueprint §9.5</sub>

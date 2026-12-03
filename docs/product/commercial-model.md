@@ -1,0 +1,62 @@
+# Commercial model
+
+> Last updated: 2026-12-03 — P0.02
+> Source: blueprint §2.1–§2.2 · Owner of: ToWhom plans, entitlements and the billing contract
+
+Architecture decision: [ADR-0012 — billing, credits and plan entitlements](../adr/0012-billing-credits-entitlements.md). Credit metering inside the AI path: [AI gateway](../architecture/ai-gateway.md).
+
+## Plans
+
+| | Free | Pro | AI | Team (post-MVP) | Self-hosted |
+|---|---:|---:|---:|---:|---:|
+| Monthly price (USD) **[DECISION, approximate]** | 0 | ~12 | ~25 | per user, TBD | no fee |
+| Annual discount **[PROPOSED]** | — | 20% | 20% | TBD | — |
+| Connected mailboxes **[PROPOSED]** | 2 | unlimited personal (fair-use soft cap 20) | same as Pro | per seat + shared mailboxes | operator's choice |
+| Managed backend, 24/7 sync | yes | yes | yes | yes | own backend |
+| Built-in classification + push | yes | yes | yes | yes | yes |
+| Natural-language smart boxes **[PROPOSED]** | 3 custom | unlimited | unlimited | unlimited + shared | unlimited |
+| Screener, snooze, scheduled send, follow-up | yes | yes | yes | yes | yes |
+| Local cache / offline / search | yes | yes | yes | yes | yes |
+| BYOK AI **[DECISION]** | yes | yes | yes | policy-controlled | yes |
+| Managed AI credits | no | no | monthly credits + top-ups | pooled, TBD | own AI provider |
+| REST / MCP / webhooks **[DECISION]** | yes, low limits | yes, medium limits | yes, high limits | org limits | operator config |
+| AI plan trial **[PROPOSED]** | — | — | 7 days | — | — |
+| Shared mailboxes, roles, admin policy, audit UI, SSO/SCIM | — | — | — | yes | yes |
+
+- **[DECISION]** The classifier is built in and free on every plan with identical model and quality. It is never a paid feature. ([D-04](../reference/decisions.md); [decision engine](../architecture/decision-engine.md))
+- **[PROPOSED] Value metric.** Because every user (including Free) is synchronized and classified by the backend, the real cost driver is the number of connected mailboxes (one long-lived provider connection plus classification volume per mailbox). Plans are therefore differentiated by mailbox count, custom smart box count, API/MCP limits and managed AI credits. The owner approved the price points ([D-20](../reference/decisions.md), [D-21](../reference/decisions.md)); the entitlements above are author proposals and must be confirmed ([open items](../reference/open-items.md)). Cost model: [capacity and cost](../benchmarks/capacity-and-cost.md).
+- Aliases that are not separate mailboxes do not count as mailboxes. Device count is not limited.
+- Exact prices are approximate until competitor pricing is re-verified on official pricing pages and store price tiers are chosen ([open items](../reference/open-items.md)).
+
+Entitlement values are config-driven; Team plan price and packaging are [TBD] and post-MVP ([open items](../reference/open-items.md)).
+
+<sub>Blueprint §2.1</sub>
+
+## Billing contract — [DESIGN]
+
+### Entitlements
+
+- The backend returns `entitlements`; a client's own claim never grants access. Plan changes are applied only from verified billing events plus reconciliation.
+
+### Purchase surfaces
+
+- Web is the primary purchase surface. Payment vendor for web/desktop is TBD ([open items](../reference/open-items.md)). iOS StoreKit and Android Play Billing requirements are evaluated per region against current store policy; an external payment link is not assumed to be allowed everywhere.
+
+### Credit ledger
+
+- Credit ledger is append-only: reserve → settle or release. Per model/operation price estimate and hard budget; input/output/cache tokens metered separately. BYOK requests never consume credits.
+- Monthly credit amount, conversion factor, top-up validity and refund policy are TBD. The trial is not unlimited inference; trial credits and abuse controls are TBD ([open items](../reference/open-items.md)).
+
+### Subscription end and downgrade
+
+- When a subscription ends, no mail or source data is deleted. If connected mailboxes exceed the plan, the user picks which stay active; the others stop syncing after a grace period (TBD) but can still be disconnected or exported. Provider data is never touched.
+
+### Billing events and subscription state
+
+- Billing webhooks: signature verification, unique event ID, redelivery tolerance, order reconciliation. Subscription state machine `trialing / active / past_due / canceled / expired`. Store purchases: restore and server-side receipt validation.
+
+### Self-hosted builds
+
+- Self-hosted builds use a local entitlement provider with everything unlocked and never call the official billing control plane (I-12; [custom server address](../self-hosting/deployment.md)).
+
+<sub>Blueprint §2.2</sub>

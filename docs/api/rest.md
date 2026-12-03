@@ -1,0 +1,121 @@
+# REST API
+
+> Last updated: 2026-12-03 — P0.02
+> Source: blueprint §13.1–13.2 · Owner of: agent-access decisions, REST API conventions (headers, status mapping, errors) and the `/v1` endpoint map
+
+Related: [MCP server](mcp.md) · [webhooks](webhooks.md) · [automation and send safety](../architecture/automation.md) · [AI Gateway](../architecture/ai-gateway.md) · [ADR-0011 API contracts, scopes, approvals](../adr/0011-api-contracts-scopes-approvals.md)
+
+**Source of truth.** Once it exists, `contracts/openapi.yaml` — not this document — is the machine source of truth for every path, type and schema; TypeScript and Rust clients are generated from it and never hand-edited (**I-16**). This document explains the conventions and the endpoint map. Endpoints, types and schemas here are implementation contract drafts, not tested code.
+
+## Decisions — [DECISION]
+
+- REST API, MCP server and webhooks are available on every plan, free, with plan-based rate limits. (Plan limits: [commercial model](../product/commercial-model.md); exact rate limits are **[TBD]** — *Open item*, see [open items](../reference/open-items.md).)
+- **Agents reach user mail only through ToWhom's own MCP/REST.** No Google Workspace MCP or other provider-side agent interface is integrated or proxied. (Owner decision D-13, see [decisions](../reference/decisions.md); **I-11**, **I-04**.)
+- MCP, REST and the first-party UI share one application service layer, one authorization implementation and one quota system so nothing can bypass policy (**I-11**).
+
+<sub>Blueprint §13.1</sub>
+
+## API conventions — [DESIGN]
+
+- `/v1` stable namespace; additive backward-compatible changes.
+- OpenAPI as the contract with generated TypeScript and Rust clients (**I-16**).
+- UUID operation/event IDs; RFC 3339 UTC; opaque cursors; typed JSON errors.
+- Streaming for bodies and attachments.
+- Bearer tokens are audience-bound product tokens; provider credentials are never exposed to any client (**I-10**).
+- Limits per organization, user, agent and mailbox.
+- No raw SQL endpoint and no generic HTTP proxy.
+- Responses never reveal the existence of ungranted accounts. (Tenancy isolation: **I-09**; cross-tenant negative tests for every endpoint.)
+
+### Headers
+
+| Header | Use |
+|---|---|
+| `X-Request-Id` | Request correlation |
+| `Idempotency-Key` | On mutations |
+| Conditional revision / ETag | Conditional requests on revisioned resources |
+
+### Status mapping
+
+| Status | Code / meaning |
+|---|---|
+| `429` | `Retry-After` |
+| `409` | `conflict` |
+| `410` | `cursor_expired` |
+| `422` | `invalid_policy` |
+| `403` | `scope_required` |
+| `503` | `provider_unavailable` |
+
+<sub>Blueprint §13.2</sub>
+
+## Endpoint map
+
+| Method + path | Purpose | Example scope |
+|---|---|---|
+| GET /v1/capabilities | Instance identity, features, versions, push support | public/minimal |
+| GET /v1/me, GET /v1/entitlements | Profile, organizations, plan, credits | profile:read |
+| GET/POST /v1/organizations, /teams, /memberships | Tenancy management (API only in MVP) | org:read / org:manage |
+| GET/POST/DELETE /v1/mailbox-grants | Shared/delegated mailbox access | org:manage |
+| GET/PUT /v1/policies | Organization and user policies | policy:manage |
+| GET/POST /v1/accounts | List / connect mailbox (preset, credentials or OAuth start) | accounts:read/write |
+| DELETE /v1/accounts/{id} | Disconnect and revoke | accounts:manage + step-up |
+| GET /v1/accounts/{id}/folders | Provider folders + virtual mapping | mail:metadata |
+| GET /v1/messages, GET /v1/messages/{id} | Scoped list; representations metadata/clean/relevant/raw | mail:metadata / body / raw |
+| GET /v1/messages/{id}/attachments/{aid} | Stream attachment | mail:attachments |
+| GET /v1/threads/{id} | Conversation, paged | mail:metadata / body |
+| POST /v1/search | Scoped provider-side search | mail:search |
+| POST /v1/context | Token-budgeted representation | mail:context + body scope |
+| GET /v1/accounts/{id}/snapshot, /changes | Initial/resync metadata, delta after cursor | sync:read |
+| POST /v1/actions | Idempotent read/star/archive/move/trash | mail:modify |
+| POST/PATCH /v1/drafts[/{id}] | Provider draft create/edit | mail:draft |
+| POST /v1/drafts/{id}/send | Submit or schedule | mail:send + policy + approval |
+| GET /v1/operations/{id} | Async status and reconciliation | operation:read |
+| GET/POST/PATCH/DELETE /v1/smart-boxes | Definition, preview, version | boxes:read/write |
+| POST /v1/classifications/{id}/override | Manual correction, VIP, Screener decision | boxes:write |
+| GET/POST /v1/approvals, POST /v1/approvals/{id}/decide | Approval queue | approvals:read / decide (first-party only) |
+| GET/POST /v1/automations | Explicit policies (post-MVP send modes) | automation:read/write |
+| POST /v1/ai/requests | Summary, draft, rewrite, translate, search | ai:invoke + mail scopes |
+| GET /v1/models, GET /v1/credits | Registry and ledger | ai:read |
+| GET/POST/DELETE /v1/agent-grants | Issue/revoke scoped agent access | grants:manage |
+| GET/POST/DELETE /v1/webhooks | Endpoint lifecycle | webhooks:manage |
+| GET /v1/events | Cursor-based replay of safe metadata events | events:read |
+| GET /v1/audit | Audit trail (own events; organization-wide for admins) | audit:read |
+| WS /v1/live | Invalidation with reconnect cursor | sync:read |
+| POST /v1/privacy/export, DELETE /v1/me | Export / deletion workflow | privacy:manage + step-up |
+
+Where each area is specified:
+
+- Tenancy, organizations, teams, memberships, mailbox grants, policies, audit: [data model](../architecture/data-model.md) and [ADR-0010](../adr/0010-tenancy-roles-policy-audit.md). Enterprise tenancy is API-only in MVP (no UI).
+- Accounts, presets, credentials/OAuth start, folders: [providers](../architecture/providers.md); credentials go to the vault (**I-10**, [threat model](../security/threat-model.md)).
+- Snapshot, changes, actions, drafts, send, operations, `WS /v1/live`: [sync and message operations](../architecture/sync.md).
+- Message representations and `POST /v1/context`: [AI Gateway — token-optimized representations](../architecture/ai-gateway.md).
+- Smart boxes, classification overrides, VIP, Screener: [smart boxes](../product/smart-boxes.md) and [decision engine](../architecture/decision-engine.md).
+- Approvals (`decide` is first-party only): Approval queue UX-16 in [UX](../product/ux.md); send rules in [automation](../architecture/automation.md). MVP is draft-only (**I-08**): `POST /v1/drafts/{id}/send` by an agent needs the high-risk `mail:send` scope, policy **and** per-action approval.
+- Automations: post-MVP send modes only — [automation](../architecture/automation.md).
+- AI requests, models, credits: [AI Gateway](../architecture/ai-gateway.md), [commercial model](../product/commercial-model.md), [ADR-0012](../adr/0012-billing-credits-entitlements.md).
+- Webhooks and events: [webhooks](webhooks.md).
+- Privacy export/deletion: [privacy and compliance](../security/privacy-compliance.md).
+- Capabilities (instance identity, push support): [deployment](../self-hosting/deployment.md) for custom server addresses.
+
+<sub>Blueprint §13.2</sub>
+
+## Operation response and error shape
+
+Asynchronous mutations return an operation:
+
+```json
+{"operation_id": "op_123", "status": "accepted", "provider_confirmed": false, "revision": 8, "request_id": "req_123"}
+```
+
+`accepted` never means delivered.
+
+Error shape:
+
+```json
+{"error": {"code": "rate_limited", "message": "Try again later", "retryable": true, "request_id": "req_123"}}
+```
+
+<sub>Blueprint §13.2</sub>
+
+## Acceptance
+
+E16 "API / MCP / webhooks" (available on all plans within limits; cross-tenant denied; retries and replay work) and E17 cross-tenant tests in the [acceptance matrix](../quality/acceptance-matrix.md).

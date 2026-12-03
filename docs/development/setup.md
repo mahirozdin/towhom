@@ -1,0 +1,71 @@
+# Development setup
+
+> Last updated: 2026-12-03 — P0.02
+> Source: project system ([ADR-0016](../adr/0016-project-system.md)), blueprint §5.4, §18.1, §18.2 · Owner of: getting a machine or a new agent session ready, where things live, local resource and port rules
+
+ToWhom is at the design stage: the repository holds the frozen blueprint, living docs, ADRs, the task plan and
+the gate scripts. There is no product code yet, so setup today is small; it grows with the Foundation phase.
+
+## Prerequisites
+
+| Needed | When | Notes |
+|---|---|---|
+| Python 3 | Now | Gate scripts in `infra/scripts/` (stdlib; PyYAML optional) |
+| Node.js ≥ 22 | Now | `npm run …` entry points ([commands.md](commands.md)) |
+| git | Now | Read-only use is enough to run the gates |
+| Rust (stable), pnpm, PostgreSQL, Stalwart (IMAP + JMAP reference server), Playwright | Foundation phase | Exact versions are pinned by the toolchain task in `TODO.md` P4 — do not install ad-hoc versions before that |
+
+Toolchains are pinned (Node, package manager, Rust) once Foundation lands; never install a second copy of a
+toolchain that already exists on the machine.
+
+## First run
+
+```bash
+bash infra/scripts/bootstrap.sh   # one-time local setup (details: commands.md)
+npm run docs:check                # documentation gates (K1 for any doc change)
+npm run next                      # the next task slice
+```
+
+Every everyday command, with what it checks: [commands.md](commands.md). Which command runs at which layer
+(K1 task, K2 phase end, K3 CI, K4 human): [verification.md](verification.md).
+
+## New agent session
+
+1. Read [AGENTS.md](../../AGENTS.md) (loaded automatically for Claude via `CLAUDE.md`).
+2. Take the task slice from `npm run next` — do not read all of `TODO.md` or `RUNLOG.md`.
+3. Open the doc/ADR the slice points to ([documentation map](../README.md)); on a critical path, the matching
+   `.claude/rules/<area>.md`.
+4. Work as described in [workflow.md](workflow.md); update documents per [doc-protocol.md](doc-protocol.md).
+
+## Where things live
+
+| Path | Contents |
+|---|---|
+| `docs/` | Living docs, ADRs (`docs/adr/`), frozen blueprint (`docs/blueprint/`) — map: [docs/README.md](../README.md) |
+| `infra/scripts/` | Gate and helper scripts behind the `npm run` commands, with their tests |
+| `.claude/rules/` | Path-scoped critical-path rules, loaded when matching files are touched |
+| `spikes/<gate-id>/` | Throwaway feasibility spikes (G-01…G-10); evidence goes to `docs/benchmarks/` and the ADR |
+| `apps/`, `backend/`, `models/`, `contracts/`, `tests/`, `tools/` | Created in the Foundation phase — layout in [conventions.md](conventions.md#monorepo-layout) |
+
+## Local resources on the development machine
+
+- **Long-lived processes** (dev servers, watchers, directly launched emulators) are started through the machine's
+  resource manager, never with `nohup`/`setsid`:
+  `t3-resource start --name <name> --kind server -- <command>` (`--kind emulator` for emulators); read output
+  with `t3-resource logs <id>`. Short builds and tests run normally.
+- **One emulator at a time** per machine; reuse an existing device rather than creating a new one. Emulator and
+  device runs are development checks, not a merge gate.
+- **iOS and macOS builds run only on the separate Mac build machine** and never in CI
+  ([ADR-0018](../adr/0018-ci-self-hosted-manual-local-merge-gate.md)).
+- Keep regenerable output (dependency installs, builds, test runs, temp folders) inside the checkout in
+  git-ignored folders; never commit secrets.
+
+## Ports
+
+Other projects run on the same machine, so standard ports may be taken. When a service is introduced, it gets a
+**project-specific port**, written in three places in the same commit: the compose file, `.env.example`, and
+the table below.
+
+| Service | Port | Introduced by |
+|---|---|---|
+| — | — | No services yet (Foundation phase) |

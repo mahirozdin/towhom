@@ -1,0 +1,151 @@
+# Sync and message operations
+
+> Last updated: 2026-12-03 — P0.02
+> Source: blueprint §8.1–§8.6 · Owner of: the two sync planes, initial and delta sync, jobs/idempotency, offline commands and conflicts, sending/scheduled send/snooze, local cache/search/threading/attachments
+
+Related decisions: [ADR-0006 canonical IDs, threading, draft and sync protocol](../adr/0006-canonical-ids-threading-sync-protocol.md) ·
+[ADR-0007 PostgreSQL jobs/outbox and leasing](../adr/0007-postgres-jobs-outbox-leasing.md) ·
+[ADR-0005 server-side sync, no body persistence, credential vault](../adr/0005-server-side-sync-and-credential-vault.md) ·
+[ADR-0019 virtual boxes never mutate provider state](../adr/0019-virtual-boxes-never-mutate-provider.md).
+Invariants: I-03, I-06, I-07 (see `AGENTS.md`). Tables referenced here are defined in [data-model.md](data-model.md#postgresql-logical-schema).
+
+## Sync planes
+
+There are two independent sync planes:
+
+| Plane | Cursor / ordering | Contract |
+|---|---|---|
+| **Provider → backend** | Opaque provider cursor, snapshot generation, account-level lease | Owned by the sync worker; leasing per [ADR-0007](../adr/0007-postgres-jobs-outbox-leasing.md) and the connection manager in [providers.md](providers.md) |
+| **Backend → client** | ToWhom's own monotonic per-account change sequence | Provider cursors are never exposed to clients. Bodies are never included in delta events; the client fetches bodies and attachments separately according to its offline scope |
+
+```mermaid
+sequenceDiagram
+  participant P as Mail provider
+  participant W as Sync worker
+  participant D as Metadata DB
+  participant M as Decision model
+  participant E as Event dispatcher
+  participant C as Client
+  P->>W: Change hint (IDLE / EventSource / poll)
+  W->>P: Delta using cursor
+  W->>D: Upsert metadata + pending classification + durable job
+  W->>D: Commit cursor + change events (one transaction)
+  W->>P: Fetch minimal body transiently
+  W->>M: Serialized state (features + clean text) in memory
+  M->>D: Versioned classification + change event
+  E->>C: Invalidation (WebSocket) / push
+  C->>D: via API - changes after local cursor
+  C->>P: via API - on-demand body stream
+  Note over C: Apply page in one local SQLite transaction, then update UI
+```
+
+"via API" means the client never reaches the database or the provider directly; the API gateway applies policy on every request (invariant **I-03**). The serialized state sent to the decision model is described in [decision-engine.md](decision-engine.md#serialized-state); the body is held only in memory (invariant **I-06**).
+
+<sub>Blueprint §8.1</sub>
+
+## Initial sync
+
+- On connect: mailbox enumeration and snapshot watermark; newest inbox pages first (50–100 metadata rows); bodies only for visible/prefetch items and the chosen offline scope (offline scope options: [client.md](client.md)). The first usable inbox never waits for the full archive or for classification.
+- Staged history backfill: recent → starred/flagged → user-selected history; full archive optional with Wi-Fi/charging/storage warnings on mobile. Pause, resume, progress and cancel.
+- Catch-up classification jobs are low priority; new mail always has low latency.
+- Changes arriving during the snapshot are replayed after the watermark. Interrupted bootstrap resumes from a checkpoint and is duplicate-safe. A client older than the tombstone retention window receives `reset_required` and takes a fresh snapshot (retention windows: [data-model.md](data-model.md#retention-defaults)).
+
+Acceptance: E05 (first sync + incoming race) in [acceptance-matrix.md](../quality/acceptance-matrix.md).
+
+<sub>Blueprint §8.2</sub>
+
+## Real-time, reconciliation and idempotency
+
+### Hints, not truth
+
+- Notification payloads are hints, never the source of truth. Duplicate, out-of-order and lost events are normal.
+
+### Job record and states
+
+- Job record `{tenant, account, cursor_hint, attempt, not_before, priority, lease_until}`.
+- Per-account coalescing.
+- States `ready / running / retry / done / dead`.
+- Jittered exponential backoff; provider `Retry-After` respected.
+- Dead-letter rows hold only IDs and redacted errors.
+- Retries re-fetch the body; a body is never written to a queue (invariant **I-06**).
+
+The `jobs` table is defined in [data-model.md](data-model.md#postgresql-logical-schema); the outbox/leasing design is [ADR-0007](../adr/0007-postgres-jobs-outbox-leasing.md).
+
+### Cursor and commit rules
+
+- Cursor advance is atomic with the metadata and event commit.
+- Classification commits separately and only if `message_revision` and `model_version` still match; stale results are discarded.
+- Per-account `change_seq` is monotonic. Gaps are allowed; the client applies each returned page atomically and follows `next_cursor` (never assumes +1).
+- Cursors are opaque, signed and bound to tenant and account.
+- Duplicate event IDs are ignored.
+
+### Reconciliation
+
+- Periodic and on-reconnect reconciliation.
+- A stale cursor or lost history triggers a scoped resync that preserves local pending actions.
+- During a provider outage the client shows the last-sync banner and keeps offline actions in its outbox.
+
+<sub>Blueprint §8.3</sub>
+
+## Offline commands, optimistic state and conflicts
+
+```text
+local_action CREATED → QUEUED → IN_FLIGHT → ACCEPTED → RECONCILED
+                                ↘ RETRY_WAIT → QUEUED
+                                ↘ CONFLICT / FAILED / UNKNOWN_OUTCOME
+```
+
+1. The UI creates an action (stable UUID, account, message ref, intended state, base revision) and commits outbox + optimistic projection in one local transaction. The UI never waits.
+2. Online, actions are sent in per-account order. The backend uses an idempotency key per tenant/account plus payload digest; same key with a different payload returns `409` (backend table `operation_dedupe` in [data-model.md](data-model.md#postgresql-logical-schema)).
+3. API acceptance and provider confirmation are separate states. Commands that need body or attachment bytes use a provider draft pointer or a client-held payload; bodies are not spooled persistently on the backend (invariant **I-06**).
+4. A reconciled provider snapshot replaces the local base and the pending overlay is recomputed. Failed actions roll back visibly with a retry option. Desired-state semantics (`set_read=true`), not toggles.
+5. Two devices: server version with per-field merge; read/star = last accepted explicit intent; move/delete conflicts resolve to provider truth plus tombstone; draft conflicts keep both versions and ask. No silent body overwrite. Agent and human mutations use the same pipeline.
+
+Acceptance: E04 (offline + reconnect) in [acceptance-matrix.md](../quality/acceptance-matrix.md).
+
+<sub>Blueprint §8.4</sub>
+
+## Sending, scheduled send and snooze
+
+### Drafts
+
+- Offline compose: encrypted local draft. Online: synced to the provider's Drafts (IMAP `APPEND` or JMAP `Email/set`; adapters in [providers.md](providers.md)). The backend keeps only a draft reference and a due time.
+
+### Scheduled send
+
+- Scheduled send while devices are off is possible only after the provider draft exists; until then the UI shows `waiting_for_sync`. At the due time the backend fetches the draft transiently and submits it, or uses native scheduled submission where the provider offers it.
+
+### Send state chain
+
+- Send states: `local_draft → provider_draft → scheduled / pending_undo → submitting → accepted → sent_reconciled`; failures `retryable / permanent / unknown_outcome`.
+- Exactly-once delivery cannot be guaranteed for SMTP; ambiguous submissions are reconciled against Sent and never blindly retried.
+- A provider draft changed externally before a scheduled send pauses the send and notifies the user.
+- Cancel is an atomic claim before submission starts.
+- Downgrade, credential revocation or disconnect cancels scheduled and automation jobs (automation: [automation.md](automation.md)).
+
+### Snooze
+
+- Snooze is virtual metadata (`snoozed_until`); the provider inbox is not changed (invariant **I-07**, [ADR-0019](../adr/0019-virtual-boxes-never-mutate-provider.md)). When due, the message returns to the virtual view and a push is attempted.
+
+<sub>Blueprint §8.5</sub>
+
+## Cache, search, threading and attachments
+
+### Local full-text search
+
+- Local full-text search over normalized subject, body text and participants with FTS5; Turkish casing and diacritics (ı/İ, ş, ğ, ç, ö, ü) and CJK tokenization are release-tested; tokenizer choice is an ADR ([ADR-0002 local store](../adr/0002-local-store.md), gate G-02 in [implementation-plan.md](../reference/implementation-plan.md)).
+- Local results first. Missing date ranges or mailboxes are completed by server-side provider search. Every result set states its coverage.
+
+### AI search
+
+- **AI search** uses local lexical candidates + provider search + transient server-side reranking at request time. There are **no persistent server-side embeddings or vector indexes** and no client-side embeddings (invariants **I-06**, I-02). Full semantic coverage of the entire archive is not promised. (AI request handling: [ai-gateway.md](ai-gateway.md).)
+
+### Threading
+
+- Threading: provider thread ID first (Gmail `X-GM-THRID`, JMAP `threadId`), then `References` / `In-Reply-To` / `Message-ID`; normalized subject only as a low-confidence fallback. Threads are never merged across accounts. See [ADR-0006](../adr/0006-canonical-ids-threading-sync-protocol.md).
+
+### Attachments
+
+- Attachments stream provider → backend → client through short-lived, scope-bound URLs; sanitized filenames; declared vs sniffed MIME check; size limits; sandboxed preview; no auto-open of executables; decompression-bomb limits. The backend never stores attachment bytes (invariant **I-06**).
+
+<sub>Blueprint §8.6</sub>

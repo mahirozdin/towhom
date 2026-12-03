@@ -1,0 +1,97 @@
+# Client architecture — one codebase, six surfaces
+
+> Last updated: 2026-12-03 — P0.02
+> Source: blueprint §6.1–§6.6 · Owner of: ToWhom's single TypeScript/React client, its shells, surface matrix, client rules, local storage/offline, HTML mail rendering and notifications.
+
+Related: [system overview](overview.md) · [sync](sync.md) · [data model (client SQLite schema)](data-model.md) · [threat model](../security/threat-model.md) · [performance budget](../benchmarks/performance-budget.md)
+
+## Principle
+
+**Status: [DECISION]** — ADR: [ADR-0001 Single client codebase: React/TypeScript, Electron and Capacitor shells](../adr/0001-single-client-codebase.md) · Invariant **I-01**
+
+There is exactly one client codebase. Every feature, screen, state machine and test is written once in TypeScript/React. The three shells contain configuration, packaging and thin adapters only. Any hand-written native code (Swift, Kotlin, Java, C#, C++) requires an owner-approved ADR; the default answer is no.
+
+Whether one build meets the mobile scroll and start-up budgets on every shell is Feasibility gate [G-01](../reference/implementation-plan.md).
+
+```mermaid
+flowchart LR
+  subgraph APP[apps/client - single TypeScript/React codebase]
+    UI[UI: screens, design system,<br/>command palette, shortcuts]
+    Q[Query + state layer]
+    SE[Sync engine: snapshot, delta,<br/>outbox, optimistic projection]
+    RD[Reader: sandboxed iframe + sanitizer]
+    CP[Composer]
+    LS{{LocalStore interface}}
+    PA{{PlatformAdapter interface}}
+  end
+  UI --> Q --> SE
+  Q --> LS
+  SE --> LS
+  UI --> PA
+  LS --> SQL[(SQLite WASM + FTS5<br/>Worker + OPFS)]
+  PA --> W[Web adapter: Service Worker,<br/>Web Push, WebCrypto, File System Access]
+  PA --> E[Electron adapter: safeStorage, tray,<br/>auto-update, OS notifications, deep links]
+  PA --> M[Capacitor adapter: APNs/FCM, Keychain/Keystore,<br/>share sheet, biometrics, haptics]
+  SE <-->|HTTPS + WSS| API[Backend /v1]
+```
+
+<sub>Blueprint §6.1</sub>
+
+## Surface matrix
+
+| Surface | Shell | Local DB | Secret storage | Push / wake | Update channel |
+|---|---|---|---|---|---|
+| Web | Browser, installable PWA | SQLite WASM on OPFS | Non-extractable WebCrypto key in IndexedDB | Web Push (VAPID) + WebSocket | Service worker versioned assets |
+| macOS / Windows / Linux | Electron (bundled, not remote-loaded) | Same WASM path (default) | Electron `safeStorage` (Keychain / DPAPI / libsecret) | WebSocket + OS notifications; background tray process | Signed auto-update with rollback |
+| iOS / Android | Capacitor | Same WASM path if Feasibility gate [G-02](../reference/implementation-plan.md) passes; otherwise a maintained native SQLite plugin behind `LocalStore` | Keychain / Keystore plugin | APNs / FCM plugin | App Store / Play staged rollout |
+
+The mobile shell choice (Capacitor) and the local store on mobile web views remain tracked [open items](../reference/open-items.md) until gates G-01/G-09 and G-02 close.
+
+<sub>Blueprint §6.2</sub>
+
+## Client rules
+
+**Status: [DESIGN]**
+
+- **No inference on the client.** No embeddings, no classifiers, no local LLM, no WASM models. (Invariant **I-02**.)
+- **No provider connections from the client.** All provider traffic goes through the backend. (Invariant **I-03**.)
+- The UI thread never parses MIME, scans the database or decodes large JSON. Database access, sync application and search run in Workers; the UI receives paged DTOs and change streams.
+- `LocalStore` and `PlatformAdapter` are the only places where surface differences may exist. Feature code may not branch on platform except through capability flags exposed by these interfaces. (Invariant **I-01**.)
+- Electron: `contextIsolation` on, `sandbox` on, `nodeIntegration` off, strict IPC allowlist, no remote code, navigation locked to the app origin.
+- Capacitor: the app bundle is shipped inside the binary (no remote loading); only maintained official/community plugins; WebView navigation locked.
+- Web: strict Content Security Policy. `connect-src` must allow the configured backend origin; when a custom server address is used, the official web app connects cross-origin (backend CORS allowlist, see [official apps with a custom server address](../self-hosting/deployment.md)) or the user opens the web client served by their own backend.
+- Shortcuts, command palette, focus management and list virtualization are implemented once and must hit the frame budget on every surface ([performance budget](../benchmarks/performance-budget.md)).
+
+<sub>Blueprint §6.3</sub>
+
+## Local storage and offline
+
+ADR: [ADR-0002 Local store: SQLite WASM/OPFS, FTS tokenizer, encryption per surface](../adr/0002-local-store.md) (Proposed — pending G-02)
+
+- SQLite WASM with FTS5 in a dedicated Worker. Web uses the OPFS-backed VFS; the app requests persistent storage and shows actual quota. Browsers can evict storage: the cache is always rebuildable from the backend, and the UI states this.
+- **Offline cache scope** is user-controlled: 7 / 30 / 90 / 365 days or full, per mailbox. Default is conservative on web and mobile **[PROPOSED: 30 days web/mobile, 90 days desktop]** (tracked in [open items](../reference/open-items.md)). Narrowing the scope purges local data only.
+- Bodies and attachments are encrypted at rest with a key held in the surface's secret storage. On web this protects against casual disk access, not against a compromised browser profile; the UI says so. FTS index protection is part of the local-store Feasibility gate [G-02](../reference/implementation-plan.md).
+- Changing the server address creates a separate encrypted local profile namespaced by backend instance ID. Data from one instance is never sent to another.
+- Sign-out default: delete the local cache. "Keep locked offline archive" is a separate explicit option.
+
+<sub>Blueprint §6.4</sub>
+
+## HTML mail rendering
+
+**Status: [DESIGN, GATE]** — Feasibility gate [G-03](../reference/implementation-plan.md) · ADR: [ADR-0003 HTML reader sandbox, two-pass sanitization, image proxy](../adr/0003-html-reader-sandbox.md)
+
+1. Backend `mime` module sanitizes and canonicalizes HTML (first pass) and rewrites remote resource URLs to inert placeholders.
+2. Client sanitizes again with DOMPurify (defense in depth) and renders inside an `iframe` with `sandbox` (no scripts, no forms, no top navigation, no popups) and a restrictive CSP.
+3. Remote images are blocked by default. When the user allows them, they load through a **backend image proxy** (hides the user's IP and user agent, strips cookies, enforces size/type limits, no persistent cache of mail-derived content — invariant **I-06**).
+4. Quoted history is collapsed and rendered separately from the editable composer area so very large quoted threads never degrade typing performance.
+5. Bounded HTML size, bounded nesting, fuzzed sanitizer, golden corpus of real-world newsletters and transactional mail with visual regression tests on all six surfaces.
+
+<sub>Blueprint §6.5</sub>
+
+## Notifications
+
+Push delivery and the self-hosted relay are Feasibility gate [G-07](../reference/implementation-plan.md); see [ADR-0013](../adr/0013-self-hosted-push-relay-custom-server.md).
+
+Web Push, APNs and FCM carry an opaque event ID and notification type by default. Sender and subject on the lock screen are opt-in. A notification is a wake-up hint; the client always reconciles by delta on open. Delivery is never guaranteed (force-quit, focus modes, OS limits).
+
+<sub>Blueprint §6.6</sub>
