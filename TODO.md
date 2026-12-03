@@ -808,7 +808,7 @@ Scope creep into MVP.
 | # | İş | Neden gerekli | Bloke ettiği | Durum |
 |---|---|---|---|---|
 | M01 | Self-hosted runner, labels `self-hosted, linux, towhom-ci` (location decided: this development machine) | K3 CI (ADR-0018) | P0.07 | OPEN |
-| M02 | GitHub: repo `mahirozdin/towhom` is created and pushed by the agent (public, AGPL); owner-only remainder: Actions budget $0 + stop at limit, CodeQL default setup / Copilot review off, fork-PR approval required, branch protection | Public repo (ADR-0017) | P0.08 | OPEN |
+| M02 | GitHub `mahirozdin/towhom` (public, AGPL-3.0; created 2026-12-03 with topics, private vulnerability reporting on, fork-PR approval for all external contributors). Owner-only remainder: Actions budget $0 + stop at limit, CodeQL default setup / Copilot review off, branch protection | Public repo (ADR-0017) | P0.08 | OPEN |
 | M03 | Domain and trademark for "ToWhom" (D-03) | Web origin, redirects, security contact | P18.01, P18.02 | OPEN |
 | M04 | Contributor agreement decision under AGPL-3.0-only (CLA / DCO / none) and wording (G-10 remainder) | External contributions | P3.07 | OPEN |
 | M05 | Microsoft Entra multi-tenant app registration; publisher verification decision (G-08) | Microsoft presets | P2.04, P3.01, P8.12 | OPEN |
