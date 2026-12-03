@@ -1,0 +1,24 @@
+# K3 — CI for ToWhom. Self-hosted runner only, manual dispatch (or workflow_call) only.
+# The merge gate is the local K2 (npm run verify:batch + npm run verify:smoke); CI is not awaited.
+# No mobile/Apple builds here. Rules: docs/development/verification.md, ADR-0018; enforced by ci_guard.py.
+name: ci
+
+on:
+  workflow_dispatch:
+  workflow_call:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  gates:
+    runs-on: [self-hosted, linux, towhom-ci]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: K2 batch (gates + components present so far)
+        run: npm run verify:batch

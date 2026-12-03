@@ -1,0 +1,49 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Build outputs
+target/
+dist/
+build/
+out/
+*.tsbuildinfo
+.vite/
+.turbo/
+.next/
+apps/shell-electron/release/
+
+# Environment files (only the documented example is committed)
+.env
+.env.*
+!.env.example
+*.env
+!*.env.example
+
+# Local workflow / setup scratch
+.faz/
+.setup/
+
+# Test and coverage reports
+coverage/
+.nyc_output/
+playwright-report/
+test-results/
+blob-report/
+junit*.xml
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# OS / editor files
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.swp
+*.swo
+*~
