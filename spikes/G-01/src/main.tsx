@@ -9,6 +9,8 @@
 //   &wipe=1 wipes the store first (simulated eviction), &report=1 POSTs the store report to /g02-report.
 // P1.06: ?g03=only runs only the G-03 reader spike (src/reader/), logging G03_READER; &report=1 POSTs it to
 //   /g03-report; &beacon=<http origin> names the server that records escape-probe requests (default: this origin).
+// P1.07: ?g04=only runs only the G-04 composer bake-off (src/composer/), logging G04_COMPOSER; &report=1 POSTs it to
+//   /g04-report; &beacon= as for G-03. ?g04=cdp only installs window.__g04cdp for the CDP driver (trusted keys, IME).
 import { StrictMode, createRef, type RefObject } from 'react';
 import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
@@ -19,6 +21,7 @@ import { runScrollBench, type ScrollReport } from './bench';
 import { probeStorage, type StorageReport } from './storage';
 import { probeStore, type StoreReport } from './store/probeStore';
 import type { ReaderReport } from './reader/probeReader';
+import type { ComposerReport } from './composer/probeComposer';
 
 declare const __BUILD_ID__: string;
 
@@ -56,6 +59,8 @@ declare global {
       storeError?: string;
       reader?: ReaderReport;
       readerError?: string;
+      composer?: ComposerReport;
+      composerError?: string;
     };
   }
 }
@@ -108,6 +113,29 @@ console.log('G01_REPORT ' + JSON.stringify(report));
 const params = new URLSearchParams(window.location.search);
 const storeOnly = params.get('g02') === 'only';
 const readerOnly = params.get('g03') === 'only';
+const composerMode = params.get('g04');
+
+function runComposerSpike(): Promise<void> {
+  if (composerMode === 'cdp') {
+    return import('./composer/probeComposer').then((m) => m.installCdpApi());
+  }
+  return import('./composer/probeComposer')
+    .then((m) => m.runComposer({ beaconBase: params.get('beacon') ?? window.location.origin }))
+    .then((r) => {
+      results.composer = r;
+      console.log('G04_COMPOSER ' + JSON.stringify(r));
+    })
+    .catch((e: unknown) => {
+      results.composerError = String(e);
+      console.log('G04_COMPOSER ' + JSON.stringify({ error: String(e) }));
+    })
+    .then(() => {
+      document.documentElement.dataset.g04 = results.composer ? 'done' : 'fail';
+      if (params.get('report') !== '1') return;
+      return fetch('./g04-report', { method: 'POST', body: JSON.stringify(results.composer ?? { error: results.composerError }) })
+        .then(() => undefined, () => undefined);
+    });
+}
 
 function runReaderSpike(): Promise<void> {
   return import('./reader/probeReader')
@@ -162,6 +190,10 @@ requestAnimationFrame(() => {
     }
     if (readerOnly) {
       void runReaderSpike();
+      return;
+    }
+    if (composerMode === 'only' || composerMode === 'cdp') {
+      void runComposerSpike();
       return;
     }
     const scroller = listRef.current;

@@ -4,7 +4,8 @@
 # the same, unmodified build renders in a headless browser and in the hardened Electron shell, and
 # that Capacitor ships it byte-identical into the Android and iOS projects; P1.03 adds the Apple run kit
 # checks (summary logic, OPFS probe in Electron, script guards); P1.04/P1.05 the G-02 store; P1.06 the G-03
-# reader (policy units, Chromium/Firefox/WebKitGTK + Electron reader runs, cross-engine snapshot). The emulator run itself is a
+# reader (policy units, Chromium/Firefox/WebKitGTK + Electron reader runs, cross-engine snapshot); P1.07 the G-04
+# composer bake-off (TipTap vs Lexical units + license review, engine runs, CDP keystrokes/IME, Electron, bundle split). The emulator run itself is a
 # development check (scripts/launch-android.sh), not part of this test (owner rule: no device gate).
 source "$(dirname "$0")/common.sh"
 build_once

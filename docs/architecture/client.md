@@ -1,6 +1,6 @@
 # Client architecture — one codebase, six surfaces
 
-> Last updated: 2026-12-08 — P1.06
+> Last updated: 2026-12-08 — P1.07
 > Source: blueprint §6.1–§6.6 · Owner of: ToWhom's single TypeScript/React client, its shells, surface matrix, client rules, local storage/offline, HTML mail rendering and notifications.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model (client SQLite schema)](data-model.md) · [threat model](../security/threat-model.md) · [performance budget](../benchmarks/performance-budget.md)
@@ -83,7 +83,7 @@ ADR: [ADR-0002 Local store: SQLite WASM/OPFS, FTS tokenizer, encryption per surf
 1. Backend `mime` module sanitizes and canonicalizes HTML (first pass) and rewrites remote resource URLs to inert placeholders.
 2. Client sanitizes again with DOMPurify (defense in depth) and renders inside an `iframe` with `sandbox` (no scripts, no forms, no top navigation, no popups) and a restrictive CSP.
 3. Remote images are blocked by default. When the user allows them, they load through a **backend image proxy** (hides the user's IP and user agent, strips cookies, enforces size/type limits, no persistent cache of mail-derived content — invariant **I-06**).
-4. Quoted history is collapsed and rendered separately from the editable composer area so very large quoted threads never degrade typing performance.
+4. Quoted history is collapsed and rendered separately from the editable composer area so very large quoted threads never degrade typing performance — for reply, reply-all and forward: with 863 KB of history inside the editor both G-04 candidates missed the 30 ms typing budget ([G-04 composer](../benchmarks/g04-composer.md); composer library: Lexical, [ADR-0004](../adr/0004-composer-library.md)).
 5. Bounded HTML size, bounded nesting, fuzzed sanitizer, golden corpus of real-world newsletters and transactional mail with visual regression tests on all six surfaces. The bounds run before the sanitizer and send over-limit mail to the simplified text mode; links are inert in the frame (`target="_blank"`, no `allow-popups`) and open only through the host ([ADR-0003](../adr/0003-html-reader-sandbox.md) verdict).
 
 <sub>Blueprint §6.5</sub>

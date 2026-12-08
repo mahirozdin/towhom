@@ -106,7 +106,7 @@ P1 and P2 can run in parallel.
 - [x] **P1.04 — G-02 SQLite WASM + FTS5 + OPFS.** Worker store on Chromium, Firefox, WebKit, Electron, Android WebView: persistence, quota, eviction, 100k-row timings.
 - [x] **P1.05 — G-02 tokenizer, encryption, verdict.** ı/İ ş ğ ç ö ü + CJK tests, tokenizer choice, at-rest key per surface incl. FTS index, plugin fallback; ADR-0002 verdict.
 - [x] **P1.06 — G-03 reader spike and verdict.** Golden corpus seed, sandboxed iframe + DOMPurify + CSP snapshots on all engines, escape probes, fuzz smoke; ADR-0003 verdict.
-- [ ] **P1.07 — G-04 composer bake-off.** TipTap vs Lexical: paste hygiene, IME, RTL, CID images, typing ≤30 ms on a huge quoted thread; verdict in ADR-0004.
+- [x] **P1.07 — G-04 composer bake-off.** TipTap vs Lexical: paste hygiene, IME, RTL, CID images, typing ≤30 ms on a huge quoted thread; verdict in ADR-0004.
 
 ### Kabul kriterleri
 - ADR-0001…0004 state pass, fail + fallback, or "pending MV-01" with numbers; no native code (I-01).
@@ -834,7 +834,7 @@ Scope creep into MVP.
 
 | # | İş | Adımlar (kısa) | Platform | Durum |
 |---|---|---|---|---|
-| MV-01 | P1.03 | G-01/G-02 kit on a physical older iPhone via the Mac mini: start-up (+ Instruments App Launch), scroll, OPFS, G-02 store + encrypted store (`G02_STORE`, P1.05), G-03 reader in Safari (`g03-engines.mjs --serve`, P1.06) — checklist in docs/benchmarks/g01-apple-run-kit.md (macOS + simulator done in P1.03) | iOS | OPEN |
+| MV-01 | P1.03 | G-01/G-02 kit on a physical older iPhone via the Mac mini: start-up (+ Instruments App Launch), scroll, OPFS, G-02 store + encrypted store (`G02_STORE`, P1.05), G-03 reader in Safari (`g03-engines.mjs --serve`, P1.06), G-04 composer in Safari + on-screen IME (`g04-engines.mjs --serve`, P1.07) — checklist in docs/benchmarks/g01-apple-run-kit.md (macOS + simulator done in P1.03) | iOS | OPEN |
 | MV-02 | P3.02 | Gmail app-password flow with a real person; note friction | Web | OPEN |
 | MV-03 | P12.09 | Six-surface journeys on real iPhone, Android, macOS, Windows, Linux | all | OPEN |
 | MV-04 | P17.07 | VoiceOver, TalkBack, NVDA pass on key journeys | iOS, Android, Windows | OPEN |

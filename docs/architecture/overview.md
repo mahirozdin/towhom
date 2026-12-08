@@ -1,6 +1,6 @@
 # System architecture overview
 
-> Last updated: 2026-12-03 — P0.02
+> Last updated: 2026-12-08 — P1.07
 > Source: blueprint §5.1–§5.6 · Owner of: ToWhom's core system model, the server-side sync trade-off, the system diagram, technology selection, backend module boundaries and deployment topology.
 
 Related: [client architecture](client.md) · [provider integrations](providers.md) · [sync](sync.md) · [data model](data-model.md) · [decision engine](decision-engine.md) · [AI gateway](ai-gateway.md)
@@ -94,7 +94,7 @@ Rows marked "Feasibility gate G-0x" were "P0 gate" / "P0 benchmark gate" in the 
 | Mobile shell | Capacitor (system WebView + maintained plugins; no hand-written Swift/Kotlin feature code) | [DESIGN], Feasibility gate [G-01](../reference/implementation-plan.md) |
 | Client DB | SQLite compiled to WASM with FTS5, in a dedicated Worker, persisted to OPFS; behind a `LocalStore` interface | [DESIGN], Feasibility gate [G-02](../reference/implementation-plan.md) |
 | HTML rendering | Sandboxed iframe + DOMPurify on the client, after server-side sanitization | [DESIGN], Feasibility gate [G-03](../reference/implementation-plan.md) |
-| Composer | ProseMirror-based rich text editor (TipTap) as first candidate; Lexical as alternative | Feasibility gate [G-04](../reference/implementation-plan.md) |
+| Composer | Lexical (G-04 fallback; TipTap, the first candidate, failed large-document typing latency on WebKit) | Feasibility gate [G-04](../reference/implementation-plan.md) passed, iOS pending MV-01 — [ADR-0004](../adr/0004-composer-library.md) |
 | Backend | Rust stable + Axum + Tokio; modular monolith with separate `api` and `worker` processes | [DESIGN] |
 | Metadata DB | PostgreSQL with SQLx (or equivalent), transactions, row-level security | [DESIGN] |
 | Jobs/events | PostgreSQL durable outbox and leased jobs first; a broker only if measurements demand it | [DESIGN] |

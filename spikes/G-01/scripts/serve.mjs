@@ -4,6 +4,7 @@
 // P1.04: a POST to /g02-report (the page's G-02 store report, ?report=1) is printed as "G02_REPORT <json>".
 // P1.06: a POST to /g03-report is printed as "G03_REPORT <json>"; any request under /g03-beacon/ (a G-03 escape
 // probe or corpus remote resource that got through) is printed as "G03_BEACON <path>" and answered 204.
+// P1.07: the same for G-04 — POST /g04-report → "G04_REPORT <json>", /g04-beacon/... → "G04_BEACON <path>".
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { extname, join, normalize, resolve, sep } from 'node:path';
@@ -13,18 +14,20 @@ const port = Number(process.argv[3] ?? 0);
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.json': 'application/json', '.wasm': 'application/wasm' };
 
 const server = createServer(async (req, res) => {
-  if (req.method === 'POST' && (req.url === '/g02-report' || req.url === '/g03-report')) {
+  const reportTag = { '/g02-report': 'G02', '/g03-report': 'G03', '/g04-report': 'G04' }[req.url ?? ''];
+  if (req.method === 'POST' && reportTag) {
     let body = '';
     req.setEncoding('utf8');
     req.on('data', (c) => { body += c; });
     req.on('end', () => {
-      console.log(`${req.url === '/g02-report' ? 'G02' : 'G03'}_REPORT ` + body.replace(/\s*\n\s*/g, ' '));
+      console.log(`${reportTag}_REPORT ` + body.replace(/\s*\n\s*/g, ' '));
       res.writeHead(204).end();
     });
     return;
   }
-  if ((req.url ?? '').startsWith('/g03-beacon/')) {
-    console.log('G03_BEACON ' + req.url);
+  const beacon = /^\/(g03|g04)-beacon\//.exec(req.url ?? '');
+  if (beacon) {
+    console.log(`${beacon[1].toUpperCase()}_BEACON ` + req.url);
     res.writeHead(204, { 'cache-control': 'no-store' }).end();
     return;
   }

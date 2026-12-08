@@ -1,6 +1,6 @@
 # ToWhom architecture
 
-> Last updated: 2026-12-08 — P1.06 · Not auto-loaded by agents; read it before touching a module boundary.
+> Last updated: 2026-12-08 — P1.07 · Not auto-loaded by agents; read it before touching a module boundary.
 > Binding sources: [`AGENTS.md`](AGENTS.md) (invariants), [ADRs](docs/adr/README.md), the frozen
 > [blueprint](docs/blueprint/email-client-blueprint-v2.0.md).
 
@@ -98,7 +98,7 @@ Detail: [client architecture](docs/architecture/client.md), [conventions](docs/d
 | [0001](docs/adr/0001-single-client-codebase.md) | Single client codebase: React/TypeScript, Electron and Capacitor shells | Accepted (decision); evidence pending G-01 |
 | [0002](docs/adr/0002-local-store.md) | Local store: SQLite WASM/OPFS, FTS tokenizer, encryption per surface | Accepted — G-02 pass on web, Electron, Android; iOS pending MV-01 |
 | [0003](docs/adr/0003-html-reader-sandbox.md) | HTML reader sandbox, two-pass sanitization, image proxy | Accepted — G-03 pass on Chromium, Firefox, WebKitGTK, Electron; iOS pending MV-01 |
-| [0004](docs/adr/0004-composer-library.md) | Composer library | Proposed — pending G-04 |
+| [0004](docs/adr/0004-composer-library.md) | Composer library | Accepted — Lexical (G-04 fallback; TipTap failed large-document latency on WebKit); iOS pending MV-01 |
 | [0005](docs/adr/0005-server-side-sync-and-credential-vault.md) | Server-side sync ownership, no body persistence, credential vault | Accepted |
 | [0006](docs/adr/0006-canonical-ids-threading-sync-protocol.md) | Canonical message IDs, threading, draft and sync protocol | Accepted (design) |
 | [0007](docs/adr/0007-postgres-jobs-outbox-leasing.md) | PostgreSQL jobs/outbox, at-least-once consistency, connection-manager leasing | Accepted (design) |
@@ -132,7 +132,7 @@ Full list with status tags: [open items](docs/reference/open-items.md). Gates: [
 | Mobile shell = Capacitor | G-01, G-09 (ADR-0001) | Capacitor |
 | Local store on mobile web views | G-02 (ADR-0002) | WASM first, native SQLite plugin fallback |
 | HTML reader fidelity and safety | G-03 (ADR-0003) | Stricter simplification mode + "open original" |
-| Composer library | G-04 (ADR-0004) | TipTap first, Lexical alternative |
+| Composer library | Resolved 2026-12-08: Lexical (G-04, ADR-0004) | — |
 | Provider engine per preset | G-05 (ADR-0009) | Preset limitations documented; unusable preset removed from launch |
 | Decision model choice, thresholds, launch language list | G-06 (ADR-0008) | Candidate bake-off; conservative needs-review fallback |
 | Self-hosted mobile push relay | G-07 (ADR-0013) | Capability flag; degraded mode documented |

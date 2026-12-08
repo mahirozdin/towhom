@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Assertions for scripts/test.sh. Exit 0 only when every shell check passes.
+// P1.07 adds the G-04 composer bake-off (section 4).
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
@@ -16,6 +17,9 @@ import { parseRunLog, runEngine, summarizeEngine } from './g02-engines.mjs';
 import { searchUnits } from './g02-search-units.mjs';
 import { readerUnits } from './g03-reader-units.mjs';
 import { runReader, summarizeReader } from './g03-engines.mjs';
+import { gzipSync } from 'node:zlib';
+import { composerUnits } from './g04-composer-units.mjs';
+import { SELECTED, runCdp, runComposerEngine, summarizeCdp, summarizeComposer } from './g04-engines.mjs';
 
 const failures = [];
 const check = (ok, msg) => {
@@ -390,6 +394,78 @@ function electronReader() {
   readerVerdict('electron', summarizeReader(rep.reader, rep.beacons), rep.reader, rep.beacons);
 }
 
+// 4. P1.07 G-04 composer bake-off (scripts/g04-engines.mjs): TipTap vs Lexical on Chromium (required), Firefox and
+// WebKitGTK (when installed) and Electron — paste hygiene, RTL, cid: images, typing correctness; the library ADR-0004
+// selects must pass every check, the other is reported. Chromium also gets trusted keystrokes and IME over CDP.
+// Latency numbers are printed (INFO) and judged in docs/benchmarks/g04-composer.md, not gated here (loaded host).
+function composerVerdict(name, s, extra = '') {
+  const libs = Object.entries(s.libs ?? {});
+  check(s.verdict === 'pass' && libs.length === 2 && libs.every(([, v]) => v.verdict !== 'no data'),
+    `G-04 ${name}: ${SELECTED} passes paste hygiene, RTL, cid: images and typing; both candidates ran${extra} `
+    + `(${JSON.stringify({ error: s.error, failed: Object.fromEntries(libs.map(([k, v]) => [k, v.failed])) })})`);
+  for (const [k, v] of libs) {
+    if (!v.typing) continue;
+    const t = (sc) => `${v.typing[sc]?.median}/${v.typing[sc]?.p95}`;
+    console.log(`INFO G-04 ${name} ${k} ${v.version}: ${v.verdict}${v.failed.length ? ` (${v.failed.join(', ')})` : ''}; typing median/p95 ms blank ${t('blank')}, `
+      + `quoted outside ${t('quotedOutside')} (${v.perfVerdict}), quoted inside ${t('quotedInside')} (${v.insideVerdict}); large paste ${v.pasteMs?.large} ms; `
+      + `raw-mode findings ${v.rawFindings.map((f) => `${f.id}[${[...f.violations, ...f.residue].join(' ')}]`).join(', ') || 'none'}; raw remote requests ${v.rawRequests.length}`);
+  }
+}
+async function composerEngines() {
+  for (const name of ['chromium', 'firefox', 'webkit']) {
+    const r = await runComposerEngine(name);
+    if (r.skipped) {
+      check(name !== 'chromium', `G-04 ${name}: ${r.skipped}`);
+      if (name !== 'chromium') console.log(`NOTE G-04 ${name} NOT RUN: ${r.skipped}`);
+      continue;
+    }
+    composerVerdict(name, r.error ? { ...r.summary, error: r.error } : r.summary);
+  }
+}
+async function composerCdp() {
+  const r = await runCdp();
+  check(!r.skipped && !r.error, `G-04 CDP run on Chromium (${r.skipped ?? r.error ?? 'ran'})`);
+  if (r.skipped || r.error) return;
+  const s = summarizeCdp(r);
+  check(s.verdict === 'pass', `G-04 CDP: ${SELECTED} keeps trusted keystrokes and IME composition (ja, ko, zh, cancel) exact (${JSON.stringify(Object.fromEntries(Object.entries(s.libs).map(([k, v]) => [k, v.failed])))})`);
+  for (const [k, v] of Object.entries(s.libs)) {
+    const t = (sc) => `${v.typing?.[sc]?.median}/${v.typing?.[sc]?.p95}`;
+    console.log(`INFO G-04 cdp ${k}: ${v.verdict}${v.failed?.length ? ` (${v.failed.join(', ')})` : ''}; trusted typing median/p95 ms blank ${t('blank')}, quoted outside ${t('quotedOutside')} (${v.perfVerdict}), quoted inside ${t('quotedInside')} (${v.insideVerdict})`);
+  }
+}
+function electronComposer() {
+  const osSandbox = osSandboxAvailable();
+  const xvfb = spawnSync('sh', ['-c', 'command -v xvfb-run']).status === 0;
+  const electronBin = join('node_modules', '.bin', 'electron');
+  const eArgs = osSandbox ? ['.'] : ['.', '--no-sandbox'];
+  const userData = mkdtempSync(join(tmpdir(), 'g04-electron-'));
+  const env = { ...process.env, G01_REPORT: '1', G01_PAGE: 'g04', G01_USER_DATA: userData };
+  if (xvfb) { delete env.WAYLAND_DISPLAY; env.XDG_SESSION_TYPE = 'x11'; env.ELECTRON_OZONE_PLATFORM_HINT = 'x11'; }
+  const r = spawnSync(xvfb ? 'xvfb-run' : electronBin, xvfb ? ['-a', electronBin, ...eArgs] : eArgs, { encoding: 'utf8', timeout: 360000, env, maxBuffer: 64 * 1024 * 1024 });
+  rmSync(userData, { recursive: true, force: true });
+  const line = (r.stdout ?? '').split('\n').find((l) => l.startsWith('G04_ELECTRON '));
+  if (!line) { check(false, `electron G-04 printed a composer report (exit ${r.status}): ${(r.stderr ?? '').slice(-400)}`); return; }
+  const rep = JSON.parse(line.slice('G04_ELECTRON '.length));
+  check(rep.surface === 'electron' && rep.buildId === buildId, `electron G-04 runs in the same build (${rep.surface}, ${rep.buildId})`);
+  composerVerdict('electron', summarizeComposer(rep.composer ?? { error: rep.composerError }, rep.beacons));
+}
+// Both editors are code-split out of the entry bundle (entry bundle budget); sizes are reported for the ADR.
+function composerBundle() {
+  const files = readdirSync(join('dist', 'assets'));
+  const size = (prefix) => {
+    const f = files.find((x) => x.startsWith(prefix) && x.endsWith('.js'));
+    if (!f) return null;
+    const b = readFileSync(join('dist', 'assets', f));
+    return { file: f, kb: Math.round(b.length / 102.4) / 10, gzipKb: Math.round(gzipSync(b, { level: 9 }).length / 102.4) / 10 };
+  };
+  const tip = size('tiptap-');
+  const lex = size('lexical-');
+  const entry = readFileSync(join('dist', bundle), 'utf8');
+  check(Boolean(tip && lex) && !entry.includes('ProseMirror-separator') && !entry.includes('data-lexical-text'),
+    `G-04 both editors are separate chunks, none in the entry bundle (${tip?.file}, ${lex?.file})`);
+  console.log(`INFO G-04 bundle: tiptap ${tip?.kb} KB (${tip?.gzipKb} KB gzip), lexical ${lex?.kb} KB (${lex?.gzipKb} KB gzip)`);
+}
+
 // 3. Capacitor Android and iOS: the web assets in the generated projects are the dist/ bytes, unmodified.
 function capacitor() {
   const pub = manifest('android/app/src/main/assets/public');
@@ -421,6 +497,11 @@ electron();
 await readerEngines();
 electronReader();
 readerSnapshotsMatch();
+await composerUnits(check);
+composerBundle();
+await composerEngines();
+await composerCdp();
+electronComposer();
 capacitor();
 console.log(failures.length ? `G-01 test: ${failures.length} FAIL` : 'G-01 test: all PASS');
 process.exit(failures.length ? 1 : 0);

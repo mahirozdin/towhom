@@ -4,6 +4,7 @@
 // are locked to the app origin. With G01_REPORT=1 it prints the page's report and quits (test mode).
 // P1.06 (G-03): with G01_PAGE=g03 the page runs only the reader spike (?g03=only); the main process serves a
 // beacon endpoint on http://127.0.0.1 so escape probes that get a request out are recorded (report.beacons).
+// P1.07 (G-04): with G01_PAGE=g04 the page runs only the composer bake-off (?g04=only), same beacon endpoint.
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { randomBytes } = require('node:crypto');
@@ -14,12 +15,13 @@ const DIST = path.resolve(process.env.G01_DIST || path.join(__dirname, '..', 'di
 const ORIGIN = 'app://towhom';
 const reportMode = process.env.G01_REPORT === '1';
 const readerPage = process.env.G01_PAGE === 'g03';
+const composerPage = process.env.G01_PAGE === 'g04';
 const beacons = [];
 
 function startBeaconServer() {
   return new Promise((resolve) => {
     const srv = http.createServer((req, res) => {
-      if ((req.url || '').startsWith('/g03-beacon/')) beacons.push(req.url);
+      if (/^\/g0[34]-beacon\//.test(req.url || '')) beacons.push(req.url);
       res.writeHead(204, { 'cache-control': 'no-store' }).end();
     });
     srv.listen(0, '127.0.0.1', () => resolve(`http://127.0.0.1:${srv.address().port}`));
@@ -77,6 +79,16 @@ function createWindow(query = '') {
   if (reportMode) {
     win.webContents.on('did-finish-load', async () => {
       try {
+        if (composerPage) {
+          const out = await win.webContents.executeJavaScript(
+            `new Promise((resolve) => { const end = Date.now() + 300000; const t = setInterval(() => { const r = window.__g01 || {}; if (r.composer || r.composerError || Date.now() > end) { clearInterval(t); resolve({ surface: document.getElementById('surface').textContent, buildId: document.getElementById('build-id').textContent, composer: r.composer || null, composerError: r.composerError || null }); } }, 100); })`,
+          );
+          await new Promise((r) => setTimeout(r, 1000));
+          out.beacons = beacons;
+          process.stdout.write('G04_ELECTRON ' + JSON.stringify(out) + '\n');
+          app.exit(0);
+          return;
+        }
         if (readerPage) {
           const reader = await win.webContents.executeJavaScript(
             `new Promise((resolve) => { const end = Date.now() + 180000; const t = setInterval(() => { const r = window.__g01 || {}; if (r.reader || r.readerError || Date.now() > end) { clearInterval(t); resolve({ surface: document.getElementById('surface').textContent, buildId: document.getElementById('build-id').textContent, reader: r.reader || null, readerError: r.readerError || null }); } }, 100); })`,
@@ -123,6 +135,7 @@ app.whenReady().then(() => {
     return net.fetch(pathToFileURL(file).toString());
   });
   if (readerPage) startBeaconServer().then((b) => createWindow(`?g03=only&beacon=${encodeURIComponent(b)}`));
+  else if (composerPage) startBeaconServer().then((b) => createWindow(`?g04=only&beacon=${encodeURIComponent(b)}`));
   else createWindow();
 });
 

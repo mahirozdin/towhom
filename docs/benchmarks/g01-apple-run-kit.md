@@ -1,6 +1,6 @@
 # G-01/G-02 Apple run kit (iOS WKWebView, macOS Electron)
 
-> Last updated: 2026-12-08 — P1.06
+> Last updated: 2026-12-08 — P1.07
 > Source: [ADR-0001](../adr/0001-single-client-codebase.md) (G-01), [ADR-0002](../adr/0002-local-store.md) (G-02), [performance budget](performance-budget.md), TODO P1.03 / MV-01 · Owner of: the Apple run kit (scripts, MV-01 checklist) and its first simulator/macOS numbers
 
 **Question:** does the one-build spike run on Apple surfaces — iOS (Capacitor, WKWebView) and macOS (Electron) —
@@ -67,8 +67,11 @@ Electron, iOS web assets byte-identical to `dist/`, `ios/` gitignored, the scrip
    `?g03=only&report=1` URL in Safari on the iPhone with `0.0.0.0` replaced by the Mac's LAN address (simulator:
    `--serve 127.0.0.1 ios-sim` and `xcrun simctl openurl booted <url>`); the `G03_SUMMARY` line must say `pass` —
    record it, and how a tapped link behaves, in [G-03 reader](g03-reader.md) and ADR-0003.
+   G-04 (P1.07): the same with `node scripts/g04-engines.mjs --serve 0.0.0.0 iphone-safari` (`?g04=only&report=1`);
+   the `G04_SUMMARY` line must say `pass` for Lexical. Then type by hand in a Lexical composer on the page with the
+   Japanese and Korean keyboards and in Arabic; record numbers and IME behavior in [G-04 composer](g04-composer.md) and ADR-0004.
 8. `node scripts/kit-summary.mjs iphone.log` (and `macos.log`); record device, OS, build id, numbers and
-   verdicts on this page and in ADR-0001/ADR-0002/ADR-0003; set MV-01 to DONE in TODO.md.
+   verdicts on this page and in ADR-0001…ADR-0004; set MV-01 to DONE in TODO.md.
 9. Clean up: delete the app from the iPhone, remove the copied folder, and
    `~/Library/Application Support/towhom-spike-g01` (Electron profile with OPFS data).
 
