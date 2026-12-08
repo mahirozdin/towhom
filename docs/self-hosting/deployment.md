@@ -1,6 +1,6 @@
 # Self-hosted deployment and custom server address
 
-> Last updated: 2026-12-03 — P0.02
+> Last updated: 2026-12-08 — P2.09
 > Source: blueprint §15.2–15.3 · Owner of: the self-host deployment bundle, production compose requirements, official apps with a custom server address, self-hosted mobile push options
 
 Self-hosting is allowed by the [license](licensing.md) without feature or usage limits. A backend account is
@@ -97,7 +97,10 @@ APNs and FCM credentials belong to the official app identity and are never distr
 | (B) Self-built app | Self-built app with own push project |
 | (C) No relay | Foreground sync and polling with degraded background notifications |
 
-- Web Push needs no relay (the self-hosted backend uses its own VAPID keys).
+- Web Push needs no relay (the self-hosted backend uses its own VAPID keys); measured for Chromium and Firefox in
+  [G-07 push](../benchmarks/g07-push.md). The VAPID key is long-lived instance state: back it up, since a new key
+  invalidates every browser subscription. Relay threat analysis and the degraded mode per surface:
+  [ADR-0013](../adr/0013-self-hosted-push-relay-custom-server.md#relay-options-threat-analysis-p209).
 - Push parity for self-hosted mobile is not promised until path A is verified.
 
 Client-side notification behaviour is described in the [client architecture](../architecture/client.md).
