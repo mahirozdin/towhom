@@ -53,6 +53,11 @@ negatives are High risks ([risks](../reference/risks.md)).
 - **Evidence required:** benchmark results per language with confidence intervals and sample sizes, calibration, latency for
   CPU INT8 / CPU FP32 / GPU, cost per million messages and license review, in `docs/benchmarks/` and this ADR.
 - **Fallback (blueprint):** fine-tune path; launch language list reduced with conservative (needs-review) fallback.
+- **Benchmark corpus and evaluator (P2.05, 2026-12-08):** synthetic EN+TR corpus `g06-corpus-1` (1,378 messages:
+  1,186 EN/TR over every §10.6 content × form stratum, 192 evaluation-only samples in de/fr/es/ar/hi/zh/ja/ko),
+  datasheet, leak-free time-ordered stratified splits, SHA-256-locked hold-out, and the §10.6 metrics with Wilson /
+  bootstrap intervals, tested — [G-06 decision model benchmark](../benchmarks/g06-decision-model.md). No candidate
+  model has been scored yet (P2.06). Synthetic data only (I-15); the licensed two-annotator set is P2.08 (pending M15).
 - **Result:** Not yet run.
 
 ## Alternatives

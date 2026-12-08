@@ -1,6 +1,6 @@
 # Development setup
 
-> Last updated: 2026-12-08 — P2.03
+> Last updated: 2026-12-08 — P2.05
 > Source: project system ([ADR-0016](../adr/0016-project-system.md)), blueprint §5.4, §18.1, §18.2 · Owner of: getting a machine or a new agent session ready, where things live, local resource and port rules
 
 ToWhom is at the design stage: the repository holds the frozen blueprint, living docs, ADRs, the task plan and
@@ -14,6 +14,7 @@ the gate scripts. There is no product code yet, so setup today is small; it grow
 | Node.js ≥ 22 | Now | `npm run …` entry points ([commands.md](commands.md)) |
 | git | Now | Read-only use is enough to run the gates |
 | Rust 1.100.1 via rustup (user-level: `~/.rustup`, `~/.cargo`, installed with `--no-modify-path`; add `~/.cargo/bin` to `PATH`) | Feasibility spikes (P2.01) | Pinned per crate by `rust-toolchain.toml` (rustup fetches it on first use); the backend pin is set by the P4 toolchain task |
+| uv (user-level, `~/.local/bin/uv`) | Feasibility spikes (P2.05) | Builds the G-06 spike's own `.venv` (gitignored) with the pinned pytest from [requirements-dev.txt](../../spikes/G-06/requirements-dev.txt) on the system Python; no Python download ([spikes/G-06](../../spikes/G-06/README.md)) |
 | Docker + Compose | Feasibility spikes (P2.01) | Stalwart `v1.2.4` (IMAP + JMAP reference server) for G-05: [spikes/G-05](../../spikes/G-05/README.md); fixed tags, label `t3.project=towhom`, `down -v` when done |
 | pnpm, PostgreSQL, Playwright | Foundation phase | Exact versions are pinned by the toolchain task in `TODO.md` P4 — do not install ad-hoc versions before that |
 
