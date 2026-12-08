@@ -117,6 +117,34 @@ fn malformed_subscriptions_are_rejected() {
         sub("http://p.example/x", ok_key, AUTH).is_err(),
         "plain http endpoint"
     );
+    // Plaintext http is allowed only when the host is exactly a loopback address, not a prefix match on the string.
+    assert!(
+        sub("http://127.0.0.1:4000/p/1", ok_key, AUTH).is_ok(),
+        "loopback with port"
+    );
+    assert!(sub("http://127.0.0.1/p", ok_key, AUTH).is_ok(), "loopback");
+    assert!(
+        sub("http://[::1]:4000/p", ok_key, AUTH).is_ok(),
+        "IPv6 loopback"
+    );
+    for spoof in [
+        "http://127.0.0.1.attacker.example/push",
+        "http://127.0.0.1.attacker.example:80/push",
+        "http://127.0.0.1@attacker.example/push",
+        "http://user@127.0.0.1/push",
+        "http://127.0.0.10/push",
+        "http://127.0.0.1:/push",
+        "http://127.0.0.1:4000x/push",
+        "http://127.0.0.1:99999/push",
+        "HTTP://127.0.0.1.attacker.example/push",
+        "http://localhost.attacker.example/push",
+        "http:///push",
+    ] {
+        assert!(
+            matches!(sub(spoof, ok_key, AUTH), Err(PushError::Invalid(_))),
+            "non-loopback plaintext endpoint {spoof} must be PushError::Invalid"
+        );
+    }
     assert!(
         sub("https://p.example/x", &ok_key[..ok_key.len() - 2], AUTH).is_err(),
         "truncated key"

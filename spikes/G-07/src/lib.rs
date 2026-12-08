@@ -147,6 +147,43 @@ impl WakeUp {
 // ---------------------------------------------------------------------------------------------------------------
 // Subscription and keys
 
+/// True only for `http://` endpoints whose host is exactly a loopback address (`127.0.0.1` or `[::1]`), with an
+/// optional numeric port. Parses the authority instead of prefix-matching the string, so
+/// `http://127.0.0.1.attacker.example/…` and `http://127.0.0.1@attacker.example/…` are not loopback.
+fn is_loopback_http(endpoint: &str) -> bool {
+    let Some(rest) = endpoint.strip_prefix("http://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    // Userinfo (`user@host`) would let a loopback-looking prefix name another host; push endpoints never carry it.
+    if authority.contains(['@', '\\']) {
+        return false;
+    }
+    // `[::1]` or `[::1]:port`; otherwise `host` or `host:port`. The rest after the host must be empty or `:<digits>`.
+    let (host, after) = match authority.strip_prefix('[') {
+        Some(v6) => match v6.split_once(']') {
+            Some(parts) => parts,
+            None => return false,
+        },
+        None => authority
+            .find(':')
+            .map_or((authority, ""), |i| authority.split_at(i)),
+    };
+    let port_ok = match after.strip_prefix(':') {
+        None => after.is_empty(),
+        // u16 parsing alone would accept a leading `+`.
+        Some(p) => p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>().is_ok(),
+    };
+    let loopback = match host.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(ip)) => ip == std::net::Ipv4Addr::LOCALHOST && host == "127.0.0.1",
+        Ok(std::net::IpAddr::V6(ip)) => {
+            ip == std::net::Ipv6Addr::LOCALHOST && authority.starts_with('[')
+        }
+        Err(_) => false,
+    };
+    port_ok && loopback
+}
+
 /// A browser `PushSubscription` (`subscription.toJSON()`): endpoint plus the user agent's ECDH key and auth secret.
 #[derive(Debug, Clone)]
 pub struct Subscription {
@@ -165,8 +202,10 @@ impl Subscription {
             .as_str()
             .ok_or_else(|| invalid("no endpoint"))?
             .to_owned();
-        if !endpoint.starts_with("https://") && !endpoint.starts_with("http://127.0.0.1") {
-            return Err(invalid("endpoint must be https"));
+        if !endpoint.starts_with("https://") && !is_loopback_http(&endpoint) {
+            return Err(invalid(
+                "endpoint must be https (plain http only to a loopback host)",
+            ));
         }
         let p256dh = unb64(
             v["keys"]["p256dh"]
