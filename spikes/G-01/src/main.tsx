@@ -4,6 +4,9 @@
 // P1.02: the screen also holds a 100k-row windowed inbox list; once it is painted the page logs
 // G01_START (list-ready time) and then runs the scroll benchmark, logging G01_SCROLL.
 // P1.03: after the scroll benchmark the page probes storage (OPFS in a Worker), logging G01_STORAGE.
+// P1.04: last, the G-02 local store (SQLite WASM + FTS5 on OPFS in a Worker) runs, logging G02_STORE.
+//   URL flags (browser engine runs, scripts/g02-engines.mjs): ?g02=only skips the scroll and OPFS probe,
+//   &wipe=1 wipes the store first (simulated eviction), &report=1 POSTs the store report to /g02-report.
 import { StrictMode, createRef, type RefObject } from 'react';
 import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
@@ -12,6 +15,7 @@ import { InboxList } from './InboxList';
 import { makeRows } from './rows';
 import { runScrollBench, type ScrollReport } from './bench';
 import { probeStorage, type StorageReport } from './storage';
+import { probeStore, type StoreReport } from './store/probeStore';
 
 declare const __BUILD_ID__: string;
 
@@ -45,6 +49,8 @@ declare global {
       scrollError?: string;
       storage?: StorageReport;
       storageError?: string;
+      store?: StoreReport;
+      storeError?: string;
     };
   }
 }
@@ -94,6 +100,27 @@ flushSync(() => root.render(<StrictMode><ListApp /></StrictMode>));
 document.documentElement.dataset.g01 = 'ready';
 console.log('G01_REPORT ' + JSON.stringify(report));
 
+const params = new URLSearchParams(window.location.search);
+const storeOnly = params.get('g02') === 'only';
+
+function runStore(): Promise<void> {
+  return probeStore(report.surface, { wipe: params.get('wipe') === '1' })
+    .then((st) => {
+      results.store = st;
+      document.documentElement.dataset.g02Store = st.worker.ok ? 'ok' : 'fail';
+      console.log('G02_STORE ' + JSON.stringify(st));
+    })
+    .catch((e: unknown) => {
+      results.storeError = String(e);
+      console.log('G02_STORE ' + JSON.stringify({ error: String(e) }));
+    })
+    .then(() => {
+      if (params.get('report') !== '1') return;
+      return fetch('./g02-report', { method: 'POST', body: JSON.stringify({ store: results.store ?? null, storeError: results.storeError ?? null }) })
+        .then(() => undefined, () => undefined);
+    });
+}
+
 // List ready = the frame after the first rows were committed has been produced.
 requestAnimationFrame(() => {
   setTimeout(() => {
@@ -104,6 +131,10 @@ requestAnimationFrame(() => {
       timeOriginMs: Math.round(performance.timeOrigin),
     };
     console.log('G01_START ' + JSON.stringify(results.start));
+    if (storeOnly) {
+      void runStore();
+      return;
+    }
     const scroller = listRef.current;
     if (!scroller) {
       results.scrollError = 'list element missing';
@@ -129,7 +160,8 @@ requestAnimationFrame(() => {
         .catch((e: unknown) => {
           results.storageError = String(e);
           console.log('G01_STORAGE ' + JSON.stringify({ error: String(e) }));
-        });
+        })
+        .then(() => runStore());
     }, 500);
   }, 0);
 });

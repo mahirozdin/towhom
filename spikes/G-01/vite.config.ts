@@ -12,4 +12,7 @@ export default defineConfig({
     __BUILD_ID__: JSON.stringify(randomUUID()),
   },
   build: { outDir: 'dist', emptyOutDir: true, sourcemap: false },
+  // G-02 (P1.04): the store Worker is an ES module worker; sqlite-wasm locates sqlite3.wasm itself.
+  worker: { format: 'es' },
+  optimizeDeps: { exclude: ['@sqlite.org/sqlite-wasm'] },
 });

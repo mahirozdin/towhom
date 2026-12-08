@@ -10,6 +10,9 @@ import { frameIntervals, frameStats, percentile } from '../src/frameStats.ts';
 import { makeRow, makeRows, visibleRange } from '../src/rows.ts';
 import { checksum, fillPattern } from '../src/storageCheck.ts';
 import { median, parseKitLog, rankPercentile, summarize } from './kit-summary.mjs';
+import sqlite3InitModule from '@sqlite.org/sqlite-wasm';
+import { ftsMatch, listPage, queryBench, rowTuple, searchCount, searchIds, seedStore, seededRows, SEARCH_TERMS } from '../src/store/schema.ts';
+import { parseRunLog, runEngine, summarizeEngine } from './g02-engines.mjs';
 
 const failures = [];
 const check = (ok, msg) => {
@@ -121,9 +124,87 @@ function kitScripts() {
   check(ignored, 'generated ios/ project is gitignored');
 }
 
+
+// 0d. P1.04 G-02 store logic under Node (official sqlite-wasm build, in-memory DB): schema, seeding, FTS5,
+// persistence detection, query sanitising. Expected values come from the corpus itself (an independent
+// word split in JS), never from the store's own output.
+const words = (r) => `${r.subject} ${r.snippet} ${r.sender}`.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+const fold = (w) => w.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+async function storeUnits() {
+  const sqlite3 = await sqlite3InitModule();
+  const db = new sqlite3.oo1.DB(':memory:');
+  check(seededRows(db) === 0, 'G-02 store: an empty database reports 0 seeded rows');
+  const N = 5000;
+  const corpus = makeRows(N);
+  const seed = seedStore(db, corpus, 1000);
+  check(seed.rows === N && seededRows(db) === N, `G-02 store: seeding ${N} rows in batches of 1000 is detected as complete (${JSON.stringify(seed)})`);
+  check(db.selectArrays('PRAGMA compile_options').some((r) => r[0] === 'ENABLE_FTS5'), 'G-02 store: the sqlite-wasm build has FTS5 compiled in');
+  const expectHits = (q) => {
+    const terms = q.toLowerCase().split(/\s+/).map(fold);
+    return corpus.filter((r) => { const ws = new Set(words(r).map(fold)); return terms.every((t) => ws.has(t)); }).length;
+  };
+  for (const term of SEARCH_TERMS) {
+    const want = expectHits(term), got = searchCount(db, term);
+    check(got === want && want > 0, `G-02 FTS5 "${term}": ${got} hits = ${want} rows containing every term (diacritics folded)`);
+  }
+  check(searchCount(db, 'cicek') === searchCount(db, 'çiçek'), 'G-02 FTS5 with remove_diacritics folds ç→c (provisional tokenizer, P1.05 decides)');
+  const top = searchIds(db, 'invoice');
+  check(top.length === 50 && top.every((id) => /^Invoice #/.test(corpus[id].subject)), 'G-02 search returns the top 50 hits, each a matching row');
+  check(ftsMatch('   ') === null && searchCount(db, '  ') === 0 && ftsMatch('a "b') === '"a" """b"' && ftsMatch('Toplantı  notları') === '"Toplantı" "notları"',
+    'G-02 ftsMatch quotes each term (embedded quotes doubled) and ANDs them; blank input searches nothing');
+  let injected = null;
+  try { injected = searchCount(db, 'fox OR NEAR( subject: *'); } catch (e) { injected = String(e); }
+  check(injected === 0, `G-02 FTS5 syntax in user input is searched literally, never parsed (${injected})`);
+  // Newest first: date DESC then id DESC. Largest day is 28 (i % 28 === 27); largest such id below 5000 is 4983.
+  const page = listPage(db, 0);
+  check(page.length === 50 && page[0][0] === 4983 && page[1][0] === 4955 && page[0][4] === '2026-11-28', `G-02 list page is newest first (ids ${page[0][0]}, ${page[1][0]})`);
+  check(listPage(db, N - 10).length === 10 && listPage(db, N).length === 0, 'G-02 list page at the end of the store is short, past it empty');
+  const q = queryBench(db, 2);
+  check(q.count === N && q.unread === corpus.filter((r) => r.unread).length && eq(q.sample, rowTuple(corpus[4242])) && q.dbBytes > 0,
+    `G-02 query bench: count, unread count and row 4242 match the generator (${q.count}, ${q.unread})`);
+  db.exec('DELETE FROM messages WHERE id = 7');
+  check(seededRows(db) === 0, 'G-02 store: a partially present store (one row missing) is not treated as seeded');
+  db.close();
+
+  // Engine verdicts from hand-made launch reports.
+  const w = (o) => ({ ok: true, fts5: true, reusedRows: 0, previousLaunches: 0, seed: { rows: 100000 }, query: { count: 100000, dbBytes: 28 * 1048576 }, ...o });
+  const run = (step, worker) => ({ step, report: { store: { persist: 'denied', quotaMB: 10240, worker } } });
+  const good = [run('fresh', w({})), run('reuse', w({ seed: null, reusedRows: 100000, previousLaunches: 1 })), run('wipe', w({ wiped: true }))];
+  const sg = summarizeEngine(good);
+  check(sg.verdict === 'pass' && sg.dbMB === 28 && sg.persist === 'denied', `G-02 engine summary: fresh seed, reuse without re-seed (counter 1), rebuild after wipe = pass (${JSON.stringify(sg.checks)})`);
+  const reseeded = summarizeEngine([good[0], run('reuse', w({ previousLaunches: 1 })), good[2]]);
+  check(reseeded.verdict === 'fail' && reseeded.checks.persists === false, 'G-02 engine summary: a relaunch that had to re-seed is not persistence = fail');
+  const stale = summarizeEngine([good[0], good[1], run('wipe', w({ wiped: true, previousLaunches: 2 }))]);
+  check(stale.verdict === 'fail' && stale.checks.rebuildsAfterWipe === false, 'G-02 engine summary: a wipe that leaves the launch counter is not a clean rebuild = fail');
+  const broken = summarizeEngine([{ step: 'fresh', report: null, error: 'no report within 240 s' }, run('reuse', { ok: false, error: 'Missing required OPFS APIs.' })]);
+  const android = [good[0], good[1], { ...run('wipe', w({})), cleared: true }];
+  check(summarizeEngine(android).verdict === 'pass' && summarizeEngine([good[0], good[1], run('wipe', w({}))]).verdict === 'fail',
+    'G-02 engine summary: on Android a cleared-app-data relaunch counts as the wipe step; an unwiped "wipe" step does not');
+  const plog = parseRunLog(['DEVICE x', ...android.map((r) => 'G02_RUN ' + JSON.stringify({ engine: 'android-webview', ...r })), 'G02_RUN {"engine":"x","step":"later"}', 'G02_RUN {bad'].join('\r\n'));
+  check(plog.engines['android-webview']?.length === 3 && plog.invalid === 2 && summarizeEngine(plog.engines['android-webview']).verdict === 'pass',
+    `G-02 run log parser reads G02_RUN lines (CRLF too) and counts 2 malformed ones (${plog.invalid})`);
+  check(spawnSync('bash', ['-n', join('scripts', 'measure-android-g02.sh')]).status === 0, 'G-02 Android script parses (bash -n)');
+  check(broken.verdict === 'fail' && broken.errors.length === 2 && summarizeEngine([]).verdict === 'no data', 'G-02 engine summary: missing reports and worker errors fail and are listed');
+}
+
+// 0e. P1.04 G-02 in real browser engines (scripts/g02-engines.mjs): Chromium required, Firefox when installed.
+async function storeEngines() {
+  for (const name of ['chromium', 'firefox']) {
+    const r = await runEngine(name);
+    if (r.skipped) {
+      check(name !== 'chromium', `G-02 ${name}: ${r.skipped}`);
+      if (name !== 'chromium') console.log(`NOTE G-02 ${name} NOT RUN: ${r.skipped}`);
+      continue;
+    }
+    const s = r.summary;
+    check(s.verdict === 'pass', `G-02 ${name}: SQLite WASM + FTS5 on OPFS seeds 100k rows, persists across a relaunch, rebuilds after a wipe (${JSON.stringify({ checks: s.checks, errors: s.errors, seed: s.seed, dbMB: s.dbMB, persist: s.persist, quotaMB: s.quotaMB })})`);
+    if (s.reuseQuery) console.log(`INFO G-02 ${name} warm queries: first page ${s.reuseQuery.firstPageMs.median} ms, search "invoice" ${s.reuseQuery.search.invoice.ms.median} ms, "fox" ${s.reuseQuery.search.fox.ms.median} ms`);
+  }
+}
+
 // The single build and its build id (baked in at build time).
 const dist = manifest('dist');
-const bundle = [...dist.keys()].find((k) => k.startsWith('assets/') && k.endsWith('.js'));
+const bundle = [...dist.keys()].find((k) => k.startsWith('assets/index-') && k.endsWith('.js'));
 const buildId = readFileSync(join('dist', bundle), 'utf8').match(
   /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/,
 )?.[0];
@@ -188,14 +269,17 @@ function electron() {
   const userData = mkdtempSync(join(tmpdir(), 'g01-electron-'));
   const env = { ...process.env, G01_REPORT: '1', G01_USER_DATA: userData };
   if (xvfb) { delete env.WAYLAND_DISPLAY; env.XDG_SESSION_TYPE = 'x11'; env.ELECTRON_OZONE_PLATFORM_HINT = 'x11'; }
-  const r = spawnSync(cmd, args, { encoding: 'utf8', timeout: 120000, env });
+  const launch = () => {
+    const r = spawnSync(cmd, args, { encoding: 'utf8', timeout: 240000, env });
+    const line = (r.stdout ?? '').split('\n').find((l) => l.startsWith('G01_REPORT '));
+    if (!line) check(false, `electron printed a report (exit ${r.status}): ${(r.stderr ?? '').slice(-400)}`);
+    return line ? JSON.parse(line.slice('G01_REPORT '.length)) : null;
+  };
+  // Two launches on the same profile: the second proves the G-02 store persisted (P1.04).
+  const rep = launch();
+  const rep2 = rep ? launch() : null;
   rmSync(userData, { recursive: true, force: true });
-  const line = (r.stdout ?? '').split('\n').find((l) => l.startsWith('G01_REPORT '));
-  if (!line) {
-    check(false, `electron printed a report (exit ${r.status}): ${(r.stderr ?? '').slice(-400)}`);
-    return;
-  }
-  const rep = JSON.parse(line.slice('G01_REPORT '.length));
+  if (!rep) return;
   check(rep.surface === 'electron', `electron renders the app (surface=${rep.surface})`);
   check(rep.buildId === buildId, `electron loads the same build (${rep.buildId})`);
   check(rep.report.origin === 'app://towhom', `electron serves the bundle from app:// (${rep.report.origin})`);
@@ -211,6 +295,12 @@ function electron() {
   check(Boolean(st) && st.opfs === true && wk?.syncAccessHandle === true && wk?.roundTrip === true && wk?.bytes === 1048576 && wk?.previousLaunches === 0,
     `electron OPFS probe: worker sync access handle writes and reads back 1 MiB on a fresh profile (${JSON.stringify(st ?? rep.storageError)})`);
   check(typeof st?.quotaMB === 'number' && st.quotaMB > 0, `electron reports storage quota (${st?.quotaMB} MB, informational)`);
+  const s1 = rep.store?.worker, s2 = rep2?.store?.worker;
+  check(s1?.ok === true && s1.fts5 === true && s1.seed?.rows === 100000 && s1.query?.count === 100000 && s1.previousLaunches === 0 && eq(s1.query?.sample, rowTuple(makeRow(4242))),
+    `electron G-02 store: SQLite WASM + FTS5 on OPFS seeds 100k rows on a fresh profile (${JSON.stringify(s1 ? { seed: s1.seed, vfs: s1.vfs, error: s1.error } : rep.storeError)})`);
+  check(s2?.ok === true && s2.seed === null && s2.reusedRows === 100000 && s2.previousLaunches === 1 && s2.query?.count === 100000,
+    `electron G-02 store persists across a relaunch without re-seeding (${JSON.stringify(s2 ? { reusedRows: s2.reusedRows, previousLaunches: s2.previousLaunches, openMs: s2.openMs, error: s2.error } : rep2?.storeError ?? 'no second report')})`);
+  if (s2?.query) console.log(`INFO G-02 electron warm queries: first page ${s2.query.firstPageMs.median} ms, search "invoice" ${s2.query.search.invoice.ms.median} ms, persist ${rep2.store.persist}, quota ${rep2.store.quotaMB} MB`);
 }
 
 // 3. Capacitor Android and iOS: the web assets in the generated projects are the dist/ bytes, unmodified.
@@ -235,7 +325,9 @@ function capacitor() {
 units();
 kitUnits();
 kitScripts();
+await storeUnits();
 await browser();
+await storeEngines();
 electron();
 capacitor();
 console.log(failures.length ? `G-01 test: ${failures.length} FAIL` : 'G-01 test: all PASS');

@@ -50,7 +50,14 @@ Forces:
 - **Evidence required:** per-surface spike results (persistence, eviction/quota, FTS index protection, Turkish and CJK
   tokenization tests) recorded in `docs/benchmarks/` and this ADR; local list/search measured against the [performance budget](../benchmarks/performance-budget.md).
 - **Fallback (blueprint):** maintained native SQLite plugin behind `LocalStore` on the failing surface.
-- **Result:** Not yet run (SQLite WASM + FTS5: P1.04/P1.05).
+- **Result:** Partly run (P1.04, 2026-12-08); verdict with tokenizer and encryption in P1.05.
+- **Evidence (2026-12-08, P1.04, SQLite WASM 3.54.1 + FTS5, `opfs-sahpool` VFS in a Worker, 100k rows):**
+  **pass** in Chromium 156, Firefox 161, Electron 45 (Linux) and Android WebView 156 (API 37 emulator): seeds
+  100k rows (0.8–2.7 s + FTS 0.2–1.2 s), persists across relaunch, rebuilds after a wipe / app-data clear;
+  warm first page 0.3–1 ms, search top 50 7–16 ms (selective) / 35–78 ms (57% of rows match) — within the
+  [TARGET] 50 ms list and 100 ms search. `persist()` granted only in Electron (best-effort elsewhere), quota ≥ 6 GB.
+  WebKitGTK **fails** (no sync access handles; not a product surface). iOS/Safari: **pending MV-01**.
+  Detail: [G-02 local store](../benchmarks/g02-local-store.md).
 - **Partial evidence (2026-12-08, P1.03, OPFS only — no SQLite yet):** an OPFS probe in a Worker
   (`createSyncAccessHandle`, 1 MiB write/read-back, launch counter) passes in Electron (Linux K1; macOS M4, 5/5,
   data persists across launches, `persist()` granted, quota ~95 GB) and in Capacitor WKWebView on the iOS 27.2

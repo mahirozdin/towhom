@@ -42,8 +42,8 @@ function createWindow() {
     win.webContents.on('did-finish-load', async () => {
       try {
         const report = await win.webContents.executeJavaScript(
-          // Waits for the page report, the P1.02 scroll benchmark and the P1.03 storage probe (or their errors), at most 60 s.
-          `new Promise((resolve) => { const end = Date.now() + 60000; const t = setInterval(() => { const r = window.__g01 || {}; if (document.documentElement.dataset.g01 === 'ready' && (((r.scroll || r.scrollError) && (r.storage || r.storageError)) || Date.now() > end)) { clearInterval(t); resolve({ surface: document.getElementById('surface').textContent, buildId: document.getElementById('build-id').textContent, report: JSON.parse(document.getElementById('report').textContent), start: r.start || null, scroll: r.scroll || null, scrollError: r.scrollError || null, storage: r.storage || null, storageError: r.storageError || null }); } }, 50); })`,
+          // Waits for the page report, the P1.02 scroll benchmark, the P1.03 storage probe and the P1.04 G-02 store (or their errors), at most 180 s.
+          `new Promise((resolve) => { const end = Date.now() + 180000; const t = setInterval(() => { const r = window.__g01 || {}; if (document.documentElement.dataset.g01 === 'ready' && (((r.scroll || r.scrollError) && (r.storage || r.storageError) && (r.store || r.storeError)) || Date.now() > end)) { clearInterval(t); resolve({ surface: document.getElementById('surface').textContent, buildId: document.getElementById('build-id').textContent, report: JSON.parse(document.getElementById('report').textContent), start: r.start || null, scroll: r.scroll || null, scrollError: r.scrollError || null, storage: r.storage || null, storageError: r.storageError || null, store: r.store || null, storeError: r.storeError || null }); } }, 50); })`,
         );
         const prefs = win.webContents.getLastWebPreferences();
         report.webPreferences = {
