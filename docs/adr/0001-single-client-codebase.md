@@ -55,6 +55,14 @@ Detail: [client architecture](../architecture/client.md#principle), [technology 
   `vite build` output rendered unmodified on all three (same build id; Android web assets byte-identical to `dist/`;
   Electron hardened, no native source committed). Pending: iOS and macOS runs (P1.03, MV-01) and the Android
   scroll/start-up budgets (P1.02). Setup and numbers: [G-01 shell spike](../benchmarks/g01-shell-spike.md).
+- **Result (2026-12-08, P1.02): Android budgets, 100k-row windowed list, Android API 37 emulator (Mac mini,
+  WebView 156, software GPU), debug APK.** Warm start to first list rows **pass**: 351–464 ms (median 444,
+  5 runs; [TARGET] ≤ 800 ms). Scroll frame budget **fail on the emulator**: script-driven fling p95 33.4 ms,
+  21–24 % of frames miss a vsync, gfxinfo frame p50 40 ms also for a touch fling, while the idle control holds
+  60 Hz — the emulator renders through SwiftShader, so this is not a device verdict. Frame budget **pending
+  MV-07** (physical mid-range Android, same script); fallback if it also fails: performance work in the single
+  codebase (compositor-driven scrolling, cheaper rows, release build), ADR + owner decision before any native
+  code. Setup and numbers: [G-01 mobile scroll and start-up](../benchmarks/g01-mobile-scroll-startup.md).
 
 ## Alternatives
 

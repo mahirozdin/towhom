@@ -1,6 +1,6 @@
 # Documentation map
 
-> Last updated: 2026-12-08 — P1.01
+> Last updated: 2026-12-08 — P1.02
 > Source: project system ([ADR-0016](adr/0016-project-system.md)) · Owner of: the "if you are asking X, look at Y" map of every project document and the source-priority order
 
 One topic lives in one file. Find your question below, open that file, and follow its links. Agents start
@@ -70,6 +70,7 @@ from the task slice (`npm run next`) and open only what the slice points to.
 |---|---|
 | Which performance targets exist and how are they measured? (Targets only — nothing is measured yet.) | [benchmarks/performance-budget.md](benchmarks/performance-budget.md) |
 | Does one client build run in browser, Electron and Capacitor Android (G-01)? | [benchmarks/g01-shell-spike.md](benchmarks/g01-shell-spike.md) |
+| Does a 100k-row list meet the mobile scroll and warm-start budgets in Android WebView (G-01)? | [benchmarks/g01-mobile-scroll-startup.md](benchmarks/g01-mobile-scroll-startup.md) |
 | How do capacity and free-tier cost scale; what is the economics model? | [benchmarks/capacity-and-cost.md](benchmarks/capacity-and-cost.md) |
 | Which kinds of tests exist (unit, property, fuzz, contract, chaos, e2e, security, AI eval)? | [quality/testing.md](quality/testing.md) |
 | Which end-to-end acceptance scenarios (E01…E20) exist and what is each pass condition? | [quality/acceptance-matrix.md](quality/acceptance-matrix.md) |

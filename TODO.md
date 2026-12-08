@@ -101,7 +101,7 @@ P1 and P2 can run in parallel.
 
 ### Alt işler
 - [x] **P1.01 — G-01 one-build shell spike.** `spikes/G-01/`: one Vite/React build unmodified in browser, Electron, Capacitor Android emulator; launch script per shell.
-- [ ] **P1.02 — G-01 mobile scroll and start-up.** 100k-row list in Android WebView: frame ≤16.7 ms, warm start ≤800 ms [TARGET]; setup + numbers in `docs/benchmarks/`.
+- [x] **P1.02 — G-01 mobile scroll and start-up.** 100k-row list in Android WebView: frame ≤16.7 ms, warm start ≤800 ms [TARGET]; setup + numbers in `docs/benchmarks/`.
 - [ ] **P1.03 — G-01/G-02 Apple run kit.** Script + checklist for iOS (WKWebView) and macOS (Electron) runs on the owner's Mac mini; add MV-01; results feed ADR-0001/0002.
 - [ ] **P1.04 — G-02 SQLite WASM + FTS5 + OPFS.** Worker store on Chromium, Firefox, WebKit, Electron, Android WebView: persistence, quota, eviction, 100k-row timings.
 - [ ] **P1.05 — G-02 tokenizer, encryption, verdict.** ı/İ ş ğ ç ö ü + CJK tests, tokenizer choice, at-rest key per surface incl. FTS index, plugin fallback; ADR-0002 verdict.

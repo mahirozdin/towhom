@@ -5,6 +5,9 @@ import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
+import { deepStrictEqual } from 'node:assert';
+import { frameIntervals, frameStats, percentile } from '../src/frameStats.ts';
+import { makeRow, makeRows, visibleRange } from '../src/rows.ts';
 
 const failures = [];
 const check = (ok, msg) => {
@@ -28,6 +31,33 @@ function manifest(dir) {
 function parseDom(html) {
   const pick = (id) => html.match(new RegExp(`id="${id}"[^>]*>([^<]*)<`))?.[1] ?? null;
   return { surface: pick('surface'), buildId: pick('build-id'), ready: /data-g01="ready"/.test(html) };
+}
+
+const throws = (fn) => { try { fn(); return false; } catch { return true; } };
+const eq = (a, b) => { try { deepStrictEqual(a, b); return true; } catch { return false; } };
+
+// 0. P1.02 benchmark logic (pure, runs under Node type stripping). Expected values worked out by hand.
+function units() {
+  const s20 = Array.from({ length: 20 }, (_, i) => i + 1);
+  check(percentile(s20, 50) === 10 && percentile(s20, 95) === 19 && percentile(s20, 99) === 20,
+    'percentile is nearest-rank (1..20 → p50 10, p95 19, p99 20)');
+  check(eq(frameIntervals([0, 16, 32, 32, NaN, 50, 40, 66]), [16, 16, 18, 16]),
+    'frame intervals drop duplicate, non-finite and backwards timestamps');
+  const st = frameStats([16, 16.7, 17, 33.4, 16]);
+  check(st.frames === 5 && st.overBudget === 2 && st.overBudgetPct === 40 && st.max === 33.4 && st.p50 === 16.7,
+    `frame stats count only frames > 16.7 ms as over budget (${JSON.stringify(st)})`);
+  check(st.missed === 1 && st.missedPct === 20 && frameStats([16.8, 16.6, 16.75, 25.1]).missed === 1,
+    `frame stats count a missed vsync only past 1.5 × budget (25.05 ms), not 16.8 ms jitter (${st.missed})`);
+  check(throws(() => frameStats([])), 'frame stats refuse an empty sample');
+  check(eq(visibleRange(0, 720, 100000), { start: 0, end: 16 }), 'window at top mounts 10 visible + 6 overscan rows');
+  check(eq(visibleRange(7200, 720, 100000), { start: 94, end: 116 }), 'window mid-list mounts rows 94..115');
+  check(eq(visibleRange(1e9, 720, 100000), { start: 99984, end: 100000 }), 'window clamps past the end of the list');
+  check(eq(visibleRange(-50, 720, 100000), visibleRange(0, 720, 100000)) && eq(visibleRange(0, 720, 0), { start: 0, end: 0 }),
+    'window clamps negative scroll (overscroll bounce) and an empty list');
+  const rows = makeRows();
+  check(rows.length === 100000 && rows.every((r, i) => r.id === i) && eq(makeRow(4242), rows[4242]),
+    'corpus is 100k deterministic rows with sequential ids');
+  check(rows.some((r) => /[çğıöşüİŞ]/.test(r.sender + r.snippet)), 'corpus includes Turkish characters');
 }
 
 // The single build and its build id (baked in at build time).
@@ -63,6 +93,10 @@ async function browser() {
     const dom = parseDom(r.stdout ?? '');
     check(dom.ready && dom.surface === 'browser', `browser renders the app (surface=${dom.surface})`);
     check(dom.buildId === buildId, `browser loads the same build (${dom.buildId})`);
+    const html = r.stdout ?? '';
+    const mounted = (html.match(/data-row="/g) ?? []).length;
+    check(/data-rows-total="100000"/.test(html) && mounted > 0 && mounted < 60,
+      `browser list holds 100k rows but mounts only a window (${mounted} row nodes)`);
   } finally {
     server.kill();
   }
@@ -106,6 +140,10 @@ function electron() {
   check(p.contextIsolation === true && p.sandbox === true && p.nodeIntegration === false,
     `electron hardening contextIsolation/sandbox on, nodeIntegration off (${JSON.stringify(p)})`);
   check(rep.report.nodeGlobalsVisible === false, 'electron page sees no Node globals');
+  const sc = rep.scroll;
+  check(Boolean(sc) && sc.rowsTotal === 100000 && sc.stats.frames >= 300 && sc.idle?.frames >= 100 && sc.startIndex === 50000 && sc.lastIndex > 50300 && sc.maxMounted < 60,
+    `electron runs the 100k-row scroll benchmark to completion (${sc ? `${sc.stats.frames} frames, last row ${sc.lastIndex}, max mounted ${sc.maxMounted}, p95 ${sc.stats.p95} ms` : `no scroll report (${rep.scrollError})`})`);
+  check(Boolean(rep.start) && rep.start.listReadyMs > 0, `electron reports list-ready time (${rep.start?.listReadyMs} ms, informational)`);
 }
 
 // 3. Capacitor Android: the web assets in the generated project are the dist/ bytes, unmodified.
@@ -121,6 +159,7 @@ function capacitor() {
   check(natives.length === 0, `no native source committed in the spike (${natives.join(', ') || 'none'})`);
 }
 
+units();
 await browser();
 electron();
 capacitor();
