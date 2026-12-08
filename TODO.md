@@ -15,7 +15,7 @@
 |---|---|---|---|
 | P0 | IN_PROGRESS | Project system | P0.07 (⏸M01), P0.08 (⏸M02) |
 | P1 | DONE | Feasibility: client | — |
-| P2 | IN_PROGRESS | Feasibility: backend, model, push | P2.02 |
+| P2 | BLOCKED | Feasibility: backend, model, push | P2.08 (⏸M15), P2.10 (⏸M07,M08), P2.11, P2.12 |
 | P3 | NOT_STARTED | Feasibility: external gates, exit | P3.01 |
 | P4 | NOT_STARTED | Foundation: monorepo, gates | P4.01 |
 | P5 | NOT_STARTED | Foundation: backend core | P5.01 |
@@ -145,6 +145,8 @@ Verdicts fix P4/P6 stack choices.
 - [ ] ⏸M15 **P2.08 — G-06 licensed evaluation.** Two-annotator EN/TR set + adjudication, re-run bake-off, fine-tune dry run; final verdict + language proposal in ADR-0008.
 - [x] **P2.09 — G-07 Web Push and relay design.** VAPID push from Rust to Chromium/Firefox with opaque event ID; relay options A/B/C threat analysis + degraded mode in ADR-0013.
 - [ ] ⏸M07,M08 **P2.10 — G-07 APNs and FCM.** Opaque wake-ups from the spike backend to Android (FCM) and iPhone (APNs); delivery recorded in ADR-0013.
+- [ ] **P2.11 — G-06 serving bench: record ONNX export metadata on cached re-runs.** `spikes/G-06/g06/serving.py:484`: `bench()` skips `export()` when `.onnx/<cid>/encoder.{fp32,int8}.onnx` exist and never reads `_export_info_path(cid)` (written at line 233), so `serving.json` lacks the `export` key, `serving_markdown()` renders `–` for ONNX sizes and `test_serving.py:122` fails with `KeyError: 'export'`. Fix: load the saved export info on the cached path, with a regression test (re-run with cached files). Kaynak: P2 faz review.
+- [ ] **P2.12 — G-07 spike: strict loopback check for plaintext HTTP push endpoints.** `spikes/G-07/src/lib.rs:168`: `Subscription::from_json` uses `endpoint.starts_with("http://127.0.0.1")`, so `http://127.0.0.1.attacker.example/push` is accepted instead of `PushError::Invalid`. Fix: parse the URL and compare the host exactly to loopback, with a negative test for that input. Kaynak: P2 faz review.
 
 ### Kabul kriterleri
 - Evidence in ADR-0006/0008/0009/0013; live parts marked pending their M row; only synthetic/licensed data (I-15).
