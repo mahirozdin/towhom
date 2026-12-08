@@ -1,20 +1,22 @@
-# G-05 provider engine: crate audit and IMAP/SMTP spike
+# G-05 provider engine: crate audit, IMAP/SMTP/JMAP spike and connection scale
 
-> Last updated: 2026-12-08 — P2.02
-> Source: [ADR-0009](../adr/0009-provider-presets-and-auth.md) and [ADR-0006](../adr/0006-canonical-ids-threading-sync-protocol.md) (pending evidence G-05), [providers](../architecture/providers.md), blueprint §5.4, TODO P2.02 · Owner of: the G-05 crate audit (license and upkeep of the §5.4 mail-protocol candidates) and the results of the IMAP/SMTP behaviour probes against Stalwart
+> Last updated: 2026-12-08 — P2.03
+> Source: [ADR-0009](../adr/0009-provider-presets-and-auth.md) and [ADR-0006](../adr/0006-canonical-ids-threading-sync-protocol.md) (pending evidence G-05), [providers](../architecture/providers.md), blueprint §5.4, blueprint §16.2, TODO P2.02–P2.03 · Owner of: the G-05 crate audit (license and upkeep of the §5.4 mail-protocol candidates), the results of the IMAP/SMTP and JMAP behaviour probes against Stalwart, and the measured bytes per idle long-lived connection
 
-**Question (G-05, IMAP/SMTP part):** are the §5.4 Rust mail-protocol crates usable under the dependency policy and
-maintained, and does the reference server show the protocol behaviour ADR-0006 relies on — stable IDs across
-UIDVALIDITY changes, QRESYNC resync, IDLE, MOVE, APPEND, and a lost reply after SMTP `DATA`? JMAP and connection
-scale are P2.03; live provider presets are P2.04 (pending M05/M06).
+**Question (G-05, reference-server part):** are the §5.4 Rust mail-protocol crates usable under the dependency policy
+and maintained, and does the reference server show the protocol behaviour ADR-0006 relies on — stable IDs across
+UIDVALIDITY changes, QRESYNC resync, IDLE, MOVE, APPEND, a lost reply after SMTP `DATA` (P2.02); JMAP discovery,
+`Email/changes`, `cannotCalculateChanges`, EventSource and `ifInState` (P2.03) — and how many bytes does one idle
+long-lived connection cost (§16.2, P2.03)? Live provider presets are P2.04 (pending M05/M06).
 
 ## Setup
 
 - Spike: [spikes/G-05](../../spikes/G-05/README.md) — Rust 1.100.1 (pinned), Stalwart `v1.2.4` in Docker on loopback
-  (IMAP 31143, SMTP submission 31587, JMAP 38080; [ports](../development/setup.md#ports)), synthetic account
+  (IMAP 31143, IMAPS 31993, SMTP submission 31587, JMAP 38080, HTTPS 38443; [ports](../development/setup.md#ports)), synthetic account
   `alice@towhom.test`, synthetic messages only (I-15). Host: the Ubuntu dev machine, 2026-12-08.
-- The probes use the spike's own minimal synchronous IMAP/SMTP client on `std::net` (no candidate crate is linked):
-  the point is the server's behaviour and the failure classification the engine needs, not a crate's API.
+- The probes use the spike's own minimal synchronous IMAP/SMTP/JMAP clients on `std::net` / `ureq` (no candidate crate
+  is linked): the point is the server's behaviour and the failure classification the engine needs, not a crate's API.
+  The connection-scale probe alone uses Tokio + rustls (`ring`) as dev-dependencies, shaped like an async engine.
 - Command: `npm --prefix spikes/G-05 test` (= K1 `npm run verify:task -- spikes/G-05`): crate audit → Stalwart up
   and provisioned → `cargo test --locked` → Stalwart down (when the run started it).
 
@@ -34,7 +36,7 @@ Upkeep: crates.io API and GitHub repository metadata, read 2026-12-08.
 | `mail-builder` | 2.0.1 | Apache-2.0 OR MIT | 2.0.1 2026-11-02 · 2.0.0 2026-10-24 | stalwartlabs/mail-builder: last push 2026-11-02 | MIME building |
 | `mail-send` | 0.7.0 | Apache-2.0 OR MIT | 0.7.0 2026-11-01 · 0.6.2 2026-08-18 | stalwartlabs/mail-send: last push 2026-11-01 | SMTP submission |
 | `lettre` | 0.11.25 | MIT | 0.11.25 2026-12-02 · 0.11.24 2026-11-17 | lettre/lettre: last push 2026-12-04, 88 open issues | SMTP alternative |
-| `jmap-client` | 0.4.5 | Apache-2.0 OR MIT | 0.4.5 2026-11-29 · 0.4.4 2026-11-23 | stalwartlabs/jmap-client: last push 2026-11-29, 13 open issues | JMAP client (evaluated in P2.03) |
+| `jmap-client` | 0.4.5 | Apache-2.0 OR MIT | 0.4.5 2026-11-29 · 0.4.4 2026-11-23 | stalwartlabs/jmap-client: last push 2026-11-29, 13 open issues | JMAP client on `reqwest` 0.13 ([judged below](#jmap-client-crate-source-reading)) |
 
 - **License result:** 300 packages in the resolved graph (all platforms): **0 denied**, 278 in the named policy
   families (MIT, Apache-2.0, BSD, ISC, Zlib, MPL-2.0), **22 in "review"** — permissive licenses the policy does
@@ -83,7 +85,69 @@ Upkeep: crates.io API and GitHub repository metadata, read 2026-12-08.
 | Connection cut before the end-of-data marker reached the server | `Ambiguous` (indistinguishable from the row above for the client) | Not delivered (checked after a later control message arrived); one resend with the same Message-ID → exactly one copy |
 | Default inbound throttles | More than 5 connections/s from one IP: closed without a reply → `NotSent`. More than 25 messages/hour per sender domain → recipient: `452 4.4.5 Rate limit exceeded` at RCPT → `Rejected` (transient) | Both are Stalwart defaults that apply to authenticated submission too. The tests run serially with ≥ 250 ms between connections; provisioning turns the per-recipient throttle off for the spike only |
 
-## Verdict (interim, IMAP/SMTP part)
+## JMAP probes (Stalwart v1.2.4)
+
+[tests/jmap_probes.rs](../../spikes/G-05/tests/jmap_probes.rs) — each test in its own uniquely named mailbox with
+synthetic drafts. The account's change log is shared by tests running in parallel, so assertions look for the test's
+own ids.
+
+| Probe | Result |
+|---|---|
+| Discovery | `/.well-known/jmap` → `307` → `/jmap/session` (P2.01: follow by hand, same origin, credentials re-sent). Session has `core`, `mail`, `submission`, `websocket` (`supportsPush`), an `eventSourceUrl` template with `{types}`, `{closeafter}`, `{ping}`. Core limits: `maxConcurrentRequests` 4, `maxCallsInRequest` 16, `maxObjectsInGet`/`InSet` 500, `maxSizeRequest` 10 MB |
+| `Email/changes` | Created, updated (`keywords/$seen`) and destroyed ids reported; `maxChanges: 1` pages through `hasMoreChanges` (≥ 3 pages for 3 creates; 6 in one run with parallel tests), `oldState` echoes `sinceState`. An email **created and destroyed inside the window is omitted** from both lists |
+| `cannotCalculateChanges` | A well-formed state the server never issued (`szzzzzzz`) → `cannotCalculateChanges` on `Email/changes`, `Mailbox/changes` and `Thread/changes`. A malformed state (`bogus`, `s0`, `""`) → **`invalidArguments`**, not `cannotCalculateChanges`. The engine treats any error on `*/changes` as "full resync of that type". Expiry of an old state (change-log pruning) was not provoked |
+| `ifInState` | A stale state fails the whole `Email/set` with `stateMismatch` and applies nothing (checked with `Email/query`); with the current state it applies (`oldState` = the given state). Under parallel writers a fresh state can be stale again: the retry loop is the normal path |
+| EventSource | `text/event-stream`, chunked. No initial event on connect. After `Email/set` a `state` event `{"@type":"StateChange","changed":{acct:{"Email":…}}}` arrived ≈ 1.3 ms after the `Email/set` response on loopback (one run); its state is a valid `sinceState` and `Email/changes` up to it contains the new id. `closeafter=state` ends the stream after one event. A requested 1 s ping is **clamped to 30 s** (`event: ping`, `data: {"interval": 30}`), first ping ≈ 31 s after open |
+| Request limits | A fifth concurrent API request (or session GET, or EventSource **open**) gets `400` `urn:ietf:params:jmap:error:limit` / `maxConcurrentRequests`; an open stream no longer counts. Each EventSource open also counts toward `rateLimitAuthenticated` (1000 HTTP requests/min per account → `429`). The spike client backs off and retries the `limit` error |
+
+### `jmap-client` crate (source reading)
+
+`jmap-client` 0.4.5 (Stalwart Labs; not linked by the spike) covers the probed surface with types: `ifInState` on
+`/set`, `cannotCalculateChanges` and the `limit` request error as enum values, and an EventSource stream behind its
+`async` feature. It is built on `reqwest` 0.13 with a shared connection pool and follows the `.well-known` redirect
+only to hosts in an explicit `follow_redirects` allow-list (empty by default → the Stalwart redirect fails until the
+host is listed). No retry/backoff on `maxConcurrentRequests`, no per-account request cap and no stream reconnect
+policy: the engine has to add those around it either way.
+
+## Connection scale
+
+[tests/connection_scale.rs](../../spikes/G-05/tests/connection_scale.rs) holds N idle long-lived connections for the
+one spike account, each in its own Tokio task (current-thread runtime) with an 8 KiB `BufReader`, the shape an async
+engine would use: IMAP `LOGIN` → `SELECT INBOX` → `IDLE` over implicit TLS (993) and over plain TCP (143), and a JMAP
+EventSource over HTTPS (443). TLS is rustls 0.23 with the `ring` provider (certificate checks off for Stalwart's
+self-signed loopback certificate, spike only). After warm-up and a 3 s settle with every connection idle and still
+open, it samples:
+
+- **client:** live heap bytes from a counting global allocator (task + socket wrapper + TLS state + buffers; exact,
+  unaffected by allocator reuse); the client's kernel socket memory is not included;
+- **server:** the Stalwart container's cgroup v2 `memory.stat` (`anon`, `sock`, `kernel`).
+
+Host: Ubuntu dev machine (Linux 7.0, 20 cores), Docker loopback through `docker-proxy`, debug build, 2026-12-08.
+`G05_SCALE_N=2000 cargo test --locked --test connection_scale -- --nocapture` (K1 runs the same test with N = 500).
+
+| Connection (N = 2000) | Client heap per connection | Stalwart anon per connection | Stalwart kernel per connection | Open time for N |
+|---|---|---|---|---|
+| IMAP IDLE, TLS | 20,628 B | 50,493 B | 4,547 B | 8.2 s |
+| IMAP IDLE, plain | 13,737 B | 47,075 B | 4,284 B | 6.2 s |
+| JMAP EventSource, TLS | 20,592 B | 40,382 B | 3,856 B | 5.7 s |
+
+- **Client:** stable to the byte across runs and N (N = 500: 20,627 / 13,741 / 20,596 B). TLS adds ≈ 6.9 KB per
+  connection; 8 KiB of every figure is the read buffer, which an engine can shrink or allocate on wake-up. Socket
+  `sock` memory is ≈ 0 for an idle connection (empty queues); the kernel part is ≈ 4–5 KB per socket on the server
+  side and of the same order on the client.
+- **Server (Stalwart):** noisy across runs, 25–55 KB anon per held connection (N = 500 runs: 24.6–43.9 KB). Relevant
+  for self-hosters running Stalwart, not for ToWhom's backend.
+- **§16.2 input (engine side, not yet the engine):** `memory ≈ connections × (≈ 21 KB heap + ≈ 4–5 KB kernel)`; for
+  the illustrative 15,000–30,000 connections that is ≈ 0.4–0.8 GB. The P7 engine (its parser state, per-account
+  bookkeeping, aws-lc-rs vs ring) must re-measure with this test's method.
+- **Limits found on the way** (Stalwart defaults, raised for the spike by `scripts/stalwart.sh` step 5 and
+  `compose.yaml`): 16 concurrent IMAP connections per account (`NO [LIMIT] Too many concurrent requests` at LOGIN),
+  2000 IMAP requests/min per account, 1000 authenticated HTTP requests/min per account (EventSource opens count →
+  `429`), and the container's inherited `nofile` soft limit of 1024, which stalled the server at ≈ 970 connections.
+  The engine keeps `c` (connections per mailbox) small and per-account caps below provider limits; a self-hosted
+  long-lived-connection server needs a raised `nofile`.
+
+## Verdict (interim, reference-server part)
 
 - The behaviour ADR-0006 assumes exists on the reference server: canonical key with UIDVALIDITY, QRESYNC
   incremental resync with an explicit UIDVALIDITY check, IDLE, MOVE with COPYUID, APPEND with APPENDUID.
@@ -98,7 +162,16 @@ Upkeep: crates.io API and GitHub repository metadata, read 2026-12-08.
 - **Crates:** all candidates pass the license policy (0 denied). Proposed for the P7 engine: `imap-codec`/`imap-types`
   (+ `imap-next` where its state machine fits) with exact pins because 2.x is alpha, `async-imap` as fallback;
   `mail-parser`/`mail-builder` for MIME; `mail-send` driven step by step for submission. `jmap-client` is judged in
-  P2.03. The review-tier licenses (Unicode-3.0, CDLA-Permissive-2.0, 0BSD) need the P3.05 policy decision before
+  P2.03 (below). The review-tier licenses (Unicode-3.0, CDLA-Permissive-2.0, 0BSD) need the P3.05 policy decision before
   the backend takes these dependencies.
-- **Pending:** JMAP and bytes per idle connection (P2.03); live Gmail, Outlook/M365 XOAUTH2, iCloud, Yahoo and
-  Fastmail probes (P2.04, waiting for M05/M06). Nothing here is a provider measurement.
+- **JMAP:** the behaviour the sync protocol needs exists: `*/changes` with paging, a distinct resync signal (treat
+  `cannotCalculateChanges` and `invalidArguments` alike), `ifInState` for desired-state writes, EventSource push
+  as a hint followed by `*/changes`. The engine caps concurrent JMAP requests per account at the session's
+  `maxConcurrentRequests` (counting stream opens), backs off on `limit`/`429`, and does not rely on short pings
+  (≥ 30 s on Stalwart) for liveness. `jmap-client` is usable as the typed request layer with that wrapper around it;
+  hand-rolled `serde` types on `reqwest`/`hyper` are the fallback.
+- **Connection scale:** ≈ 21 KB heap + ≈ 4–5 KB kernel per idle TLS connection in an async spike holder; the
+  §16.2 memory term is small next to model inference, and the binding limits are per-account provider caps and
+  file descriptors, not bytes.
+- **Pending:** live Gmail, Outlook/M365 XOAUTH2, iCloud, Yahoo and Fastmail probes (P2.04, waiting for M05/M06);
+  re-measurement on the real engine (P7). Nothing here is a provider measurement.

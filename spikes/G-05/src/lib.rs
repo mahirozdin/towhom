@@ -15,6 +15,9 @@ pub struct Config {
     pub imap_addr: String,
     pub smtp_addr: String,
     pub jmap_url: String,
+    /// Implicit-TLS IMAP (993, Stalwart's self-signed certificate) and HTTPS (443) for the connection-scale probe.
+    pub imaps_addr: String,
+    pub https_addr: String,
     pub user: String,
     pub password: String,
 }
@@ -25,10 +28,14 @@ impl Config {
         let imap_port = var("G05_IMAP_PORT", "31143");
         let http_port = var("G05_HTTP_PORT", "38080");
         let smtp_port = var("G05_SMTP_PORT", "31587");
+        let imaps_port = var("G05_IMAPS_PORT", "31993");
+        let https_port = var("G05_HTTPS_PORT", "38443");
         Self {
             imap_addr: format!("127.0.0.1:{imap_port}"),
             smtp_addr: format!("127.0.0.1:{smtp_port}"),
             jmap_url: format!("http://127.0.0.1:{http_port}"),
+            imaps_addr: format!("127.0.0.1:{imaps_port}"),
+            https_addr: format!("127.0.0.1:{https_port}"),
             user: var("G05_USER", "alice@towhom.test"),
             password: var("G05_PASSWORD", "towhom-g05-spike-alice"),
         }
@@ -707,6 +714,10 @@ pub enum JmapError {
     Status(u16),
     Transport(String),
     Protocol(String),
+    /// The EventSource stream ended (server closed it, e.g. after `closeafter=state`).
+    Closed,
+    /// RFC 8620 request-level `limit` error (HTTP 400) naming the limit, e.g. `maxConcurrentRequests`.
+    Limit(String),
 }
 
 #[derive(Debug, Clone)]
@@ -715,6 +726,12 @@ pub struct JmapSession {
     pub mail_account_id: String,
     /// Absolute API URL (Stalwart may advertise a relative one; it is resolved against the base).
     pub api_url: String,
+    /// RFC 8620 §7.3 URL template with `{types}`, `{closeafter}` and `{ping}` (absolute).
+    pub event_source_url: String,
+    /// Session `state` (changes when the session object itself changes).
+    pub state: String,
+    /// The whole session object, for probes that inspect capability limits.
+    pub raw: Value,
 }
 
 #[derive(Debug, Clone)]
@@ -736,6 +753,8 @@ impl JmapClient {
             .timeout_global(Some(Duration::from_secs(15)))
             // Redirects are followed by hand (same origin only) so the credentials go with them.
             .max_redirects(0)
+            // Non-2xx bodies are read: JMAP request-level errors carry the limit that was hit.
+            .http_status_as_error(false)
             .build()
             .new_agent();
         Self {
@@ -756,14 +775,22 @@ impl JmapClient {
     fn read(
         resp: Result<ureq::http::Response<ureq::Body>, ureq::Error>,
     ) -> Result<Value, JmapError> {
-        let mut resp = resp.map_err(|e| match e {
-            ureq::Error::StatusCode(code) => JmapError::Status(code),
-            other => JmapError::Transport(other.to_string()),
-        })?;
+        let mut resp = resp.map_err(|e| JmapError::Transport(e.to_string()))?;
+        let status = resp.status().as_u16();
         let text = resp
             .body_mut()
             .read_to_string()
             .map_err(|e| JmapError::Transport(e.to_string()))?;
+        if !(200..300).contains(&status) {
+            // RFC 8620 §3.6.1 request-level error (problem details JSON), e.g. `limit` / `maxConcurrentRequests`.
+            let problem: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+            if problem["type"] == "urn:ietf:params:jmap:error:limit" {
+                return Err(JmapError::Limit(
+                    problem["limit"].as_str().unwrap_or_default().to_string(),
+                ));
+            }
+            return Err(JmapError::Status(status));
+        }
         serde_json::from_str(&text).map_err(|e| JmapError::Protocol(format!("{e}: {text}")))
     }
 
@@ -772,6 +799,19 @@ impl JmapClient {
     /// no accounts) to unauthenticated requests; so the redirect is followed here with the
     /// Authorization header re-sent, and only within the same origin.
     pub fn session(&self) -> Result<JmapSession, JmapError> {
+        let mut attempt = 0u64;
+        loop {
+            match self.session_once() {
+                Err(JmapError::Limit(ref l)) if l == "maxConcurrentRequests" && attempt < 50 => {
+                    attempt += 1;
+                    std::thread::sleep(Duration::from_millis(10 * attempt.min(10)));
+                }
+                other => return other,
+            }
+        }
+    }
+
+    fn session_once(&self) -> Result<JmapSession, JmapError> {
         let mut url = format!("{}/.well-known/jmap", self.base);
         let mut hops = 0;
         let v = loop {
@@ -811,28 +851,158 @@ impl JmapClient {
                 .as_str()
                 .ok_or_else(|| JmapError::Protocol("no apiUrl".into()))?,
         );
+        let event_source_url = self.absolute(
+            v["eventSourceUrl"]
+                .as_str()
+                .ok_or_else(|| JmapError::Protocol("no eventSourceUrl".into()))?,
+        );
         Ok(JmapSession {
             capabilities,
             mail_account_id,
             api_url,
+            event_source_url,
+            state: v["state"].as_str().unwrap_or_default().to_string(),
+            raw: v,
+        })
+    }
+
+    /// One JMAP API request (RFC 8620 §3.3) with the core + mail capabilities; returns `methodResponses`
+    /// (a method-level error is a normal `["error", {...}, id]` entry, not an `Err`).
+    pub fn call(
+        &self,
+        session: &JmapSession,
+        method_calls: Value,
+    ) -> Result<Vec<Value>, JmapError> {
+        let req = json!({
+            "using": ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail"],
+            "methodCalls": method_calls,
+        });
+        // Stalwart allows 4 concurrent API requests per account (session `maxConcurrentRequests`) and
+        // answers the fifth with a 400 `limit` error; like the engine, back off and retry that one.
+        let mut attempt = 0u64;
+        let v = loop {
+            let r = Self::read(
+                self.agent
+                    .post(&session.api_url)
+                    .header("Authorization", &self.auth)
+                    .header("Content-Type", "application/json")
+                    .send(req.to_string()),
+            );
+            match r {
+                Err(JmapError::Limit(ref l)) if l == "maxConcurrentRequests" && attempt < 50 => {
+                    attempt += 1;
+                    std::thread::sleep(Duration::from_millis(10 * attempt.min(10)));
+                }
+                other => break other?,
+            }
+        };
+        v["methodResponses"]
+            .as_array()
+            .cloned()
+            .ok_or_else(|| JmapError::Protocol(format!("no methodResponses: {v}")))
+    }
+
+    /// Opens the session's EventSource push stream (RFC 8620 §7.3) over a raw HTTP/1.1 connection, so the
+    /// probe controls read timeouts and sees every byte (no client-side buffering or reconnects).
+    pub fn event_source(
+        &self,
+        session: &JmapSession,
+        types: &str,
+        closeafter: &str,
+        ping: u32,
+    ) -> Result<EventStream, JmapError> {
+        // Opening a stream counts against `maxConcurrentRequests` (an open stream no longer does): a 400
+        // while other requests are in flight is that limit, so it is retried like `call` does.
+        let mut attempt = 0u64;
+        loop {
+            match self.event_source_once(session, types, closeafter, ping) {
+                Err(JmapError::Status(400)) if attempt < 50 => {
+                    attempt += 1;
+                    std::thread::sleep(Duration::from_millis(10 * attempt.min(10)));
+                }
+                other => return other,
+            }
+        }
+    }
+
+    fn event_source_once(
+        &self,
+        session: &JmapSession,
+        types: &str,
+        closeafter: &str,
+        ping: u32,
+    ) -> Result<EventStream, JmapError> {
+        let url = session
+            .event_source_url
+            .replace("{types}", types)
+            .replace("{closeafter}", closeafter)
+            .replace("{ping}", &ping.to_string());
+        let rest = url
+            .strip_prefix("http://")
+            .ok_or_else(|| JmapError::Protocol(format!("spike speaks plain http only: {url}")))?;
+        let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+        let path = if path.is_empty() { "/" } else { path };
+        let mut stream =
+            TcpStream::connect(host).map_err(|e| JmapError::Transport(e.to_string()))?;
+        stream.set_read_timeout(Some(Duration::from_secs(10))).ok();
+        write!(
+            stream,
+            "GET {path} HTTP/1.1\r\nHost: {host}\r\nAuthorization: {}\r\nAccept: text/event-stream\r\n\r\n",
+            self.auth
+        )
+        .map_err(|e| JmapError::Transport(e.to_string()))?;
+        let mut reader = BufReader::new(stream);
+        let mut status = String::new();
+        reader
+            .read_line(&mut status)
+            .map_err(|e| JmapError::Transport(e.to_string()))?;
+        let code: u16 = status
+            .split_whitespace()
+            .nth(1)
+            .and_then(|c| c.parse().ok())
+            .ok_or_else(|| JmapError::Protocol(format!("bad status line: {status:?}")))?;
+        let mut chunked = false;
+        let mut content_type = String::new();
+        loop {
+            let mut line = String::new();
+            reader
+                .read_line(&mut line)
+                .map_err(|e| JmapError::Transport(e.to_string()))?;
+            let line = line.trim_end();
+            if line.is_empty() {
+                break;
+            }
+            let lower = line.to_ascii_lowercase();
+            if lower.starts_with("transfer-encoding:") && lower.contains("chunked") {
+                chunked = true;
+            }
+            if let Some(v) = lower.strip_prefix("content-type:") {
+                content_type = v.trim().to_string();
+            }
+        }
+        if code != 200 {
+            return Err(JmapError::Status(code));
+        }
+        if !content_type.starts_with("text/event-stream") {
+            return Err(JmapError::Protocol(format!("content-type {content_type}")));
+        }
+        Ok(EventStream {
+            reader,
+            chunked,
+            raw: Vec::new(),
+            text: String::new(),
+            closed: false,
         })
     }
 
     /// Mailbox/get for every mailbox of the primary mail account.
     pub fn mailboxes(&self, session: &JmapSession) -> Result<Vec<Mailbox>, JmapError> {
-        let req = json!({
-            "using": ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail"],
-            "methodCalls": [["Mailbox/get", {"accountId": session.mail_account_id, "ids": null,
-                             "properties": ["name", "role"]}, "0"]]
-        });
-        let v = Self::read(
-            self.agent
-                .post(&session.api_url)
-                .header("Authorization", &self.auth)
-                .header("Content-Type", "application/json")
-                .send(req.to_string()),
+        let responses = self.call(
+            session,
+            json!([["Mailbox/get", {"accountId": session.mail_account_id, "ids": null,
+                    "properties": ["name", "role"]}, "0"]]),
         )?;
-        let call = &v["methodResponses"][0];
+        let call = &responses[0];
         if call[0] != "Mailbox/get" {
             return Err(JmapError::Protocol(format!("unexpected response: {call}")));
         }
@@ -851,9 +1021,154 @@ impl JmapClient {
     }
 }
 
+/// One server-sent event (`event:` name and the JSON of its `data:` lines).
+#[derive(Debug, Clone)]
+pub struct SseEvent {
+    pub event: String,
+    pub data: Value,
+}
+
+/// A JMAP EventSource stream: de-chunks the HTTP body and splits it into server-sent events. Read timeouts
+/// never lose data — raw bytes are buffered until a whole chunk and a whole event are present.
+pub struct EventStream {
+    reader: BufReader<TcpStream>,
+    chunked: bool,
+    raw: Vec<u8>,
+    text: String,
+    closed: bool,
+}
+
+impl EventStream {
+    /// The next event, `Ok(None)` when none arrived within `timeout`, `Err(Closed)` when the stream ended.
+    pub fn next_event(&mut self, timeout: Duration) -> Result<Option<SseEvent>, JmapError> {
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            if let Some(ev) = take_event(&mut self.text) {
+                return Ok(Some(ev));
+            }
+            if self.closed {
+                return Err(JmapError::Closed);
+            }
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                return Ok(None);
+            }
+            self.reader.get_ref().set_read_timeout(Some(left)).ok();
+            let mut buf = [0u8; 4096];
+            match self.reader.read(&mut buf) {
+                Ok(0) => self.closed = true,
+                Ok(n) => self.raw.extend_from_slice(&buf[..n]),
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    return Ok(None);
+                }
+                Err(e) => return Err(JmapError::Transport(e.to_string())),
+            }
+            if self.chunked {
+                let (data, end) = dechunk(&mut self.raw);
+                self.text.push_str(&String::from_utf8_lossy(&data));
+                if end {
+                    self.closed = true;
+                }
+            } else {
+                self.text.push_str(&String::from_utf8_lossy(&self.raw));
+                self.raw.clear();
+            }
+        }
+    }
+}
+
+/// Removes every complete HTTP/1.1 chunk from `raw` and returns their payload; `true` once the
+/// terminating zero-size chunk was seen. An incomplete chunk stays in `raw` for the next read.
+pub fn dechunk(raw: &mut Vec<u8>) -> (Vec<u8>, bool) {
+    let mut out = Vec::new();
+    loop {
+        let Some(eol) = raw.windows(2).position(|w| w == b"\r\n") else {
+            return (out, false);
+        };
+        let size_line = String::from_utf8_lossy(&raw[..eol]).to_string();
+        let hex = size_line.split(';').next().unwrap_or("").trim();
+        let Ok(size) = usize::from_str_radix(hex, 16) else {
+            // Not a chunk header: treat as a protocol break and stop decoding.
+            raw.clear();
+            return (out, true);
+        };
+        if size == 0 {
+            raw.clear();
+            return (out, true);
+        }
+        let start = eol + 2;
+        if raw.len() < start + size + 2 {
+            return (out, false);
+        }
+        out.extend_from_slice(&raw[start..start + size]);
+        raw.drain(..start + size + 2);
+    }
+}
+
+/// Takes the first complete server-sent event (terminated by a blank line) off the front of `text`.
+/// Comment lines (`:`) and events without `data:` are skipped; `\r\n` and `\n` line ends are both accepted.
+pub fn take_event(text: &mut String) -> Option<SseEvent> {
+    loop {
+        let norm = text.replace("\r\n", "\n");
+        let end = norm.find("\n\n")?;
+        let block = norm[..end].to_string();
+        *text = norm[end + 2..].to_string();
+        let mut event = String::from("message");
+        let mut data = Vec::new();
+        for line in block.lines() {
+            if let Some(v) = line.strip_prefix("event:") {
+                event = v.trim().to_string();
+            } else if let Some(v) = line.strip_prefix("data:") {
+                data.push(v.strip_prefix(' ').unwrap_or(v).to_string());
+            }
+        }
+        if data.is_empty() {
+            continue;
+        }
+        let data = serde_json::from_str(&data.join("\n")).unwrap_or(Value::String(data.join("\n")));
+        return Some(SseEvent { event, data });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dechunk_keeps_partial_chunks_for_the_next_read() {
+        let mut raw = b"5\r\nhello\r\n6;ext=1\r\n world\r\n3\r\nab".to_vec();
+        let (out, end) = dechunk(&mut raw);
+        assert_eq!(out, b"hello world");
+        assert!(!end);
+        assert_eq!(raw, b"3\r\nab");
+        raw.extend_from_slice(b"c\r\n0\r\n\r\n");
+        let (out, end) = dechunk(&mut raw);
+        assert_eq!(out, b"abc");
+        assert!(end);
+    }
+
+    #[test]
+    fn take_event_splits_server_sent_events() {
+        let mut text = String::from(
+            ": comment\r\n\r\nevent: state\r\ndata: {\"@type\":\"StateChange\"}\r\n\r\nevent: ping\ndata: {\"interval\": 30}\n\nevent: pa",
+        );
+        let a = take_event(&mut text).expect("first event");
+        assert_eq!(a.event, "state");
+        assert_eq!(a.data["@type"], "StateChange");
+        let b = take_event(&mut text).expect("second event");
+        assert_eq!(b.event, "ping");
+        assert_eq!(b.data["interval"], 30);
+        assert!(
+            take_event(&mut text).is_none(),
+            "an unterminated event waits for more bytes"
+        );
+        assert_eq!(text, "event: pa");
+    }
 
     #[test]
     fn quote_escapes_quote_and_backslash() {

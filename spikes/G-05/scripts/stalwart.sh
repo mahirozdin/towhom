@@ -6,6 +6,7 @@
 #   2. spike account alice@towhom.test + plain IMAP listener on 143 (loopback-mapped) + plain-text auth → restart
 #   3. plain SMTP submission listener on 587 (loopback-mapped) + AUTH PLAIN/LOGIN off port 25 without TLS → restart
 #   4. disable the default per-sender-to-recipient message throttle (every probe mails the one spike account) → restart
+#   5. raise the per-account IMAP connection/request and HTTP request-rate limits for the connection-scale probe → restart
 # Everything is synthetic and local (I-15); the recovery admin comes from compose.yaml.
 set -euo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -54,8 +55,10 @@ wait_greeting() {  # $1 = port, $2 = expected greeting prefix, $3 = protocol nam
 
 restart() { compose restart stalwart >/dev/null 2>&1 || die "docker compose restart failed"; wait_http; }
 
-user_ok() {
-  curl -fsS -o /dev/null -u "$USER_NAME@$DOMAIN:$USER_PASSWORD" "$BASE/jmap/session" 2>/dev/null
+user_ok() {  # 429 = the account exists but used up its HTTP request rate (e.g. right after a scale run)
+  local code
+  code=$(curl -sS -o /dev/null -w '%{http_code}' -u "$USER_NAME@$DOMAIN:$USER_PASSWORD" "$BASE/jmap/session" 2>/dev/null) || true
+  [ "$code" = 200 ] || [ "$code" = 429 ]
 }
 
 expect_ok() {  # $1 = response JSON; fails on notCreated/notUpdated/error
@@ -121,6 +124,21 @@ print(" ".join(t["id"] for t in r if t.get("key", {}).get("rcpt") and t.get("ena
     expect_ok "$(jmap "[[\"x:MtaInboundThrottle/set\",{\"accountId\":\"x\",\"update\":{\"$id\":{\"enable\":false}}},\"0\"]]")"
   done
   [ -n "$rcpt_throttle" ] && restart  # the registry change takes effect only after a restart
+  # 5. The default per-account limits — IMAP 16 concurrent connections and 2000 requests/min, HTTP 1000
+  #    authenticated requests/min (each EventSource open is one) — would cap the connection-scale probe
+  #    (tests/connection_scale.rs holds hundreds of idle IDLE/EventSource connections for the one spike account).
+  #    Raised for the spike only; the defaults are recorded in the G-05 results.
+  if python3 -c '
+import json, sys
+r = json.loads(sys.argv[1])["methodResponses"]
+i, h = r[0][1]["list"][0], r[1][1]["list"][0]
+low = (i["maxConcurrentConnections"] < 4096 or (i.get("rateLimit") or {}).get("count", 0) < 1000000
+       or (h.get("rateLimitAuthenticated") or {}).get("count", 0) < 1000000)
+sys.exit(0 if low else 1)
+' "$(jmap '[["x:Imap/get",{"accountId":"x","ids":["singleton"]},"0"],["x:Http/get",{"accountId":"x","ids":["singleton"]},"1"]]')"; then
+    expect_ok "$(jmap '[["x:Imap/set",{"accountId":"x","update":{"singleton":{"maxConcurrentConnections":4096,"rateLimit":{"count":1000000,"period":60000}}}},"0"],["x:Http/set",{"accountId":"x","update":{"singleton":{"rateLimitAuthenticated":{"count":1000000,"period":60000}}}},"1"]]')"
+    restart  # takes effect only after a restart
+  fi
   wait_greeting "$IMAP_PORT" "* OK" IMAP
   wait_greeting "$SMTP_PORT" "220 " SMTP
   echo "stalwart: up (IMAP 127.0.0.1:$IMAP_PORT, SMTP 127.0.0.1:$SMTP_PORT, JMAP $BASE, user $USER_NAME@$DOMAIN)"

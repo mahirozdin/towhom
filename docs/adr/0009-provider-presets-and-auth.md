@@ -58,8 +58,14 @@ Forces ([providers](../architecture/providers.md)):
   QRESYNC resync (VANISHED + changed FETCH only), IDLE, MOVE/COPYUID pass; Stalwart quirks recorded (`SEARCH HEADER
   Message-ID` finds nothing; SMTP submissions are not saved to Sent). Crate audit: all §5.4 candidates
   MIT/Apache-2.0, 0 denied licenses in 300 resolved packages, 22 review-tier permissive licenses (Unicode-3.0,
-  CDLA-Permissive-2.0, 0BSD) for P3.05; `imap-codec` 2.x is alpha. JMAP and connection scale pending P2.03; live
-  presets pending M05/M06 (P2.04).
+  CDLA-Permissive-2.0, 0BSD) for P3.05; `imap-codec` 2.x is alpha. JMAP against Stalwart (P2.03): discovery via
+  `/.well-known/jmap`, `Email/changes` with paging, `cannotCalculateChanges` (and `invalidArguments` for a malformed
+  state), `ifInState` → `stateMismatch`, EventSource push and `closeafter=state` pass; limits the engine must honour
+  per account: 4 concurrent JMAP requests (`400 limit`, an EventSource *open* counts), 1000 HTTP requests/min,
+  16 concurrent IMAP connections, EventSource ping clamped to ≥ 30 s. Connection scale (P2.03, loopback, 2000
+  connections each): an idle Tokio + rustls holder costs ≈ 20.6 KB heap per IMAP IDLE or EventSource connection
+  (≈ 13.7 KB without TLS, 8 KB of it the read buffer). `jmap-client` 0.4.5 judged by source reading. Live presets
+  pending M05/M06 (P2.04).
 
 ## Alternatives
 

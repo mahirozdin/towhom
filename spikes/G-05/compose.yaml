@@ -10,6 +10,12 @@ services:
     hostname: mail.towhom.test
     labels:
       t3.project: towhom
+    # The image inherits Docker's soft limit of 1024 open files, which caps Stalwart at ≈ 1000 concurrent
+    # connections (found by the connection-scale probe); a long-lived-connection server needs far more.
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
     environment:
       STALWART_HOSTNAME: mail.towhom.test
       # Advertised in the JMAP session (apiUrl, eventSourceUrl, …); without it they point at https://<hostname>.
@@ -21,3 +27,7 @@ services:
       - "127.0.0.1:${G05_HTTP_PORT:-38080}:8080"
       # Plain SMTP submission listener added by scripts/stalwart.sh (spike only; the product is TLS-only).
       - "127.0.0.1:${G05_SMTP_PORT:-31587}:587"
+      # Implicit-TLS IMAP and HTTPS with Stalwart's built-in self-signed certificate: the connection-scale probe
+      # (tests/connection_scale.rs) measures idle connections over TLS, as the product would hold them.
+      - "127.0.0.1:${G05_IMAPS_PORT:-31993}:993"
+      - "127.0.0.1:${G05_HTTPS_PORT:-38443}:443"

@@ -1,6 +1,6 @@
 # Development setup
 
-> Last updated: 2026-12-08 — P2.02
+> Last updated: 2026-12-08 — P2.03
 > Source: project system ([ADR-0016](../adr/0016-project-system.md)), blueprint §5.4, §18.1, §18.2 · Owner of: getting a machine or a new agent session ready, where things live, local resource and port rules
 
 ToWhom is at the design stage: the repository holds the frozen blueprint, living docs, ADRs, the task plan and
@@ -73,3 +73,5 @@ the table below.
 | Stalwart IMAP (G-05 spike, loopback) | 31143 → 143 | P2.01 · [spikes/G-05/compose.yaml](../../spikes/G-05/compose.yaml) (`G05_IMAP_PORT`, [.env.example](../../spikes/G-05/.env.example)) |
 | Stalwart HTTP/JMAP (G-05 spike, loopback) | 38080 → 8080 | P2.01 · [spikes/G-05/compose.yaml](../../spikes/G-05/compose.yaml) (`G05_HTTP_PORT`, [.env.example](../../spikes/G-05/.env.example)) |
 | Stalwart SMTP submission (G-05 spike, loopback, plain) | 31587 → 587 | P2.02 · [spikes/G-05/compose.yaml](../../spikes/G-05/compose.yaml) (`G05_SMTP_PORT`, [.env.example](../../spikes/G-05/.env.example)) |
+| Stalwart IMAPS (G-05 spike, loopback, self-signed) | 31993 → 993 | P2.03 · [spikes/G-05/compose.yaml](../../spikes/G-05/compose.yaml) (`G05_IMAPS_PORT`, [.env.example](../../spikes/G-05/.env.example)) |
+| Stalwart HTTPS/JMAP (G-05 spike, loopback, self-signed) | 38443 → 443 | P2.03 · [spikes/G-05/compose.yaml](../../spikes/G-05/compose.yaml) (`G05_HTTPS_PORT`, [.env.example](../../spikes/G-05/.env.example)) |

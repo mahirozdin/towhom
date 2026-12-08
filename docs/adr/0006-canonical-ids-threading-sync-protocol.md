@@ -69,6 +69,12 @@ correctness across providers is a High risk ([risks](../reference/risks.md)).
   (Stalwart's `SEARCH HEADER Message-ID` finds nothing) and a "saves submissions to Sent" provider capability: where
   it is false (Stalwart) the engine appends to Sent after a definite `250`, and an ambiguous submission ends in
   `UNKNOWN_OUTCOME` for the user, never an automatic resend.
+- **Evidence (G-05, P2.03, Stalwart v1.2.4 — [G-05 provider engine](../benchmarks/g05-provider-engine.md#jmap-probes-stalwart-v124)):**
+  `Email/changes` pages with `maxChanges`/`hasMoreChanges` and omits an id created and destroyed inside one window; a
+  state the server never issued gives `cannotCalculateChanges`, a malformed one `invalidArguments` — the JMAP cursor
+  treats any `*/changes` error as "full resync of that type". `ifInState` rejects a stale write as `stateMismatch` with
+  nothing applied, so desired-state commands re-read and retry. EventSource pushes a `StateChange` whose state is a
+  valid `sinceState`; no initial event on connect, ping clamped to ≥ 30 s. Push is a hint, the cursor is the truth.
 
 ## Enforcement
 

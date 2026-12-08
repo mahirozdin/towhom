@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # G-05 acceptance test (K1: npm run verify:task -- spikes/G-05): checks the pinned Rust toolchain, runs the
 # crate license audit (scripts/crate_audit.py over audit/Cargo.toml), brings Stalwart up when it is not already
-# running (and takes it down again afterwards), then runs cargo test (login, IMAP probes, SMTP submission).
+# running (and takes it down again afterwards), then runs cargo test (login, IMAP probes, SMTP submission, JMAP
+# probes, idle connection scale).
 set -euo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$HERE"
@@ -20,7 +21,8 @@ python3 scripts/crate_audit.py
 
 started=0
 if [ "$(bash scripts/stalwart.sh status)" != running ]; then started=1; fi
-cleanup() { [ "$started" = 1 ] && bash scripts/stalwart.sh down >/dev/null; }
+# An if, not `[ … ] &&`: a false test as the last command of the EXIT trap would become the script status.
+cleanup() { if [ "$started" = 1 ]; then bash scripts/stalwart.sh down >/dev/null; fi; }
 trap cleanup EXIT
 bash scripts/stalwart.sh up
 
