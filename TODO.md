@@ -14,7 +14,7 @@
 | Faz | Durum | Tema | Sıradaki tamamlanmamış iş |
 |---|---|---|---|
 | P0 | IN_PROGRESS | Project system | P0.07 (⏸M01), P0.08 (⏸M02) |
-| P1 | NOT_STARTED | Feasibility: client | P1.01 |
+| P1 | DONE | Feasibility: client | — |
 | P2 | NOT_STARTED | Feasibility: backend, model, push | P2.01 |
 | P3 | NOT_STARTED | Feasibility: external gates, exit | P3.01 |
 | P4 | NOT_STARTED | Foundation: monorepo, gates | P4.01 |
@@ -94,7 +94,7 @@ P1 and P2 can run in parallel.
 ## P1 — Feasibility: client (G-01…G-04)
 
 - **ID:** P1
-- **Durum:** IN_PROGRESS
+- **Durum:** DONE
 - **Bağımlılık:** P0
 - **Amaç:** G-01…G-04 answered with measured evidence; fallback applied where a gate fails.
 - **Blueprint:** P0 Feasibility · docs: [client](docs/architecture/client.md), [ADR-0002](docs/adr/0002-local-store.md)
