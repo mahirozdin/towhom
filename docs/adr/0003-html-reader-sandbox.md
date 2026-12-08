@@ -1,6 +1,7 @@
 # ADR-0003: HTML reader sandbox, two-pass sanitization, image proxy
 
-- **Status:** Proposed — pending G-03
+- **Status:** Accepted — G-03 pass on Chromium, Firefox, WebKitGTK, Electron; iOS pending MV-01
+- **Verdict date:** 2026-12-08 (P1.06)
 - **Date:** 2026-12-03
 - **Sources:** blueprint §6.5, §3.3 (UX-03), §3.4, §5.5, §14.1, §17.1, §19.1, §20.3
 - **Invariants:** I-06, I-01
@@ -41,7 +42,27 @@ view, remote images blocked by default.
 - **Evidence required:** golden-corpus visual regression results per surface, sanitizer fuzzing and sandbox-escape test
   results, recorded in `docs/benchmarks/` and this ADR.
 - **Fallback (blueprint):** stricter simplification mode + "open original" action.
-- **Result:** Not yet run.
+- **Result (verdict, P1.06, 2026-12-08):** **pass** for the client pass on Chromium 156, Firefox 161, WebKitGTK 2.52 and
+  Electron 45 (Linux): the 12-message golden corpus seed renders as expected (hand-counted blocked remote references,
+  resolved `cid:`, links, tags, RTL, text) with **no request** to any of its remote references; **0 of 31** escape probes
+  fired through the full pipeline or through DOMPurify alone, while an unprotected control fired 29/31 on every engine;
+  2,000 fuzz cases per engine with 0 violations; sanitized HTML and rendered text byte-identical across the four
+  engines; open (sanitize + frame + layout) median 4–36 ms, p95 9–97 ms across runs on a loaded host — within the
+  [TARGET] 100 ms (Firefox closest).
+  **iOS WKWebView / Safari pending MV-01**; Android WebView **not run** (no device on the build host; Blink evidence
+  from Chromium and Electron). The fallback stays as specified: simplified text mode + "open original" — the spike
+  already uses it for over-limit input. Detail and numbers: [G-03 reader](../benchmarks/g03-reader.md).
+- **Decisions the spike adds (binding for P6/P7/P11):**
+  - Bounds run **before** the sanitizer: size on the bytes (2 MiB), depth on an inert parse (128) — DOMPurify is
+    superlinear in depth (a ~500-deep 311 KB input took ~10.7 s); over-limit mail opens in simplified mode.
+  - Links get `rel="noopener noreferrer"` and `target="_blank"`; the sandbox has no `allow-popups`, so a click is inert
+    unless the host opens the link in the system browser. WebKit does not run host listeners inside a script-less
+    sandboxed frame, so link opening on WebKit surfaces needs a host-side path, chosen in P6/P11 and checked in MV-01.
+  - The sandbox is `allow-same-origin` only (host sizes the frame and handles clicks; nothing inside runs script);
+    the frame CSP is `default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:; form-action 'none';
+    base-uri 'none'` (proxied images will add the proxy origin to `img-src`).
+  - Both passes stay mandatory: Firefox 161 fetched `<source srcset>` from the sandboxed, CSP-protected frame when the
+    sanitizer was skipped.
 
 ## Alternatives
 

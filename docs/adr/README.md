@@ -1,6 +1,6 @@
 # Architecture Decision Records
 
-> Last updated: 2026-12-08 — P1.05
+> Last updated: 2026-12-08 — P1.06
 > Source: blueprint §19.3, §0.2 · Owner of: the ADR index and how to add an ADR
 
 An ADR records a binding architectural decision for ToWhom, or a deviation from the frozen
@@ -14,7 +14,7 @@ needs an ADR. The same table (without summaries) appears in [`ARCHITECTURE.md`](
 |---|---|---|---|---|
 | 0001 | [Single client codebase: React/TypeScript, Electron and Capacitor shells](0001-single-client-codebase.md) | Accepted (decision); evidence pending G-01 | All feature code once in `apps/client`; shells are config, packaging and thin adapters | G-01 |
 | 0002 | [Local store: SQLite WASM/OPFS, FTS tokenizer, encryption per surface](0002-local-store.md) | Accepted — G-02 pass on web, Electron, Android; iOS pending MV-01 | SQLite WASM + FTS5 on OPFS behind `LocalStore`; app-side Turkish/CJK tokenizer; AES-GCM rows + HMAC-hashed contentless FTS; native plugin fallback per failing surface | G-02 |
-| 0003 | [HTML reader sandbox, two-pass sanitization, image proxy](0003-html-reader-sandbox.md) | Proposed — pending G-03 | Server sanitizer + DOMPurify, sandboxed iframe, remote images only via backend proxy | G-03 |
+| 0003 | [HTML reader sandbox, two-pass sanitization, image proxy](0003-html-reader-sandbox.md) | Accepted — G-03 pass on Chromium, Firefox, WebKitGTK, Electron; iOS pending MV-01 | Server sanitizer + DOMPurify, sandboxed iframe (`allow-same-origin` only) + CSP, bounds before the sanitizer, remote images only via backend proxy | G-03 |
 | 0004 | [Composer library](0004-composer-library.md) | Proposed — pending G-04 | TipTap (ProseMirror) first candidate, Lexical alternative | G-04 |
 | 0005 | [Server-side sync ownership, no body persistence, credential vault](0005-server-side-sync-and-credential-vault.md) | Accepted | Backend is the single sync hub; bodies transient; credentials only in the envelope-encrypted vault | — |
 | 0006 | [Canonical message IDs, threading, draft and sync protocol](0006-canonical-ids-threading-sync-protocol.md) | Accepted (design) | Opaque provider IDs, provider-thread-first threading, own monotonic change sequence | — |

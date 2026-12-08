@@ -7,6 +7,8 @@
 // P1.04: last, the G-02 local store (SQLite WASM + FTS5 on OPFS in a Worker) runs, logging G02_STORE.
 //   URL flags (browser engine runs, scripts/g02-engines.mjs): ?g02=only skips the scroll and OPFS probe,
 //   &wipe=1 wipes the store first (simulated eviction), &report=1 POSTs the store report to /g02-report.
+// P1.06: ?g03=only runs only the G-03 reader spike (src/reader/), logging G03_READER; &report=1 POSTs it to
+//   /g03-report; &beacon=<http origin> names the server that records escape-probe requests (default: this origin).
 import { StrictMode, createRef, type RefObject } from 'react';
 import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
@@ -16,6 +18,7 @@ import { makeRows } from './rows';
 import { runScrollBench, type ScrollReport } from './bench';
 import { probeStorage, type StorageReport } from './storage';
 import { probeStore, type StoreReport } from './store/probeStore';
+import type { ReaderReport } from './reader/probeReader';
 
 declare const __BUILD_ID__: string;
 
@@ -51,6 +54,8 @@ declare global {
       storageError?: string;
       store?: StoreReport;
       storeError?: string;
+      reader?: ReaderReport;
+      readerError?: string;
     };
   }
 }
@@ -102,6 +107,26 @@ console.log('G01_REPORT ' + JSON.stringify(report));
 
 const params = new URLSearchParams(window.location.search);
 const storeOnly = params.get('g02') === 'only';
+const readerOnly = params.get('g03') === 'only';
+
+function runReaderSpike(): Promise<void> {
+  return import('./reader/probeReader')
+    .then((m) => m.runReader({ beaconBase: params.get('beacon') ?? window.location.origin }))
+    .then((r) => {
+      results.reader = r;
+      console.log('G03_READER ' + JSON.stringify(r));
+    })
+    .catch((e: unknown) => {
+      results.readerError = String(e);
+      console.log('G03_READER ' + JSON.stringify({ error: String(e) }));
+    })
+    .then(() => {
+      document.documentElement.dataset.g03 = results.reader ? 'done' : 'fail';
+      if (params.get('report') !== '1') return;
+      return fetch('./g03-report', { method: 'POST', body: JSON.stringify(results.reader ?? { error: results.readerError }) })
+        .then(() => undefined, () => undefined);
+    });
+}
 
 function runStore(): Promise<void> {
   return probeStore(report.surface, { wipe: params.get('wipe') === '1' })
@@ -133,6 +158,10 @@ requestAnimationFrame(() => {
     console.log('G01_START ' + JSON.stringify(results.start));
     if (storeOnly) {
       void runStore();
+      return;
+    }
+    if (readerOnly) {
+      void runReaderSpike();
       return;
     }
     const scroller = listRef.current;

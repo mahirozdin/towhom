@@ -14,6 +14,8 @@ import sqlite3InitModule from '@sqlite.org/sqlite-wasm';
 import { ftsMatch, listPage, queryBench, rowTuple, searchCount, searchIds, seedStore, seededRows, SEARCH_TERMS } from '../src/store/schema.ts';
 import { parseRunLog, runEngine, summarizeEngine } from './g02-engines.mjs';
 import { searchUnits } from './g02-search-units.mjs';
+import { readerUnits } from './g03-reader-units.mjs';
+import { runReader, summarizeReader } from './g03-engines.mjs';
 
 const failures = [];
 const check = (ok, msg) => {
@@ -219,6 +221,48 @@ async function storeEngines() {
   }
 }
 
+// 0f. P1.06 G-03 reader on real engines (scripts/g03-engines.mjs): Chromium required, Firefox and WebKitGTK when
+// installed. Each run renders the golden corpus, the escape probes in four layers and the fuzz smoke.
+const readerSnapshots = {};
+function readerVerdict(name, s, rep, beacons) {
+  check(s.verdict === 'pass', `G-03 ${name}: golden corpus as expected, no request or script from the full pipeline or DOMPurify alone, `
+    + `controls live, ${rep?.fuzz?.cases} fuzz cases clean (${JSON.stringify({ failed: s.failed, checks: s.checks })})`);
+  if (!rep) return;
+  readerSnapshots[name] = Object.fromEntries(rep.corpus.map((c) => [c.id, c]));
+  console.log(`INFO G-03 ${name}: control fired ${s.controlFired}; frame-only layer fired [${s.layers.frame.fired.join(', ')}]; `
+    + `links opened by host handler ${s.opened}; open median ${s.openMs.median} ms, p95 ${s.openMs.p95} ms (budget ${s.openMs.budgetMs}); `
+    + `fuzz max ${s.fuzz.maxMs} ms (first timing ${s.fuzz.firstMaxMs} ms, ${s.fuzz.retimed} re-timed), total ${s.fuzz.totalMs} ms, idempotent ${s.fuzz.idempotent}/${s.fuzz.cases}; beacons ${beacons.length}`);
+}
+async function readerEngines() {
+  for (const name of ['chromium', 'firefox', 'webkit']) {
+    const r = await runReader(name);
+    if (r.skipped) {
+      check(name !== 'chromium', `G-03 ${name}: ${r.skipped}`);
+      if (name !== 'chromium') console.log(`NOTE G-03 ${name} NOT RUN: ${r.skipped}`);
+      continue;
+    }
+    readerVerdict(name, r.summary, r.report, r.beacons);
+  }
+}
+
+// Cross-engine snapshot: the sanitized HTML and the rendered text of every corpus message are identical on every
+// engine (layout height differs with fonts and is reported, not compared).
+function readerSnapshotsMatch() {
+  const engines = Object.keys(readerSnapshots);
+  const ref = readerSnapshots.chromium;
+  if (!ref) return;
+  const diff = [];
+  for (const id of Object.keys(ref)) {
+    for (const e of engines) {
+      const x = readerSnapshots[e][id];
+      if (!x || x.htmlHash !== ref[id].htmlHash || x.textHash !== ref[id].textHash) diff.push(`${e}/${id}`);
+    }
+  }
+  check(diff.length === 0 && engines.length >= 2, `G-03 snapshot: sanitized HTML and rendered text identical on ${engines.join(', ')} (${diff.join(', ') || 'no differences'})`);
+  const ratio = (id) => engines.map((e) => `${e} ${readerSnapshots[e][id]?.height}`).join(' / ');
+  console.log(`INFO G-03 heights px: ${['newsletter', 'receipt', 'quoted-thread'].map((id) => `${id}: ${ratio(id)}`).join('; ')}`);
+}
+
 // The single build and its build id (baked in at build time).
 const dist = manifest('dist');
 const bundle = [...dist.keys()].find((k) => k.startsWith('assets/index-') && k.endsWith('.js'));
@@ -328,6 +372,24 @@ function electron() {
   if (s2?.query) console.log(`INFO G-02 electron warm queries: first page ${s2.query.firstPageMs.median} ms, search "invoice" ${s2.query.search.invoice.ms.median} ms, persist ${rep2.store.persist}, quota ${rep2.store.quotaMB} MB`);
 }
 
+// 2b. Electron G-03 reader: the same hardened window, page ?g03=only, beacons recorded by the main process.
+function electronReader() {
+  const osSandbox = osSandboxAvailable();
+  const xvfb = spawnSync('sh', ['-c', 'command -v xvfb-run']).status === 0;
+  const electronBin = join('node_modules', '.bin', 'electron');
+  const eArgs = osSandbox ? ['.'] : ['.', '--no-sandbox'];
+  const userData = mkdtempSync(join(tmpdir(), 'g03-electron-'));
+  const env = { ...process.env, G01_REPORT: '1', G01_PAGE: 'g03', G01_USER_DATA: userData };
+  if (xvfb) { delete env.WAYLAND_DISPLAY; env.XDG_SESSION_TYPE = 'x11'; env.ELECTRON_OZONE_PLATFORM_HINT = 'x11'; }
+  const r = spawnSync(xvfb ? 'xvfb-run' : electronBin, xvfb ? ['-a', electronBin, ...eArgs] : eArgs, { encoding: 'utf8', timeout: 240000, env, maxBuffer: 64 * 1024 * 1024 });
+  rmSync(userData, { recursive: true, force: true });
+  const line = (r.stdout ?? '').split('\n').find((l) => l.startsWith('G03_ELECTRON '));
+  if (!line) { check(false, `electron G-03 printed a reader report (exit ${r.status}): ${(r.stderr ?? '').slice(-400)}`); return; }
+  const rep = JSON.parse(line.slice('G03_ELECTRON '.length));
+  check(rep.surface === 'electron' && rep.buildId === buildId, `electron G-03 runs in the same build (${rep.surface}, ${rep.buildId})`);
+  readerVerdict('electron', summarizeReader(rep.reader, rep.beacons), rep.reader, rep.beacons);
+}
+
 // 3. Capacitor Android and iOS: the web assets in the generated projects are the dist/ bytes, unmodified.
 function capacitor() {
   const pub = manifest('android/app/src/main/assets/public');
@@ -352,9 +414,13 @@ kitUnits();
 kitScripts();
 await storeUnits();
 await searchUnits(check);
+await readerUnits(check);
 await browser();
 await storeEngines();
 electron();
+await readerEngines();
+electronReader();
+readerSnapshotsMatch();
 capacitor();
 console.log(failures.length ? `G-01 test: ${failures.length} FAIL` : 'G-01 test: all PASS');
 process.exit(failures.length ? 1 : 0);
