@@ -7,7 +7,9 @@
 # N warm launches (process terminated, app relaunched) and, with G01_COLD=1, N cold launches (simulator
 # rebooted before each). Every launch prints one RUN line: launch command → page's G01_START (first list
 # rows painted) on the host clock, split at the page's navigation start (launchToPageMs = native shell +
-# WKWebView spin-up), plus the page's G01_SCROLL and G01_STORAGE (OPFS) reports.
+# WKWebView spin-up), plus the page's G01_SCROLL and G01_STORAGE (OPFS) reports. Every launch, the discarded
+# first one (fresh install) included, also prints the page's G02_STORE line (P1.04/P1.05 local store); a launch
+# is stopped only once that line arrived (up to 300 s).
 # Feed the output to scripts/kit-summary.mjs.
 #   bash scripts/run-ios.sh [runs=5] | tee ios.log
 #   Env: G01_SIM       simulator name or UDID (default: the booted one, else the first available iPhone)
@@ -68,7 +70,7 @@ printf 'KIT {"surface":"ios","target":"%s","model":"%s","os":"%s","xcode":"%s","
   "$TARGET" "$MODEL" "$OSV" "$(xcodebuild -version | head -1)" "$(sysctl -n hw.model)" "$BUILD_ID" "$RUNS"
 
 field() { grep -o -m1 "$1 {.*}" "$LOG" | sed "s/^$1 //" | tr -d '\r'; }
-one_run() {  # $1 = cold|warm; prints one RUN line or a SKIP line
+one_run() {  # $1 = cold|warm; prints one G02_STORE line, then one RUN line or a SKIP line
   if [ "$TARGET" = simulator ]; then
     xcrun simctl terminate "$UDID" "$APP_ID" >/dev/null 2>&1 || true
     if [ "$1" = cold ]; then
@@ -78,7 +80,7 @@ one_run() {  # $1 = cold|warm; prints one RUN line or a SKIP line
   fi
   sleep 1
   : > "$LOG"
-  local t0 pid i
+  local t0 pid
   t0=$(now_ms)
   if [ "$TARGET" = device ]; then
     xcrun devicectl device process launch --console --terminate-existing --device "$UDID" "$APP_ID" > "$LOG" 2>&1 &
@@ -86,21 +88,24 @@ one_run() {  # $1 = cold|warm; prints one RUN line or a SKIP line
     xcrun simctl launch --console-pty --terminate-running-process "$UDID" "$APP_ID" > "$LOG" 2>&1 &
   fi
   pid=$!
-  for i in $(seq 1 360); do grep -q 'G01_STORAGE ' "$LOG" && break; sleep 0.25; done
+  kit_wait_log "$LOG" "$pid" 300
   kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+  kit_store_line "$LOG"
   local start scroll storage wall ready origin
   start=$(field G01_START); scroll=$(field G01_SCROLL); storage=$(field G01_STORAGE)
   wall=$(sed -nE 's/.*"wallClockMs":([0-9]+).*/\1/p' <<<"$start")
   ready=$(sed -nE 's/.*"listReadyMs":([0-9]+).*/\1/p' <<<"$start")
   origin=$(sed -nE 's/.*"timeOriginMs":([0-9]+).*/\1/p' <<<"$start")
-  if [ -z "$wall" ]; then echo "SKIP kind=$1 no G01_START within 90 s (see $LOG)"; return; fi
+  if [ -z "$wall" ]; then echo "SKIP kind=$1 no G01_START within 300 s (see $LOG)"; return; fi
   local page=null
   [ -n "$origin" ] && page=$(( origin - t0 ))
   printf 'RUN {"kind":"%s","launchToListMs":%d,"launchToPageMs":%s,"listReadyMs":%s,"scroll":%s,"storage":%s}\n' \
     "$1" "$(( wall - t0 ))" "$page" "${ready:-null}" "${scroll:-null}" "${storage:-null}"
 }
 
-one_run warm >/dev/null   # first launch after install (caches, WebKit process spin-up) is discarded
+# First launch after install (caches, WebKit process spin-up): its timing is discarded, its G02_STORE (fresh
+# install: key created, store seeded) is kept.
+one_run warm | grep '^G02_STORE '
 for _ in $(seq 1 "$RUNS"); do one_run warm; done
 if [ "${G01_COLD:-}" = 1 ] && [ "$TARGET" = simulator ]; then
   for _ in $(seq 1 "$RUNS"); do one_run cold; done

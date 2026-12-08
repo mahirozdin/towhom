@@ -127,6 +127,20 @@ function kitScripts() {
         `kit ${f} refuses to run off macOS (exit ${r.status}: ${r.stderr.trim()})`);
     }
   }
+  // run-ios.sh waits for the page's last line (G02_STORE, printed after G01_STORAGE) and copies it to the
+  // kit output (MV-01 reads G02_STORE from iphone.log). The wait helper is exercised here with a log that
+  // gets G01_STORAGE first and G02_STORE one second later.
+  const store = '{"worker":{"ok":true,"secure":{"ok":true}}}';
+  const w = spawnSync('bash', ['-c', `source scripts/common.sh
+    log=$(mktemp); (printf 'G01_START {}\nG01_STORAGE {}\n' >> "$log"; sleep 1; printf '⚡️  [log] - G02_STORE %s\r\n' '${store}' >> "$log"; sleep 30) & pid=$!
+    kit_wait_log "$log" "$pid" 10; echo "wait=$?"; kit_store_line "$log"; kill "$pid"; : > "$log"
+    (sleep 30) & pid=$!; printf 'G01_STORAGE {}\n' > "$log"; kit_wait_log "$log" "$pid" 1; echo "wait=$?"; kit_store_line "$log"; kill "$pid"; rm -f "$log"`],
+  { encoding: 'utf8' });
+  check(w.stdout === `wait=0\nG02_STORE ${store}\nwait=1\nG02_STORE {"error":"no G02_STORE line"}\n`,
+    `kit wait helper waits past G01_STORAGE for G02_STORE and prints it; a missing one is an error line (${JSON.stringify(w.stdout + w.stderr)})`);
+  const ios = readFileSync(join('scripts', 'run-ios.sh'), 'utf8');
+  check(!/grep -q 'G01_STORAGE /.test(ios) && /kit_wait_log /.test(ios) && /kit_store_line /.test(ios),
+    'run-ios.sh stops a launch only after G02_STORE and emits the G02_STORE line');
   const ignored = spawnSync('git', ['check-ignore', '-q', 'ios/App/App/AppDelegate.swift']).status === 0;
   check(ignored, 'generated ios/ project is gitignored');
 }

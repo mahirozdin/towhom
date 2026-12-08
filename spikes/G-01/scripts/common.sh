@@ -51,3 +51,20 @@ require_macos() {
 now_ms() { perl -MTime::HiRes=time -e 'printf "%d\n", time * 1000'; }
 # Keep the display awake while measuring (a sleeping display throttles animation frames).
 keep_awake() { command -v caffeinate >/dev/null 2>&1 && { caffeinate -d -i -w $$ & } ; return 0; }
+# The page prints G01_START, G01_SCROLL, G01_STORAGE and last G02_STORE (P1.04 store). Waits up to $3 s until
+# log $1 holds G02_STORE or the launcher $2 exits; returns 0 only when G02_STORE arrived.
+kit_wait_log() {
+  local log=$1 pid=$2 i
+  for ((i = 0; i < $3 * 4; i++)); do
+    grep -q 'G02_STORE ' "$log" && return 0
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 0.25
+  done
+  grep -q 'G02_STORE ' "$log"
+}
+# Prints the page's G02_STORE line from log $1 (console prefix stripped), or an error line when it is missing.
+kit_store_line() {
+  local line
+  line=$(grep -o -m1 'G02_STORE {.*}' "$1" | tr -d '\r')
+  if [ -n "$line" ]; then echo "$line"; else echo 'G02_STORE {"error":"no G02_STORE line"}'; fi
+}

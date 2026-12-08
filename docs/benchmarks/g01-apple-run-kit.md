@@ -55,12 +55,13 @@ Electron, iOS web assets byte-identical to `dist/`, `ios/` gitignored, the scrip
    (`xcrun devicectl list devices` gives the UDID; a signing error over SSH needs the login keychain unlocked
    in the same session). If the bundle id is taken for the team, add `G01_APP_ID=<your id>`.
 4. Check the `KIT` line's `buildId` equals step 2, and every run has a `RUN` line (a `SKIP` line means the page
-   reported nothing within 90 s — note it).
+   reported nothing within 300 s — note it).
 5. Authoritative start-up: also record 5 launches with Xcode Instruments → **App Launch** (time to first frame
    of the web view content); the kit's `launchToListMs` includes the `devicectl --console` launch path.
 6. One manual pass: scroll the list by touch for ~10 s; note visible stutter (yes/no).
 7. `bash scripts/run-macos.sh 5 | tee macos.log` (if the Mac changed since the run below).
-   G-02 (P1.04/P1.05): in `iphone.log`, the `G02_STORE` line of a fresh install and of a relaunch must show
+   G-02 (P1.04/P1.05): `run-ios.sh` prints one `G02_STORE` line per launch (the first is the fresh install, the
+   rest are relaunches). In `iphone.log`, the `G02_STORE` line of the fresh install and of a relaunch must show
    `worker.ok` and `worker.secure.ok` true; on the relaunch `secure.keyCreated` false, `secure.canaryOk` true and
    `secure.leaks` empty — record seed, first page and search times in [G-02 local store](g02-local-store.md).
    G-03 (P1.06): on the Mac, `node scripts/g03-engines.mjs --serve 0.0.0.0 iphone-safari`, open the printed
