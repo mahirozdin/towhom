@@ -1,6 +1,6 @@
 # Documentation map
 
-> Last updated: 2026-12-03 — P0.09
+> Last updated: 2026-12-08 — P2.09
 > Source: project system ([ADR-0016](adr/0016-project-system.md)) · Owner of: the "if you are asking X, look at Y" map of every project document and the source-priority order
 
 One topic lives in one file. Find your question below, open that file, and follow its links. Agents start
@@ -69,6 +69,15 @@ from the task slice (`npm run next`) and open only what the slice points to.
 | If you are asking… | Look at |
 |---|---|
 | Which performance targets exist and how are they measured? (Targets only — nothing is measured yet.) | [benchmarks/performance-budget.md](benchmarks/performance-budget.md) |
+| Does one client build run in browser, Electron and Capacitor Android (G-01)? | [benchmarks/g01-shell-spike.md](benchmarks/g01-shell-spike.md) |
+| Does a 100k-row list meet the mobile scroll and warm-start budgets in Android WebView (G-01)? | [benchmarks/g01-mobile-scroll-startup.md](benchmarks/g01-mobile-scroll-startup.md) |
+| How do I run G-01/G-02 on iOS and macOS (Mac mini, MV-01), and what did the simulator/macOS runs show? | [benchmarks/g01-apple-run-kit.md](benchmarks/g01-apple-run-kit.md) |
+| Does SQLite WASM + FTS5 on OPFS persist and stay fast with 100k rows in Chromium, Firefox, WebKit, Electron and Android WebView (G-02)? Which tokenizer handles Turkish and CJK, and how are rows and the FTS index encrypted? | [benchmarks/g02-local-store.md](benchmarks/g02-local-store.md) |
+| Does untrusted mail HTML stay inert and render the same in the sandboxed reader (DOMPurify + iframe + CSP) on every engine — golden corpus, escape probes, fuzz (G-03)? | [benchmarks/g03-reader.md](benchmarks/g03-reader.md) |
+| Which composer editor (TipTap or Lexical) handles paste hygiene, IME, RTL, `cid:` images and typing with a huge quoted thread within budget (G-04)? | [benchmarks/g04-composer.md](benchmarks/g04-composer.md) |
+| Are the Rust IMAP/SMTP/MIME/JMAP crates license-clean and maintained, and how do UIDVALIDITY, QRESYNC, IDLE, MOVE, APPEND and a lost SMTP `DATA` reply behave on Stalwart (G-05)? | [benchmarks/g05-provider-engine.md](benchmarks/g05-provider-engine.md) |
+| What does the G-06 synthetic EN+TR benchmark corpus contain, how is it split and locked, and which §10.6 metrics does the evaluator compute; how do the candidates score zero-shot and how fast do they serve (ONNX Runtime vs `gliner2` sidecar) (G-06)? | [benchmarks/g06-decision-model.md](benchmarks/g06-decision-model.md) |
+| Can the Rust backend send an encrypted opaque Web Push wake-up to Chromium (FCM) and Firefox (autopush) with its own VAPID key; what do the push services answer (G-07)? | [benchmarks/g07-push.md](benchmarks/g07-push.md) |
 | How do capacity and free-tier cost scale; what is the economics model? | [benchmarks/capacity-and-cost.md](benchmarks/capacity-and-cost.md) |
 | Which kinds of tests exist (unit, property, fuzz, contract, chaos, e2e, security, AI eval)? | [quality/testing.md](quality/testing.md) |
 | Which end-to-end acceptance scenarios (E01…E20) exist and what is each pass condition? | [quality/acceptance-matrix.md](quality/acceptance-matrix.md) |

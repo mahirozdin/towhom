@@ -1,0 +1,255 @@
+{
+ "bench": "g06-serving-1",
+ "box_labels": 8,
+ "box_set": "g06-boxes-1",
+ "candidate": "gliner25-multi-decide",
+ "date": "2026-12-08",
+ "export": {
+  "export_seconds": 22.5,
+  "exporter": "torch.onnx dynamo, opset 18",
+  "fp32_mb": 1061.3,
+  "int8_mb": 309.1,
+  "quantization": "onnxruntime quantize_dynamic, QInt8 weights",
+  "quantize_seconds": 18.7
+ },
+ "gpu": "NOT RUN: no GPU on the dev machine; pending M12 (reference server / hosting)",
+ "int8_verdict": "below_bar",
+ "machine": {
+  "cpu": "Intel(R) Xeon(R) W-2295 CPU @ 3.00GHz",
+  "gpu": null,
+  "loadavg_after": [
+   35.0,
+   24.96,
+   21.77
+  ],
+  "loadavg_before": [
+   22.15,
+   15.74,
+   16.4
+  ],
+  "logical_cpus": 20,
+  "note": "shared Ubuntu dev machine under other projects' load; not the reference server (M12)"
+ },
+ "modes": {
+  "ort-fp32": {
+   "box_messages": 24,
+   "boxes": {
+    "max_ms": 3118.66,
+    "mean_ms": 616.43,
+    "n": 24,
+    "p50_ms": 265.5,
+    "p95_ms": 2363.43
+   },
+   "core_hours_per_million": 3112.4,
+   "first_call_s": 2.667,
+   "fixed": {
+    "max_ms": 3602.55,
+    "mean_ms": 1921.67,
+    "n": 48,
+    "p50_ms": 1889.63,
+    "p95_ms": 3354.53
+   },
+   "messages": 48,
+   "mode": "ort-fp32",
+   "parity_vs_torch": {
+    "decision_agreement": 1.0,
+    "decisions": 528,
+    "logits": 1680,
+    "max_abs_logit_diff": 8.106231689453125e-06,
+    "mean_abs_logit_diff": 1.2299844196864537e-06,
+    "messages": 48,
+    "messages_with_a_changed_decision": 0
+   },
+   "process_ready_s": 20.45,
+   "rss_after_batch1": {
+    "peak_rss_mb": 3391.0,
+    "rss_mb": 3391.0
+   },
+   "rss_after_model": {
+    "peak_rss_mb": 2818.7,
+    "rss_mb": 1724.2
+   },
+   "rss_end": {
+    "peak_rss_mb": 10616.3,
+    "rss_mb": 10616.3
+   },
+   "rss_start": {
+    "peak_rss_mb": 28.3,
+    "rss_mb": 26.8
+   },
+   "threads": 4,
+   "throughput_batch": 8,
+   "throughput_msgs_per_s": 0.357,
+   "timings": {
+    "model_load_s": 13.33,
+    "session_create_s": 2.62
+   }
+  },
+  "ort-int8": {
+   "box_messages": 24,
+   "boxes": {
+    "max_ms": 3065.57,
+    "mean_ms": 673.78,
+    "n": 24,
+    "p50_ms": 426.85,
+    "p95_ms": 1614.55
+   },
+   "core_hours_per_million": 2812.9,
+   "first_call_s": 3.125,
+   "fixed": {
+    "max_ms": 5230.49,
+    "mean_ms": 1762.87,
+    "n": 48,
+    "p50_ms": 1495.82,
+    "p95_ms": 4250.57
+   },
+   "messages": 48,
+   "mode": "ort-int8",
+   "parity_vs_torch": {
+    "decision_agreement": 0.9053030303030303,
+    "decisions": 528,
+    "logits": 1680,
+    "max_abs_logit_diff": 1.9832162857055664,
+    "mean_abs_logit_diff": 0.22021085211142366,
+    "messages": 48,
+    "messages_with_a_changed_decision": 33
+   },
+   "process_ready_s": 17.68,
+   "rss_after_batch1": {
+    "peak_rss_mb": 3405.0,
+    "rss_mb": 3405.0
+   },
+   "rss_after_model": {
+    "peak_rss_mb": 2819.7,
+    "rss_mb": 1724.3
+   },
+   "rss_end": {
+    "peak_rss_mb": 10624.0,
+    "rss_mb": 10624.0
+   },
+   "rss_start": {
+    "peak_rss_mb": 28.4,
+    "rss_mb": 27.0
+   },
+   "threads": 4,
+   "throughput_batch": 8,
+   "throughput_msgs_per_s": 0.395,
+   "timings": {
+    "model_load_s": 11.95,
+    "session_create_s": 0.73
+   }
+  },
+  "sidecar": {
+   "box_messages": 24,
+   "boxes": {
+    "max_ms": 5791.27,
+    "mean_ms": 899.96,
+    "n": 24,
+    "p50_ms": 349.0,
+    "p95_ms": 2693.75
+   },
+   "fixed": {
+    "max_ms": 10663.02,
+    "mean_ms": 4715.31,
+    "n": 48,
+    "p50_ms": 3905.01,
+    "p95_ms": 9346.9
+   },
+   "listening_s": 19.16,
+   "messages": 48,
+   "mode": "sidecar",
+   "parity_vs_torch": {
+    "decision_agreement": 1.0,
+    "decisions": 528,
+    "logits": 1680,
+    "max_abs_logit_diff": 0.0,
+    "mean_abs_logit_diff": 0.0,
+    "messages": 48,
+    "messages_with_a_changed_decision": 0
+   },
+   "process_ready_s": 28.72,
+   "rss_end": {
+    "peak_rss_mb": 2816.6,
+    "rss_mb": 1874.5
+   },
+   "threads": 4,
+   "transport": "HTTP/1.1 keep-alive on 127.0.0.1, JSON"
+  },
+  "torch": {
+   "box_messages": 24,
+   "boxes": {
+    "max_ms": 3070.55,
+    "mean_ms": 737.39,
+    "n": 24,
+    "p50_ms": 573.84,
+    "p95_ms": 1939.31
+   },
+   "core_hours_per_million": 5216.5,
+   "first_call_s": 5.332,
+   "fixed": {
+    "max_ms": 8631.02,
+    "mean_ms": 3549.33,
+    "n": 48,
+    "p50_ms": 2956.47,
+    "p95_ms": 7653.85
+   },
+   "messages": 48,
+   "mode": "torch",
+   "process_ready_s": 19.92,
+   "rss_after_batch1": {
+    "peak_rss_mb": 2819.5,
+    "rss_mb": 1867.9
+   },
+   "rss_after_model": {
+    "peak_rss_mb": 2819.5,
+    "rss_mb": 1724.2
+   },
+   "rss_end": {
+    "peak_rss_mb": 6226.4,
+    "rss_mb": 1869.1
+   },
+   "rss_start": {
+    "peak_rss_mb": 28.4,
+    "rss_mb": 26.9
+   },
+   "threads": 4,
+   "throughput_batch": 8,
+   "throughput_msgs_per_s": 0.213,
+   "timings": {
+    "model_load_s": 13.36
+   }
+  }
+ },
+ "preprocess": {
+  "max_ms": 0.5991,
+  "mean_ms": 0.0155,
+  "n": 1820,
+  "p50_ms": 0.0037,
+  "p95_ms": 0.0569
+ },
+ "python": "3.14.4",
+ "repo": "fastino/GLiNER2.5-multi-Decide",
+ "revision": "36e46e4c94b7307e8bd59b23b6dfa36519a23269",
+ "runtime": {
+  "gliner2": "2.2.0",
+  "onnx": "1.23.2",
+  "onnxruntime": "1.32.0",
+  "onnxscript": "0.7.2",
+  "torch": "2.15.0+cpu",
+  "transformers": "5.27.0"
+ },
+ "sample": "first 24 EN + 24 TR test messages (fixed), first 12 EN + 12 TR (boxes)",
+ "split": "test",
+ "threads": 4,
+ "tokens": {
+  "boxes_mean": 478.2,
+  "boxes_schema_only": 179,
+  "fixed_mean": 1030.2,
+  "fixed_p95": 1324,
+  "fixed_schema_only": 744
+ },
+ "warmup": 3,
+ "weights_sha256": {
+  "model.safetensors": "9efe0f88c99f2aa794452e9559dc60e98d60d9fa2bf1b60cf2710411b6da5b4e"
+ }
+}

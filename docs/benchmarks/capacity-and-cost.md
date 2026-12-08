@@ -1,10 +1,12 @@
 # Capacity and cost
 
-> Last updated: 2026-12-03 — P0.02
+> Last updated: 2026-12-08 — P2.07
 > Source: blueprint §16.2–16.3 · Owner of: the backend capacity model, scaling and fairness rules, free-tier unit economics, go/no-go and kill switches
 
-**Status: nothing on this page has been measured.** Inputs such as `r` and bytes per message must come from
-measurements on the selected model and hardware; the worked example is illustrative only. Prices are
+**Status: only the bytes per idle long-lived connection (G-05, P2.03) and dev-machine throughput of the G-06
+candidate models (P2.07) have been measured** (see below). Inputs
+such as `r` and bytes per message must come from measurements on the selected model and hardware; the worked
+example is illustrative only. Prices are
 approximate (`~`); the plans themselves are owned by the [commercial model](../product/commercial-model.md).
 
 ## Capacity model
@@ -34,6 +36,14 @@ metadata bytes/day    = messages/day × measured bytes per message incl. indexes
 
 The [decision engine](../architecture/decision-engine.md) owns the model; the
 [sync architecture](../architecture/sync.md) owns long-lived provider connections.
+
+**Measured bytes per idle connection** (spike, not the engine; [G-05 connection scale](g05-provider-engine.md#connection-scale)):
+≈ 20.6 KB client heap per IMAP IDLE or JMAP EventSource connection over TLS (Tokio + rustls, 8 KB read buffer),
+plus ≈ 4–5 KB kernel per socket; ≈ 13.7 KB heap without TLS. Stalwart itself used 25–55 KB per held connection.
+
+**Measured decision-model throughput, dev machine only** (G-06 candidates, not the selected model; [G-06 serving
+runtime](g06-decision-model.md#serving-runtime-p207)): 0.09–0.40 messages/s per 4-thread CPU worker for the
+GLiNER2.5 candidates, far from the `r` = 50/s of the illustrative example. Reference-server and GPU `r`: pending M12.
 
 <sub>Blueprint §16.2</sub>
 

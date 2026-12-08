@@ -1,0 +1,32 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<!-- G-07 live test page: registers sw.js, subscribes with the backend's VAPID key and reports the subscription. -->
+<meta charset="utf-8">
+<title>G-07 push spike</title>
+<script>
+  const KEY = '__VAPID_PUBLIC_KEY__';
+  const post = (path, body) => fetch(path, { method: 'POST', body });
+  const bytes = (b64) => Uint8Array.from(atob(b64.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (b64.length % 4)) % 4)), (c) => c.charCodeAt(0));
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  (async () => {
+    try {
+      const reg = await navigator.serviceWorker.register('sw.js');
+      await navigator.serviceWorker.ready;
+      // Headless Firefox drops a subscribe() issued while its push service is still starting (the promise never
+      // settles), so race each attempt against a timeout and retry. A real client subscribes after a user action.
+      for (let attempt = 1; attempt <= 8; attempt++) {
+        const sub = await Promise.race([
+          reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: bytes(KEY) }),
+          sleep(10000).then(() => null),
+        ]);
+        if (sub) {
+          await post('/subscription', JSON.stringify({ attempt, ...sub.toJSON() }));
+          return;
+        }
+      }
+      await post('/error', 'subscribe() did not settle in 8 attempts');
+    } catch (e) {
+      await post('/error', `${e.name}: ${e.message}`);
+    }
+  })();
+</script>

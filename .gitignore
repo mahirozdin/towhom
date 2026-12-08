@@ -36,6 +36,7 @@ junit*.xml
 __pycache__/
 *.pyc
 .venv/
+.pytest_cache/
 
 # OS / editor files
 .DS_Store

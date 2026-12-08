@@ -14,8 +14,8 @@
 | Faz | Durum | Tema | Sıradaki tamamlanmamış iş |
 |---|---|---|---|
 | P0 | IN_PROGRESS | Project system | P0.07 (⏸M01), P0.08 (⏸M02) |
-| P1 | NOT_STARTED | Feasibility: client | P1.01 |
-| P2 | NOT_STARTED | Feasibility: backend, model, push | P2.01 |
+| P1 | DONE | Feasibility: client | — |
+| P2 | BLOCKED | Feasibility: backend, model, push | P2.08 (⏸M15), P2.10 (⏸M07,M08), P2.11, P2.12 |
 | P3 | NOT_STARTED | Feasibility: external gates, exit | P3.01 |
 | P4 | NOT_STARTED | Foundation: monorepo, gates | P4.01 |
 | P5 | NOT_STARTED | Foundation: backend core | P5.01 |
@@ -93,58 +93,29 @@ P1 and P2 can run in parallel.
 
 ## P1 — Feasibility: client (G-01…G-04)
 
-- **ID:** P1
-- **Durum:** NOT_STARTED
-- **Bağımlılık:** P0
-- **Amaç:** G-01…G-04 answered with measured evidence; fallback applied where a gate fails.
-- **Blueprint:** P0 Feasibility · docs: [client](docs/architecture/client.md), [ADR-0002](docs/adr/0002-local-store.md)
-
-### Alt işler
-- [ ] **P1.01 — G-01 one-build shell spike.** `spikes/G-01/`: one Vite/React build unmodified in browser, Electron, Capacitor Android emulator; launch script per shell.
-- [ ] **P1.02 — G-01 mobile scroll and start-up.** 100k-row list in Android WebView: frame ≤16.7 ms, warm start ≤800 ms [TARGET]; setup + numbers in `docs/benchmarks/`.
-- [ ] **P1.03 — G-01/G-02 Apple run kit.** Script + checklist for iOS (WKWebView) and macOS (Electron) runs on the owner's Mac mini; add MV-01; results feed ADR-0001/0002.
-- [ ] **P1.04 — G-02 SQLite WASM + FTS5 + OPFS.** Worker store on Chromium, Firefox, WebKit, Electron, Android WebView: persistence, quota, eviction, 100k-row timings.
-- [ ] **P1.05 — G-02 tokenizer, encryption, verdict.** ı/İ ş ğ ç ö ü + CJK tests, tokenizer choice, at-rest key per surface incl. FTS index, plugin fallback; ADR-0002 verdict.
-- [ ] **P1.06 — G-03 reader spike and verdict.** Golden corpus seed, sandboxed iframe + DOMPurify + CSP snapshots on all engines, escape probes, fuzz smoke; ADR-0003 verdict.
-- [ ] **P1.07 — G-04 composer bake-off.** TipTap vs Lexical: paste hygiene, IME, RTL, CID images, typing ≤30 ms on a huge quoted thread; verdict in ADR-0004.
-
-### Kabul kriterleri
-- ADR-0001…0004 state pass, fail + fallback, or "pending MV-01" with numbers; no native code (I-01).
-
-### Doğrulama
-```bash
-npm run verify:task -- spikes/G-01
-npm run docs:check
-```
-
-### Artifact'ler
-`spikes/G-01…G-04/`, `docs/benchmarks/*`, ADR-0001…0004.
-
-### Riskler
-Mobile WebView speed; OPFS on WKWebView.
-
-### Handoff
-Verdicts fix P4/P6 stack choices.
+- **Durum:** DONE · 7 iş · ayrıntı: [docs/todo/archive.md](docs/todo/archive.md#p1)
 
 ## P2 — Feasibility: backend, model, push (G-05…G-07)
 
 - **ID:** P2
-- **Durum:** NOT_STARTED
+- **Durum:** IN_PROGRESS
 - **Bağımlılık:** P0
 - **Amaç:** G-05…G-07 answered with evidence in their ADRs and `docs/benchmarks/`.
 - **Blueprint:** P0 Feasibility · docs: [providers](docs/architecture/providers.md), [ADR-0008](docs/adr/0008-decision-model.md)
 
 ### Alt işler
-- [ ] **P2.01 — Spike toolchain and Stalwart.** Rust via rustup (user-level, pinned); Stalwart in Docker (fixed tag, `t3.project=towhom`); cargo test logs in via IMAP + JMAP.
-- [ ] **P2.02 — G-05 crate audit and IMAP/SMTP spike.** License/upkeep of §5.4 crate candidates; Stalwart: UIDVALIDITY, QRESYNC, IDLE, MOVE, APPEND, lost `DATA` reply; cargo tests.
-- [ ] **P2.03 — G-05 JMAP spike and connection scale.** Discovery, `Email/changes`, `cannotCalculateChanges`, EventSource, `ifInState`; bytes per idle connection (§16.2).
+- [x] **P2.01 — Spike toolchain and Stalwart.** Rust via rustup (user-level, pinned); Stalwart in Docker (fixed tag, `t3.project=towhom`); cargo test logs in via IMAP + JMAP.
+- [x] **P2.02 — G-05 crate audit and IMAP/SMTP spike.** License/upkeep of §5.4 crate candidates; Stalwart: UIDVALIDITY, QRESYNC, IDLE, MOVE, APPEND, lost `DATA` reply; cargo tests.
+- [x] **P2.03 — G-05 JMAP spike and connection scale.** Discovery, `Email/changes`, `cannotCalculateChanges`, EventSource, `ifInState`; bytes per idle connection (§16.2).
 - [ ] ⏸M05,M06 **P2.04 — G-05 live preset probes.** Read-only probes of every G-05 preset (Gmail app password, XOAUTH2, iCloud, Yahoo, Fastmail); verdicts in ADR-0009.
-- [ ] **P2.05 — G-06 corpus and evaluator.** Synthetic EN+TR corpus over §10.6 strata + other-language samples, datasheet, leak-free splits, locked hold-out; §10.6 metrics tested.
-- [ ] **P2.06 — G-06 license audit and bake-off.** §10.2 candidates: license/provenance, zero-shot on taxonomy v1 with sample sizes; results in `docs/benchmarks/`.
-- [ ] **P2.07 — G-06 serving runtime.** ONNX parity, ONNX Runtime vs `gliner2` sidecar: p95 vs <50/<150/<5 ms, cold start, RSS, INT8/FP32, cost/1M; interim verdict in ADR-0008.
+- [x] **P2.05 — G-06 corpus and evaluator.** Synthetic EN+TR corpus over §10.6 strata + other-language samples, datasheet, leak-free splits, locked hold-out; §10.6 metrics tested.
+- [x] **P2.06 — G-06 license audit and bake-off.** §10.2 candidates: license/provenance, zero-shot on taxonomy v1 with sample sizes; results in `docs/benchmarks/`.
+- [x] **P2.07 — G-06 serving runtime.** ONNX parity, ONNX Runtime vs `gliner2` sidecar: p95 vs <50/<150/<5 ms, cold start, RSS, INT8/FP32, cost/1M; interim verdict in ADR-0008.
 - [ ] ⏸M15 **P2.08 — G-06 licensed evaluation.** Two-annotator EN/TR set + adjudication, re-run bake-off, fine-tune dry run; final verdict + language proposal in ADR-0008.
-- [ ] **P2.09 — G-07 Web Push and relay design.** VAPID push from Rust to Chromium/Firefox with opaque event ID; relay options A/B/C threat analysis + degraded mode in ADR-0013.
+- [x] **P2.09 — G-07 Web Push and relay design.** VAPID push from Rust to Chromium/Firefox with opaque event ID; relay options A/B/C threat analysis + degraded mode in ADR-0013.
 - [ ] ⏸M07,M08 **P2.10 — G-07 APNs and FCM.** Opaque wake-ups from the spike backend to Android (FCM) and iPhone (APNs); delivery recorded in ADR-0013.
+- [ ] **P2.11 — G-06 serving bench: record ONNX export metadata on cached re-runs.** `spikes/G-06/g06/serving.py:484`: `bench()` skips `export()` when `.onnx/<cid>/encoder.{fp32,int8}.onnx` exist and never reads `_export_info_path(cid)` (written at line 233), so `serving.json` lacks the `export` key, `serving_markdown()` renders `–` for ONNX sizes and `test_serving.py:122` fails with `KeyError: 'export'`. Fix: load the saved export info on the cached path, with a regression test (re-run with cached files). Kaynak: P2 faz review.
+- [ ] **P2.12 — G-07 spike: strict loopback check for plaintext HTTP push endpoints.** `spikes/G-07/src/lib.rs:168`: `Subscription::from_json` uses `endpoint.starts_with("http://127.0.0.1")`, so `http://127.0.0.1.attacker.example/push` is accepted instead of `PushError::Invalid`. Fix: parse the URL and compare the host exactly to loopback, with a negative test for that input. Kaynak: P2 faz review.
 
 ### Kabul kriterleri
 - Evidence in ADR-0006/0008/0009/0013; live parts marked pending their M row; only synthetic/licensed data (I-15).
@@ -834,7 +805,7 @@ Scope creep into MVP.
 
 | # | İş | Adımlar (kısa) | Platform | Durum |
 |---|---|---|---|---|
-| MV-01 | P1.03 | G-01/G-02 kit on the Mac mini: scroll, start-up, OPFS | iOS, macOS | OPEN |
+| MV-01 | P1.03 | G-01/G-02 kit on a physical older iPhone via the Mac mini: start-up (+ Instruments App Launch), scroll, OPFS, G-02 store + encrypted store (`G02_STORE`, P1.05), G-03 reader in Safari (`g03-engines.mjs --serve`, P1.06), G-04 composer in Safari + on-screen IME (`g04-engines.mjs --serve`, P1.07) — checklist in docs/benchmarks/g01-apple-run-kit.md (macOS + simulator done in P1.03) | iOS | OPEN |
 | MV-02 | P3.02 | Gmail app-password flow with a real person; note friction | Web | OPEN |
 | MV-03 | P12.09 | Six-surface journeys on real iPhone, Android, macOS, Windows, Linux | all | OPEN |
 | MV-04 | P17.07 | VoiceOver, TalkBack, NVDA pass on key journeys | iOS, Android, Windows | OPEN |

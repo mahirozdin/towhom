@@ -1,6 +1,6 @@
 # Client architecture — one codebase, six surfaces
 
-> Last updated: 2026-12-03 — P0.02
+> Last updated: 2026-12-08 — P1.07
 > Source: blueprint §6.1–§6.6 · Owner of: ToWhom's single TypeScript/React client, its shells, surface matrix, client rules, local storage/offline, HTML mail rendering and notifications.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model (client SQLite schema)](data-model.md) · [threat model](../security/threat-model.md) · [performance budget](../benchmarks/performance-budget.md)
@@ -66,11 +66,11 @@ The mobile shell choice (Capacitor) and the local store on mobile web views rema
 
 ## Local storage and offline
 
-ADR: [ADR-0002 Local store: SQLite WASM/OPFS, FTS tokenizer, encryption per surface](../adr/0002-local-store.md) (Proposed — pending G-02)
+ADR: [ADR-0002 Local store: SQLite WASM/OPFS, FTS tokenizer, encryption per surface](../adr/0002-local-store.md) (Accepted — G-02 pass on web, Electron, Android; iOS pending MV-01)
 
 - SQLite WASM with FTS5 in a dedicated Worker. Web uses the OPFS-backed VFS; the app requests persistent storage and shows actual quota. Browsers can evict storage: the cache is always rebuildable from the backend, and the UI states this.
 - **Offline cache scope** is user-controlled: 7 / 30 / 90 / 365 days or full, per mailbox. Default is conservative on web and mobile **[PROPOSED: 30 days web/mobile, 90 days desktop]** (tracked in [open items](../reference/open-items.md)). Narrowing the scope purges local data only.
-- Bodies and attachments are encrypted at rest with a key held in the surface's secret storage. On web this protects against casual disk access, not against a compromised browser profile; the UI says so. FTS index protection is part of the local-store Feasibility gate [G-02](../reference/implementation-plan.md).
+- Bodies and attachments are encrypted at rest with a key held in the surface's secret storage. On web this protects against casual disk access, not against a compromised browser profile; the UI says so. The FTS index holds only keyed hashes of tokens and the Turkish/CJK tokenizer runs in TypeScript on every surface (decided from gate G-02 in ADR-0002).
 - Changing the server address creates a separate encrypted local profile namespaced by backend instance ID. Data from one instance is never sent to another.
 - Sign-out default: delete the local cache. "Keep locked offline archive" is a separate explicit option.
 
@@ -78,13 +78,13 @@ ADR: [ADR-0002 Local store: SQLite WASM/OPFS, FTS tokenizer, encryption per surf
 
 ## HTML mail rendering
 
-**Status: [DESIGN, GATE]** — Feasibility gate [G-03](../reference/implementation-plan.md) · ADR: [ADR-0003 HTML reader sandbox, two-pass sanitization, image proxy](../adr/0003-html-reader-sandbox.md)
+**Status: [DESIGN]** — Feasibility gate [G-03](../reference/implementation-plan.md) passed for the client pass (iOS pending MV-01; [G-03 reader](../benchmarks/g03-reader.md)) · ADR: [ADR-0003 HTML reader sandbox, two-pass sanitization, image proxy](../adr/0003-html-reader-sandbox.md)
 
 1. Backend `mime` module sanitizes and canonicalizes HTML (first pass) and rewrites remote resource URLs to inert placeholders.
 2. Client sanitizes again with DOMPurify (defense in depth) and renders inside an `iframe` with `sandbox` (no scripts, no forms, no top navigation, no popups) and a restrictive CSP.
 3. Remote images are blocked by default. When the user allows them, they load through a **backend image proxy** (hides the user's IP and user agent, strips cookies, enforces size/type limits, no persistent cache of mail-derived content — invariant **I-06**).
-4. Quoted history is collapsed and rendered separately from the editable composer area so very large quoted threads never degrade typing performance.
-5. Bounded HTML size, bounded nesting, fuzzed sanitizer, golden corpus of real-world newsletters and transactional mail with visual regression tests on all six surfaces.
+4. Quoted history is collapsed and rendered separately from the editable composer area so very large quoted threads never degrade typing performance — for reply, reply-all and forward: with 863 KB of history inside the editor both G-04 candidates missed the 30 ms typing budget ([G-04 composer](../benchmarks/g04-composer.md); composer library: Lexical, [ADR-0004](../adr/0004-composer-library.md)).
+5. Bounded HTML size, bounded nesting, fuzzed sanitizer, golden corpus of real-world newsletters and transactional mail with visual regression tests on all six surfaces. The bounds run before the sanitizer and send over-limit mail to the simplified text mode; links are inert in the frame (`target="_blank"`, no `allow-popups`) and open only through the host ([ADR-0003](../adr/0003-html-reader-sandbox.md) verdict).
 
 <sub>Blueprint §6.5</sub>
 

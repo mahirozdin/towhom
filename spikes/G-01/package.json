@@ -1,0 +1,47 @@
+{
+  "name": "towhom-spike-g01",
+  "version": "0.0.0",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "description": "G-01 feasibility spike: one Vite/React build, unmodified, in browser, Electron and Capacitor (Android).",
+  "type": "module",
+  "main": "electron/main.cjs",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "build": "vite build",
+    "test": "bash scripts/test.sh",
+    "launch:browser": "bash scripts/launch-browser.sh",
+    "launch:electron": "bash scripts/launch-electron.sh",
+    "launch:android": "bash scripts/launch-android.sh"
+  },
+  "dependencies": {
+    "@capacitor/android": "9.1.1",
+    "@capacitor/core": "9.1.1",
+    "@capacitor/ios": "9.1.1",
+    "@lexical/clipboard": "0.53.0",
+    "@lexical/history": "0.53.0",
+    "@lexical/html": "0.53.0",
+    "@lexical/link": "0.53.0",
+    "@lexical/list": "0.53.0",
+    "@lexical/rich-text": "0.53.0",
+    "@lexical/selection": "0.53.0",
+    "@lexical/utils": "0.53.0",
+    "@sqlite.org/sqlite-wasm": "3.54.1-build1",
+    "@tiptap/core": "3.34.0",
+    "@tiptap/extension-image": "3.34.0",
+    "@tiptap/pm": "3.34.0",
+    "@tiptap/starter-kit": "3.34.0",
+    "dompurify": "3.5.0",
+    "lexical": "0.53.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "9.1.1",
+    "@vitejs/plugin-react": "6.3.1",
+    "electron": "45.6.1",
+    "vite": "8.4.1"
+  }
+}

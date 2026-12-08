@@ -1,6 +1,6 @@
 # Verification
 
-> Last updated: 2026-12-03 — P0.09
+> Last updated: 2026-12-08 — P1.01
 > Source: project system ([ADR-0016](../adr/0016-project-system.md), [ADR-0018](../adr/0018-ci-self-hosted-manual-local-merge-gate.md)) · Owner of: verification layers K1–K4, the merge gate, the run test and the status of every machine-enforced gate
 
 A rule that only a document states is a wish; a gate enforces it. Every invariant in [AGENTS.md](../../AGENTS.md)
@@ -14,7 +14,7 @@ Every task still closes with a real test; what changes is **when** the expensive
 
 | Layer | When | What runs | Who | Then |
 |---|---|---|---|---|
-| **K1 — task** | End of every atomic task | `npm run verify:task -- <path>`: the narrowest test that proves the acceptance criterion (one crate's `cargo test -p`, one client test file) · the cheap gate whose input changed (`*.md` → `docs:check`, `docs/blueprint/**` → `blueprint:check`, `infra/scripts/**` → `gates:test`, `.github/**` → `ci:guard`) · `invariants:check` always · critical path → the area's extra gate from its `.claude/rules/` file | Implementing agent | Checkbox + `RUNLOG.md` row + **local** commit |
+| **K1 — task** | End of every atomic task | `npm run verify:task -- <path>`: the narrowest test that proves the acceptance criterion (one crate's `cargo test -p`, one client test file, a spike's `npm test` for `spikes/<gate>`) · the cheap gate whose input changed (`*.md` → `docs:check`, `docs/blueprint/**` → `blueprint:check`, `infra/scripts/**` → `gates:test`, `.github/**` → `ci:guard`) · `invariants:check` always · critical path → the area's extra gate from its `.claude/rules/` file | Implementing agent | Checkbox + `RUNLOG.md` row + **local** commit |
 | **Per-task check** | After K1 | Only that task's diff + acceptance criterion + invariants | Short, cheap reviewer | Fix immediately on a violation |
 | **K2 — phase end** | Once, when all tasks of the phase are done | `npm run verify:batch` (all gates, Rust fmt/clippy/test, client lint/typecheck/test/build) + `npm run verify:smoke` (real run) | Test agent (does not fix code) | Review → bounded fix loop → decision layer ([workflow.md](workflow.md)) |
 | **K3 — CI** | Only on manual dispatch (`workflow_dispatch`) or when another workflow calls it (`workflow_call`) | `.github/workflows/ci.yml` → `npm run verify:batch` on `[self-hosted, linux, towhom-ci]` | Whoever wants a clean-environment run | **Not** a merge gate; no PR/push/schedule trigger |

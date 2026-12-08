@@ -51,7 +51,26 @@ Detail: [client architecture](../architecture/client.md#principle), [technology 
 - **Fallback (blueprint):** performance work within the single codebase; ADR + owner decision before any native code.
 - **Related gate:** the Capacitor choice is also tied to G-09 (Capacitor apps acceptable to stores; fallback: additional
   native-capability integration via existing plugins) — see [implementation plan](../reference/implementation-plan.md).
-- **Result:** Not yet run.
+- **Result (2026-12-08, P1.01): one-build part — pass** for browser, Electron and Capacitor Android: the same
+  `vite build` output rendered unmodified on all three (same build id; Android web assets byte-identical to `dist/`;
+  Electron hardened, no native source committed). Pending: iOS and macOS runs (P1.03, MV-01) and the Android
+  scroll/start-up budgets (P1.02). Setup and numbers: [G-01 shell spike](../benchmarks/g01-shell-spike.md).
+- **Result (2026-12-08, P1.02): Android budgets, 100k-row windowed list, Android API 37 emulator (Mac mini,
+  WebView 156, software GPU), debug APK.** Warm start to first list rows **pass**: 351–464 ms (median 444,
+  5 runs; [TARGET] ≤ 800 ms). Scroll frame budget **fail on the emulator**: script-driven fling p95 33.4 ms,
+  21–24 % of frames miss a vsync, gfxinfo frame p50 40 ms also for a touch fling, while the idle control holds
+  60 Hz — the emulator renders through SwiftShader, so this is not a device verdict. Frame budget **pending
+  MV-07** (physical mid-range Android, same script); fallback if it also fails: performance work in the single
+  codebase (compositor-driven scrolling, cheaper rows, release build), ADR + owner decision before any native
+  code. Setup and numbers: [G-01 mobile scroll and start-up](../benchmarks/g01-mobile-scroll-startup.md).
+- **Result (2026-12-08, P1.03): Apple run kit.** Kit (scripts + MV-01 checklist) for iOS WKWebView and macOS
+  Electron on the Mac mini. **macOS Electron (M4, 120 Hz, unpackaged): pass** — warm start to first list rows
+  398–428 ms (p95 428; [TARGET] ≤ 1 s), script fling p95 10.3 ms, no missed vsync. **iOS: pending MV-01**
+  (physical older iPhone). On the iOS 27.2 simulator the same build renders (`capacitor-ios`); page work to first
+  rows 108–123 ms warm, fling p95 17 ms with 0 % missed vsync (WebKit rounds rAF to 1 ms), but launch → page
+  navigation start ~3.4 s through `simctl --console-pty` — a simulator/tool number, not a device verdict
+  (summary: warm p95 3,562 ms vs 800 ms). Fallback if MV-01 fails: performance work in the single codebase, ADR +
+  owner decision before any native code. Setup and numbers: [G-01/G-02 Apple run kit](../benchmarks/g01-apple-run-kit.md).
 
 ## Alternatives
 

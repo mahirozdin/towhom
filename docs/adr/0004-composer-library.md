@@ -1,6 +1,7 @@
 # ADR-0004: Composer library
 
-- **Status:** Proposed — pending G-04
+- **Status:** Accepted — Lexical (G-04 fallback); TipTap failed the large-document latency criterion on WebKit; iOS pending MV-01
+- **Verdict date:** 2026-12-08 (P1.07)
 - **Date:** 2026-12-03
 - **Sources:** blueprint §5.4, §3.4, §3.3 (UX-04), §3.1, §6.5, §15.1, §16.1, §17.1, §19.1
 - **Invariants:** I-01, I-13
@@ -31,8 +32,17 @@ Forces from the blueprint:
 - Quoted history stays collapsed and outside the editable area regardless of the library.
 - Drafts flow through the draft/send protocol of [ADR-0006](0006-canonical-ids-threading-sync-protocol.md)
   (encrypted local draft offline, provider draft online).
-- **Open:** the selected library, its license verification and any integration constraints are recorded here after G-04
-  ([open items](../reference/open-items.md)).
+- **Selected (G-04, P1.07): Lexical** (0.53.0 pinned for the spike; MIT, 15 packages, 80 KB gzip as its own chunk), vanilla
+  core in `apps/client/src/composer` (the React binding is optional, decided in P6). TipTap is **not** selected.
+- **Integration constraints** (from the bake-off, [G-04 composer](../benchmarks/g04-composer.md)):
+  - Quoted history is never part of the editable document — for reply, reply-all and forward. With 863 KB of history
+    inside the editor both candidates missed the 30 ms budget on Chromium (33–50 ms medians).
+  - Paste goes through the composer paste policy before Lexical parses it: CSS formatting mapped to elements, then
+    the allowlist (DOMPurify), links only `http(s)`/`mailto`/`#`, remote images dropped, pasted raster `data:` images
+    turned into inline parts referenced by `cid:`. Lexical's defaults alone render pasted remote images.
+  - Outgoing HTML gives every block without `dir` a `dir="auto"` (Lexical exports `dir` only when set explicitly).
+  - Inline images are a custom node that keeps `cid:` in the document and shows the resolved part.
+  - Lexical is pre-1.0: the version stays pinned exactly, and an upgrade reruns the G-04 checks.
 
 ### Pending evidence (G-04)
 
@@ -42,13 +52,23 @@ Forces from the blueprint:
   large-paste tests, RTL and inline-image behavior on all surfaces, plus license/size/security review of the library;
   results in `docs/benchmarks/` and this ADR.
 - **Fallback (blueprint):** alternative editor library (Lexical is the named alternative).
-- **Result:** Not yet run.
+- **Result (verdict, P1.07, 2026-12-08):** **TipTap fail → fallback Lexical, pass** on Chromium 156, Firefox 161,
+  WebKitGTK 2.52 and Electron 45, plus trusted keystrokes and IME (Japanese, Korean, Chinese, cancel) over CDP on
+  Chromium. Both passed paste hygiene (with the paste policy: 0 violations, 0 requests, formatting kept), RTL and
+  `cid:` images; Lexical only after the `dir` export fix above. Typing with the 863 KB history outside the editor
+  (the design): medians within 30 ms for both on every engine; p95 above 30 ms in single runs under host load
+  (Lexical up to 41 ms over CDP, 144 ms in one WebKitGTK run). With the history inside the document TipTap needed
+  1.1–1.7 s per key in WebKitGTK (3/3 runs), Lexical 17–63 ms — a forward or pasted long document would make TipTap
+  unusable on WebKit (iOS, macOS Safari). iOS (WKWebView) **pending MV-01**; Android WebView not run (no device on
+  the build host). Numbers, environment and commands: [G-04 composer](../benchmarks/g04-composer.md).
 
 ## Alternatives
 
-- **TipTap (ProseMirror-based)** — first candidate, pending G-04.
-- **Lexical** — named alternative and the G-04 fallback.
-- **No decision yet (status quo)** — compose cannot be finalized beyond a basic version until G-04 resolves.
+- **TipTap (ProseMirror-based)** — first candidate; rejected by G-04: every functional check passed and the export
+  of text direction works out of the box, but typing in a large document took 1.1–1.7 s per key on WebKitGTK and its
+  chunk is 1.5× Lexical's (121 vs 80 KB gzip).
+- **Lexical** — named alternative and the G-04 fallback; selected.
+- **No decision yet (status quo)** — rejected: G-04 answered it.
 
 ## Consequences
 
@@ -62,5 +82,6 @@ Forces from the blueprint:
   regression; run on every surface.
 - Acceptance tests ([acceptance matrix](../quality/acceptance-matrix.md)): **E01** (compose and send on all six surfaces),
   **E19** (typing-latency budget measured reproducibly).
-- License audit gate (I-13; wired in Foundation, TODO P4) checks the selected library.
+- License audit gate (I-13; wired in Foundation, TODO P4) checks the selected library. The spike's license review
+  (`spikes/G-01/scripts/g04-composer-units.mjs`) found MIT for all 15 Lexical and all 43 TipTap packages.
 - Phase wiring (TODO): G-04 spike in P1; basic compose in P6; full compose in P12; E01/E19 in P17.

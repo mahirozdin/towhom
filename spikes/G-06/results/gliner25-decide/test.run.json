@@ -1,0 +1,29 @@
+{
+ "candidate": "gliner25-decide",
+ "corpus": "g06-corpus-1",
+ "cpu_threads": 6,
+ "date": "2026-12-08",
+ "device": "cpu",
+ "dtype": "float32",
+ "machine": "x86_64",
+ "messages": 364,
+ "mode": "zero-shot, no tuning",
+ "python": "3.14.4",
+ "question_set": "g06-questions-1",
+ "repo": "fastino/GLiNER2.5-Decide",
+ "revision": "9d1bfb848cd16d93ee56ccbc59cd92bf0f284d90",
+ "runtime": {
+  "gliner2": "2.2.0",
+  "jevk5": "0.3.3",
+  "laya": "0.5.13",
+  "torch": "2.15.0+cpu",
+  "transformers": "5.27.0"
+ },
+ "seconds_per_message": 9.747,
+ "split": "test",
+ "throughput_note": "incidental, batch of 8 on the Ubuntu dev machine; not the P2.07 latency benchmark",
+ "wall_seconds": 3548.0,
+ "weights_sha256": {
+  "model.safetensors": "40a5a23ff860dc3dff426cecd1048cacdd29c648c96db209dad818e9686dc997"
+ }
+}

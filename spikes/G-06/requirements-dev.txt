@@ -1,0 +1,7 @@
+# Test runner only (never shipped). Licenses: pytest MIT, pluggy MIT, iniconfig MIT,
+# packaging Apache-2.0 OR BSD-2-Clause, pygments BSD-2-Clause.
+pytest==8.4.2
+pluggy==1.7.0
+iniconfig==2.3.1
+packaging==26.4
+pygments==2.21.0

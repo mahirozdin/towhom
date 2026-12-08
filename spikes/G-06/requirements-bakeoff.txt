@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# P2.06 zero-shot bake-off runtime (spike only, never shipped). CPU torch wheel from the PyTorch CPU index.
+# Licenses: torch BSD-3-Clause (+ bundled permissive), transformers Apache-2.0, gliner2 Apache-2.0,
+# laya Apache-2.0, vegaml Apache-2.0 (laya dependency; its LLM-reader engine is not used), jevk5 Apache-2.0.
+--index-url https://pypi.org/simple
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch==2.15.0+cpu
+gliner2[local]==2.2.0
+laya==0.5.13
+jevk5[lite] @ git+https://github.com/allebee/jevk5@v0.3.3

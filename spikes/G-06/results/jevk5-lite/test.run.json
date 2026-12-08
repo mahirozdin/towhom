@@ -1,0 +1,30 @@
+{
+ "candidate": "jevk5-lite",
+ "corpus": "g06-corpus-1",
+ "cpu_threads": 6,
+ "date": "2026-12-08",
+ "device": "cpu",
+ "dtype": "float32",
+ "machine": "x86_64",
+ "messages": 364,
+ "mode": "zero-shot, no tuning",
+ "python": "3.14.4",
+ "question_set": "g06-questions-1",
+ "repo": "alibiserikbay/JevK5-Lite",
+ "revision": "315ee211f828a899161477c534cea23e84ba3568",
+ "runtime": {
+  "gliner2": "2.2.0",
+  "jevk5": "0.3.3",
+  "laya": "0.5.13",
+  "torch": "2.15.0+cpu",
+  "transformers": "5.27.0"
+ },
+ "seconds_per_message": 6.3,
+ "split": "test",
+ "throughput_note": "incidental, batch of 8 on the Ubuntu dev machine; not the P2.07 latency benchmark",
+ "wall_seconds": 2293.2,
+ "weights_sha256": {
+  "model.safetensors": "152b56535b93874f3404ce421c86c88e0e064b4f321a7e41c709357843f714de",
+  "scorer.safetensors": "1ca3c4f5f2e88b87a9951055f567fd9e64258e027d0ecd5d9b375e49399ee98d"
+ }
+}

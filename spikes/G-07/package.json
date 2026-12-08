@@ -1,0 +1,10 @@
+{
+  "name": "towhom-spike-g07",
+  "version": "0.0.0",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "description": "G-07 feasibility spike: Web Push from Rust (VAPID + aes128gcm, opaque wake-up) to Chromium and Firefox.",
+  "scripts": {
+    "test": "bash scripts/test.sh"
+  }
+}

@@ -1,0 +1,22 @@
+[package]
+name = "towhom-spike-g07"
+version = "0.0.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+description = "G-07 feasibility spike: Web Push (VAPID RFC 8292 + aes128gcm RFC 8291) from Rust with an opaque wake-up payload."
+
+# Standalone: the spike is not part of the future backend workspace.
+[workspace]
+
+# All MIT OR Apache-2.0 (RustCrypto, rustls with ring, ureq); no aws-lc-rs and no webpki-roots (CDLA) build.
+[dependencies]
+aes-gcm = "0.10"
+base64 = "0.22"
+hkdf = "0.12"
+p256 = { version = "0.13", default-features = false, features = ["arithmetic", "ecdh", "ecdsa", "std"] }
+rand_core = { version = "0.6", features = ["getrandom"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde_json = "1"
+sha2 = "0.10"
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "platform-verifier"] }

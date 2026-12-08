@@ -1,0 +1,10 @@
+{
+  "appId": "app.towhom.spike.g01",
+  "appName": "ToWhom G-01",
+  "webDir": "dist",
+  "loggingBehavior": "debug",
+  "android": {
+    "allowMixedContent": false,
+    "webContentsDebuggingEnabled": true
+  }
+}

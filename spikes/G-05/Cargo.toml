@@ -1,0 +1,21 @@
+[package]
+name = "towhom-spike-g05"
+version = "0.0.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+description = "G-05 feasibility spike: provider engine against the Stalwart reference server (IMAP/SMTP + JMAP)."
+
+# Standalone: the spike is not part of the future backend workspace.
+[workspace]
+
+[dependencies]
+base64 = "0.23"
+serde_json = "1"
+ureq = { version = "3", default-features = false }
+
+# Connection-scale probe only (tests/connection_scale.rs): an async TLS idle holder shaped like the engine's.
+[dev-dependencies]
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tokio = { version = "1", default-features = false, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }

@@ -60,6 +60,21 @@ correctness across providers is a High risk ([risks](../reference/risks.md)).
 - Exactly-once delivery cannot be guaranteed for SMTP; ambiguous outcomes are surfaced and reconciled.
 - UIDVALIDITY changes cause scoped re-maps; low-confidence thread matches are shown as uncertain.
 - Latency is provider-dependent and shown honestly; the protocol relies on dedupe at every hop ([ADR-0007](0007-postgres-jobs-outbox-leasing.md)).
+- **Evidence (G-05, P2.02, Stalwart v1.2.4 — [G-05 provider engine](../benchmarks/g05-provider-engine.md)):** a
+  re-created mailbox gets a new UIDVALIDITY and restarts UIDs at 1 (the full canonical key is required); QRESYNC
+  with a stale UIDVALIDITY returns no incremental data, so the engine checks UIDVALIDITY itself before trusting a
+  resync. A dropped reply after `<CRLF>.<CRLF>` left the message delivered (blind retry would duplicate it), and a
+  cut before the marker left nothing — the client cannot tell them apart, so the engine owns the DATA boundary and
+  classifies everything after the marker as `ambiguous_submission`. Reconcile needs a header-fetch Message-ID lookup
+  (Stalwart's `SEARCH HEADER Message-ID` finds nothing) and a "saves submissions to Sent" provider capability: where
+  it is false (Stalwart) the engine appends to Sent after a definite `250`, and an ambiguous submission ends in
+  `UNKNOWN_OUTCOME` for the user, never an automatic resend.
+- **Evidence (G-05, P2.03, Stalwart v1.2.4 — [G-05 provider engine](../benchmarks/g05-provider-engine.md#jmap-probes-stalwart-v124)):**
+  `Email/changes` pages with `maxChanges`/`hasMoreChanges` and omits an id created and destroyed inside one window; a
+  state the server never issued gives `cannotCalculateChanges`, a malformed one `invalidArguments` — the JMAP cursor
+  treats any `*/changes` error as "full resync of that type". `ifInState` rejects a stale write as `stateMismatch` with
+  nothing applied, so desired-state commands re-read and retry. EventSource pushes a `StateChange` whose state is a
+  valid `sinceState`; no initial event on connect, ping clamped to ≥ 30 s. Push is a hint, the cursor is the truth.
 
 ## Enforcement
 
