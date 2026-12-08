@@ -51,7 +51,10 @@ Detail: [client architecture](../architecture/client.md#principle), [technology 
 - **Fallback (blueprint):** performance work within the single codebase; ADR + owner decision before any native code.
 - **Related gate:** the Capacitor choice is also tied to G-09 (Capacitor apps acceptable to stores; fallback: additional
   native-capability integration via existing plugins) — see [implementation plan](../reference/implementation-plan.md).
-- **Result:** Not yet run.
+- **Result (2026-12-08, P1.01): one-build part — pass** for browser, Electron and Capacitor Android: the same
+  `vite build` output rendered unmodified on all three (same build id; Android web assets byte-identical to `dist/`;
+  Electron hardened, no native source committed). Pending: iOS and macOS runs (P1.03, MV-01) and the Android
+  scroll/start-up budgets (P1.02). Setup and numbers: [G-01 shell spike](../benchmarks/g01-shell-spike.md).
 
 ## Alternatives
 

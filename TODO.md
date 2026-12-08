@@ -94,13 +94,13 @@ P1 and P2 can run in parallel.
 ## P1 — Feasibility: client (G-01…G-04)
 
 - **ID:** P1
-- **Durum:** NOT_STARTED
+- **Durum:** IN_PROGRESS
 - **Bağımlılık:** P0
 - **Amaç:** G-01…G-04 answered with measured evidence; fallback applied where a gate fails.
 - **Blueprint:** P0 Feasibility · docs: [client](docs/architecture/client.md), [ADR-0002](docs/adr/0002-local-store.md)
 
 ### Alt işler
-- [ ] **P1.01 — G-01 one-build shell spike.** `spikes/G-01/`: one Vite/React build unmodified in browser, Electron, Capacitor Android emulator; launch script per shell.
+- [x] **P1.01 — G-01 one-build shell spike.** `spikes/G-01/`: one Vite/React build unmodified in browser, Electron, Capacitor Android emulator; launch script per shell.
 - [ ] **P1.02 — G-01 mobile scroll and start-up.** 100k-row list in Android WebView: frame ≤16.7 ms, warm start ≤800 ms [TARGET]; setup + numbers in `docs/benchmarks/`.
 - [ ] **P1.03 — G-01/G-02 Apple run kit.** Script + checklist for iOS (WKWebView) and macOS (Electron) runs on the owner's Mac mini; add MV-01; results feed ADR-0001/0002.
 - [ ] **P1.04 — G-02 SQLite WASM + FTS5 + OPFS.** Worker store on Chromium, Firefox, WebKit, Electron, Android WebView: persistence, quota, eviction, 100k-row timings.

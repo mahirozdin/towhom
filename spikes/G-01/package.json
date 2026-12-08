@@ -1,0 +1,31 @@
+{
+  "name": "towhom-spike-g01",
+  "version": "0.0.0",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "description": "G-01 feasibility spike: one Vite/React build, unmodified, in browser, Electron and Capacitor (Android).",
+  "type": "module",
+  "main": "electron/main.cjs",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "build": "vite build",
+    "test": "bash scripts/test.sh",
+    "launch:browser": "bash scripts/launch-browser.sh",
+    "launch:electron": "bash scripts/launch-electron.sh",
+    "launch:android": "bash scripts/launch-android.sh"
+  },
+  "dependencies": {
+    "@capacitor/android": "9.1.1",
+    "@capacitor/core": "9.1.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "9.1.1",
+    "@vitejs/plugin-react": "6.3.1",
+    "electron": "45.6.1",
+    "vite": "8.4.1"
+  }
+}
