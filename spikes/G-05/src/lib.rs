@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! G-05 spike helpers: just enough IMAP (RFC 9051/3501) and JMAP (RFC 8620/8621) to prove the pinned
-//! toolchain logs in to the Stalwart reference server. Spike code, not the backend provider engine:
-//! crate selection for the real engine is P2.02 (G-05 crate audit).
+//! G-05 spike helpers: just enough IMAP (RFC 9051/3501 + CONDSTORE/QRESYNC, IDLE, MOVE, UIDPLUS), SMTP
+//! submission (RFC 6409/5321) and JMAP (RFC 8620/8621) to probe the Stalwart reference server. Spike code,
+//! not the backend provider engine: the crate audit for the real engine is in docs/benchmarks/g05-provider-engine.md.
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::time::Duration;
 
@@ -13,6 +13,7 @@ use std::time::Duration;
 #[derive(Debug, Clone)]
 pub struct Config {
     pub imap_addr: String,
+    pub smtp_addr: String,
     pub jmap_url: String,
     pub user: String,
     pub password: String,
@@ -23,8 +24,10 @@ impl Config {
         let var = |k: &str, d: &str| std::env::var(k).unwrap_or_else(|_| d.to_string());
         let imap_port = var("G05_IMAP_PORT", "31143");
         let http_port = var("G05_HTTP_PORT", "38080");
+        let smtp_port = var("G05_SMTP_PORT", "31587");
         Self {
             imap_addr: format!("127.0.0.1:{imap_port}"),
+            smtp_addr: format!("127.0.0.1:{smtp_port}"),
             jmap_url: format!("http://127.0.0.1:{http_port}"),
             user: var("G05_USER", "alice@towhom.test"),
             password: var("G05_PASSWORD", "towhom-g05-spike-alice"),
@@ -40,6 +43,18 @@ pub struct Selected {
     pub exists: u32,
     pub uid_validity: u32,
     pub uid_next: u32,
+    /// `HIGHESTMODSEQ` (CONDSTORE/QRESYNC); 0 when the server did not send it.
+    pub highest_modseq: u64,
+    /// Every untagged line of the SELECT response (VANISHED / FETCH lines of a QRESYNC select).
+    pub untagged: Vec<String>,
+}
+
+/// A completed command: the untagged lines and the tagged completion line (its response codes, e.g.
+/// `APPENDUID`, ride on the tagged line).
+#[derive(Debug, Clone)]
+pub struct Response {
+    pub untagged: Vec<String>,
+    pub tagged: String,
 }
 
 /// A minimal synchronous IMAP session over plain TCP (the spike server is loopback-only).
@@ -89,34 +104,78 @@ impl ImapSession {
         &self.greeting
     }
 
-    /// Sends one command; returns the untagged lines on a tagged OK, or the tagged line as the error.
-    fn command(&mut self, cmd: &str) -> Result<Vec<String>, String> {
+    fn next_tag(&mut self) -> String {
         self.tag += 1;
-        let tag = format!("s{}", self.tag);
-        self.writer
-            .write_all(format!("{tag} {cmd}\r\n").as_bytes())
-            .map_err(|e| e.to_string())?;
-        let mut untagged = Vec::new();
+        format!("s{}", self.tag)
+    }
+
+    fn send(&mut self, bytes: &[u8]) -> Result<(), String> {
+        self.writer.write_all(bytes).map_err(|e| e.to_string())
+    }
+
+    /// Reads one logical response line. A line ending in a literal announcement `{n}` (or `{n+}`) is followed
+    /// by exactly n raw bytes and then the rest of the line (RFC 9051 §4.3), so a literal holding CRLF never
+    /// splits the response. Bytes are decoded lossily: the spike only inspects ASCII structure.
+    fn read_line(&mut self) -> Result<String, String> {
+        let mut out: Vec<u8> = Vec::new();
         loop {
-            let mut line = String::new();
-            if self
+            let mut chunk = Vec::new();
+            let n = self
                 .reader
-                .read_line(&mut line)
-                .map_err(|e| e.to_string())?
-                == 0
-            {
+                .read_until(b'\n', &mut chunk)
+                .map_err(|e| e.to_string())?;
+            if n == 0 {
                 return Err("connection closed".into());
             }
-            let line = line.trim_end().to_string();
-            if let Some(rest) = line.strip_prefix(&format!("{tag} ")) {
+            while matches!(chunk.last(), Some(b'\n' | b'\r')) {
+                chunk.pop();
+            }
+            let literal = literal_len(&chunk);
+            out.extend_from_slice(&chunk);
+            match literal {
+                Some(len) => {
+                    let mut lit = vec![0u8; len];
+                    self.reader
+                        .read_exact(&mut lit)
+                        .map_err(|e| format!("literal: {e}"))?;
+                    out.extend_from_slice(b"\r\n");
+                    out.extend_from_slice(&lit);
+                }
+                None => return Ok(String::from_utf8_lossy(&out).into_owned()),
+            }
+        }
+    }
+
+    /// Reads until the tagged completion of `tag`; a tagged OK is `Ok`, NO/BAD is `Err(tagged line)`.
+    fn finish(&mut self, tag: &str) -> Result<Response, String> {
+        let prefix = format!("{tag} ");
+        let mut untagged = Vec::new();
+        loop {
+            let line = self.read_line()?;
+            if let Some(rest) = line.strip_prefix(&prefix) {
                 return if rest.starts_with("OK") {
-                    Ok(untagged)
+                    Ok(Response {
+                        untagged,
+                        tagged: line,
+                    })
                 } else {
                     Err(line)
                 };
             }
             untagged.push(line);
         }
+    }
+
+    /// Sends one command line and waits for its tagged completion.
+    pub fn run(&mut self, cmd: &str) -> Result<Response, String> {
+        let tag = self.next_tag();
+        self.send(format!("{tag} {cmd}\r\n").as_bytes())?;
+        self.finish(&tag)
+    }
+
+    /// Sends one command; returns the untagged lines on a tagged OK, or the tagged line as the error.
+    fn command(&mut self, cmd: &str) -> Result<Vec<String>, String> {
+        self.run(cmd).map(|r| r.untagged)
     }
 
     pub fn capability(&mut self) -> Result<Vec<String>, String> {
@@ -134,7 +193,21 @@ impl ImapSession {
     }
 
     pub fn select(&mut self, mailbox: &str) -> Result<Selected, String> {
-        let lines = self.command(&format!("SELECT {}", quote(mailbox)))?;
+        self.select_with(mailbox, "")
+    }
+
+    /// `SELECT mailbox (QRESYNC (uidvalidity modseq))` (RFC 7162 §3.2.5); needs `ENABLE QRESYNC` first.
+    pub fn select_qresync(
+        &mut self,
+        mailbox: &str,
+        uid_validity: u32,
+        modseq: u64,
+    ) -> Result<Selected, String> {
+        self.select_with(mailbox, &format!(" (QRESYNC ({uid_validity} {modseq}))"))
+    }
+
+    fn select_with(&mut self, mailbox: &str, params: &str) -> Result<Selected, String> {
+        let lines = self.command(&format!("SELECT {}{params}", quote(mailbox)))?;
         let mut sel = Selected::default();
         for l in &lines {
             if let Some(n) = l.strip_prefix("* ").and_then(|r| r.strip_suffix(" EXISTS")) {
@@ -146,8 +219,159 @@ impl ImapSession {
             if let Some(v) = code_value(l, "UIDNEXT") {
                 sel.uid_next = v;
             }
+            if let Some(v) = code_value(l, "HIGHESTMODSEQ") {
+                sel.highest_modseq = v;
+            }
         }
+        sel.untagged = lines;
         Ok(sel)
+    }
+
+    /// `ENABLE <cap>` (RFC 5161); returns the capabilities the server reports as enabled.
+    pub fn enable(&mut self, cap: &str) -> Result<Vec<String>, String> {
+        let lines = self.command(&format!("ENABLE {cap}"))?;
+        Ok(lines
+            .iter()
+            .filter_map(|l| l.strip_prefix("* ENABLED"))
+            .flat_map(|l| l.split_whitespace().map(str::to_string))
+            .collect())
+    }
+
+    pub fn create(&mut self, mailbox: &str) -> Result<(), String> {
+        self.command(&format!("CREATE {}", quote(mailbox)))
+            .map(|_| ())
+    }
+
+    pub fn delete(&mut self, mailbox: &str) -> Result<(), String> {
+        self.command(&format!("DELETE {}", quote(mailbox)))
+            .map(|_| ())
+    }
+
+    /// `APPEND mailbox (flags) {n}` with a synchronizing literal; returns `(uidvalidity, uid)` from the
+    /// UIDPLUS `APPENDUID` response code (RFC 4315), or an error if the server does not send it.
+    pub fn append(
+        &mut self,
+        mailbox: &str,
+        flags: &str,
+        message: &[u8],
+    ) -> Result<(u32, u32), String> {
+        let tag = self.next_tag();
+        self.send(
+            format!(
+                "{tag} APPEND {} ({flags}) {{{}}}\r\n",
+                quote(mailbox),
+                message.len()
+            )
+            .as_bytes(),
+        )?;
+        let cont = self.read_line()?;
+        if !cont.starts_with('+') {
+            return Err(cont);
+        }
+        self.send(message)?;
+        self.send(b"\r\n")?;
+        let resp = self.finish(&tag)?;
+        let v = code_tokens(&resp.tagged, "APPENDUID")
+            .ok_or_else(|| format!("no APPENDUID: {}", resp.tagged))?;
+        match v.as_slice() {
+            [uv, uid] => Ok((
+                uv.parse().map_err(|_| resp.tagged.clone())?,
+                uid.parse().map_err(|_| resp.tagged.clone())?,
+            )),
+            _ => Err(format!("bad APPENDUID: {}", resp.tagged)),
+        }
+    }
+
+    /// `UID SEARCH <criteria>`; returns the UIDs of the `* SEARCH` response.
+    pub fn uid_search(&mut self, criteria: &str) -> Result<Vec<u32>, String> {
+        let lines = self.command(&format!("UID SEARCH {criteria}"))?;
+        Ok(lines
+            .iter()
+            .filter_map(|l| l.strip_prefix("* SEARCH"))
+            .flat_map(|l| l.split_whitespace().filter_map(|n| n.parse().ok()))
+            .collect())
+    }
+
+    /// UIDs in the selected mailbox whose `Message-ID` header equals `message_id` (with angle brackets),
+    /// found by fetching the header field of every message. Used for send reconciliation instead of
+    /// `UID SEARCH HEADER Message-ID`, which Stalwart v1.2.4 answers with no matches (see the G-05 report).
+    pub fn uids_with_message_id(&mut self, message_id: &str) -> Result<Vec<u32>, String> {
+        let all = self.uid_search("ALL")?;
+        if all.is_empty() {
+            return Ok(Vec::new());
+        }
+        let set = all.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
+        let resp = self.run(&format!(
+            "UID FETCH {set} (UID BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])"
+        ))?;
+        Ok(resp
+            .untagged
+            .iter()
+            .filter(|l| l.contains(" FETCH ("))
+            .filter_map(|l| {
+                let uid: u32 = l[l.find("UID ")? + 4..]
+                    .split(|c: char| !c.is_ascii_digit())
+                    .next()?
+                    .parse()
+                    .ok()?;
+                (header_value(l, "Message-ID")? == message_id).then_some(uid)
+            })
+            .collect())
+    }
+
+    /// `IDLE` (RFC 2177): sends the command and waits for the continuation; returns the tag for [`Self::idle_done`].
+    pub fn idle_start(&mut self) -> Result<String, String> {
+        let tag = self.next_tag();
+        self.send(format!("{tag} IDLE\r\n").as_bytes())?;
+        let cont = self.read_line()?;
+        if cont.starts_with('+') {
+            Ok(tag)
+        } else {
+            Err(cont)
+        }
+    }
+
+    /// While idling, reads untagged lines until one satisfies `pred` or `timeout` passes.
+    pub fn idle_wait(
+        &mut self,
+        timeout: Duration,
+        pred: impl Fn(&str) -> bool,
+    ) -> Result<Vec<String>, String> {
+        let deadline = std::time::Instant::now() + timeout;
+        let mut seen = Vec::new();
+        let result = loop {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                break Err(format!(
+                    "no matching IDLE update within {timeout:?}: {seen:?}"
+                ));
+            }
+            self.reader
+                .get_ref()
+                .set_read_timeout(Some(left))
+                .map_err(|e| e.to_string())?;
+            match self.read_line() {
+                Ok(line) => {
+                    let hit = pred(&line);
+                    seen.push(line);
+                    if hit {
+                        break Ok(seen);
+                    }
+                }
+                Err(e) => break Err(format!("{e} after {seen:?}")),
+            }
+        };
+        self.reader
+            .get_ref()
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .map_err(|e| e.to_string())?;
+        result
+    }
+
+    /// Ends IDLE with `DONE` and waits for the tagged completion.
+    pub fn idle_done(&mut self, tag: &str) -> Result<Response, String> {
+        self.send(b"DONE\r\n")?;
+        self.finish(tag)
     }
 
     pub fn logout(&mut self) -> Result<(), String> {
@@ -155,11 +379,324 @@ impl ImapSession {
     }
 }
 
-/// Reads `[NAME <u32>]` from a response line, e.g. `* OK [UIDVALIDITY 42] …`.
-fn code_value(line: &str, name: &str) -> Option<u32> {
+/// Reads `[NAME <number>]` from a response line, e.g. `* OK [UIDVALIDITY 42] …`.
+fn code_value<T: std::str::FromStr>(line: &str, name: &str) -> Option<T> {
+    match code_tokens(line, name)?.as_slice() {
+        [v] => v.parse().ok(),
+        _ => None,
+    }
+}
+
+/// Reads the arguments of a response code `[NAME a b c]` as tokens, e.g. `[COPYUID 7 3 9]` → `["7","3","9"]`.
+pub fn code_tokens(line: &str, name: &str) -> Option<Vec<String>> {
     let start = line.find(&format!("[{name} "))? + name.len() + 2;
     let end = start + line[start..].find(']')?;
-    line[start..end].trim().parse().ok()
+    Some(
+        line[start..end]
+            .split_whitespace()
+            .map(str::to_string)
+            .collect(),
+    )
+}
+
+/// The unfolded value of the first `name:` header field in `raw` (case-insensitive name), trimmed.
+pub fn header_value(raw: &str, name: &str) -> Option<String> {
+    let lines: Vec<&str> = raw.split("\r\n").collect();
+    let prefix = format!("{}:", name.to_ascii_lowercase());
+    let start = lines
+        .iter()
+        .position(|l| l.to_ascii_lowercase().starts_with(&prefix))?;
+    let mut value = lines[start][prefix.len()..].to_string();
+    for cont in &lines[start + 1..] {
+        if cont.starts_with(' ') || cont.starts_with('\t') {
+            value.push(' ');
+            value.push_str(cont.trim_start());
+        } else {
+            break;
+        }
+    }
+    Some(value.trim().to_string())
+}
+
+/// `Some(n)` when a response line ends in a literal announcement `{n}` / `{n+}` (RFC 9051 §4.3, RFC 7888).
+fn literal_len(line: &[u8]) -> Option<usize> {
+    let s = std::str::from_utf8(line).ok()?;
+    let body = s.strip_suffix('}')?;
+    let open = body.rfind('{')?;
+    let digits = body[open + 1..]
+        .strip_suffix('+')
+        .unwrap_or(&body[open + 1..]);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok()
+}
+
+/// Expands an IMAP sequence set (`3`, `2:4`, `1,5:6`) into numbers; `*` is not supported (spike inputs only).
+pub fn sequence_set(set: &str) -> Vec<u32> {
+    let mut out = Vec::new();
+    for part in set.split(',') {
+        match part.split_once(':') {
+            Some((a, b)) => {
+                if let (Ok(a), Ok(b)) = (a.parse::<u32>(), b.parse::<u32>()) {
+                    out.extend(a.min(b)..=a.max(b));
+                }
+            }
+            None => out.extend(part.parse::<u32>().ok()),
+        }
+    }
+    out
+}
+
+// ───────────────────────────── SMTP ─────────────────────────────
+
+/// Why a submission did not end with a final positive reply. The split is what the send state machine needs
+/// (ADR-0006): `Rejected` and `NotSent` are definite (the message was not taken), `Ambiguous` is not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SubmitError {
+    /// The server answered with a negative reply (4xx/5xx): it did not take the message.
+    Rejected { code: u16, text: String },
+    /// The connection failed before the end-of-data marker was written: the server cannot have the message
+    /// (it never saw `<CRLF>.<CRLF>`), so a retry is safe.
+    NotSent(String),
+    /// The end-of-data marker was written but no final reply arrived. The server may or may not have queued
+    /// the message: reconcile by Message-ID, never blind-retry (`ambiguous_submission`).
+    Ambiguous(String),
+}
+
+/// Dot-stuffs a message for the SMTP DATA phase (RFC 5321 §4.5.2) and normalises the end to CRLF.
+/// Returns the bytes to send *before* the end-of-data marker `.\r\n`.
+pub fn dot_stuff(message: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(message.len() + 8);
+    let mut at_line_start = true;
+    for &b in message {
+        if at_line_start && b == b'.' {
+            out.push(b'.');
+        }
+        out.push(b);
+        at_line_start = b == b'\n';
+    }
+    if !out.ends_with(b"\r\n") {
+        out.extend_from_slice(b"\r\n");
+    }
+    out
+}
+
+struct Smtp {
+    reader: BufReader<TcpStream>,
+    writer: TcpStream,
+}
+
+impl Smtp {
+    /// Reads one (possibly multi-line) reply; `Err` is a transport failure (closed, timeout, garbage).
+    fn reply(&mut self) -> Result<(u16, String), String> {
+        let mut text = String::new();
+        loop {
+            let mut line = String::new();
+            let n = self
+                .reader
+                .read_line(&mut line)
+                .map_err(|e| e.to_string())?;
+            if n == 0 {
+                return Err("connection closed without a reply".into());
+            }
+            let line = line.trim_end();
+            let code: u16 = line
+                .get(..3)
+                .and_then(|c| c.parse().ok())
+                .ok_or_else(|| format!("malformed reply: {line}"))?;
+            text.push_str(line.get(4..).unwrap_or(""));
+            if line.as_bytes().get(3) != Some(&b'-') {
+                return Ok((code, text));
+            }
+            text.push('\n');
+        }
+    }
+
+    fn send(&mut self, bytes: &[u8]) -> Result<(), String> {
+        self.writer.write_all(bytes).map_err(|e| e.to_string())
+    }
+
+    /// Sends a command and requires a reply in `ok` (e.g. 2xx); before end-of-data every failure is definite.
+    fn step(
+        &mut self,
+        cmd: &str,
+        ok: std::ops::RangeInclusive<u16>,
+    ) -> Result<String, SubmitError> {
+        self.send(format!("{cmd}\r\n").as_bytes())
+            .map_err(SubmitError::NotSent)?;
+        let (code, text) = self.reply().map_err(SubmitError::NotSent)?;
+        if ok.contains(&code) {
+            Ok(text)
+        } else {
+            Err(SubmitError::Rejected { code, text })
+        }
+    }
+}
+
+/// Submits one message over plain SMTP with AUTH PLAIN (spike: loopback only, no TLS — the product is
+/// TLS-only, ADR-0009). Returns the final `250` reply text. Failure classification follows [`SubmitError`]:
+/// everything up to and including writing the message body is definite; once the end-of-data marker is
+/// written, a missing reply is `Ambiguous`.
+pub fn smtp_submit(
+    addr: &str,
+    user: &str,
+    password: &str,
+    from: &str,
+    rcpts: &[&str],
+    message: &[u8],
+) -> Result<String, SubmitError> {
+    let stream = TcpStream::connect(addr)
+        .map_err(|e| SubmitError::NotSent(format!("connect {addr}: {e}")))?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .map_err(|e| SubmitError::NotSent(e.to_string()))?;
+    let writer = stream
+        .try_clone()
+        .map_err(|e| SubmitError::NotSent(e.to_string()))?;
+    let mut s = Smtp {
+        reader: BufReader::new(stream),
+        writer,
+    };
+    let (code, text) = s.reply().map_err(SubmitError::NotSent)?;
+    if code != 220 {
+        return Err(SubmitError::Rejected { code, text });
+    }
+    s.step("EHLO spike.towhom.test", 250..=250)?;
+    let token = STANDARD.encode(format!("\0{user}\0{password}"));
+    s.step(&format!("AUTH PLAIN {token}"), 235..=235)?;
+    s.step(&format!("MAIL FROM:<{from}>"), 250..=250)?;
+    for r in rcpts {
+        s.step(&format!("RCPT TO:<{r}>"), 250..=251)?;
+    }
+    s.step("DATA", 354..=354)?;
+    s.send(&dot_stuff(message)).map_err(SubmitError::NotSent)?;
+    // From here on the server may have the complete message: no reply means "unknown", not "failed".
+    s.send(b".\r\n").map_err(SubmitError::Ambiguous)?;
+    let (code, text) = s.reply().map_err(SubmitError::Ambiguous)?;
+    if code != 250 {
+        return Err(SubmitError::Rejected { code, text });
+    }
+    let _ = s.send(b"QUIT\r\n");
+    Ok(text)
+}
+
+/// Fault injected by [`FaultProxy`] into one SMTP connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fault {
+    /// Forward the whole message including `<CRLF>.<CRLF>`, then swallow the server's final reply and close
+    /// the client side: the server has queued the message, the client never hears about it.
+    DropFinalReply,
+    /// Forward the body but not the end-of-data marker, then close both sides: the server never completes
+    /// the transaction, the client (which did write the marker) cannot tell this apart from `DropFinalReply`.
+    CutBeforeEndOfData,
+}
+
+/// A one-connection TCP proxy in front of the SMTP server that injects a [`Fault`] at the end of DATA.
+pub struct FaultProxy {
+    pub addr: String,
+    handle: std::thread::JoinHandle<Vec<u8>>,
+}
+
+impl FaultProxy {
+    pub fn start(upstream: &str, fault: Fault) -> Result<Self, String> {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+        let addr = listener
+            .local_addr()
+            .map_err(|e| e.to_string())?
+            .to_string();
+        let upstream = upstream.to_string();
+        let handle = std::thread::spawn(move || {
+            let Ok((mut client, _)) = listener.accept() else {
+                return Vec::new();
+            };
+            let Ok(mut server) = TcpStream::connect(&upstream) else {
+                return Vec::new();
+            };
+            let cut = Arc::new(AtomicBool::new(false));
+            // server → client: forward until the fault fires, then keep what the server said and close.
+            let s2c = {
+                let mut from = server.try_clone().expect("clone server");
+                let mut to = client.try_clone().expect("clone client");
+                let cut = cut.clone();
+                std::thread::spawn(move || {
+                    let mut swallowed = Vec::new();
+                    let mut buf = [0u8; 4096];
+                    loop {
+                        let n = match from.read(&mut buf) {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => n,
+                        };
+                        if cut.load(Ordering::SeqCst) {
+                            swallowed.extend_from_slice(&buf[..n]);
+                            if swallowed.ends_with(b"\r\n") {
+                                break;
+                            }
+                            continue;
+                        }
+                        if to.write_all(&buf[..n]).is_err() {
+                            break;
+                        }
+                    }
+                    let _ = to.shutdown(std::net::Shutdown::Both);
+                    let _ = from.shutdown(std::net::Shutdown::Both);
+                    swallowed
+                })
+            };
+            // client → server: watch for `DATA` and then `<CRLF>.<CRLF>`.
+            let mut seen: Vec<u8> = Vec::new();
+            let mut buf = [0u8; 4096];
+            loop {
+                let n = match client.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => n,
+                };
+                let before = seen.len();
+                seen.extend_from_slice(&buf[..n]);
+                let end = find(&seen, b"\r\nDATA\r\n")
+                    .and_then(|d| find(&seen[d + 8..], b"\r\n.\r\n").map(|e| d + 8 + e));
+                match (end, fault) {
+                    (Some(_), Fault::DropFinalReply) => {
+                        cut.store(true, Ordering::SeqCst);
+                        let _ = server.write_all(&buf[..n]);
+                        break;
+                    }
+                    (Some(e), Fault::CutBeforeEndOfData) => {
+                        // Forward up to and including the CRLF that ends the body, never the "." line.
+                        let keep = (e + 2).saturating_sub(before).min(n);
+                        let _ = server.write_all(&buf[..keep]);
+                        cut.store(true, Ordering::SeqCst);
+                        let _ = server.shutdown(std::net::Shutdown::Both);
+                        let _ = client.shutdown(std::net::Shutdown::Both);
+                        break;
+                    }
+                    (None, _) => {
+                        if server.write_all(&buf[..n]).is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+            if !cut.load(Ordering::SeqCst) {
+                // The client went away before the fault fired (e.g. a rejected command): end the relay too.
+                let _ = server.shutdown(std::net::Shutdown::Both);
+            }
+            s2c.join().unwrap_or_default()
+        });
+        Ok(Self { addr, handle })
+    }
+
+    /// Waits for the proxied connection to end; returns what the server said after the fault fired
+    /// (for `DropFinalReply`: the final reply the client never saw).
+    pub fn finish(self) -> Vec<u8> {
+        self.handle.join().unwrap_or_default()
+    }
+}
+
+fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    hay.windows(needle.len()).position(|w| w == needle)
 }
 
 // ───────────────────────────── JMAP ─────────────────────────────
@@ -328,12 +865,88 @@ mod tests {
     #[test]
     fn code_value_reads_response_codes() {
         assert_eq!(
-            code_value("* OK [UIDVALIDITY 2618861561] UIDs valid", "UIDVALIDITY"),
+            code_value::<u32>("* OK [UIDVALIDITY 2618861561] UIDs valid", "UIDVALIDITY"),
             Some(2618861561)
         );
-        assert_eq!(code_value("* OK [UIDNEXT 1] Next", "UIDNEXT"), Some(1));
-        assert_eq!(code_value("* OK [UIDNEXT x] Next", "UIDNEXT"), None);
-        assert_eq!(code_value("* OK no code", "UIDNEXT"), None);
-        assert_eq!(code_value("* OK [UIDNEXT 7", "UIDNEXT"), None);
+        assert_eq!(
+            code_value::<u32>("* OK [UIDNEXT 1] Next", "UIDNEXT"),
+            Some(1)
+        );
+        assert_eq!(code_value::<u32>("* OK [UIDNEXT x] Next", "UIDNEXT"), None);
+        assert_eq!(code_value::<u32>("* OK no code", "UIDNEXT"), None);
+        assert_eq!(code_value::<u32>("* OK [UIDNEXT 7", "UIDNEXT"), None);
+        // A 64-bit mod-sequence does not fit a u32.
+        assert_eq!(
+            code_value::<u64>(
+                "* OK [HIGHESTMODSEQ 90071992547409] Highest",
+                "HIGHESTMODSEQ"
+            ),
+            Some(90071992547409)
+        );
+        assert_eq!(
+            code_value::<u32>(
+                "* OK [HIGHESTMODSEQ 90071992547409] Highest",
+                "HIGHESTMODSEQ"
+            ),
+            None
+        );
+        // A multi-token code is not a single value.
+        assert_eq!(
+            code_value::<u32>("s1 OK [APPENDUID 7 3] done", "APPENDUID"),
+            None
+        );
+    }
+
+    #[test]
+    fn code_tokens_reads_multi_value_codes() {
+        assert_eq!(
+            code_tokens("* OK [COPYUID 1765 4:5 1,3] Moved", "COPYUID"),
+            Some(vec!["1765".into(), "4:5".into(), "1,3".into()])
+        );
+        assert_eq!(code_tokens("s9 OK [APPENDUID 7 3] done", "COPYUID"), None);
+    }
+
+    #[test]
+    fn literal_len_detects_announcements_only() {
+        assert_eq!(literal_len(b"* 1 FETCH (BODY[] {42}"), Some(42));
+        assert_eq!(literal_len(b"* 1 FETCH (BODY[] {7+}"), Some(7));
+        assert_eq!(literal_len(b"* 1 FETCH (BODY[] {0}"), Some(0));
+        assert_eq!(literal_len(b"* OK text {x}"), None);
+        assert_eq!(literal_len(b"* OK text {}"), None);
+        assert_eq!(literal_len(b"* OK no literal"), None);
+    }
+
+    #[test]
+    fn header_value_is_case_insensitive_and_unfolds() {
+        let raw = "* 1 FETCH (UID 4 BODY[HEADER.FIELDS (MESSAGE-ID)] {40}\r\nmessage-id:\r\n <a.b@towhom.test>\r\n\r\n)";
+        assert_eq!(
+            header_value(raw, "Message-ID").as_deref(),
+            Some("<a.b@towhom.test>")
+        );
+        assert_eq!(header_value("X-Message-ID: <x>\r\n", "Message-ID"), None);
+        assert_eq!(
+            header_value("Subject: a\r\n\tb\r\nTo: c", "subject").as_deref(),
+            Some("a b")
+        );
+    }
+
+    #[test]
+    fn sequence_set_expands_ranges() {
+        assert_eq!(sequence_set("3"), vec![3]);
+        assert_eq!(sequence_set("2:4"), vec![2, 3, 4]);
+        assert_eq!(sequence_set("5:4,9"), vec![4, 5, 9]);
+        assert_eq!(sequence_set(""), Vec::<u32>::new());
+    }
+
+    #[test]
+    fn dot_stuff_escapes_leading_dots_and_terminates() {
+        assert_eq!(
+            dot_stuff(b".a\r\nb\r\n.\r\n"),
+            b"..a\r\nb\r\n..\r\n".to_vec()
+        );
+        // A body ending without CRLF gets one, so the marker is always on its own line.
+        assert_eq!(dot_stuff(b"x"), b"x\r\n".to_vec());
+        assert_eq!(dot_stuff(b"a.b\r\n"), b"a.b\r\n".to_vec());
+        assert_eq!(dot_stuff(b""), b"\r\n".to_vec());
     }
 }

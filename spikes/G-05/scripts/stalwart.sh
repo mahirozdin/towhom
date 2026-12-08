@@ -4,6 +4,8 @@
 # Provisioning goes through Stalwart's own JMAP registry API (v1.x has no config file to template):
 #   1. bootstrap mode → x:Bootstrap/set (domain towhom.test, no ACME, no DKIM, stdout tracer) → restart
 #   2. spike account alice@towhom.test + plain IMAP listener on 143 (loopback-mapped) + plain-text auth → restart
+#   3. plain SMTP submission listener on 587 (loopback-mapped) + AUTH PLAIN/LOGIN off port 25 without TLS → restart
+#   4. disable the default per-sender-to-recipient message throttle (every probe mails the one spike account) → restart
 # Everything is synthetic and local (I-15); the recovery admin comes from compose.yaml.
 set -euo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -13,6 +15,7 @@ if [ -f .env ]; then set -a; . ./.env; set +a; fi
 
 HTTP_PORT=${G05_HTTP_PORT:-38080}
 IMAP_PORT=${G05_IMAP_PORT:-31143}
+SMTP_PORT=${G05_SMTP_PORT:-31587}
 BASE="http://127.0.0.1:$HTTP_PORT"
 ADMIN="admin:${G05_ADMIN_PASSWORD:-towhom-g05-spike-admin}"
 USER_NAME=alice
@@ -36,17 +39,17 @@ wait_http() {
   die "Stalwart HTTP did not come up on $BASE"
 }
 
-wait_imap() {
+wait_greeting() {  # $1 = port, $2 = expected greeting prefix, $3 = protocol name
   for _ in $(seq 1 60); do
-    if exec 3<>"/dev/tcp/127.0.0.1/$IMAP_PORT" 2>/dev/null; then
+    if exec 3<>"/dev/tcp/127.0.0.1/$1" 2>/dev/null; then
       local line=""
       IFS= read -r -t 5 line <&3 || true
       exec 3<&- 3>&-
-      [[ $line == "* OK"* ]] && return 0
+      [[ $line == "$2"* ]] && return 0
     fi
     sleep 1
   done
-  die "Stalwart IMAP did not greet on 127.0.0.1:$IMAP_PORT"
+  die "Stalwart $3 did not greet on 127.0.0.1:$1"
 }
 
 restart() { compose restart stalwart >/dev/null 2>&1 || die "docker compose restart failed"; wait_http; }
@@ -98,8 +101,29 @@ print(next(d["id"] for d in r if d["name"] == sys.argv[2]))
     restart
     user_ok || die "spike account cannot log in over JMAP after provisioning"
   fi
-  wait_imap
-  echo "stalwart: up (IMAP 127.0.0.1:$IMAP_PORT, JMAP $BASE, user $USER_NAME@$DOMAIN)"
+
+  # 3. Plain submission listener (587) and AUTH without TLS on every port but 25 (loopback-only spike).
+  if ! python3 -c 'import json,sys; sys.exit(0 if any(l["name"]=="submission" for l in json.loads(sys.argv[1])["methodResponses"][0][1]["list"]) else 1)' \
+      "$(jmap '[["x:NetworkListener/get",{"accountId":"x"},"0"]]')"; then
+    expect_ok "$(jmap '[["x:NetworkListener/set",{"accountId":"x","create":{"l1":{"name":"submission","bind":{"[::]:587":true},"protocol":"smtp","useTls":false,"implicitTls":false}}},"0"],["x:MtaStageAuth/set",{"accountId":"x","update":{"singleton":{"saslMechanisms":{"match":{"0":{"if":"local_port != 25","then":"[plain, login]"}},"else":"false"}}}},"1"]]')"
+    restart
+  fi
+  # 4. The default "sender address to recipient" throttle (25 messages/hour) would fail repeated test runs against
+  #    a kept-running server, since every probe mails alice@towhom.test. Off for the spike; the per-IP connection
+  #    throttle (5/s) stays on and the SMTP tests pace themselves under it.
+  local rcpt_throttle
+  rcpt_throttle=$(python3 -c '
+import json, sys
+r = json.loads(sys.argv[1])["methodResponses"][0][1]["list"]
+print(" ".join(t["id"] for t in r if t.get("key", {}).get("rcpt") and t.get("enable")))
+' "$(jmap '[["x:MtaInboundThrottle/get",{"accountId":"x"},"0"]]')")
+  for id in $rcpt_throttle; do
+    expect_ok "$(jmap "[[\"x:MtaInboundThrottle/set\",{\"accountId\":\"x\",\"update\":{\"$id\":{\"enable\":false}}},\"0\"]]")"
+  done
+  [ -n "$rcpt_throttle" ] && restart  # the registry change takes effect only after a restart
+  wait_greeting "$IMAP_PORT" "* OK" IMAP
+  wait_greeting "$SMTP_PORT" "220 " SMTP
+  echo "stalwart: up (IMAP 127.0.0.1:$IMAP_PORT, SMTP 127.0.0.1:$SMTP_PORT, JMAP $BASE, user $USER_NAME@$DOMAIN)"
 }
 
 case "${1:-}" in

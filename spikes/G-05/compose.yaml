@@ -19,3 +19,5 @@ services:
     ports:
       - "127.0.0.1:${G05_IMAP_PORT:-31143}:143"
       - "127.0.0.1:${G05_HTTP_PORT:-38080}:8080"
+      # Plain SMTP submission listener added by scripts/stalwart.sh (spike only; the product is TLS-only).
+      - "127.0.0.1:${G05_SMTP_PORT:-31587}:587"

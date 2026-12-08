@@ -52,9 +52,14 @@ Forces ([providers](../architecture/providers.md)):
 - **G-08 question:** Microsoft Entra registration live; Gmail app-password guided flow usability tested. **Fallback:**
   Microsoft presets postponed; improved guidance.
 - **Evidence required:** live contract-suite results per preset and the connection-scale measurement, in `docs/benchmarks/` and this ADR.
-- **Result:** Not yet run. Setup only (P2.01): pinned Rust 1.100.1 and Stalwart v1.2.4 in Docker log in over IMAP and
-  JMAP from `cargo test` ([spikes/G-05](../../spikes/G-05/README.md)); Stalwart advertises QRESYNC/CONDSTORE/IDLE/MOVE.
-  Live presets pending M05/M06 (P2.04).
+- **Result:** Partial. Setup (P2.01): pinned Rust 1.100.1 and Stalwart v1.2.4 in Docker log in over IMAP and
+  JMAP from `cargo test` ([spikes/G-05](../../spikes/G-05/README.md)). IMAP/SMTP against Stalwart (P2.02,
+  [G-05 provider engine](../benchmarks/g05-provider-engine.md)): APPEND/APPENDUID, UIDVALIDITY change on re-create,
+  QRESYNC resync (VANISHED + changed FETCH only), IDLE, MOVE/COPYUID pass; Stalwart quirks recorded (`SEARCH HEADER
+  Message-ID` finds nothing; SMTP submissions are not saved to Sent). Crate audit: all §5.4 candidates
+  MIT/Apache-2.0, 0 denied licenses in 300 resolved packages, 22 review-tier permissive licenses (Unicode-3.0,
+  CDLA-Permissive-2.0, 0BSD) for P3.05; `imap-codec` 2.x is alpha. JMAP and connection scale pending P2.03; live
+  presets pending M05/M06 (P2.04).
 
 ## Alternatives
 

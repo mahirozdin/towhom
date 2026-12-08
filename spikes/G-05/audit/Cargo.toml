@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# G-05 crate audit manifest: the blueprint §5.4 mail-protocol candidates (and lettre as the SMTP alternative)
+# with the features a TLS-only Tokio engine would use. Never built or linked into anything: it exists so that
+# `cargo metadata --locked` resolves the full dependency graph for scripts/crate_audit.py (license check).
+[package]
+name = "towhom-g05-crate-audit"
+version = "0.0.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+
+[workspace]
+
+[dependencies]
+# IMAP
+imap-next = "0.3"
+async-imap = { version = "0.12", default-features = false, features = ["runtime-tokio"] }
+# MIME parse / build
+mail-parser = "1"
+mail-builder = "2"
+# SMTP
+mail-send = "0.7"
+lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "builder", "tokio1", "tokio1-rustls", "aws-lc-rs", "webpki-roots"] }
+# JMAP
+jmap-client = "0.4"
