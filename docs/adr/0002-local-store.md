@@ -1,6 +1,7 @@
 # ADR-0002: Local store: SQLite WASM/OPFS, FTS tokenizer, encryption per surface
 
-- **Status:** Proposed — pending G-02
+- **Status:** Accepted — G-02 pass on web, Electron, Android; iOS pending MV-01
+- **Verdict date:** 2026-12-08 (P1.05)
 - **Date:** 2026-12-03
 - **Sources:** blueprint §6.4, §8.6, §6.2, §5.4, §9.5, §14.1, §19.1, §20.2
 - **Invariants:** I-01, I-02, I-10
@@ -40,8 +41,31 @@ Forces:
 - Local FTS5 covers normalized subject, body text and participants; local results first, with coverage stated.
 - Client schema (`accounts`, `folders`, `messages`, … `fts_messages`): [data model](../architecture/data-model.md).
   Detail: [local storage and offline](../architecture/client.md#local-storage-and-offline).
-- **Open:** FTS tokenizer choice, FTS index protection approach and key lifecycle per surface are decided from G-02 evidence
-  ([open items](../reference/open-items.md)).
+- **Tokenizer (decided P1.05 from G-02 evidence):** tokenization happens in TypeScript before FTS5 sees the text, so every
+  surface — and a native plugin fallback — tokenizes identically: NFC; Turkish `I`, `İ`, `ı` fold to `i` before lower-casing;
+  Latin combining diacritics are removed (`ş ğ ç ö ü` = `s g c o u`), other scripts' marks are kept (kana `ガ` ≠ `カ`); each
+  Han / Hiragana / Katakana / Hangul character is one token and a query word is matched as the phrase of its characters
+  (substring match of any length); other text splits at non-letters/digits. FTS5 receives the tokens space-joined with
+  `unicode61 remove_diacritics 0`. Folding is symmetric and deliberately recall-first (`sık` also finds `sik`). Prefix search is not
+  offered. No dictionary or model (I-02). Rejected: plain `unicode61` (with or without `remove_diacritics 2`) misses `kırmızı`↔`KIRMIZI`,
+  `ıstanbul`, `sik`↔`Sık` and any CJK word inside a run; `trigram` additionally misses every 1–2 character CJK/Hangul word.
+- **Encryption at rest incl. the FTS index (decided P1.05):** works on the official SQLite WASM build (no SQLCipher):
+  message text (sender, subject, body, later attachments) is one AES-GCM-256 blob per row with a random 96-bit IV and the
+  row id as additional data; ordering fields (date, flags) stay plain. The FTS5 table is contentless (`content=''`,
+  `contentless_delete=1`) and indexes only keyed hashes of the tokens (HMAC-SHA-256, 80 bits, hex); search hashes the query
+  tokens the same way and decrypts only the hits it shows. The database file holds no word in plain, folded or tokenized form;
+  the index still reveals token frequency and co-occurrence to someone holding the file — stated in the UI copy with the web caveat.
+  Purge = drop the keys (crypto-erase).
+- **Key lifecycle per surface (decided P1.05):** one pair of non-extractable WebCrypto keys (AES-GCM + HMAC) per local profile
+  (backend instance + organization), created on first sync, dropped on sign-out, wipe or "public computer" end. Baseline on every
+  surface: the keys as `CryptoKey` objects in IndexedDB (structured clone keeps them non-extractable). Electron: the key material is
+  generated in the main process, wrapped with `safeStorage` (Keychain / DPAPI / libsecret, kwallet) and imported into the renderer
+  as non-extractable; when `safeStorage` is unavailable or reports `basic_text` (hard-coded password) the app uses the baseline and
+  says so. iOS / Android: the same wrap through a maintained Keychain / Keystore plugin (chosen in P6 under the dependency policy);
+  without the plugin, the baseline in the app sandbox.
+- **Native plugin fallback:** a surface that fails G-02 (today only iOS is open, MV-01) uses a maintained native SQLite plugin behind
+  `LocalStore`; it keeps the same TypeScript tokenizer, hashed index and row encryption, so search behaviour and the file contents
+  do not change with the backend.
 
 ### Pending evidence (G-02)
 
@@ -50,7 +74,18 @@ Forces:
 - **Evidence required:** per-surface spike results (persistence, eviction/quota, FTS index protection, Turkish and CJK
   tokenization tests) recorded in `docs/benchmarks/` and this ADR; local list/search measured against the [performance budget](../benchmarks/performance-budget.md).
 - **Fallback (blueprint):** maintained native SQLite plugin behind `LocalStore` on the failing surface.
-- **Result:** Partly run (P1.04, 2026-12-08); verdict with tokenizer and encryption in P1.05.
+- **Result (verdict, P1.05, 2026-12-08):** **pass** on Chromium, Firefox, Electron and Android WebView (store, P1.04) with the
+  tokenizer and encryption above (Chromium, Firefox, Electron; P1.05); **iOS/Safari pending MV-01** (the kit page already runs
+  the encrypted store and logs `G02_STORE`); Android encrypted path **not run** in P1.05 (needs the Mac mini emulator; the same
+  `measure-android-g02.sh` run records it) — the plain store passed there, and the encrypted path uses only WebCrypto and
+  IndexedDB on the same WebView. WebKitGTK fails (not a product surface). Fallback stays: native SQLite plugin on a failing surface.
+- **Evidence (2026-12-08, P1.05):** tokenizer bake-off on 44 hand-written Turkish / English / Chinese / Japanese / Korean cases:
+  chosen 44/44, `unicode61` and `unicode61 remove_diacritics 2` 30/44, `trigram` 28/44. Encrypted store, 100k rows, Chromium 156 /
+  Firefox 161 / Electron 45 (Linux, host load not controlled): seed 7.5–27 s in the Worker (WebCrypto ≈ half), 33.6 MiB file,
+  key load 4.5–27 ms, decrypted first page 1.1–3 ms, top-50 search 15–55 ms for selective terms (within the [TARGET] 100 ms),
+  66–187 ms for terms matching 57% of rows — the same order as the plain index on the same launches; the key persists across a
+  relaunch (canary decrypts), the wipe drops it, no probe word in the file. Electron `safeStorage` on Linux under Xvfb:
+  unavailable (`gnome_libsecret`, no keyring daemon) — the baseline path. Detail: [G-02 local store](../benchmarks/g02-local-store.md#p105-tokenizer-and-encryption).
 - **Evidence (2026-12-08, P1.04, SQLite WASM 3.54.1 + FTS5, `opfs-sahpool` VFS in a Worker, 100k rows):**
   **pass** in Chromium 156, Firefox 161, Electron 45 (Linux) and Android WebView 156 (API 37 emulator): seeds
   100k rows (0.8–2.7 s + FTS 0.2–1.2 s), persists across relaunch, rebuilds after a wipe / app-data clear;
@@ -77,6 +112,8 @@ Forces:
 
 - Browser eviction is tolerated because the cache is rebuildable; users may re-download after eviction.
 - Web at-rest encryption is weak against a compromised browser profile; stated honestly in the UI.
+- The hashed FTS index leaks token frequency and co-occurrence; there is no prefix or fuzzy search; seeding costs more than the
+  plain store in seed time (≈ 2.5–3.5×, first sync and rebuild only).
 - Separate local profiles per backend instance multiply storage for users of several servers.
 - Accepted High risk "one web codebase must feel native on phones" depends partly on this gate (G-02) ([risks](../reference/risks.md)).
 

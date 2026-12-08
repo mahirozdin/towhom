@@ -4,7 +4,8 @@
 // are locked to the app origin. With G01_REPORT=1 it prints the page's report and quits (test mode).
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
-const { app, BrowserWindow, protocol, net, shell } = require('electron');
+const { randomBytes } = require('node:crypto');
+const { app, BrowserWindow, protocol, net, safeStorage, shell } = require('electron');
 
 const DIST = path.resolve(process.env.G01_DIST || path.join(__dirname, '..', 'dist'));
 const ORIGIN = 'app://towhom';
@@ -15,6 +16,26 @@ if (process.env.G01_USER_DATA) app.setPath('userData', path.resolve(process.env.
 protocol.registerSchemesAsPrivileged([
   { scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true } },
 ]);
+
+// P1.05 (G-02): the Electron secret store ADR-0002 wraps the local key with. Probe only: is OS-backed
+// encryption available, which backend (Linux: gnome_libsecret / kwallet* / basic_text = a hard-coded
+// password, i.e. no protection), and does a random 32-byte key survive encrypt → decrypt.
+function probeSafeStorage() {
+  try {
+    const available = safeStorage.isEncryptionAvailable();
+    const backend = process.platform === 'linux'
+      ? (typeof safeStorage.getSelectedStorageBackend === 'function' ? safeStorage.getSelectedStorageBackend() : 'unknown')
+      : process.platform === 'darwin' ? 'keychain' : process.platform === 'win32' ? 'dpapi' : 'unknown';
+    let roundTrip = null;
+    if (available) {
+      const key = randomBytes(32).toString('base64');
+      roundTrip = safeStorage.decryptString(safeStorage.encryptString(key)) === key;
+    }
+    return { available, backend, roundTrip, platform: process.platform };
+  } catch (err) {
+    return { available: false, error: String(err), platform: process.platform };
+  }
+}
 
 function createWindow() {
   const win = new BrowserWindow({
@@ -46,6 +67,7 @@ function createWindow() {
           `new Promise((resolve) => { const end = Date.now() + 180000; const t = setInterval(() => { const r = window.__g01 || {}; if (document.documentElement.dataset.g01 === 'ready' && (((r.scroll || r.scrollError) && (r.storage || r.storageError) && (r.store || r.storeError)) || Date.now() > end)) { clearInterval(t); resolve({ surface: document.getElementById('surface').textContent, buildId: document.getElementById('build-id').textContent, report: JSON.parse(document.getElementById('report').textContent), start: r.start || null, scroll: r.scroll || null, scrollError: r.scrollError || null, storage: r.storage || null, storageError: r.storageError || null, store: r.store || null, storeError: r.storeError || null }); } }, 50); })`,
         );
         const prefs = win.webContents.getLastWebPreferences();
+        report.safeStorage = probeSafeStorage();
         report.webPreferences = {
           contextIsolation: prefs.contextIsolation,
           sandbox: prefs.sandbox,

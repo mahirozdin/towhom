@@ -1,6 +1,6 @@
 # G-01/G-02 Apple run kit (iOS WKWebView, macOS Electron)
 
-> Last updated: 2026-12-08 — P1.03
+> Last updated: 2026-12-08 — P1.05
 > Source: [ADR-0001](../adr/0001-single-client-codebase.md) (G-01), [ADR-0002](../adr/0002-local-store.md) (G-02), [performance budget](performance-budget.md), TODO P1.03 / MV-01 · Owner of: the Apple run kit (scripts, MV-01 checklist) and its first simulator/macOS numbers
 
 **Question:** does the one-build spike run on Apple surfaces — iOS (Capacitor, WKWebView) and macOS (Electron) —
@@ -60,6 +60,9 @@ Electron, iOS web assets byte-identical to `dist/`, `ios/` gitignored, the scrip
    of the web view content); the kit's `launchToListMs` includes the `devicectl --console` launch path.
 6. One manual pass: scroll the list by touch for ~10 s; note visible stutter (yes/no).
 7. `bash scripts/run-macos.sh 5 | tee macos.log` (if the Mac changed since the run below).
+   G-02 (P1.04/P1.05): in `iphone.log`, the `G02_STORE` line of a fresh install and of a relaunch must show
+   `worker.ok` and `worker.secure.ok` true; on the relaunch `secure.keyCreated` false, `secure.canaryOk` true and
+   `secure.leaks` empty — record seed, first page and search times in [G-02 local store](g02-local-store.md).
 8. `node scripts/kit-summary.mjs iphone.log` (and `macos.log`); record device, OS, build id, numbers and
    verdicts on this page and in ADR-0001/ADR-0002; set MV-01 to DONE in TODO.md.
 9. Clean up: delete the app from the iPhone, remove the copied folder, and

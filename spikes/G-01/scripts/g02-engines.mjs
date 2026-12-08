@@ -33,10 +33,27 @@ export function summarizeEngine(runs) {
   };
   const errors = runs.map((r) => r.error ?? r.report?.storeError ?? r.report?.store?.worker?.error).filter(Boolean);
   const pass = Object.values(checks).every(Boolean);
+  // P1.05: the encrypted store with the surface's key — created on the fresh launch, reused (canary decrypts,
+  // no re-seed) on the relaunch, dropped with the wipe (new key, rebuilt store); no probe word in the file.
+  const sec = Object.fromEntries(runs.map((r) => [r.step, r.report?.store?.worker?.secure ?? null]));
+  const secSeeded = (x) => Boolean(x?.ok && x.seed?.rows === ROWS && x.count === ROWS && x.sampleOk === true && Array.isArray(x.leaks) && x.leaks.length === 0);
+  const secureChecks = {
+    freshKeyAndSeed: secSeeded(sec.fresh) && sec.fresh.keyCreated === true && sec.fresh.keyExtractable === false,
+    keyPersists: Boolean(sec.reuse?.ok && sec.reuse.keyCreated === false && sec.reuse.canaryOk === true && sec.reuse.seed === null
+      && sec.reuse.reusedRows === ROWS && sec.reuse.sampleOk === true && sec.reuse.leaks?.length === 0),
+    wipeErases: secSeeded(sec.wipe) && sec.wipe.keyCreated === true && sec.wipe.canaryOk === null,
+  };
+  const secErrors = Object.values(sec).map((x) => x?.error).filter(Boolean);
   return {
     verdict: runs.length === 0 ? 'no data' : pass ? 'pass' : 'fail',
     checks,
     errors,
+    secureVerdict: Object.values(sec).every((x) => x === null) ? 'no data' : Object.values(secureChecks).every(Boolean) ? 'pass' : 'fail',
+    secureChecks,
+    secureErrors: secErrors,
+    secureSeed: sec.fresh?.seed ?? null,
+    secureDbMB: sec.fresh?.dbBytes ? Math.round((sec.fresh.dbBytes / 1048576) * 10) / 10 : null,
+    secureReuse: sec.reuse ? { keyMs: sec.reuse.keyMs, firstPageMs: sec.reuse.firstPageMs, search: sec.reuse.search } : null,
     persist: st?.persist ?? null,
     quotaMB: st?.quotaMB ?? null,
     seed: fresh?.seed ?? null,

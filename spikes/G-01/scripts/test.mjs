@@ -13,6 +13,7 @@ import { median, parseKitLog, rankPercentile, summarize } from './kit-summary.mj
 import sqlite3InitModule from '@sqlite.org/sqlite-wasm';
 import { ftsMatch, listPage, queryBench, rowTuple, searchCount, searchIds, seedStore, seededRows, SEARCH_TERMS } from '../src/store/schema.ts';
 import { parseRunLog, runEngine, summarizeEngine } from './g02-engines.mjs';
+import { searchUnits } from './g02-search-units.mjs';
 
 const failures = [];
 const check = (ok, msg) => {
@@ -184,6 +185,19 @@ async function storeUnits() {
   check(plog.engines['android-webview']?.length === 3 && plog.invalid === 2 && summarizeEngine(plog.engines['android-webview']).verdict === 'pass',
     `G-02 run log parser reads G02_RUN lines (CRLF too) and counts 2 malformed ones (${plog.invalid})`);
   check(spawnSync('bash', ['-n', join('scripts', 'measure-android-g02.sh')]).status === 0, 'G-02 Android script parses (bash -n)');
+  // P1.05 encrypted-store verdict from hand-made reports.
+  const sx = (o) => ({ ok: true, keyCreated: false, keyExtractable: false, canaryOk: true, seed: null, reusedRows: 100000, count: 100000, sampleOk: true, leaks: [], ...o });
+  const withSec = (runs, secs) => runs.map((r, i) => ({ ...r, report: { store: { ...r.report.store, worker: { ...r.report.store.worker, secure: secs[i] } } } }));
+  const sFresh = sx({ keyCreated: true, canaryOk: null, seed: { rows: 100000 }, reusedRows: 0 });
+  const sWipe = sx({ keyCreated: true, canaryOk: null, seed: { rows: 100000 }, reusedRows: 0 });
+  const secOk = summarizeEngine(withSec(good, [sFresh, sx({}), sWipe]));
+  check(secOk.verdict === 'pass' && secOk.secureVerdict === 'pass', `G-02 secure summary: key created, reused with canary, dropped on wipe = pass (${JSON.stringify(secOk.secureChecks)})`);
+  const lostKey = summarizeEngine(withSec(good, [sFresh, sx({ keyCreated: true, canaryOk: false, seed: { rows: 100000 }, reusedRows: 0 }), sWipe]));
+  check(lostKey.secureVerdict === 'fail' && lostKey.secureChecks.keyPersists === false, 'G-02 secure summary: a relaunch that had to create a new key (canary fails) = fail');
+  const leaky = summarizeEngine(withSec(good, [{ ...sFresh, leaks: ['Invoice'] }, sx({}), sWipe]));
+  const kept = summarizeEngine(withSec(good, [sFresh, sx({}), { ...sWipe, keyCreated: false }]));
+  check(leaky.secureVerdict === 'fail' && kept.secureVerdict === 'fail' && summarizeEngine(good).secureVerdict === 'no data',
+    'G-02 secure summary: a probe word in the file, or a wipe that keeps the old key, = fail; P1.04 reports without it = no data');
   check(broken.verdict === 'fail' && broken.errors.length === 2 && summarizeEngine([]).verdict === 'no data', 'G-02 engine summary: missing reports and worker errors fail and are listed');
 }
 
@@ -198,6 +212,9 @@ async function storeEngines() {
     }
     const s = r.summary;
     check(s.verdict === 'pass', `G-02 ${name}: SQLite WASM + FTS5 on OPFS seeds 100k rows, persists across a relaunch, rebuilds after a wipe (${JSON.stringify({ checks: s.checks, errors: s.errors, seed: s.seed, dbMB: s.dbMB, persist: s.persist, quotaMB: s.quotaMB })})`);
+    check(s.secureVerdict === 'pass', `G-02 ${name} encrypted store: IndexedDB key persists, 100k rows encrypted + hashed index, no plaintext probe word, wipe drops the key (${JSON.stringify({ checks: s.secureChecks, errors: s.secureErrors, seed: s.secureSeed, dbMB: s.secureDbMB })})`);
+    if (s.secureSeed) console.log(`INFO G-02 ${name} encrypted seed: ${JSON.stringify(s.secureSeed)}, file ${s.secureDbMB} MiB`);
+    if (s.secureReuse) console.log(`INFO G-02 ${name} encrypted warm: key load ${s.secureReuse.keyMs} ms, first page ${s.secureReuse.firstPageMs?.median} ms, ${Object.entries(s.secureReuse.search ?? {}).map(([t, v]) => `"${t}" ${v.hits} hits ${v.ms.median} ms`).join(', ')}`);
     if (s.reuseQuery) console.log(`INFO G-02 ${name} warm queries: first page ${s.reuseQuery.firstPageMs.median} ms, search "invoice" ${s.reuseQuery.search.invoice.ms.median} ms, "fox" ${s.reuseQuery.search.fox.ms.median} ms`);
   }
 }
@@ -300,6 +317,14 @@ function electron() {
     `electron G-02 store: SQLite WASM + FTS5 on OPFS seeds 100k rows on a fresh profile (${JSON.stringify(s1 ? { seed: s1.seed, vfs: s1.vfs, error: s1.error } : rep.storeError)})`);
   check(s2?.ok === true && s2.seed === null && s2.reusedRows === 100000 && s2.previousLaunches === 1 && s2.query?.count === 100000,
     `electron G-02 store persists across a relaunch without re-seeding (${JSON.stringify(s2 ? { reusedRows: s2.reusedRows, previousLaunches: s2.previousLaunches, openMs: s2.openMs, error: s2.error } : rep2?.storeError ?? 'no second report')})`);
+  const e1 = s1?.secure, e2 = s2?.secure;
+  check(e1?.ok === true && e1.keyCreated === true && e1.keyExtractable === false && e1.seed?.rows === 100000 && e1.sampleOk === true && e1.leaks?.length === 0
+    && e2?.ok === true && e2.keyCreated === false && e2.canaryOk === true && e2.seed === null && e2.sampleOk === true,
+    `electron G-02 encrypted store: key created then reused across a relaunch, rows decrypt, no plaintext probe word (${JSON.stringify({ fresh: e1 && { seed: e1.seed, leaks: e1.leaks, error: e1.error }, reuse: e2 && { canaryOk: e2.canaryOk, error: e2.error } })})`);
+  if (e1?.seed && e2?.search) console.log(`INFO G-02 electron encrypted: seed ${e1.seed.totalMs} ms (crypto ${e1.seed.cryptoMs}, insert ${e1.seed.insertMs}), file ${Math.round((e1.dbBytes / 1048576) * 10) / 10} MiB, warm key load ${e2.keyMs} ms, first page ${e2.firstPageMs?.median} ms, ${Object.entries(e2.search).map(([t, v]) => `"${t}" ${v.hits} hits ${v.ms.median} ms`).join(', ')}`);
+  const ss = rep.safeStorage;
+  check(Boolean(ss) && typeof ss.available === 'boolean' && (ss.available ? ss.roundTrip === true && typeof ss.backend === 'string' : true),
+    `electron safeStorage probe ran in the main process (${JSON.stringify(ss)})`);
   if (s2?.query) console.log(`INFO G-02 electron warm queries: first page ${s2.query.firstPageMs.median} ms, search "invoice" ${s2.query.search.invoice.ms.median} ms, persist ${rep2.store.persist}, quota ${rep2.store.quotaMB} MB`);
 }
 
@@ -326,6 +351,7 @@ units();
 kitUnits();
 kitScripts();
 await storeUnits();
+await searchUnits(check);
 await browser();
 await storeEngines();
 electron();

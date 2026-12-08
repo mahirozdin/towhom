@@ -1,6 +1,6 @@
 # Client architecture — one codebase, six surfaces
 
-> Last updated: 2026-12-03 — P0.02
+> Last updated: 2026-12-08 — P1.05
 > Source: blueprint §6.1–§6.6 · Owner of: ToWhom's single TypeScript/React client, its shells, surface matrix, client rules, local storage/offline, HTML mail rendering and notifications.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model (client SQLite schema)](data-model.md) · [threat model](../security/threat-model.md) · [performance budget](../benchmarks/performance-budget.md)
@@ -66,11 +66,11 @@ The mobile shell choice (Capacitor) and the local store on mobile web views rema
 
 ## Local storage and offline
 
-ADR: [ADR-0002 Local store: SQLite WASM/OPFS, FTS tokenizer, encryption per surface](../adr/0002-local-store.md) (Proposed — pending G-02)
+ADR: [ADR-0002 Local store: SQLite WASM/OPFS, FTS tokenizer, encryption per surface](../adr/0002-local-store.md) (Accepted — G-02 pass on web, Electron, Android; iOS pending MV-01)
 
 - SQLite WASM with FTS5 in a dedicated Worker. Web uses the OPFS-backed VFS; the app requests persistent storage and shows actual quota. Browsers can evict storage: the cache is always rebuildable from the backend, and the UI states this.
 - **Offline cache scope** is user-controlled: 7 / 30 / 90 / 365 days or full, per mailbox. Default is conservative on web and mobile **[PROPOSED: 30 days web/mobile, 90 days desktop]** (tracked in [open items](../reference/open-items.md)). Narrowing the scope purges local data only.
-- Bodies and attachments are encrypted at rest with a key held in the surface's secret storage. On web this protects against casual disk access, not against a compromised browser profile; the UI says so. FTS index protection is part of the local-store Feasibility gate [G-02](../reference/implementation-plan.md).
+- Bodies and attachments are encrypted at rest with a key held in the surface's secret storage. On web this protects against casual disk access, not against a compromised browser profile; the UI says so. The FTS index holds only keyed hashes of tokens and the Turkish/CJK tokenizer runs in TypeScript on every surface (decided from gate G-02 in ADR-0002).
 - Changing the server address creates a separate encrypted local profile namespaced by backend instance ID. Data from one instance is never sent to another.
 - Sign-out default: delete the local cache. "Keep locked offline archive" is a separate explicit option.
 

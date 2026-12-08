@@ -1,6 +1,6 @@
 # ToWhom architecture
 
-> Last updated: 2026-12-03 — P0.09 · Not auto-loaded by agents; read it before touching a module boundary.
+> Last updated: 2026-12-08 — P1.05 · Not auto-loaded by agents; read it before touching a module boundary.
 > Binding sources: [`AGENTS.md`](AGENTS.md) (invariants), [ADRs](docs/adr/README.md), the frozen
 > [blueprint](docs/blueprint/email-client-blueprint-v2.0.md).
 
@@ -96,7 +96,7 @@ Detail: [client architecture](docs/architecture/client.md), [conventions](docs/d
 | ADR | Title | Status |
 |---|---|---|
 | [0001](docs/adr/0001-single-client-codebase.md) | Single client codebase: React/TypeScript, Electron and Capacitor shells | Accepted (decision); evidence pending G-01 |
-| [0002](docs/adr/0002-local-store.md) | Local store: SQLite WASM/OPFS, FTS tokenizer, encryption per surface | Proposed — pending G-02 |
+| [0002](docs/adr/0002-local-store.md) | Local store: SQLite WASM/OPFS, FTS tokenizer, encryption per surface | Accepted — G-02 pass on web, Electron, Android; iOS pending MV-01 |
 | [0003](docs/adr/0003-html-reader-sandbox.md) | HTML reader sandbox, two-pass sanitization, image proxy | Proposed — pending G-03 |
 | [0004](docs/adr/0004-composer-library.md) | Composer library | Proposed — pending G-04 |
 | [0005](docs/adr/0005-server-side-sync-and-credential-vault.md) | Server-side sync ownership, no body persistence, credential vault | Accepted |
