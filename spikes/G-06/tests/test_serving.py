@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """P2.07: serving-runtime benchmark helpers, the committed serving records and the docs table (no model runs)."""
+import json
 import os
 import re
 
@@ -144,3 +145,57 @@ def test_serving_doc_table_matches_the_committed_records():
     m = re.search(r"<!-- serving:start -->\n(.*?)\n<!-- serving:end -->", text, re.S)
     assert m, "serving markers missing in docs/benchmarks/g06-decision-model.md"
     assert m.group(1).strip() == SV.serving_markdown().strip()
+
+
+# ---- bench orchestration (P2.11: cached ONNX export) -------------------------------------------------------
+
+def _fake_bench_env(monkeypatch, tmp_path, export_calls):
+    monkeypatch.setattr(SV, "ONNX_ROOT", str(tmp_path / ".onnx"))
+    monkeypatch.setattr(SV, "RESULTS", str(tmp_path / "results"))
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    monkeypatch.setattr(SV, "preprocess_latency", lambda: SV.latency_summary([0.001]))
+
+    def fake_export(cid, threads=SV.THREADS):
+        export_calls.append(cid)
+        return {"export_seconds": 1.0, "quantize_seconds": 1.0, "fp32_mb": 1.0, "int8_mb": 0.5}
+    monkeypatch.setattr(SV, "export", fake_export)
+
+    def fake_run(argv, cwd=None, check=False):
+        out = argv[argv.index("--out") + 1]
+        run = {"scores": {"m1": _run(1.0, 0.7, {"important": 0.6, "low": 0.4})}, "tokens_fixed": [10, 12],
+               "tokens_boxes": [20], "tokens_schema_only_fixed": 5, "tokens_schema_only_boxes": 8,
+               "throughput_msgs_per_s": 10.0}
+        with open(out, "w", encoding="utf-8") as f:
+            json.dump(run, f)
+    monkeypatch.setattr(SV.subprocess, "run", fake_run)
+
+
+def test_bench_records_the_saved_export_info_when_onnx_files_are_cached(monkeypatch, tmp_path):
+    cid = SV.SERVING_CANDIDATES[0]
+    calls = []
+    _fake_bench_env(monkeypatch, tmp_path, calls)
+    paths = SV.onnx_paths(cid)
+    os.makedirs(os.path.dirname(paths["fp32"]))
+    for p in paths.values():
+        open(p, "wb").close()
+    saved = {"export_seconds": 61.2, "quantize_seconds": 9.4, "fp32_mb": 1103.0, "int8_mb": 349.0,
+             "exporter": "torch.onnx dynamo, opset 18", "quantization": "onnxruntime quantize_dynamic, QInt8 weights"}
+    with open(SV._export_info_path(cid), "w", encoding="utf-8") as f:
+        json.dump(saved, f)
+    rec = SV.bench(cid, modes=("torch", "ort-fp32"))
+    assert calls == [], "cached ONNX files are not re-exported"
+    assert rec["export"] == saved
+    assert SV.load_record(cid)["export"] == saved
+
+
+def test_bench_exports_when_onnx_files_are_missing_or_their_info_is_lost(monkeypatch, tmp_path):
+    cid = SV.SERVING_CANDIDATES[0]
+    calls = []
+    _fake_bench_env(monkeypatch, tmp_path, calls)
+    assert SV.bench(cid, modes=("torch", "ort-fp32"))["export"]["fp32_mb"] == 1.0 and calls == [cid]
+    paths = SV.onnx_paths(cid)
+    os.makedirs(os.path.dirname(paths["fp32"]))
+    for p in paths.values():
+        open(p, "wb").close()  # cached models without export.json: export again to measure sizes and timings
+    assert SV.bench(cid, modes=("torch", "ort-fp32"))["export"]["int8_mb"] == 0.5 and calls == [cid, cid]
+    assert "export" not in SV.bench(cid, modes=("torch",)) and calls == [cid, cid], "torch-only runs need no ONNX"

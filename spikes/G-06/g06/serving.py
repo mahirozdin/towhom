@@ -239,6 +239,15 @@ def _export_info_path(cid):
     return os.path.join(ONNX_ROOT, cid, "export.json")
 
 
+def cached_export_info(cid):
+    """The export record saved next to already exported models (None when the models or their record are missing),
+    so a re-run that reuses .onnx/<cid>/ still records the ONNX sizes and export timings."""
+    if not all(os.path.exists(p) for p in onnx_paths(cid).values()) or not os.path.exists(_export_info_path(cid)):
+        return None
+    with open(_export_info_path(cid), encoding="utf-8") as f:
+        return json.load(f)
+
+
 def refresh_static(cid, threads=THREADS):
     """Re-export the encoder (timed) and re-time preprocessing, merged into an existing serving record. Both are
     independent of the runtime modes, so the measured modes stay as recorded."""
@@ -482,8 +491,7 @@ def bench(cid, threads=THREADS, modes=MODES):
     load_before = _loadavg()
     info = {}
     if any(m.startswith("ort-") for m in modes):
-        if not all(os.path.exists(p) for p in onnx_paths(cid).values()):
-            info["export"] = export(cid, threads)
+        info["export"] = cached_export_info(cid) or export(cid, threads)
     runs = {}
     tmp = os.path.join(os.environ.get("TMPDIR") or "/tmp", f"g06-serving-{cid}")
     os.makedirs(tmp, exist_ok=True)
