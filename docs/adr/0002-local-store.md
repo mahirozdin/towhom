@@ -50,7 +50,13 @@ Forces:
 - **Evidence required:** per-surface spike results (persistence, eviction/quota, FTS index protection, Turkish and CJK
   tokenization tests) recorded in `docs/benchmarks/` and this ADR; local list/search measured against the [performance budget](../benchmarks/performance-budget.md).
 - **Fallback (blueprint):** maintained native SQLite plugin behind `LocalStore` on the failing surface.
-- **Result:** Not yet run.
+- **Result:** Not yet run (SQLite WASM + FTS5: P1.04/P1.05).
+- **Partial evidence (2026-12-08, P1.03, OPFS only — no SQLite yet):** an OPFS probe in a Worker
+  (`createSyncAccessHandle`, 1 MiB write/read-back, launch counter) passes in Electron (Linux K1; macOS M4, 5/5,
+  data persists across launches, `persist()` granted, quota ~95 GB) and in Capacitor WKWebView on the iOS 27.2
+  simulator (10/10 round-trips, data persists across relaunches and simulator reboots, quota 9.8 GB) — but
+  WKWebView does **not** grant `persist()`, so iOS storage is best-effort (evictable). iPhone: **pending MV-01**.
+  Detail: [G-01/G-02 Apple run kit](../benchmarks/g01-apple-run-kit.md).
 
 ## Alternatives
 

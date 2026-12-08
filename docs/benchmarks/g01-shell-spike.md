@@ -1,6 +1,6 @@
 # G-01 shell spike: one build in browser, Electron and Capacitor Android
 
-> Last updated: 2026-12-08 — P1.02
+> Last updated: 2026-12-08 — P1.03
 > Source: [ADR-0001](../adr/0001-single-client-codebase.md) (pending evidence G-01), TODO P1.01 · Owner of: the setup, commands and results of the G-01 one-build shell spike
 
 **Question (part of G-01):** does one Vite/React build of the client run **unmodified** in a browser, in the
@@ -47,7 +47,9 @@ Proven red once: `nodeIntegration: true` in the Electron shell → `FAIL electro
 **Verdict (one-build part of G-01): pass** for browser, Electron and Capacitor Android. The same `dist/` runs on
 all three without modification; the shells hold only configuration and thin glue.
 
-Still open for G-01: iOS (WKWebView) and macOS Electron runs (P1.03, MV-01). Android scroll and warm start:
+iOS (WKWebView) and macOS Electron: [G-01/G-02 Apple run kit](g01-apple-run-kit.md) (P1.03) — the same build
+renders on the iOS simulator and in macOS Electron; the iPhone run is MV-01. Since P1.03 the K1 test also checks
+that the generated iOS project's web assets are byte-identical to `dist/`. Android scroll and warm start:
 [G-01 mobile scroll and start-up](g01-mobile-scroll-startup.md) (P1.02).
 
 ## Findings and caveats

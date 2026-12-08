@@ -3,6 +3,7 @@
 // launch/test script reads (DOM for browser/Electron, console → logcat for Capacitor Android).
 // P1.02: the screen also holds a 100k-row windowed inbox list; once it is painted the page logs
 // G01_START (list-ready time) and then runs the scroll benchmark, logging G01_SCROLL.
+// P1.03: after the scroll benchmark the page probes storage (OPFS in a Worker), logging G01_STORAGE.
 import { StrictMode, createRef, type RefObject } from 'react';
 import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
@@ -10,6 +11,7 @@ import { detectSurface } from './surface';
 import { InboxList } from './InboxList';
 import { makeRows } from './rows';
 import { runScrollBench, type ScrollReport } from './bench';
+import { probeStorage, type StorageReport } from './storage';
 
 declare const __BUILD_ID__: string;
 
@@ -30,11 +32,20 @@ export interface StartReport {
   /** Time spent generating the in-memory 100k-row corpus. */
   corpusMs: number;
   wallClockMs: number;
+  /** Epoch ms of the page's navigation start (performance.timeOrigin): splits launch time into
+   *  native shell + web view spin-up (launch → timeOrigin) and page work (listReadyMs). */
+  timeOriginMs: number;
 }
 
 declare global {
   interface Window {
-    __g01?: { start?: StartReport; scroll?: ScrollReport; scrollError?: string };
+    __g01?: {
+      start?: StartReport;
+      scroll?: ScrollReport;
+      scrollError?: string;
+      storage?: StorageReport;
+      storageError?: string;
+    };
   }
 }
 
@@ -86,7 +97,12 @@ console.log('G01_REPORT ' + JSON.stringify(report));
 // List ready = the frame after the first rows were committed has been produced.
 requestAnimationFrame(() => {
   setTimeout(() => {
-    results.start = { listReadyMs: Math.round(performance.now()), corpusMs, wallClockMs: Date.now() };
+    results.start = {
+      listReadyMs: Math.round(performance.now()),
+      corpusMs,
+      wallClockMs: Date.now(),
+      timeOriginMs: Math.round(performance.timeOrigin),
+    };
     console.log('G01_START ' + JSON.stringify(results.start));
     const scroller = listRef.current;
     if (!scroller) {
@@ -102,6 +118,17 @@ requestAnimationFrame(() => {
         })
         .catch((e: unknown) => {
           results.scrollError = String(e);
+        })
+        // Storage runs after the scroll so it never disturbs the frame measurement.
+        .then(() => probeStorage())
+        .then((st) => {
+          results.storage = st;
+          document.documentElement.dataset.g01Storage = st.worker?.roundTrip === true ? 'ok' : 'fail';
+          console.log('G01_STORAGE ' + JSON.stringify(st));
+        })
+        .catch((e: unknown) => {
+          results.storageError = String(e);
+          console.log('G01_STORAGE ' + JSON.stringify({ error: String(e) }));
         });
     }, 500);
   }, 0);

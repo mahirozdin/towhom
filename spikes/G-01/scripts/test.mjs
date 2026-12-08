@@ -8,6 +8,8 @@ import { join, relative } from 'node:path';
 import { deepStrictEqual } from 'node:assert';
 import { frameIntervals, frameStats, percentile } from '../src/frameStats.ts';
 import { makeRow, makeRows, visibleRange } from '../src/rows.ts';
+import { checksum, fillPattern } from '../src/storageCheck.ts';
+import { median, parseKitLog, rankPercentile, summarize } from './kit-summary.mjs';
 
 const failures = [];
 const check = (ok, msg) => {
@@ -58,6 +60,65 @@ function units() {
   check(rows.length === 100000 && rows.every((r, i) => r.id === i) && eq(makeRow(4242), rows[4242]),
     'corpus is 100k deterministic rows with sequential ids');
   check(rows.some((r) => /[çğıöşüİŞ]/.test(r.sender + r.snippet)), 'corpus includes Turkish characters');
+}
+
+// 0b. P1.03 Apple run kit: summary of run-ios.sh / run-macos.sh output. Expected values worked out by hand.
+function kitUnits() {
+  const run = (kind, ms, p95, missed, prev, extra = {}) => 'RUN ' + JSON.stringify({ kind, launchToListMs: ms, listReadyMs: 300,
+    scroll: { stats: { p95, missedPct: missed } },
+    storage: { persistGranted: true, quotaMB: 1000, worker: { roundTrip: true, previousLaunches: prev } }, ...extra });
+  const log = [
+    'Build succeeded', '⚡️  [log] - G01_START {"listReadyMs":1}',
+    'KIT {"surface":"ios","model":"Mahir’s iPhone İ","os":"iOS 27.2"}',
+    run('warm', 500, 16.7, 0, 3), run('warm', 700, 20, 2, 4), run('warm', 900, 16, 1, 5),
+    'RUN {"kind":"warm","launchToListMs":', 'RUN null', 'RUN {"kind":"warm","launchToListMs":-5}', 'RUN {"kind":"warm","launchToListMs":"600"}',
+    'SKIP kind=warm no G01_START within 90 s',
+  ].join('\r\n');
+  const s = summarize(log);
+  const w = s.kinds.warm;
+  check(s.surface === 'ios' && s.startBudgetMs === 800 && s.invalidLines === 4 && s.kit.model === 'Mahir’s iPhone İ' && !s.kinds.cold,
+    `kit summary reads KIT/RUN lines, counts 4 malformed RUN lines, ignores noise (${JSON.stringify({ i: s.invalidLines, k: Object.keys(s.kinds) })})`);
+  check(eq(w.launchToListMs, { min: 500, median: 700, p95: 900, max: 900 }) && w.runs === 3 && w.startVerdict === 'fail',
+    `kit start: 500/700/900 ms → p95 900 > 800 iOS budget = fail (${JSON.stringify(w.launchToListMs)} ${w.startVerdict})`);
+  check(w.scrollP95WorstMs === 20 && w.missedVsyncPctMedian === 1 && w.frameVerdict === 'fail',
+    `kit frame verdict uses the worst run p95 (20 > 16.7 = fail; ${w.scrollP95WorstMs}, ${w.frameVerdict})`);
+  check(s.storage.roundTrips === 3 && s.storage.persistsAcrossLaunches === true && s.storage.verdict === 'pass' && s.storage.quotaMB === 1000,
+    `kit OPFS: 3 round-trips, launch counter 3→4→5 persists = pass (${JSON.stringify(s.storage)})`);
+  const mac = summarize(['KIT {"surface":"macos"}', run('warm', 900, 16.6, 0, 0, { launchToPageMs: 400 }), run('warm', 950, 16.7, 0, 1, { launchToPageMs: 500 })].join('\n'));
+  check(mac.startBudgetMs === 1000 && mac.kinds.warm.launchToListMs.median === 925 && mac.kinds.warm.startVerdict === 'pass' && mac.kinds.warm.frameVerdict === 'pass',
+    `kit macOS: budget 1000 ms, even-count median 925, 16.7 ms is within budget (${JSON.stringify(mac.kinds.warm)})`);
+  check(mac.kinds.warm.launchToPageMsMedian === 450 && mac.kinds.warm.listReadyMsMedian === 300 && w.launchToPageMsMedian === null,
+    'kit start split: launch → page median 450, page → list median 300; absent split stays null');
+  const dup = summarize(['KIT {"surface":"ios"}', run('warm', 500, 16, 0, 3), run('warm', 500, 16, 0, 3)].join('\n'));
+  check(dup.storage.persistsAcrossLaunches === false && dup.storage.verdict === 'fail',
+    'kit OPFS: a duplicated RUN line (counter 3, 3) is not evidence of persistence = fail');
+  const lost = summarize(['KIT {"surface":"ios"}', run('warm', 500, 16, 0, 3), run('cold', 1500, 16, 0, 4, { storage: { error: 'NotAllowedError' } })].join('\n'));
+  check(lost.storage.roundTrips === 1 && lost.storage.verdict === 'fail' && lost.kinds.cold.launchToListMs.p95 === 1500,
+    'kit OPFS: one run without a worker result fails the storage verdict; cold runs are summarised separately');
+  const empty = summarize('');
+  check(eq(empty.kinds, {}) && empty.storage.verdict === 'no data' && empty.surface === null && parseKitLog('KIT {bad').kit === null,
+    'kit summary of an empty or broken log has no runs and no verdict');
+  check(rankPercentile([], 95) === null && median([]) === null && rankPercentile([5], 95) === 5,
+    'kit percentile/median of empty and single samples');
+  const a = fillPattern(4096, 1), b = fillPattern(4096, 2);
+  check(a.length === 4096 && a[1] === 38 && checksum(a) !== checksum(b) && checksum(a) === checksum(fillPattern(4096, 1)) && checksum(new Uint8Array(0)) === 0x811c9dc5,
+    'OPFS probe pattern changes per launch and the checksum is deterministic (FNV-1a offset basis for empty input)');
+}
+
+// 0c. Kit scripts: valid bash, refuse to run off macOS with a pointer to the checklist, ios/ never committed.
+function kitScripts() {
+  for (const f of ['prepare-ios.sh', 'run-ios.sh', 'run-macos.sh']) {
+    check(spawnSync('bash', ['-n', join('scripts', f)]).status === 0, `kit script ${f} parses (bash -n)`);
+  }
+  if (process.platform !== 'darwin') {
+    for (const f of ['run-ios.sh', 'run-macos.sh']) {
+      const r = spawnSync('bash', [join('scripts', f), '1'], { encoding: 'utf8' });
+      check(r.status === 1 && /runs on macOS/.test(r.stderr) && /g01-apple-run-kit\.md/.test(r.stderr),
+        `kit ${f} refuses to run off macOS (exit ${r.status}: ${r.stderr.trim()})`);
+    }
+  }
+  const ignored = spawnSync('git', ['check-ignore', '-q', 'ios/App/App/AppDelegate.swift']).status === 0;
+  check(ignored, 'generated ios/ project is gitignored');
 }
 
 // The single build and its build id (baked in at build time).
@@ -124,9 +185,11 @@ function electron() {
   const cmd = xvfb ? 'xvfb-run' : electronBin;
   const eArgs = osSandbox ? ['.'] : ['.', '--no-sandbox'];
   const args = xvfb ? ['-a', electronBin, ...eArgs] : eArgs;
-  const env = { ...process.env, G01_REPORT: '1' };
+  const userData = mkdtempSync(join(tmpdir(), 'g01-electron-'));
+  const env = { ...process.env, G01_REPORT: '1', G01_USER_DATA: userData };
   if (xvfb) { delete env.WAYLAND_DISPLAY; env.XDG_SESSION_TYPE = 'x11'; env.ELECTRON_OZONE_PLATFORM_HINT = 'x11'; }
   const r = spawnSync(cmd, args, { encoding: 'utf8', timeout: 120000, env });
+  rmSync(userData, { recursive: true, force: true });
   const line = (r.stdout ?? '').split('\n').find((l) => l.startsWith('G01_REPORT '));
   if (!line) {
     check(false, `electron printed a report (exit ${r.status}): ${(r.stderr ?? '').slice(-400)}`);
@@ -144,9 +207,13 @@ function electron() {
   check(Boolean(sc) && sc.rowsTotal === 100000 && sc.stats.frames >= 300 && sc.idle?.frames >= 100 && sc.startIndex === 50000 && sc.lastIndex > 50300 && sc.maxMounted < 60,
     `electron runs the 100k-row scroll benchmark to completion (${sc ? `${sc.stats.frames} frames, last row ${sc.lastIndex}, max mounted ${sc.maxMounted}, p95 ${sc.stats.p95} ms` : `no scroll report (${rep.scrollError})`})`);
   check(Boolean(rep.start) && rep.start.listReadyMs > 0, `electron reports list-ready time (${rep.start?.listReadyMs} ms, informational)`);
+  const st = rep.storage, wk = st?.worker;
+  check(Boolean(st) && st.opfs === true && wk?.syncAccessHandle === true && wk?.roundTrip === true && wk?.bytes === 1048576 && wk?.previousLaunches === 0,
+    `electron OPFS probe: worker sync access handle writes and reads back 1 MiB on a fresh profile (${JSON.stringify(st ?? rep.storageError)})`);
+  check(typeof st?.quotaMB === 'number' && st.quotaMB > 0, `electron reports storage quota (${st?.quotaMB} MB, informational)`);
 }
 
-// 3. Capacitor Android: the web assets in the generated project are the dist/ bytes, unmodified.
+// 3. Capacitor Android and iOS: the web assets in the generated projects are the dist/ bytes, unmodified.
 function capacitor() {
   const pub = manifest('android/app/src/main/assets/public');
   const missing = [...dist].filter(([f, h]) => pub.get(f) !== h).map(([f]) => f);
@@ -154,12 +221,20 @@ function capacitor() {
   const extra = [...pub.keys()].filter((f) => !dist.has(f));
   check(extra.every((f) => /^cordova(_plugins)?\.js$/.test(f) || f.startsWith('plugins/')),
     `capacitor adds only its own bridge files (${extra.join(', ') || 'none'})`);
+  const ios = manifest('ios/App/App/public');
+  const iosDiff = [...dist].filter(([f, h]) => ios.get(f) !== h).map(([f]) => f);
+  check(iosDiff.length === 0, `capacitor ios ships dist/ byte-identical (${dist.size} files${iosDiff.length ? `; differ: ${iosDiff.join(', ')}` : ''})`);
+  const iosExtra = [...ios.keys()].filter((f) => !dist.has(f));
+  check(iosExtra.every((f) => /^cordova(_plugins)?\.js$/.test(f) || f.startsWith('plugins/')),
+    `capacitor ios adds only its own bridge files (${iosExtra.join(', ') || 'none'})`);
   const natives = spawnSync('git', ['ls-files', '--', '.'], { encoding: 'utf8' }).stdout
     .split('\n').filter((f) => /\.(java|kt|kts|swift|m|mm)$/.test(f));
   check(natives.length === 0, `no native source committed in the spike (${natives.join(', ') || 'none'})`);
 }
 
 units();
+kitUnits();
+kitScripts();
 await browser();
 electron();
 capacitor();

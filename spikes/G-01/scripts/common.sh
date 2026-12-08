@@ -6,11 +6,13 @@ cd "$SPIKE" || exit 1
 
 die() { echo "FAIL G-01 — $*" >&2; exit 1; }
 
+# Node >= 24 by default (@capacitor/cli 9); scripts that never call the Capacitor CLI (run-macos.sh)
+# set G01_MIN_NODE=22 (vite 8 and Electron need >= 22).
 require_node() {
-  command -v node >/dev/null 2>&1 || die "node is not on PATH (Node >= 24 required by @capacitor/cli 9)"
-  local major
+  local min=${G01_MIN_NODE:-24} major
+  command -v node >/dev/null 2>&1 || die "node is not on PATH (Node >= $min required)"
   major=$(node -p 'process.versions.node.split(".")[0]')
-  [ "$major" -ge 24 ] || die "Node >= 24 required, found $(node -v); put a Node 24 bin directory first on PATH"
+  [ "$major" -ge "$min" ] || die "Node >= $min required, found $(node -v); put a Node $min+ bin directory first on PATH"
 }
 
 ensure_deps() {
@@ -41,3 +43,11 @@ find_chrome() {
   [ -n "$c" ] && [ -x "$c" ] && { echo "$c"; return; }
   return 1
 }
+
+# Apple kit (P1.03) helpers.
+require_macos() {
+  [ "$(uname -s)" = Darwin ] || die "$1 runs on macOS (the owner's Mac mini, MV-01); see docs/benchmarks/g01-apple-run-kit.md"
+}
+now_ms() { perl -MTime::HiRes=time -e 'printf "%d\n", time * 1000'; }
+# Keep the display awake while measuring (a sleeping display throttles animation frames).
+keep_awake() { command -v caffeinate >/dev/null 2>&1 && { caffeinate -d -i -w $$ & } ; return 0; }
