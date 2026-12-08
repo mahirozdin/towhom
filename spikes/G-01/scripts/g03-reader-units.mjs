@@ -41,7 +41,11 @@ export async function readerUnits(check) {
   const s2 = scrubCss('background:url(https://x.example/a.png) no-repeat');
   check(s2.css === 'background:none no-repeat' && s2.remote === 1, `G-03 CSS scrubber replaces a remote url() with none (${s2.css})`);
   const s3 = scrubCss(`background:url("${png}")`);
-  check(s3.css.includes(png) && s3.remote === 0, 'G-03 CSS scrubber keeps a small raster data: url()');
+  check(s3.css === `background:url("${png}")` && s3.remote === 0 && s3.removed === 0,
+    `G-03 CSS scrubber keeps a small raster data: url() byte-for-byte, nothing counted as removed (${s3.css} removed=${s3.removed})`);
+  const s3b = scrubCss(`a{background:url(${png})}b{background:url(https://x.example/r.png)}c{background:url('${png}`);
+  check(s3b.css === `a{background:url(${png})}b{background:none}c{background:x-blocked('${png}` && s3b.remote === 1 && s3b.removed === 1,
+    `G-03 CSS scrubber keeps a kept data: url() next to a blocked remote one and an unbalanced url( (${s3b.css})`);
   const s4 = scrubCss('@import url(https://x.example/s.css); p{color:red}');
   const s5 = scrubCss('@import "https://x.example/s.css";p{color:red}');
   check(!/@import/i.test(s4.css) && s4.css.includes('p{color:red}') && s4.remote === 1 && !/@import/i.test(s5.css) && s5.remote === 1,

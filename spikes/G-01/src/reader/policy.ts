@@ -71,15 +71,19 @@ export function scrubCss(input: string): CssScrub {
   });
   css = css.replace(/@import/gi, () => { removed++; return '@x-blocked'; });
   css = css.replace(FETCHING_DECL, (_m, pre: string) => { removed++; return `${pre}none`; });
+  // Kept raster data: url() tokens are parked behind a NUL placeholder so the catch-all below never sees them.
+  css = css.replace(/\0/g, '');
+  const kept: string[] = [];
   css = css.replace(/url\(\s*(["']?)([^"')]*)\1\s*\)/gi, (m, _q, url: string) => {
     const c = classifyResourceUrl(url);
-    if (c === 'data-image') return m;
+    if (c === 'data-image') { kept.push(m); return `\0${kept.length - 1}\0`; }
     if (c === 'remote') remote++; else removed++;
     return 'none';
   });
   // A url( that did not parse as a whole token (unbalanced quotes, newline) is neutralised too.
   css = css.replace(/url\s*\(/gi, () => { removed++; return 'x-blocked('; });
   css = css.replace(/(-moz-binding|behavior)\s*:/gi, () => { removed++; return 'x-blocked:'; });
+  css = css.replace(/\0(\d+)\0/g, (_m, i: string) => kept[Number(i)]);
   return { css, remote, removed };
 }
 
