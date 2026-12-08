@@ -1,7 +1,7 @@
-# G-06 decision model: benchmark, license audit and zero-shot bake-off
+# G-06 decision model: benchmark, license audit, zero-shot bake-off and serving runtime
 
-> Last updated: 2026-12-08 — P2.06
-> Source: [ADR-0008](../adr/0008-decision-model.md) (pending evidence G-06), [decision engine — training and evaluation plan](../architecture/decision-engine.md#training-and-evaluation-plan), blueprint §10.2, §10.6, TODO P2.05–P2.06 · Owner of: the G-06 benchmark corpus as built, its split and hold-out policy, the evaluator's metric definitions, the sample-size limits of the synthetic set, the license/provenance audit of the §10.2 candidates and their zero-shot results (serving runtime: P2.07; licensed set and final verdict: P2.08)
+> Last updated: 2026-12-08 — P2.07
+> Source: [ADR-0008](../adr/0008-decision-model.md) (pending evidence G-06), [decision engine — training and evaluation plan](../architecture/decision-engine.md#training-and-evaluation-plan), blueprint §10.2, §10.6, TODO P2.05–P2.07 · Owner of: the G-06 benchmark corpus as built, its split and hold-out policy, the evaluator's metric definitions, the sample-size limits of the synthetic set, the license/provenance audit of the §10.2 candidates and their zero-shot results, the serving-runtime benchmark (ONNX parity, latency, cold start, RSS, cost) (licensed set and final verdict: P2.08)
 
 **Question (G-06, P2.05 part):** is there a reproducible English + Turkish benchmark over the §10.6 strata, with
 leak-free splits, a locked hold-out and tested §10.6 metrics, so the P2.06 bake-off can score candidates with
@@ -170,6 +170,83 @@ Observations:
   class (287–437M); the quality gate cannot be reached zero-shot, so P2.08 runs the fine-tune dry run on the train
   split (synthetic) and the licensed set (M15), and re-scores Laya English with the others.
 
+## Serving runtime (P2.07)
+
+**Question (G-06, P2.07 part):** does ONNX Runtime reproduce the gliner2 model, and is ONNX Runtime in-process or a
+`gliner2` sidecar the faster serving path, against p95 < 50 ms (fixed task set), < 150 ms (custom boxes) and < 5 ms
+(preprocessing)? **Answer: the FP32 ONNX export is exact and ONNX Runtime in-process is the faster path (about 2× faster
+than the sidecar at p50), but no runtime comes near the latency [TARGET]s on CPU: p95 is 3.4 s for GLiNER2.5-multi-Decide
+(ORT FP32) against 50 ms. Dynamic INT8 changes too many decisions to use as is.** Dev-machine CPU only; the
+reference server and GPU are pending M12.
+
+Method:
+
+- Command: `spikes/G-06/scripts/serving.sh` (record: `results/<candidate>/serving.json`, bench `g06-serving-1`);
+  [g06/serving.py](../../spikes/G-06/g06/serving.py) runs each runtime in a fresh process (clean cold start and
+  RSS). Same model revision and weight pins as P2.06, same serialized state and question set `g06-questions-1`.
+- Runtimes: `torch` = gliner2 2.2.0 on PyTorch 2.15.0 FP32 in-process (the parity reference); `sidecar` = the same
+  model behind a local HTTP sidecar (stdlib server, keep-alive client, JSON; latency is the full round trip);
+  `ort-fp32` = the encoder exported with the torch.onnx dynamo exporter (opset 18) and run by ONNX Runtime 1.32.0;
+  `ort-int8` = that export after ONNX Runtime dynamic INT8 weight quantization. In the ORT runtimes only the encoder
+  runs in ONNX Runtime; tokenization, schema prompt, label-embedding gather and the per-label head stay in gliner2.
+- Workloads: synthetic `test` split only (hold-out locked), first 24 EN + 24 TR messages for the fixed task set
+  (11 tasks in one pass), first 12 EN + 12 TR for a bounded custom-box batch (`g06-boxes-1`: one multi-label head of
+  8 user boxes); batch 1, warm (3 warm-up calls); batch-8 throughput on the 48 fixed-set messages. Preprocessing is
+  the spike's state serialization (no MIME decode) over the 364 test messages × 5.
+- Parity bars, set before the run: FP32 max |Δlogit| ≤ 1e-3 against torch; INT8 decision agreement ≥ 95 %
+  (decisions decoded as in the evaluator: category p ≥ 0.5, every other task arg-max).
+- Cost: CPU core-hours per million messages = threads ÷ batch-8 throughput × 10⁶ ÷ 3600; no price per core-hour is
+  assumed (it comes with the M12 hosting decision).
+- Machine: Intel Xeon W-2295 (20 logical CPUs, no GPU), 4 intra-op threads per runtime, Python 3.14.4, on the
+  shared Ubuntu dev machine with a load average of 13–35 during the runs (recorded per candidate). Latencies are
+  therefore inflated and noisy, and the runtime ranking holds only roughly; they are not reference-server numbers.
+
+<!-- serving:start -->
+| Candidate | Runtime | Fixed set p50 / p95 ms | Boxes p50 / p95 ms | Batch-8 msg/s | Core-h / 1M msgs | Cold start s (ready / first call) | RSS MiB after batch-1 (current / peak) | Parity vs torch |
+|---|---|---|---|---:|---:|---|---|---|
+| gliner25-multi-decide | torch | 2956 / 7654 | 574 / 1939 | 0.21 | 5216 | 19.9 / 5.33 | 1868 / 2820 | reference |
+| gliner25-multi-decide | sidecar | 3905 / 9347 | 349 / 2694 | – | – | 28.7 | 1874 / 2817 | max abs Δlogit 0.0e+00, decisions 100.0 % (0/48 msgs differ) |
+| gliner25-multi-decide | ort-fp32 | 1890 / 3355 | 266 / 2363 | 0.36 | 3112 | 20.4 / 2.67 (session 2.6) | 3391 / 3391 | max abs Δlogit 8.1e-06, decisions 100.0 % (0/48 msgs differ) |
+| gliner25-multi-decide | ort-int8 | 1496 / 4251 | 427 / 1615 | 0.40 | 2813 | 17.7 / 3.12 (session 0.7) | 3405 / 3405 | max abs Δlogit 2.0e+00, decisions 90.5 % (33/48 msgs differ) |
+| gliner25-decide | torch | 6261 / 15339 | 1852 / 7800 | 0.09 | 13072 | 26.2 / 8.11 | 2476 / 4225 | reference |
+| gliner25-decide | sidecar | 8103 / 24850 | 1833 / 9049 | – | – | 63.0 | 1591 / 4184 | max abs Δlogit 0.0e+00, decisions 100.0 % (0/48 msgs differ) |
+| gliner25-decide | ort-fp32 | 3516 / 7118 | 574 / 4408 | 0.16 | 7032 | 39.9 / 7.05 (session 9.6) | 5142 / 5142 | max abs Δlogit 5.8e-06, decisions 100.0 % (0/48 msgs differ) |
+| gliner25-decide | ort-int8 | 2931 / 5971 | 829 / 2089 | 0.21 | 5241 | 31.4 / 4.02 (session 3.1) | 4840 / 4840 | max abs Δlogit 1.4e+00, decisions 86.6 % (39/48 msgs differ) |
+
+| Candidate | Tokens per message, fixed set (mean / p95 / schema only) | Boxes (mean / schema only) | Preprocessing p50 / p95 ms | ONNX FP32 / INT8 MiB | [TARGET] fixed < 50 / boxes < 150 / preprocessing < 5 ms (best runtime) |
+|---|---|---|---|---|---|
+| gliner25-multi-decide | 1030 / 1324 / 744 | 478 / 179 | 0.004 / 0.057 | 1061 / 309 | not_met (3355) / not_met (1615) / met (0.057) |
+| gliner25-decide | 897 / 1339 / 622 | 447 / 138 | 0.004 / 0.061 | 1660 / 565 | not_met (5971) / not_met (2089) / met (0.061) |
+<!-- serving:end -->
+
+Observations:
+
+- **ONNX parity is exact in FP32:** max |Δlogit| 8.1e-06 (multi-Decide) and 5.8e-06 (Decide) over 1,680 logits,
+  every decision identical. The sidecar returns bit-identical logits (same torch model, JSON round trip).
+- **ONNX Runtime in-process beats the sidecar:** p50 1.9 s against 3.9 s (multi-Decide) and 3.5 s against 8.1 s
+  (Decide); batch-8 throughput is 1.7× torch. The sidecar adds a Python process, HTTP and JSON on top of the same
+  torch compute and was slower than in-process torch on the fixed set for both models.
+- **Dynamic INT8 is not usable as is:** decision agreement 90.5 % (33 of 48 messages change at least one decision)
+  and 86.6 % for Decide, below the 95 % bar, with max |Δlogit| 1.4–2.0; it cuts the encoder file 3× but brings only
+  11–31 % more throughput. Static (calibrated) quantization or a quantization-aware fine-tune would be needed (P2.08).
+- **The schema prompt is most of the input:** gliner2 encodes the question set together with the message, so a
+  fixed-set pass reads ~1,030 tokens of which 744 are the schema (622 for Decide), and DeBERTa attention cost
+  grows faster than linearly with length. The custom-box pass (179 schema tokens) is 3–7× faster at p50 for the
+  same reason. Every message pays for the full question set on every call.
+- **Memory and cold start:** batch-1 RSS 1.9 GB (torch/sidecar) to 3.4 GB (ORT, the session arena on ~1,300-token
+  inputs) for multi-Decide; batch 8 raised the ORT process to 10.6 GB (15.1 GB for Decide) against a torch peak
+  of 6.2 GB (8.4 GB), so an ORT worker needs an arena cap or bounded batch length. Cold start to the first answer is
+  18–29 s for multi-Decide and 26–63 s for Decide; most of it is loading gliner2/torch (12–22 s), the ORT session itself takes 0.7–9.6 s.
+- **Cost at these rates:** 2,800–5,200 core-hours per million messages for multi-Decide on CPU (5,200–13,000 for
+  Decide), i.e. 0.2–0.4 messages/s per 4-thread worker where the illustrative example in
+  [capacity and cost](capacity-and-cost.md) assumes 50/s: this model in this form is not a viable CPU serving path.
+- **Interim reading:** keep ONNX Runtime in-process as the serving direction (exact FP32 export, fastest path, no
+  Python sidecar in the backend image) but not with a schema-prompted GLiNER2 pass. The P2.08 fine-tune should use
+  fixed classification heads over the text only (the ~290 text tokens instead of ~1,030 per message; latency effect
+  not measured here) and be re-benchmarked with this harness on the reference server and on GPU (M12).
+- Preprocessing (state serialization) is far below 5 ms (p95 0.06 ms), but it excludes MIME decoding and
+  tokenization; the backend's Rust preprocessing is measured when it exists (P9).
+
 ## Observations (P2.05)
 
 - **Reference predictors (evaluator sanity, not candidates):** the gold oracle scores 1.0 on every metric on test.
@@ -185,7 +262,7 @@ Observations:
 
 ## Pending
 
-- P2.07: serving runtime latency/cost (ONNX parity, INT8/FP32, p95) for the 287–437M encoder class.
+- Reference-server and GPU serving numbers (pending M12): re-run `scripts/serving.sh` there.
 - P2.08 (pending M15): licensed two-annotator EN/TR set, adjudication, fine-tune dry run, re-run of this bake-off
   (with Laya English), the single hold-out look, final verdict and launch-language proposal.
 - Before any candidate ships: legal read of undisclosed training data (GLiNER2.5, Laya) and of JevK5-Lite's

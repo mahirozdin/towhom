@@ -1,12 +1,14 @@
 # G-06 spike: decision-model benchmark corpus and evaluator
 
-> Last updated: 2026-12-08 — P2.06
+> Last updated: 2026-12-08 — P2.07
 > Source: [ADR-0008](../../docs/adr/0008-decision-model.md), [decision engine](../../docs/architecture/decision-engine.md#training-and-evaluation-plan), blueprint §10.6 · Owner of: the G-06 spike code layout, how to run it and how to feed it predictions (results: [G-06 decision model benchmark](../../docs/benchmarks/g06-decision-model.md); corpus facts: [DATASHEET.md](DATASHEET.md))
 
 Throwaway feasibility code (not the backend decision engine). P2.05 builds the synthetic English + Turkish
 benchmark corpus, its leak-free splits with a locked hold-out, and the blueprint §10.6 evaluator. P2.06 adds the
 license/provenance audit of the blueprint §10.2 candidates and scores the eligible ones zero-shot on the test
-split through the same evaluator (committed predictions under [results/](results/)).
+split through the same evaluator (committed predictions under [results/](results/)). P2.07 compares serving
+runtimes for the two GLiNER2.5 candidates: ONNX Runtime FP32/INT8 in-process against a `gliner2` HTTP sidecar
+(parity, latency, cold start, RSS, cost; records `results/<candidate>/serving.json`).
 
 ## Layout
 
@@ -20,6 +22,7 @@ split through the same evaluator (committed predictions under [results/](results
 | [g06/candidates.py](g06/candidates.py) | P2.06 license/provenance audit of the §10.2 candidates: pinned revision, weight SHA-256, licenses, data flags, I-05 verdict |
 | [g06/state.py](g06/state.py) · [g06/questions.py](g06/questions.py) | Serialized state (§10.3) and the one neutral taxonomy v1 question set every candidate gets |
 | [g06/fetch.py](g06/fetch.py) · [g06/bakeoff.py](g06/bakeoff.py) · [g06/report.py](g06/report.py) | Pinned download + SHA-256 check, runtime adapters (gliner2, laya classic, jevk5), docs tables |
+| [g06/serving.py](g06/serving.py) | P2.07 serving benchmark: ONNX export + INT8 quantization, per-runtime worker processes, sidecar, parity, docs table |
 | [results/](results/) | Committed zero-shot predictions and run records per candidate (test split only) |
 | [corpus.lock.json](corpus.lock.json) | SHA-256 and size of every split (the hold-out pin) |
 | [tests/](tests/test_evaluate.py) | pytest suite: metrics, corpus, splits, evaluator, datasheet drift, audit rules, bake-off results and docs drift |
@@ -39,13 +42,16 @@ cd spikes/G-06
 .venv/bin/python -m g06 baseline prior --split test    # reference predictor through the evaluator
 .venv/bin/python -m g06 evaluate --split test --pred <predictions.jsonl>
 scripts/bakeoff.sh [candidate ...]                     # P2.06 zero-shot bake-off (manual; ~5.5 GB download, CPU)
+scripts/serving.sh [candidate ...]                     # P2.07 serving benchmark (manual; ~1.5 h CPU, ~4.4 GB .onnx/)
 ```
 
 The bake-off runs in its own gitignored `.venv-bakeoff` (torch CPU, `gliner2`, `laya`, `jevk5`, pinned in
 [requirements-bakeoff.txt](requirements-bakeoff.txt), all Apache-2.0/BSD) and downloads each candidate at its
 pinned revision into the gitignored `.hf-cache/`, refusing a weight file whose SHA-256 differs from
 [g06/candidates.py](g06/candidates.py). K1 does not run models: it checks the committed predictions, the audit
-rules and that the docs tables regenerate from those predictions.
+rules and that the docs tables regenerate from those predictions. The serving benchmark adds the pinned ONNX
+packages ([requirements-serving.txt](requirements-serving.txt), MIT/Apache-2.0) to the same venv and writes its
+exports to the gitignored `.onnx/`; K1 checks the committed serving records, parity bars and the docs table.
 
 The blueprint verification line `python3 -m pytest spikes/G-06` works from the repository root whenever pytest
 is importable by that interpreter (`spikes/G-06/.venv/bin/python -m pytest spikes/G-06` always does).

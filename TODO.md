@@ -141,7 +141,7 @@ Verdicts fix P4/P6 stack choices.
 - [ ] ⏸M05,M06 **P2.04 — G-05 live preset probes.** Read-only probes of every G-05 preset (Gmail app password, XOAUTH2, iCloud, Yahoo, Fastmail); verdicts in ADR-0009.
 - [x] **P2.05 — G-06 corpus and evaluator.** Synthetic EN+TR corpus over §10.6 strata + other-language samples, datasheet, leak-free splits, locked hold-out; §10.6 metrics tested.
 - [x] **P2.06 — G-06 license audit and bake-off.** §10.2 candidates: license/provenance, zero-shot on taxonomy v1 with sample sizes; results in `docs/benchmarks/`.
-- [ ] **P2.07 — G-06 serving runtime.** ONNX parity, ONNX Runtime vs `gliner2` sidecar: p95 vs <50/<150/<5 ms, cold start, RSS, INT8/FP32, cost/1M; interim verdict in ADR-0008.
+- [x] **P2.07 — G-06 serving runtime.** ONNX parity, ONNX Runtime vs `gliner2` sidecar: p95 vs <50/<150/<5 ms, cold start, RSS, INT8/FP32, cost/1M; interim verdict in ADR-0008.
 - [ ] ⏸M15 **P2.08 — G-06 licensed evaluation.** Two-annotator EN/TR set + adjudication, re-run bake-off, fine-tune dry run; final verdict + language proposal in ADR-0008.
 - [ ] **P2.09 — G-07 Web Push and relay design.** VAPID push from Rust to Chromium/Firefox with opaque event ID; relay options A/B/C threat analysis + degraded mode in ADR-0013.
 - [ ] ⏸M07,M08 **P2.10 — G-07 APNs and FCM.** Opaque wake-ups from the spike backend to Android (FCM) and iPhone (APNs); delivery recorded in ADR-0013.

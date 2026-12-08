@@ -2,3 +2,5 @@
 # P2.06 bake-off runtime and pinned model downloads (regenerable, never committed)
 .venv-bakeoff/
 .hf-cache/
+# P2.07 ONNX exports of the candidate encoders (regenerable, ~1.4 GB per candidate, never committed)
+.onnx/

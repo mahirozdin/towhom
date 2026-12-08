@@ -39,7 +39,7 @@ negatives are High risks ([risks](../reference/risks.md)).
   and dataset datasheet. Labeling, metrics and **[TARGET]** quality/latency numbers: [decision engine](../architecture/decision-engine.md).
 - **Licenses:** model weights and datasets get their own license review; license recorded per artifact under `models/`;
   model weights are checksum-pinned.
-- **Serving runtime (feasibility benchmark gate G-06 (blueprint P0), not selected):** ONNX Runtime in-process or an isolated model-serving sidecar (Python
+- **Serving runtime (feasibility benchmark gate G-06 (blueprint P0), not selected; interim P2.07 direction: ONNX Runtime in-process, see below):** ONNX Runtime in-process or an isolated model-serving sidecar (Python
   `gliner2` or equivalent); deployed as the `decision-model` service ([deployment](../self-hosting/deployment.md)) in a warm pool.
 - **Open:** model choice, thresholds and launch language list ([open items](../reference/open-items.md)).
 
@@ -68,8 +68,22 @@ negatives are High risks ([risks](../reference/risks.md)).
   (GLiNER2.5-multi-Decide, laya-multilingual) fall below the train-prior reference on importance; every importance
   ECE 0.08–0.30. Interim reading: zero-shot is insufficient, the blueprint fallback (fine-tune of an open encoder,
   mmBERT class or the selected decision model) is the expected path — [G-06 benchmark](../benchmarks/g06-decision-model.md#zero-shot-bake-off-p206).
-- **Result:** Partial — license audit and zero-shot ranking done (synthetic only); serving runtime P2.07; licensed
-  set, fine-tune dry run and final verdict P2.08 (pending M15). No model selected.
+- **Serving runtime (P2.07, 2026-12-08):** GLiNER2.5-multi-Decide and GLiNER2.5-Decide measured in four runtimes
+  on the dev-machine CPU (4 threads, shared machine, load 13–35; [serving table](../benchmarks/g06-decision-model.md#serving-runtime-p207)):
+  the FP32 ONNX encoder export is exact (max |Δlogit| ≤ 8.1e-06, every decision identical); ONNX Runtime FP32
+  in-process is about 2× faster than the `gliner2` sidecar at p50 (1.9 s vs 3.9 s, multi-Decide); dynamic INT8
+  changes 9.5–13.4 % of decisions (below the 95 % agreement bar). No runtime approaches the [TARGET]s: best p95
+  3.4 s (fixed set, < 50 ms) and 1.6 s (custom boxes, < 150 ms); 2,800–5,200 CPU core-hours per million messages;
+  cold start 18–29 s and RSS 1.9–3.4 GB at batch 1 (multi-Decide). Cause: gliner2 encodes the 744-token question set with every
+  message (~1,030 tokens per pass). Preprocessing (serialization only) p95 0.06 ms. GPU and reference server:
+  pending M12.
+- **Interim verdict (serving):** ONNX Runtime in-process is the preferred runtime direction (exact export, fastest,
+  no Python sidecar in the image); a schema-prompted GLiNER2 pass on CPU is not viable at the latency or cost
+  targets. The P2.08 fine-tune targets fixed classification heads over the text only and is re-measured with the
+  same harness on the reference server and GPU (M12). INT8 needs static/calibrated quantization before use.
+- **Result:** Partial — license audit, zero-shot ranking and serving-runtime comparison done (synthetic, dev
+  machine); licensed set, fine-tune dry run and final verdict P2.08 (pending M15); reference-server/GPU latency
+  pending M12. No model selected.
 
 ## Alternatives
 

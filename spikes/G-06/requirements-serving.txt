@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# P2.07 serving benchmark runtime (spike only, never shipped): the bake-off runtime plus ONNX export and inference.
+# Licenses: onnxruntime MIT, onnx Apache-2.0, onnxscript MIT (+ requirements-bakeoff.txt, all Apache-2.0/BSD).
+-r requirements-bakeoff.txt
+onnxruntime==1.32.0
+onnx==1.23.2
+onnxscript==0.7.2

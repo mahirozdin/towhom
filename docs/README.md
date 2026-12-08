@@ -1,6 +1,6 @@
 # Documentation map
 
-> Last updated: 2026-12-08 — P2.05
+> Last updated: 2026-12-08 — P2.07
 > Source: project system ([ADR-0016](adr/0016-project-system.md)) · Owner of: the "if you are asking X, look at Y" map of every project document and the source-priority order
 
 One topic lives in one file. Find your question below, open that file, and follow its links. Agents start
@@ -76,7 +76,7 @@ from the task slice (`npm run next`) and open only what the slice points to.
 | Does untrusted mail HTML stay inert and render the same in the sandboxed reader (DOMPurify + iframe + CSP) on every engine — golden corpus, escape probes, fuzz (G-03)? | [benchmarks/g03-reader.md](benchmarks/g03-reader.md) |
 | Which composer editor (TipTap or Lexical) handles paste hygiene, IME, RTL, `cid:` images and typing with a huge quoted thread within budget (G-04)? | [benchmarks/g04-composer.md](benchmarks/g04-composer.md) |
 | Are the Rust IMAP/SMTP/MIME/JMAP crates license-clean and maintained, and how do UIDVALIDITY, QRESYNC, IDLE, MOVE, APPEND and a lost SMTP `DATA` reply behave on Stalwart (G-05)? | [benchmarks/g05-provider-engine.md](benchmarks/g05-provider-engine.md) |
-| What does the G-06 synthetic EN+TR benchmark corpus contain, how is it split and locked, and which §10.6 metrics does the evaluator compute (G-06)? | [benchmarks/g06-decision-model.md](benchmarks/g06-decision-model.md) |
+| What does the G-06 synthetic EN+TR benchmark corpus contain, how is it split and locked, and which §10.6 metrics does the evaluator compute; how do the candidates score zero-shot and how fast do they serve (ONNX Runtime vs `gliner2` sidecar) (G-06)? | [benchmarks/g06-decision-model.md](benchmarks/g06-decision-model.md) |
 | How do capacity and free-tier cost scale; what is the economics model? | [benchmarks/capacity-and-cost.md](benchmarks/capacity-and-cost.md) |
 | Which kinds of tests exist (unit, property, fuzz, contract, chaos, e2e, security, AI eval)? | [quality/testing.md](quality/testing.md) |
 | Which end-to-end acceptance scenarios (E01…E20) exist and what is each pass condition? | [quality/acceptance-matrix.md](quality/acceptance-matrix.md) |
