@@ -1,6 +1,6 @@
 # Provider integrations (IMAP/SMTP and JMAP)
 
-> Last updated: 2026-12-03 — P0.02
+> Last updated: 2026-12-09 — P3.02
 > Source: blueprint §7.1–§7.6 · Owner of: the canonical `ProviderAdapter` contract, provider presets, provider authentication reality, the Google Workspace path, and the IMAP + SMTP and JMAP adapters.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model](data-model.md) · [threat model](../security/threat-model.md)
@@ -79,7 +79,7 @@ Live validation of these presets (incl. connection-scale test) is Feasibility ga
 **Status: [GATE] per preset** — Feasibility gates [G-05 and G-08](../reference/implementation-plan.md) · ADR: [ADR-0009](../adr/0009-provider-presets-and-auth.md)
 
 - **Gmail and Workspace over IMAP with OAuth** require the scope `https://mail.google.com/`, which Google classifies as *restricted*. A publicly distributed app using it must pass Google OAuth verification, and because ToWhom accesses the data through a server it must also pass the annual third-party security assessment (CASA). Unverified clients are capped and show a warning screen.
-- **[DECISION] MVP does not pursue Google verification.** Gmail mailboxes are connected with an **app password** (the Google account needs 2-Step Verification; not available under Advanced Protection; Workspace admins can block it). The connect flow is a guided, step-by-step screen. Google describes app passwords as not recommended; continued availability is a tracked risk ([risk register](../reference/risks.md)).
+- **[DECISION] MVP does not pursue Google verification.** Gmail mailboxes are connected with an **app password** (the Google account needs 2-Step Verification; not available under Advanced Protection; Workspace admins can block it). The connect flow is a guided, step-by-step screen (prototype and MV-02 usability script: [G-08 Gmail app password](../benchmarks/g08-gmail-app-password.md)). Google describes app passwords as not recommended; continued availability is a tracked risk ([risk register](../reference/risks.md)).
 - **Optional later track (owner decision required):** obtain a verified public Google OAuth client for one-click "Sign in with Google". This needs a legal entity, verified domain, privacy policy, scope justification, demo video and yearly CASA. Tracked as an [open item](../reference/open-items.md).
 - **Microsoft accounts** have no password option. An Entra ID multi-tenant app registration with delegated permissions `IMAP.AccessAsUser.All`, `SMTP.Send`, `offline_access` is required (free). Personal accounts can consent without publisher verification; work/school tenants generally require a verified publisher or tenant admin consent (publisher verification is an [open item](../reference/open-items.md)). **[GATE]** Microsoft presets ship only when the registration exists and live sign-in is verified ([G-08](../reference/implementation-plan.md)). Clear errors for admin-consent required, IMAP disabled and SMTP AUTH disabled.
 - **Consequence of no Graph adapter [RISK-ACCEPTED]:** a Microsoft 365 tenant that disables SMTP AUTH cannot send through ToWhom. The capability is reported as `send: unavailable` with an explanation for the user's admin. (See [risk register](../reference/risks.md).)

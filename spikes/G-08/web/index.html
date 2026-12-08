@@ -1,0 +1,40 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<!-- G-08 clickable Gmail app-password guided flow (prototype for the MV-02 usability session). ?lang=en|tr -->
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Connect Gmail</title>
+<style>
+  :root { color-scheme: light dark; --bg: #fff; --fg: #1b1b1f; --muted: #5d5d66; --line: #d6d6de; --accent: #1f5fd1; --err: #b3261e; --note: #f2f4f8; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #121216; --fg: #ececf1; --muted: #a3a3ad; --line: #3a3a44; --accent: #8ab0ff; --err: #ffb4ab; --note: #1d1f26; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.5 system-ui, sans-serif; }
+  main { max-width: 34rem; margin: 0 auto; padding: 2rem 1rem 3rem; }
+  .note { font-size: .85rem; color: var(--muted); border: 1px dashed var(--line); padding: .4rem .6rem; border-radius: .4rem; }
+  .progress { color: var(--muted); font-size: .9rem; margin: 1.5rem 0 0; }
+  h1 { font-size: 1.35rem; line-height: 1.3; margin: .3rem 0 1rem; }
+  h1:focus { outline: none; }
+  ol, ul { padding-left: 1.3rem; } li { margin: .35rem 0; }
+  blockquote { margin: 1rem 0; padding: .75rem 1rem; background: var(--note); border-left: 3px solid var(--accent); }
+  .field { display: grid; gap: .3rem; margin: 1rem 0; }
+  input { font: inherit; padding: .6rem .7rem; border: 1px solid var(--line); border-radius: .4rem; background: var(--bg); color: var(--fg); }
+  input[aria-invalid="true"] { border-color: var(--err); }
+  .error { color: var(--err); }
+  .buttons { display: flex; flex-wrap: wrap; gap: .6rem; margin: 1.25rem 0; }
+  button { font: inherit; min-height: 44px; padding: .5rem 1rem; border-radius: .4rem; border: 1px solid var(--line); background: var(--bg); color: var(--fg); cursor: pointer; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: var(--bg); }
+  button:focus-visible, a:focus-visible, input:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+  a { color: var(--accent); }
+  pre { white-space: pre-wrap; font-size: .8rem; background: var(--note); padding: .75rem; overflow-wrap: anywhere; }
+</style>
+</head>
+<body>
+<main>
+  <p class="note" id="prototype-note"></p>
+  <div id="app" aria-live="polite"></div>
+</main>
+<script type="module" src="app.mjs"></script>
+</body>
+</html>
