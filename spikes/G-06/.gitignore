@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# P2.06 bake-off runtime and pinned model downloads (regenerable, never committed)
+.venv-bakeoff/
+.hf-cache/

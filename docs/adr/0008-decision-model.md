@@ -58,7 +58,18 @@ negatives are High risks ([risks](../reference/risks.md)).
   datasheet, leak-free time-ordered stratified splits, SHA-256-locked hold-out, and the §10.6 metrics with Wilson /
   bootstrap intervals, tested — [G-06 decision model benchmark](../benchmarks/g06-decision-model.md). No candidate
   model has been scored yet (P2.06). Synthetic data only (I-15); the licensed two-annotator set is P2.08 (pending M15).
-- **Result:** Not yet run.
+- **License audit and zero-shot bake-off (P2.06, 2026-12-08):** seven candidates audited at pinned revisions
+  ([audit table](../benchmarks/g06-decision-model.md#license-and-provenance-audit-p206)): all weights Apache-2.0 or
+  MIT; GLiNER2.5 and Laya training data undisclosed; JevK5-Lite trained partly on share-alike sets and OpenAI-terms
+  synthetic data (legal read needed before shipping); **JevK5 (4B decoder) excluded under I-05**; laya used only as
+  its classic encoder (its default 0.5 engine reads with a frozen LLM). Four encoders scored zero-shot on the
+  synthetic test split (EN n = 101, TR n = 117): none reaches a [TARGET]; best JevK5-Lite (English-only) with
+  category macro-F1 0.66 EN / 0.38 TR and critical recall 0.80 / 0.75 (n = 20); both multilingual models
+  (GLiNER2.5-multi-Decide, laya-multilingual) fall below the train-prior reference on importance; every importance
+  ECE 0.08–0.30. Interim reading: zero-shot is insufficient, the blueprint fallback (fine-tune of an open encoder,
+  mmBERT class or the selected decision model) is the expected path — [G-06 benchmark](../benchmarks/g06-decision-model.md#zero-shot-bake-off-p206).
+- **Result:** Partial — license audit and zero-shot ranking done (synthetic only); serving runtime P2.07; licensed
+  set, fine-tune dry run and final verdict P2.08 (pending M15). No model selected.
 
 ## Alternatives
 

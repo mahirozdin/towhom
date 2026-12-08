@@ -1,0 +1,29 @@
+{
+ "candidate": "laya-multilingual",
+ "corpus": "g06-corpus-1",
+ "cpu_threads": 20,
+ "date": "2026-12-08",
+ "device": "cpu",
+ "dtype": "float32",
+ "machine": "x86_64",
+ "messages": 364,
+ "mode": "zero-shot, no tuning",
+ "python": "3.14.4",
+ "question_set": "g06-questions-1",
+ "repo": "convaiinnovations/laya-multilingual",
+ "revision": "d271d5625fc09acfb6e28398584275fdbec9134f",
+ "runtime": {
+  "gliner2": "2.2.0",
+  "jevk5": "0.3.3",
+  "laya": "0.5.13",
+  "torch": "2.15.0+cpu",
+  "transformers": "5.27.0"
+ },
+ "seconds_per_message": 9.518,
+ "split": "test",
+ "throughput_note": "incidental, batch of 8 on the Ubuntu dev machine; not the P2.07 latency benchmark",
+ "wall_seconds": 3464.4,
+ "weights_sha256": {
+  "model.safetensors": "9d628fd971b700382ac6f65920a86f149777b2e748e0c955fb3b19695aa8f204"
+ }
+}
