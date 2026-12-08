@@ -71,6 +71,11 @@ Detail: [client architecture](../architecture/client.md#principle), [technology 
   navigation start ~3.4 s through `simctl --console-pty` — a simulator/tool number, not a device verdict
   (summary: warm p95 3,562 ms vs 800 ms). Fallback if MV-01 fails: performance work in the single codebase, ADR +
   owner decision before any native code. Setup and numbers: [G-01/G-02 Apple run kit](../benchmarks/g01-apple-run-kit.md).
+- **Result (2026-12-09, P3.03): G-09 dry run — pass.** Local signing scripts for macOS, Windows, Linux, iOS and
+  Android (unsigned by default, refused under any CI marker, credentials only from outside the repository) and a
+  store-policy checklist. Preflight of the G-01 spike: Electron hardening passes; the Capacitor config is still
+  debuggable (2 blockers, fixed in the release config, P16.09). Store acceptance and signed builds: **pending
+  P3.04** (M07–M09). Detail: [G-09 store review and signing dry run](../benchmarks/g09-store-signing.md).
 
 ## Alternatives
 

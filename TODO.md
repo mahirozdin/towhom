@@ -146,7 +146,7 @@ P7–P9 use the chosen crates, model, runtime.
 ### Alt işler
 - [ ] ⏸M05 **P3.01 — G-08 Microsoft sign-in live.** Entra app with the §7.3 delegated permissions, system browser + PKCE; work/school consent behaviour in ADR-0009.
 - [x] **P3.02 — G-08 Gmail app-password flow.** Clickable guided flow (2SV, Advanced Protection, admin block, storage note) + usability script; add MV-02; verdict in ADR-0009.
-- [ ] **P3.03 — G-09 store review and signing dry run.** Store policy checklist; local signing scripts for five packaged targets with unsigned mode, never CI (I-18).
+- [x] **P3.03 — G-09 store review and signing dry run.** Store policy checklist; local signing scripts for five packaged targets with unsigned mode, never CI (I-18).
 - [ ] ⏸M07,M08,M09 **P3.04 — G-09 signed builds.** Notarized macOS + iOS archive on the Mac mini, signed AAB, signed Windows installer; G-09 verdict in ADR-0001.
 - [ ] **P3.05 — G-10 dependency audit tool.** `tools/license-audit` (npm + cargo) per §15.1 allow/deny list; prove with a deliberate GPL dependency.
 - [ ] **P3.06 — G-10 contributor agreement options.** CLA vs DCO vs none under AGPL-3.0-only; consequences for separate commercial licensing; recommendation in ADR-0014 for M04.

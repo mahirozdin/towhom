@@ -1,6 +1,6 @@
 # Distribution
 
-> Last updated: 2026-12-03 — P0.02
+> Last updated: 2026-12-09 — P3.03
 > Source: blueprint §15.4 · Owner of: how each ToWhom surface is packaged, signed, updated and released
 
 ## Distribution per surface
@@ -16,7 +16,8 @@
 
 - Electron auto-update with signed metadata and rollback.
 - Store acceptance and signing/notarization pipelines are gate G-09 in the
-  [implementation plan](../reference/implementation-plan.md). Mobile/Apple builds never run in CI in this
+  [implementation plan](../reference/implementation-plan.md); the local signing scripts and the store checklist
+  are in [G-09 store review and signing dry run](../benchmarks/g09-store-signing.md). Mobile/Apple builds never run in CI in this
   project (invariant **I-18**, [ADR-0018](../adr/0018-ci-self-hosted-manual-local-merge-gate.md)).
 
 <sub>Blueprint §15.4</sub>
