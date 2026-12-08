@@ -1,0 +1,15 @@
+[package]
+name = "towhom-spike-g05"
+version = "0.0.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+description = "G-05 feasibility spike: provider engine against the Stalwart reference server (IMAP/SMTP + JMAP)."
+
+# Standalone: the spike is not part of the future backend workspace.
+[workspace]
+
+[dependencies]
+base64 = "0.23"
+serde_json = "1"
+ureq = { version = "3", default-features = false }

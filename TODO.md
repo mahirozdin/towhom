@@ -15,7 +15,7 @@
 |---|---|---|---|
 | P0 | IN_PROGRESS | Project system | P0.07 (⏸M01), P0.08 (⏸M02) |
 | P1 | DONE | Feasibility: client | — |
-| P2 | NOT_STARTED | Feasibility: backend, model, push | P2.01 |
+| P2 | IN_PROGRESS | Feasibility: backend, model, push | P2.02 |
 | P3 | NOT_STARTED | Feasibility: external gates, exit | P3.01 |
 | P4 | NOT_STARTED | Foundation: monorepo, gates | P4.01 |
 | P5 | NOT_STARTED | Foundation: backend core | P5.01 |
@@ -129,13 +129,13 @@ Verdicts fix P4/P6 stack choices.
 ## P2 — Feasibility: backend, model, push (G-05…G-07)
 
 - **ID:** P2
-- **Durum:** NOT_STARTED
+- **Durum:** IN_PROGRESS
 - **Bağımlılık:** P0
 - **Amaç:** G-05…G-07 answered with evidence in their ADRs and `docs/benchmarks/`.
 - **Blueprint:** P0 Feasibility · docs: [providers](docs/architecture/providers.md), [ADR-0008](docs/adr/0008-decision-model.md)
 
 ### Alt işler
-- [ ] **P2.01 — Spike toolchain and Stalwart.** Rust via rustup (user-level, pinned); Stalwart in Docker (fixed tag, `t3.project=towhom`); cargo test logs in via IMAP + JMAP.
+- [x] **P2.01 — Spike toolchain and Stalwart.** Rust via rustup (user-level, pinned); Stalwart in Docker (fixed tag, `t3.project=towhom`); cargo test logs in via IMAP + JMAP.
 - [ ] **P2.02 — G-05 crate audit and IMAP/SMTP spike.** License/upkeep of §5.4 crate candidates; Stalwart: UIDVALIDITY, QRESYNC, IDLE, MOVE, APPEND, lost `DATA` reply; cargo tests.
 - [ ] **P2.03 — G-05 JMAP spike and connection scale.** Discovery, `Email/changes`, `cannotCalculateChanges`, EventSource, `ifInState`; bytes per idle connection (§16.2).
 - [ ] ⏸M05,M06 **P2.04 — G-05 live preset probes.** Read-only probes of every G-05 preset (Gmail app password, XOAUTH2, iCloud, Yahoo, Fastmail); verdicts in ADR-0009.

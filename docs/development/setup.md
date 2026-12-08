@@ -1,6 +1,6 @@
 # Development setup
 
-> Last updated: 2026-12-03 — P0.02
+> Last updated: 2026-12-08 — P2.01
 > Source: project system ([ADR-0016](../adr/0016-project-system.md)), blueprint §5.4, §18.1, §18.2 · Owner of: getting a machine or a new agent session ready, where things live, local resource and port rules
 
 ToWhom is at the design stage: the repository holds the frozen blueprint, living docs, ADRs, the task plan and
@@ -13,7 +13,9 @@ the gate scripts. There is no product code yet, so setup today is small; it grow
 | Python 3 | Now | Gate scripts in `infra/scripts/` (stdlib; PyYAML optional) |
 | Node.js ≥ 22 | Now | `npm run …` entry points ([commands.md](commands.md)) |
 | git | Now | Read-only use is enough to run the gates |
-| Rust (stable), pnpm, PostgreSQL, Stalwart (IMAP + JMAP reference server), Playwright | Foundation phase | Exact versions are pinned by the toolchain task in `TODO.md` P4 — do not install ad-hoc versions before that |
+| Rust 1.100.1 via rustup (user-level: `~/.rustup`, `~/.cargo`, installed with `--no-modify-path`; add `~/.cargo/bin` to `PATH`) | Feasibility spikes (P2.01) | Pinned per crate by `rust-toolchain.toml` (rustup fetches it on first use); the backend pin is set by the P4 toolchain task |
+| Docker + Compose | Feasibility spikes (P2.01) | Stalwart `v1.2.4` (IMAP + JMAP reference server) for G-05: [spikes/G-05](../../spikes/G-05/README.md); fixed tags, label `t3.project=towhom`, `down -v` when done |
+| pnpm, PostgreSQL, Playwright | Foundation phase | Exact versions are pinned by the toolchain task in `TODO.md` P4 — do not install ad-hoc versions before that |
 
 Toolchains are pinned (Node, package manager, Rust) once Foundation lands; never install a second copy of a
 toolchain that already exists on the machine.
@@ -68,4 +70,5 @@ the table below.
 
 | Service | Port | Introduced by |
 |---|---|---|
-| — | — | No services yet (Foundation phase) |
+| Stalwart IMAP (G-05 spike, loopback) | 31143 → 143 | P2.01 · [spikes/G-05/compose.yaml](../../spikes/G-05/compose.yaml) (`G05_IMAP_PORT`, [.env.example](../../spikes/G-05/.env.example)) |
+| Stalwart HTTP/JMAP (G-05 spike, loopback) | 38080 → 8080 | P2.01 · [spikes/G-05/compose.yaml](../../spikes/G-05/compose.yaml) (`G05_HTTP_PORT`, [.env.example](../../spikes/G-05/.env.example)) |

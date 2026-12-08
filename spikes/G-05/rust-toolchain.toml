@@ -1,0 +1,5 @@
+# Pinned Rust toolchain for the G-05/G-07 spikes (P2.01). rustup installs it user-level on first use.
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"
+components = ["rustfmt", "clippy"]

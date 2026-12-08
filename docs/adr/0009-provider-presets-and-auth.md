@@ -52,7 +52,9 @@ Forces ([providers](../architecture/providers.md)):
 - **G-08 question:** Microsoft Entra registration live; Gmail app-password guided flow usability tested. **Fallback:**
   Microsoft presets postponed; improved guidance.
 - **Evidence required:** live contract-suite results per preset and the connection-scale measurement, in `docs/benchmarks/` and this ADR.
-- **Result:** Not yet run.
+- **Result:** Not yet run. Setup only (P2.01): pinned Rust 1.100.1 and Stalwart v1.2.4 in Docker log in over IMAP and
+  JMAP from `cargo test` ([spikes/G-05](../../spikes/G-05/README.md)); Stalwart advertises QRESYNC/CONDSTORE/IDLE/MOVE.
+  Live presets pending M05/M06 (P2.04).
 
 ## Alternatives
 

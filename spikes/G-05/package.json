@@ -1,0 +1,12 @@
+{
+  "name": "towhom-spike-g05",
+  "version": "0.0.0",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "description": "G-05 feasibility spike: provider engine (IMAP/SMTP + JMAP) in Rust against the Stalwart reference server.",
+  "scripts": {
+    "test": "bash scripts/test.sh",
+    "stalwart:up": "bash scripts/stalwart.sh up",
+    "stalwart:down": "bash scripts/stalwart.sh down"
+  }
+}
