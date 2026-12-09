@@ -138,8 +138,22 @@ def test_missing_tool_is_fail_not_skip():
         assert r.returncode == 1 and 'FAIL pnpm lint — pnpm-workspace.yaml exists but pnpm is not installed' in r.stdout, r.stdout
 
 
+def test_task_mode_runs_the_bin_crate_tests():
+    # P4.05: K1 for a backend process binary (backend/bin/<name>/…) runs that package's tests.
+    with tempfile.TemporaryDirectory() as d:
+        bindir = make_repo(d)
+        env = {'PATH': bindir, 'HOME': d, 'TMPDIR': d, 'STUB_LOG': os.path.join(d, 'calls.log')}
+        r = subprocess.run(['bash', os.path.join(d, 'infra', 'scripts', 'verify.sh'), 'task', '--',
+                            'backend/bin/api/tests/health.rs'],
+                           capture_output=True, text=True, env=env, cwd=d, timeout=60)
+        assert r.returncode == 0 and 'PASS cargo test -p api (' in r.stdout, r.stdout + r.stderr
+        calls = open(os.path.join(d, 'calls.log')).read()
+        assert 'cargo test --manifest-path backend/Cargo.toml -p api' in calls, calls
+
+
 def main():
     test_all_green()
+    test_task_mode_runs_the_bin_crate_tests()
     test_planted_lint_error_fails_batch()
     test_each_step_can_fail_the_batch()
     test_rust_and_client_lanes_run_in_parallel()

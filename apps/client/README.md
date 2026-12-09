@@ -14,7 +14,9 @@ ToWhom's single client codebase (TypeScript/React, Vite, strict TS; I-01). Layou
 | `src/platform/` | `PlatformAdapter` per surface |
 | `src/generated/` | Generated from `contracts/openapi.yaml`; never hand-edited (I-16) |
 | `tests/` | Vitest unit/component tests |
-| `e2e/` | End-to-end tests |
+| `e2e/` | Playwright end-to-end specs, driven by `npm run verify:smoke` (`playwright.config.ts`; servers are started by `infra/smoke/run.sh`) |
 
-Commands (from the repository root): `pnpm --filter client {dev,build,typecheck,lint,test}`.
+Commands (from the repository root): `pnpm --filter client {dev,build,typecheck,lint,test}`; `pnpm --filter client e2e`
+needs a running backend and client (`SMOKE_WEB_URL`), so use `npm run verify:smoke`. In development `dev` proxies
+`/api` to `TOWHOM_API_URL` (default `http://127.0.0.1:8080`, a local `towhom-api --fake-provider`).
 Architecture: [docs/architecture/client.md](../../docs/architecture/client.md).

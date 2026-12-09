@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
+# infra/smoke/run.sh — the verify:smoke flow (P4.05). Sourced by infra/scripts/smoke.sh, which provides
+# ROOT, SMOKE_TMP, start_server, stop_server, server_logs and stops every server on exit.
+#
+#   1. build towhom-api; start it with the fake-provider stub on a free loopback port
+#   2. start the web client (Vite) on a free port, proxying /api to that backend
+#   3. Playwright (headless Chromium) opens the start page → data-backend="ok"
+#   4. stop the backend → the same spec must FAIL, and passes only when told to expect "down"
+# Every step is bounded; the first failure prints the logs and exits 1. Contract:
+# docs/development/verification.md ("Run test").
+
+smoke_fail() {
+  echo "FAIL smoke — $1"
+  [ -n "${2:-}" ] && [ -f "$2" ] && { echo "── log (last 40 lines) ──"; tail -n 40 "$2"; }
+  server_logs towhom-smoke-api
+  server_logs towhom-smoke-web
+  exit 1
+}
+
+# wait_http URL SECONDS [EXPECT_SUBSTRING] — poll until URL answers 2xx (and contains the substring).
+wait_http() {
+  python3 - "$@" <<'PY'
+import sys, time, urllib.request
+url, limit = sys.argv[1], float(sys.argv[2])
+want = sys.argv[3] if len(sys.argv) > 3 else ''
+end = time.monotonic() + limit
+while time.monotonic() < end:
+    try:
+        with urllib.request.urlopen(url, timeout=2) as r:
+            if want in r.read().decode('utf-8', 'replace'):
+                sys.exit(0)
+    except Exception:
+        pass
+    time.sleep(0.25)
+sys.exit(1)
+PY
+}
+
+free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()'; }
+
+eval "$(python3 "$ROOT/infra/scripts/toolchain.py" env 2>/dev/null)" || true
+CLIENT="$ROOT/apps/client"
+
+# 1. backend
+echo "smoke: building towhom-api"
+cargo build --manifest-path "$ROOT/backend/Cargo.toml" -p api --bin towhom-api >"$SMOKE_TMP/cargo-build.log" 2>&1 ||
+  smoke_fail "cargo build -p api failed" "$SMOKE_TMP/cargo-build.log"
+TARGET_DIR=$(cargo metadata --manifest-path "$ROOT/backend/Cargo.toml" --format-version 1 --no-deps 2>/dev/null |
+  python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])') ||
+  smoke_fail "cannot read the cargo target directory"
+API_BIN="$TARGET_DIR/debug/towhom-api"
+[ -x "$API_BIN" ] || smoke_fail "$API_BIN was not built"
+
+# 2. client dependencies (fresh checkout: frozen lockfile, as verify:batch)
+if [ ! -x "$CLIENT/node_modules/.bin/playwright" ] || [ ! -x "$CLIENT/node_modules/.bin/vite" ]; then
+  echo "smoke: installing client dependencies"
+  (cd "$ROOT" && pnpm install --frozen-lockfile --prefer-offline) >"$SMOKE_TMP/pnpm-install.log" 2>&1 ||
+    smoke_fail "pnpm install --frozen-lockfile failed" "$SMOKE_TMP/pnpm-install.log"
+fi
+
+API_PORT=$(free_port) WEB_PORT=$(free_port)
+API_URL="http://127.0.0.1:$API_PORT" WEB_URL="http://127.0.0.1:$WEB_PORT"
+
+start_server towhom-smoke-api -- "$API_BIN" --fake-provider --listen "127.0.0.1:$API_PORT" ||
+  smoke_fail "could not start towhom-api"
+wait_http "$API_URL/health" 30 '"status":"ok"' || smoke_fail "towhom-api did not answer $API_URL/health within 30 s"
+echo "smoke: backend healthy at $API_URL (fake-provider stub)"
+
+start_server towhom-smoke-web -- env "PATH=$PATH" "TOWHOM_API_URL=$API_URL" \
+  "$CLIENT/node_modules/.bin/vite" "$CLIENT" --host 127.0.0.1 --port "$WEB_PORT" --strictPort ||
+  smoke_fail "could not start the web client"
+wait_http "$WEB_URL/" 60 'id="root"' || smoke_fail "the web client did not serve $WEB_URL/ within 60 s"
+wait_http "$WEB_URL/api/health" 15 '"status":"ok"' || smoke_fail "the web client does not proxy /api to the backend"
+echo "smoke: web client at $WEB_URL"
+
+# 3. browser, backend up
+playwright_run() {  # LABEL EXPECT
+  (cd "$CLIENT" && SMOKE_WEB_URL="$WEB_URL" SMOKE_EXPECT_BACKEND="$2" SMOKE_OUTPUT_DIR="$SMOKE_TMP/pw-$1" \
+    node_modules/.bin/playwright test) >"$SMOKE_TMP/playwright-$1.log" 2>&1
+}
+playwright_run up ok || smoke_fail "Playwright: start page did not reach the backend" "$SMOKE_TMP/playwright-up.log"
+echo "smoke: PASS start page reaches the backend (Playwright, Chromium)"
+
+# 4. backend down: the same run must fail
+stop_server towhom-smoke-api
+wait_http "$API_URL/health" 2 && smoke_fail "towhom-api still answers after it was stopped"
+if playwright_run down-ok ok; then
+  smoke_fail "Playwright passed with the backend stopped — the smoke would not catch a dead backend"
+fi
+playwright_run down down || smoke_fail "Playwright: start page did not report the backend as down" "$SMOKE_TMP/playwright-down.log"
+echo "smoke: PASS with the backend stopped the run fails (start page reports data-backend=down)"

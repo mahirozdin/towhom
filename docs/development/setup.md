@@ -1,6 +1,6 @@
 # Development setup
 
-> Last updated: 2026-12-09 — P4.03
+> Last updated: 2026-12-09 — P4.05
 > Source: project system ([ADR-0016](../adr/0016-project-system.md)), blueprint §5.4, §18.1, §18.2 · Owner of: getting a machine or a new agent session ready, where things live, local resource and port rules
 
 ToWhom is at the design stage: the repository holds the frozen blueprint, living docs, ADRs, the task plan and
@@ -21,7 +21,8 @@ Setup grows with the Foundation phase.
 | uv (user-level, `~/.local/bin/uv`) | Feasibility spikes (P2.05) | Builds the G-06 spike's own `.venv` (gitignored) with the pinned pytest from [requirements-dev.txt](../../spikes/G-06/requirements-dev.txt) on the system Python; no Python download ([spikes/G-06](../../spikes/G-06/README.md)) |
 | Chromium (Playwright build in `~/.cache/ms-playwright`, or `CHROME_PATH`) + Firefox (`firefox` on `PATH`, or `FIREFOX_PATH`), Internet access | Feasibility spikes (P2.09) | Live Web Push round trips of the G-07 spike through FCM and Mozilla autopush, headless with throwaway profiles ([spikes/G-07](../../spikes/G-07/README.md)) |
 | Docker + Compose | Feasibility spikes (P2.01) | Stalwart `v1.2.4` (IMAP + JMAP reference server) for G-05: [spikes/G-05](../../spikes/G-05/README.md); fixed tags, label `t3.project=towhom`, `down -v` when done |
-| PostgreSQL, Playwright | Foundation phase | Exact versions are pinned by the Foundation task that introduces them — do not install ad-hoc versions before that |
+| Playwright `@playwright/test` 1.64.1 (client devDependency) + its Chromium build 1248 | Now (P4.05) | `verify:smoke` drives the start page headless; the browser comes from `~/.cache/ms-playwright` (fresh machine: `pnpm --filter client exec playwright install chromium`) or `CHROME_PATH` |
+| PostgreSQL | Foundation phase | Exact version is pinned by the Foundation task that introduces it — do not install an ad-hoc version before that |
 
 Toolchains are pinned (Node, pnpm, Rust; P4.01). `npm run toolchain:check` proves in a fresh login shell that
 the versions match the pins; `verify.sh` and `bootstrap.sh` put the pinned toolchains first on `PATH` themselves.

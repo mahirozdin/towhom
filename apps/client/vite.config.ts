@@ -2,8 +2,20 @@
 import react from '@vitejs/plugin-react';
 import { defineConfig } from 'vitest/config';
 
+// The client talks only to the ToWhom backend (I-03). In development and in verify:smoke the Vite server
+// proxies the same-origin /api prefix to it; TOWHOM_API_URL points at the backend (default: local towhom-api).
+const apiProxy = {
+  '/api': {
+    target: process.env.TOWHOM_API_URL ?? 'http://127.0.0.1:8080',
+    changeOrigin: true,
+    rewrite: (path: string) => path.replace(/^\/api/, ''),
+  },
+};
+
 export default defineConfig({
   plugins: [react()],
+  server: { proxy: apiProxy },
+  preview: { proxy: apiProxy },
   build: { outDir: 'dist', sourcemap: true },
   test: {
     include: ['tests/**/*.test.{ts,tsx}', 'src/**/*.test.{ts,tsx}'],

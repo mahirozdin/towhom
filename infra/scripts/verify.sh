@@ -77,8 +77,8 @@ case "$mode" in
     fi
     for p in "$@"; do
       case "$p" in
-        backend/crates/*)
-          crate=${p#backend/crates/}; crate=${crate%%/*}
+        backend/crates/*|backend/bin/*)  # package name = directory name (backend/README.md)
+          crate=${p#backend/*/}; crate=${crate%%/*}
           if ! rust_present; then skip "cargo test -p $crate" "backend not present yet (TODO P4)"
           elif ! have cargo; then broken "cargo test -p $crate" "cargo is not installed"
           else run "cargo test -p $crate" cargo test --manifest-path backend/Cargo.toml -p "$crate"; fi ;;

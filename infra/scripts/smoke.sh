@@ -24,49 +24,71 @@ fi
 
 SMOKE_TMP=$(mktemp -d -t towhom-smoke.XXXXXX)
 T3_RESOURCE=${T3_RESOURCE:-$(command -v t3-resource 2>/dev/null || echo "$HOME/.local/bin/t3-resource")}
-STARTED=()   # "rm:<resource-id>" or "pid:<pid>"
+STARTED=()   # "<name>=rm:<resource-id>" or "<name>=pid:<pid>"; a stopped server is removed
 
 # start_server NAME -- COMMAND ARGS…
 # Long-lived servers go through the machine's resource manager when it exists (own systemd unit,
 # cleaned with the thread); elsewhere (CI runner) they run as a child of this script and are killed
-# on exit. Never nohup/setsid.
+# on exit. Never nohup/setsid. Use absolute paths: the resource manager starts the unit in --cwd $ROOT.
 start_server() {
   local name=$1; shift
   [ "${1:-}" = "--" ] && shift
-  if [ -x "$T3_RESOURCE" ]; then
+  if [ -x "$T3_RESOURCE" ] && [ -z "${SMOKE_NO_RESOURCE_MANAGER:-}" ]; then
     local out id
-    out=$("$T3_RESOURCE" start --name "$name" --kind server -- "$@")
+    out=$("$T3_RESOURCE" start --name "$name" --kind server --cwd "$ROOT" -- "$@")
     id=$(python3 -c 'import json,sys; d=json.loads(sys.stdin.read()); print(d.get("id") or d.get("resource_id") or d.get("resource",{}).get("id",""))' <<<"$out")
     [ -n "$id" ] || { echo "FAIL smoke — could not read the resource id from: $out"; return 1; }
-    STARTED+=("rm:$id")
+    STARTED+=("$name=rm:$id")
     echo "started $name as resource $id"
   else
     "$@" >"$SMOKE_TMP/$name.log" 2>&1 &
-    STARTED+=("pid:$!")
+    STARTED+=("$name=pid:$!")
     echo "started $name as pid $! (log: $SMOKE_TMP/$name.log)"
   fi
 }
 
-stop_all() {
-  local s
+_stop_one() {  # "<name>=rm:<id>" | "<name>=pid:<pid>"
+  local h=${1#*=}
+  case "$h" in
+    rm:*) "$T3_RESOURCE" stop "${h#rm:}" >/dev/null 2>&1 || true ;;
+    pid:*) kill "${h#pid:}" 2>/dev/null || true; wait "${h#pid:}" 2>/dev/null || true ;;
+  esac
+}
+
+# stop_server NAME — stop one server now (e.g. to prove the flow fails without it).
+stop_server() {
+  local s keep=()
   for s in "${STARTED[@]:-}"; do
-    case "$s" in
-      rm:*) "$T3_RESOURCE" stop "${s#rm:}" >/dev/null 2>&1 || true ;;
-      pid:*) kill "${s#pid:}" 2>/dev/null || true ;;
+    [ -z "$s" ] && continue
+    if [ "${s%%=*}" = "$1" ]; then _stop_one "$s"; else keep+=("$s"); fi
+  done
+  STARTED=("${keep[@]:-}")
+}
+
+# server_logs NAME — print the last log lines of a server (for a failure report).
+server_logs() {
+  local s h
+  for s in "${STARTED[@]:-}"; do
+    [ "${s%%=*}" = "$1" ] || continue
+    h=${s#*=}
+    echo "── $1 log (last 40 lines) ──"
+    case "$h" in
+      rm:*) "$T3_RESOURCE" logs --lines 40 "${h#rm:}" 2>&1 || true ;;
+      pid:*) tail -n 40 "$SMOKE_TMP/$1.log" 2>/dev/null || true ;;
     esac
   done
+}
+
+stop_all() {
+  local s
+  for s in "${STARTED[@]:-}"; do [ -n "$s" ] && _stop_one "$s"; done
   rm -rf "$SMOKE_TMP"
 }
 trap stop_all EXIT
 
-# ── TODO P4: wire the smoke flow in infra/smoke/run.sh ─────────────────────────────────────
-# run.sh is sourced here so it can use start_server / SMOKE_TMP. Expected shape:
-#   start_server towhom-smoke -- cargo run --manifest-path backend/Cargo.toml -p api   # fake provider, local PostgreSQL
-#   wait for http://127.0.0.1:<port>/health (bounded timeout)
-#   drive the critical flow headlessly (sign-in → add fake-provider account → initial sync →
-#   inbox lists messages → open reader → save a draft), assert results and exit codes
+# The flow lives in infra/smoke/run.sh (P4.05); it is sourced so it can use start_server, stop_server,
+# server_logs and SMOKE_TMP, and must `exit 1` (or return non-zero) on any failure.
 # No paid external call, no real account, no public publish: those are K4 items in TODO.md.
-# ───────────────────────────────────────────────────────────────────────────────────────────
 # shellcheck source=/dev/null
-source infra/smoke/run.sh
+source infra/smoke/run.sh || { echo "FAIL smoke"; exit 1; }
 echo "PASS smoke"

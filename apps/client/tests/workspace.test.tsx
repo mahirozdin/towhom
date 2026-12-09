@@ -28,6 +28,6 @@ describe('client workspace (P4.02)', () => {
   });
 
   it('renders the application root', () => {
-    expect(renderToStaticMarkup(<App />)).toBe('<main id="app-root"></main>');
+    expect(renderToStaticMarkup(<App />)).toBe('<main id="app-root" data-backend="checking"></main>');
   });
 });

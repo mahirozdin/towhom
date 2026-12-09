@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Playwright for the end-to-end run test (verify:smoke, P4.05). infra/smoke/run.sh starts the backend and the
+// Vite server and passes SMOKE_WEB_URL; nothing here starts servers. Chromium: CHROME_PATH, else the browser
+// build pinned by @playwright/test (`pnpm --filter client exec playwright install chromium`).
+import { defineConfig } from '@playwright/test';
+
+const executablePath = process.env.CHROME_PATH;
+
+export default defineConfig({
+  testDir: 'e2e',
+  forbidOnly: true,
+  retries: 0,
+  workers: 1,
+  timeout: 30_000,
+  reporter: 'line',
+  outputDir: process.env.SMOKE_OUTPUT_DIR ?? 'test-results',
+  use: {
+    baseURL: process.env.SMOKE_WEB_URL ?? 'http://127.0.0.1:5173',
+    headless: true,
+    trace: 'off',
+    launchOptions: executablePath ? { executablePath } : {},
+  },
+  projects: [{ name: 'chromium', use: { browserName: 'chromium' } }],
+});

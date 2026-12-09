@@ -7,7 +7,7 @@ import globals from 'globals';
 import tseslint from 'typescript-eslint';
 
 export default tseslint.config(
-  { ignores: ['dist/**', 'src/generated/**'] },
+  { ignores: ['dist/**', 'src/generated/**', 'test-results/**', 'playwright-report/**'] },
   js.configs.recommended,
   ...tseslint.configs.strict,
   {
@@ -17,7 +17,7 @@ export default tseslint.config(
     rules: { ...reactHooks.configs.recommended.rules },
   },
   {
-    files: ['*.config.{js,ts}', 'tests/**'],
+    files: ['*.config.{js,ts}', 'tests/**', 'e2e/**'],
     languageOptions: { globals: { ...globals.node } },
   },
 );

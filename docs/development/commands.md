@@ -1,6 +1,6 @@
 # Commands
 
-> Last updated: 2026-12-09 — P4.04
+> Last updated: 2026-12-09 — P4.05
 > Source: project system ([ADR-0016](../adr/0016-project-system.md)) · Owner of: every `npm run` entry point, its verification layer and its flags
 
 The root [`package.json`](../../package.json) holds the entry points; the scripts live in `infra/scripts/`
@@ -19,9 +19,9 @@ The root [`package.json`](../../package.json) holds the entry points; the script
 | `npm run toolchain:check` | Setup, K4 | Proves the pins in a fresh shell: a clean login shell (`env -i`) evals `toolchain.py env` and compares `node`, `pnpm`, `rustc` with `.node-version`, `package.json` `packageManager` and `rust-toolchain.toml`; red on any mismatch or missing tool. |
 | `npm run toolchain:install` | Setup | Idempotent: rustup (user-level, `--no-modify-path`) and the pinned Rust toolchain if absent; Corepack pnpm shim in the git-ignored `.tools/bin` plus the pinned pnpm. Never installs Node (one install per machine); points at `TOWHOM_NODE_BIN` instead. |
 | `npm run gates:test` | K1 (`infra/scripts/**` touched), K2 | Runs every `infra/scripts/test_*.py` — the proof-by-violation regression tests of the gates themselves. |
-| `npm run verify:task` | K1 | Change-driven narrow check: `npm run verify:task -- <path> [<path>…]`. Picks gates from the changed files and the narrowest component test for the given paths. |
+| `npm run verify:task` | K1 | Change-driven narrow check: `npm run verify:task -- <path> [<path>…]`. Picks gates from the changed files and the narrowest component test for the given paths (`backend/crates/<name>/…` and `backend/bin/<name>/…` → `cargo test -p <name>`; `apps/client/…` → that vitest file). |
 | `npm run verify:batch` | K2 | Full local set in three parallel lanes: gates (`docs:check`, `blueprint:check`, `invariants:check`, `ci:guard`, `gates:test`) · Rust (`cargo fmt --check`, `cargo clippy -D warnings`, `cargo test --workspace`) · client (`pnpm install --frozen-lockfile`, then `lint`, `typecheck`, `test` in worker threads, `build`). Ends with `TOTAL verify:batch <s>s`; past `VERIFY_BUDGET_S` (default 600) it prints `OVER BUDGET`. Proof: `infra/scripts/test_verify.py`, `apps/client/tests/lint-gate.test.ts` (P4.04). |
-| `npm run verify:smoke` | K2 | Phase-end run test of the real app (start → drive → stop). `SKIP` until a runnable app exists. |
+| `npm run verify:smoke` | K2 | Phase-end run test of the real app (start → drive → stop; flow in `infra/smoke/run.sh`): `towhom-api --fake-provider` + the Vite client on free loopback ports, Playwright (headless Chromium) checks the start page reaches the backend, then the backend is stopped and the same run must fail. `SMOKE_NO_RESOURCE_MANAGER=1` runs the servers as child processes instead of `t3-resource` units. Proof: `infra/scripts/test_smoke.py` (P4.05). |
 
 Output contract of `verify:*`: one line per step — `PASS <name> (<s>s)`, `FAIL <name> (<s>s)` or
 `SKIP <name> — <reason>` — and the last 40 log lines of a failing step. Logs go to a `mktemp -d` directory

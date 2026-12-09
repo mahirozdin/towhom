@@ -1,6 +1,6 @@
 # Verification
 
-> Last updated: 2026-12-09 — P4.04
+> Last updated: 2026-12-09 — P4.05
 > Source: project system ([ADR-0016](../adr/0016-project-system.md), [ADR-0018](../adr/0018-ci-self-hosted-manual-local-merge-gate.md)) · Owner of: verification layers K1–K4, the merge gate, the run test and the status of every machine-enforced gate
 
 A rule that only a document states is a wish; a gate enforces it. Every invariant in [AGENTS.md](../../AGENTS.md)
@@ -56,11 +56,19 @@ script, so the test agent only runs it and reads the result:
 | App exists, `infra/smoke/run.sh` missing | `FAIL smoke — app exists but smoke is not wired`, exit 1 (no permanent fake gate) |
 | App exists, smoke wired | Runs the flow; exit status of the flow |
 
-Once wired (Foundation, TODO P4), `verify:smoke` will: start the backend (`backend/bin/api`) against local
-PostgreSQL and the fake provider through the machine's resource manager (`t3-resource start --name towhom-smoke
---kind server -- …`; plain child process on the CI runner; never `nohup`/`setsid`) → wait for health → drive the
-critical flow headlessly (sign in → add a fake-provider account → initial sync → inbox lists messages → open the
-reader → save a draft) → stop everything. No paid external call, no real account, no public publish — those are K4.
+Wired in P4.05 ([infra/smoke/run.sh](../../infra/smoke/run.sh), about 25 s): build `towhom-api` → start it with the
+fake-provider stub (`--fake-provider`, `GET /health` only) on a free loopback port → start the Vite client on a
+second free port, proxying the same-origin `/api` prefix to that backend (I-03) → Playwright (headless Chromium,
+[e2e/start-page.spec.ts](../../apps/client/e2e/start-page.spec.ts)) opens the start page and waits for
+`data-backend="ok"` → stop the backend → the same spec must now **fail**, and passes only when told to expect
+`down`; a smoke that passes without a backend is itself a FAIL. Servers run through the machine's resource manager
+(`t3-resource start --kind server`), or as child processes on the CI runner / with `SMOKE_NO_RESOURCE_MANAGER=1`;
+never `nohup`/`setsid`; the exit trap stops them. Chromium: `CHROME_PATH`, else the build pinned by
+`@playwright/test` (1.64.1 → Chromium 1248 in `~/.cache/ms-playwright`).
+
+The flow grows with the product: once PostgreSQL, sign-in and the fake provider exist (TODO P5/P6) it becomes sign in
+→ add a fake-provider account → initial sync → inbox lists messages → open the reader → save a draft. No paid
+external call, no real account, no public publish — those are K4.
 Provider-backed flows join the run test as the Providers phases land (Stalwart as the reference JMAP/IMAP server,
 see [testing.md](../quality/testing.md)).
 
@@ -110,7 +118,8 @@ fail is not a check until you have seen it fail (a test runner that finds no con
 | INV-NO-BODY-COLS | I-06 schema part: no body/MIME/attachment/prompt/embedding columns in migrations | `invariants:check` | `test_invariants_check.py` | wired (passes trivially until migrations exist) |
 | `ci:guard` E1–E4 (+ W1 warning) | I-18 self-hosted only, no hosted labels, no foreign reusable workflow, no mobile/Apple build | `ci:guard` | `test_ci_guard.py` | wired |
 | `verify:batch` orchestration | every K2 step present; any red step (e.g. a planted lint error) fails the batch; lanes run in parallel; budget overrun reported | `verify:batch` | `test_verify.py` (stub toolchains) + `apps/client/tests/lint-gate.test.ts` (real ESLint config rejects planted `any`, unused var, rules-of-hooks) · manual: planted `any` in `apps/client/src` → `pnpm -r run lint` exit 1 (P4.04) | wired |
-| `verify:smoke` fake-gate guard | run test cannot stay `SKIP` once an app exists | `verify:smoke` | manual proof at setup (app stub without `infra/smoke/run.sh` → exit 1) | wired |
+| `verify:smoke` fake-gate guard | run test cannot stay `SKIP` once an app exists | `verify:smoke` | `test_smoke.py` (no app → SKIP, app without `infra/smoke/run.sh` → exit 1) | wired |
+| `verify:smoke` run test | the real backend + web client start and the start page reaches the backend in a browser; with the backend stopped the run fails | `verify:smoke` | in-flow negative check (backend stopped → spec must fail) + `test_smoke.py` (a failing flow fails the gate; servers stopped by `stop_server` and the exit trap) · `backend/bin/api/tests/health.rs` · `apps/client/tests/backend-status.test.tsx` (P4.05) | wired |
 
 ### Pending
 
