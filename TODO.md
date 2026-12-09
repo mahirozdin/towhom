@@ -224,7 +224,7 @@ P5/P6 build inside this skeleton.
 - **Blueprint:** P1 Foundation · docs: [data model](docs/architecture/data-model.md), [ADR-0010](docs/adr/0010-tenancy-roles-policy-audit.md)
 
 ### Alt işler
-- [ ] **P5.01 — Domain model.** Canonical IDs (UUID/ULID), mail/thread model, commands, capabilities, §7.1 error taxonomy; property tests.
+- [x] **P5.01 — Domain model.** Canonical IDs (UUID/ULID), mail/thread model, commands, capabilities, §7.1 error taxonomy; property tests.
 - [ ] **P5.02 — Storage and migrations.** SQLx, migration runner, fresh + upgrade migration harness; `timestamptz`, `revision BIGINT`, tombstones. Kritik yol.
 - [ ] **P5.03 — Tenancy schema.** organizations, users, memberships, teams, idp_configs (incl. mail OAuth client), policies, devices; tenant FKs + RLS. Kritik yol.
 - [ ] **P5.04 — Authorization + cross-tenant harness (I-09).** RLS + explicit checks, personal org, role map; harness over all endpoints/tools; unchecked route fails. Kritik yol.

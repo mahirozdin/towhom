@@ -1,6 +1,6 @@
 # Data model and retention
 
-> Last updated: 2026-12-03 — P0.02
+> Last updated: 2026-12-09 — P5.01
 > Source: blueprint §9.1–§9.5 · Owner of: what data lives where (provider/backend/client), retention defaults, the tenancy model, the PostgreSQL logical schema and the client SQLite schema
 
 Related decisions: [ADR-0005 server-side sync, no body persistence, credential vault](../adr/0005-server-side-sync-and-credential-vault.md) ·
@@ -93,7 +93,7 @@ erDiagram
 
 ## PostgreSQL logical schema
 
-Migration draft. All tenant-owned tables carry `organization_id` (invariant **I-09**). IDs are UUID/ULID; timestamps are UTC `timestamptz`; soft delete/tombstones with configurable retention; optimistic `revision BIGINT`. Tables marked **no body** / **no bytes** enforce invariant **I-06**.
+Migration draft. All tenant-owned tables carry `organization_id` (invariant **I-09**). IDs are UUID/ULID — ToWhom uses time-ordered UUIDv7 (RFC 9562), typed per entity in [`backend/crates/domain/src/id.rs`](../../backend/crates/domain/src/id.rs), generated monotonically from an injected clock and entropy source; timestamps are UTC `timestamptz`; soft delete/tombstones with configurable retention; optimistic `revision BIGINT`. Tables marked **no body** / **no bytes** enforce invariant **I-06**.
 
 | Table | Main columns / indexes / invariants |
 |---|---|

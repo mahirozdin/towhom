@@ -1,6 +1,6 @@
 # Sync and message operations
 
-> Last updated: 2026-12-03 — P0.02
+> Last updated: 2026-12-09 — P5.01
 > Source: blueprint §8.1–§8.6 · Owner of: the two sync planes, initial and delta sync, jobs/idempotency, offline commands and conflicts, sending/scheduled send/snooze, local cache/search/threading/attachments
 
 Related decisions: [ADR-0006 canonical IDs, threading, draft and sync protocol](../adr/0006-canonical-ids-threading-sync-protocol.md) ·
@@ -118,6 +118,7 @@ Acceptance: E04 (offline + reconnect) in [acceptance-matrix.md](../quality/accep
 ### Send state chain
 
 - Send states: `local_draft → provider_draft → scheduled / pending_undo → submitting → accepted → sent_reconciled`; failures `retryable / permanent / unknown_outcome`.
+- Code (P5.01): `ActionState` and `SendState` in [`backend/crates/domain/src/command.rs`](../../backend/crates/domain/src/command.rs) encode the offline-action and send chains as transition tables; `cancelled` is reachable only before `submitting`, a scheduled send whose draft changed externally returns to `provider_draft`, and nothing leaves `unknown_outcome`. Non-human move/delete/send needs an approval bound to the operation (I-08); a reused idempotency key with a different command payload is `409 conflict`.
 - Exactly-once delivery cannot be guaranteed for SMTP; ambiguous submissions are reconciled against Sent and never blindly retried.
 - A provider draft changed externally before a scheduled send pauses the send and notifies the user.
 - Cancel is an atomic claim before submission starts.

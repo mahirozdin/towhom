@@ -1,6 +1,6 @@
 # Provider integrations (IMAP/SMTP and JMAP)
 
-> Last updated: 2026-12-09 — P3.02
+> Last updated: 2026-12-09 — P5.01
 > Source: blueprint §7.1–§7.6 · Owner of: the canonical `ProviderAdapter` contract, provider presets, provider authentication reality, the Google Workspace path, and the IMAP + SMTP and JMAP adapters.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model](data-model.md) · [threat model](../security/threat-model.md)
@@ -50,6 +50,22 @@ Provider IDs are opaque; an email address is never a primary key.
 ### Error taxonomy
 
 `unauthorized`, `permission_denied`, `rate_limited`, `cursor_invalid`, `not_found`, `conflict`, `transient`, `unsupported`, `ambiguous_submission`, `permanent`.
+
+Code (P5.01): [`backend/crates/domain/src/error.rs`](../../backend/crates/domain/src/error.rs) gives each kind exactly one
+recovery policy and one API mapping (codes from `contracts/openapi.yaml`):
+
+| Kind | Recovery | API code (`retryable`) |
+|---|---|---|
+| `unauthorized` | stop the account's jobs, ask the user to re-authenticate | `provider_unavailable` (false) — never the caller's `401` |
+| `permission_denied`, `not_found`, `unsupported`, `permanent` | fail visibly, no automatic retry | `provider_unavailable` / `not_found` / `bad_request` / `bad_request` (false) |
+| `rate_limited` | retry after `Retry-After` | `rate_limited` (true) |
+| `cursor_invalid` | drop the cursor, controlled snapshot of the scope | `provider_unavailable` (true) |
+| `conflict` | re-read provider state, re-apply the desired state | `conflict` (false) |
+| `transient` | jittered backoff | `provider_unavailable` (true) |
+| `ambiguous_submission` | reconcile against Sent by Message-ID, never resend | `provider_unavailable` (false) |
+
+The capability model and identity types live in the same crate (`capability.rs`, `provider.rs`; provider cursors are
+redacted in `Debug` output, I-03).
 
 <sub>Blueprint §7.1</sub>
 
