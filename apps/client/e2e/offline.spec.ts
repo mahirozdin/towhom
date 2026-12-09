@@ -173,6 +173,9 @@ test('electron: offline archive and send survive a relaunch and reconcile exactl
     for (const [k, v] of Object.entries(process.env)) if (v !== undefined && k !== 'WAYLAND_DISPLAY') env[k] = v;
     Object.assign(env, {
       E2E_CLIENT_DIST: dist, E2E_USER_DATA: join(work, 'profile'), E2E_PAGE: HARNESS,
+      // a session bus nobody listens on: a locked host keyring would otherwise hang safeStorage (and the main
+      // process) on an unlock prompt no one can answer (see apps/shell-electron/tests/electron.test.cjs)
+      DBUS_SESSION_BUS_ADDRESS: `unix:path=${join(work, 'no-session-bus')}`,
       ...(x ? { DISPLAY: x.display, XDG_SESSION_TYPE: 'x11', ELECTRON_OZONE_PLATFORM_HINT: 'x11' } : {}),
     });
     // --no-sandbox: this Linux host blocks unprivileged user namespaces (see apps/shell-electron/tests/electron.test.cjs).

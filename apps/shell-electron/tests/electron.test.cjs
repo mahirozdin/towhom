@@ -21,7 +21,14 @@ function probe() {
   try {
     const args = [electronBin, '--no-sandbox', path.join(__dirname, 'fixtures', 'probe-main.cjs')];
     const cmd = process.platform === 'linux' ? 'xvfb-run' : args.shift();
-    const env = { ...process.env, PROBE_USER_DATA: userData };
+    // A session bus nobody listens on: safeStorage must not reach the host's keyring. A locked login keyring makes
+    // libsecret wait for an unlock prompt no one can answer, which hangs the main process (P9 review r1); here
+    // safeStorage reports no backend at once and the vault takes its unavailable path, which the test accepts.
+    const env = {
+      ...process.env,
+      PROBE_USER_DATA: userData,
+      DBUS_SESSION_BUS_ADDRESS: `unix:path=${path.join(userData, 'no-session-bus')}`,
+    };
     if (process.platform === 'linux') {
       delete env.WAYLAND_DISPLAY;
       Object.assign(env, { XDG_SESSION_TYPE: 'x11', ELECTRON_OZONE_PLATFORM_HINT: 'x11' });
