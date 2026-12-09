@@ -22,7 +22,7 @@
 | P6 | IN_PROGRESS | Foundation: client core | P6.11, P6.12 |
 | P7 | IN_PROGRESS | Providers: MIME, IMAP/SMTP | P7.09, P7.10 |
 | P8 | IN_PROGRESS | Providers: JMAP, sync, send | P8.12 (⏸M05,M06), P8.13 |
-| P9 | IN_PROGRESS | Smart mail: decision engine | P9.02 |
+| P9 | IN_PROGRESS | Smart mail: decision engine | P9.08 (⏸M15), P9.10 (⏸M12,M15), P9.11–14 |
 | P10 | NOT_STARTED | Smart mail: boxes, push | P10.01 |
 | P11 | NOT_STARTED | Product UX: inbox, reader, search | P11.01 |
 | P12 | NOT_STARTED | Product UX: compose, settings | P12.01 |
@@ -114,8 +114,8 @@ P1 and P2 can run in parallel.
 - [ ] ⏸M15 **P2.08 — G-06 licensed evaluation.** Two-annotator EN/TR set + adjudication, re-run bake-off, fine-tune dry run; final verdict + language proposal in ADR-0008.
 - [x] **P2.09 — G-07 Web Push and relay design.** VAPID push from Rust to Chromium/Firefox with opaque event ID; relay options A/B/C threat analysis + degraded mode in ADR-0013.
 - [ ] ⏸M07,M08 **P2.10 — G-07 APNs and FCM.** Opaque wake-ups from the spike backend to Android (FCM) and iPhone (APNs); delivery recorded in ADR-0013.
-- [x] **P2.11 — G-06 serving bench: record ONNX export metadata on cached re-runs.** `spikes/G-06/g06/serving.py:484`: `bench()` skips `export()` when `.onnx/<cid>/encoder.{fp32,int8}.onnx` exist and never reads `_export_info_path(cid)` (written at line 233), so `serving.json` lacks the `export` key, `serving_markdown()` renders `–` for ONNX sizes and `test_serving.py:122` fails with `KeyError: 'export'`. Fix: load the saved export info on the cached path, with a regression test (re-run with cached files). Kaynak: P2 faz review.
-- [x] **P2.12 — G-07 spike: strict loopback check for plaintext HTTP push endpoints.** `spikes/G-07/src/lib.rs:168`: `Subscription::from_json` uses `endpoint.starts_with("http://127.0.0.1")`, so `http://127.0.0.1.attacker.example/push` is accepted instead of `PushError::Invalid`. Fix: parse the URL and compare the host exactly to loopback, with a negative test for that input. Kaynak: P2 faz review.
+- [x] **P2.11 — G-06 serving bench: record ONNX export metadata on cached re-runs.** `spikes/G-06/g06/serving.py:484`: cached `bench()` skips the saved export info (`serving.json` lacks `export`); fixed, cached re-run test. Kaynak: P2 faz review.
+- [x] **P2.12 — G-07 spike: strict loopback check for plaintext HTTP push endpoints.** `spikes/G-07/src/lib.rs:168`: `starts_with("http://127.0.0.1")` accepted `127.0.0.1.attacker.example`; exact host compare, negative test. Kaynak: P2 faz review.
 
 ### Kabul kriterleri
 - Evidence in ADR-0006/0008/0009/0013; live parts marked pending their M row; only synthetic/licensed data (I-15).
@@ -405,6 +405,10 @@ P9 consumes new-message events.
 - [ ] ⏸M15 **P9.08 — Fine-tune if G-06 requires.** Reproducible `models/training` run on licensed/synthetic data per §10.6; hold-out untouched. Kritik yol.
 - [x] **P9.09 — Rollout and cost.** Versioned models, shadow/canary on aggregates, instant rollback, no forced reprocessing; capacity record schema, `measure_capacity` and record gate for throughput/RSS/cost per 1M (real records: P9.10). Kritik yol.
 - [ ] ⏸M12,M15 **P9.10 — Capacity and per-language quality record.** For the selected model: `towhom.capacity/1` records (throughput, RSS, cold start, cost per 1M from an owner-given price) per runtime class on the reference server, and hold-out/shadow quality + latency per language (EN, TR) with sample sizes. Kritik yol.
+- [ ] **P9.11 — Gate enforces the baseline.** `regression.rs:653` `gate()` ignores `previous_model_version`: a wrong, empty or null baseline passes; require the replaced model's valid record. Kaynak: P9 faz review.
+- [ ] **P9.12 — Per-user priority survives a shared classification.** `commit.rs:161`: B's `pending` is discarded once A is `classified` at that revision and B overwrites A's confidence; two-user test. Kaynak: P9 faz review.
+- [ ] **P9.13 — Language bucket uses the primary tag.** `rollout.rs:380` sends `tr-TR`/`en-US` to `other`; bucket by primary subtag. Kaynak: P9 faz review.
+- [ ] **P9.14 — Preprocess p95 test is load-proof.** `tests/preprocess.rs:278` wall-clock p95 < 5 ms in debug fails K2 under load; use release or relax. Kaynak: P9 faz review.
 
 ### Kabul kriterleri
 - E06 and E11 green in K2; latency and quality recorded per language with sample sizes.
