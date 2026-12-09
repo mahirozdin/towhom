@@ -151,6 +151,7 @@ Migration draft. All tenant-owned tables carry `organization_id` (invariant **I-
 | change_log | mailbox_account_id, seq, event_id, kind, entity_id, revision, safe_payload; index (account, seq) |
 | change_feed_heads | mailbox_account_id, last_seq, floor_seq; one row per account, the `change_seq` allocator |
 | jobs | id, mailbox_account_id?, type, ref_id, status, priority (lane), attempts, max_attempts, lease (owner, expiry, token), next_run, coalesce_key, cursor_hint_enc, error_code; **no body** |
+| connection_leases | mailbox_account_id (unique), lease_owner, lease_epoch, lease_expires_at; connection-manager account lease (P8.03) |
 | job_dead_letters | job_id, mailbox_account_id?, type, ref_id, attempts, error_code, dead_at; IDs and codes only |
 | operation_dedupe | mailbox_account_id, key, payload_digest, state, provider_ref?, result_code; recorded action (P5.13): action, message_ids (IDs only, 1–100), target_folder_id?, desired_value?, requested_by_membership_id; unique (account, key) |
 | scheduled_actions | id, user_id, mailbox_account_id, provider_draft_ref, expected_revision, execute_at, state |
@@ -234,6 +235,14 @@ Implemented by [`backend/migrations/20261209000005_jobs.up.sql`](../../backend/m
 - **Coalescing:** `coalesce_key` = `type:account:ref` (IDs only). A new hint merges into the one pending job with that key: the higher lane and the earlier due time win, a `retry` job keeps its backoff, and the newer cursor hint replaces the older one. A running job never absorbs a hint, and the next job with its key waits until it ends.
 - **Retry:** `jobs::Backoff` uses equal-jitter exponential delays (default 1 s base, 15 min cap), never shorter than the provider's `Retry-After` (clamped to 24 h). Type and error codes match `[a-z0-9_.-]{1,64}` in Rust and in SQL checks, so a job row or dead letter cannot hold free text.
 - Not yet: pruning of `done`/`cancelled` rows (retention job) and requeueing dead letters from operator tooling.
+
+### Connection leases
+
+Implemented by [`backend/migrations/20261209000009_connection_leases.up.sql`](../../backend/migrations/20261209000009_connection_leases.up.sql) and [`connection_manager::lease`](../../backend/crates/connection-manager/src/lease.rs) (P8.03, [ADR-0007](../adr/0007-postgres-jobs-outbox-leasing.md)).
+
+- **One driver per mailbox:** `connection_leases` holds one row per account (tenant RLS, account cascade). `towhom_conn_lease_claim` hands free or expired leases of connectable accounts (`pending`, `connected`, `degraded`, not disabled) to a worker, fair share across organizations, `FOR UPDATE SKIP LOCKED`; every takeover increments `lease_epoch`. `_renew` and `_release` need the owner and epoch.
+- **Fencing:** `lease::fence` (`towhom_conn_lease_fence`) runs in the caller's tenant transaction, checks owner, epoch, expiry and organization, and holds a share lock until commit, so a takeover cannot interleave with the fenced writes. `lease::advance_cursor` fences, then writes `sync_states` and stamps `lease_epoch`, which never goes backwards.
+- **Scheduler role:** the functions are SECURITY DEFINER, owned by the NOLOGIN role `towhom_connection_scheduler` (policy `connection_scheduler`; reads only `id, organization_id, connection_state, disabled_at` of `mailbox_accounts`). `towhom_app` executes them and holds only `SELECT` on `connection_leases`.
 
 ### Change feed
 

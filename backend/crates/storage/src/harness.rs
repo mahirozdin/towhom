@@ -200,7 +200,10 @@ pub async fn login_pool(db: &PgPool, member_of: &str) -> Result<PgPool, HarnessE
 impl Drop for TestServer {
     fn drop(&mut self) {
         if let Some(id) = self.container.take() {
-            let _ = Command::new("docker").args(["rm", "-f", &id]).output();
+            // `-v`: the image's anonymous data volume goes with the container (otherwise every run leaks one).
+            let _ = Command::new("docker")
+                .args(["rm", "-f", "-v", &id])
+                .output();
         }
     }
 }

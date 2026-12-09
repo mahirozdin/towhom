@@ -360,6 +360,26 @@ request resolves and checks afresh), `Basic` or `Bearer` auth (redacted).
 
 <sub>Blueprint §7.6</sub>
 
+## Connection manager
+
+P8.03, [`backend/crates/connection-manager`](../../backend/crates/connection-manager/src/lib.rs),
+[ADR-0007](../adr/0007-postgres-jobs-outbox-leasing.md). Tests: `tests/lease.rs` (two workers, PostgreSQL) and
+`tests/scheduling.rs`.
+
+- **Leases:** a worker drives a mailbox only while it holds the account's fenced lease
+  ([connection leases](data-model.md#connection-leases)); an expired lease is taken over with a higher epoch and
+  the old holder's renew, fence and cursor write are refused.
+- **Limits:** every connection holds a `limits::Permit`. Per account: the preset bound (`account_cap`: IMAP
+  connections; JMAP concurrent requests, else the session's `maxConcurrentRequests`, else 1). Per provider: the
+  worker's configured bound (deployment configuration, no published value).
+- **Push and poll:** `push_budget` keeps one connection for commands: IMAP IDLE on at most 3 folders
+  (`plan_watch` picks INBOX, Drafts, Sent), JMAP one EventSource; no push or a cap of 1 → polling.
+  `PollQueue` keeps due times across accounts (default 2 min, up to 10 % jitter); a hint makes a folder due at once.
+- **Backoff and breakers:** `Reconnect` per account (equal jitter 1 s → 5 min, `Retry-After` floor up to 24 h,
+  reset after a successful sync). `Breakers` per provider: 5 consecutive `transient` / `rate_limited` errors open
+  it for 30 s, doubling per failed half-open probe up to 10 min. Account errors (credentials, permission, not
+  found) count as healthy. These numbers are engineering defaults, not measured targets.
+
 ## MIME canonicalization
 
 Crate: `mime` ([`backend/crates/mime`](../../backend/crates/mime/src/lib.rs)) · rule file: [mime-reader](../../.claude/rules/mime-reader.md) · P7.01

@@ -10,6 +10,7 @@ publish.workspace = true
 
 [dependencies]
 domain = { path = "../domain" }
+provider-presets = { path = "../provider-presets" }
 # The only crate allowed to enable `vault-open` (arch:check ARCH-VAULT, I-10): credentials are decrypted only
 # inside connection-manager workers.
 storage = { path = "../storage", features = ["vault-open"] }
