@@ -174,4 +174,35 @@ describe('mail runtime: offline round trip (P6.10, E04)', () => {
     rt.stop();
     expect(listeners.has('online')).toBe(false);
   });
+
+  it('tells the UI after a bootstrap snapshot even when the change feed is empty (P6 review r1)', async () => {
+    const { api, inbox } = network();
+    const dev = await device();
+    const client = await dev.start();
+    const clock = { t: Date.parse('2026-12-09T10:00:00Z') };
+    const changes = vi.spyOn(api, 'getAccountChanges');
+    const r = runtime(client, api, clock);
+    const report = await r.rt.start();
+    r.rt.stop();
+    expect(report.online).toBe(true);
+    expect(report.applied).toBe(0); // the feed after the snapshot carried no new events
+    expect(changes).toHaveBeenCalled();
+    expect(await inboxIds(client, inbox.folder_id)).toHaveLength(3);
+    expect(r.onChange).toHaveBeenCalledTimes(1);
+    expect(report.snapshotPages).toBeGreaterThanOrEqual(1);
+  });
+
+  it('a run with nothing new does not call onChange', async () => {
+    const { api } = network();
+    const dev = await device();
+    const client = await dev.start();
+    const clock = { t: Date.parse('2026-12-09T10:00:00Z') };
+    const r = runtime(client, api, clock);
+    await r.rt.start();
+    r.onChange.mockClear();
+    const again = await r.rt.kick();
+    r.rt.stop();
+    expect(again).toMatchObject({ online: true, applied: 0, snapshotPages: 0 });
+    expect(r.onChange).not.toHaveBeenCalled();
+  });
 });

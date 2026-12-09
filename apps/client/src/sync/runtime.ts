@@ -24,8 +24,10 @@ export interface RunReport {
   accepted: number;
   retrying: number;
   rolledBack: number;
-  /** Change events and snapshot rows applied. */
+  /** Change events applied from the feed. */
   applied: number;
+  /** Snapshot pages applied (bootstrap, reset, resync): each one replaces what the user sees. */
+  snapshotPages: number;
   /** Accepted actions whose operation settled (reconciled, conflict, failed). */
   settled: number;
 }
@@ -103,7 +105,7 @@ export class MailRuntime {
       return this.running;
     }
     const run = (async () => {
-      const total: RunReport = { online: false, sent: 0, accepted: 0, retrying: 0, rolledBack: 0, applied: 0, settled: 0 };
+      const total: RunReport = { online: false, sent: 0, accepted: 0, retrying: 0, rolledBack: 0, applied: 0, snapshotPages: 0, settled: 0 };
       try {
         do {
           this.again = false;
@@ -115,13 +117,14 @@ export class MailRuntime {
           total.retrying += r.retrying;
           total.rolledBack += r.rolledBack;
           total.applied += r.applied;
+          total.snapshotPages += r.snapshotPages;
           total.settled += r.settled;
           this.state = r.online ? 'online' : 'offline';
         } while (this.again);
       } finally {
         this.running = null;
       }
-      if (total.applied + total.accepted + total.rolledBack + total.settled > 0) this.opts.onChange?.();
+      if (total.applied + total.snapshotPages + total.accepted + total.rolledBack + total.settled > 0) this.opts.onChange?.();
       return total;
     })();
     this.running = run;
@@ -129,11 +132,12 @@ export class MailRuntime {
   }
 
   private async runOnce(): Promise<RunReport> {
-    const r: RunReport = { online: false, sent: 0, accepted: 0, retrying: 0, rolledBack: 0, applied: 0, settled: 0 };
+    const r: RunReport = { online: false, sent: 0, accepted: 0, retrying: 0, rolledBack: 0, applied: 0, snapshotPages: 0, settled: 0 };
     try {
       Object.assign(r, await this.outbox.flush());
       const s = await this.engine.sync(this.opts.accountId);
       r.applied = s.applied;
+      r.snapshotPages = s.snapshotPages;
       r.settled = await this.outbox.poll();
       r.online = true;
     } catch {
