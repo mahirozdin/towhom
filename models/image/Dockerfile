@@ -4,7 +4,8 @@
 #     --label t3.project=towhom -t towhom-decision-model:dev .
 # Stage 1 downloads the pinned files and deletes any whose size or SHA-256 differs (tools/model-fetch).
 # Stage 2 builds the runtime's own loader check. Stage 3 copies only verified files and re-checks them with
-# the loader the service uses, so the image build fails on any mismatch. Serving (P9.03) extends stage 3.
+# the loader the service uses, so the image build fails on any mismatch. The serving pool (P9.03) runs in the backend; the
+# model runtime binding for the selected model (P2.08) extends stage 3.
 ARG MODEL_ID=gliner25-multi-decide
 
 FROM python:3.13-slim-bookworm AS fetch

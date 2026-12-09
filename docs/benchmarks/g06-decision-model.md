@@ -1,6 +1,6 @@
 # G-06 decision model: benchmark, license audit, zero-shot bake-off and serving runtime
 
-> Last updated: 2026-12-09 — P9.01
+> Last updated: 2026-12-09 — P9.03
 > Source: [ADR-0008](../adr/0008-decision-model.md) (pending evidence G-06), [decision engine — training and evaluation plan](../architecture/decision-engine.md#training-and-evaluation-plan), blueprint §10.2, §10.6, TODO P2.05–P2.07 · Owner of: the G-06 benchmark corpus as built, its split and hold-out policy, the evaluator's metric definitions, the sample-size limits of the synthetic set, the license/provenance audit of the §10.2 candidates and their zero-shot results, the serving-runtime benchmark (ONNX parity, latency, cold start, RSS, cost) (licensed set and final verdict: P2.08)
 
 **Question (G-06, P2.05 part):** is there a reproducible English + Turkish benchmark over the §10.6 strata, with
@@ -253,6 +253,24 @@ Observations:
   Release build: p50 0.28 ms, p95 1.38 ms; debug build: p50 0.42 ms, p95 3.42 ms — both under the [TARGET]
   p95 < 5 ms on this small corpus. Command: `cargo test --release -p decision-engine --test preprocess p95 --
   --nocapture` (the debug run is the K1 assertion). Reference server: pending M12.
+
+### Serving pool (P9.03)
+
+Serving-layer cost of the backend `ModelPool` (queue, batching, dispatch, registry output check, reply) with a
+zero-cost test backend, so **model compute is not included**: end-to-end latency = this + the model's pass time
+(interim GLiNER2.5-multi-Decide on CPU: P2.07 table above). Command: `cargo test --release -p decision-engine
+--test serving serving_overhead -- --nocapture` (the debug run is the K1 assertion, p95 < 50 ms). Setup: 4 workers,
+8 concurrent clients, `max_batch` 8, `max_wait` 2 ms, one custom label per message, n = 1,120 warm samples per run;
+dev machine (20 logical CPUs, shared, load average 33–36 on 2026-12-09).
+
+| Build | Runs | p50 ms | p95 ms |
+|---|---:|---|---|
+| release | 3 | 2.12–2.14 | 2.24–2.36 |
+| debug | 1 | 2.45 | 3.58 |
+
+The p50 is dominated by `max_wait` (2 ms here; a single queued message waits that long for a batch to fill), so
+the pool adds ~0.1–0.4 ms of its own at p95. Real-model numbers on the reference server: pending M12 and the
+selected model (P2.08, M15).
 
 ## Observations (P2.05)
 

@@ -1,6 +1,6 @@
 # Decision Model Engine (classification)
 
-> Last updated: 2026-12-09 — P9.02
+> Last updated: 2026-12-09 — P9.03
 > Source: blueprint §10.1–§10.6 · Owner of: how messages are classified — decisions and constraints, candidate models, the pipeline, personalization, user overrides, and the training/evaluation plan
 
 Related decisions: [ADR-0008 decision model](../adr/0008-decision-model.md) (constraints accepted; model choice pending gate G-06).
@@ -108,6 +108,30 @@ model) and decides nothing:
 `category` (multi-label), `sender_type`, `importance`, `action_required`, `reply_expected`, `urgency`, `deadline_present`, `marketing`, `transactional`, `security_event`, `phishing_suspected`.
 
 The user-facing taxonomy and importance policy built on these tasks are in [smart-boxes.md](../product/smart-boxes.md).
+
+**As built (P9.03, [`tasks.rs`](../../backend/crates/decision-engine/src/tasks.rs)):** `TaskRegistry::taxonomy_v1()`
+(`taxonomy_version` 1) names the eleven tasks above in that order with the label sets of
+[smart-boxes.md](../product/smart-boxes.md) (category 11 labels multi-label; `sender_type`, `importance`, `urgency`
+single-label; seven binary tasks scored as `yes`), using the neutral G-06 question set `g06-questions-1`. A custom
+box label (`box_id`, `box_version`, text) is user data: invisible characters dropped, one line, section markers
+neutralized, at most 300 characters, never printed by `Debug`.
+
+### Serving
+
+**As built (P9.03, [`serving.rs`](../../backend/crates/decision-engine/src/serving.rs)):** `ModelPool` starts
+`workers` threads, each owning one in-process `DecisionBackend` (the model runtime over a verified `ModelArtifact`).
+Every backend is loaded and warmed with a built-in synthetic state (one fixed pass + one custom pass, outputs
+checked) in parallel before the pool reports ready; workers that disagree on `model_version` fail the start. A
+worker takes up to `max_batch` queued messages (waiting at most `max_wait` to fill the batch), runs **one**
+fixed-set forward pass over the whole batch, then each message's custom labels in passes of at most 16
+(`MAX_CUSTOM_LABELS_PER_PASS`), and replies with raw, uncalibrated scores plus `model_version`,
+`taxonomy_version` and the echoed `message_revision`. Output is checked against the registry: a missing task or
+label, a wrong count or a score outside [0, 1] is `InvalidOutput`, never a zero. A full queue is `Overloaded`, no
+ready worker is `Unavailable`; a backend panic fails its batch with `Backend` and the worker reloads and re-warms
+it (or leaves the pool; the last one out answers the queue `Unavailable`). Defaults (engineering, not
+entitlements): 2 workers, batch 8, wait 5 ms, queue 1,024. Serving-layer latency: [G-06 benchmark](../benchmarks/g06-decision-model.md#serving-pool-p903).
+No `DecisionBackend` binding to a real model ships yet: the interim GLiNER2 schema pass is not viable on CPU
+(P2.07), so the ONNX Runtime binding is written for the selected fine-tuned model (P2.08, pending M15).
 
 ### Output
 

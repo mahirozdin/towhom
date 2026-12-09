@@ -10,11 +10,17 @@
 //!
 //! P9.02 adds the checksum-pinned model artifact ([`ModelArtifact`]): a `models/registry/<id>` entry (manifest,
 //! model card, license record, datasheet) whose every pinned file must match its size and SHA-256 at load.
+//!
+//! P9.03 adds the task registry ([`TaskRegistry`]: taxonomy v1 + cleaned, bounded [`CustomLabel`]s) and serving
+//! ([`ModelPool`]): warm workers, each owning one in-process [`DecisionBackend`], one batched fixed-set pass per
+//! batch, custom labels in bounded passes, registry-checked raw scores and explicit overload/unavailable errors.
 
 mod artifact;
 mod preprocess;
 mod sender_context;
+mod serving;
 mod state;
+mod tasks;
 
 pub use artifact::{
     ArtifactError, ArtifactLicense, ArtifactSource, ArtifactStatus, FileRole, MANIFEST_FILE,
@@ -28,7 +34,15 @@ pub use sender_context::{
     DecayedCounters, LastContact, Level, REPLY_HALF_LIFE_DAYS, RepliesTotal, SenderContext,
     SenderContextFacts,
 };
+pub use serving::{
+    BackendError, Classification, ClassifyRequest, DecisionBackend, ModelPool, PoolConfig,
+    ServingError, Ticket,
+};
 pub use state::{
     AccountRole, AuthFacts, AuthResult, DecisionState, HeaderFacts, Precedence, Truncation,
     UserContext,
+};
+pub use tasks::{
+    CustomLabel, CustomLabelError, Label, MAX_CUSTOM_LABEL_CHARS, MAX_CUSTOM_LABELS_PER_PASS,
+    TAXONOMY_VERSION, TaskKind, TaskRegistry, TaskScores, TaskSpec,
 };
