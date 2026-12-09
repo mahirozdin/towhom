@@ -1,6 +1,6 @@
 # Licensing
 
-> Last updated: 2026-12-03 — P0.09
+> Last updated: 2026-12-09 — P3.06
 > Source: blueprint §15.1, superseded in part by owner decision 2026-12-03 ([ADR-0014](../adr/0014-license-cla-dependency-policy.md)) · Owner of: the project license (AGPL-3.0-only), copyright holder, what users may do, trademark, service contract vs license gating, LICENSE/NOTICE/SPDX, dependency license policy, contributor agreement status
 
 Enforced by invariant **I-13**. Decision record: [ADR-0014](../adr/0014-license-cla-dependency-policy.md)
@@ -88,6 +88,12 @@ lockfiles, 514 allowed, 37 permissive, 0 unlisted, 0 denied. Wiring into `verify
   without an agreement).
 - Until the owner decides and the text exists, the blueprint rule stays in force: **no external contribution
   is merged.** Tracked as owner manual task M04 in `TODO.md` and in the [open items](../reference/open-items.md).
+- **Options and recommendation (P3.06, 2026-12-09):** CLA (licence grant or assignment) vs DCO vs no
+  agreement, compared on separate commercial licensing, relicensing, provenance and contributor friction, in
+  [ADR-0014](../adr/0014-license-cla-dependency-policy.md#contributor-agreement-options-g-10-p306). The
+  recommendation for M04 is a CLA as a licence grant (Apache ICLA/CCLA based, with an outbound promise to keep
+  contributions available under `AGPL-3.0-only`) plus `Signed-off-by:`; fallback DCO. With a DCO or no
+  agreement, contributed code stays inbound=outbound and cannot be included in a separate commercial licence.
 
 ## What the blueprint originally specified (superseded 2026-12-03)
 

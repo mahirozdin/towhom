@@ -1,6 +1,6 @@
 # Open items
 
-> Last updated: 2026-12-03 — P0.09
+> Last updated: 2026-12-09 — P3.06
 > Source: blueprint §20.2 · Owner of: items awaiting owner confirmation or measurement, their defaults until resolved, and where each is tracked
 
 Gates G-xx are defined in the [implementation plan](implementation-plan.md#feasibility-gates). Manual owner
@@ -14,7 +14,7 @@ tasks are tracked in [`TODO.md`](../../TODO.md) under "Manuel işler".
 | Plan entitlements (Free 2 mailboxes, 3 custom boxes; Pro unlimited with soft cap; annual −20%; 7-day AI trial) | [PROPOSED] | As in [plans](../product/commercial-model.md#plans), config-driven | TODO.md — Manuel işler |
 | Exact prices, store price tiers, payment vendor | [TBD] | ~12 / ~25 USD; verify competitor pricing on official pages | TODO.md — Manuel işler |
 | Exact license text (blueprint: Sustainable Use class vs PolyForm Shield) | Resolved 2026-12-03: AGPL-3.0-only ([ADR-0014](../adr/0014-license-cla-dependency-policy.md)) | — (repository public under AGPL-3.0-only, [ADR-0017](../adr/0017-brand-towhom-and-public-repository.md)) | G-10 (license part closed) |
-| Contributor agreement under AGPL-3.0-only (CLA / DCO / none) and its wording | [TBD], gate G-10 remainder | No external contribution merged | TODO.md M04 |
+| Contributor agreement under AGPL-3.0-only (CLA / DCO / none) and its wording | [TBD], gate G-10 remainder; options and recommendation (CLA as licence grant, fallback DCO) in [ADR-0014](../adr/0014-license-cla-dependency-policy.md#contributor-agreement-options-g-10-p306) | No external contribution merged | TODO.md M04 |
 | Mobile shell = Capacitor | [DESIGN], gate G-01/G-09 | Capacitor | G-01, G-09 |
 | Local store on mobile web views | Gate G-02 | WASM first, native SQLite plugin fallback | G-02 |
 | Decision model choice, thresholds, launch language list | Gate G-06 | Candidate bake-off; conservative needs-review fallback | G-06 |
