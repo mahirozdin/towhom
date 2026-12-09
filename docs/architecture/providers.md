@@ -1,6 +1,6 @@
 # Provider integrations (IMAP/SMTP and JMAP)
 
-> Last updated: 2026-12-09 — P7.08
+> Last updated: 2026-12-09 — P8.01
 > Source: blueprint §7.1–§7.6 · Owner of: the canonical `ProviderAdapter` contract, provider presets, provider authentication reality, the Google Workspace path, and the IMAP + SMTP and JMAP adapters, and MIME parse/canonicalization, the server HTML pass and text extraction.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model](data-model.md) · [threat model](../security/threat-model.md)
@@ -294,6 +294,42 @@ Crate: `provider-jmap` · ADR: [ADR-0006](../adr/0006-canonical-ids-threading-sy
 - `Email/query`, `Email/get`, `Mailbox/get`, `Thread/get`, `Email/changes`, `Email/queryChanges` as supported; state strings are opaque. `cannotCalculateChanges` triggers a controlled snapshot. Batch limits (`maxCallsInRequest`, `maxObjectsInGet`) and upload limits are respected.
 - Push via EventSource (or advertised transport) as a wake-up only. `Email/set` and `EmailSubmission/set` with `ifInState` conflict handling. Blobs are streamed, never stored (invariant **I-06**).
 - If submission is not offered, the user is asked for SMTP settings or sending is reported as unavailable.
+
+Code (P8.01): [`backend/crates/provider-jmap`](../../backend/crates/provider-jmap/src/lib.rs). One HTTP/1.1
+connection per request over our own guarded TLS socket (hyper client, rustls, ALPN `http/1.1`, no pool: each
+request resolves and checks afresh), `Basic` or `Bearer` auth (redacted).
+
+- **Discovery** (`JmapClient::connect`): `https://<host>/.well-known/jmap` or a preset session URL; redirects only
+  within the same origin (credentials never follow to another host; a preset gives the session URL instead,
+  e.g. Fastmail), at most 3 hops, `https` → `http` refused. The session must have `core` + `mail` and a primary
+  mail account, and every URL in it must be `https`; each URL (after template expansion, RFC 6570 level 1 with
+  percent-encoding) passes the guard at every use.
+- **Methods:** `Mailbox/get`, `Email/query` (`receivedAt` descending), metadata-only `Email/get` (no body
+  values or preview; the raw message is a streamed blob), `Thread/get`, `*/changes` for Email, Mailbox, Thread
+  and EmailSubmission, `Email/queryChanges`. `cannotCalculateChanges`, and `invalidArguments`/`tooManyChanges`
+  on a changes call, give `SnapshotRequired` (G-05: a malformed or expired state is `invalidArguments`).
+- **Limits:** calls per request, objects per `/get` (`Email/get` is chunked and the chunks grouped into
+  requests), objects per `/set`, `maxSizeRequest` and `maxSizeUpload` are checked before sending (the smaller of
+  server and engine bound); `maxConcurrentRequests`/`maxConcurrentUpload` are per-client semaphores; the
+  `urn:ietf:params:jmap:error:limit` request error and `429` (or `503` with `Retry-After`) are `rate_limited`
+  with the delay. Engine defaults (`Limits`): 30 s to the response head, 60 s per JSON body, 1 MiB session,
+  32 MiB response, 256 KiB per EventSource line/event, 30 s idle per blob chunk.
+- **Writes:** `Email/set` with `ifInState`; patches are desired state (`keywords/<k>: true|null`,
+  `mailboxIds/<id>: true|null`, RFC 6901 escaped, keywords validated and lower-cased, a toggle inside one patch
+  refused); `stateMismatch` → `StateMismatch`, nothing applied. More objects than one `/set` allows is refused,
+  not split (one `ifInState` cannot span two requests).
+- **Push:** `event_source(types, ping)` with `closeafter=no`; `StateChange` and `ping` are parsed incrementally
+  (CR, LF, CRLF, comments, multi-line data); silence past the caller's deadline is `timeout`, the end of the
+  stream `connection_closed`. Only the open holds a request permit.
+- **Blobs:** `download_blob` streams chunks into the caller's sink with a byte bound (over it →
+  `response_too_large`, the caller drops the prefix); `upload_blob` sends one body. Nothing is stored (I-06).
+- **Capabilities:** labels unless `maxMailboxesPerEmail` is 1, native thread ids, `JmapState` delta,
+  EventSource push when advertised, native scheduled send when submission has `FUTURERELEASE` and
+  `maxDelayedSend` > 0, attachment limit from `maxSizeAttachmentsPerEmail`, archive when a mailbox has role
+  `archive`, password vs API token from the auth used.
+- **Errors:** `JmapError` codes (`jmap_*`, method errors `jmap_method_*`) mapped to the §7.1 taxonomy; no server
+  `description`, URL, id or credential leaves the crate. Tests: `tests/scripted.rs`, `tests/stalwart_contract.rs`
+  ([provider contract tests](../quality/testing.md#provider-contract-tests)).
 
 <sub>Blueprint §7.6</sub>
 

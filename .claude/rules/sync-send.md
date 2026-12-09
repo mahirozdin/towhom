@@ -7,7 +7,8 @@ paths:
 # Sync & send — critical path
 
 - **K1 extra gate:** `npm run verify:task -- <path>` plus the provider contract suite against Stalwart IMAP
-  (`backend/crates/provider-imap/tests/stalwart_contract.rs`, needs Docker) + JMAP (P8) and the sync chaos/property
+  (`backend/crates/provider-imap/tests/stalwart_contract.rs`, needs Docker) + JMAP
+  (`backend/crates/provider-jmap/tests/stalwart_contract.rs`, P8.01) and the sync chaos/property
   tests (`tests/chaos/`), wired in TODO P7/P8;
   for `apps/client/src/sync/` also the client network-layer test (I-03): `apps/client/tests/network-boundary.test.ts`.
 - **Invariants:** I-03 (client talks only to backend), I-04 (IMAP/SMTP and JMAP only), I-07 (virtual state never mutates provider).

@@ -123,6 +123,17 @@ never passes silently. Every test gets its own new database.
   `tests/smtp_submission.rs` (connection closed or silent after the marker → `ambiguous_submission`, the server
   holds the whole message, the session sends nothing more) and the failing-stream unit test of the DATA
   boundary; the real-server behaviour behind it is the G-05 spike finding.
+- **JMAP part (P8.01):** [`backend/crates/provider-jmap/tests/stalwart_contract.rs`](../../backend/crates/provider-jmap/tests/stalwart_contract.rs)
+  runs the same image with its HTTPS listener published on port 443 of a random `127.x.y.z` address, so the
+  session's own URLs resolve there through the test resolver and the SSRF guard. It checks well-known discovery
+  (same-origin `307`), core limits and capability mapping, mailbox roles, upload + `Email/import`,
+  `Email/query` newest first, metadata `Email/get`, `Email/changes` paged with `maxChanges: 1`, a streamed blob
+  download equal to the upload (and its byte bound), `ifInState` (current applies, stale → `stateMismatch` with
+  nothing applied), snapshot on a never-issued and a malformed state for Email/Mailbox/Thread, an EventSource
+  `StateChange` after a write whose state is a valid `sinceState`, a wrong password and egress denial (≈ 25 s).
+  The scripted `tests/scripted.rs` covers what Stalwart cannot show: cross-origin/downgrade/endless redirects,
+  `http` and metadata/private discovered URLs, batching by `maxObjectsInGet`/`maxCallsInRequest`, the `limit`
+  error, `429` + `Retry-After`, deadlines, `maxConcurrentRequests`, size bounds and split/CRLF EventSource frames.
 
 <sub>Blueprint §17.1</sub>
 

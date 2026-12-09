@@ -348,7 +348,7 @@ P8 adds JMAP, presets, sync.
 - **Blueprint:** P2 Providers · docs: [sync](docs/architecture/sync.md), [ADR-0009](docs/adr/0009-provider-presets-and-auth.md)
 
 ### Alt işler
-- [ ] **P8.01 — JMAP adapter.** Guarded discovery, query/get/changes, `cannotCalculateChanges` → snapshot, limits, EventSource, `ifInState`, streamed blobs. Kritik yol.
+- [x] **P8.01 — JMAP adapter.** Guarded discovery, query/get/changes, `cannotCalculateChanges` → snapshot, limits, EventSource, `ifInState`, streamed blobs. Kritik yol.
 - [ ] **P8.02 — Presets.** All §7.2 presets incl. Other + autodiscovery: auth method, limits, archive map, capabilities; table tests. Kritik yol.
 - [ ] **P8.03 — Connection manager.** Fenced leases, IDLE/poll scheduling, per-account/provider limits, backoff, circuit breakers; two-worker lease test. Kritik yol.
 - [ ] **P8.04 — Connect and disconnect.** `POST /v1/accounts` (credential → vault, OAuth start); `DELETE` + step-up runs the §9.2 disconnect cascade. Kritik yol.

@@ -1,0 +1,142 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! Blob download and upload (RFC 8620 §6). Downloads stream chunk by chunk into the caller's sink with a byte
+//! bound and an idle deadline; nothing is buffered whole or written anywhere by this crate (I-06). Uploads
+//! are checked against `maxSizeUpload` before a byte is sent and limited to `maxConcurrentUpload`.
+
+use bytes::Bytes;
+use egress::Resolve;
+use hyper::Method;
+use serde_json::Value;
+use tokio::io::{AsyncWrite, AsyncWriteExt};
+
+use crate::client::JmapClient;
+use crate::error::{JmapError, Result};
+use crate::http::{self, Request};
+use crate::session::{expand_template, valid_id};
+
+/// An uploaded blob.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UploadedBlob {
+    /// Blob id (usable in `Email/import` or as an attachment).
+    pub blob_id: String,
+    /// Size the server stored.
+    pub size: u64,
+    /// Media type the server recorded.
+    pub media_type: String,
+}
+
+fn valid_media_type(t: &str) -> bool {
+    !t.is_empty()
+        && t.len() <= 255
+        && t.contains('/')
+        && t.bytes()
+            .all(|b| b.is_ascii_graphic() && b != b'"' && b != b'\\')
+}
+
+impl<R: Resolve> JmapClient<R> {
+    /// Streams blob `blob_id` into `sink`, refusing more than `max_bytes` ([`JmapError::ResponseTooLarge`];
+    /// the sink then holds a prefix the caller must discard). Returns the number of bytes written.
+    pub async fn download_blob<W: AsyncWrite + Unpin>(
+        &self,
+        blob_id: &str,
+        media_type: &str,
+        max_bytes: u64,
+        sink: &mut W,
+    ) -> Result<u64> {
+        if !valid_id(blob_id) || !valid_media_type(media_type) {
+            return Err(JmapError::InvalidRequest);
+        }
+        let url = expand_template(
+            &self.session.download_url,
+            &[
+                ("accountId", self.session.mail_account.as_str()),
+                ("blobId", blob_id),
+                ("name", "blob"),
+                ("type", media_type),
+            ],
+        );
+        let url = self.guarded(&url).await?;
+        let mut resp = {
+            let _permit = self
+                .requests
+                .acquire()
+                .await
+                .map_err(|_| JmapError::ConnectionClosed)?;
+            self.send(Request {
+                method: Method::GET,
+                url: &url,
+                auth: Some(&self.auth_header),
+                content_type: None,
+                accept: "*/*",
+                body: Bytes::new(),
+            })
+            .await?
+        };
+        if resp.status != 200 {
+            return Err(http::status_error(&resp));
+        }
+        if resp.declared_over(max_bytes) {
+            return Err(JmapError::ResponseTooLarge);
+        }
+        let mut written = 0u64;
+        while let Some(chunk) = resp.chunk(self.limits.stream_idle_timeout).await? {
+            if written + chunk.len() as u64 > max_bytes {
+                return Err(JmapError::ResponseTooLarge);
+            }
+            sink.write_all(&chunk).await.map_err(|_| JmapError::Io)?;
+            written += chunk.len() as u64;
+        }
+        sink.flush().await.map_err(|_| JmapError::Io)?;
+        Ok(written)
+    }
+
+    /// Uploads `data` as one blob of `media_type`.
+    pub async fn upload_blob(&self, media_type: &str, data: Bytes) -> Result<UploadedBlob> {
+        if !valid_media_type(media_type) {
+            return Err(JmapError::InvalidRequest);
+        }
+        if data.len() as u64 > self.session.limits.max_size_upload {
+            return Err(JmapError::RequestTooLarge);
+        }
+        let url = expand_template(
+            &self.session.upload_url,
+            &[("accountId", self.session.mail_account.as_str())],
+        );
+        let url = self.guarded(&url).await?;
+        let _upload = self
+            .uploads
+            .acquire()
+            .await
+            .map_err(|_| JmapError::ConnectionClosed)?;
+        let resp = self
+            .send(Request {
+                method: Method::POST,
+                url: &url,
+                auth: Some(&self.auth_header),
+                content_type: Some(media_type),
+                accept: "application/json",
+                body: data,
+            })
+            .await?;
+        if !(200..300).contains(&resp.status) {
+            return Err(http::status_error(&resp));
+        }
+        let raw = resp.read_all(64 << 10, self.limits.body_timeout).await?;
+        let v: Value = serde_json::from_slice(&raw).map_err(|_| JmapError::Protocol)?;
+        let blob_id = v
+            .get("blobId")
+            .and_then(Value::as_str)
+            .filter(|s| valid_id(s))
+            .ok_or(JmapError::Protocol)?
+            .to_owned();
+        Ok(UploadedBlob {
+            blob_id,
+            size: v.get("size").and_then(Value::as_u64).unwrap_or(0),
+            media_type: v
+                .get("type")
+                .and_then(Value::as_str)
+                .unwrap_or(media_type)
+                .to_owned(),
+        })
+    }
+}

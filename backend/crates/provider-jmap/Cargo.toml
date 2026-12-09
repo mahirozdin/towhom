@@ -10,3 +10,31 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+# Basic authentication header (MIT OR Apache-2.0; already in the graph).
+base64 = "0.22.1"
+bytes = "1.12.2"
+domain = { path = "../domain" }
+# Every JMAP URL (session, well-known redirect, apiUrl, download/upload/EventSource) is resolved, checked and
+# connected to through the SSRF guard (P7.04): never a socket by name.
+egress = { path = "../egress" }
+http-body-util = "0.1.5"
+# HTTP/1.1 client connection over our own guarded TLS socket (MIT; already in the graph through axum, the
+# `client` feature adds `want` 0.3.2, MIT). No connection pool: each request resolves and checks afresh.
+hyper = { version = "1.13.1", default-features = false, features = ["client", "http1"] }
+hyper-util = { version = "0.1.21", default-features = false, features = ["tokio"] }
+provider-core = { path = "../provider-core" }
+# TLS only, certificates always verified (same stack as provider-imap).
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+serde_json = "1.0.157"
+tokio = { version = "1.54.1", features = ["net", "time", "io-util", "rt", "sync", "macros"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
+url = "2.5.9"
+webpki-roots = "1.0.12"
+
+[dev-dependencies]
+rcgen = { version = "0.14.10", default-features = false, features = ["ring", "pem", "crypto"] }
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "time", "io-util", "sync"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }

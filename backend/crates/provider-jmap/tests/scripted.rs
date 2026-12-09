@@ -1,0 +1,948 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! P8.01 acceptance tests against a scripted HTTPS server (deterministic; the Stalwart contract suite in
+//! `stalwart_contract.rs` checks the same surface against the reference server):
+//!
+//! * guarded discovery: well-known → same-origin redirect with credentials, session limits and capability
+//!   mapping; cross-origin, downgrade and endless redirects, `http` URLs, a session without mail, the
+//!   official-cloud policy and a discovered `apiUrl` on a metadata address are all refused;
+//! * `Email/get` batched by `maxObjectsInGet` and `maxCallsInRequest`; `Email/query`/`queryChanges`;
+//! * `*/changes` paging, `cannotCalculateChanges`/`invalidArguments` → snapshot;
+//! * `Email/set` desired-state patches under `ifInState`, `stateMismatch` → nothing applied;
+//! * limits: request size, calls, objects, response size, deadlines, `429`/`limit`, concurrency;
+//! * EventSource parsing (split chunks, CRLF, comments, ping), idle deadline, bounds, end of stream;
+//! * streamed blob download with a byte bound and guarded upload;
+//! * no credential, subject or URL in `Debug`.
+
+mod support;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use egress::{AddressClass, EgressError};
+use provider_core::ProviderError;
+use provider_jmap::{
+    ChangesOutcome, DataType, EmailFilter, EmailPatch, EmailQuery, EmailSet, JmapAuth, JmapClient,
+    JmapError, JmapServer, Limits, MethodErrorType, PushEvent, QueryChangesOutcome, SetOutcome,
+    expand_template,
+};
+use serde_json::{Value, json};
+use support::{
+    Body, Handler, Recorded, Reply, Server, TestCert, cloud_guard, loopback_guard, serve, test_cert,
+};
+
+const HOST: &str = "jmap.example.test";
+const USER: &str = "alice@example.test";
+const PASS: &str = "correct horse battery";
+
+fn auth() -> JmapAuth {
+    JmapAuth::basic(USER, PASS)
+}
+
+fn basic() -> String {
+    // base64("alice@example.test:correct horse battery")
+    "Basic YWxpY2VAZXhhbXBsZS50ZXN0OmNvcnJlY3QgaG9yc2UgYmF0dGVyeQ==".into()
+}
+
+fn session_doc(port: u16, core: Value) -> Value {
+    let base = format!("https://{HOST}:{port}");
+    let mut limits = json!({
+        "maxSizeUpload": 1000, "maxConcurrentUpload": 1, "maxSizeRequest": 100000,
+        "maxConcurrentRequests": 4, "maxCallsInRequest": 16, "maxObjectsInGet": 500,
+        "maxObjectsInSet": 500, "collationAlgorithms": []
+    });
+    for (k, v) in core.as_object().cloned().unwrap_or_default() {
+        limits[k] = v;
+    }
+    json!({
+        "capabilities": {
+            "urn:ietf:params:jmap:core": limits,
+            "urn:ietf:params:jmap:mail": {},
+            "urn:ietf:params:jmap:submission": {}
+        },
+        "accounts": {"a1": {"name": USER, "isPersonal": true, "isReadOnly": false, "accountCapabilities": {
+            "urn:ietf:params:jmap:mail": {"maxMailboxesPerEmail": null, "maxSizeAttachmentsPerEmail": 25000000},
+            "urn:ietf:params:jmap:submission": {"maxDelayedSend": 86400, "submissionExtensions": {"FUTURERELEASE": []}}
+        }}},
+        "primaryAccounts": {"urn:ietf:params:jmap:mail": "a1", "urn:ietf:params:jmap:submission": "a1"},
+        "username": USER,
+        "apiUrl": format!("{base}/jmap/"),
+        "downloadUrl": format!("{base}/jmap/download/{{accountId}}/{{blobId}}/{{name}}?accept={{type}}"),
+        "uploadUrl": format!("{base}/jmap/upload/{{accountId}}/"),
+        "eventSourceUrl": format!("{base}/jmap/eventsource/?types={{types}}&closeafter={{closeafter}}&ping={{ping}}"),
+        "state": "sess1"
+    })
+}
+
+/// A server with the session at `/jmap/session` (well-known redirects there) and `api` answering
+/// `/jmap/` requests (with `methodResponses` built by the closure from the parsed request).
+async fn jmap_server(
+    cert: &TestCert,
+    core: Value,
+    api: impl Fn(&Recorded) -> Reply + Send + Sync + 'static,
+) -> Server {
+    let api = Arc::new(api);
+    serve(cert, move |port| -> Handler {
+        let doc = session_doc(port, core);
+        Arc::new(move |req: &Recorded| {
+            if req.header("authorization") != Some(basic().as_str()) {
+                return Reply::empty(401);
+            }
+            match req.path() {
+                "/.well-known/jmap" => Reply::redirect(307, "/jmap/session"),
+                "/jmap/session" => Reply::json(200, &doc),
+                _ => api(req),
+            }
+        })
+    })
+    .await
+}
+
+fn responses(list: Vec<Value>) -> Reply {
+    Reply::json(
+        200,
+        &json!({"methodResponses": list, "sessionState": "sess1"}),
+    )
+}
+
+async fn connect(server: &Server, limits: Limits) -> JmapClient<support::Loopback> {
+    let cert_trust = cert().trust();
+    JmapClient::connect(
+        loopback_guard(),
+        cert_trust,
+        &JmapServer::WellKnown {
+            host: HOST.into(),
+            port: Some(server.port),
+        },
+        &auth(),
+        limits,
+    )
+    .await
+    .expect("connect")
+}
+
+static CERT: std::sync::OnceLock<TestCert> = std::sync::OnceLock::new();
+
+fn cert() -> &'static TestCert {
+    CERT.get_or_init(|| test_cert(&[HOST, "other.example.test"]))
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn well_known_discovery_follows_same_origin_redirect_and_maps_capabilities() {
+    let cert = cert();
+    let server = jmap_server(cert, json!({"maxCallsInRequest": 8}), |_| {
+        responses(vec![
+            json!(["Mailbox/get", {"accountId": "a1", "state": "m1", "list": [
+            {"id": "inbox1", "name": "Inbox", "role": "inbox", "totalEmails": 3, "unreadEmails": 1},
+            {"id": "arch1", "name": "Archive", "role": "archive", "parentId": null}
+        ], "notFound": []}, "c0"]),
+        ])
+    })
+    .await;
+    let client = connect(&server, Limits::default()).await;
+
+    // Discovery: well-known, then the same-origin 307 with the credentials re-sent.
+    let reqs = server.requests();
+    assert_eq!(reqs[0].path(), "/.well-known/jmap");
+    assert_eq!(reqs[1].path(), "/jmap/session");
+    assert!(
+        reqs.iter()
+            .all(|r| r.header("authorization") == Some(basic().as_str()))
+    );
+    assert_eq!(
+        reqs[1].header("host"),
+        Some(format!("{HOST}:{}", server.port).as_str())
+    );
+
+    let s = client.session();
+    assert_eq!(s.mail_account(), "a1");
+    assert_eq!(s.submission_account(), Some("a1"));
+    assert_eq!(s.limits().max_calls_in_request, 8);
+    assert_eq!(client.max_calls(), 8);
+    assert!(s.has_event_source());
+
+    let caps = client.domain_capabilities().await.expect("caps");
+    use domain::capability::*;
+    assert_eq!(caps.mailbox_model, MailboxModel::Labels);
+    assert_eq!(caps.delta, DeltaSupport::JmapState);
+    assert_eq!(caps.push, PushSupport::JmapEventSource);
+    assert_eq!(caps.archive, ArchiveSemantics::ArchiveFolder);
+    assert!(caps.native_thread_ids && caps.atomic_move && caps.native_scheduled_send);
+    assert_eq!(caps.attachment_size_limit, Some(25_000_000));
+    assert!(caps.auth_methods.password && !caps.auth_methods.api_token);
+
+    // The Mailbox/get request declared core + mail + submission.
+    let api = server.to("/jmap/");
+    let body = api[0].json();
+    assert_eq!(
+        body["using"],
+        json!([
+            "urn:ietf:params:jmap:core",
+            "urn:ietf:params:jmap:mail",
+            "urn:ietf:params:jmap:submission"
+        ])
+    );
+
+    // Redaction: no password, user or URL in Debug.
+    let dbg = format!(
+        "{client:?} {:?} {:?}",
+        auth(),
+        JmapAuth::bearer("tok-secret")
+    );
+    for secret in [PASS, USER, HOST, "tok-secret", "a1"] {
+        assert!(!dbg.contains(secret), "{secret} leaked in {dbg}");
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn discovery_refuses_unsafe_redirects_urls_and_sessions() {
+    let cert = cert();
+    let trust = cert.trust();
+    let server = serve(cert, |port| -> Handler {
+        Arc::new(move |req: &Recorded| match req.path() {
+            "/.well-known/jmap" => Reply::redirect(
+                302,
+                &format!("https://other.example.test:{port}/jmap/session"),
+            ),
+            "/downgrade" => Reply::redirect(301, &format!("http://{HOST}:{port}/jmap/session")),
+            "/loop" => Reply::redirect(307, "/loop"),
+            "/plain-api" => {
+                let mut doc = session_doc(port, json!({}));
+                doc["apiUrl"] = json!(format!("http://{HOST}:{port}/jmap/"));
+                Reply::json(200, &doc)
+            }
+            "/no-mail" => {
+                let mut doc = session_doc(port, json!({}));
+                doc["capabilities"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("urn:ietf:params:jmap:mail");
+                Reply::json(200, &doc)
+            }
+            "/metadata-api" => {
+                let mut doc = session_doc(port, json!({}));
+                doc["apiUrl"] = json!("https://169.254.169.254/jmap/");
+                Reply::json(200, &doc)
+            }
+            "/private-api" => {
+                let mut doc = session_doc(port, json!({}));
+                doc["apiUrl"] = json!(format!("https://10.1.2.3:{port}/jmap/"));
+                Reply::json(200, &doc)
+            }
+            _ => Reply::empty(404),
+        })
+    })
+    .await;
+    let url = |p: &str| JmapServer::SessionUrl(format!("https://{HOST}:{}{p}", server.port));
+    let try_connect = |s: JmapServer| {
+        let trust = trust.clone();
+        async move { JmapClient::connect(loopback_guard(), trust, &s, &auth(), Limits::default()).await }
+    };
+
+    let wk = JmapServer::WellKnown {
+        host: HOST.into(),
+        port: Some(server.port),
+    };
+    assert_eq!(
+        try_connect(wk).await.unwrap_err(),
+        JmapError::CrossOriginRedirect
+    );
+    assert_eq!(
+        try_connect(url("/downgrade")).await.unwrap_err(),
+        JmapError::Egress(EgressError::RedirectDowngrade)
+    );
+    assert_eq!(
+        try_connect(url("/loop")).await.unwrap_err(),
+        JmapError::Egress(EgressError::TooManyRedirects)
+    );
+    assert_eq!(server.to("/loop").len(), 4, "3 hops followed, then refused");
+    assert_eq!(
+        try_connect(url("/plain-api")).await.unwrap_err(),
+        JmapError::InsecureUrl
+    );
+    assert_eq!(
+        try_connect(url("/no-mail")).await.unwrap_err(),
+        JmapError::NotJmap
+    );
+    assert_eq!(
+        try_connect(url("/missing")).await.unwrap_err(),
+        JmapError::NotFound
+    );
+    let before = server.requests().len();
+    assert_eq!(
+        try_connect(JmapServer::SessionUrl(format!(
+            "http://{HOST}:{}/jmap/session",
+            server.port
+        )))
+        .await
+        .unwrap_err(),
+        JmapError::InsecureUrl
+    );
+    assert_eq!(
+        server.requests().len(),
+        before,
+        "an http URL is never contacted"
+    );
+
+    // A discovered apiUrl on a metadata or (unlisted) private address is refused at use, before connecting.
+    for path in ["/metadata-api", "/private-api"] {
+        let client = try_connect(url(path))
+            .await
+            .expect("session itself is fine");
+        let err = client.mailboxes().await.unwrap_err();
+        assert!(
+            matches!(err, JmapError::Egress(EgressError::Denied(_))),
+            "{path}: {err:?}"
+        );
+    }
+    let err = try_connect(url("/metadata-api"))
+        .await
+        .unwrap()
+        .mailboxes()
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err,
+        JmapError::Egress(EgressError::Denied(AddressClass::Metadata))
+    );
+
+    // The official cloud never reaches the loopback server.
+    let before = server.requests().len();
+    let err = JmapClient::connect(
+        cloud_guard(),
+        trust.clone(),
+        &url("/jmap/session"),
+        &auth(),
+        Limits::default(),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, JmapError::Egress(EgressError::Denied(_))));
+    assert_eq!(server.requests().len(), before);
+
+    // A certificate for another name is refused (no plaintext fallback).
+    let other = test_cert(&["nobody.example.test"]);
+    let err = JmapClient::connect(
+        loopback_guard(),
+        other.trust(),
+        &url("/jmap/session"),
+        &auth(),
+        Limits::default(),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err, JmapError::TlsHandshake);
+}
+
+fn calls(req: &Recorded) -> Vec<Value> {
+    req.json()["methodCalls"].as_array().unwrap().clone()
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn email_get_is_batched_by_object_and_call_limits() {
+    let cert = cert();
+    let server = jmap_server(cert, json!({"maxObjectsInGet": 2, "maxCallsInRequest": 2}), |req| {
+        let out = calls(req)
+            .into_iter()
+            .map(|c| {
+                let ids = c[1]["ids"].as_array().unwrap().clone();
+                let list: Vec<Value> = ids
+                    .iter()
+                    .filter(|id| *id != "gone")
+                    .map(|id| json!({"id": id, "blobId": format!("b{}", id.as_str().unwrap()),
+                        "threadId": "t1", "mailboxIds": {"inbox1": true, "x": false},
+                        "keywords": {"$Seen": true}, "size": 42, "receivedAt": "2026-12-09T10:00:00Z",
+                        "messageId": ["m@example.test"], "subject": "Secret subject",
+                        "from": [{"name": "Bob", "email": "bob@example.test"}]}))
+                    .collect();
+                let nf: Vec<&Value> = ids.iter().filter(|id| *id == "gone").collect();
+                json!(["Email/get", {"accountId": "a1", "state": "e7", "list": list, "notFound": nf}, c[2]])
+            })
+            .collect();
+        responses(out)
+    })
+    .await;
+    let client = connect(&server, Limits::default()).await;
+    let ids: Vec<String> = ["e1", "e2", "e3", "gone", "e5"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let page = client.get_emails(&ids).await.expect("get");
+
+    let api = server.to("/jmap/");
+    assert_eq!(api.len(), 2, "5 ids → 3 calls → 2 requests");
+    let sizes: Vec<Vec<usize>> = api
+        .iter()
+        .map(|r| {
+            calls(r)
+                .iter()
+                .map(|c| c[1]["ids"].as_array().unwrap().len())
+                .collect()
+        })
+        .collect();
+    assert_eq!(sizes, vec![vec![2, 2], vec![1]]);
+    let props = &calls(&api[0])[0][1]["properties"];
+    assert!(
+        !props
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p == "bodyValues" || p == "preview" || p == "textBody")
+    );
+
+    assert_eq!(page.state, "e7");
+    assert_eq!(page.list.len(), 4);
+    assert_eq!(page.not_found, vec!["gone".to_string()]);
+    let e = &page.list[0];
+    assert_eq!(e.mailbox_ids, vec!["inbox1".to_string()]);
+    assert_eq!(e.keywords, vec!["$seen".to_string()]);
+    assert_eq!(e.blob_id, "be1");
+    assert_eq!(e.from[0].email, "bob@example.test");
+    let dbg = format!("{page:?}");
+    assert!(!dbg.contains("Secret subject") && !dbg.contains("bob@example.test"));
+
+    // Invalid ids are refused before anything is sent.
+    let n = server.requests().len();
+    assert_eq!(
+        client.get_emails(&["a/b".into()]).await.unwrap_err(),
+        JmapError::InvalidRequest
+    );
+    assert_eq!(server.requests().len(), n);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn changes_page_and_unusable_state_means_snapshot() {
+    let cert = cert();
+    let server = jmap_server(cert, json!({}), |req| {
+        let c = &calls(req)[0];
+        let since = c[1]["sinceState"].as_str().unwrap();
+        match since {
+            "s1" => responses(vec![
+                json!(["Email/changes", {"accountId": "a1", "oldState": "s1",
+                "newState": "s2", "hasMoreChanges": true, "created": ["e1"], "updated": ["e2"],
+                "destroyed": ["e3"]}, c[2]]),
+            ]),
+            "never" => responses(vec![json!(["error", {"type": "cannotCalculateChanges",
+                "description": "user text here"}, c[2]])]),
+            "bogus" => responses(vec![json!(["error", {"type": "invalidArguments"}, c[2]])]),
+            _ => responses(vec![json!(["error", {"type": "serverFail"}, c[2]])]),
+        }
+    })
+    .await;
+    let client = connect(&server, Limits::default()).await;
+    let ChangesOutcome::Changes(ch) = client
+        .changes(DataType::Email, "s1", Some(1))
+        .await
+        .unwrap()
+    else {
+        panic!("changes")
+    };
+    assert_eq!(
+        (ch.old_state.as_str(), ch.new_state.as_str(), ch.has_more),
+        ("s1", "s2", true)
+    );
+    assert_eq!(
+        (ch.created, ch.updated, ch.destroyed),
+        (vec!["e1".into()], vec!["e2".into()], vec!["e3".into()])
+    );
+    let sent = &calls(&server.to("/jmap/")[0])[0];
+    assert_eq!(sent[0], "Email/changes");
+    assert_eq!(sent[1]["maxChanges"], 1);
+
+    for state in ["never", "bogus"] {
+        for ty in [DataType::Email, DataType::Mailbox, DataType::Thread] {
+            assert_eq!(
+                client.changes(ty, state, None).await.unwrap(),
+                ChangesOutcome::SnapshotRequired
+            );
+        }
+    }
+    let err = client
+        .changes(DataType::Email, "other", None)
+        .await
+        .unwrap_err();
+    assert_eq!(err, JmapError::Method(MethodErrorType::ServerFail));
+    assert_eq!(err.to_string(), "jmap_method_server_fail");
+    assert_eq!(
+        ProviderError::from(err).kind(),
+        domain::error::ProviderErrorKind::Transient
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn query_and_query_changes() {
+    let cert = cert();
+    let server = jmap_server(cert, json!({}), |req| {
+        let c = &calls(req)[0];
+        match c[0].as_str().unwrap() {
+            "Email/query" => responses(vec![json!(["Email/query", {"accountId": "a1", "queryState": "q1",
+                "canCalculateChanges": true, "position": 0, "ids": ["e9", "e8"], "total": 2}, c[2]])]),
+            _ if c[1]["sinceQueryState"] == "q1" => responses(vec![json!(["Email/queryChanges", {"accountId": "a1",
+                "oldQueryState": "q1", "newQueryState": "q2", "removed": ["e8"], "added": [{"id": "e10", "index": 0}],
+                "total": 2}, c[2]])]),
+            _ => responses(vec![json!(["error", {"type": "cannotCalculateChanges"}, c[2]])]),
+        }
+    })
+    .await;
+    let client = connect(
+        &server,
+        Limits {
+            max_objects_per_call: 50,
+            ..Limits::default()
+        },
+    )
+    .await;
+    let q = EmailQuery {
+        filter: EmailFilter {
+            in_mailbox: Some("inbox1".into()),
+            not_keyword: Some("$Seen".into()),
+            ..Default::default()
+        },
+        position: 0,
+        limit: 10_000,
+    };
+    let page = client.query_emails(&q).await.unwrap();
+    assert_eq!(page.ids, vec!["e9".to_string(), "e8".into()]);
+    assert!(page.can_calculate_changes);
+    let sent = &calls(&server.to("/jmap/")[0])[0][1];
+    assert_eq!(
+        sent["filter"],
+        json!({"inMailbox": "inbox1", "notKeyword": "$seen"})
+    );
+    assert_eq!(
+        sent["sort"],
+        json!([{"property": "receivedAt", "isAscending": false}])
+    );
+    assert_eq!(sent["limit"], 50, "page size capped by the engine bound");
+
+    let QueryChangesOutcome::Changes(qc) = client.query_changes(&q, "q1", Some(100)).await.unwrap()
+    else {
+        panic!("query changes")
+    };
+    assert_eq!(qc.removed, vec!["e8".to_string()]);
+    assert_eq!(qc.added, vec![("e10".to_string(), 0)]);
+    assert_eq!(
+        client.query_changes(&q, "q0", None).await.unwrap(),
+        QueryChangesOutcome::SnapshotRequired
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn email_set_uses_if_in_state_and_desired_state_patches() {
+    let cert = cert();
+    let server = jmap_server(cert, json!({"maxObjectsInSet": 2}), |req| {
+        let c = &calls(req)[0];
+        if c[1]["ifInState"] == "stale" {
+            return responses(vec![json!(["error", {"type": "stateMismatch"}, c[2]])]);
+        }
+        responses(vec![
+            json!(["Email/set", {"accountId": "a1", "oldState": c[1]["ifInState"], "newState": "s5",
+            "updated": {"e1": null}, "notUpdated": {"e2": {"type": "notFound", "description": "x"}},
+            "destroyed": ["e3"]}, c[2]]),
+        ])
+    })
+    .await;
+    let client = connect(&server, Limits::default()).await;
+    let patch = EmailPatch::new()
+        .keyword("$Seen", true)
+        .unwrap()
+        .keyword("$flagged", false)
+        .unwrap()
+        .keyword("a/b~c", true)
+        .unwrap()
+        .mailbox("inbox1", false)
+        .unwrap()
+        .mailbox("arch1", true)
+        .unwrap();
+    let set = EmailSet {
+        if_in_state: Some("s4".into()),
+        update: vec![("e1".into(), patch.clone())],
+        destroy: vec!["e3".into()],
+    };
+    let SetOutcome::Applied(r) = client.set_emails(&set).await.unwrap() else {
+        panic!("applied")
+    };
+    assert_eq!(r.new_state, "s5");
+    assert_eq!(r.old_state.as_deref(), Some("s4"));
+    assert_eq!(r.updated, vec!["e1".to_string()]);
+    assert_eq!(r.destroyed, vec!["e3".to_string()]);
+    assert_eq!(
+        r.not_updated,
+        vec![("e2".to_string(), "notFound".to_string())]
+    );
+    let sent = &calls(&server.to("/jmap/")[0])[0];
+    assert_eq!(sent[0], "Email/set");
+    assert_eq!(sent[1]["ifInState"], "s4");
+    assert_eq!(
+        sent[1]["update"]["e1"],
+        json!({"keywords/$seen": true, "keywords/$flagged": null, "keywords/a~1b~0c": true,
+               "mailboxIds/inbox1": null, "mailboxIds/arch1": true})
+    );
+    assert_eq!(sent[1]["destroy"], json!(["e3"]));
+
+    let stale = EmailSet {
+        if_in_state: Some("stale".into()),
+        ..set.clone()
+    };
+    assert_eq!(
+        client.set_emails(&stale).await.unwrap(),
+        SetOutcome::StateMismatch
+    );
+
+    // Refused before sending: bad keyword, bad id, conflicting patch, too many objects, nothing to do.
+    let n = server.requests().len();
+    assert_eq!(
+        EmailPatch::new().keyword("(bad", true).unwrap_err(),
+        JmapError::InvalidRequest
+    );
+    assert_eq!(
+        EmailPatch::new().keyword("", true).unwrap_err(),
+        JmapError::InvalidRequest
+    );
+    assert_eq!(
+        EmailPatch::new().mailbox("in box", true).unwrap_err(),
+        JmapError::InvalidRequest
+    );
+    assert_eq!(
+        EmailPatch::new()
+            .keyword("$seen", true)
+            .unwrap()
+            .keyword("$SEEN", false)
+            .unwrap_err(),
+        JmapError::InvalidRequest,
+        "a toggle inside one patch is ambiguous"
+    );
+    let three = EmailSet {
+        if_in_state: None,
+        update: vec![("e1".into(), patch.clone()), ("e2".into(), patch.clone())],
+        destroy: vec!["e3".into()],
+    };
+    assert_eq!(
+        client.set_emails(&three).await.unwrap_err(),
+        JmapError::RequestTooLarge
+    );
+    assert_eq!(
+        client.set_emails(&EmailSet::default()).await.unwrap_err(),
+        JmapError::InvalidRequest
+    );
+    assert_eq!(server.requests().len(), n);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn request_limits_errors_and_deadlines() {
+    let cert = cert();
+    let server = jmap_server(cert, json!({"maxSizeRequest": 600, "maxCallsInRequest": 2}), |req| {
+        let c = &calls(req)[0];
+        let text = c[1]["filter"]["text"].as_str().unwrap_or("");
+        match text {
+            "limit" => Reply::json(400, &json!({"type": "urn:ietf:params:jmap:error:limit", "limit": "maxConcurrentRequests"})),
+            "429" => Reply::empty(429).header("Retry-After", "7"),
+            "503" => Reply::empty(503),
+            "big" => Reply::json(200, &json!({"methodResponses": [], "pad": "x".repeat(5000)})),
+            "slow" => responses(vec![]).delayed(Duration::from_millis(1500)),
+            "junk" => Reply::json(200, &json!({"nope": 1})),
+            _ => Reply::empty(401),
+        }
+    })
+    .await;
+    let limits = Limits {
+        max_response_bytes: 2000,
+        request_timeout: Duration::from_millis(700),
+        ..Limits::default()
+    };
+    let client = connect(&server, limits).await;
+    let q = |t: &str| EmailQuery {
+        filter: EmailFilter {
+            text: Some(t.into()),
+            ..Default::default()
+        },
+        position: 0,
+        limit: 10,
+    };
+    let err = client.query_emails(&q("limit")).await.unwrap_err();
+    assert_eq!(err, JmapError::RateLimited(None));
+    let err = client.query_emails(&q("429")).await.unwrap_err();
+    assert_eq!(err, JmapError::RateLimited(Some(7)));
+    assert_eq!(
+        ProviderError::from(err).retry_after(),
+        Some(Duration::from_secs(7))
+    );
+    assert_eq!(
+        client.query_emails(&q("503")).await.unwrap_err(),
+        JmapError::ServerError
+    );
+    assert_eq!(
+        client.query_emails(&q("big")).await.unwrap_err(),
+        JmapError::ResponseTooLarge
+    );
+    assert_eq!(
+        client.query_emails(&q("slow")).await.unwrap_err(),
+        JmapError::Timeout
+    );
+    assert_eq!(
+        client.query_emails(&q("junk")).await.unwrap_err(),
+        JmapError::Protocol
+    );
+    assert_eq!(
+        client.query_emails(&q("other")).await.unwrap_err(),
+        JmapError::Unauthorized
+    );
+
+    // Refused before sending: over maxSizeRequest, over maxCallsInRequest.
+    let n = server.requests().len();
+    assert_eq!(
+        client.query_emails(&q(&"x".repeat(700))).await.unwrap_err(),
+        JmapError::RequestTooLarge
+    );
+    let many: Vec<provider_jmap::Invocation> = (0..3)
+        .map(|_| provider_jmap::Invocation::new("Mailbox/get", json!({"accountId": "a1"})))
+        .collect();
+    assert_eq!(
+        client.call(&many).await.unwrap_err(),
+        JmapError::RequestTooLarge
+    );
+    assert_eq!(server.requests().len(), n);
+
+    // A wrong password at discovery.
+    let err = JmapClient::connect(
+        loopback_guard(),
+        cert.trust(),
+        &JmapServer::WellKnown {
+            host: HOST.into(),
+            port: Some(server.port),
+        },
+        &JmapAuth::basic(USER, "wrong"),
+        Limits::default(),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err, JmapError::Unauthorized);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_requests_stay_within_max_concurrent_requests() {
+    let cert = cert();
+    let server = jmap_server(cert, json!({"maxConcurrentRequests": 2}), |req| {
+        let c = &calls(req)[0];
+        responses(vec![json!(["Mailbox/get", {"accountId": "a1", "state": "m1", "list": [], "notFound": []}, c[2]])])
+            .delayed(Duration::from_millis(150))
+    })
+    .await;
+    let client = Arc::new(connect(&server, Limits::default()).await);
+    let tasks: Vec<_> = (0..6)
+        .map(|_| {
+            let c = client.clone();
+            tokio::spawn(async move { c.mailboxes().await })
+        })
+        .collect();
+    for t in tasks {
+        t.await.unwrap().expect("mailboxes");
+    }
+    assert_eq!(server.to("/jmap/").len(), 6);
+    assert_eq!(
+        server
+            .max_in_flight
+            .load(std::sync::atomic::Ordering::SeqCst),
+        2
+    );
+}
+
+fn sse(chunks: Vec<&str>, hold: bool) -> Reply {
+    Reply {
+        status: 200,
+        headers: vec![(
+            "Content-Type".into(),
+            "text/event-stream; charset=utf-8".into(),
+        )],
+        body: Body::Chunks {
+            chunks: chunks
+                .into_iter()
+                .map(|c| (Duration::from_millis(20), c.as_bytes().to_vec()))
+                .collect(),
+            hold,
+        },
+        delay: Duration::ZERO,
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn event_source_parses_state_changes_as_hints() {
+    let cert = cert();
+    let server = jmap_server(cert, json!({}), |req| {
+        let q = req.target.split('?').nth(1).unwrap_or("");
+        if q.ends_with("ping=1") {
+            return sse(vec![": open\n\n"], true);
+        }
+        if q.ends_with("ping=2") {
+            return sse(vec![&format!("data: {}", "x".repeat(400))], true);
+        }
+        if q.ends_with("ping=3") {
+            return Reply::json(200, &json!({}));
+        }
+        sse(
+            vec![
+                ": comment\r\n",
+                "event: ping\r\ndata: {\"interval\":30}\r\n\r\n",
+                "event: state\r\nda",
+                "ta: {\"@type\":\"StateChange\",\"changed\":{\"a1\":{\"Email\":\"s9\",\"Mailbox\":\"m3\"}}}\r",
+                "\n\r\nevent: state\ndata: {\"@type\":\"StateChange\",\n",
+                "data: \"changed\":{\"a1\":{\"Email\":\"s10\"}}}\n\n",
+                "event: other\ndata: 1\n\n",
+            ],
+            false,
+        )
+    })
+    .await;
+    let client = connect(
+        &server,
+        Limits {
+            max_event_bytes: 256,
+            ..Limits::default()
+        },
+    )
+    .await;
+    let mut es = client
+        .event_source(&[DataType::Email, DataType::Mailbox], 30)
+        .await
+        .unwrap();
+    let idle = Duration::from_secs(5);
+    assert_eq!(es.next(idle).await.unwrap(), PushEvent::Ping);
+    let PushEvent::StateChange(sc) = es.next(idle).await.unwrap() else {
+        panic!("state")
+    };
+    assert_eq!(sc.state_of("a1", DataType::Email), Some("s9"));
+    assert_eq!(sc.state_of("a1", DataType::Mailbox), Some("m3"));
+    let PushEvent::StateChange(sc) = es.next(idle).await.unwrap() else {
+        panic!("state")
+    };
+    assert_eq!(
+        sc.state_of("a1", DataType::Email),
+        Some("s10"),
+        "multi-line data joined"
+    );
+    assert_eq!(
+        es.next(idle).await.unwrap_err(),
+        JmapError::ConnectionClosed
+    );
+    let es_req = server.to("/jmap/eventsource/");
+    assert_eq!(
+        es_req[0].target,
+        "/jmap/eventsource/?types=Email%2CMailbox&closeafter=no&ping=30"
+    );
+    assert_eq!(es_req[0].header("accept"), Some("text/event-stream"));
+
+    let mut silent = client.event_source(&[], 1).await.unwrap();
+    assert!(
+        server.to("/jmap/eventsource/")[1]
+            .target
+            .contains("types=%2A")
+    );
+    assert_eq!(
+        silent.next(Duration::from_millis(300)).await.unwrap_err(),
+        JmapError::Timeout
+    );
+    let mut huge = client.event_source(&[], 2).await.unwrap();
+    assert_eq!(
+        huge.next(idle).await.unwrap_err(),
+        JmapError::ResponseTooLarge
+    );
+    assert_eq!(
+        client.event_source(&[], 3).await.unwrap_err(),
+        JmapError::Protocol
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn blobs_stream_with_bounds_and_uploads_respect_max_size() {
+    let cert = cert();
+    let server = jmap_server(cert, json!({"maxSizeUpload": 64}), |req| {
+        if req.path().starts_with("/jmap/download/") {
+            return Reply {
+                status: 200,
+                headers: vec![("Content-Type".into(), "message/rfc822".into())],
+                body: Body::Chunks {
+                    chunks: vec![
+                        (Duration::ZERO, b"From: a@example.test\r\n".to_vec()),
+                        (Duration::from_millis(10), b"Subject: hi\r\n\r\n".to_vec()),
+                        (Duration::from_millis(10), b"body\r\n".to_vec()),
+                    ],
+                    hold: false,
+                },
+                delay: Duration::ZERO,
+            };
+        }
+        if req.path() == "/jmap/upload/a1/" {
+            return Reply::json(201, &json!({"accountId": "a1", "blobId": "up1", "type": "message/rfc822", "size": req.body.len()}));
+        }
+        Reply::empty(404)
+    })
+    .await;
+    let client = connect(&server, Limits::default()).await;
+    let mut sink = Vec::new();
+    let n = client
+        .download_blob("blob-1", "message/rfc822", 1 << 20, &mut sink)
+        .await
+        .unwrap();
+    assert_eq!(sink, b"From: a@example.test\r\nSubject: hi\r\n\r\nbody\r\n");
+    assert_eq!(n, sink.len() as u64);
+    let dl = server
+        .requests()
+        .into_iter()
+        .find(|r| r.path().starts_with("/jmap/download/"))
+        .unwrap();
+    assert_eq!(
+        dl.target,
+        "/jmap/download/a1/blob-1/blob?accept=message%2Frfc822"
+    );
+
+    let mut small = Vec::new();
+    let err = client
+        .download_blob("blob-1", "message/rfc822", 30, &mut small)
+        .await
+        .unwrap_err();
+    assert_eq!(err, JmapError::ResponseTooLarge);
+    assert!(small.len() <= 30);
+    assert_eq!(
+        client
+            .download_blob("../x", "message/rfc822", 30, &mut small)
+            .await
+            .unwrap_err(),
+        JmapError::InvalidRequest
+    );
+
+    let up = client
+        .upload_blob(
+            "message/rfc822",
+            bytes::Bytes::from_static(b"Subject: x\r\n\r\ny\r\n"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(up.blob_id, "up1");
+    let req = server.to("/jmap/upload/a1/").pop().unwrap();
+    assert_eq!(req.header("content-type"), Some("message/rfc822"));
+    assert_eq!(req.body, b"Subject: x\r\n\r\ny\r\n");
+    let n = server.requests().len();
+    assert_eq!(
+        client
+            .upload_blob("message/rfc822", bytes::Bytes::from(vec![b'a'; 65]))
+            .await
+            .unwrap_err(),
+        JmapError::RequestTooLarge
+    );
+    assert_eq!(server.requests().len(), n);
+}
+
+#[test]
+fn template_expansion_percent_encodes_values() {
+    assert_eq!(
+        expand_template(
+            "https://h/d/{accountId}/{blobId}/{name}?accept={type}&x={unknown}",
+            &[
+                ("accountId", "a1"),
+                ("blobId", "b/../c"),
+                ("name", "a b"),
+                ("type", "text/plain"),
+            ]
+        ),
+        "https://h/d/a1/b%2F..%2Fc/a%20b?accept=text%2Fplain&x="
+    );
+}
