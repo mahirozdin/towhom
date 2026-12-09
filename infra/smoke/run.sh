@@ -16,6 +16,10 @@
 #      history) and the connection / sync health with the offline scope (offline, server outage, retry, provider
 #      outage, pending changes, scope narrowing purges this device only) in Chromium, Firefox, WebKit and the Electron
 #      shell (playwright.surfaces.config.ts)
+#   4c. client performance benches (P11.10): 100k-message list, open (cached text and realistic HTML), simple and complex
+#      search and scroll-frame times in Chromium, Firefox, WebKit and the Electron shell, gated against
+#      apps/client/e2e/perf-baseline.json (median over baseline × load factor × 2 + 5 ms fails); p95 vs the [TARGET] budget is recorded
+#      in perf-<surface>.json and enforced only with PERF_ENFORCE_BUDGET=1 (playwright.perf.config.ts)
 #   5. stop the backend → the start-page spec must FAIL, and passes only when told to expect "down"
 # Every step is bounded; the first failure prints the logs and exits 1. Contract:
 # docs/development/verification.md ("Run test").
@@ -109,6 +113,14 @@ echo "smoke: PASS reader corpus gate — golden corpus as expected + visual regr
   node_modules/.bin/playwright test -c playwright.surfaces.config.ts) >"$SMOKE_TMP/playwright-surfaces.log" 2>&1 ||
   smoke_fail "Playwright: the UX e2e on four surfaces failed" "$SMOKE_TMP/playwright-surfaces.log"
 echo "smoke: PASS optimistic mail actions — ≤ 50 ms feedback, undo, batch partial success, mark-read preference; search — Turkish/CJK, local first, coverage, server completion, filters; attachments and contacts — sandboxed preview, sniff check, executables never opened, correspondent history (Chromium, Firefox, WebKit, Electron)"
+
+# 4c. client performance benches (one worker: surfaces never measure each other's load). Results stay in
+# $SMOKE_TMP/pw-perf only while the run lasts; the summary lines are printed from the log.
+(cd "$CLIENT" && SMOKE_WEB_URL="$WEB_URL" SMOKE_OUTPUT_DIR="$SMOKE_TMP/pw-perf" \
+  node_modules/.bin/playwright test -c playwright.perf.config.ts) >"$SMOKE_TMP/playwright-perf.log" 2>&1 ||
+  smoke_fail "Playwright: the client performance benches failed" "$SMOKE_TMP/playwright-perf.log"
+grep '^perf ' "$SMOKE_TMP/playwright-perf.log" || true
+echo "smoke: PASS client performance benches — 100k-message list, open, search and scroll frame within the regression gate (Chromium, Firefox, WebKit, Electron)"
 
 # 5. backend down: the same run must fail
 stop_server towhom-smoke-api

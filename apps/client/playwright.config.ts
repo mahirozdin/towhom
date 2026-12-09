@@ -10,7 +10,7 @@ export default defineConfig({
   testDir: 'e2e',
   // these run on four surfaces with their own configs: the reader corpus gate (playwright.corpus.config.ts, P11.05)
   // and the optimistic actions, search, attachment explorer and sync health (playwright.surfaces.config.ts, P11.06–P11.09)
-  testIgnore: [/html-corpus/, /(actions|search|explorer|health)(-electron)?\.spec\.ts$/],
+  testIgnore: [/html-corpus/, /(actions|search|explorer|health|perf)(-electron)?\.spec\.ts$/],
   forbidOnly: true,
   retries: 0,
   workers: 1,
