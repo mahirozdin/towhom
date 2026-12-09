@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+[package]
+name = "mime"
+description = "ToWhom backend: MIME parser, canonicalization, server-side HTML sanitizer pass, text extraction, quote/signature segmentation and attachment descriptors"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

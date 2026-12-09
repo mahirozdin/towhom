@@ -1,0 +1,16 @@
+# backend
+
+ToWhom's Rust backend workspace (P4.03; toolchain pin in the root `rust-toolchain.toml`). Module boundaries:
+blueprint §5.5 in [architecture/overview.md](../docs/architecture/overview.md#backend-module-boundaries);
+layout: blueprint §18.1. Each crate is a skeleton until the task that implements it.
+
+| Path | Holds |
+|---|---|
+| `crates/<name>/` | One library crate per module: `domain`, `mime`, `provider-core`, `provider-imap`, `provider-jmap`, `provider-presets`, `connection-manager`, `provider-sync`, `decision-engine`, `events`, `ai-gateway`, `agent-api`, `tenancy`, `billing`, `server-api`, `storage`, `auth`. Package name = directory name. |
+| `bin/api/`, `bin/worker/` | The `towhom-api` and `towhom-worker` process binaries (blueprint §5.6); they exit non-zero until implemented. |
+| `crates/domain/tests/architecture.rs` | Architecture test: `domain`'s dependency closure (`cargo tree`) has no HTTP or database crate and no other workspace crate; the workspace holds exactly the crates and bins above. |
+
+Commands (pinned toolchain on `PATH`: `eval "$(python3 infra/scripts/toolchain.py env)"`):
+`cargo test --manifest-path backend/Cargo.toml --workspace` · one crate: `npm run verify:task -- backend/crates/<name>/<test file>`
+· `verify:batch` also runs `cargo fmt --check` and `cargo clippy -D warnings`. Critical-path crates have rule files
+(see the table in [AGENTS.md](../AGENTS.md#critical-paths)).

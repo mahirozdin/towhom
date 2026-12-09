@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+[package]
+name = "worker"
+description = "ToWhom backend worker process (connection manager, sync, decision engine client, events, AI)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "towhom-worker"
+path = "src/main.rs"
+
+[lints]
+workspace = true

@@ -1,12 +1,13 @@
 # Development setup
 
-> Last updated: 2026-12-09 — P4.02
+> Last updated: 2026-12-09 — P4.03
 > Source: project system ([ADR-0016](../adr/0016-project-system.md)), blueprint §5.4, §18.1, §18.2 · Owner of: getting a machine or a new agent session ready, where things live, local resource and port rules
 
 ToWhom is at the design stage: the repository holds the frozen blueprint, living docs, ADRs, the task plan and
 the gate scripts. Product code starts with the pnpm workspace (`pnpm-workspace.yaml`, `apps/*`; P4.02): the client
-lives in [`apps/client`](../../apps/client/README.md) (Vite, React, strict TypeScript, Vitest). Setup grows with the
-Foundation phase.
+lives in [`apps/client`](../../apps/client/README.md) (Vite, React, strict TypeScript, Vitest); the Rust backend is the
+Cargo workspace in [`backend`](../../backend/README.md) (P4.03: the §5.5 crates and `bin/{api,worker}`, skeletons for now).
+Setup grows with the Foundation phase.
 
 ## Prerequisites
 
