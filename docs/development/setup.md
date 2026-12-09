@@ -1,6 +1,6 @@
 # Development setup
 
-> Last updated: 2026-12-09 — P4.05
+> Last updated: 2026-12-09 — P4.12
 > Source: project system ([ADR-0016](../adr/0016-project-system.md)), blueprint §5.4, §18.1, §18.2 · Owner of: getting a machine or a new agent session ready, where things live, local resource and port rules
 
 ToWhom is at the design stage: the repository holds the frozen blueprint, living docs, ADRs, the task plan and
@@ -20,9 +20,9 @@ Setup grows with the Foundation phase.
 | pnpm 11.9.0 via Corepack (pin: `package.json` `packageManager`) | Now (P4.01) | `npm run toolchain:install` writes the Corepack shim to the git-ignored `.tools/bin` (no global `corepack enable`) |
 | uv (user-level, `~/.local/bin/uv`) | Feasibility spikes (P2.05) | Builds the G-06 spike's own `.venv` (gitignored) with the pinned pytest from [requirements-dev.txt](../../spikes/G-06/requirements-dev.txt) on the system Python; no Python download ([spikes/G-06](../../spikes/G-06/README.md)) |
 | Chromium (Playwright build in `~/.cache/ms-playwright`, or `CHROME_PATH`) + Firefox (`firefox` on `PATH`, or `FIREFOX_PATH`), Internet access | Feasibility spikes (P2.09) | Live Web Push round trips of the G-07 spike through FCM and Mozilla autopush, headless with throwaway profiles ([spikes/G-07](../../spikes/G-07/README.md)) |
-| Docker + Compose | Feasibility spikes (P2.01) | Stalwart `v1.2.4` (IMAP + JMAP reference server) for G-05: [spikes/G-05](../../spikes/G-05/README.md); fixed tags, label `t3.project=towhom`, `down -v` when done |
+| Docker + Compose | Now (P4.12) | Development stack [`infra/dev/compose.yaml`](../../infra/dev/compose.yaml) (PostgreSQL + Stalwart, started by `bootstrap.sh`); also the G-05 spike's Stalwart: [spikes/G-05](../../spikes/G-05/README.md). Fixed tags, label `t3.project=towhom`; without Docker the gates still run (`bootstrap.sh` prints `!`) |
 | Playwright `@playwright/test` 1.64.1 (client devDependency) + its Chromium build 1248 | Now (P4.05) | `verify:smoke` drives the start page headless; the browser comes from `~/.cache/ms-playwright` (fresh machine: `pnpm --filter client exec playwright install chromium`) or `CHROME_PATH` |
-| PostgreSQL | Foundation phase | Exact version is pinned by the Foundation task that introduces it — do not install an ad-hoc version before that |
+| PostgreSQL 18.6 (image `postgres:18.6`) | Now (P4.12) | Runs only in the development stack container (no host install); `DATABASE_URL` in `.env` points at it |
 
 Toolchains are pinned (Node, pnpm, Rust; P4.01). `npm run toolchain:check` proves in a fresh login shell that
 the versions match the pins; `verify.sh` and `bootstrap.sh` put the pinned toolchains first on `PATH` themselves.
@@ -33,8 +33,7 @@ Never install a second copy of a toolchain that already exists on the machine.
 ```bash
 npm run toolchain:install         # rustup + pinned Rust, Corepack pnpm (idempotent; Node must exist)
 npm run toolchain:check           # pins proven in a fresh shell
-pnpm install                      # client workspace dependencies (pnpm-lock.yaml)
-bash infra/scripts/bootstrap.sh   # one-time local setup (details: commands.md)
+bash infra/scripts/bootstrap.sh   # frozen deps, .env from .env.example, Postgres + Stalwart, gates (details: commands.md)
 npm run docs:check                # documentation gates (K1 for any doc change)
 npm run next                      # the next task slice
 ```
@@ -81,6 +80,9 @@ the table below.
 
 | Service | Port | Introduced by |
 |---|---|---|
+| PostgreSQL (development stack, loopback) | 35432 → 5432 | P4.12 · [infra/dev/compose.yaml](../../infra/dev/compose.yaml) (`TOWHOM_PG_PORT`, [.env.example](../../.env.example)) |
+| Stalwart IMAP (development stack, loopback) | 32143 → 143 | P4.12 · [infra/dev/compose.yaml](../../infra/dev/compose.yaml) (`TOWHOM_STALWART_IMAP_PORT`, [.env.example](../../.env.example)) |
+| Stalwart HTTP/JMAP (development stack, loopback) | 39080 → 8080 | P4.12 · [infra/dev/compose.yaml](../../infra/dev/compose.yaml) (`TOWHOM_STALWART_HTTP_PORT`, [.env.example](../../.env.example)) |
 | Stalwart IMAP (G-05 spike, loopback) | 31143 → 143 | P2.01 · [spikes/G-05/compose.yaml](../../spikes/G-05/compose.yaml) (`G05_IMAP_PORT`, [.env.example](../../spikes/G-05/.env.example)) |
 | Stalwart HTTP/JMAP (G-05 spike, loopback) | 38080 → 8080 | P2.01 · [spikes/G-05/compose.yaml](../../spikes/G-05/compose.yaml) (`G05_HTTP_PORT`, [.env.example](../../spikes/G-05/.env.example)) |
 | Stalwart SMTP submission (G-05 spike, loopback, plain) | 31587 → 587 | P2.02 · [spikes/G-05/compose.yaml](../../spikes/G-05/compose.yaml) (`G05_SMTP_PORT`, [.env.example](../../spikes/G-05/.env.example)) |

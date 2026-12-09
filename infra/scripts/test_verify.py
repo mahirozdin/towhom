@@ -71,10 +71,10 @@ def make_repo(root, tools=('npm', 'cargo', 'pnpm')):
     return bindir
 
 
-def run(root, bindir, **env_extra):
+def run(root, bindir, *lanes, **env_extra):
     env = {'PATH': bindir, 'HOME': root, 'TMPDIR': root, 'STUB_LOG': os.path.join(root, 'calls.log')}
     env.update(env_extra)
-    return subprocess.run(['bash', os.path.join(root, 'infra', 'scripts', 'verify.sh'), 'batch'],
+    return subprocess.run(['bash', os.path.join(root, 'infra', 'scripts', 'verify.sh'), 'batch', *lanes],
                           capture_output=True, text=True, env=env, cwd=root, timeout=120)
 
 
@@ -155,6 +155,23 @@ def test_missing_tool_is_fail_not_skip():
         assert r.returncode == 1 and 'FAIL pnpm lint — pnpm-workspace.yaml exists but pnpm is not installed' in r.stdout, r.stdout
 
 
+def test_batch_runs_only_the_named_lanes():
+    # P4.12: CI splits K2 into one job per lane (`verify.sh batch rust`); no name = all three lanes.
+    with tempfile.TemporaryDirectory() as d:
+        bindir = make_repo(d)
+        r = run(d, bindir, 'rust')
+        assert r.returncode == 0, r.stdout + r.stderr
+        steps = [ln.split(' (')[0] for ln in lines_for(r.stdout, 'PASS')]
+        assert steps == ['PASS cargo fmt --check', 'PASS cargo clippy', 'PASS cargo test'], r.stdout
+        r = run(d, bindir, '--', 'gates', 'client')
+        assert r.returncode == 0 and 'PASS ci:guard (' in r.stdout and 'PASS pnpm build (' in r.stdout, r.stdout
+        assert 'cargo' not in r.stdout, r.stdout
+        r = run(d, bindir, 'rust', STUB_FAIL='cargo test')
+        assert r.returncode == 1 and 'FAIL cargo test' in r.stdout, r.stdout
+        r = run(d, bindir, 'lint')
+        assert r.returncode == 2 and 'unknown lane: lint' in r.stderr, r.stdout + r.stderr
+
+
 def test_task_mode_runs_the_bin_crate_tests():
     # P4.05: K1 for a backend process binary (backend/bin/<name>/…) runs that package's tests.
     with tempfile.TemporaryDirectory() as d:
@@ -176,6 +193,7 @@ def main():
     test_each_step_can_fail_the_batch()
     test_rust_and_client_lanes_run_in_parallel()
     test_time_budget_overrun_is_reported()
+    test_batch_runs_only_the_named_lanes()
     test_missing_tool_is_fail_not_skip()
     print('verify.sh batch testleri geçti')
 

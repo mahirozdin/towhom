@@ -1,6 +1,6 @@
 # Verification
 
-> Last updated: 2026-12-09 — P4.11
+> Last updated: 2026-12-09 — P4.12
 > Source: project system ([ADR-0016](../adr/0016-project-system.md), [ADR-0018](../adr/0018-ci-self-hosted-manual-local-merge-gate.md)) · Owner of: verification layers K1–K4, the merge gate, the run test and the status of every machine-enforced gate
 
 A rule that only a document states is a wish; a gate enforces it. Every invariant in [AGENTS.md](../../AGENTS.md)
@@ -17,7 +17,7 @@ Every task still closes with a real test; what changes is **when** the expensive
 | **K1 — task** | End of every atomic task | `npm run verify:task -- <path>`: the narrowest test that proves the acceptance criterion (one crate's `cargo test -p`, one client test file, a spike's `npm test` for `spikes/<gate>`, a repo tool's `npm test` for `tools/<tool>`) · the cheap gate whose input changed (`*.md` → `docs:check`, `docs/blueprint/**` → `blueprint:check`, `infra/scripts/**` → `gates:test`, `.github/**` → `ci:guard`) · `invariants:check` and `arch:check` always · critical path → the area's extra gate from its `.claude/rules/` file | Implementing agent | Checkbox + `RUNLOG.md` row + **local** commit |
 | **Per-task check** | After K1 | Only that task's diff + acceptance criterion + invariants | Short, cheap reviewer | Fix immediately on a violation |
 | **K2 — phase end** | Once, when all tasks of the phase are done | `npm run verify:batch` (all gates incl. `arch:check`, `contracts:check` and `i18n:check`, Rust fmt/clippy/test, client lint/typecheck/test/build) + `npm run verify:smoke` (real run) | Test agent (does not fix code) | Review → bounded fix loop → decision layer ([workflow.md](workflow.md)) |
-| **K3 — CI** | Only on manual dispatch (`workflow_dispatch`) or when another workflow calls it (`workflow_call`) | `.github/workflows/ci.yml` → `npm run verify:batch` on `[self-hosted, linux, towhom-ci]` | Whoever wants a clean-environment run | **Not** a merge gate; no PR/push/schedule trigger |
+| **K3 — CI** | Only on manual dispatch (`workflow_dispatch`) or when another workflow calls it (`workflow_call`) | `.github/workflows/ci.yml` → one job per K2 lane (`gates` after `bootstrap.sh --no-services`, `rust`, `client`) + `smoke` (`verify:smoke`) on `[self-hosted, linux, towhom-ci]` | Whoever wants a clean-environment run | **Not** a merge gate; no PR/push/schedule trigger |
 | **K4 — human** | When a human is available | Real devices and accounts, visual/aesthetic judgment, store and payment flows | Human | `TODO.md` → "Manuel doğrulama kuyruğu" |
 
 K1 "narrow" is not "token": it is the smallest test that really proves the task's acceptance criterion. New
@@ -81,7 +81,11 @@ row in the K4 queue in `TODO.md`; it blocks the phase/release close, not the mer
 
 ## CI rule
 
-`.github/workflows/ci.yml` runs one job, `gates`, with the literal `runs-on: [self-hosted, linux, towhom-ci]`,
+`.github/workflows/ci.yml` runs four jobs (P4.12), each with the literal `runs-on: [self-hosted, linux, towhom-ci]` and a
+`timeout-minutes`: `gates` (fresh checkout → `bash infra/scripts/bootstrap.sh --no-services` → `verify.sh batch gates`),
+`rust` (`verify.sh batch rust`), `client` (`verify.sh batch client`) and `smoke` (`needs` all three; bootstrap, then
+`npm run verify:smoke` with `SMOKE_NO_RESOURCE_MANAGER=1`). Jobs use the runner's pinned toolchains and never download one;
+the Postgres + Stalwart development stack is not started in CI until a backend test needs it. All jobs are
 triggered only by `workflow_dispatch` or `workflow_call`, with `concurrency: ci-${{ github.ref }}`. No hosted
 labels, no matrix, no mobile/Apple build, no reusable workflow from another repository — `ci:guard` enforces
 E1–E4. The merge gate is local K2; if the runner is offline the merge is not blocked (note
@@ -120,7 +124,9 @@ fail is not a check until you have seen it fail (a test runner that finds no con
 | ARCH-FACADE | I-11 crate-graph part: the REST/MCP façades `server-api` and `agent-api` depend on no `provider-*`, `connection-manager`, `provider-sync`, `mime` or `storage` crate and on no database driver or mail-protocol crate; they reach mail and data only through the shared service layer (`bin/*` are composition roots) | `arch:check` | `test_arch_check.py` · manual: `storage` added to `server-api` → exit 1 (P4.11) | wired |
 | ARCH-FEATURE | I-11 client part: `apps/client/src/features/**` (tests excluded) uses no `fetch`/XHR/WebSocket/EventSource/`sendBeacon`, no IndexedDB/Web Storage/Cache Storage/OPFS, no HTTP or local-database package and no value import of `src/sync` or `src/generated` (type-only allowed); data goes through the query/state layer (`src/store`) | `arch:check` | `test_arch_check.py` · manual: planted `fetch()` in `src/features/planted.ts` → exit 1 (P4.11) | wired (passes on 0 feature files until features exist) |
 | `ci:guard` E1–E4 (+ W1 warning) | I-18 self-hosted only, no hosted labels, no foreign reusable workflow, no mobile/Apple build | `ci:guard` | `test_ci_guard.py` | wired |
-| `verify:batch` orchestration | every K2 step present; any red step (e.g. a planted lint error) fails the batch; lanes run in parallel; budget overrun reported | `verify:batch` | `test_verify.py` (stub toolchains) + `apps/client/tests/lint-gate.test.ts` (real ESLint config rejects planted `any`, unused var, rules-of-hooks) · manual: planted `any` in `apps/client/src` → `pnpm -r run lint` exit 1 (P4.04) | wired |
+| `bootstrap.sh` setup flow | fresh checkout → frozen dependency install, `.env` rendered once from `.env.example`, dev stack up, every gate; second run changes nothing; `--check` read-only; any failing step → exit 1 | `bash infra/scripts/bootstrap.sh` | `test_bootstrap.py` (stub tools), `test_dev_env.py` · manual: real run on a machine without `.env` → stack up (PostgreSQL 18.6 answers), second run leaves `.env` byte-identical (P4.12) | wired |
+| CI jobs | `ci.yml` has the `gates`/`rust`/`client`/`smoke` jobs, manual dispatch only, self-hosted label on each | `ci:guard` | `test_ci_guard.py` (`test_project_ci_jobs`) | wired |
+| `verify:batch` orchestration | every K2 step present; any red step (e.g. a planted lint error) fails the batch; lanes run in parallel; named lanes only (`batch rust`); budget overrun reported | `verify:batch` | `test_verify.py` (stub toolchains) + `apps/client/tests/lint-gate.test.ts` (real ESLint config rejects planted `any`, unused var, rules-of-hooks) · manual: planted `any` in `apps/client/src` → `pnpm -r run lint` exit 1 (P4.04) | wired |
 | `verify:smoke` fake-gate guard | run test cannot stay `SKIP` once an app exists | `verify:smoke` | `test_smoke.py` (no app → SKIP, app without `infra/smoke/run.sh` → exit 1) | wired |
 | `verify:smoke` run test | the real backend + web client start and the start page reaches the backend in a browser; with the backend stopped the run fails | `verify:smoke` | in-flow negative check (backend stopped → spec must fail) + `test_smoke.py` (a failing flow fails the gate; servers stopped by `stop_server` and the exit trap) · `backend/bin/api/tests/health.rs` · `apps/client/tests/backend-status.test.tsx` (P4.05) | wired |
 

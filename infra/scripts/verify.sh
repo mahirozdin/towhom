@@ -3,6 +3,7 @@
 # infra/scripts/verify.sh — layered verification entry point for ToWhom.
 #   K1: npm run verify:task -- [paths…]   narrowest check for the current change
 #   K2: npm run verify:batch              full local set (merge gate, together with verify:smoke)
+#       npm run verify:batch -- rust      only the named lanes (gates, rust, client) — the CI jobs
 # Output is deliberately short: one line per step (PASS/FAIL/SKIP) and, for a failing step,
 # the last 40 log lines. Logs go to a mktemp -d directory (respects TMPDIR); kept only on failure.
 # Contract: docs/development/verification.md
@@ -138,12 +139,18 @@ case "$mode" in
       if ts_present; then run "bundle:check" npm run -s bundle:check; fi  # §16.1 entry bundle budget (P4.10)
     }
     lanes=(gates rust client)
+    if [ $# -gt 0 ]; then  # `batch rust` runs only the named lanes (one CI job per lane, P4.12)
+      for l in "$@"; do
+        case " ${lanes[*]} " in *" $l "*) ;; *) echo "unknown lane: $l (lanes: ${lanes[*]})" >&2; rm -rf "$logdir"; exit 2 ;; esac
+      done
+      lanes=("$@")
+    fi
     pids=()
     for l in "${lanes[@]}"; do ( lane=$l; "lane_$l" ) & pids+=($!); done
     wait "${pids[@]}"
     ;;
   *)
-    echo "usage: verify.sh task [paths…] | batch" >&2
+    echo "usage: verify.sh task [paths…] | batch [gates|rust|client…]" >&2
     rm -rf "$logdir"
     exit 2
     ;;
