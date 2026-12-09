@@ -5,7 +5,7 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { App } from '../src/app/App';
-import { checkBackend } from '../src/app/backendStatus';
+import { checkBackend, checkConfiguredBackend } from '../src/app/backendStatus';
 import { createBackendClient, resolveBackend } from '../src/sync/network';
 
 const endpoint = resolveBackend('/api', 'http://127.0.0.1:5173');
@@ -51,5 +51,45 @@ describe('App start page (P4.05)', () => {
     expect(html).toContain('data-signin="idle"');
     expect(html).not.toContain('type="password"');
     expect(html).not.toContain('data-mail=');
+  });
+});
+
+describe('startup backend check follows the configured server (P6 review r1, I-12)', () => {
+  const ok = (asked: string[]): typeof fetch => (input) => {
+    asked.push(input instanceof Request ? input.url : String(input));
+    return Promise.resolve(new Response('{"status":"ok"}', { status: 200 }));
+  };
+
+  it('asks the custom server, never the official backend, when a custom address is saved', async () => {
+    const asked: string[] = [];
+    const s = await checkConfiguredBackend(
+      { kind: 'custom', address: 'https://mail.example.org' },
+      { pageOrigin: 'http://127.0.0.1:5173', official: 'https://official.towhom.example', fetch: ok(asked) },
+    );
+    expect(s).toBe('ok');
+    expect(asked).toEqual(['https://mail.example.org/health']);
+  });
+
+  it('asks the official backend when no custom address is saved', async () => {
+    const asked: string[] = [];
+    await checkConfiguredBackend({ kind: 'official' }, { pageOrigin: 'http://127.0.0.1:5173', official: '/api', fetch: ok(asked) });
+    expect(asked).toEqual(['http://127.0.0.1:5173/api/health']);
+  });
+
+  it('is down without any request when the official address cannot resolve (bundled app:// shell)', async () => {
+    const asked: string[] = [];
+    const s = await checkConfiguredBackend({ kind: 'official' }, { pageOrigin: 'app://towhom', official: '/api', fetch: ok(asked) });
+    expect(s).toBe('down');
+    expect(asked).toEqual([]);
+  });
+
+  it('uses the custom server inside a bundled app:// shell', async () => {
+    const asked: string[] = [];
+    const s = await checkConfiguredBackend(
+      { kind: 'custom', address: 'https://mail.example.org/towhom' },
+      { pageOrigin: 'app://towhom', official: '/api', fetch: ok(asked) },
+    );
+    expect(s).toBe('ok');
+    expect(asked).toEqual(['https://mail.example.org/towhom/health']);
   });
 });

@@ -2,6 +2,7 @@
 // Application root.
 // P4.05: the start page checks the backend once and exposes the result as data-backend (verify:smoke).
 // P6.03: through the backend-only network layer (src/sync/network.ts, I-03).
+// P6 review r1: the check goes to the saved server address (custom → never the official backend, I-12).
 // P6.07: mounts the app shell (sign-in until a session exists, then inbox / reader / composer).
 import { useEffect, useMemo, useState } from 'react';
 import { I18nProvider } from '../i18n/I18nProvider';
@@ -10,9 +11,8 @@ import { platform } from '../platform';
 import { connectToServer } from '../session/connect';
 import { type KeyValueStorage, ServerAddressStore, addressText } from '../session/serverAddress';
 import { beginSignIn } from '../session/signIn';
-import { backend as backendConnection } from '../sync/network';
 import { AppShell } from './AppShell';
-import { type BackendStatus, checkBackend } from './backendStatus';
+import { type BackendStatus, checkConfiguredBackend } from './backendStatus';
 
 function storage(kind: 'localStorage' | 'sessionStorage'): KeyValueStorage | undefined {
   try {
@@ -24,14 +24,15 @@ function storage(kind: 'localStorage' | 'sessionStorage'): KeyValueStorage | und
 
 export function App() {
   const [backend, setBackend] = useState<BackendStatus>('checking');
+  const addresses = useMemo(() => new ServerAddressStore(storage('localStorage')), []);
   useEffect(() => {
     const ctrl = new AbortController();
-    void checkBackend(backendConnection().client, ctrl.signal).then((s) => {
+    // I-12: the saved server address decides which backend is asked; a custom one means never the official backend.
+    void checkConfiguredBackend(addresses.load(), { pageOrigin: globalThis.location.origin, signal: ctrl.signal }).then((s) => {
       if (!ctrl.signal.aborted) setBackend(s);
     });
     return () => ctrl.abort();
-  }, []);
-  const addresses = useMemo(() => new ServerAddressStore(storage('localStorage')), []);
+  }, [addresses]);
   const locale = useMemo(() => resolveLocale(globalThis.navigator?.languages ?? []), []);
   const pending = storage('sessionStorage');
   return (
