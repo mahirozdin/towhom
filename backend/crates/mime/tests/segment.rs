@@ -309,3 +309,47 @@ fn debug_output_redacts_content() {
     );
     assert_eq!(out.html.as_ref().unwrap().remote_images.len(), 1);
 }
+
+/// P7 review r1: thousands of sibling quote/signature containers give one hint each, and labelling them must not
+/// scan every text line once per hint (~80k hints x 80k lines took seconds in release and minutes in debug).
+#[test]
+fn many_sibling_hints_segment_in_linear_time() {
+    use std::time::{Duration, Instant};
+    let mib = 2 * 1024 * 1024;
+    let cases = [
+        ("<blockquote>x</blockquote>".repeat(mib / 26), QuotedHistory),
+        (
+            "<div id=appendonsend></div>x<br>".repeat(mib / 32),
+            QuotedHistory,
+        ),
+        (
+            "<div class=gmail_signature>x</div>".repeat(mib / 35),
+            Signature,
+        ),
+    ];
+    for (html, kind) in &cases {
+        let part = mime::TextPart {
+            part_id: "1".into(),
+            kind: TextKind::Html,
+            charset: None,
+            text: html.clone(),
+            nested_depth: 0,
+            truncated: false,
+            problems: vec![],
+        };
+        let started = Instant::now();
+        let out = extract_part(&part, &HtmlLimits::default());
+        let took = started.elapsed();
+        // Linear is well under a second in release; a quadratic pass takes minutes in the ~20x slower debug build.
+        assert!(
+            took < Duration::from_secs(30),
+            "{} bytes took {took:?}",
+            html.len()
+        );
+        let kinds: Vec<SegmentKind> = labelled(&out.text, &out.segments)
+            .iter()
+            .map(|(k, _)| *k)
+            .collect();
+        assert_eq!(kinds, [*kind], "{}", &html[..40]);
+    }
+}

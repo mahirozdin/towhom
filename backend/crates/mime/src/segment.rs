@@ -211,32 +211,72 @@ fn is_signature_delimiter(line: &str) -> bool {
 /// Longest run of lines accepted as a signature after a `-- ` delimiter.
 const MAX_SIGNATURE_LINES: usize = 20;
 
+/// Labels the lines each HTML hint covers. A later hint overrides an earlier one where both cover a line, so the
+/// hints are walked last-first and each line takes the first (i.e. latest) hint that reaches it. Line starts are
+/// sorted, so a hint's lines come from a binary search, and a skip pointer jumps over lines a later hint already
+/// took: O((hints + lines) · log lines) however many sibling containers a message has (P7 review r1; scanning all
+/// lines per hint let one ~2 MiB message of 80k sibling `<blockquote>`s burn minutes of CPU).
+fn label_hints(lines: &[Line<'_>], hints: &[Hint], labels: &mut [SegmentKind]) {
+    let n = lines.len();
+    if hints.is_empty() || n == 0 {
+        return;
+    }
+    // next_text[i]: the first non-blank line at or after i (n when none).
+    let mut next_text = vec![n; n + 1];
+    for i in (0..n).rev() {
+        next_text[i] = if lines[i].text.trim().is_empty() {
+            next_text[i + 1]
+        } else {
+            i
+        };
+    }
+    // skip[i]: the first line at or after i that no hint has labelled yet (path-compressed).
+    let mut skip: Vec<usize> = (0..=n).collect();
+    let free = |skip: &mut Vec<usize>, i: usize| -> usize {
+        let mut root = i;
+        while skip[root] != root {
+            root = skip[root];
+        }
+        let mut j = i;
+        while skip[j] != root {
+            let next = skip[j];
+            skip[j] = root;
+            j = next;
+        }
+        root
+    };
+    for h in hints.iter().rev() {
+        let lo = lines.partition_point(|l| l.start < h.start);
+        let hi = if h.kind == HintKind::QuoteFromHere {
+            n
+        } else {
+            lines.partition_point(|l| l.start < h.end)
+        };
+        if lo >= hi {
+            continue;
+        }
+        let first = Some(next_text[lo]).filter(|&i| i < hi);
+        let kind = match h.kind {
+            HintKind::Signature => SegmentKind::Signature,
+            _ if first.is_some_and(|i| is_forward_banner(lines[i].text)) => SegmentKind::Forwarded,
+            _ => SegmentKind::QuotedHistory,
+        };
+        let mut i = free(&mut skip, lo);
+        while i < hi {
+            labels[i] = kind;
+            skip[i] = i + 1;
+            i = free(&mut skip, i + 1);
+        }
+    }
+}
+
 pub(crate) fn segment_with_hints(text: &str, hints: &[Hint]) -> Vec<Segment> {
     let lines = lines(text);
     let n = lines.len();
     let mut labels = vec![SegmentKind::Body; n];
 
     // 1. HTML hints.
-    for h in hints {
-        let mut region: Vec<usize> = (0..n)
-            .filter(|&i| lines[i].start >= h.start && lines[i].start < h.end)
-            .collect();
-        if h.kind == HintKind::QuoteFromHere {
-            region = (0..n).filter(|&i| lines[i].start >= h.start).collect();
-        }
-        let first = region
-            .iter()
-            .find(|&&i| !lines[i].text.trim().is_empty())
-            .copied();
-        let kind = match h.kind {
-            HintKind::Signature => SegmentKind::Signature,
-            _ if first.is_some_and(|i| is_forward_banner(lines[i].text)) => SegmentKind::Forwarded,
-            _ => SegmentKind::QuotedHistory,
-        };
-        for i in region {
-            labels[i] = kind;
-        }
-    }
+    label_hints(&lines, hints, &mut labels);
 
     // 2. Plain-text markers on body lines, top-down.
     let mut i = 0;
@@ -340,4 +380,64 @@ pub(crate) fn segment_with_hints(text: &str, hints: &[Hint]) -> Vec<Segment> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    /// The pre-r1 labelling (every line scanned per hint, later hints overwrite): the reference for label_hints.
+    fn label_hints_reference(lines: &[Line<'_>], hints: &[Hint], labels: &mut [SegmentKind]) {
+        let n = lines.len();
+        for h in hints {
+            let mut region: Vec<usize> = (0..n)
+                .filter(|&i| lines[i].start >= h.start && lines[i].start < h.end)
+                .collect();
+            if h.kind == HintKind::QuoteFromHere {
+                region = (0..n).filter(|&i| lines[i].start >= h.start).collect();
+            }
+            let first = region
+                .iter()
+                .find(|&&i| !lines[i].text.trim().is_empty())
+                .copied();
+            let kind = match h.kind {
+                HintKind::Signature => SegmentKind::Signature,
+                _ if first.is_some_and(|i| is_forward_banner(lines[i].text)) => {
+                    SegmentKind::Forwarded
+                }
+                _ => SegmentKind::QuotedHistory,
+            };
+            for i in region {
+                labels[i] = kind;
+            }
+        }
+    }
+
+    proptest! {
+        /// Overlapping, nested, empty and out-of-order hints label exactly as the per-hint scan did.
+        #[test]
+        fn label_hints_matches_the_per_hint_scan(
+            pieces in prop::collection::vec(
+                prop::sample::select(vec!["x", "", " ", "Forwarded message", "-- ", "> q", "ş"]), 0..30),
+            raw in prop::collection::vec((0usize..200, 0usize..200, 0u8..3), 0..12),
+        ) {
+            let text = pieces.join("\n");
+            let len = text.len();
+            let hints: Vec<Hint> = raw
+                .iter()
+                .map(|&(a, b, k)| Hint {
+                    start: a.min(len),
+                    end: b.min(len),
+                    kind: [HintKind::Quote, HintKind::Signature, HintKind::QuoteFromHere][usize::from(k)],
+                })
+                .collect();
+            let lines = lines(&text);
+            let mut fast = vec![SegmentKind::Body; lines.len()];
+            let mut slow = fast.clone();
+            label_hints(&lines, &hints, &mut fast);
+            label_hints_reference(&lines, &hints, &mut slow);
+            prop_assert_eq!(fast, slow);
+        }
+    }
 }
