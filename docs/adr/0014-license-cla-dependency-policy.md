@@ -64,8 +64,8 @@ Detail: [licensing](../self-hosting/licensing.md).
 |---|---|
 | Question | Contributor agreement under AGPL-3.0-only (CLA / DCO / none) and its wording; dependency license audit |
 | Evidence required | Owner decision and text for the contributor agreement (`TODO.md` M04, P3.06–P3.07); a dependency license audit (`tools/license-audit`, P3.05) with no GPL/AGPL/SSPL linkage |
-| Resolved | License text: AGPL-3.0-only, owner decision 2026-12-03 (this ADR) |
-| Result | Not yet run |
+| Resolved | License text: AGPL-3.0-only, owner decision 2026-12-03 (this ADR); dependency audit tool `tools/license-audit` (P3.05, 2026-12-09) |
+| Result | Partial — dependency audit pass: 551 packages in the four spike lockfiles, 0 unlisted, 0 denied (a deliberate GPL-3.0-only npm package and Cargo crate fail it); contributor agreement still open (M04) |
 
 ## Alternatives
 
@@ -93,7 +93,8 @@ Detail: [licensing](../self-hosting/licensing.md).
 - `invariants:check` **INV-LICENSE**: `LICENSE` header is the AGPL v3 text, the manifest license field is
   `AGPL-3.0-only`, source files carry the SPDX header, and stale wording ("source-available", "fair-code",
   "all rights reserved") does not reappear in public-facing files.
-- License audit gate (dependency license allowlist across npm and Cargo lockfiles): tool in `TODO.md` P3.05,
+- License audit gate (dependency license allowlist across npm and Cargo lockfiles): `tools/license-audit` (P3.05;
+  verdicts in [licensing](../self-hosting/licensing.md#dependency-license-audit)),
   wired into `verify:batch` in P4.10.
 - Contributor agreement: open owner manual task M04 (`TODO.md`); until it is done, no external pull request is
   merged (`CONTRIBUTING.md`, owner review K4).

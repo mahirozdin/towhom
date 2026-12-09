@@ -14,7 +14,7 @@ Every task still closes with a real test; what changes is **when** the expensive
 
 | Layer | When | What runs | Who | Then |
 |---|---|---|---|---|
-| **K1 — task** | End of every atomic task | `npm run verify:task -- <path>`: the narrowest test that proves the acceptance criterion (one crate's `cargo test -p`, one client test file, a spike's `npm test` for `spikes/<gate>`) · the cheap gate whose input changed (`*.md` → `docs:check`, `docs/blueprint/**` → `blueprint:check`, `infra/scripts/**` → `gates:test`, `.github/**` → `ci:guard`) · `invariants:check` always · critical path → the area's extra gate from its `.claude/rules/` file | Implementing agent | Checkbox + `RUNLOG.md` row + **local** commit |
+| **K1 — task** | End of every atomic task | `npm run verify:task -- <path>`: the narrowest test that proves the acceptance criterion (one crate's `cargo test -p`, one client test file, a spike's `npm test` for `spikes/<gate>`, a repo tool's `npm test` for `tools/<tool>`) · the cheap gate whose input changed (`*.md` → `docs:check`, `docs/blueprint/**` → `blueprint:check`, `infra/scripts/**` → `gates:test`, `.github/**` → `ci:guard`) · `invariants:check` always · critical path → the area's extra gate from its `.claude/rules/` file | Implementing agent | Checkbox + `RUNLOG.md` row + **local** commit |
 | **Per-task check** | After K1 | Only that task's diff + acceptance criterion + invariants | Short, cheap reviewer | Fix immediately on a violation |
 | **K2 — phase end** | Once, when all tasks of the phase are done | `npm run verify:batch` (all gates, Rust fmt/clippy/test, client lint/typecheck/test/build) + `npm run verify:smoke` (real run) | Test agent (does not fix code) | Review → bounded fix loop → decision layer ([workflow.md](workflow.md)) |
 | **K3 — CI** | Only on manual dispatch (`workflow_dispatch`) or when another workflow calls it (`workflow_call`) | `.github/workflows/ci.yml` → `npm run verify:batch` on `[self-hosted, linux, towhom-ci]` | Whoever wants a clean-environment run | **Not** a merge gate; no PR/push/schedule trigger |
@@ -114,7 +114,7 @@ fail is not a check until you have seen it fail (a test runner that finds no con
 | Client network-layer test (client opens connections only to the configured backend) | I-03 | pending — wired in TODO P6 (Foundation, client core) |
 | i18n key-parity check (English == Turkish keys, no hard-coded UI strings) | I-14 | pending — wired in TODO P4 (Foundation, i18n scaffolding) |
 | OpenAPI generated-code drift check | I-16 | pending — wired in TODO P4 (Foundation, contracts) |
-| License audit gate (I-13: open source under AGPL-3.0-only; SPDX headers; permissive-only dependencies; contributor-agreement decision pending) | I-13 | pending — wired in TODO P4 (Foundation, gate wiring; tooling arrives in P3.05) |
+| License audit gate (I-13: open source under AGPL-3.0-only; SPDX headers; permissive-only dependencies; contributor-agreement decision pending) | I-13 | tool ready: `tools/license-audit` (P3.05; npm + Cargo lockfiles, proven red on a deliberate GPL dependency) · wiring into `verify:batch` pending (TODO P4.10) |
 | Vault access tests; log allowlist scan | I-10, I-15 | pending — wired in TODO P5 (Foundation, backend core) |
 | E17 cross-tenant negative tests | I-09 | pending — wired in TODO P5 (tenancy + RLS), extended per endpoint/tool |
 | E08 privacy: schema scan + log/queue/backup leak scan, export and delete | I-06 | pending — schema part already covered by INV-NO-BODY-COLS; leak scan wired in TODO P5, full E08 in TODO P17 |

@@ -60,6 +60,27 @@ Unchanged from the blueprint for now:
   decision that requires an ADR; until then the policy keeps the copyright holder's ability to grant separate
   commercial licenses.
 
+### Dependency license audit
+
+`python3 tools/license-audit/license_audit.py` (P3.05) audits every resolved dependency of every tracked
+`package-lock.json` and every Cargo project with a `Cargo.lock` (`cargo metadata --locked`, all targets, dev
+dependencies included) against `tools/license-audit/policy.json`:
+
+| Verdict | Licenses | Result |
+|---|---|---|
+| allowed | MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, MPL-2.0 | pass |
+| permissive | 0BSD, MIT-0, Unlicense, CC0-1.0, BSL-1.0, BlueOak-1.0.0, Unicode-3.0, Unicode-DFS-2016, CDLA-Permissive-2.0, Python-2.0 | pass, listed for `NOTICE` attribution |
+| exception | an unlisted license reviewed by hand: exact ecosystem + name + version + license entry with a reason | pass |
+| unlisted | anything else: unknown, missing or malformed (e.g. EPL-2.0, CC-BY-4.0, custom text) | **fail** until reviewed |
+| denied | `GPL-*`, `AGPL-*`, `LGPL-*`, `SSPL-*` with no non-denied alternative | **fail**; no exception, only an ADR |
+
+`OR` takes the best alternative (`GPL-2.0-only OR MIT` passes), `AND` the worst, legacy `MIT/Apache-2.0`
+means `OR`, and `X WITH exception` is judged by `X`. Own code (npm root and workspace packages, Cargo workspace
+members) is skipped. The permissive tier reads the policy's "permissive" class literally; the named families
+stay the default. Exit codes: 0 pass, 1 violation, 2 input error (no lockfile, an unsupported lockfile such as
+`pnpm-lock.yaml`, a `cargo metadata` failure). First run (2026-12-09): 551 packages from the four spike
+lockfiles, 514 allowed, 37 permissive, 0 unlisted, 0 denied. Wiring into `verify:batch`: P4.10.
+
 ## Contributor agreement
 
 - **Status: open (remainder of gate G-10).** The blueprint made a Contributor License Agreement mandatory. The

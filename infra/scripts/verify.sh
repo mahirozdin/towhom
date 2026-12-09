@@ -84,12 +84,12 @@ case "$mode" in
           elif ! have pnpm; then broken "client test $rel" "pnpm is not installed"
           elif ! client_has_script test; then broken "client test $rel" "apps/client/package.json has no \"test\" script"
           else run "client test $rel" pnpm --filter client test -- "$rel"; fi ;;
-        spikes/*)
-          spike=${p#spikes/}; spike=spikes/${spike%%/*}
-          if [ ! -d "$spike" ]; then broken "spike test $spike" "$spike does not exist"
+        spikes/*|tools/*)  # a spike or repo tool: its own package.json "test" script
+          top=${p%%/*}; spike=${p#*/}; spike=$top/${spike%%/*}; kind=${top%s}
+          if [ ! -d "$spike" ]; then broken "$kind test $spike" "$spike does not exist"
           elif ! python3 -c 'import json,sys; sys.exit(0 if "test" in (json.load(open(sys.argv[1])).get("scripts") or {}) else 1)' "$spike/package.json" 2>/dev/null; then
-            broken "spike test $spike" "$spike/package.json has no \"test\" script"
-          else run "spike test $spike" npm --prefix "$spike" run -s test; fi ;;
+            broken "$kind test $spike" "$spike/package.json has no \"test\" script"
+          else run "$kind test $spike" npm --prefix "$spike" run -s test; fi ;;
         *) : ;;  # docs/infra paths are covered by the gates above
       esac
     done
