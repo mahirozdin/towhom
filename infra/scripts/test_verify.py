@@ -186,9 +186,27 @@ def test_task_mode_runs_the_bin_crate_tests():
         assert 'cargo test --manifest-path backend/Cargo.toml -p api' in calls, calls
 
 
+def test_task_mode_runs_the_shell_package_tests():
+    # P6.08: K1 for a shell path (apps/shell-electron/…) runs that package's own test script, not the client's.
+    with tempfile.TemporaryDirectory() as d:
+        bindir = make_repo(d)
+        os.makedirs(os.path.join(d, 'apps', 'shell-electron'))
+        open(os.path.join(d, 'apps', 'shell-electron', 'package.json'), 'w').write('{"scripts": {"test": "x"}}')
+        env = {'PATH': bindir, 'HOME': d, 'TMPDIR': d, 'STUB_LOG': os.path.join(d, 'calls.log')}
+        cmd = ['bash', os.path.join(d, 'infra', 'scripts', 'verify.sh'), 'task', '--']
+        r = subprocess.run(cmd + ['apps/shell-electron/tests/ipc.test.cjs'],
+                           capture_output=True, text=True, env=env, cwd=d, timeout=60)
+        assert r.returncode == 0 and 'PASS shell test shell-electron (' in r.stdout, r.stdout + r.stderr
+        calls = open(os.path.join(d, 'calls.log')).read()
+        assert 'pnpm --filter shell-electron run test' in calls and 'pnpm --filter client' not in calls, calls
+        r = subprocess.run(cmd + ['apps/shell-capacitor/x.ts'], capture_output=True, text=True, env=env, cwd=d, timeout=60)
+        assert r.returncode == 1 and 'FAIL shell test shell-capacitor' in r.stdout, r.stdout
+
+
 def main():
     test_all_green()
     test_task_mode_runs_the_bin_crate_tests()
+    test_task_mode_runs_the_shell_package_tests()
     test_planted_lint_error_fails_batch()
     test_each_step_can_fail_the_batch()
     test_rust_and_client_lanes_run_in_parallel()

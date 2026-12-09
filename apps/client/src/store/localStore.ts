@@ -12,8 +12,8 @@
 //     signed out, replaced); a store whose keys are gone or do not match is wiped on open, never half-read;
 //   - sign-out deletes the cache by default; "keep locked offline archive" keeps file and keys.
 import type { AccountSummary, ChangePage, FolderMeta, MessageFlags, MessageMeta, Snapshot } from '../generated/api';
-import { generateLocalKeys, seal, sealJson, TokenHasher, unseal, unsealJson, type LocalKeys } from './crypto';
-import type { KeyStore } from './keyStore';
+import { seal, sealJson, TokenHasher, unseal, unsealJson, type LocalKeys } from './crypto';
+import { createKeys, type KeyStore } from './keyStore';
 import { DATA_TABLES, migrate } from './migrations';
 import { profileKey, type LocalProfile } from './profile';
 import { queryTokenGroups, phraseMatch } from './searchText';
@@ -146,10 +146,7 @@ export class LocalStore {
       if (keys) await keyStore.drop(key);
       keys = null;
     }
-    if (!keys) {
-      keys = await generateLocalKeys();
-      await keyStore.save(key, keys);
-    }
+    if (!keys) keys = await createKeys(keyStore, key);
     if (outcome !== 'reused') writeSetting(db, CANARY_KEY, await seal(keys, `settings:${CANARY_KEY}`, CANARY));
     // A previous session that died mid-send left IN_FLIGHT actions: resend them with the same idempotency key.
     transaction(db, () => recoverInFlightTx(db, new Date().toISOString()));
@@ -500,10 +497,9 @@ export class LocalStore {
    */
   purgeAll(): Promise<void> {
     return this.serial(async () => {
-      const fresh = await generateLocalKeys();
       wipeRows(this.db, this.profile);
       await this.keyStore.drop(this.profile);
-      await this.keyStore.save(this.profile, fresh);
+      const fresh = await createKeys(this.keyStore, this.profile);
       this.keys = fresh;
       this.hasher = new TokenHasher(fresh.mac);
       writeSetting(this.db, CANARY_KEY, await seal(fresh, `settings:${CANARY_KEY}`, CANARY));

@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The store Worker (ADR-0002): official SQLite WASM with FTS5 on OPFS through the "opfs-sahpool" VFS (no
 // SharedArrayBuffer, so no COOP/COEP; works on http, Electron app:// and Capacitor https://localhost — G-02).
-// Keys: the IndexedDB baseline (keyStore.ts). Everything else is host.ts / localStore.ts.
+// Keys: the surface's KeyStore on the page (PlatformAdapter.keyStore(): IndexedDB baseline on the web, the safeStorage
+// vault in Electron), reached over this Worker's channel (keyChannel.ts). Everything else is host.ts / localStore.ts.
 import sqlite3InitModule from '@sqlite.org/sqlite-wasm';
 import { createStoreHost, type StoreRequest } from './host';
-import { IndexedDbKeyStore, MemoryKeyStore } from './keyStore';
+import { isKeyReply, RemoteKeyStore, type KeyPort } from './keyChannel';
+import { MemoryKeyStore } from './keyStore';
 import type { SqlDb } from './sql';
 
 const POOL = 'towhom-local';
@@ -26,10 +28,11 @@ const handle = createStoreHost({
     const { pool } = await ready;
     pool.unlink(file);
   },
-  keyStore: new IndexedDbKeyStore(),
+  keyStore: new RemoteKeyStore(self as unknown as KeyPort),
   memoryKeyStore: () => new MemoryKeyStore(),
 });
 
 self.onmessage = async (e: MessageEvent<StoreRequest>) => {
+  if (isKeyReply(e.data)) return; // answered by RemoteKeyStore's own listener
   (self as unknown as Worker).postMessage(await handle(e.data));
 };

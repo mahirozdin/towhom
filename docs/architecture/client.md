@@ -1,6 +1,6 @@
 # Client architecture — one codebase, six surfaces
 
-> Last updated: 2026-12-09 — P6.07
+> Last updated: 2026-12-09 — P6.08
 > Source: blueprint §6.1–§6.6 · Owner of: ToWhom's single TypeScript/React client, its shells, surface matrix, client rules, local storage/offline, HTML mail rendering and notifications.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model (client SQLite schema)](data-model.md) · [threat model](../security/threat-model.md) · [performance budget](../benchmarks/performance-budget.md)
@@ -72,7 +72,8 @@ The mobile shell choice (Capacitor) and the local store on mobile web views rema
   `persistentStorage`, `shareSheet`, `biometrics`, `haptics`, `tray`, `autoUpdate`, `deepLinks`), each true only when
   the surface really offers it, plus the surface services (service worker, push subscription, notifications, the
   `KeyStore` for LocalStore, save/open files, persistent storage + quota). The web adapter (`web.ts`) is the default
-  from `platform()`; Electron/Capacitor install theirs with `installPlatform()` (P6.08/P6.09). Without IndexedDB or
+  from `platform()`, which picks the Electron adapter (`electron.ts`, P6.08) when the shell's bridge is present; Capacitor
+  adds its own in P6.09 (`installPlatform()` overrides). Without IndexedDB or
   WebCrypto keys stay in memory (cache rebuilt next session); without File System Access files save via a download
   link and open via a file input. The client lint (`eslint.config.js`) rejects, outside `src/platform` and
   `src/store`, user-agent/platform sniffing, shell globals (`Capacitor`, `electron`) and packages, `in` probes on
@@ -99,6 +100,18 @@ The mobile shell choice (Capacitor) and the local store on mobile web views rema
   stream of TODO P8.08; until then an uncached body reports "not available". `Composer` is the plain composer with
   the offline pending send ([sync](sync.md#drafts)); rich compose is P12.01.
 - Electron: `contextIsolation` on, `sandbox` on, `nodeIntegration` off, strict IPC allowlist, no remote code, navigation locked to the app origin.
+  **Implementation (P6.08):** [`apps/shell-electron`](../../apps/shell-electron/README.md) — `policy.cjs` (window
+  flags incl. no Node in workers/subframes and no `<webview>`; the client build served from its directory through the
+  privileged `app://towhom` protocol, traversal and other hosts refused; main-frame navigation locked to that origin;
+  new windows and webviews denied; permissions only notifications, persistent storage, clipboard write and file
+  pickers, only for the app origin), `ipc.cjs` (seven invoke channels with fixed argument shapes, accepted only from
+  the app's top frame), `preload.cjs` (`window.towhomShell`: named functions only, no `ipcRenderer` or generic invoke),
+  `keyVault.cjs` (the ADR-0002 key wrap: 64 bytes of key material made in the main process, wrapped with
+  `safeStorage`, `<userData>/local-keys/<profile>.key` 0600; `basic_text`/`unknown`/unavailable = no OS protection, the
+  vault refuses). Client side `src/platform/electron.ts`: no service worker or Web Push, `deepLinks` (sign-in redirect
+  `towhom://auth/callback`, delivered by the shell), sign-in and mail links to the OS browser/handler, and
+  `ShellKeyStore` (imports the material as non-extractable WebCrypto keys and zeroes it; the IndexedDB baseline when the
+  OS offers no protection, reported by `protection()`). Tray and auto-update stay false until packaging (P16.07).
 - Capacitor: the app bundle is shipped inside the binary (no remote loading); only maintained official/community plugins; WebView navigation locked.
 - Web: strict Content Security Policy (P6.03: `apps/client/src/sync/csp.ts`, injected as the first `<head>` element by `vite.config.ts`; `connect-src` = `'self'` plus `TOWHOM_BACKEND_ORIGIN` over HTTPS + WSS when the build targets another origin; the dev server alone adds `'unsafe-inline'` scripts for React Refresh). `connect-src` must allow the configured backend origin; when a custom server address is used, the official web app connects cross-origin (backend CORS allowlist, see [official apps with a custom server address](../self-hosting/deployment.md)) or the user opens the web client served by their own backend.
 - Shortcuts, command palette, focus management and list virtualization are implemented once and must hit the frame budget on every surface ([performance budget](../benchmarks/performance-budget.md)).
@@ -117,7 +130,7 @@ ADR: [ADR-0002 Local store: SQLite WASM/OPFS, FTS tokenizer, encryption per surf
   (`apps/client/src/session/handshake.ts` `ServerIdentity.instanceId`, e.g. `https://mail.example.org`), so every
   distinct server address opens its own store and key pair.
 - Sign-out default: delete the local cache. "Keep locked offline archive" is a separate explicit option.
-- **Implementation (P6.01):** `apps/client/src/store/` — `LocalStore` (`localStore.ts`) runs in the store Worker (`worker.ts`, opfs-sahpool VFS) behind a request/response protocol (`host.ts` ↔ `client.ts`); one database file and one key pair per profile (`profile.ts`: opaque `p-<hash>` of instance + organization; a database bound to another profile is refused); migrations in `PRAGMA user_version`, one transaction per step, a newer database is refused and rebuilt (`migrations.ts`). Purge = one transaction, then crypto-erase by key rotation; lost or mismatched keys wipe the cache on open. "Public computer" = in-memory database + memory keys. The Electron/mobile key wraps plug in behind `KeyStore` (`keyStore.ts`) in P6.08/P6.09.
+- **Implementation (P6.01):** `apps/client/src/store/` — `LocalStore` (`localStore.ts`) runs in the store Worker (`worker.ts`, opfs-sahpool VFS) behind a request/response protocol (`host.ts` ↔ `client.ts`); one database file and one key pair per profile (`profile.ts`: opaque `p-<hash>` of instance + organization; a database bound to another profile is refused); migrations in `PRAGMA user_version`, one transaction per step, a newer database is refused and rebuilt (`migrations.ts`). Purge = one transaction, then crypto-erase by key rotation; lost or mismatched keys wipe the cache on open. "Public computer" = in-memory database + memory keys. Since P6.08 the Worker's persistent key store is the surface's `PlatformAdapter.keyStore()` on the page, reached over the Worker channel (`keyChannel.ts`; keys travel as non-extractable `CryptoKey`s), and a key store whose material is made outside the page implements `KeyStore.create` (Electron `safeStorage`; mobile Keychain/Keystore in P6.09).
 
 <sub>Blueprint §6.4</sub>
 

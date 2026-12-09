@@ -98,6 +98,13 @@ case "$mode" in
           elif ! have pnpm; then broken "client test $rel" "pnpm is not installed"
           elif ! client_has_script test; then broken "client test $rel" "apps/client/package.json has no \"test\" script"
           else run "client test $rel" pnpm --filter client test -- "$rel"; fi ;;
+        apps/shell-*/*)  # a shell package (P6.08): its own "test" script in the pnpm workspace
+          pkg=${p#apps/}; pkg=${pkg%%/*}
+          if ! ts_present || [ ! -f "apps/$pkg/package.json" ]; then broken "shell test $pkg" "apps/$pkg/package.json does not exist"
+          elif ! have pnpm; then broken "shell test $pkg" "pnpm is not installed"
+          elif ! python3 -c 'import json,sys; sys.exit(0 if "test" in (json.load(open(sys.argv[1])).get("scripts") or {}) else 1)' "apps/$pkg/package.json" 2>/dev/null; then
+            broken "shell test $pkg" "apps/$pkg/package.json has no \"test\" script"
+          else run "shell test $pkg" pnpm --filter "$pkg" run test; fi ;;
         spikes/*|tools/*)  # a spike or repo tool: its own package.json "test" script
           top=${p%%/*}; spike=${p#*/}; spike=$top/${spike%%/*}; kind=${top%s}
           if [ ! -d "$spike" ]; then broken "$kind test $spike" "$spike does not exist"

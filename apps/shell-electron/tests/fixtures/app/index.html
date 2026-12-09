@@ -1,0 +1,11 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<!-- Fixture "client build" for tests/electron.test.cjs: a page with a same-origin subframe; the probe runs from the
+     main process (tests/fixtures/probe-main.cjs) against what the hardened shell gives this page. -->
+<html>
+  <head><meta charset="utf-8"><title>shell probe</title></head>
+  <body>
+    <p id="ready">fixture</p>
+    <iframe id="sub" srcdoc="<p>sub</p>"></iframe>
+  </body>
+</html>

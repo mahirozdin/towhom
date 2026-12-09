@@ -2,3 +2,8 @@
 # pnpm workspace (P4.02). Spikes and repo tools keep their own npm lockfiles and stay outside it.
 packages:
   - apps/*
+# Install scripts of dependencies never run on install (pnpm 11 fails on an unreviewed one). electron is listed as
+# reviewed-and-denied: its runtime binary is unpacked on demand by `install-electron` in apps/shell-electron's test
+# script (from the shared ~/.cache/electron download cache when present).
+allowBuilds:
+  electron: false
