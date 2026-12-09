@@ -184,6 +184,8 @@ export class SessionTokens {
   private refreshToken: string | undefined;
   private accessExpiresAt = 0;
   private inflight: Promise<string | undefined> | undefined;
+  /** Bumped by signOut(): a refresh started before it must not apply its answer. */
+  private epoch = 0;
 
   constructor(
     private readonly endpoint: TokenEndpoint,
@@ -218,23 +220,31 @@ export class SessionTokens {
     if (this.inflight) return this.inflight;
     const presented = this.refreshToken;
     if (!presented) return Promise.resolve(undefined);
-    this.inflight = this.endpoint
+    const epoch = this.epoch;
+    const flight: Promise<string | undefined> = this.endpoint
       .refresh(presented)
-      .then((t) => {
-        this.apply(t);
-        return this.access;
-      })
-      .catch(() => {
-        this.signOut();
-        return undefined;
-      })
+      .then(
+        (t) => {
+          // Signed out while the refresh was on the wire: the answer is dropped, never resurrecting the session.
+          if (epoch !== this.epoch) return undefined;
+          this.apply(t);
+          return this.access;
+        },
+        () => {
+          if (epoch === this.epoch) this.signOut();
+          return undefined;
+        },
+      )
       .finally(() => {
-        this.inflight = undefined;
+        if (this.inflight === flight) this.inflight = undefined;
       });
-    return this.inflight;
+    this.inflight = flight;
+    return flight;
   }
 
   signOut(): void {
+    this.epoch++;
+    this.inflight = undefined;
     const was = this.signedIn;
     this.access = undefined;
     this.refreshToken = undefined;

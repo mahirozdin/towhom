@@ -339,6 +339,41 @@ describe('session tokens', () => {
     expect(await s.accessToken()).toBeUndefined();
     expect(ep.refresh).toHaveBeenCalledTimes(1);
   });
+
+  it('a refresh still in flight at sign-out does not bring the session back (P6 review r1)', async () => {
+    let now = 0;
+    const out = vi.fn();
+    const ep = endpoint();
+    let answer: (t: TokenResponse) => void = () => undefined;
+    ep.refresh.mockReturnValueOnce(new Promise<TokenResponse>((resolve) => { answer = resolve; }));
+    const s = new SessionTokens(ep, tokens(1), () => now, out);
+    now = 700_000;
+    const pending = s.accessToken();
+    s.signOut();
+    expect(out).toHaveBeenCalledTimes(1);
+    answer(tokens(2));
+    expect(await pending).toBeUndefined();
+    expect(s.signedIn).toBe(false);
+    expect(s.current()).toBeUndefined();
+    expect(await s.accessToken()).toBeUndefined();
+    expect(ep.refresh).toHaveBeenCalledTimes(1);
+    expect(out).toHaveBeenCalledTimes(1);
+  });
+
+  it('a refresh refused after sign-out does not report a second sign-out', async () => {
+    let now = 0;
+    const out = vi.fn();
+    const ep = endpoint();
+    let refuse: (e: Error) => void = () => undefined;
+    ep.refresh.mockReturnValueOnce(new Promise<TokenResponse>((_r, reject) => { refuse = reject; }));
+    const s = new SessionTokens(ep, tokens(1), () => now, out);
+    now = 700_000;
+    const pending = s.refreshNow();
+    s.signOut();
+    refuse(new Error('401'));
+    expect(await pending).toBeUndefined();
+    expect(out).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('web adapter system browser', () => {
