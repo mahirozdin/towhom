@@ -1,6 +1,6 @@
 # Development setup
 
-> Last updated: 2026-12-08 — P2.09
+> Last updated: 2026-12-09 — P4.01
 > Source: project system ([ADR-0016](../adr/0016-project-system.md)), blueprint §5.4, §18.1, §18.2 · Owner of: getting a machine or a new agent session ready, where things live, local resource and port rules
 
 ToWhom is at the design stage: the repository holds the frozen blueprint, living docs, ADRs, the task plan and
@@ -11,20 +11,24 @@ the gate scripts. There is no product code yet, so setup today is small; it grow
 | Needed | When | Notes |
 |---|---|---|
 | Python 3 | Now | Gate scripts in `infra/scripts/` (stdlib; PyYAML optional) |
-| Node.js ≥ 22 | Now | `npm run …` entry points ([commands.md](commands.md)) |
+| Node.js 24.21.0 (pin: `.node-version`) | Now | One user-level install per machine (here `~/.local/opt/node24`); found by `toolchain.py env` on `PATH` or in known user-level dirs, or set `TOWHOM_NODE_BIN` to its `bin`. The gates alone still run on Node ≥ 22 |
 | git | Now | Read-only use is enough to run the gates |
-| Rust 1.100.1 via rustup (user-level: `~/.rustup`, `~/.cargo`, installed with `--no-modify-path`; add `~/.cargo/bin` to `PATH`) | Feasibility spikes (P2.01) | Pinned per crate by `rust-toolchain.toml` (rustup fetches it on first use); the backend pin is set by the P4 toolchain task |
+| Rust 1.100.1 via rustup (pin: root `rust-toolchain.toml`, with rustfmt + clippy; user-level `~/.rustup`, `~/.cargo`, `--no-modify-path`) | Now (P4.01) | `npm run toolchain:install` installs rustup and the pinned toolchain if absent; spikes keep their own identical pin |
+| pnpm 11.9.0 via Corepack (pin: `package.json` `packageManager`) | Now (P4.01) | `npm run toolchain:install` writes the Corepack shim to the git-ignored `.tools/bin` (no global `corepack enable`) |
 | uv (user-level, `~/.local/bin/uv`) | Feasibility spikes (P2.05) | Builds the G-06 spike's own `.venv` (gitignored) with the pinned pytest from [requirements-dev.txt](../../spikes/G-06/requirements-dev.txt) on the system Python; no Python download ([spikes/G-06](../../spikes/G-06/README.md)) |
 | Chromium (Playwright build in `~/.cache/ms-playwright`, or `CHROME_PATH`) + Firefox (`firefox` on `PATH`, or `FIREFOX_PATH`), Internet access | Feasibility spikes (P2.09) | Live Web Push round trips of the G-07 spike through FCM and Mozilla autopush, headless with throwaway profiles ([spikes/G-07](../../spikes/G-07/README.md)) |
 | Docker + Compose | Feasibility spikes (P2.01) | Stalwart `v1.2.4` (IMAP + JMAP reference server) for G-05: [spikes/G-05](../../spikes/G-05/README.md); fixed tags, label `t3.project=towhom`, `down -v` when done |
-| pnpm, PostgreSQL, Playwright | Foundation phase | Exact versions are pinned by the toolchain task in `TODO.md` P4 — do not install ad-hoc versions before that |
+| PostgreSQL, Playwright | Foundation phase | Exact versions are pinned by the Foundation task that introduces them — do not install ad-hoc versions before that |
 
-Toolchains are pinned (Node, package manager, Rust) once Foundation lands; never install a second copy of a
-toolchain that already exists on the machine.
+Toolchains are pinned (Node, pnpm, Rust; P4.01). `npm run toolchain:check` proves in a fresh login shell that
+the versions match the pins; `verify.sh` and `bootstrap.sh` put the pinned toolchains first on `PATH` themselves.
+Never install a second copy of a toolchain that already exists on the machine.
 
 ## First run
 
 ```bash
+npm run toolchain:install         # rustup + pinned Rust, Corepack pnpm (idempotent; Node must exist)
+npm run toolchain:check           # pins proven in a fresh shell
 bash infra/scripts/bootstrap.sh   # one-time local setup (details: commands.md)
 npm run docs:check                # documentation gates (K1 for any doc change)
 npm run next                      # the next task slice

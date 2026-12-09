@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Pinned Rust toolchain for the backend workspace and repo tools (P4.01). rustup applies it in this tree;
+# `python3 infra/scripts/toolchain.py install` installs it user-level if absent.
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"
+components = ["rustfmt", "clippy"]

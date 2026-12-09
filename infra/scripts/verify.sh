@@ -14,6 +14,9 @@ mode=${1:-}
 shift || true
 [ "${1:-}" = "--" ] && shift
 
+# Pinned toolchains (Node, pnpm, Rust) first on PATH; `npm run toolchain:check` proves the pins.
+eval "$(python3 infra/scripts/toolchain.py env 2>/dev/null)" || true
+
 fail=0
 summary=()
 logdir=$(mktemp -d -t towhom-verify.XXXXXX) || { echo "FAIL verify — cannot create a temp dir"; exit 1; }

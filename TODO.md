@@ -17,7 +17,7 @@
 | P1 | DONE | Feasibility: client | — |
 | P2 | BLOCKED | Feasibility: backend, model, push | P2.08 (⏸M15), P2.10 (⏸M07,M08) |
 | P3 | BLOCKED | Feasibility: external gates, exit | P3.01 (⏸M05), P3.04 (⏸M07,M08,M09), P3.07 (⏸M04), P3.09 |
-| P4 | NOT_STARTED | Foundation: monorepo, gates | P4.01 |
+| P4 | IN_PROGRESS | Foundation: monorepo, gates | P4.02 |
 | P5 | NOT_STARTED | Foundation: backend core | P5.01 |
 | P6 | NOT_STARTED | Foundation: client core | P6.01 |
 | P7 | NOT_STARTED | Providers: MIME, IMAP/SMTP | P7.01 |
@@ -181,7 +181,7 @@ Foundation starts on the decided stack.
 - **Blueprint:** P1 Foundation · docs: [conventions](docs/development/conventions.md), [verification](docs/development/verification.md)
 
 ### Alt işler
-- [ ] **P4.01 — Toolchains.** Install pnpm (corepack) and Rust (rustup) if absent; pin Node, pnpm, Rust (`rust-toolchain.toml`); prove versions match pins in a fresh shell.
+- [x] **P4.01 — Toolchains.** Install pnpm (corepack) and Rust (rustup) if absent; pin Node, pnpm, Rust (`rust-toolchain.toml`); prove versions match pins in a fresh shell.
 - [ ] **P4.02 — Client workspace.** pnpm workspace + `apps/client` (Vite, React, strict TS) with the §18.1 `src/` folders; one vitest test; build green.
 - [ ] **P4.03 — Backend workspace.** Cargo workspace with the §5.5 crates + `bin/{api,worker}`; arch test: `domain` has no HTTP/DB deps; `cargo test --workspace` green.
 - [ ] **P4.04 — Real verify:batch.** eslint, tsc, vitest workers, clippy, parallel cargo tests, gates, build in `verify.sh`; ≤ ~10 min; prove a planted lint error fails it.

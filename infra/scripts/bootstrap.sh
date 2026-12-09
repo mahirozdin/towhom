@@ -24,13 +24,22 @@ tool() {  # name, hint, required(1/0), version command…
   fi
 }
 
+# Pinned toolchains first on PATH (.node-version, packageManager, rust-toolchain.toml).
+eval "$(python3 infra/scripts/toolchain.py env 2>/dev/null)" || true
+
 echo "Tools"
 tool python3 "install Python 3 (stdlib is enough for the gates)" 1 python3 --version
 tool node "install Node.js (npm runs the entry points)" 1 node --version
 tool npm "npm ships with Node.js; reinstall Node if it is missing" 1 npm --version
 tool git "install git" 1 git --version
-tool cargo "Rust toolchain is installed in the Foundation phase (TODO P4)" 0 cargo --version
-tool pnpm "pnpm is installed in the Foundation phase (TODO P4)" 0 pnpm --version
+tool cargo "run: npm run toolchain:install (rustup + pinned Rust, user-level)" 1 cargo --version
+tool pnpm "run: npm run toolchain:install (Corepack pnpm shim in .tools/bin)" 1 pnpm --version
+if pins=$(python3 infra/scripts/toolchain.py check 2>&1); then
+  ok "toolchain pins: $(printf '%s' "$pins" | sed 's/✓ //' | paste -sd ',' - | sed 's/,/, /g')"
+else
+  err "toolchain pins" "run: npm run toolchain:install"
+  printf '%s\n' "$pins" | grep '✗' | sed 's/^/      /'
+fi
 
 echo "Repository"
 if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then

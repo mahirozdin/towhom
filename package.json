@@ -4,12 +4,19 @@
   "private": true,
   "license": "AGPL-3.0-only",
   "description": "ToWhom: an open-source (AGPL-3.0), self-hostable AI-native email client. Root manifest for project gates and entry points.",
+  "packageManager": "pnpm@11.9.0",
+  "engines": {
+    "node": "24.21.0",
+    "pnpm": "11.9.0"
+  },
   "scripts": {
     "next": "python3 infra/scripts/next_task.py",
     "docs:check": "python3 infra/scripts/docs_check.py && python3 infra/scripts/doc_budget.py && python3 infra/scripts/next_task.py --check-budget",
     "blueprint:check": "python3 infra/scripts/blueprint_check.py",
     "invariants:check": "python3 infra/scripts/invariants_check.py",
     "ci:guard": "python3 infra/scripts/ci_guard.py",
+    "toolchain:check": "python3 infra/scripts/toolchain.py check --fresh",
+    "toolchain:install": "python3 infra/scripts/toolchain.py install",
     "gates:test": "rc=0; for t in infra/scripts/test_*.py; do python3 \"$t\" || rc=1; done; exit $rc",
     "verify:task": "bash infra/scripts/verify.sh task",
     "verify:batch": "bash infra/scripts/verify.sh batch",

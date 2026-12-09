@@ -1,6 +1,6 @@
 # Commands
 
-> Last updated: 2026-12-09 — P3.08
+> Last updated: 2026-12-09 — P4.01
 > Source: project system ([ADR-0016](../adr/0016-project-system.md)) · Owner of: every `npm run` entry point, its verification layer and its flags
 
 The root [`package.json`](../../package.json) holds the entry points; the scripts live in `infra/scripts/`
@@ -16,6 +16,8 @@ The root [`package.json`](../../package.json) holds the entry points; the script
 | `npm run blueprint:check` | K1 (`docs/blueprint/**` touched), K2 | Verifies `docs/blueprint/SHA256SUMS` against every frozen blueprint file (I-17). |
 | `npm run invariants:check` | K1 (always), K2 | Repository-wide scan: INV-LANG, INV-SHELL, INV-CLIENT-AI, INV-PROVIDER, INV-LICENSE (L1–L4), INV-SECRETS, INV-NO-BODY-COLS. |
 | `npm run ci:guard` | K1 (`.github/**` touched), K2 | Workflows run only on `[self-hosted, linux, towhom-ci]`, no hosted labels, no foreign reusable workflows, no mobile/Apple builds (E1–E4, W1). |
+| `npm run toolchain:check` | Setup, K4 | Proves the pins in a fresh shell: a clean login shell (`env -i`) evals `toolchain.py env` and compares `node`, `pnpm`, `rustc` with `.node-version`, `package.json` `packageManager` and `rust-toolchain.toml`; red on any mismatch or missing tool. |
+| `npm run toolchain:install` | Setup | Idempotent: rustup (user-level, `--no-modify-path`) and the pinned Rust toolchain if absent; Corepack pnpm shim in the git-ignored `.tools/bin` plus the pinned pnpm. Never installs Node (one install per machine); points at `TOWHOM_NODE_BIN` instead. |
 | `npm run gates:test` | K1 (`infra/scripts/**` touched), K2 | Runs every `infra/scripts/test_*.py` — the proof-by-violation regression tests of the gates themselves. |
 | `npm run verify:task` | K1 | Change-driven narrow check: `npm run verify:task -- <path> [<path>…]`. Picks gates from the changed files and the narrowest component test for the given paths. |
 | `npm run verify:batch` | K2 | Full local set: every gate, then Rust (`cargo fmt --check`, `cargo clippy -D warnings`, `cargo test`) and client (`pnpm lint`, `typecheck`, `test`, `build`) once those workspaces exist. |
@@ -47,5 +49,6 @@ Exit codes: `0` work available · `3` only manual/blocked work left · `4` nothi
 |---|---|
 | `python3 infra/scripts/doc_budget.py --archive-phases` | Moves fully closed phases from `TODO.md` to `docs/todo/archive.md`, leaving a one-line link. Run when `docs:check` reports the `TODO.md` budget. |
 | `python3 infra/scripts/doc_budget.py --rotate-runlog` | Keeps the newest ~30 KB of `RUNLOG.md`, moving older rows to `docs/run-log/<YYYY-MM>.md`. |
-| `bash infra/scripts/bootstrap.sh` | "Where am I?" for a new developer or agent session: checks that `python3`, `node`, `npm`, `git` actually run, reports `cargo`/`pnpm` as `! not installed (needed from TODO P4)` without failing, then runs every gate. ✓/!/✗ lines with a hint each. Idempotent; never deletes or installs anything. |
+| `bash infra/scripts/bootstrap.sh` | "Where am I?" for a new developer or agent session: puts the pinned toolchains first on `PATH` (`toolchain.py env`), checks that `python3`, `node`, `npm`, `git`, `cargo`, `pnpm` actually run and match the pins (✗ with `npm run toolchain:install` as the hint), then runs every gate. ✓/!/✗ lines with a hint each. Idempotent; never deletes or installs anything. |
+| `eval "$(python3 infra/scripts/toolchain.py env)"` | Puts the pinned Node, the Corepack pnpm shim and `~/.cargo/bin` first on `PATH` in the current shell; `verify.sh` and `bootstrap.sh` do this themselves. `toolchain.py pins --json` prints the pins. |
 | `python3 infra/scripts/<gate>.py --root <dir>` | Every gate accepts `--root` (default: the repository root derived from the script path), which is how the regression tests run them against temporary fixture repos. |
