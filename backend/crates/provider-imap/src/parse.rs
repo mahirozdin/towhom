@@ -70,6 +70,13 @@ pub(crate) enum Code {
         uidvalidity: u32,
         uid: u32,
     },
+    /// `COPYUID uidvalidity source-set dest-set` (RFC 4315 §3): both sets in server order, never merged or
+    /// sorted (the n-th source UID became the n-th destination UID).
+    CopyUid {
+        uidvalidity: u32,
+        source: Vec<(u32, u32)>,
+        dest: Vec<(u32, u32)>,
+    },
     /// Any other code, upper-cased keyword only (its arguments can carry server text).
     Other(String),
 }
@@ -102,6 +109,15 @@ pub(crate) enum Untagged {
     Fetch {
         seq: u32,
         items: Vec<Value>,
+    },
+    /// `SEARCH n…` (RFC 3501 §7.2.5; a trailing `(MODSEQ m)` is ignored). After `UID SEARCH` the numbers are
+    /// UIDs.
+    Search(UidSet),
+    /// `ESEARCH [(TAG …)] [UID] [ALL set] [COUNT n] …` (RFC 4731, IMAP4rev2's search response).
+    Esearch {
+        uid: bool,
+        all: Option<UidSet>,
+        count: Option<u64>,
     },
     Other,
 }
@@ -346,8 +362,100 @@ fn response_code(c: &mut Cursor<'_>) -> Result<Option<Code>> {
                 uid: number(Some(&first_uid))?,
             }
         }
+        "COPYUID" => Code::CopyUid {
+            uidvalidity: number(words.get(1))?,
+            source: ordered_set(words.get(2))?,
+            dest: ordered_set(words.get(3))?,
+        },
         other => Code::Other(other.to_owned()),
     }))
+}
+
+/// A UID set kept in the order the server wrote it (`304,319:320`); `*` is not valid here, UID 0 is invalid.
+/// Each range is normalized to ascending order.
+fn ordered_set(word: Option<&&[u8]>) -> Result<Vec<(u32, u32)>> {
+    let text = word
+        .and_then(|w| std::str::from_utf8(w).ok())
+        .ok_or(ImapError::Protocol)?;
+    let mut out = Vec::new();
+    for part in text.split(',') {
+        if out.len() >= 100_000 {
+            return Err(ImapError::ResponseTooLarge);
+        }
+        let one = |s: &str| -> Result<u32> {
+            if s.is_empty() || s.len() > 10 || !s.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(ImapError::Protocol);
+            }
+            match s.parse::<u32>() {
+                Ok(0) | Err(_) => Err(ImapError::Protocol),
+                Ok(n) => Ok(n),
+            }
+        };
+        let (a, b) = match part.split_once(':') {
+            Some((a, b)) => (one(a)?, one(b)?),
+            None => {
+                let n = one(part)?;
+                (n, n)
+            }
+        };
+        out.push((a.min(b), a.max(b)));
+    }
+    Ok(out)
+}
+
+fn search_response(values: Vec<Value>) -> Result<Untagged> {
+    let mut uids = Vec::new();
+    for v in values {
+        match v {
+            // `(MODSEQ n)` (CONDSTORE) or another extension's list: not a UID.
+            Value::List(_) => {}
+            Value::Atom(_) => {
+                let n = v
+                    .as_number()
+                    .and_then(|n| u32::try_from(n).ok())
+                    .and_then(std::num::NonZeroU32::new)
+                    .ok_or(ImapError::Protocol)?;
+                if uids.len() >= 1_000_000 {
+                    return Err(ImapError::ResponseTooLarge);
+                }
+                uids.push(n);
+            }
+            _ => return Err(ImapError::Protocol),
+        }
+    }
+    Ok(Untagged::Search(UidSet::from_uids(uids)))
+}
+
+fn esearch_response(values: Vec<Value>) -> Result<Untagged> {
+    let mut it = values.into_iter().peekable();
+    if matches!(it.peek(), Some(Value::List(_))) {
+        it.next(); // `(TAG "…")` correlator
+    }
+    let mut uid = false;
+    if it
+        .peek()
+        .and_then(Value::as_atom)
+        .is_some_and(|a| a.eq_ignore_ascii_case("UID"))
+    {
+        uid = true;
+        it.next();
+    }
+    let mut all = None;
+    let mut count = None;
+    while let Some(name) = it.next() {
+        let name = name
+            .as_atom()
+            .ok_or(ImapError::Protocol)?
+            .to_ascii_uppercase();
+        let value = it.next().ok_or(ImapError::Protocol)?;
+        match name.as_str() {
+            "ALL" => all = Some(UidSet::parse(value.as_atom().ok_or(ImapError::Protocol)?)?),
+            "COUNT" => count = Some(value.as_number().ok_or(ImapError::Protocol)?),
+            // MIN, MAX, MODSEQ, PARTIAL …: not used.
+            _ => {}
+        }
+    }
+    Ok(Untagged::Esearch { uid, all, count })
 }
 
 fn list_response(c: &mut Cursor<'_>) -> Result<Untagged> {
@@ -404,6 +512,8 @@ fn untagged(c: &mut Cursor<'_>) -> Result<Untagged> {
             c.skip_spaces();
             list_response(c)
         }
+        "SEARCH" => search_response(c.values()?),
+        "ESEARCH" => esearch_response(c.values()?),
         "VANISHED" => {
             let values = c.values()?;
             let (earlier, set) = match values.as_slice() {
@@ -669,6 +779,71 @@ mod tests {
             untag("* ENABLED qresync CONDSTORE\r\n"),
             Untagged::Enabled(vec!["QRESYNC".into(), "CONDSTORE".into()])
         );
+    }
+
+    #[test]
+    fn copyuid_keeps_server_order() {
+        let Ok(Response::Tagged {
+            code:
+                Some(Code::CopyUid {
+                    uidvalidity,
+                    source,
+                    dest,
+                }),
+            ..
+        }) = parse_response(b"A3 OK [COPYUID 38505 304,319:320,9 3956:3958,4000] Done\r\n")
+        else {
+            panic!("copyuid")
+        };
+        assert_eq!(uidvalidity, 38505);
+        assert_eq!(source, vec![(304, 304), (319, 320), (9, 9)]);
+        assert_eq!(dest, vec![(3956, 3958), (4000, 4000)]);
+        // MOVE reports it in an untagged OK before the expunges (RFC 6851 §4.3).
+        assert!(matches!(
+            untag("* OK [COPYUID 7 1:2 5:6] Moved\r\n"),
+            Untagged::Status {
+                status: Status::Ok,
+                code: Some(Code::CopyUid { .. })
+            }
+        ));
+        for bad in [
+            "A1 OK [COPYUID 1 0 5] x\r\n",
+            "A1 OK [COPYUID 1 1:* 5] x\r\n",
+            "A1 OK [COPYUID 1 1] x\r\n",
+            "A1 OK [COPYUID x 1 2] x\r\n",
+        ] {
+            assert!(parse_response(bad.as_bytes()).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn search_and_esearch() {
+        let nz = |n| std::num::NonZeroU32::new(n).unwrap();
+        let Untagged::Search(set) = untag("* SEARCH 2 84 882 84 (MODSEQ 917162500)\r\n") else {
+            panic!("search")
+        };
+        assert_eq!(set.chunks(10), ["2,84,882"]);
+        assert_eq!(untag("* SEARCH\r\n"), Untagged::Search(UidSet::default()));
+        assert!(parse_response(b"* SEARCH 0\r\n").is_err());
+        assert!(parse_response(b"* SEARCH 1 \"x\"\r\n").is_err());
+        let Untagged::Esearch { uid, all, count } =
+            untag("* ESEARCH (TAG \"T0005\") UID ALL 4:5,7 COUNT 3\r\n")
+        else {
+            panic!("esearch")
+        };
+        assert!(uid);
+        assert_eq!(count, Some(3));
+        let all = all.unwrap();
+        assert!(all.contains(nz(5)) && !all.contains(nz(6)));
+        assert_eq!(
+            untag("* ESEARCH (TAG \"T0006\") UID\r\n"),
+            Untagged::Esearch {
+                uid: true,
+                all: None,
+                count: None
+            }
+        );
+        assert!(parse_response(b"* ESEARCH UID ALL\r\n").is_err());
     }
 
     #[test]

@@ -136,6 +136,10 @@ pub(crate) enum Arg<'a> {
     Raw(&'a str),
     /// A string: quoted when that is lossless, otherwise a literal.
     Str(&'a [u8]),
+    /// ` (`: opens a parenthesized list; the next argument follows without a space.
+    Open,
+    /// `)`: closes the list, without a space before it.
+    Close,
 }
 
 /// One piece of an encoded command: text to write, then (except for the last) a synchronizing literal
@@ -155,9 +159,22 @@ fn quotable(s: &[u8]) -> bool {
 pub(crate) fn encode(tag: &str, args: &[Arg<'_>], literal_plus: bool) -> Encoded {
     let mut segments = Vec::new();
     let mut cur = tag.as_bytes().to_vec();
+    let mut glue = false;
     for arg in args {
-        cur.push(b' ');
         match arg {
+            Arg::Close => {
+                cur.push(b')');
+                continue;
+            }
+            _ if glue => glue = false,
+            _ => cur.push(b' '),
+        }
+        match arg {
+            Arg::Open => {
+                cur.push(b'(');
+                glue = true;
+            }
+            Arg::Close => {}
             Arg::Raw(r) => cur.extend_from_slice(r.as_bytes()),
             Arg::Str(s) if quotable(s) => {
                 cur.push(b'"');
@@ -221,6 +238,24 @@ mod tests {
         assert_eq!(e.segments.len(), 2);
         assert_eq!(e.segments[0], b"A2 LOGIN \"u\" {6}\r\n".to_vec());
         assert_eq!(e.segments[1], "şifre\r\n".as_bytes().to_vec());
+        let e = encode(
+            "A4",
+            &[
+                Arg::Raw("UID SEARCH"),
+                Arg::Raw("OR"),
+                Arg::Open,
+                Arg::Raw("FROM"),
+                Arg::Str(b"a"),
+                Arg::Raw("SEEN"),
+                Arg::Close,
+                Arg::Raw("ALL"),
+            ],
+            false,
+        );
+        assert_eq!(
+            e.segments,
+            vec![b"A4 UID SEARCH OR (FROM \"a\" SEEN) ALL\r\n".to_vec()]
+        );
         let e = encode("A3", &[Arg::Raw("SELECT"), Arg::Str(b"a\r\nb")], true);
         assert_eq!(e.segments, vec![b"A3 SELECT {4+}\r\na\r\nb\r\n".to_vec()]);
     }

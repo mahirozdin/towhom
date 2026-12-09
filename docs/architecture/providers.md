@@ -1,6 +1,6 @@
 # Provider integrations (IMAP/SMTP and JMAP)
 
-> Last updated: 2026-12-09 — P7.06
+> Last updated: 2026-12-09 — P7.07
 > Source: blueprint §7.1–§7.6 · Owner of: the canonical `ProviderAdapter` contract, provider presets, provider authentication reality, the Google Workspace path, and the IMAP + SMTP and JMAP adapters, and MIME parse/canonicalization, the server HTML pass and text extraction.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model](data-model.md) · [threat model](../security/threat-model.md)
@@ -175,7 +175,7 @@ Crate: `provider-imap` · ADR: [ADR-0006](../adr/0006-canonical-ids-threading-sy
 - **Tests:** `cargo test -p provider-imap` — unit tests (grammar, mUTF-7, framing, encoding), scripted TLS
   servers (`tests/scripted.rs`: legacy IMAP4rev1, Gmail, every STARTTLS/TLS refusal, egress denial, failure
   mapping, bounds) and the Stalwart contract suite ([provider contract tests](../quality/testing.md#provider-contract-tests)).
-  `APPEND` exists for the contract suite and drafts; mutations and SMTP follow in P7.07–P7.08.
+  `APPEND` exists for the contract suite and drafts; mutations and search are P7.07, SMTP P7.08.
 
 **Delta, IDLE and polling (P7.06, [`delta.rs`](../../backend/crates/provider-imap/src/delta.rs),
 [`remap.rs`](../../backend/crates/provider-imap/src/remap.rs), [`idle.rs`](../../backend/crates/provider-imap/src/idle.rs),
@@ -216,6 +216,40 @@ Crate: `provider-imap` · ADR: [ADR-0006](../adr/0006-canonical-ids-threading-sy
   `stalwart_delta_idle_remap` in the Stalwart suite (QRESYNC = CONDSTORE = full compare after another
   session's flag change, expunge and append; IDLE wakes on another session's APPEND; DELETE + CREATE →
   re-map; fingerprinting leaves the message unseen).
+
+**Mutations and search (P7.07, [`mutate.rs`](../../backend/crates/provider-imap/src/mutate.rs),
+[`search.rs`](../../backend/crates/provider-imap/src/search.rs)):**
+
+- **Who calls them:** only the action worker executing a human (or approved agent, I-08) action. Sync, delta
+  and IDLE stay on read-only `EXAMINE`; classification, boxes, Screener and snooze never mutate (I-07).
+- **Guard:** mutations need `ImapSession::select` (read-write `SELECT`; a `[READ-ONLY]` answer is
+  `permission_denied`) and name the UIDVALIDITY of their UIDs; another epoch is `imap_uidvalidity_mismatch`
+  (kind `cursor_invalid`: re-map first) and nothing is sent. Sets are compressed and sent in chunks of 200 ranges.
+- **Flags:** desired state, `UID STORE <set> +FLAGS.SILENT (\Seen)` / `-FLAGS.SILENT`; a replay is harmless.
+- **Move:** `UID MOVE` with `MOVE`; else `UID COPY`, then `\Deleted` on exactly the copied UIDs, then
+  `UID EXPUNGE` of exactly those UIDs (`UIDPLUS`). Without `UIDPLUS` the source copies are only flagged
+  `\Deleted` (`CopyMarkDeleted`) — a plain `EXPUNGE`/`CLOSE` would also remove messages someone else marked, so
+  it is never sent. Nothing is marked before the copy's tagged `OK` (a failure leaves both copies, never
+  neither). New UIDs come from `COPYUID` (untagged for MOVE, tagged for COPY), expanded in server order and
+  bounded by the request; a chunk without it empties the whole mapping (the next delta re-identifies).
+  `[TRYCREATE]` → `not_found`. Permanent delete (`delete_permanently`, "delete forever" / empty Trash) uses the
+  same `\Deleted` + `UID EXPUNGE` of exactly its UIDs; a plain delete is a move to Trash.
+- **Archive map** (`archive_target`): the folder chosen by the preset or the user (must exist and be
+  selectable; a missing choice is `Unavailable`, never silently replaced) > Gmail (`X-GM-EXT-1`): remove the
+  Inbox label (`UID STORE … -X-GM-LABELS (\Inbox)` from INBOX) > the `\Archive` special-use folder >
+  unavailable.
+- **APPEND:** `ImapSession::append` with flags (e.g. `\Draft`) and `APPENDUID`; draft persistence on top is P8.09.
+- **Search:** `ImapSession::search` on an examined or selected mailbox: a `SearchQuery` tree (text, from/to/cc,
+  subject, body, since/before, seen, flagged, size, and/or/not; depth ≤ 8, ≤ 64 keys), every user value sent
+  as an IMAP string (quoted or literal), `CHARSET UTF-8` for non-ASCII, results from `SEARCH` or `ESEARCH`,
+  newest `limit` UIDs plus the total (ranges never expanded beyond the limit). `GmailRaw` → `X-GM-RAW` only
+  with `X-GM-EXT-1`, else `unsupported` before sending. Matching is the server's: Stalwart matches whole words
+  and indexes new mail asynchronously.
+- **Tests:** `tests/mutations.rs` (scripted: writable/epoch guard, desired-state flags, MOVE + `COPYUID`,
+  copy + `UID EXPUNGE`, copy without UIDPLUS, failed copy marks nothing, oversized `COPYUID`, permanent delete,
+  archive map + Gmail label archive, search encoding/injection/UTF-8/limit, `X-GM-RAW` + `ESEARCH`) and
+  `stalwart_mutations_search` (flags, search incl. UTF-8 subject and a `" OR ALL` value, MOVE mapping = the
+  destination's keys with flags kept, permanent delete leaves another client's `\Deleted` message, archive).
 
 <sub>Blueprint §7.5</sub>
 

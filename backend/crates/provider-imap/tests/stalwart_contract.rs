@@ -16,6 +16,12 @@
 //!   bounded IDLE wakes on another session's APPEND; DELETE + CREATE gives `UidValidityChanged` with
 //!   fingerprints (Message-ID read with `BODY.PEEK`, the message stays unseen) and a scoped re-map.
 //!
+//! * P7.07 (`stalwart_mutations_search`): desired-state flags (a replay changes nothing), `UID MOVE` with the
+//!   `COPYUID` mapping equal to the destination's keys, flags kept by the move, permanent delete of exactly
+//!   its UIDs while another client's `\Deleted` message survives (no global `EXPUNGE`), archive to the
+//!   chosen folder, an old UIDVALIDITY refused, and `UID SEARCH` (flags, subject with `CHARSET UTF-8`, a
+//!   value carrying `" OR ALL` that cannot widen the query).
+//!
 //! Needs Docker (like the PostgreSQL tests): without it the test fails, it never passes silently.
 
 mod support;
@@ -28,6 +34,9 @@ use domain::capability::{DeltaSupport, MailboxModel, PushSupport};
 use domain::id::{FolderId, MailboxAccountId};
 use egress::{AddressClass, EgressError, EgressGuard, EgressPolicy};
 use provider_core::ProviderErrorKind;
+use provider_imap::{
+    ArchiveTarget, DeleteOutcome, MoveMethod, SearchQuery, SystemFlag, archive_target,
+};
 use provider_imap::{
     Credentials, DeltaMode, DeltaOutcome, DeltaStrategy, FolderDelta, FolderTarget, IdleEvent,
     ImapError, ImapServer, ImapSession, KnownMessage, KnownMessages, Limits, Mailbox, MailboxName,
@@ -714,4 +723,198 @@ async fn stalwart_delta_idle_remap() {
         .expect("cleanup");
     s.logout().await;
     m.logout().await;
+}
+
+fn subject_message(subject_header: &str) -> Vec<u8> {
+    format!(
+        "From: Contract Sender <sender@towhom.test>\r\nTo: {USER}\r\nSubject: {subject_header}\r\n\
+         Message-ID: <p707-{}@towhom.test>\r\nDate: Wed, 09 Dec 2026 10:00:00 +0000\r\n\
+         Content-Type: text/plain; charset=utf-8\r\n\r\nSynthetic contract message.\r\n",
+        random_hex(4)
+    )
+    .into_bytes()
+}
+
+/// Polls a text search until it returns `want` matches (or 30 s pass) and returns the UIDs.
+async fn text_search(s: &mut ImapSession, q: &SearchQuery, want: usize) -> Vec<NonZeroU32> {
+    let start = Instant::now();
+    loop {
+        let r = s.search(q, 100).await.expect("search");
+        if r.uids.len() >= want || start.elapsed() > Duration::from_secs(30) {
+            return r.uids;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
+async fn uids_in(s: &mut ImapSession, mbox: &MailboxName) -> Vec<NonZeroU32> {
+    s.examine(mbox).await.expect("examine");
+    s.fetch_keys(account(), folder(), UidRange::all())
+        .await
+        .expect("keys")
+        .iter()
+        .map(|k| k.uid)
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stalwart_mutations_search() {
+    let cert = test_cert(&[HOST]);
+    let stalwart = Stalwart::start(&cert).await;
+    let trust = cert.trust();
+    let mut s = session(&stalwart.imaps(), &trust, &stalwart.creds()).await;
+    let mut other = session(&stalwart.imaps(), &trust, &stalwart.creds()).await;
+
+    let tag = random_hex(4);
+    let (src_name, dst_name) = (format!("Src-{tag}"), format!("Dst-{tag}"));
+    let (src, dst) = (
+        MailboxName::new(src_name.clone()),
+        MailboxName::new(dst_name.clone()),
+    );
+    for n in [&src_name, &dst_name] {
+        s.raw_command("CREATE", &[n.as_bytes()])
+            .await
+            .expect("create");
+    }
+    let utf8_subject = format!("=?UTF-8?B?{}?=", b64("Çalışma planı".as_bytes()));
+    let mut uids = Vec::new();
+    for subject in [
+        "Quarterly report",
+        "Quarterly numbers",
+        "Lunch",
+        utf8_subject.as_str(),
+    ] {
+        let (_, uid) = s
+            .append(&src, &[], &subject_message(subject))
+            .await
+            .expect("append")
+            .expect("APPENDUID");
+        uids.push(uid);
+    }
+    let (u1, u2, u3, u4) = (uids[0], uids[1], uids[2], uids[3]);
+
+    // Flags: a desired state; the replay is harmless.
+    let uv = s.select(&src).await.expect("select").uidvalidity;
+    for _ in 0..2 {
+        s.set_flag(uv, &[u1, u2], SystemFlag::Seen, true)
+            .await
+            .expect("seen");
+    }
+    s.set_flag(uv, &[u2], SystemFlag::Flagged, true)
+        .await
+        .expect("flag");
+    assert_eq!(
+        s.set_flag(uv.checked_add(1).unwrap(), &[u1], SystemFlag::Seen, false)
+            .await,
+        Err(ImapError::UidValidityMismatch),
+        "an old epoch changes nothing"
+    );
+
+    // Search.
+    let found = |r: provider_imap::SearchResult| r.uids;
+    assert_eq!(
+        found(s.search(&SearchQuery::Seen(true), 100).await.expect("seen")),
+        [u1, u2]
+    );
+    assert_eq!(
+        found(
+            s.search(&SearchQuery::Seen(false), 100)
+                .await
+                .expect("unseen")
+        ),
+        [u3, u4]
+    );
+    // Stalwart indexes text asynchronously after APPEND: text criteria are polled until the index caught up.
+    assert_eq!(
+        text_search(
+            &mut s,
+            &SearchQuery::And(vec![
+                SearchQuery::Subject("quarterly".into()),
+                SearchQuery::Not(Box::new(SearchQuery::Flagged(true))),
+            ]),
+            1
+        )
+        .await,
+        [u1]
+    );
+    assert_eq!(
+        text_search(&mut s, &SearchQuery::Subject("Çalışma".into()), 1).await,
+        [u4],
+        "non-ASCII value (CHARSET UTF-8) matches an RFC 2047 subject"
+    );
+    assert!(
+        s.search(&SearchQuery::From("x\" OR ALL".into()), 100)
+            .await
+            .expect("injection")
+            .uids
+            .is_empty(),
+        "a quoted value cannot widen the query"
+    );
+    let r = s.search(&SearchQuery::All, 2).await.expect("limit");
+    assert_eq!((r.uids.as_slice(), r.total), ([u3, u4].as_slice(), 4));
+
+    // Another client marks u3 \Deleted but does not expunge it.
+    other
+        .raw_command("SELECT", &[src_name.as_bytes()])
+        .await
+        .expect("select");
+    other
+        .raw_command(&format!("UID STORE {u3} +FLAGS.SILENT (\\Deleted)"), &[])
+        .await
+        .expect("mark");
+
+    // MOVE with the COPYUID mapping; the flags travel with the messages.
+    let moved = s.move_messages(uv, &[u2, u1], &dst).await.expect("move");
+    assert_eq!(moved.method, MoveMethod::Move);
+    assert_eq!(
+        moved.mapping.iter().map(|(a, _)| *a).collect::<Vec<_>>(),
+        [u1, u2]
+    );
+    // Permanent delete of u4 only: u3 (\Deleted by the other client) survives.
+    assert_eq!(
+        s.delete_permanently(uv, &[u4]).await,
+        Ok(DeleteOutcome::Expunged)
+    );
+    assert_eq!(uids_in(&mut s, &src).await, [u3], "no global EXPUNGE");
+    let dst_state = s.examine(&dst).await.expect("examine");
+    assert_eq!(moved.dest_uidvalidity, Some(dst_state.uidvalidity));
+    let dst_uids: Vec<NonZeroU32> = moved.mapping.iter().map(|(_, b)| *b).collect();
+    assert_eq!(uids_in(&mut s, &dst).await, dst_uids);
+    assert_eq!(
+        found(s.search(&SearchQuery::Seen(true), 100).await.expect("seen")),
+        dst_uids,
+        "flags kept by the move"
+    );
+    assert_eq!(
+        found(
+            s.search(&SearchQuery::Flagged(true), 100)
+                .await
+                .expect("flagged")
+        ),
+        [moved.mapping[1].1]
+    );
+
+    // Archive to the chosen folder.
+    let boxes = s.list_mailboxes().await.expect("list");
+    let target = archive_target(s.capabilities(), &boxes, Some(&dst));
+    assert_eq!(target, ArchiveTarget::Folder(dst.clone()));
+    s.select(&src).await.expect("select");
+    let archived = s
+        .archive(uv, &[u3], &target)
+        .await
+        .expect("archive")
+        .expect("folder move");
+    assert_eq!(archived.mapping.len(), 1);
+    assert!(uids_in(&mut s, &src).await.is_empty());
+    assert_eq!(uids_in(&mut s, &dst).await.len(), 3);
+
+    s.raw_command("UNSELECT", &[]).await.ok();
+    other.raw_command("UNSELECT", &[]).await.ok();
+    for n in [&src_name, &dst_name] {
+        s.raw_command("DELETE", &[n.as_bytes()])
+            .await
+            .expect("cleanup");
+    }
+    other.logout().await;
+    s.logout().await;
 }

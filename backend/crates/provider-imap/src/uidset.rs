@@ -90,6 +90,36 @@ impl UidSet {
             .collect()
     }
 
+    /// Number of UIDs in the set.
+    pub(crate) fn len(&self) -> u64 {
+        self.ranges
+            .iter()
+            .map(|(a, b)| u64::from(*b) - u64::from(*a) + 1)
+            .sum()
+    }
+
+    /// The `limit` highest UIDs, ascending (the set is walked from the top, never fully expanded).
+    pub(crate) fn highest(&self, limit: usize) -> Vec<NonZeroU32> {
+        let mut out = Vec::with_capacity(limit.min(4096));
+        'outer: for (a, b) in self.ranges.iter().rev() {
+            let mut u = *b;
+            loop {
+                if out.len() >= limit {
+                    break 'outer;
+                }
+                if let Some(n) = NonZeroU32::new(u) {
+                    out.push(n);
+                }
+                if u == *a {
+                    break;
+                }
+                u -= 1;
+            }
+        }
+        out.reverse();
+        out
+    }
+
     /// Number of ranges.
     pub(crate) fn range_count(&self) -> usize {
         self.ranges.len()
@@ -144,5 +174,17 @@ mod tests {
         t.extend(&s);
         assert_eq!(t.chunks(10), ["1:5,7,9"]);
         assert!(UidSet::default().is_empty());
+    }
+
+    #[test]
+    fn len_and_highest() {
+        let s = UidSet::parse("1:4294967295").unwrap();
+        assert_eq!(s.len(), 4_294_967_295);
+        assert_eq!(s.highest(2), [nz(4_294_967_294), nz(4_294_967_295)]);
+        let s = UidSet::from_uids([9, 1, 2, 3, 7].map(nz));
+        assert_eq!(s.len(), 5);
+        assert_eq!(s.highest(3), [nz(3), nz(7), nz(9)]);
+        assert_eq!(s.highest(10), [1, 2, 3, 7, 9].map(nz));
+        assert!(s.highest(0).is_empty());
     }
 }

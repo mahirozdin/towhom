@@ -1,6 +1,6 @@
 # Testing strategy
 
-> Last updated: 2026-12-09 — P7.06
+> Last updated: 2026-12-09 — P7.07
 > Source: blueprint §17.1 · Owner of: the test pyramid, test suites and fixtures every part of ToWhom must have
 
 End-to-end acceptance scenarios E01…E20 live in the [acceptance matrix](acceptance-matrix.md). Shared suites
@@ -101,6 +101,12 @@ never passes silently. Every test gets its own new database.
   expunge and append, that a bounded IDLE wakes on another session's APPEND, and the UIDVALIDITY re-map after
   DELETE + CREATE. IDLE disconnects are covered by the scripted `tests/delta_idle.rs` (drop, `BYE`, reconnect
   with backoff, resync from the committed cursor).
+- **Mutations and search (P7.07):** the third Stalwart case (`stalwart_mutations_search`) checks desired-state
+  flags, `UID SEARCH` (flags, an RFC 2047 UTF-8 subject via `CHARSET UTF-8`, a value carrying `" OR ALL` that
+  matches nothing), `UID MOVE` whose `COPYUID` mapping equals the destination's keys, a permanent delete that
+  leaves another client's `\Deleted` message in place (no global `EXPUNGE`) and archive to the chosen folder.
+  Text criteria are polled: Stalwart indexes new mail asynchronously. Paths Stalwart cannot show (no MOVE, no
+  UIDPLUS, Gmail) are in the scripted `tests/mutations.rs`.
 
 <sub>Blueprint §17.1</sub>
 

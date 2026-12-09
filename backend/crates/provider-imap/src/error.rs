@@ -55,6 +55,14 @@ pub enum ImapError {
     CommandRejected,
     /// The command needs a capability the server does not advertise.
     Unsupported,
+    /// A mutation without a mailbox opened read-write by `select` (or a Gmail archive outside INBOX).
+    NotSelected,
+    /// The caller's keys belong to another UIDVALIDITY epoch of the selected mailbox: the UIDs may now name
+    /// other messages, so nothing is changed (re-map first, ADR-0006).
+    UidValidityMismatch,
+    /// A request the adapter refuses before sending it (an invalid flag, an over-deep search, an archive
+    /// with no target).
+    InvalidRequest,
 }
 
 impl ImapError {
@@ -81,6 +89,9 @@ impl ImapError {
             Self::CommandRefused => "imap_command_refused",
             Self::CommandRejected => "imap_command_rejected",
             Self::Unsupported => "imap_unsupported",
+            Self::NotSelected => "imap_not_selected",
+            Self::UidValidityMismatch => "imap_uidvalidity_mismatch",
+            Self::InvalidRequest => "imap_invalid_request",
         }
     }
 
@@ -112,7 +123,11 @@ impl ImapError {
             Self::PermissionDenied => ProviderErrorKind::PermissionDenied,
             Self::Throttled => ProviderErrorKind::RateLimited,
             Self::NoSuchMailbox => ProviderErrorKind::NotFound,
-            Self::CommandRefused | Self::CommandRejected => ProviderErrorKind::Permanent,
+            Self::CommandRefused
+            | Self::CommandRejected
+            | Self::NotSelected
+            | Self::InvalidRequest => ProviderErrorKind::Permanent,
+            Self::UidValidityMismatch => ProviderErrorKind::CursorInvalid,
         }
     }
 }

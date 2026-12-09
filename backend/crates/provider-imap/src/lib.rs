@@ -30,15 +30,29 @@
 //!   re-maps that folder only and sends unmatched pending actions to review.
 //! * **IDLE** ([`ImapSession::idle`]): bounded, ends on a change notice, a drop is an error; [`watch_folder`]
 //!   reconnects with jittered [`Backoff`] and runs a delta first; [`plan_watch`] / [`PollScheduler`] poll
-//!   the folders without IDLE. Mutations and search (P7.07) and SMTP (P7.08) follow.
+//!   the folders without IDLE.
+//!
+//! P7.07 adds mutations and search (SMTP follows in P7.08):
+//!
+//! * **Mutations** ([`ImapSession::select`] read-write, then [`ImapSession::set_flag`],
+//!   [`ImapSession::move_messages`], [`ImapSession::copy`], [`ImapSession::archive`],
+//!   [`ImapSession::delete_permanently`]): desired-state flags, `UID MOVE` or copy + safe delete with the
+//!   `COPYUID` mapping, never a global `EXPUNGE`; every call is bound to the caller's UIDVALIDITY. Only human
+//!   (or approved) actions use them; sync stays read-only (I-07).
+//! * **Archive map** ([`archive_target`]): preset/user folder, Gmail label removal, `\Archive` folder.
+//! * **APPEND** ([`ImapSession::append`]) with `APPENDUID`; **search** ([`ImapSession::search`]): structured
+//!   `UID SEARCH` (values always IMAP strings, `CHARSET UTF-8` when needed, `SEARCH`/`ESEARCH`) or Gmail
+//!   `X-GM-RAW`.
 
 pub mod capability;
 pub mod delta;
 pub mod error;
 pub mod idle;
 pub mod mailbox;
+pub mod mutate;
 mod parse;
 pub mod remap;
+pub mod search;
 pub mod session;
 pub mod tls;
 mod uidset;
@@ -53,8 +67,12 @@ pub use delta::{
 pub use error::{ImapError, Result};
 pub use idle::{Backoff, IdleEvent};
 pub use mailbox::{Mailbox, MailboxName, MailboxState, SpecialUse};
+pub use mutate::{
+    ArchiveTarget, DeleteOutcome, MoveMethod, MoveOutcome, SystemFlag, archive_target,
+};
 pub use parse::decode_mutf7;
 pub use remap::{PendingAction, RemapCandidate, RemapPlan, plan_remap};
+pub use search::{SearchDate, SearchQuery, SearchResult};
 pub use session::{Credentials, ImapServer, ImapSession, Security, UidRange};
 pub use tls::TlsTrust;
 pub use watch::{

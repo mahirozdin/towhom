@@ -251,6 +251,8 @@ pub struct ImapSession {
     pre_auth_caps: ImapCapabilities,
     authenticated: bool,
     pub(crate) selected: Option<(MailboxName, MailboxState)>,
+    /// The selected mailbox was opened with `SELECT` (read-write, P7.07 mutations), not `EXAMINE`.
+    pub(crate) writable: bool,
     /// `ENABLE QRESYNC` succeeded on this connection (RFC 7162 §3.2.3).
     pub(crate) qresync_enabled: bool,
 }
@@ -346,6 +348,7 @@ impl ImapSession {
             pre_auth_caps: ImapCapabilities::default(),
             authenticated: status == Status::Preauth,
             selected: None,
+            writable: false,
             qresync_enabled: false,
         };
         if session.caps.atoms().next().is_none() {
@@ -531,9 +534,20 @@ impl ImapSession {
         name: &MailboxName,
         params: Option<&str>,
     ) -> Result<(MailboxState, Vec<Untagged>)> {
+        self.open_mailbox("EXAMINE", name, params).await
+    }
+
+    /// `SELECT` or `EXAMINE` with optional parameters; see [`Self::examine_with`].
+    pub(crate) async fn open_mailbox(
+        &mut self,
+        verb: &'static str,
+        name: &MailboxName,
+        params: Option<&str>,
+    ) -> Result<(MailboxState, Vec<Untagged>)> {
         self.require_auth()?;
         self.selected = None;
-        let mut args = vec![Arg::Raw("EXAMINE"), Arg::Str(name.as_bytes())];
+        self.writable = false;
+        let mut args = vec![Arg::Raw(verb), Arg::Str(name.as_bytes())];
         if let Some(p) = params {
             args.push(Arg::Raw(p));
         }
@@ -577,6 +591,9 @@ impl ImapSession {
             exists,
             highest_modseq,
         };
+        // A server may open a mailbox read-only even on SELECT (`[READ-ONLY]`, shared folders, ACL).
+        self.writable =
+            verb == "SELECT" && !matches!(&done.code, Some(Code::Other(k)) if k == "READ-ONLY");
         self.selected = Some((name.clone(), state));
         Ok((state, untagged))
     }
