@@ -27,6 +27,7 @@ import {
   requestOf, validateNewAction, type ActionOutcome, type LocalAction, type NewAction,
 } from './outboxApply';
 import type { MailActionRequest } from '../generated/api';
+import { checkDraft, checkSendable, DraftError, type DraftInput, type LocalDraft } from './drafts';
 
 export interface MessageEnvelope {
   sender: string;
@@ -406,6 +407,67 @@ export class LocalStore {
     return this.serial(() => transaction(this.db, () => dismissActionTx(this.db, actionId)));
   }
 
+  /** Saves a plain-text draft (sealed). A draft already queued for sending is not editable until cancelled. */
+  saveDraft(d: DraftInput, now: string = new Date().toISOString()): Promise<LocalDraft> {
+    return this.serial(async () => {
+      const clean = checkDraft(d);
+      const prev = await this.readDraft(clean.draftId);
+      if (prev && prev.accountId !== clean.accountId) throw new DraftError('unknown_draft', 'draft belongs to another account');
+      if (prev?.status === 'pending_send') throw new DraftError('not_editable');
+      const draft: LocalDraft = { ...clean, status: 'draft', sendKey: null, queuedAt: null, updatedAt: now };
+      await this.writeDraft(draft);
+      return draft;
+    });
+  }
+
+  /**
+   * Queues a draft for sending (the user pressed Send; works offline). The first call sets one send key; a repeat
+   * returns the same queued draft and key, so a double press or a retry after a crash never makes a second send.
+   */
+  queueSend(draftId: string, now: string = new Date().toISOString()): Promise<LocalDraft> {
+    return this.serial(async () => {
+      const prev = await this.readDraft(draftId);
+      if (!prev) throw new DraftError('unknown_draft');
+      if (prev.status === 'pending_send') return prev;
+      checkSendable(prev);
+      const queued: LocalDraft = { ...prev, status: 'pending_send', sendKey: crypto.randomUUID(), queuedAt: now, updatedAt: now };
+      await this.writeDraft(queued);
+      return queued;
+    });
+  }
+
+  /** Takes a queued send back to an editable draft (before the dispatcher has claimed it, P8.09). */
+  cancelSend(draftId: string, now: string = new Date().toISOString()): Promise<LocalDraft> {
+    return this.serial(async () => {
+      const prev = await this.readDraft(draftId);
+      if (!prev) throw new DraftError('unknown_draft');
+      const draft: LocalDraft = { ...prev, status: 'draft', sendKey: null, queuedAt: null, updatedAt: now };
+      await this.writeDraft(draft);
+      return draft;
+    });
+  }
+
+  getDraft(draftId: string): Promise<LocalDraft | null> {
+    return this.serial(() => this.readDraft(draftId));
+  }
+
+  /** Drafts and pending sends, most recently changed first. */
+  listDrafts(accountId?: string): Promise<LocalDraft[]> {
+    return this.serial(async () => {
+      const rows = accountId === undefined
+        ? this.db.selectArrays('SELECT draft_id, content FROM local_drafts ORDER BY updated_at DESC, draft_id')
+        : this.db.selectArrays('SELECT draft_id, content FROM local_drafts WHERE account_id = ? ORDER BY updated_at DESC, draft_id', [accountId]);
+      return Promise.all(rows.map(([id, blob]) =>
+        unsealJson<LocalDraft>(this.keys, `local_drafts:${String(id)}`, asBytes(blob) ?? new Uint8Array())));
+    });
+  }
+
+  deleteDraft(draftId: string): Promise<void> {
+    return this.serial(() => {
+      run(this.db, 'DELETE FROM local_drafts WHERE draft_id = ?', [draftId]);
+    });
+  }
+
   /** User setting (sealed: settings can name accounts or folders). Keys starting with "_" are reserved. */
   setSetting(k: string, value: unknown): Promise<void> {
     return this.serial(async () => {
@@ -493,6 +555,18 @@ export class LocalStore {
   private async readBody(id: number, messageId: string): Promise<string | null> {
     const blob = asBytes(this.db.selectValue('SELECT body FROM body_cache WHERE message = ?', [id]));
     return blob ? unseal(this.keys, `body_cache:${messageId}`, blob) : null;
+  }
+
+  private async readDraft(draftId: string): Promise<LocalDraft | null> {
+    const blob = asBytes(this.db.selectValue('SELECT content FROM local_drafts WHERE draft_id = ?', [draftId]));
+    return blob ? unsealJson<LocalDraft>(this.keys, `local_drafts:${draftId}`, blob) : null;
+  }
+
+  private async writeDraft(d: LocalDraft): Promise<void> {
+    const blob = await sealJson(this.keys, `local_drafts:${d.draftId}`, d);
+    run(this.db, `INSERT INTO local_drafts (draft_id, account_id, content, updated_at) VALUES (?, ?, ?, ?)
+      ON CONFLICT (draft_id) DO UPDATE SET content = excluded.content, updated_at = excluded.updated_at`,
+    [d.draftId, d.accountId, blob, d.updatedAt]);
   }
 
   private async readEnvelope(id: number, messageId: string): Promise<MessageEnvelope | null> {

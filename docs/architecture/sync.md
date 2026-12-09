@@ -1,6 +1,6 @@
 # Sync and message operations
 
-> Last updated: 2026-12-09 — P6.04
+> Last updated: 2026-12-09 — P6.07
 > Source: blueprint §8.1–§8.6 · Owner of: the two sync planes, initial and delta sync, jobs/idempotency, offline commands and conflicts, sending/scheduled send/snooze, local cache/search/threading/attachments
 
 Related decisions: [ADR-0006 canonical IDs, threading, draft and sync protocol](../adr/0006-canonical-ids-threading-sync-protocol.md) ·
@@ -151,6 +151,12 @@ Acceptance: E04 (offline + reconnect) in [acceptance-matrix.md](../quality/accep
 ### Drafts
 
 - Offline compose: encrypted local draft. Online: synced to the provider's Drafts (IMAP `APPEND` or JMAP `Email/set`; adapters in [providers.md](providers.md)). The backend keeps only a draft reference and a due time.
+- **Client (P6.07):** `apps/client/src/store/drafts.ts` + `LocalStore.saveDraft/queueSend/cancelSend/listDrafts`
+  — a plain-text draft is sealed in `local_drafts`; Send (the user's own action, I-08) marks it `pending_send` with
+  one send key (a UUID, the idempotency key of the later send request) whether or not the device is online. A repeat
+  returns the same key, the queued send survives a restart, a queued draft is read-only until cancelled, and a new
+  Send after a cancel is a new key. Addresses are checked locally (one address per entry, internationalized parts
+  allowed, ≤ 100 recipients, 1 MiB text). The dispatch to `/v1/drafts` and the §8.5 send states are P8.09.
 
 ### Scheduled send
 

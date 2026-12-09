@@ -28,6 +28,7 @@ describe('client workspace (P4.02)', () => {
   });
 
   it('renders the application root', () => {
-    expect(renderToStaticMarkup(<App />)).toBe('<main id="app-root" data-backend="checking"></main>');
+    // P6.07: the root mounts the app shell inside #app-root (sign-in until a session exists).
+    expect(renderToStaticMarkup(<App />)).toMatch(/^<main id="app-root" data-backend="checking"><section class="signin"[^]*<\/main>$/);
   });
 });

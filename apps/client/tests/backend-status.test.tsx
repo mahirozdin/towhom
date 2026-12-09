@@ -43,7 +43,13 @@ describe('checkBackend (P4.05)', () => {
 });
 
 describe('App start page (P4.05)', () => {
-  it('starts in the checking state, without any user-facing string (I-14)', () => {
-    expect(renderToStaticMarkup(<App />)).toBe('<main id="app-root" data-backend="checking"></main>');
+  // P6.07: the root now mounts the app shell; without a session that is the sign-in screen, whose text comes from
+  // the EN/TR catalogues (I-14). The backend check state stays on #app-root for verify:smoke.
+  it('starts in the checking state and mounts the sign-in screen without a session', () => {
+    const html = renderToStaticMarkup(<App />);
+    expect(html).toMatch(/^<main id="app-root" data-backend="checking">/);
+    expect(html).toContain('data-signin="idle"');
+    expect(html).not.toContain('type="password"');
+    expect(html).not.toContain('data-mail=');
   });
 });

@@ -1,0 +1,63 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Inbox list (P6.07): a virtualized, cursor-paged list of Worker DTOs (StoredMessage from MessagePager). Only the
+// visible window is in the DOM; reaching the end of the loaded rows asks the pager for the next page.
+import { type UIEvent, useEffect, useState } from 'react';
+import { useT } from '../../i18n/I18nProvider';
+import type { StoredMessage } from '../../store/localStore';
+import type { PagerState } from '../../store/mailbox';
+import { shouldLoadMore, visibleRange } from './virtualList';
+
+export const ROW_HEIGHT = 64;
+
+export interface InboxListProps {
+  state: PagerState;
+  selectedId: string | null;
+  onOpen(message: StoredMessage): void;
+  onLoadMore(): void;
+  /** Initial viewport height (px) before the element is measured; tests render with it. */
+  viewportHeight?: number;
+}
+
+export function InboxList({ state, selectedId, onOpen, onLoadMore, viewportHeight = 640 }: InboxListProps) {
+  const t = useT();
+  const [scrollTop, setScrollTop] = useState(0);
+  const [height, setHeight] = useState(viewportHeight);
+  const range = visibleRange({ count: state.items.length, rowHeight: ROW_HEIGHT, viewportHeight: height, scrollTop });
+  const wantMore = shouldLoadMore(range, state.items.length, state.hasMore, state.loading || state.error);
+  useEffect(() => {
+    if (wantMore) onLoadMore();
+  }, [wantMore, onLoadMore]);
+  const onScroll = (e: UIEvent<HTMLDivElement>) => {
+    setScrollTop(e.currentTarget.scrollTop);
+    setHeight(e.currentTarget.clientHeight || viewportHeight);
+  };
+  if (state.items.length === 0 && !state.loading && !state.hasMore) {
+    return <p className="inbox-empty" data-inbox="empty">{t('mail.inbox.empty')}</p>;
+  }
+  return (
+    <div className="inbox" data-inbox={state.loading ? 'loading' : 'ready'} aria-busy={state.loading} onScroll={onScroll}
+      style={{ overflowY: 'auto', height: '100%' }}>
+      <ul aria-label={t('mail.inbox.label')} style={{ position: 'relative', height: range.total, margin: 0, padding: 0, listStyle: 'none' }}>
+        {state.items.slice(range.start, range.end).map((m, i) => {
+          const index = range.start + i;
+          const sender = m.envelope?.sender || t('mail.message.noSender');
+          const subject = m.envelope?.subject || t('mail.message.noSubject');
+          return (
+            <li key={m.messageId} aria-setsize={state.hasMore ? -1 : state.items.length} aria-posinset={index + 1}
+              style={{ position: 'absolute', top: index * ROW_HEIGHT, height: ROW_HEIGHT, left: 0, right: 0 }}>
+              <button type="button" className="inbox-row" data-message-id={m.messageId} data-unread={!m.flags.seen}
+                data-pending={m.pending} aria-current={m.messageId === selectedId} onClick={() => onOpen(m)}>
+                <span className="inbox-sender">{sender}</span>
+                <span className="inbox-subject">{subject}</span>
+                {m.envelope?.snippet ? <span className="inbox-snippet">{m.envelope.snippet}</span> : null}
+                {m.pending ? <span className="inbox-pending">{t('mail.message.pending')}</span> : null}
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+      {state.loading ? <p role="status">{t('mail.inbox.loading')}</p> : null}
+      {state.error ? <p role="alert">{t('mail.inbox.error')}</p> : null}
+    </div>
+  );
+}

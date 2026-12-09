@@ -1,6 +1,6 @@
 # Testing strategy
 
-> Last updated: 2026-12-09 — P5.07
+> Last updated: 2026-12-09 — P6.07
 > Source: blueprint §17.1 · Owner of: the test pyramid, test suites and fixtures every part of ToWhom must have
 
 End-to-end acceptance scenarios E01…E20 live in the [acceptance matrix](acceptance-matrix.md). Shared suites
@@ -118,6 +118,13 @@ duplicate send.
 
 Golden corpus of real newsletters and transactional mail with visual regression; sanitizer fuzzing; sandbox
 escape tests.
+
+Client pass today (P6.07, `apps/client/tests/reader.test.tsx`, jsdom): the 31 G-03 escape probes through the client
+sanitizer (no script, handler, forbidden tag, fetching CSS or remote resource left), the remote/`cid:`/link policy,
+size and depth bounds, text/plain escaping, the frame's sandbox/CSP/referrer attributes, link opening, and a seeded
+500-case fuzz smoke with a 2 s per-case bound. The fuzz "size" family (64–320 KB nested input) is not run under
+jsdom (its parser takes minutes there); it ran in the engines in G-03. In-browser escape runs and the
+`tests/html-corpus/` visual regression are TODO P11.03.
 
 <sub>Blueprint §17.1</sub>
 

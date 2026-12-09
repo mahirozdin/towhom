@@ -58,6 +58,7 @@ export interface WebScope {
   document?: { createElement(tag: string): HTMLElement } | undefined;
   URL?: { createObjectURL(b: Blob): string; revokeObjectURL(u: string): void } | undefined;
   location?: { origin: string; assign(url: string): void } | undefined;
+  open?(url: string, target: string, features: string): unknown;
 }
 
 /** Path of the web sign-in redirect URI (registered exactly on the backend). */
@@ -204,6 +205,18 @@ export function createWebAdapter(scope: WebScope = globalThis as unknown as WebS
       if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') throw new Error('system browser takes http(s) URLs only');
       if (!scope.location) throw new Error('no browser location on this surface');
       scope.location.assign(parsed.href);
+    },
+
+    async openExternalLink(url) {
+      let parsed: URL;
+      try {
+        parsed = new URL(url.trim());
+      } catch {
+        return false;
+      }
+      if (!['https:', 'http:', 'mailto:'].includes(parsed.protocol) || !scope.open) return false;
+      scope.open(parsed.href, '_blank', 'noopener,noreferrer');
+      return true;
     },
 
     authRedirectUri() {

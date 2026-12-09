@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-09 — P6.06
+> Last updated: 2026-12-09 — P6.07
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -68,6 +68,9 @@ Invariants behind specific rows: UX-10 never mutates the provider (I-07, [ADR-00
 ### Opening messages
 
 - Opening a message renders from local cache; mark-read follows user preference. If the body is not cached: skeleton, then fetch through the backend. Opening never waits for a full sync. (I-03)
+  Basic inbox, reader and plain composer: P6.07 ([client](../architecture/client.md#client-rules)); a body the
+  server cannot provide shows "not available" with a retry; a queued send says it stays on the device and is sent
+  once when the connection allows.
 
 ### Mail actions and undo
 

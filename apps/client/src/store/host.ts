@@ -13,6 +13,7 @@ export const STORE_METHODS = [
   'getBody', 'getParticipants', 'listMessages', 'getMessage', 'search', 'setCursor', 'getCursor', 'setSetting',
   'getSetting', 'purgeAccount', 'purgeAll', 'getSyncState', 'requestResync', 'applySnapshotPage', 'applyChangePage',
   'enqueueAction', 'listActions', 'claimNextActions', 'settleAction', 'retryAction', 'dismissAction',
+  'saveDraft', 'queueSend', 'cancelSend', 'getDraft', 'listDrafts', 'deleteDraft',
 ] as const;
 export type StoreMethod = (typeof STORE_METHODS)[number];
 export type StoreApi = Pick<LocalStore, StoreMethod>;

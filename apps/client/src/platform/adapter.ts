@@ -80,6 +80,12 @@ export interface PlatformAdapter {
    * browser itself is the system browser, so the page navigates there and returns on the redirect URI.
    */
   openSystemBrowser(url: string): Promise<void>;
+  /**
+   * Opens a link from mail (http(s) or mailto) outside the app after an explicit click (P6.07, ADR-0003): web opens a
+   * new browsing context without opener or referrer, so the app page never navigates away; shells use the OS handler.
+   * Returns false when nothing was opened (blocked scheme, popup refused).
+   */
+  openExternalLink(url: string): Promise<boolean>;
   /** Exact redirect URI this surface receives the sign-in code on (web: the page origin's /auth/callback). */
   authRedirectUri(): string;
 }

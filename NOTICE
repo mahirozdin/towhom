@@ -21,6 +21,7 @@ Bundled into the client build (apps/client):
   react 19.3.1       MIT License, Copyright (c) Meta Platforms, Inc. and affiliates
   react-dom 19.3.1   MIT License, Copyright (c) Meta Platforms, Inc. and affiliates
   scheduler 0.28.0   MIT License, Copyright (c) Meta Platforms, Inc. and affiliates
+  dompurify 3.5.0     MPL-2.0 OR Apache-2.0 (used under Apache-2.0), (c) Cure53 and other contributors
   @sqlite.org/sqlite-wasm 3.54.1-build1
                      Apache-2.0 (npm packaging, Copyright the SQLite project); SQLite itself is in the
                      public domain (https://sqlite.org/copyright.html)

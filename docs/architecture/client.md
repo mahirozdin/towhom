@@ -1,6 +1,6 @@
 # Client architecture — one codebase, six surfaces
 
-> Last updated: 2026-12-09 — P6.06
+> Last updated: 2026-12-09 — P6.07
 > Source: blueprint §6.1–§6.6 · Owner of: ToWhom's single TypeScript/React client, its shells, surface matrix, client rules, local storage/offline, HTML mail rendering and notifications.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model (client SQLite schema)](data-model.md) · [threat model](../security/threat-model.md) · [performance budget](../benchmarks/performance-budget.md)
@@ -89,7 +89,15 @@ The mobile shell choice (Capacitor) and the local store on mobile web views rema
   redeemed with the verifier; `SessionTokens` keeps tokens in memory and refreshes single-flight 30 s before expiry, a
   refused refresh signs out. The screen is `src/features/signin/SignInScreen.tsx` (no password field; EN/TR).
   The backend authorize/token HTTP endpoints and the production `TokenEndpoint` are TODO P6.11; the screen is
-  mounted by the app shell with the inbox (P6.07).
+  mounted by the app shell (`src/app/AppShell.tsx`, P6.07), which shows it until a session exists.
+- **Basic mail screen (P6.07):** `src/features/mail/` — `InboxList` renders only the visible window
+  (`virtualList.ts`: viewport + 5 rows overscan, 64 px rows) of a cursor-paged list from the query/state layer
+  (`src/store/mailbox.ts` `MessagePager`: keyset pages of `StoredMessage` DTOs from the store Worker, newest first,
+  de-duplicated, single-flight; the next page loads within 10 rows of the end). `MessageReader` opens from the local
+  cache; an uncached body shows a skeleton and is fetched through the backend `BodySource`, then cached sealed as
+  text (an HTML body reopens from cache as its simplified text). The production body source is the scoped body
+  stream of TODO P8.08; until then an uncached body reports "not available". `Composer` is the plain composer with
+  the offline pending send ([sync](sync.md#drafts)); rich compose is P12.01.
 - Electron: `contextIsolation` on, `sandbox` on, `nodeIntegration` off, strict IPC allowlist, no remote code, navigation locked to the app origin.
 - Capacitor: the app bundle is shipped inside the binary (no remote loading); only maintained official/community plugins; WebView navigation locked.
 - Web: strict Content Security Policy (P6.03: `apps/client/src/sync/csp.ts`, injected as the first `<head>` element by `vite.config.ts`; `connect-src` = `'self'` plus `TOWHOM_BACKEND_ORIGIN` over HTTPS + WSS when the build targets another origin; the dev server alone adds `'unsafe-inline'` scripts for React Refresh). `connect-src` must allow the configured backend origin; when a custom server address is used, the official web app connects cross-origin (backend CORS allowlist, see [official apps with a custom server address](../self-hosting/deployment.md)) or the user opens the web client served by their own backend.
@@ -122,6 +130,14 @@ ADR: [ADR-0002 Local store: SQLite WASM/OPFS, FTS tokenizer, encryption per surf
 3. Remote images are blocked by default. When the user allows them, they load through a **backend image proxy** (hides the user's IP and user agent, strips cookies, enforces size/type limits, no persistent cache of mail-derived content — invariant **I-06**).
 4. Quoted history is collapsed and rendered separately from the editable composer area so very large quoted threads never degrade typing performance — for reply, reply-all and forward: with 863 KB of history inside the editor both G-04 candidates missed the 30 ms typing budget ([G-04 composer](../benchmarks/g04-composer.md); composer library: Lexical, [ADR-0004](../adr/0004-composer-library.md)).
 5. Bounded HTML size, bounded nesting, fuzzed sanitizer, golden corpus of real-world newsletters and transactional mail with visual regression tests on all six surfaces. The bounds run before the sanitizer and send over-limit mail to the simplified text mode; links are inert in the frame (`target="_blank"`, no `allow-popups`) and open only through the host ([ADR-0003](../adr/0003-html-reader-sandbox.md) verdict).
+
+**Implementation (P6.07):** `apps/client/src/reader/` carries the G-03 pipeline into the client: `policy.ts`
+(URL policy, CSS scrubber, 2 MiB / depth-128 bounds, simplified text mode), `sanitize.ts` (DOMPurify 3.5.0 with the
+policy hooks; remote resources removed and counted, `cid:` resolved only to small raster `data:` images),
+`frame.ts` (srcdoc document with the reader CSP as the first element, `no-referrer`) and `ReaderFrame.tsx` (the only
+component that renders mail: `<iframe sandbox="allow-same-origin" srcdoc>`, no `dangerouslySetInnerHTML`). A click
+on a frame link opens only http(s)/mailto through `PlatformAdapter.openExternalLink` (web: a new context with
+`noopener,noreferrer`; the app page never navigates). Remote images stay blocked; the image proxy is not wired yet.
 
 <sub>Blueprint §6.5</sub>
 
