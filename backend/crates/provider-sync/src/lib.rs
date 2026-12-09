@@ -11,14 +11,26 @@
 //!   committed together with the next checkpoint in one atomic write, refused when the stored
 //!   checkpoint moved ([`StoreError::Conflict`]) or the worker's lease is gone
 //!   ([`StoreError::Fenced`]).
-//! * [`memory::MemoryStore`] — the in-memory reference store for tests and development. The
-//!   PostgreSQL store (`messages` / `change_log` / `sync_states` in one transaction) is P8.07.
+//! * [`memory::MemoryStore`] — the in-memory reference store for tests and development.
+//! * [`pg::PgSyncStore`] (P8.07) — the PostgreSQL store: `messages` / `message_locations` / `threads`,
+//!   `change_log` and the field-encrypted `sync_states` checkpoint in one fenced tenant transaction,
+//!   plus the folder map from mailbox enumeration ([`folders`]).
+//! * [`pipeline`] (P8.07, blueprint §8.3) — hint coalescing, the delta run, reconciliation policy.
+//! * [`backfill`] (P8.07, blueprint §8.2) — staged history backfill with pause, resume, progress and
+//!   cancel.
+//! * [`batch`] (P8.07, blueprint §3.4) — batch actions split per mailbox with partial success.
 //!
 //! Provider cursors and page tokens stay inside the checkpoint (they are never shown to clients,
 //! I-03); bodies are handed to a [`BodySink`] in memory and never reach the store (I-06).
 
+pub mod backfill;
+pub mod batch;
 mod engine;
+pub mod folders;
+pub mod key;
 pub mod memory;
+pub mod pg;
+pub mod pipeline;
 mod store;
 
 pub use engine::{

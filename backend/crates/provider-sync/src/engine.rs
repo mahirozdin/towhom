@@ -9,8 +9,8 @@
 //!    first page and sweeps rows of older generations the snapshot no longer saw.
 //! 2. **Replay** — `changes` from that watermark: mail that arrived, changed or vanished while the
 //!    snapshot ran is applied after it (duplicates are normal and idempotent; nothing is missed).
-//! 3. **Live** — the last page had nothing more waiting. Further steps keep reading `changes`; the
-//!    delta pipeline proper (hints, reconciliation, backfill) is P8.07.
+//! 3. **Live** — the last page had nothing more waiting. Further steps keep reading `changes` (the delta
+//!    pipeline, [`crate::pipeline`]); [`InitialSync::reconcile`] takes a controlled snapshot.
 //!
 //! A refused page token or replay cursor (`cursor_invalid`: UIDVALIDITY change, `cannotCalculateChanges`)
 //! starts the next snapshot generation. Every other provider or store error is returned unchanged with
@@ -175,6 +175,19 @@ where
             Stage::Snapshot { next_page, rows } => self.snapshot_page(next_page, rows).await,
             Stage::Replay { cursor } | Stage::Live { cursor } => self.changes_page(cursor).await,
         }
+    }
+
+    /// Starts a reconciliation (blueprint §8.3: periodic and on reconnect): the next steps take a
+    /// controlled snapshot as the next generation, then replay from its watermark. Rows stay as they are
+    /// until that snapshot's last page, which drops only the rows the provider no longer has, so pending
+    /// actions keep their targets meanwhile and only this account is touched (scoped resync). Returns
+    /// `false` (nothing changes) while a snapshot is already running.
+    pub fn reconcile(&mut self) -> bool {
+        if matches!(self.current.stage, Stage::Snapshot { .. }) {
+            return false;
+        }
+        self.current = Checkpoint::snapshot(self.current.generation + 1);
+        true
     }
 
     fn restart(&mut self) -> StepReport {

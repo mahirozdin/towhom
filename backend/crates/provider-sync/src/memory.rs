@@ -14,6 +14,8 @@ use std::sync::{Mutex, MutexGuard};
 
 use provider_core::{AccountRef, ProviderKey, RemoteChange, RemoteMessage};
 
+use crate::backfill::{BackfillItem, BackfillSource, Position, StageFilter};
+use crate::key::key_text;
 use crate::store::{Applied, Checkpoint, StoreError, SyncStore};
 
 /// An injected commit fault.
@@ -250,5 +252,45 @@ impl SyncStore for MemoryStore {
                 }
             })
         }))
+    }
+}
+
+impl BackfillSource for MemoryStore {
+    fn backfill_page(
+        &self,
+        account: &AccountRef,
+        filter: &StageFilter,
+        after: Option<&Position>,
+        limit: u32,
+    ) -> impl Future<Output = Result<Vec<BackfillItem>, StoreError>> + Send {
+        let mut items: Vec<BackfillItem> = self
+            .messages(account)
+            .into_iter()
+            .filter(|m| filter.matches(m.received_at, m.flags.flagged))
+            .map(|m| BackfillItem {
+                position: Position {
+                    received_at: m.received_at,
+                    key: key_text(&m.key),
+                },
+                key: m.key,
+            })
+            .filter(|i| after.is_none_or(|a| i.position < *a))
+            .collect();
+        items.sort_by(|a, b| b.position.cmp(&a.position));
+        items.truncate(limit as usize);
+        ready(Ok(items))
+    }
+
+    fn backfill_count(
+        &self,
+        account: &AccountRef,
+        filter: &StageFilter,
+    ) -> impl Future<Output = Result<u64, StoreError>> + Send {
+        let n = self
+            .messages(account)
+            .iter()
+            .filter(|m| filter.matches(m.received_at, m.flags.flagged))
+            .count();
+        ready(Ok(n as u64))
     }
 }

@@ -94,40 +94,77 @@ impl From<sqlx::Error> for ChangeError {
     }
 }
 
-/// The allowlisted, content-free payload of a change: code keys, typed values (I-06).
+/// Most IDs one repeatable payload entry ([`SafePayload::with_ids`]) may hold.
+pub const MAX_PAYLOAD_IDS: usize = 256;
+
+/// The allowlisted, content-free payload of a change: code keys, typed values (I-06). A key holds one value, or a
+/// list of IDs ([`SafePayload::with_ids`], a repeatable field such as a message's `folder_id` set).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct SafePayload(Vec<(&'static str, Value)>);
+pub struct SafePayload(Vec<(&'static str, Value)>, Vec<(&'static str, Vec<Uuid>)>);
 
 impl SafePayload {
     /// An empty payload.
     pub fn new() -> Self {
-        SafePayload(Vec::new())
+        SafePayload(Vec::new(), Vec::new())
     }
 
     /// Adds `key` (a code) with `value`; a later entry with the same key replaces the earlier.
     pub fn with(mut self, key: &'static str, value: impl Into<Value>) -> Self {
         let value = value.into();
         self.0.retain(|(k, _)| *k != key);
+        self.1.retain(|(k, _)| *k != key);
         self.0.push((key, value));
         self
     }
 
-    /// Entries in insertion order.
+    /// Adds `key` (a code) with a list of IDs, stored as a JSON array; a later entry with the same key replaces the
+    /// earlier. The API hands each ID out as one repeated field.
+    pub fn with_ids(mut self, key: &'static str, ids: impl IntoIterator<Item = Uuid>) -> Self {
+        self.0.retain(|(k, _)| *k != key);
+        self.1.retain(|(k, _)| *k != key);
+        self.1.push((key, ids.into_iter().collect()));
+        self
+    }
+
+    /// Single-value entries in insertion order.
     pub fn entries(&self) -> &[(&'static str, Value)] {
         &self.0
     }
 
+    /// ID-list entries in insertion order.
+    pub fn id_lists(&self) -> &[(&'static str, Vec<Uuid>)] {
+        &self.1
+    }
+
     /// The JSON object stored in `change_log.safe_payload`, or `Invalid` when a key or code value is not a code.
     pub fn to_json(&self) -> Result<String, ChangeError> {
-        if self.0.len() > MAX_PAYLOAD_ENTRIES {
+        if self.0.len() + self.1.len() > MAX_PAYLOAD_ENTRIES {
             return Err(ChangeError::Invalid);
         }
         let mut out = String::from("{");
+        for (i, (k, ids)) in self.1.iter().enumerate() {
+            if !is_code(k) || ids.len() > MAX_PAYLOAD_IDS {
+                return Err(ChangeError::Invalid);
+            }
+            if i > 0 {
+                out.push(',');
+            }
+            out.push('"');
+            out.push_str(k);
+            out.push_str("\":[");
+            for (j, id) in ids.iter().enumerate() {
+                if j > 0 {
+                    out.push(',');
+                }
+                out.push_str(&format!("\"{id}\""));
+            }
+            out.push(']');
+        }
         for (i, (k, v)) in self.0.iter().enumerate() {
             if !is_code(k) {
                 return Err(ChangeError::Invalid);
             }
-            if i > 0 {
+            if i > 0 || !self.1.is_empty() {
                 out.push(',');
             }
             out.push('"');

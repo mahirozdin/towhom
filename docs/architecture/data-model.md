@@ -136,7 +136,7 @@ Migration draft. All tenant-owned tables carry `organization_id` (invariant **I-
 | mailbox_grants | mailbox_account_id, grantee_type, grantee_id, scope, granted_by, expires_at, revoked_at |
 | provider_secrets | id, organization_id, ciphertext, nonce, key_version, auth_method, refresh_status; separate DB role |
 | folders | id, mailbox_account_id, provider_id, name, role, uidvalidity, revision, deleted_at |
-| messages | id, mailbox_account_id, provider_key, thread_id, revision, received_at, subject_enc?, flags, size, metadata_version, deleted_at; **no body** |
+| messages | id, mailbox_account_id, provider_key, thread_id, revision, received_at, subject_enc?, flags, size, metadata_version, deleted_at; **no body**; sync_generation (P8.07: snapshot generation that last reported the row) |
 | message_locations | message_id, folder_id, provider_uid, label membership, flags |
 | participants | message_id, role, address_enc, keyed_lookup_hash, display_name_enc?; BCC scope-restricted |
 | threads | id, mailbox_account_id, provider_thread_id?, last_activity, revision, confidence, status |
@@ -147,7 +147,7 @@ Migration draft. All tenant-owned tables carry `organization_id` (invariant **I-
 | sender_context | user_id, mailbox_account_id, sender_lookup_hash, reply_count, last_contact, decayed counters; **no body** |
 | smart_boxes | id, owner_scope, owner_id, name, definition (semantic + filters), version, sort_config, visibility |
 | semantic_box_matches | box_id, box_version, message_id, message_revision, score, model_version |
-| sync_states | mailbox_account_id, folder_scope, cursor_enc, lease_epoch, generation, last_ok |
+| sync_states | mailbox_account_id, folder_scope, cursor_enc, lease_epoch, generation, last_ok; scope `account` = the field-encrypted sync checkpoint of the PostgreSQL `SyncStore` (P8.07) |
 | change_log | mailbox_account_id, seq, event_id, kind, entity_id, revision, safe_payload; index (account, seq) |
 | change_feed_heads | mailbox_account_id, last_seq, floor_seq; one row per account, the `change_seq` allocator |
 | jobs | id, mailbox_account_id?, type, ref_id, status, priority (lane), attempts, max_attempts, lease (owner, expiry, token), next_run, coalesce_key, cursor_hint_enc, error_code; **no body** |
@@ -250,10 +250,18 @@ Implemented by [`backend/migrations/20261209000006_change_feed.up.sql`](../../ba
 
 - **Allocator:** `change_feed_heads` holds one row per account (`last_seq`, `floor_seq`; tenant RLS, account cascade, backfilled from existing `change_log` rows on upgrade). `changes::append` runs in the caller's tenant transaction, locks the head row until commit and writes `last_seq + 1`, so per-account sequence numbers become visible in commit order and the head never moves back (also across pruning).
 - **Dedupe:** `event_id` is unique; appending an existing event changes nothing (`Appended::Duplicate`, its position only when the row is visible to the caller).
-- **Content-free (I-06):** `kind` and payload keys are codes, payload values are IDs, counts, flags or static codes (`SafePayload`); free text is refused before SQL.
+- **Content-free (I-06):** `kind` and payload keys are codes, payload values are IDs, counts, flags or static codes (`SafePayload`); free text is refused before SQL. A repeatable ID field (`SafePayload::with_ids`, e.g. a message's `folder_id` set, at most 256 IDs) is stored as a JSON array and handed to clients as one field per ID (P8.07).
 - **Reading and pruning:** `changes::changes_after` pages after a position up to the head read with the page; `prune_through` deletes up to a position and raises `floor_seq`. A position below the floor or beyond the head is `reset_required`.
 - **Wake-up:** each append runs `pg_notify('towhom_change_feed', '<organization>:<account>:<seq>')`, delivered on commit only.
 - `towhom_app` holds `SELECT, INSERT, UPDATE` on `change_feed_heads` (no `DELETE`: the account cascade removes it). Not yet: the tombstone-retention job that calls `prune_through`.
+
+### Sync store (P8.07)
+
+Implemented by [`backend/migrations/20261209000010_sync_generation.up.sql`](../../backend/migrations/20261209000010_sync_generation.up.sql) and [`provider_sync::pg`](../../backend/crates/provider-sync/src/pg.rs) ([sync](sync.md#delta-pipeline-store-backfill-and-batch-p807)).
+
+- `messages.sync_generation` (default 1, index on live rows per account) records the snapshot generation that last reported a row; a generation's last page tombstones the account's live rows below it. Rows of a reported but unchanged message only get the new generation (no event).
+- `provider_key` text: `imap:<folder>:<uidvalidity>:<uid>[:<X-GM-MSGID>]` or `jmap:<Email id>` ([`provider_sync::key`](../../backend/crates/provider-sync/src/key.rs)).
+- Messages, locations, threads, change events and the checkpoint (`sync_states`, scope `account`, field-encrypted, bound to the account) commit in one fenced tenant transaction as `towhom_app`; tombstones are never revived, a re-delivered key gets a new row.
 
 ### Audit trail and operator access
 

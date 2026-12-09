@@ -1482,6 +1482,9 @@ version = "0.0.0"
 dependencies = [
  "domain",
  "provider-core",
+ "sqlx",
+ "storage",
+ "tokio",
 ]
 
 [[package]]

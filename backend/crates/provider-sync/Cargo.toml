@@ -14,3 +14,11 @@ workspace = true
 [dependencies]
 domain = { path = "../domain" }
 provider-core = { path = "../provider-core" }
+# PostgreSQL `SyncStore` (P8.07): metadata, change feed and checkpoint in one tenant transaction; the
+# checkpoint is field-encrypted. No `vault-open`: this crate never sees a credential (I-10).
+storage = { path = "../storage" }
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "postgres"] }
+
+[dev-dependencies]
+storage = { path = "../storage", features = ["harness"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "time"] }

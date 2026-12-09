@@ -246,22 +246,38 @@ fn fields(payload_json: &str) -> Result<Vec<ChangeField>, ServiceError> {
     let serde_json::Value::Object(map) = value else {
         return Err(unreadable());
     };
-    map.into_iter()
-        .map(|(key, v)| {
-            let (value_type, value) = match v {
-                serde_json::Value::Bool(b) => (ValueType::Flag, b.to_string()),
-                serde_json::Value::Number(n) if n.is_u64() => (ValueType::Count, n.to_string()),
-                serde_json::Value::String(s) if s.parse::<Uuid>().is_ok() => (ValueType::Id, s),
-                serde_json::Value::String(s) => (ValueType::Code, s),
-                _ => return Err(unreadable()),
-            };
-            Ok(ChangeField {
-                key,
-                value_type,
-                value,
-            })
-        })
-        .collect()
+    let mut out = Vec::with_capacity(map.len());
+    for (key, v) in map {
+        let (value_type, value) = match v {
+            serde_json::Value::Bool(b) => (ValueType::Flag, b.to_string()),
+            serde_json::Value::Number(n) if n.is_u64() => (ValueType::Count, n.to_string()),
+            serde_json::Value::String(s) if s.parse::<Uuid>().is_ok() => (ValueType::Id, s),
+            serde_json::Value::String(s) => (ValueType::Code, s),
+            // A repeatable ID field (`storage::changes::SafePayload::with_ids`): one field per ID.
+            serde_json::Value::Array(ids) => {
+                for id in ids {
+                    match id {
+                        serde_json::Value::String(s) if s.parse::<Uuid>().is_ok() => {
+                            out.push(ChangeField {
+                                key: key.clone(),
+                                value_type: ValueType::Id,
+                                value: s,
+                            })
+                        }
+                        _ => return Err(unreadable()),
+                    }
+                }
+                continue;
+            }
+            _ => return Err(unreadable()),
+        };
+        out.push(ChangeField {
+            key,
+            value_type,
+            value,
+        });
+    }
+    Ok(out)
 }
 
 impl Service {
@@ -491,6 +507,33 @@ mod tests {
             ]
         );
         assert!(fields(r#"{"x": {"nested": 1}}"#).is_err());
+        // A repeatable ID field becomes one field per ID; anything but IDs in a list is refused.
+        let f = fields(
+            r#"{"folder_id": ["01900000-0000-7000-8000-0000000a0004", "01900000-0000-7000-8000-0000000a0005"], "folder_count": 2}"#,
+        )
+        .unwrap();
+        let got: Vec<_> = f
+            .iter()
+            .map(|c| (c.key.as_str(), c.value_type, c.value.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("folder_count", ValueType::Count, "2"),
+                (
+                    "folder_id",
+                    ValueType::Id,
+                    "01900000-0000-7000-8000-0000000a0004"
+                ),
+                (
+                    "folder_id",
+                    ValueType::Id,
+                    "01900000-0000-7000-8000-0000000a0005"
+                ),
+            ]
+        );
+        assert!(fields(r#"{"folder_id": ["inbox"]}"#).is_err());
+        assert!(fields(r#"{"folder_id": [1]}"#).is_err());
         assert!(fields("[1]").is_err());
     }
 }
