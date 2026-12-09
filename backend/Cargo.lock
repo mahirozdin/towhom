@@ -1485,6 +1485,7 @@ dependencies = [
  "hmac",
  "mime 0.0.0",
  "provider-core",
+ "serde_json",
  "sha2",
  "sqlx",
  "storage",

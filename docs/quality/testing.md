@@ -144,6 +144,20 @@ out-of-order and lost events; network loss after a side effect; worker crash bet
 cursor; expired lease; two-device conflicts; revoke and downgrade. Assert no silent loss and no automatic
 duplicate send.
 
+Wired (P8.11): `backend/crates/provider-sync/tests/chaos.rs` (`cargo test -p provider-sync --test chaos`, PostgreSQL)
+runs seeded random histories (6 seeds by default, `TOWHOM_CHAOS_SEEDS=<n>` for more) against `PgSyncStore`,
+`PgSendStore`, the lease functions and the `change_log` feed: new mail, expunges, flag/trash actions with a lost
+reply after the side effect and a second device disagreeing, provider cursor invalidation, scripted provider
+failures, push hints lost/duplicated (`HintGate`), sync runs and submissions cancelled at random points, stalled
+workers whose lease expires and is taken over (the zombie must be fenced), credential revocation and reconnect,
+two clients that lose wake-ups, crash before their local commit and get old pages again. Once quiet it asserts
+provider = backend = both client projections, forward-only revisions, no content in the feed, and for sends: no
+second submission of a possibly delivered send, `accepted` ⇒ delivered, cancelled ⇒ not delivered, revoked
+scheduled sends cancelled. Red once each (mutations, reverted): fence ignored → zombie commit; ambiguous submission
+retried → duplicate send; snapshot sweep off → backend ≠ provider. The client projection follows the documented
+client rules; the TypeScript implementation of them is tested in `apps/client/tests/sync-engine.test.ts`.
+Downgrade/disconnect, two-device draft conflicts and load variants stay with TODO P17.
+
 <sub>Blueprint §17.1</sub>
 
 ## Client tests (one suite, run on every surface)

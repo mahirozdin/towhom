@@ -29,3 +29,5 @@ sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio
 [dev-dependencies]
 storage = { path = "../storage", features = ["harness"] }
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "time"] }
+# Chaos suite (P8.11): the client projection reads the change payload JSON like a client does.
+serde_json = "1.0.157"
