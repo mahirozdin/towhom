@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// P6.01 acceptance: client SQLite schema (blueprint §9.5) and its migrations — fresh install, idempotent reopen,
+// upgrade keeps data, a failing step rolls back whole, a newer database is refused, the list must be contiguous.
+import { describe, expect, it } from 'vitest';
+import { MIGRATIONS, migrate, schemaVersion, StoreSchemaTooNewError, type Migration } from '../src/store/migrations';
+import { memDb } from './store-support';
+
+// docs/architecture/data-model.md#client-sqlite-schema (blueprint §9.5)
+const SCHEMA_TABLES = ['accounts', 'folders', 'messages', 'message_locations', 'threads', 'participants', 'body_cache',
+  'attachment_cache', 'classifications', 'smart_boxes', 'user_overrides', 'sync_cursors', 'pending_actions',
+  'local_drafts', 'settings', 'fts_messages'];
+
+const tables = (db: Awaited<ReturnType<typeof memDb>>) =>
+  db.selectArrays("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'fts_messages_%'").map((r) => String(r[0]));
+
+describe('local store migrations (P6.01)', () => {
+  it('creates every §9.5 table on a fresh database and records the version', async () => {
+    const db = await memDb();
+    expect(migrate(db)).toEqual({ from: 0, to: MIGRATIONS.length });
+    expect(schemaVersion(db)).toBe(MIGRATIONS.length);
+    expect(tables(db).sort()).toEqual([...SCHEMA_TABLES].sort());
+  });
+
+  it('builds the FTS index contentless (no copy of the text) with the ADR-0002 tokenizer setting', async () => {
+    const db = await memDb();
+    migrate(db);
+    const sql = String(db.selectValue("SELECT sql FROM sqlite_schema WHERE name = 'fts_messages'"));
+    expect(sql).toContain("content=''");
+    expect(sql).toContain('contentless_delete=1');
+    expect(sql).toContain('remove_diacritics 0');
+  });
+
+  it('is idempotent: reopening a current database runs nothing and keeps rows', async () => {
+    const db = await memDb();
+    migrate(db);
+    db.exec("INSERT INTO accounts VALUES ('a1', 'personal', 'imap', 'generic', 'connected', 1)");
+    expect(migrate(db)).toEqual({ from: MIGRATIONS.length, to: MIGRATIONS.length });
+    expect(db.selectValue('SELECT count(*) FROM accounts')).toBe(1);
+  });
+
+  it('upgrades an older database step by step and keeps its data', async () => {
+    const db = await memDb();
+    migrate(db);
+    db.exec("INSERT INTO accounts VALUES ('a1', 'personal', 'imap', 'generic', 'connected', 7)");
+    const next: Migration = { version: MIGRATIONS.length + 1, name: 'test: add column', sql: 'ALTER TABLE accounts ADD COLUMN color TEXT' };
+    expect(migrate(db, [...MIGRATIONS, next])).toEqual({ from: MIGRATIONS.length, to: MIGRATIONS.length + 1 });
+    expect(db.selectArrays('SELECT account_id, revision, color FROM accounts')).toEqual([['a1', 7, null]]);
+  });
+
+  it('rolls a failing migration back whole: version and schema stay at the previous step', async () => {
+    const db = await memDb();
+    migrate(db);
+    const bad: Migration = {
+      version: MIGRATIONS.length + 1, name: 'test: fails half way',
+      sql: 'CREATE TABLE half_done (x INTEGER); INSERT INTO no_such_table VALUES (1);',
+    };
+    expect(() => migrate(db, [...MIGRATIONS, bad])).toThrow();
+    expect(schemaVersion(db)).toBe(MIGRATIONS.length);
+    expect(tables(db)).not.toContain('half_done');
+  });
+
+  it('refuses a database written by a newer build (the cache is rebuilt instead)', async () => {
+    const db = await memDb();
+    db.exec(`PRAGMA user_version = ${MIGRATIONS.length + 3}`);
+    expect(() => migrate(db)).toThrow(StoreSchemaTooNewError);
+  });
+
+  it('rejects a migration list with a gap or a duplicate version', async () => {
+    const db = await memDb();
+    const gap: Migration[] = [{ version: 1, name: 'a', sql: 'SELECT 1' }, { version: 3, name: 'c', sql: 'SELECT 1' }];
+    expect(() => migrate(db, gap)).toThrow(/not contiguous/);
+    expect(schemaVersion(db)).toBe(0);
+  });
+});

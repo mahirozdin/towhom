@@ -8,7 +8,7 @@ ToWhom's single client codebase (TypeScript/React, Vite, strict TS; I-01). Layou
 | `src/design/` | Design tokens (§3.1): `tokens.ts` (palettes, scales, motion), `stylesheet.ts` (CSS custom properties, injected by `main.tsx`), `appearance.ts` (user prefs → `data-*` attributes / resolved values), `contrast.ts` (WCAG ratio). Summary: [ux.md](../../docs/product/ux.md#design-system--decision-premium-minimal-keyboard-first) |
 | `src/features/` | Feature modules (depend on the application layer only) |
 | `src/sync/` | Sync engine (critical path: `.claude/rules/sync-send.md`) |
-| `src/store/` | `LocalStore` and the query/state layer |
+| `src/store/` | `LocalStore` (ADR-0002, P6.01): `localStore.ts` (encrypted cache of one profile), `migrations.ts` (§9.5 schema), `crypto.ts` (row sealing, hashed FTS tokens), `searchText.ts` (TR/CJK tokenizer), `profile.ts`, `keyStore.ts`, `worker.ts` + `host.ts` (store Worker) and `client.ts` (main-thread handle); the query/state layer comes later |
 | `src/reader/` | HTML reader (critical path: `.claude/rules/mime-reader.md`) |
 | `src/composer/` | Composer |
 | `src/platform/` | `PlatformAdapter` per surface |

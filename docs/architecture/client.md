@@ -1,6 +1,6 @@
 # Client architecture — one codebase, six surfaces
 
-> Last updated: 2026-12-09 — P4.11
+> Last updated: 2026-12-09 — P6.01
 > Source: blueprint §6.1–§6.6 · Owner of: ToWhom's single TypeScript/React client, its shells, surface matrix, client rules, local storage/offline, HTML mail rendering and notifications.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model (client SQLite schema)](data-model.md) · [threat model](../security/threat-model.md) · [performance budget](../benchmarks/performance-budget.md)
@@ -77,6 +77,7 @@ ADR: [ADR-0002 Local store: SQLite WASM/OPFS, FTS tokenizer, encryption per surf
 - Bodies and attachments are encrypted at rest with a key held in the surface's secret storage. On web this protects against casual disk access, not against a compromised browser profile; the UI says so. The FTS index holds only keyed hashes of tokens and the Turkish/CJK tokenizer runs in TypeScript on every surface (decided from gate G-02 in ADR-0002).
 - Changing the server address creates a separate encrypted local profile namespaced by backend instance ID. Data from one instance is never sent to another.
 - Sign-out default: delete the local cache. "Keep locked offline archive" is a separate explicit option.
+- **Implementation (P6.01):** `apps/client/src/store/` — `LocalStore` (`localStore.ts`) runs in the store Worker (`worker.ts`, opfs-sahpool VFS) behind a request/response protocol (`host.ts` ↔ `client.ts`); one database file and one key pair per profile (`profile.ts`: opaque `p-<hash>` of instance + organization; a database bound to another profile is refused); migrations in `PRAGMA user_version`, one transaction per step, a newer database is refused and rebuilt (`migrations.ts`). Purge = one transaction, then crypto-erase by key rotation; lost or mismatched keys wipe the cache on open. "Public computer" = in-memory database + memory keys. The Electron/mobile key wraps plug in behind `KeyStore` (`keyStore.ts`) in P6.08/P6.09.
 
 <sub>Blueprint §6.4</sub>
 

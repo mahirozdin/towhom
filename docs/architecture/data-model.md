@@ -1,6 +1,6 @@
 # Data model and retention
 
-> Last updated: 2026-12-09 — P5.15
+> Last updated: 2026-12-09 — P6.01
 > Source: blueprint §9.1–§9.5 · Owner of: what data lives where (provider/backend/client), retention defaults, the tenancy model, the PostgreSQL logical schema and the client SQLite schema
 
 Related decisions: [ADR-0005 server-side sync, no body persistence, credential vault](../adr/0005-server-side-sync-and-credential-vault.md) ·
@@ -282,7 +282,8 @@ No plaintext full-text index on the backend.
 
 Tables: `accounts`, `folders`, `messages`, `message_locations`, `threads`, `participants`, `body_cache`, `attachment_cache`, `classifications`, `smart_boxes`, `user_overrides`, `sync_cursors`, `pending_actions`, `local_drafts`, `settings`, `fts_messages`.
 
-- Everything is namespaced by backend instance ID and organization.
+- Everything is namespaced by backend instance ID and organization: one SQLite file per local profile.
+- Columns that can carry mail content (envelope, participant address, body, attachment, folder name, smart box definition, override value, draft, pending-action payload, setting value) are AES-GCM blobs bound to their table and row; IDs, times, flags, sizes and revisions stay plain. `fts_messages` is contentless and indexes keyed token hashes only (ADR-0002). Source of truth: [`apps/client/src/store/migrations.ts`](../../apps/client/src/store/migrations.ts) (P6.01).
 - Purge is transactional; secure deletion on SSDs is not guaranteed, so crypto-erase by key rotation is used.
 
 The local store engine, encryption per surface and FTS tokenizer are decided in [ADR-0002](../adr/0002-local-store.md) (gate G-02, [implementation-plan.md](../reference/implementation-plan.md)); client storage behaviour is in [client.md](client.md).

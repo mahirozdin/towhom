@@ -1,0 +1,176 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Client SQLite schema (blueprint §9.5, docs/architecture/data-model.md#client-sqlite-schema) and its migrations.
+// One database file per local profile (instance + organization, profile.ts). Every text column that can carry mail
+// content is an encrypted blob (crypto.ts); only IDs, times, flags, sizes and revisions stay plain so lists can sort
+// and count without decrypting. `fts_messages` is contentless and holds keyed token hashes only.
+// The version lives in PRAGMA user_version; each migration runs in its own transaction.
+import { transaction, type SqlDb } from './sql';
+
+export interface Migration {
+  version: number;
+  name: string;
+  sql: string;
+}
+
+export const MIGRATIONS: readonly Migration[] = [
+  {
+    version: 1,
+    name: 'client schema §9.5',
+    sql: `
+CREATE TABLE settings (k TEXT PRIMARY KEY, v BLOB NOT NULL) WITHOUT ROWID;
+CREATE TABLE accounts (
+  account_id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  protocol TEXT NOT NULL,
+  provider_preset TEXT NOT NULL,
+  connection_state TEXT NOT NULL,
+  revision INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE TABLE folders (
+  folder_id TEXT PRIMARY KEY,
+  account_id TEXT NOT NULL REFERENCES accounts (account_id) ON DELETE CASCADE,
+  role TEXT,
+  name BLOB NOT NULL,
+  revision INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE INDEX folders_account_idx ON folders (account_id);
+CREATE TABLE threads (
+  thread_id TEXT PRIMARY KEY,
+  account_id TEXT NOT NULL REFERENCES accounts (account_id) ON DELETE CASCADE,
+  last_received_at TEXT NOT NULL
+) WITHOUT ROWID;
+CREATE TABLE messages (
+  id INTEGER PRIMARY KEY,
+  message_id TEXT NOT NULL UNIQUE,
+  account_id TEXT NOT NULL REFERENCES accounts (account_id) ON DELETE CASCADE,
+  thread_id TEXT NOT NULL,
+  received_at TEXT NOT NULL,
+  seen INTEGER NOT NULL,
+  flagged INTEGER NOT NULL,
+  answered INTEGER NOT NULL,
+  draft INTEGER NOT NULL,
+  size INTEGER NOT NULL,
+  revision INTEGER NOT NULL,
+  envelope BLOB
+);
+CREATE INDEX messages_account_received_idx ON messages (account_id, received_at DESC, message_id DESC);
+CREATE INDEX messages_thread_idx ON messages (thread_id, received_at);
+CREATE TABLE message_locations (
+  message INTEGER NOT NULL REFERENCES messages (id) ON DELETE CASCADE,
+  folder_id TEXT NOT NULL REFERENCES folders (folder_id) ON DELETE CASCADE,
+  PRIMARY KEY (folder_id, message)
+) WITHOUT ROWID;
+CREATE INDEX message_locations_message_idx ON message_locations (message);
+CREATE TABLE participants (
+  id INTEGER PRIMARY KEY,
+  message INTEGER NOT NULL REFERENCES messages (id) ON DELETE CASCADE,
+  role TEXT NOT NULL,
+  address BLOB NOT NULL
+);
+CREATE INDEX participants_message_idx ON participants (message);
+CREATE TABLE body_cache (
+  message INTEGER PRIMARY KEY REFERENCES messages (id) ON DELETE CASCADE,
+  body BLOB NOT NULL,
+  bytes INTEGER NOT NULL,
+  fetched_at TEXT NOT NULL
+);
+CREATE TABLE attachment_cache (
+  id INTEGER PRIMARY KEY,
+  message INTEGER NOT NULL REFERENCES messages (id) ON DELETE CASCADE,
+  part_id TEXT NOT NULL,
+  content BLOB NOT NULL,
+  bytes INTEGER NOT NULL,
+  fetched_at TEXT NOT NULL,
+  UNIQUE (message, part_id)
+);
+CREATE TABLE classifications (
+  message INTEGER PRIMARY KEY REFERENCES messages (id) ON DELETE CASCADE,
+  decision TEXT NOT NULL,
+  score REAL NOT NULL,
+  model_version TEXT NOT NULL,
+  revision INTEGER NOT NULL
+);
+CREATE TABLE smart_boxes (
+  box_id TEXT PRIMARY KEY,
+  definition BLOB NOT NULL,
+  revision INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE TABLE user_overrides (
+  override_id TEXT PRIMARY KEY,
+  message INTEGER REFERENCES messages (id) ON DELETE CASCADE,
+  kind TEXT NOT NULL,
+  value BLOB NOT NULL,
+  revision INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE TABLE sync_cursors (
+  account_id TEXT PRIMARY KEY REFERENCES accounts (account_id) ON DELETE CASCADE,
+  cursor TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+) WITHOUT ROWID;
+CREATE TABLE pending_actions (
+  action_id TEXT PRIMARY KEY,
+  account_id TEXT NOT NULL REFERENCES accounts (account_id) ON DELETE CASCADE,
+  seq INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  state TEXT NOT NULL,
+  payload BLOB NOT NULL,
+  created_at TEXT NOT NULL,
+  UNIQUE (account_id, seq)
+) WITHOUT ROWID;
+CREATE TABLE local_drafts (
+  draft_id TEXT PRIMARY KEY,
+  account_id TEXT NOT NULL REFERENCES accounts (account_id) ON DELETE CASCADE,
+  content BLOB NOT NULL,
+  updated_at TEXT NOT NULL
+) WITHOUT ROWID;
+CREATE VIRTUAL TABLE fts_messages USING fts5(
+  sender, subject, body,
+  content='', contentless_delete=1,
+  tokenize='unicode61 remove_diacritics 0'
+);`,
+  },
+];
+
+/** Every table of the client schema, in an order that deletes children before parents. */
+export const DATA_TABLES = [
+  'fts_messages', 'body_cache', 'attachment_cache', 'classifications', 'user_overrides', 'participants',
+  'message_locations', 'messages', 'threads', 'pending_actions', 'local_drafts', 'sync_cursors', 'smart_boxes',
+  'folders', 'accounts', 'settings',
+] as const;
+
+export class StoreSchemaTooNewError extends Error {
+  constructor(readonly found: number, readonly supported: number) {
+    super(`local store schema v${found} is newer than this build supports (v${supported})`);
+    this.name = 'StoreSchemaTooNewError';
+  }
+}
+
+export function schemaVersion(db: SqlDb): number {
+  return Number(db.selectValue('PRAGMA user_version') ?? 0);
+}
+
+function checkOrder(list: readonly Migration[]): void {
+  list.forEach((m, i) => {
+    if (m.version !== i + 1) throw new Error(`migration list is not contiguous at index ${i} (v${m.version})`);
+  });
+}
+
+/**
+ * Brings `db` to the newest version in `list`. Each step runs with its version bump in one transaction, so a failing
+ * step leaves the database at the previous version. A database newer than the build is refused (the caller rebuilds
+ * the cache from the backend: it is always rebuildable).
+ */
+export function migrate(db: SqlDb, list: readonly Migration[] = MIGRATIONS): { from: number; to: number } {
+  checkOrder(list);
+  db.exec('PRAGMA foreign_keys = ON');
+  const from = schemaVersion(db);
+  const latest = list.length;
+  if (from > latest) throw new StoreSchemaTooNewError(from, latest);
+  for (const m of list.slice(from)) {
+    transaction(db, () => {
+      db.exec(m.sql);
+      db.exec(`PRAGMA user_version = ${m.version}`);
+    });
+  }
+  return { from, to: latest };
+}

@@ -1,0 +1,493 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// LocalStore (ADR-0002, blueprint §6.4/§9.5): the client's encrypted, rebuildable cache of one local profile
+// (backend instance + organization). It runs inside the store Worker (worker.ts) on SQLite WASM + OPFS; the
+// "public computer" mode and the unit tests run the same class on an in-memory database. Feature code never sees
+// SQL: it reaches this class through the query/state layer and the Worker protocol (client.ts).
+//
+// Rules this class owns:
+//   - mail text (envelope, participants, body, attachments, folder names, drafts, action payloads) is sealed per
+//     row (crypto.ts); search goes through keyed token hashes in the contentless `fts_messages`;
+//   - one database + one key pair per profile; a database bound to another profile is refused;
+//   - purge is one transaction, followed by crypto-erase (the key pair is dropped and, unless the profile is being
+//     signed out, replaced); a store whose keys are gone or do not match is wiped on open, never half-read;
+//   - sign-out deletes the cache by default; "keep locked offline archive" keeps file and keys.
+import type { AccountSummary, FolderMeta, MessageFlags, MessageMeta } from '../generated/api';
+import { generateLocalKeys, seal, sealJson, TokenHasher, unseal, unsealJson, type LocalKeys } from './crypto';
+import type { KeyStore } from './keyStore';
+import { DATA_TABLES, migrate } from './migrations';
+import { profileKey, type LocalProfile } from './profile';
+import { queryTokenGroups, phraseMatch } from './searchText';
+import { asBytes, run, transaction, type SqlDb, type SqlValue } from './sql';
+
+export interface MessageEnvelope {
+  sender: string;
+  subject: string;
+  snippet: string;
+}
+
+export interface Participant {
+  role: 'from' | 'to' | 'cc' | 'bcc' | 'reply_to';
+  address: string;
+}
+
+export interface StoredMessage {
+  messageId: string;
+  accountId: string;
+  threadId: string;
+  receivedAt: string;
+  flags: MessageFlags;
+  size: number;
+  revision: number;
+  folderIds: string[];
+  envelope: MessageEnvelope | null;
+}
+
+export interface StoredFolder {
+  folderId: string;
+  accountId: string;
+  name: string;
+  role: string | null;
+  revision: number;
+}
+
+export interface ListQuery {
+  accountId: string;
+  folderId?: string;
+  limit?: number;
+  /** Keyset cursor: return messages strictly older than this one (newest first). */
+  before?: { receivedAt: string; messageId: string };
+}
+
+export type SignOutMode = 'delete' | 'keep_locked_archive';
+
+export class ProfileMismatchError extends Error {
+  constructor() {
+    super('local store: this database belongs to another local profile');
+    this.name = 'ProfileMismatchError';
+  }
+}
+
+export class StoreClosedError extends Error {
+  constructor() {
+    super('local store: closed');
+    this.name = 'StoreClosedError';
+  }
+}
+
+export interface OpenOptions {
+  db: SqlDb;
+  profile: LocalProfile;
+  keyStore: KeyStore;
+}
+
+/** What `open` had to do with the existing cache (surfaced to the UI as "rebuilding from the server"). */
+export type OpenOutcome = 'fresh' | 'reused' | 'wiped_keys_missing' | 'wiped_keys_mismatch';
+
+const PROFILE_KEY = '_profile';
+const CANARY_KEY = '_canary';
+const CANARY = 'towhom-local-canary-v1';
+export const DEFAULT_PAGE = 50;
+const MAX_PAGE = 500;
+
+const te = new TextEncoder();
+const td = new TextDecoder();
+const flag = (b: boolean) => (b ? 1 : 0);
+
+export class LocalStore {
+  private keys: LocalKeys;
+  private hasher: TokenHasher;
+  private closed = false;
+  private queue: Promise<unknown> = Promise.resolve();
+
+  private constructor(
+    private readonly db: SqlDb,
+    readonly profile: string,
+    private readonly keyStore: KeyStore,
+    keys: LocalKeys,
+    readonly outcome: OpenOutcome,
+  ) {
+    this.keys = keys;
+    this.hasher = new TokenHasher(keys.mac);
+  }
+
+  /** Opens (migrating, binding and unlocking) the store of `profile` on `db`. */
+  static async open({ db, profile, keyStore }: OpenOptions): Promise<LocalStore> {
+    const key = await profileKey(profile);
+    db.exec('PRAGMA secure_delete = ON');
+    migrate(db);
+    const bound = readSetting(db, PROFILE_KEY);
+    if (bound !== null && td.decode(bound) !== key) throw new ProfileMismatchError();
+    if (bound === null) writeSetting(db, PROFILE_KEY, te.encode(key));
+
+    const canary = readSetting(db, CANARY_KEY);
+    let keys = await keyStore.load(key);
+    let outcome: OpenOutcome = canary ? 'reused' : 'fresh';
+    if (canary && !keys) outcome = 'wiped_keys_missing';
+    if (canary && keys && !(await canaryOk(keys, canary))) outcome = 'wiped_keys_mismatch';
+    if (outcome === 'wiped_keys_missing' || outcome === 'wiped_keys_mismatch') {
+      wipeRows(db, key);
+      if (keys) await keyStore.drop(key);
+      keys = null;
+    }
+    if (!keys) {
+      keys = await generateLocalKeys();
+      await keyStore.save(key, keys);
+    }
+    if (outcome !== 'reused') writeSetting(db, CANARY_KEY, await seal(keys, `settings:${CANARY_KEY}`, CANARY));
+    return new LocalStore(db, key, keyStore, keys, outcome);
+  }
+
+  /** Operations run one at a time: each async step (crypto) and its synchronous write never interleave. */
+  private serial<T>(fn: () => Promise<T> | T): Promise<T> {
+    const next = this.queue.then(() => {
+      if (this.closed) throw new StoreClosedError();
+      return fn();
+    });
+    this.queue = next.catch(() => undefined);
+    return next;
+  }
+
+  upsertAccount(a: AccountSummary): Promise<void> {
+    return this.serial(() => {
+      run(this.db, `INSERT INTO accounts (account_id, kind, protocol, provider_preset, connection_state, revision)
+        VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT (account_id) DO UPDATE SET kind = excluded.kind, protocol = excluded.protocol,
+          provider_preset = excluded.provider_preset, connection_state = excluded.connection_state, revision = excluded.revision
+        WHERE excluded.revision >= accounts.revision`,
+      [a.account_id, a.kind, a.protocol, a.provider_preset, a.connection_state, a.revision]);
+    });
+  }
+
+  upsertFolders(accountId: string, folders: FolderMeta[]): Promise<void> {
+    return this.serial(async () => {
+      const sealed = await Promise.all(folders.map(async (f) => [f, await seal(this.keys, `folders:${f.folder_id}`, f.name)] as const));
+      transaction(this.db, () => {
+        for (const [f, name] of sealed) {
+          run(this.db, `INSERT INTO folders (folder_id, account_id, role, name, revision) VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT (folder_id) DO UPDATE SET role = excluded.role, name = excluded.name, revision = excluded.revision
+            WHERE excluded.revision >= folders.revision AND folders.account_id = excluded.account_id`,
+          [f.folder_id, accountId, f.role ?? null, name, f.revision]);
+        }
+      });
+    });
+  }
+
+  listFolders(accountId: string): Promise<StoredFolder[]> {
+    return this.serial(async () => {
+      const rows = this.db.selectArrays(
+        'SELECT folder_id, role, name, revision FROM folders WHERE account_id = ? ORDER BY folder_id', [accountId]);
+      return Promise.all(rows.map(async ([id, role, name, revision]) => ({
+        folderId: String(id),
+        accountId,
+        role: role === null ? null : String(role),
+        name: await unseal(this.keys, `folders:${String(id)}`, asBytes(name) ?? new Uint8Array()),
+        revision: Number(revision),
+      })));
+    });
+  }
+
+  /**
+   * Applies message metadata (snapshot or change page). A row with a lower revision than the stored one is ignored;
+   * the stored envelope and body stay. Folder locations are replaced with the given set.
+   */
+  upsertMessages(accountId: string, messages: MessageMeta[]): Promise<void> {
+    return this.serial(() => {
+      transaction(this.db, () => {
+        for (const m of messages) {
+          const cur = this.db.selectArrays('SELECT id, revision, account_id FROM messages WHERE message_id = ?', [m.message_id])[0];
+          if (cur && (Number(cur[1]) > m.revision || String(cur[2]) !== accountId)) continue;
+          const vals: SqlValue[] = [m.thread_id, m.received_at, flag(m.flags.seen), flag(m.flags.flagged),
+            flag(m.flags.answered), flag(m.flags.draft), m.size, m.revision];
+          let id: number;
+          if (cur) {
+            id = Number(cur[0]);
+            run(this.db, `UPDATE messages SET thread_id = ?, received_at = ?, seen = ?, flagged = ?, answered = ?, draft = ?,
+              size = ?, revision = ? WHERE id = ?`, [...vals, id]);
+          } else {
+            run(this.db, `INSERT INTO messages (message_id, account_id, thread_id, received_at, seen, flagged, answered, draft,
+              size, revision) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [m.message_id, accountId, ...vals]);
+            id = Number(this.db.selectValue('SELECT last_insert_rowid()'));
+          }
+          run(this.db, 'DELETE FROM message_locations WHERE message = ?', [id]);
+          for (const f of m.folder_ids) {
+            run(this.db, `INSERT INTO message_locations (message, folder_id)
+              SELECT ?, folder_id FROM folders WHERE folder_id = ? AND account_id = ?`, [id, f, accountId]);
+          }
+          run(this.db, `INSERT INTO threads (thread_id, account_id, last_received_at) VALUES (?, ?, ?)
+            ON CONFLICT (thread_id) DO UPDATE SET last_received_at = max(threads.last_received_at, excluded.last_received_at)`,
+          [m.thread_id, accountId, m.received_at]);
+        }
+      });
+    });
+  }
+
+  removeMessages(messageIds: string[]): Promise<void> {
+    return this.serial(() => {
+      transaction(this.db, () => {
+        for (const mid of messageIds) {
+          const id = this.rowId(mid);
+          if (id === null) continue;
+          run(this.db, 'DELETE FROM fts_messages WHERE rowid = ?', [id]);
+          run(this.db, 'DELETE FROM messages WHERE id = ?', [id]);
+        }
+      });
+    });
+  }
+
+  /** Stores the decrypted-on-read envelope and participants of a cached message and indexes them for search. */
+  putEnvelope(messageId: string, envelope: MessageEnvelope, participants: Participant[] = []): Promise<void> {
+    return this.serial(async () => {
+      const id = this.requireRow(messageId);
+      const env = await sealJson(this.keys, `messages:${messageId}`, envelope);
+      const parts = await Promise.all(participants.map((p, i) =>
+        sealJson(this.keys, `participants:${messageId}:${i}`, p).then((blob) => [p.role, blob] as const)));
+      const body = await this.readBody(id, messageId);
+      const fts = await this.ftsColumns(envelope, body);
+      transaction(this.db, () => {
+        run(this.db, 'UPDATE messages SET envelope = ? WHERE id = ?', [env, id]);
+        run(this.db, 'DELETE FROM participants WHERE message = ?', [id]);
+        parts.forEach(([role, blob]) => run(this.db, 'INSERT INTO participants (message, role, address) VALUES (?, ?, ?)', [id, role, blob]));
+        this.writeFts(id, fts);
+      });
+    });
+  }
+
+  /** Caches a message body (plain text for search and offline reading); re-indexes the message. */
+  putBody(messageId: string, text: string, fetchedAt: string): Promise<void> {
+    return this.serial(async () => {
+      const id = this.requireRow(messageId);
+      const blob = await seal(this.keys, `body_cache:${messageId}`, text);
+      const fts = await this.ftsColumns(await this.readEnvelope(id, messageId), text);
+      transaction(this.db, () => {
+        run(this.db, `INSERT INTO body_cache (message, body, bytes, fetched_at) VALUES (?, ?, ?, ?)
+          ON CONFLICT (message) DO UPDATE SET body = excluded.body, bytes = excluded.bytes, fetched_at = excluded.fetched_at`,
+        [id, blob, te.encode(text).length, fetchedAt]);
+        this.writeFts(id, fts);
+      });
+    });
+  }
+
+  getBody(messageId: string): Promise<string | null> {
+    return this.serial(async () => {
+      const id = this.rowId(messageId);
+      return id === null ? null : this.readBody(id, messageId);
+    });
+  }
+
+  getParticipants(messageId: string): Promise<Participant[]> {
+    return this.serial(async () => {
+      const id = this.rowId(messageId);
+      if (id === null) return [];
+      const rows = this.db.selectArrays('SELECT address FROM participants WHERE message = ? ORDER BY id', [id]);
+      return Promise.all(rows.map(([blob], i) =>
+        unsealJson<Participant>(this.keys, `participants:${messageId}:${i}`, asBytes(blob) ?? new Uint8Array())));
+    });
+  }
+
+  /** A page of an account (optionally one folder), newest first, decrypted. */
+  listMessages(q: ListQuery): Promise<StoredMessage[]> {
+    return this.serial(async () => {
+      const limit = Math.min(Math.max(1, Math.floor(q.limit ?? DEFAULT_PAGE)), MAX_PAGE);
+      const where = ['m.account_id = ?'];
+      const bind: SqlValue[] = [q.accountId];
+      if (q.folderId !== undefined) {
+        where.push('EXISTS (SELECT 1 FROM message_locations l WHERE l.message = m.id AND l.folder_id = ?)');
+        bind.push(q.folderId);
+      }
+      if (q.before) {
+        where.push('(m.received_at < ? OR (m.received_at = ? AND m.message_id < ?))');
+        bind.push(q.before.receivedAt, q.before.receivedAt, q.before.messageId);
+      }
+      const rows = this.db.selectArrays(`SELECT ${MSG_COLS} FROM messages m WHERE ${where.join(' AND ')}
+        ORDER BY m.received_at DESC, m.message_id DESC LIMIT ?`, [...bind, limit]);
+      return Promise.all(rows.map((r) => this.toMessage(r)));
+    });
+  }
+
+  getMessage(messageId: string): Promise<StoredMessage | null> {
+    return this.serial(async () => {
+      const r = this.db.selectArrays(`SELECT ${MSG_COLS} FROM messages m WHERE m.message_id = ?`, [messageId])[0];
+      return r ? this.toMessage(r) : null;
+    });
+  }
+
+  /** Local full-text search (ADR-0002 tokenizer, hashed index): best matches first, decrypted. */
+  search(query: string, opts: { accountId?: string; limit?: number } = {}): Promise<StoredMessage[]> {
+    return this.serial(async () => {
+      const groups = queryTokenGroups(query);
+      if (groups.length === 0) return [];
+      const match = phraseMatch(await Promise.all(groups.map((g) => this.hasher.many(g))));
+      if (match === null) return [];
+      const limit = Math.min(Math.max(1, Math.floor(opts.limit ?? DEFAULT_PAGE)), MAX_PAGE);
+      const acct = opts.accountId === undefined ? '' : 'AND m.account_id = ?';
+      const bind: SqlValue[] = opts.accountId === undefined ? [match, limit] : [match, opts.accountId, limit];
+      const rows = this.db.selectArrays(`SELECT ${MSG_COLS} FROM fts_messages f JOIN messages m ON m.id = f.rowid
+        WHERE fts_messages MATCH ? ${acct} ORDER BY f.rank LIMIT ?`, bind);
+      return Promise.all(rows.map((r) => this.toMessage(r)));
+    });
+  }
+
+  setCursor(accountId: string, cursor: string, updatedAt: string): Promise<void> {
+    return this.serial(() => {
+      run(this.db, `INSERT INTO sync_cursors (account_id, cursor, updated_at) VALUES (?, ?, ?)
+        ON CONFLICT (account_id) DO UPDATE SET cursor = excluded.cursor, updated_at = excluded.updated_at`, [accountId, cursor, updatedAt]);
+    });
+  }
+
+  getCursor(accountId: string): Promise<string | null> {
+    return this.serial(() => {
+      const v = this.db.selectValue('SELECT cursor FROM sync_cursors WHERE account_id = ?', [accountId]);
+      return typeof v === 'string' ? v : null;
+    });
+  }
+
+  /** User setting (sealed: settings can name accounts or folders). Keys starting with "_" are reserved. */
+  setSetting(k: string, value: unknown): Promise<void> {
+    return this.serial(async () => {
+      if (k.startsWith('_')) throw new Error('local store: reserved setting key');
+      writeSetting(this.db, k, await sealJson(this.keys, `settings:${k}`, value));
+    });
+  }
+
+  getSetting<T>(k: string): Promise<T | null> {
+    return this.serial(async () => {
+      const blob = readSetting(this.db, k);
+      return blob === null || k.startsWith('_') ? null : unsealJson<T>(this.keys, `settings:${k}`, blob);
+    });
+  }
+
+  /** Removes one account and everything under it (account removed, or narrowed to nothing) in one transaction. */
+  purgeAccount(accountId: string): Promise<void> {
+    return this.serial(() => {
+      transaction(this.db, () => {
+        run(this.db, 'DELETE FROM fts_messages WHERE rowid IN (SELECT id FROM messages WHERE account_id = ?)', [accountId]);
+        run(this.db, 'DELETE FROM messages WHERE account_id = ?', [accountId]);
+        run(this.db, 'DELETE FROM accounts WHERE account_id = ?', [accountId]);
+      });
+    });
+  }
+
+  /**
+   * Purges the whole cache: every row in one transaction, then crypto-erase by key rotation (the old pair is dropped,
+   * so a copy of the file taken earlier no longer decrypts), then VACUUM. The store stays open and empty.
+   */
+  purgeAll(): Promise<void> {
+    return this.serial(async () => {
+      const fresh = await generateLocalKeys();
+      wipeRows(this.db, this.profile);
+      await this.keyStore.drop(this.profile);
+      await this.keyStore.save(this.profile, fresh);
+      this.keys = fresh;
+      this.hasher = new TokenHasher(fresh.mac);
+      writeSetting(this.db, CANARY_KEY, await seal(fresh, `settings:${CANARY_KEY}`, CANARY));
+      this.db.exec('VACUUM');
+    });
+  }
+
+  /**
+   * Sign-out. `delete` (the default): purge every row and drop the keys (crypto-erase); the caller then deletes the
+   * file. `keep_locked_archive`: file and keys stay for the next sign-in of the same profile. The store is closed after.
+   */
+  signOut(mode: SignOutMode = 'delete'): Promise<void> {
+    return this.serial(async () => {
+      if (mode === 'delete') {
+        wipeRows(this.db, this.profile);
+        run(this.db, 'DELETE FROM settings');
+        await this.keyStore.drop(this.profile);
+        this.db.exec('VACUUM');
+      }
+      this.shut();
+    });
+  }
+
+  close(): Promise<void> {
+    return this.serial(() => this.shut());
+  }
+
+  private shut(): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.db.close();
+  }
+
+  private rowId(messageId: string): number | null {
+    const v = this.db.selectValue('SELECT id FROM messages WHERE message_id = ?', [messageId]);
+    return v === undefined || v === null ? null : Number(v);
+  }
+
+  private requireRow(messageId: string): number {
+    const id = this.rowId(messageId);
+    if (id === null) throw new Error('local store: unknown message');
+    return id;
+  }
+
+  private async readBody(id: number, messageId: string): Promise<string | null> {
+    const blob = asBytes(this.db.selectValue('SELECT body FROM body_cache WHERE message = ?', [id]));
+    return blob ? unseal(this.keys, `body_cache:${messageId}`, blob) : null;
+  }
+
+  private async readEnvelope(id: number, messageId: string): Promise<MessageEnvelope | null> {
+    const blob = asBytes(this.db.selectValue('SELECT envelope FROM messages WHERE id = ?', [id]));
+    return blob ? unsealJson<MessageEnvelope>(this.keys, `messages:${messageId}`, blob) : null;
+  }
+
+  private async ftsColumns(env: MessageEnvelope | null, body: string | null): Promise<[string, string, string]> {
+    return [
+      await this.hasher.column(env?.sender ?? ''),
+      await this.hasher.column(env?.subject ?? ''),
+      await this.hasher.column([env?.snippet ?? '', body ?? ''].join('\n')),
+    ];
+  }
+
+  private writeFts(id: number, [sender, subject, body]: [string, string, string]): void {
+    run(this.db, 'DELETE FROM fts_messages WHERE rowid = ?', [id]);
+    run(this.db, 'INSERT INTO fts_messages (rowid, sender, subject, body) VALUES (?, ?, ?, ?)', [id, sender, subject, body]);
+  }
+
+  private async toMessage(r: unknown[]): Promise<StoredMessage> {
+    const [id, mid, account, thread, received, seen, flagged, answered, draft, size, revision, env] = r;
+    const messageId = String(mid);
+    const blob = asBytes(env);
+    const folders = this.db.selectArrays('SELECT folder_id FROM message_locations WHERE message = ? ORDER BY folder_id', [Number(id)]);
+    return {
+      messageId,
+      accountId: String(account),
+      threadId: String(thread),
+      receivedAt: String(received),
+      flags: { seen: seen === 1, flagged: flagged === 1, answered: answered === 1, draft: draft === 1 },
+      size: Number(size),
+      revision: Number(revision),
+      folderIds: folders.map((f) => String(f[0])),
+      envelope: blob ? await unsealJson<MessageEnvelope>(this.keys, `messages:${messageId}`, blob) : null,
+    };
+  }
+}
+
+const MSG_COLS = 'm.id, m.message_id, m.account_id, m.thread_id, m.received_at, m.seen, m.flagged, m.answered, m.draft, m.size, m.revision, m.envelope';
+
+function readSetting(db: SqlDb, k: string): Uint8Array | null {
+  return asBytes(db.selectValue('SELECT v FROM settings WHERE k = ?', [k]));
+}
+
+function writeSetting(db: SqlDb, k: string, v: Uint8Array): void {
+  run(db, 'INSERT INTO settings (k, v) VALUES (?, ?) ON CONFLICT (k) DO UPDATE SET v = excluded.v', [k, v]);
+}
+
+async function canaryOk(keys: LocalKeys, blob: Uint8Array): Promise<boolean> {
+  try {
+    return (await unseal(keys, `settings:${CANARY_KEY}`, blob)) === CANARY;
+  } catch {
+    return false;
+  }
+}
+
+/** Deletes every cached row in one transaction; keeps only the profile binding. */
+function wipeRows(db: SqlDb, profile: string): void {
+  transaction(db, () => {
+    for (const t of DATA_TABLES) {
+      if (t === 'fts_messages') run(db, "INSERT INTO fts_messages (fts_messages) VALUES ('delete-all')");
+      else run(db, `DELETE FROM ${t}`);
+    }
+    writeSetting(db, PROFILE_KEY, te.encode(profile));
+  });
+}

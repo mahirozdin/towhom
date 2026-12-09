@@ -17,6 +17,9 @@ export default defineConfig({
   server: { proxy: apiProxy },
   preview: { proxy: apiProxy },
   build: { outDir: 'dist', sourcemap: true },
+  // The local store Worker (src/store/worker.ts, ADR-0002) is an ES module worker; sqlite-wasm locates its .wasm itself.
+  worker: { format: 'es' },
+  optimizeDeps: { exclude: ['@sqlite.org/sqlite-wasm'] },
   test: {
     include: ['tests/**/*.test.{ts,tsx}', 'src/**/*.test.{ts,tsx}'],
     environment: 'node',
