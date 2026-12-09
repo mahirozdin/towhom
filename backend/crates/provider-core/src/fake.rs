@@ -7,8 +7,9 @@
 //! * Accounts are registered with their organization ([`FakeAccount`]); every call checks the
 //!   organization, the account and the key's account, and answers `not_found` otherwise.
 //! * Mail arrives through [`FakeProvider::deliver`] / [`FakeProvider::vanish`], which append to a
-//!   per-account change log. `bootstrap` pages over messages in arrival order and ends with a delta
-//!   cursor taken before its first page; `changes` reads the log from a cursor.
+//!   per-account change log. `bootstrap` pages over messages newest arrival first (the §8.2 order:
+//!   the first page is the newest mail) and ends with a delta cursor taken before its first page;
+//!   `changes` reads the log from a cursor.
 //! * [`FakeProvider::invalidate_cursors`] makes every earlier cursor and page token `cursor_invalid`
 //!   (the UIDVALIDITY change / `cannotCalculateChanges` case).
 //! * Commands are desired state; an IMAP move re-keys the message (new folder, next UID, as with
@@ -145,7 +146,7 @@ struct AccountState {
     epoch: u64,
     next_seq: u64,
     max_uid: u32,
-    /// Messages by arrival sequence (the snapshot and search order).
+    /// Messages by arrival sequence (snapshot pages run newest first, search oldest first).
     messages: BTreeMap<u64, Stored>,
     log: Vec<RemoteChange>,
     submissions: BTreeMap<OperationId, ProviderKey>,
@@ -345,27 +346,30 @@ impl FakeProvider {
         page: Option<OpaqueCursor>,
     ) -> Result<SnapshotPage> {
         self.call(account, Op::Bootstrap, |s, size| {
-            let (after, logpos) = match &page {
-                None => (0, s.log.len() as u64),
+            // Newest arrival first: the first page is the newest mail, each token names the oldest
+            // arrival already returned, so mail arriving meanwhile is never paged (it is replayed).
+            let (before, logpos) = match &page {
+                None => (u64::MAX, s.log.len() as u64),
                 Some(t) => {
-                    let [epoch, after, logpos] =
+                    let [epoch, before, logpos] =
                         parse_token::<3>(t, "fake-snap", s.config.account).ok_or_else(invalid)?;
                     if epoch != s.epoch || logpos > s.log.len() as u64 {
                         return Err(invalid());
                     }
-                    (after, logpos)
+                    (before, logpos)
                 }
             };
-            let mut rest = s.messages.range(after + 1..);
-            let messages: Vec<_> = rest
+            let mut rest = s.messages.range(..before).rev();
+            let taken: Vec<(u64, RemoteMessage)> = rest
                 .by_ref()
                 .take(size)
-                .map(|(_, m)| m.meta.clone())
+                .map(|(seq, m)| (*seq, m.meta.clone()))
                 .collect();
-            let last = s.messages.range(after + 1..).nth(size.saturating_sub(1));
             let more = rest.next().is_some();
-            Ok(match (more, last) {
-                (true, Some((seq, _))) => SnapshotPage {
+            let oldest = taken.last().map(|(seq, _)| *seq);
+            let messages = taken.into_iter().map(|(_, m)| m).collect();
+            Ok(match (more, oldest) {
+                (true, Some(seq)) => SnapshotPage {
                     messages,
                     next_page: Some(cursor(format!(
                         "fake-snap:{}:{}:{seq}:{logpos}",

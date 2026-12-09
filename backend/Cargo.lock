@@ -1479,6 +1479,10 @@ dependencies = [
 [[package]]
 name = "provider-sync"
 version = "0.0.0"
+dependencies = [
+ "domain",
+ "provider-core",
+]
 
 [[package]]
 name = "quote"

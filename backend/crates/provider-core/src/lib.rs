@@ -396,7 +396,9 @@ pub trait ProviderAdapter {
         account: &AccountRef,
     ) -> impl Future<Output = Result<Capabilities>> + Send;
 
-    /// One page of a full snapshot; `page` is the previous page's `next_page`.
+    /// One page of a full snapshot; `page` is the previous page's `next_page`. Pages run newest
+    /// first (blueprint §8.2: the first page is the newest mail, so the inbox is usable before the
+    /// full history), and a page token keeps the snapshot's watermark.
     fn bootstrap(
         &self,
         account: &AccountRef,

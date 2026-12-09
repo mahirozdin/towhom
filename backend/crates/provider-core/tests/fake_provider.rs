@@ -300,6 +300,15 @@ fn bootstrap_is_paged_deterministic_and_replays_mail_that_arrives_meanwhile() {
     let p = provider();
     let first = run(p.bootstrap(&a_ref(), None)).expect("page 1");
     assert_eq!(first.messages.len(), 2, "page size 2");
+    assert_eq!(
+        first
+            .messages
+            .iter()
+            .map(|m| m.key.clone())
+            .collect::<Vec<_>>(),
+        vec![imap_key(5), imap_key(4)],
+        "newest arrival first (blueprint §8.2)"
+    );
     assert!(first.delta_cursor.is_none());
     let again = run(p.bootstrap(&a_ref(), None)).expect("page 1 again");
     assert_eq!(first, again, "same state, same page");

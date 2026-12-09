@@ -1,6 +1,6 @@
 # Provider integrations (IMAP/SMTP and JMAP)
 
-> Last updated: 2026-12-09 — P8.02
+> Last updated: 2026-12-09 — P8.06
 > Source: blueprint §7.1–§7.6 · Owner of: the canonical `ProviderAdapter` contract, provider presets, provider authentication reality, the Google Workspace path, and the IMAP + SMTP and JMAP adapters, and MIME parse/canonicalization, the server HTML pass and text extraction.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model](data-model.md) · [threat model](../security/threat-model.md)
@@ -32,7 +32,7 @@ commands are desired state (`applied: false` on replay) and an IMAP move returns
 operation key (same key, other draft → `conflict`). Payloads and search text are redacted in `Debug` (I-06).
 
 **Fake provider** ([`fake.rs`](../../backend/crates/provider-core/src/fake.rs), blueprint §15.2): deterministic in-memory
-adapter (no clock, randomness or I/O) for tests and development without real mail. Mail arrives via `deliver`/`vanish`;
+adapter (no clock, randomness or I/O) for tests and development without real mail. Mail arrives via `deliver`/`vanish`; bootstrap pages run newest arrival first (the §8.2 order every adapter follows, P8.06);
 `invalidate_cursors` makes old cursors `cursor_invalid`; `script(account, op, failure)` injects failures that fire once, in
 order, per account and operation, with optional `Retry-After`, before the effect (state untouched) or after it (the
 `ambiguous_submission` case: sent, reply lost; the retry with the same key never sends twice). Tests:

@@ -1,6 +1,6 @@
 # Sync and message operations
 
-> Last updated: 2026-12-09 — P6.10
+> Last updated: 2026-12-09 — P8.06
 > Source: blueprint §8.1–§8.6 · Owner of: the two sync planes, initial and delta sync, jobs/idempotency, offline commands and conflicts, sending/scheduled send/snooze, local cache/search/threading/attachments
 
 Related decisions: [ADR-0006 canonical IDs, threading, draft and sync protocol](../adr/0006-canonical-ids-threading-sync-protocol.md) ·
@@ -51,6 +51,19 @@ sequenceDiagram
 - Changes arriving during the snapshot are replayed after the watermark. Interrupted bootstrap resumes from a checkpoint and is duplicate-safe. A client older than the tombstone retention window receives `reset_required` and takes a fresh snapshot (retention windows: [data-model.md](data-model.md#retention-defaults)).
 
 Acceptance: E05 (first sync + incoming race) in [acceptance-matrix.md](../quality/acceptance-matrix.md).
+
+### Initial-sync engine (P8.06)
+
+[`provider-sync`](../../backend/crates/provider-sync/src/engine.rs) (`InitialSync`) runs the provider → backend bootstrap of one account over any `ProviderAdapter`; each `step` reads one provider page and commits it together with the next checkpoint.
+
+- **Checkpoint:** `{generation, stage}` with stage `Snapshot {next_page, rows}` → `Replay {cursor}` → `Live {cursor}` ([`store.rs`](../../backend/crates/provider-sync/src/store.rs)). Provider tokens and cursors live only here (I-03).
+- **Watermark and order:** `bootstrap` pages run newest first; the provider's page token keeps the watermark, and the last page hands over the delta cursor taken before the first page. The first committed page makes the inbox usable (`inbox_ready`) before the full history or any classification.
+- **Replay:** `changes` from the watermark apply whatever arrived, changed or vanished during the snapshot (duplicates are idempotent). `Live` = the last page had nothing more waiting; delta sync proper is P8.07.
+- **Scoped bodies:** after a snapshot page is committed, only the generation's newest `prefetch_bodies` messages (default 50) are fetched and handed to a `BodySink` in memory; a failed fetch is counted and skipped, never blocking metadata. The store never receives a body (I-06).
+- **Duplicate-safe resume:** the `SyncStore` port commits rows, events and checkpoint atomically and refuses a commit whose expected checkpoint moved (`conflict`) or whose lease is gone (`fenced`). After any error the job resumes with a fresh engine from the stored checkpoint; re-applied rows emit no event.
+- **Generations:** a refused page token or replay cursor (`cursor_invalid`) starts the next generation; its last page drops rows of older generations it no longer saw.
+- **Stores:** [`memory::MemoryStore`](../../backend/crates/provider-sync/src/memory.rs) is the reference store for tests and development (fault injection: before/after commit, lost lease). The PostgreSQL store (`messages` / `change_log` / `sync_states`, folder map from mailbox enumeration) is P8.07.
+- **Tests:** `backend/crates/provider-sync/tests/initial_sync.rs` — newest first, the E05 race (deterministic and with a concurrent writer thread), crash/fault resume with an event log equal to an uninterrupted run, generation restart, body scope, conflict/fence, tenant isolation, 40 random-history seeds.
 
 <sub>Blueprint §8.2</sub>
 
