@@ -475,7 +475,8 @@ async fn append_only_violations(pool: &PgPool) -> Result<Vec<String>, HarnessErr
 
 /// Role-separation lint (I-10, docs/architecture/data-model.md#role-separation): only [`crate::VAULT_ROLE`] (besides
 /// the owner) holds privileges on a vault table ([`crate::VAULT_TABLES`]), the vault role holds none on any other
-/// table, and neither the application nor the vault role is a superuser or bypasses row-level security.
+/// table, the operator role ([`crate::audit::OPERATOR_ROLE`], P5.15) holds none on any table (it reaches data only
+/// through the audited operator functions), and none of the three is a superuser or bypasses row-level security.
 async fn role_violations(pool: &PgPool) -> Result<Vec<String>, HarnessError> {
     let mut out = Vec::new();
     let grants = sqlx::query(
@@ -499,6 +500,10 @@ async fn role_violations(pool: &PgPool) -> Result<Vec<String>, HarnessError> {
                 "{table}: {grantee} holds {privileges}: only {} reaches the vault table (I-10)",
                 crate::VAULT_ROLE
             ));
+        } else if grantee == crate::audit::OPERATOR_ROLE {
+            out.push(format!(
+                "{table}: {grantee} holds {privileges}: the operator role reaches data only through audited functions"
+            ));
         } else if !vault_table && grantee == crate::VAULT_ROLE {
             out.push(format!(
                 "{table}: {grantee} holds {privileges}: the vault role reaches only the vault table (I-10)"
@@ -508,7 +513,7 @@ async fn role_violations(pool: &PgPool) -> Result<Vec<String>, HarnessError> {
     let roles = sqlx::query(
         "SELECT rolname::text, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = ANY($1) ORDER BY 1",
     )
-    .bind([crate::APP_ROLE, crate::VAULT_ROLE])
+    .bind([crate::APP_ROLE, crate::VAULT_ROLE, crate::audit::OPERATOR_ROLE])
     .fetch_all(pool)
     .await?;
     for row in roles {

@@ -1,6 +1,6 @@
 # Data model and retention
 
-> Last updated: 2026-12-09 — P5.13
+> Last updated: 2026-12-09 — P5.15
 > Source: blueprint §9.1–§9.5 · Owner of: what data lives where (provider/backend/client), retention defaults, the tenancy model, the PostgreSQL logical schema and the client SQLite schema
 
 Related decisions: [ADR-0005 server-side sync, no body persistence, credential vault](../adr/0005-server-side-sync-and-credential-vault.md) ·
@@ -245,6 +245,15 @@ Implemented by [`backend/migrations/20261209000006_change_feed.up.sql`](../../ba
 - **Reading and pruning:** `changes::changes_after` pages after a position up to the head read with the page; `prune_through` deletes up to a position and raises `floor_seq`. A position below the floor or beyond the head is `reset_required`.
 - **Wake-up:** each append runs `pg_notify('towhom_change_feed', '<organization>:<account>:<seq>')`, delivered on commit only.
 - `towhom_app` holds `SELECT, INSERT, UPDATE` on `change_feed_heads` (no `DELETE`: the account cascade removes it). Not yet: the tombstone-retention job that calls `prune_through`.
+
+### Audit trail and operator access
+
+Implemented by [`backend/migrations/20261209000008_audit_operator.up.sql`](../../backend/migrations/20261209000008_audit_operator.up.sql) and [`storage::audit`](../../backend/crates/storage/src/audit.rs) (P5.15, [ADR-0010](../adr/0010-tenancy-roles-policy-audit.md), [auth and access](../security/threat-model.md#auth-and-access)).
+
+- **Writer:** `audit::record` inserts one `audit_events` row in the caller's tenant transaction, so the event commits or rolls back with the action and RLS keeps it in the caller's organization (another tenant or no tenant → refused). Fields are the §9.3 set: actor (`user` / `agent` / `automation` / `system`, ID NULL only for system), action, target, outcome, policy version, approval, request ID, time; the ID is a UUIDv7 of the event time.
+- **Codes only (I-06):** `action` matches `[a-z][a-z0-9_.-]{0,127}`, `target_ref` is `<kind>:<uuid>`, `request_id` matches `[A-Za-z0-9._:-]{1,128}`; checked in Rust and by SQL checks, so no writer can put a subject, address or prompt in a row.
+- **Append-only:** trigger `towhom_append_only` rejects every `UPDATE` (owner included); `towhom_app` has `SELECT, INSERT` only, so it cannot update, delete or truncate. Retention purge is an owner-role `DELETE` (not yet built).
+- **Operator access:** support tooling logs in as a member of NOLOGIN `towhom_operator` (`audit::OPERATOR_ROLE`), which holds **no table privilege** (harness `role_violations` fails any) and may only execute `towhom_operator_account_health(operator, organization, ticket, now)`. That SECURITY DEFINER function (owner NOLOGIN `towhom_operator_access`: column-limited `SELECT` on organizations, users, mailbox_accounts, sync_states, job_dead_letters; `INSERT` on audit_events; `operator_access` policies) returns per account: preset, protocol, connection state, `disabled_at`, latest `last_ok_at`, dead-letter count — never the address, capabilities, cursors, secrets or any message row. Each call writes `operator.account_health` (actor `user` = the operator's ToWhom user, target `organization:<id>`, ticket as `request_id`) into that organization's own trail: `allowed`, or `denied` with no data when the operator is not an active user. Unknown organization or malformed ticket → error, nothing written. `towhom_app` cannot execute it.
 
 ### Field encryption and keyed lookup
 

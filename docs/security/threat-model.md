@@ -1,6 +1,6 @@
 # Threat model and credential security
 
-> Last updated: 2026-12-09 — P5.08
+> Last updated: 2026-12-09 — P5.15
 > Source: blueprint §14.1–14.3 · Owner of: threats and their controls, the credential vault design, product-account auth and operator access
 
 ToWhom's backend holds full-mailbox credentials for every user, which makes it the highest-value security
@@ -80,6 +80,9 @@ How credentials are collected (TLS only, never logged, explained before submissi
   session and device revocation.
 - Product-account identity is separate from mailbox credentials.
 - Operator access is least-privilege with audited support tooling and no default human view of raw mail.
+  Implemented (P5.15): the operator database role reads no table; support tooling gets account health
+  metadata only through one SECURITY DEFINER function that audits every call, allowed or denied, in the
+  customer organization's own trail ([audit trail and operator access](../architecture/data-model.md#audit-trail-and-operator-access)).
 
 <sub>Blueprint §14.3</sub>
 
