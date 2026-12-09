@@ -14,8 +14,14 @@
 //! P9.03 adds the task registry ([`TaskRegistry`]: taxonomy v1 + cleaned, bounded [`CustomLabel`]s) and serving
 //! ([`ModelPool`]): warm workers, each owning one in-process [`DecisionBackend`], one batched fixed-set pass per
 //! batch, custom labels in bounded passes, registry-checked raw scores and explicit overload/unavailable errors.
+//!
+//! P9.04 adds calibration ([`Calibrator`]: per-label Platt maps and importance cut-offs from a validated
+//! [`Calibration`] record, bounded per-user shift, `pending` for unclassified mail) and the versioned commit
+//! ([`commit_classification`]: written only while message revision, model and task set still match).
 
 mod artifact;
+mod calibration;
+mod commit;
 mod preprocess;
 mod sender_context;
 mod serving;
@@ -26,6 +32,15 @@ pub use artifact::{
     ArtifactError, ArtifactLicense, ArtifactSource, ArtifactStatus, FileRole, MANIFEST_FILE,
     MANIFEST_SCHEMA, ModelArtifact, ModelManifest, PERMISSIVE_LICENSES, PinnedFile,
     TokenizerRecord,
+};
+pub use calibration::{
+    CALIBRATION_SCHEMA, CUSTOM_KEY, CalibratedResult, Calibration, CalibrationError,
+    CalibrationInput, Calibrator, ClassificationStatus, Decision, ImportanceBand,
+    MAX_TRUNCATION_MARGIN, MAX_USER_SHIFT_LIMIT, Platt, USER_SHIFT_PRIOR, UserCorrections, brier,
+    expected_calibration_error,
+};
+pub use commit::{
+    ActiveModel, CommitOutcome, CommitTarget, Stale, check_current, commit_classification,
 };
 pub use preprocess::{
     PreprocessConfig, PreprocessError, PreprocessInput, TRUNCATION_MARKER, preprocess,

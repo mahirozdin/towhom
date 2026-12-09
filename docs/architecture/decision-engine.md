@@ -1,6 +1,6 @@
 # Decision Model Engine (classification)
 
-> Last updated: 2026-12-09 — P9.03
+> Last updated: 2026-12-09 — P9.04
 > Source: blueprint §10.1–§10.6 · Owner of: how messages are classified — decisions and constraints, candidate models, the pipeline, personalization, user overrides, and the training/evaluation plan
 
 Related decisions: [ADR-0008 decision model](../adr/0008-decision-model.md) (constraints accepted; model choice pending gate G-06).
@@ -132,6 +132,35 @@ it (or leaves the pool; the last one out answers the queue `Unavailable`). Defau
 entitlements): 2 workers, batch 8, wait 5 ms, queue 1,024. Serving-layer latency: [G-06 benchmark](../benchmarks/g06-decision-model.md#serving-pool-p903).
 No `DecisionBackend` binding to a real model ships yet: the interim GLiNER2 schema pass is not viable on CPU
 (P2.07), so the ONNX Runtime binding is written for the selected fine-tuned model (P2.08, pending M15).
+
+### Calibration and commit
+
+**As built (P9.04, [`calibration.rs`](../../backend/crates/decision-engine/src/calibration.rs),
+[`commit.rs`](../../backend/crates/decision-engine/src/commit.rs)):**
+
+- *Record:* a `towhom.calibration/1` JSON record per `model_version` + `taxonomy_version` names its held-out set
+  and sample size, one Platt map (`p = sigmoid(a·logit(s) + b)`, `a > 0`) for every fixed label plus `custom`, and
+  the importance band (`important_at`, `not_important_below`, `max_user_shift` ≤ 0.25, `truncation_margin` ≤ 0.5,
+  `reason_at`). `Platt::fit` (Newton with backtracking) and ECE/Brier helpers produce and check it. **No record
+  ships yet**: band values come from calibrating the selected model on its held-out set (G-06, M15), never guessed.
+- *Decision* on the calibrated `important` probability: at or above the user's cut-off → `important`; below
+  `not_important_below` **and** the model's own top answer is `not_important` → `not_important`; else
+  `needs_review`. Not run (any serving error) → `pending`, written and visible. Without a record, or with a record
+  for another model or task set, scores stay raw (`calibrated: false`) and every message is `needs_review`.
+- *Uncertainty only grows:* a truncated state lowers the `not_important` floor by `truncation_margin`.
+- *Per-user shift* (from importance `message_correction` overrides only, never opens):
+  `max · (not − important) / (not + important + 10)`, applied to the Important cut-off alone, clamped to
+  `[not_important_below, 1]`. It starts at 0 and never reaches the bound; it can move mail between Important and
+  review, never into `not_important`.
+- *Reason codes* (`security_alert`, `phishing_suspected`, `action_required`, `reply_expected`, `deadline`,
+  `urgent`) only for probabilities ≥ `reason_at`, never on `not_important`.
+- *Commit* ([sync rule](sync.md#cursor-and-commit-rules)) inside the caller's `tenancy::scoped` transaction: model and
+  task set must equal the active ones (else discarded without a query), the live message row is share-locked and
+  its `revision` must equal the result's `message_revision` (else `MessageRevision`; deleted or other tenant →
+  `MessageGone`), then `classifications` is upserted (newer revision wins; `pending` never replaces a classified
+  row of the same revision → `Superseded`) and the user's `priorities` row written. Probabilities rounded to 4
+  places, labels and reason codes only (I-06). Not built yet: applying user overrides (pipeline step H), the
+  change-feed event for a commit, and the semantic box score cache.
 
 ### Output
 

@@ -1,6 +1,6 @@
 # G-06 decision model: benchmark, license audit, zero-shot bake-off and serving runtime
 
-> Last updated: 2026-12-09 — P9.03
+> Last updated: 2026-12-09 — P9.04
 > Source: [ADR-0008](../adr/0008-decision-model.md) (pending evidence G-06), [decision engine — training and evaluation plan](../architecture/decision-engine.md#training-and-evaluation-plan), blueprint §10.2, §10.6, TODO P2.05–P2.07 · Owner of: the G-06 benchmark corpus as built, its split and hold-out policy, the evaluator's metric definitions, the sample-size limits of the synthetic set, the license/provenance audit of the §10.2 candidates and their zero-shot results, the serving-runtime benchmark (ONNX parity, latency, cold start, RSS, cost) (licensed set and final verdict: P2.08)
 
 **Question (G-06, P2.05 part):** is there a reproducible English + Turkish benchmark over the §10.6 strata, with
@@ -287,6 +287,9 @@ selected model (P2.08, M15).
 
 ## Pending
 
+- Calibration record (P9.04 built the mechanism; no record exists): per-language ECE/Brier before and after
+  Platt, the importance band and its per-language sample sizes need the selected model and its held-out
+  calibration set (P2.08, M15). Calibration quality and per-language latency of P9.04: NOT RUN for that reason.
 - Reference-server and GPU serving numbers (pending M12): re-run `scripts/serving.sh` there.
 - P2.08 (pending M15): licensed two-annotator EN/TR set, adjudication, fine-tune dry run, re-run of this bake-off
   (with Laya English), the single hold-out look, final verdict and launch-language proposal.
