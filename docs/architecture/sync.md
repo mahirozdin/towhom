@@ -1,6 +1,6 @@
 # Sync and message operations
 
-> Last updated: 2026-12-09 — P5.13
+> Last updated: 2026-12-09 — P6.04
 > Source: blueprint §8.1–§8.6 · Owner of: the two sync planes, initial and delta sync, jobs/idempotency, offline commands and conflicts, sending/scheduled send/snooze, local cache/search/threading/attachments
 
 Related decisions: [ADR-0006 canonical IDs, threading, draft and sync protocol](../adr/0006-canonical-ids-threading-sync-protocol.md) ·
@@ -95,6 +95,18 @@ Implementation (P5.11): sequence allocation, dedupe and pages are [Change feed](
 
 - `GET /v1/accounts/{id}/snapshot` reads the change-feed head before the first page; every page returns that cursor, so the client continues with `/changes` from the watermark and misses nothing committed while it paged.
 - `POST /v1/actions` (set_read, set_flagged, archive, move, trash) records the desired state in `operation_dedupe` and enqueues a `mail.action` job in the interactive lane in the same transaction; `GET /v1/operations/{id}` reports `accepted`, `reconciled` or `failed`. The provider apply runs in the sync worker (P7/P8).
+
+### Client sync engine (P6.04)
+
+[`apps/client/src/sync/engine.ts`](../../apps/client/src/sync/engine.ts) brings one account of the local store up to the change feed; the page application is [`store/syncApply.ts`](../../apps/client/src/store/syncApply.ts), run by `LocalStore` inside the store Worker.
+
+- **Atomic pages:** each snapshot page and each change page is one SQLite transaction together with the cursor, the applied `change_seq` and the remembered event IDs; a crash or failing statement leaves the previous page's state.
+- **Order:** no cursor or `phase = resync` → snapshot (first page's cursor = watermark, then `next_page_token`; an interrupted snapshot resumes from its stored token, a refused token restarts it once); then `/changes` following `next_cursor` until `has_more` is false. The last snapshot page drops the account's rows the snapshot did not return.
+- **Dedupe:** a change at or below the applied `seq`, or with an event ID among the last 1,024 applied, is skipped; a change applies only when its entity revision is newer than the stored row.
+- **Resync:** `cursor_expired` (410), a live `reset_required` (`SyncEngine.reset`) or a change the client cannot apply alone (an unseen message without full metadata, an unknown folder: names never travel in a change) mark the account `resync` in the same transaction; the snapshot keeps `pending_actions`. Unknown kinds are ignored (codes are additive).
+- **Change fields the client reads:** `thread_id` (id), `received_at_ms` (count), `size` (count), `seen`/`flagged`/`answered`/`draft` (flag), `folder_id` (id, repeatable) with `folder_count` (count) for the complete location set, `connection_state` (code). The sync worker that emits message changes (P7/P8) must use these keys.
+- **Hints:** one run per account at a time; hints during a run coalesce into one follow-up run. The live-channel frame client is not built yet: `SyncEngine.sync` (a `changed` hint) and `SyncEngine.reset` (`reset_required`) are its entry points.
+- **Tests:** `apps/client/tests/sync-engine.test.ts`, with property runs over random histories, page sizes, duplicated and re-delivered events, pruning, crash injection and incoming races.
 
 ### Reconciliation
 

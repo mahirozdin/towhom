@@ -11,13 +11,17 @@
 //   - purge is one transaction, followed by crypto-erase (the key pair is dropped and, unless the profile is being
 //     signed out, replaced); a store whose keys are gone or do not match is wiped on open, never half-read;
 //   - sign-out deletes the cache by default; "keep locked offline archive" keeps file and keys.
-import type { AccountSummary, FolderMeta, MessageFlags, MessageMeta } from '../generated/api';
+import type { AccountSummary, ChangePage, FolderMeta, MessageFlags, MessageMeta, Snapshot } from '../generated/api';
 import { generateLocalKeys, seal, sealJson, TokenHasher, unseal, unsealJson, type LocalKeys } from './crypto';
 import type { KeyStore } from './keyStore';
 import { DATA_TABLES, migrate } from './migrations';
 import { profileKey, type LocalProfile } from './profile';
 import { queryTokenGroups, phraseMatch } from './searchText';
 import { asBytes, run, transaction, type SqlDb, type SqlValue } from './sql';
+import {
+  applyChangePageTx, applySnapshotPageTx, markResync, readSyncState, writeAccount, writeFolder, writeMessage,
+  type ChangePageResult, type SnapshotPageResult, type SyncState,
+} from './syncApply';
 
 export interface MessageEnvelope {
   sender: string;
@@ -91,7 +95,6 @@ const MAX_PAGE = 500;
 
 const te = new TextEncoder();
 const td = new TextDecoder();
-const flag = (b: boolean) => (b ? 1 : 0);
 
 export class LocalStore {
   private keys: LocalKeys;
@@ -148,26 +151,14 @@ export class LocalStore {
   }
 
   upsertAccount(a: AccountSummary): Promise<void> {
-    return this.serial(() => {
-      run(this.db, `INSERT INTO accounts (account_id, kind, protocol, provider_preset, connection_state, revision)
-        VALUES (?, ?, ?, ?, ?, ?)
-        ON CONFLICT (account_id) DO UPDATE SET kind = excluded.kind, protocol = excluded.protocol,
-          provider_preset = excluded.provider_preset, connection_state = excluded.connection_state, revision = excluded.revision
-        WHERE excluded.revision >= accounts.revision`,
-      [a.account_id, a.kind, a.protocol, a.provider_preset, a.connection_state, a.revision]);
-    });
+    return this.serial(() => writeAccount(this.db, a));
   }
 
   upsertFolders(accountId: string, folders: FolderMeta[]): Promise<void> {
     return this.serial(async () => {
-      const sealed = await Promise.all(folders.map(async (f) => [f, await seal(this.keys, `folders:${f.folder_id}`, f.name)] as const));
+      const sealed = await this.sealFolders(folders);
       transaction(this.db, () => {
-        for (const [f, name] of sealed) {
-          run(this.db, `INSERT INTO folders (folder_id, account_id, role, name, revision) VALUES (?, ?, ?, ?, ?)
-            ON CONFLICT (folder_id) DO UPDATE SET role = excluded.role, name = excluded.name, revision = excluded.revision
-            WHERE excluded.revision >= folders.revision AND folders.account_id = excluded.account_id`,
-          [f.folder_id, accountId, f.role ?? null, name, f.revision]);
-        }
+        for (const [f, name] of sealed) writeFolder(this.db, accountId, f, name, null);
       });
     });
   }
@@ -187,36 +178,13 @@ export class LocalStore {
   }
 
   /**
-   * Applies message metadata (snapshot or change page). A row with a lower revision than the stored one is ignored;
-   * the stored envelope and body stay. Folder locations are replaced with the given set.
+   * Applies message metadata. A row with a lower revision than the stored one is ignored; the stored envelope and
+   * body stay. Folder locations are replaced with the given set.
    */
   upsertMessages(accountId: string, messages: MessageMeta[]): Promise<void> {
     return this.serial(() => {
       transaction(this.db, () => {
-        for (const m of messages) {
-          const cur = this.db.selectArrays('SELECT id, revision, account_id FROM messages WHERE message_id = ?', [m.message_id])[0];
-          if (cur && (Number(cur[1]) > m.revision || String(cur[2]) !== accountId)) continue;
-          const vals: SqlValue[] = [m.thread_id, m.received_at, flag(m.flags.seen), flag(m.flags.flagged),
-            flag(m.flags.answered), flag(m.flags.draft), m.size, m.revision];
-          let id: number;
-          if (cur) {
-            id = Number(cur[0]);
-            run(this.db, `UPDATE messages SET thread_id = ?, received_at = ?, seen = ?, flagged = ?, answered = ?, draft = ?,
-              size = ?, revision = ? WHERE id = ?`, [...vals, id]);
-          } else {
-            run(this.db, `INSERT INTO messages (message_id, account_id, thread_id, received_at, seen, flagged, answered, draft,
-              size, revision) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [m.message_id, accountId, ...vals]);
-            id = Number(this.db.selectValue('SELECT last_insert_rowid()'));
-          }
-          run(this.db, 'DELETE FROM message_locations WHERE message = ?', [id]);
-          for (const f of m.folder_ids) {
-            run(this.db, `INSERT INTO message_locations (message, folder_id)
-              SELECT ?, folder_id FROM folders WHERE folder_id = ? AND account_id = ?`, [id, f, accountId]);
-          }
-          run(this.db, `INSERT INTO threads (thread_id, account_id, last_received_at) VALUES (?, ?, ?)
-            ON CONFLICT (thread_id) DO UPDATE SET last_received_at = max(threads.last_received_at, excluded.last_received_at)`,
-          [m.thread_id, accountId, m.received_at]);
-        }
+        for (const m of messages) writeMessage(this.db, accountId, m, null);
       });
     });
   }
@@ -341,6 +309,29 @@ export class LocalStore {
     });
   }
 
+  /** The sync engine's state of an account (P6.04), or null before its first snapshot page. */
+  getSyncState(accountId: string): Promise<SyncState | null> {
+    return this.serial(() => readSyncState(this.db, accountId));
+  }
+
+  /** Marks an account for a fresh snapshot (reset_required / cursor_expired); local pending actions stay. */
+  requestResync(accountId: string): Promise<void> {
+    return this.serial(() => markResync(this.db, accountId, new Date().toISOString()));
+  }
+
+  /** Applies one snapshot page in one transaction (syncApply.ts). `first` starts a new snapshot. */
+  applySnapshotPage(accountId: string, page: Snapshot, first: boolean): Promise<SnapshotPageResult> {
+    return this.serial(async () => {
+      const sealed = await this.sealFolders(page.folders);
+      return transaction(this.db, () => applySnapshotPageTx(this.db, accountId, page, first, sealed, new Date().toISOString()));
+    });
+  }
+
+  /** Applies one change page and advances the cursor in one transaction (syncApply.ts). */
+  applyChangePage(accountId: string, page: ChangePage): Promise<ChangePageResult> {
+    return this.serial(() => transaction(this.db, () => applyChangePageTx(this.db, accountId, page, new Date().toISOString())));
+  }
+
   /** User setting (sealed: settings can name accounts or folders). Keys starting with "_" are reserved. */
   setSetting(k: string, value: unknown): Promise<void> {
     return this.serial(async () => {
@@ -408,6 +399,10 @@ export class LocalStore {
     if (this.closed) return;
     this.closed = true;
     this.db.close();
+  }
+
+  private sealFolders(folders: readonly FolderMeta[]): Promise<(readonly [FolderMeta, Uint8Array])[]> {
+    return Promise.all(folders.map(async (f) => [f, await seal(this.keys, `folders:${f.folder_id}`, f.name)] as const));
   }
 
   private rowId(messageId: string): number | null {

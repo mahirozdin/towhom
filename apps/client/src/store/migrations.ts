@@ -129,12 +129,34 @@ CREATE VIRTUAL TABLE fts_messages USING fts5(
   tokenize='unicode61 remove_diacritics 0'
 );`,
   },
+  {
+    version: 2,
+    name: 'sync engine state (P6.04)',
+    // sync_cursors gains the engine's per-account state: phase ('live' | 'snapshot' | 'resync'), the highest applied
+    // change_seq, the snapshot generation and the resume token of an interrupted snapshot. messages/folders remember
+    // the snapshot generation that last saw them, so the last snapshot page drops rows the backend no longer has.
+    // sync_events keeps the most recent applied event IDs per account (duplicate events are ignored).
+    sql: `
+ALTER TABLE sync_cursors ADD COLUMN phase TEXT NOT NULL DEFAULT 'live';
+ALTER TABLE sync_cursors ADD COLUMN last_seq INTEGER;
+ALTER TABLE sync_cursors ADD COLUMN snapshot_gen INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE sync_cursors ADD COLUMN snapshot_token TEXT;
+ALTER TABLE messages ADD COLUMN snapshot_gen INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE folders ADD COLUMN snapshot_gen INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE sync_events (
+  account_id TEXT NOT NULL REFERENCES accounts (account_id) ON DELETE CASCADE,
+  event_id TEXT NOT NULL,
+  seq INTEGER NOT NULL,
+  PRIMARY KEY (account_id, event_id)
+) WITHOUT ROWID;
+CREATE INDEX sync_events_seq_idx ON sync_events (account_id, seq);`,
+  },
 ];
 
 /** Every table of the client schema, in an order that deletes children before parents. */
 export const DATA_TABLES = [
   'fts_messages', 'body_cache', 'attachment_cache', 'classifications', 'user_overrides', 'participants',
-  'message_locations', 'messages', 'threads', 'pending_actions', 'local_drafts', 'sync_cursors', 'smart_boxes',
+  'message_locations', 'messages', 'threads', 'pending_actions', 'local_drafts', 'sync_events', 'sync_cursors', 'smart_boxes',
   'folders', 'accounts', 'settings',
 ] as const;
 

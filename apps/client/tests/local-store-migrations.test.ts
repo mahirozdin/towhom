@@ -8,7 +8,9 @@ import { memDb } from './store-support';
 // docs/architecture/data-model.md#client-sqlite-schema (blueprint §9.5)
 const SCHEMA_TABLES = ['accounts', 'folders', 'messages', 'message_locations', 'threads', 'participants', 'body_cache',
   'attachment_cache', 'classifications', 'smart_boxes', 'user_overrides', 'sync_cursors', 'pending_actions',
-  'local_drafts', 'settings', 'fts_messages'];
+  'local_drafts', 'settings', 'fts_messages',
+  // P6.04 sync engine state
+  'sync_events'];
 
 const tables = (db: Awaited<ReturnType<typeof memDb>>) =>
   db.selectArrays("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'fts_messages_%'").map((r) => String(r[0]));

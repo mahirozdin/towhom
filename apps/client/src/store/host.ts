@@ -11,7 +11,7 @@ import type { SqlDb } from './sql';
 export const STORE_METHODS = [
   'upsertAccount', 'upsertFolders', 'listFolders', 'upsertMessages', 'removeMessages', 'putEnvelope', 'putBody',
   'getBody', 'getParticipants', 'listMessages', 'getMessage', 'search', 'setCursor', 'getCursor', 'setSetting',
-  'getSetting', 'purgeAccount', 'purgeAll',
+  'getSetting', 'purgeAccount', 'purgeAll', 'getSyncState', 'requestResync', 'applySnapshotPage', 'applyChangePage',
 ] as const;
 export type StoreMethod = (typeof STORE_METHODS)[number];
 export type StoreApi = Pick<LocalStore, StoreMethod>;
