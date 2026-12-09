@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-09 — P6.07
+> Last updated: 2026-12-09 — P11.01
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -58,6 +58,14 @@ locked by `apps/client/tests/design-tokens.test.ts` (with snapshots).
 | UX-14 | AI panel | Summary, draft, rewrite, translate, AI search with sources; model selection; credit indicator; preview then apply |
 | UX-15 | Developer settings | Tokens and scopes, MCP connection instructions, webhook secret rotation, delivery log, revoke |
 | UX-16 | Approval queue | Pending agent or automation actions that need the user's confirmation (send, new recipient, destructive change) with exact content preview |
+
+**UX-01 in code (P11.01):** `apps/client/src/features/mail/ImportantInbox.tsx` over the local-store views in
+`apps/client/src/store/importance.ts` ([client](../architecture/client.md#client-rules)). Important lists `important` mail
+of every active mailbox (all but `disabled`) found in a provider inbox, newest first, each row with its mailbox; the
+account filter narrows to one mailbox; "Needs review" holds `needs_review`, `pending` and not-yet-classified inbox mail,
+each marked; the Important tab counts unread Important mail and the review tab its size; every row has "Why important?"
+(reason codes in plain EN/TR words, unknown codes as "another signal", always with the caveat that they are signals,
+not certainties). Results reach the client store through the sync contract of TODO P10.10.
 
 Invariants behind specific rows: UX-10 never mutates the provider (I-07, [ADR-0019](../adr/0019-virtual-boxes-never-mutate-provider.md)); UX-11 keeps no attachment copies on the server (I-06); UX-16 is the human approval point of the draft-only MVP (I-08, [automation](../architecture/automation.md)). Box semantics behind UX-01, UX-02, UX-07, UX-08: [smart boxes](smart-boxes.md).
 

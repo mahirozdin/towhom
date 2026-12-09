@@ -14,6 +14,7 @@ export const STORE_METHODS = [
   'getSetting', 'purgeAccount', 'purgeAll', 'getSyncState', 'requestResync', 'applySnapshotPage', 'applyChangePage',
   'enqueueAction', 'listActions', 'claimNextActions', 'settleAction', 'retryAction', 'dismissAction',
   'saveDraft', 'queueSend', 'cancelSend', 'getDraft', 'listDrafts', 'deleteDraft',
+  'listAccounts', 'listInbox', 'inboxCounts', 'applyClassifications',
 ] as const;
 export type StoreMethod = (typeof STORE_METHODS)[number];
 export type StoreApi = Pick<LocalStore, StoreMethod>;

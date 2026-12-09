@@ -28,6 +28,10 @@ import {
 } from './outboxApply';
 import type { MailActionRequest } from '../generated/api';
 import { checkDraft, checkSendable, DraftError, type DraftInput, type LocalDraft } from './drafts';
+import {
+  checkClassification, importanceOf, inboxWhere, type ClassificationInput, type Importance, type InboxCounts, type InboxQuery,
+  type MailboxAccount,
+} from './importance';
 
 export interface MessageEnvelope {
   sender: string;
@@ -52,6 +56,8 @@ export interface StoredMessage {
   envelope: MessageEnvelope | null;
   /** Flags and folders include an optimistic overlay of pending outbox actions (P6.05). */
   pending: boolean;
+  /** The backend decision model's result for this message (P11.01); `pending` until one arrived. */
+  importance: Importance;
 }
 
 /** An action claimed for sending with its request body (unsealed from the outbox row). */
@@ -306,8 +312,70 @@ export class LocalStore {
       const acct = opts.accountId === undefined ? '' : 'AND m.account_id = ?';
       const bind: SqlValue[] = opts.accountId === undefined ? [match, limit] : [match, opts.accountId, limit];
       const rows = this.db.selectArrays(`SELECT ${MSG_COLS} FROM fts_messages f JOIN messages m ON m.id = f.rowid LEFT JOIN message_overlay o ON o.message = m.id
-        WHERE fts_messages MATCH ? ${acct} ORDER BY f.rank LIMIT ?`, bind);
+        LEFT JOIN classifications c ON c.message = m.id WHERE fts_messages MATCH ? ${acct} ORDER BY f.rank LIMIT ?`, bind);
       return Promise.all(rows.map((r) => this.toMessage(r)));
+    });
+  }
+
+  /** The mailboxes the Unified Inbox spans (every account except disabled ones), in a stable order. */
+  listAccounts(): Promise<MailboxAccount[]> {
+    return this.serial(() => this.db.selectArrays(
+      `SELECT account_id, provider_preset, connection_state FROM accounts WHERE connection_state <> 'disabled' ORDER BY account_id`,
+    ).map(([id, preset, state]) => ({
+      accountId: String(id), providerPreset: String(preset), connectionState: String(state) as MailboxAccount['connectionState'],
+    })));
+  }
+
+  /**
+   * A page of the Important view or the review surface (P11.01, UX-01) across every active mailbox or one account,
+   * newest first, keyset-paged like `listMessages`. Read-only: views never touch provider state (I-07).
+   */
+  listInbox(q: InboxQuery): Promise<StoredMessage[]> {
+    return this.serial(async () => {
+      const limit = Math.min(Math.max(1, Math.floor(q.limit ?? DEFAULT_PAGE)), MAX_PAGE);
+      const { where, bind } = inboxWhere(q, q.view);
+      const rows = this.db.selectArrays(`SELECT ${MSG_COLS} FROM ${MSG_FROM} WHERE ${where}
+        ORDER BY m.received_at DESC, m.message_id DESC LIMIT ?`, [...bind, limit]);
+      return Promise.all(rows.map((r) => this.toMessage(r)));
+    });
+  }
+
+  /** Unread counter of Important and size of the review surface, from one consistent read. */
+  inboxCounts(accountId?: string): Promise<InboxCounts> {
+    return this.serial(() => {
+      const { where, bind } = inboxWhere(accountId === undefined ? {} : { accountId }, null);
+      const [r] = this.db.selectArrays(`SELECT
+          coalesce(sum(CASE WHEN c.decision = 'important' AND coalesce(o.seen, m.seen) = 0 THEN 1 ELSE 0 END), 0),
+          coalesce(sum(CASE WHEN c.decision IS NULL OR c.decision IN ('needs_review', 'pending') THEN 1 ELSE 0 END), 0)
+        FROM ${MSG_FROM} WHERE ${where}`, bind);
+      return { importantUnread: Number(r?.[0] ?? 0), review: Number(r?.[1] ?? 0) };
+    });
+  }
+
+  /**
+   * Stores the decision model's results of an account's messages (codes and labels only). A result computed from an
+   * older message revision than the stored one is ignored; unknown messages and other accounts' messages are skipped.
+   * Returns how many results were stored.
+   */
+  applyClassifications(accountId: string, results: ClassificationInput[]): Promise<number> {
+    return this.serial(() => {
+      const clean = results.map(checkClassification);
+      return transaction(this.db, () => {
+        let stored = 0;
+        for (const c of clean) {
+          const row = this.db.selectArrays('SELECT id, account_id FROM messages WHERE message_id = ?', [c.messageId])[0];
+          if (!row || String(row[1]) !== accountId) continue;
+          const id = Number(row[0]);
+          const prev = this.db.selectValue('SELECT revision FROM classifications WHERE message = ?', [id]);
+          if (prev !== undefined && prev !== null && Number(prev) > c.revision) continue;
+          run(this.db, `INSERT INTO classifications (message, decision, score, model_version, revision, reasons) VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT (message) DO UPDATE SET decision = excluded.decision, score = excluded.score,
+              model_version = excluded.model_version, revision = excluded.revision, reasons = excluded.reasons`,
+          [id, c.decision, c.score ?? -1, c.modelVersion, c.revision, JSON.stringify(c.reasons)]);
+          stored++;
+        }
+        return stored;
+      });
     });
   }
 
@@ -584,7 +652,7 @@ export class LocalStore {
   }
 
   private async toMessage(r: unknown[]): Promise<StoredMessage> {
-    const [id, mid, account, thread, received, seen, flagged, answered, draft, size, revision, env, overlay, moved] = r;
+    const [id, mid, account, thread, received, seen, flagged, answered, draft, size, revision, env, overlay, moved, decision, reasons] = r;
     const messageId = String(mid);
     const blob = asBytes(env);
     const locations = moved === 1 ? 'overlay_locations' : 'message_locations';
@@ -600,14 +668,15 @@ export class LocalStore {
       folderIds: folders.map((f) => String(f[0])),
       envelope: blob ? await unsealJson<MessageEnvelope>(this.keys, `messages:${messageId}`, blob) : null,
       pending: overlay !== null,
+      importance: importanceOf(decision, reasons),
     };
   }
 }
 
 // Reads show the optimistic projection: overlay flags and, when the overlay moved the message, overlay locations.
 const MSG_COLS = `m.id, m.message_id, m.account_id, m.thread_id, m.received_at, coalesce(o.seen, m.seen), coalesce(o.flagged, m.flagged),
-  m.answered, m.draft, m.size, m.revision, m.envelope, o.message, o.has_locations`;
-const MSG_FROM = 'messages m LEFT JOIN message_overlay o ON o.message = m.id';
+  m.answered, m.draft, m.size, m.revision, m.envelope, o.message, o.has_locations, c.decision, c.reasons`;
+const MSG_FROM = 'messages m LEFT JOIN message_overlay o ON o.message = m.id LEFT JOIN classifications c ON c.message = m.id';
 
 function readSetting(db: SqlDb, k: string): Uint8Array | null {
   return asBytes(db.selectValue('SELECT v FROM settings WHERE k = ?', [k]));

@@ -7,6 +7,7 @@
 //     Opening never waits for a full sync (docs/product/ux.md).
 import type { StoreApi, StoreMethod } from './host';
 import type { DraftInput, DraftProblem, LocalDraft } from './drafts';
+import type { InboxQuery } from './importance';
 import type { ListQuery, StoredMessage } from './localStore';
 import { simplifyText } from '../reader/policy';
 
@@ -50,11 +51,18 @@ export class MessagePager {
   private generation = 0;
   private readonly listeners = new Set<() => void>();
 
+  private readonly fetchPage: (before: ListQuery['before'] | undefined, limit: number) => Promise<StoredMessage[]>;
+
+  /** Pages one account/folder (`listMessages`), or an Important/review view across mailboxes (`listInbox`, P11.01). */
   constructor(
-    private readonly store: MailStoreCaller,
-    private readonly query: Omit<ListQuery, 'before' | 'limit'>,
+    store: MailStoreCaller,
+    query: Omit<ListQuery, 'before' | 'limit'> | { inbox: Omit<InboxQuery, 'before' | 'limit'> },
     private readonly pageSize = PAGE_SIZE,
-  ) {}
+  ) {
+    this.fetchPage = 'inbox' in query
+      ? (before, limit) => store.call('listInbox', before ? { ...query.inbox, limit, before } : { ...query.inbox, limit })
+      : (before, limit) => store.call('listMessages', before ? { ...query, limit, before } : { ...query, limit });
+  }
 
   get current(): PagerState {
     return this.state;
@@ -76,10 +84,9 @@ export class MessagePager {
     if (!this.state.hasMore) return Promise.resolve(this.state);
     const gen = this.generation;
     const last = this.state.items[this.state.items.length - 1];
-    const q: ListQuery = { ...this.query, limit: this.pageSize };
-    if (last) q.before = { receivedAt: last.receivedAt, messageId: last.messageId };
+    const before = last ? { receivedAt: last.receivedAt, messageId: last.messageId } : undefined;
     this.set({ ...this.state, loading: true, error: false });
-    const run = this.store.call('listMessages', q).then(
+    const run = this.fetchPage(before, this.pageSize).then(
       (page) => {
         if (gen !== this.generation) return this.state;
         const seen = new Set(this.state.items.map((m) => m.messageId));

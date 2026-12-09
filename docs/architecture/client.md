@@ -1,6 +1,6 @@
 # Client architecture — one codebase, six surfaces
 
-> Last updated: 2026-12-09 — P8.08
+> Last updated: 2026-12-09 — P11.01
 > Source: blueprint §6.1–§6.6 · Owner of: ToWhom's single TypeScript/React client, its shells, surface matrix, client rules, local storage/offline, HTML mail rendering and notifications.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model (client SQLite schema)](data-model.md) · [threat model](../security/threat-model.md) · [performance budget](../benchmarks/performance-budget.md)
@@ -99,6 +99,14 @@ The mobile shell choice (Capacitor) and the local store on mobile web views rema
   text (an HTML body reopens from cache as its simplified text). The production body source is the scoped body
   stream (engine P8.08, endpoint and `BodySource` TODO P8.15); until then an uncached body reports "not available". `Composer` is the plain composer with
   the offline pending send ([sync](sync.md#drafts)); rich compose is P12.01.
+- **Important + Unified Inbox (P11.01, UX-01):** `src/features/mail/ImportantInbox.tsx` (header with the view
+  buttons, unread/review counters and the mailbox filter; `WhyImportant` explanation; the rows reuse `InboxList` with
+  a mailbox label, the review state and a per-row "Why important?" control). The views are read-only store queries
+  (`src/store/importance.ts`: `listAccounts`, `listInbox`, `inboxCounts`; `MessagePager` takes `{ inbox }`): active
+  mailboxes only, provider-inbox locations only (optimistic moves included), keyset-paged across mailboxes.
+  `applyClassifications` stores the backend model's results (decision + reason codes, validated as codes; an older
+  revision never replaces a newer one); the sync delivery of those results is TODO P10.10. No inference on the
+  client (I-02); nothing here writes provider state (I-07).
 - Electron: `contextIsolation` on, `sandbox` on, `nodeIntegration` off, strict IPC allowlist, no remote code, navigation locked to the app origin.
   **Implementation (P6.08):** [`apps/shell-electron`](../../apps/shell-electron/README.md) — `policy.cjs` (window
   flags incl. no Node in workers/subframes and no `<webview>`; the client build served from its directory through the

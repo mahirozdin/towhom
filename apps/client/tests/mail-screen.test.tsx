@@ -137,7 +137,7 @@ describe('virtualized list', () => {
 
   const stored = (i: number, over: Partial<StoredMessage> = {}): StoredMessage => ({
     messageId: `m-${i}`, accountId: ACC, threadId: `t-${i}`, receivedAt: iso(i), size: 1, revision: 1, folderIds: ['f-in'],
-    flags: { seen: i % 2 === 0, flagged: false, answered: false, draft: false }, pending: false,
+    flags: { seen: i % 2 === 0, flagged: false, answered: false, draft: false }, pending: false, importance: { decision: 'pending', reasons: [] },
     envelope: { sender: `Gönderen ${i}`, subject: `Konu ${i}`, snippet: '' }, ...over,
   });
   const render = (state: PagerState, locale: Locale = 'en') => renderToStaticMarkup(
@@ -184,7 +184,7 @@ describe('reader: cache first, else skeleton then backend fetch', () => {
   });
 
   const msg: StoredMessage = {
-    messageId: 'm-1', accountId: ACC, threadId: 't', receivedAt: iso(1), size: 1, revision: 1, folderIds: [], pending: false,
+    messageId: 'm-1', accountId: ACC, threadId: 't', receivedAt: iso(1), size: 1, revision: 1, folderIds: [], pending: false, importance: { decision: 'pending', reasons: [] },
     flags: { seen: false, flagged: false, answered: false, draft: false }, envelope: { sender: 'a@b.example', subject: 'Fatura', snippet: '' },
   };
   const view = (state: Parameters<typeof MessageReaderView>[0]['state'], locale: Locale = 'en') =>

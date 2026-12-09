@@ -189,6 +189,15 @@ CREATE TABLE overlay_locations (
 ) WITHOUT ROWID;
 CREATE INDEX overlay_locations_message_idx ON overlay_locations (message);`,
   },
+  {
+    version: 4,
+    name: 'importance reason codes (P11.01)',
+    // classifications gains the short reason codes behind "Why important?" (a JSON array of machine codes such as
+    // `action_required`, never text: importance.ts validates them). A NULL score means pending or uncalibrated.
+    sql: `
+ALTER TABLE classifications ADD COLUMN reasons TEXT NOT NULL DEFAULT '[]';
+CREATE INDEX classifications_decision_idx ON classifications (decision);`,
+  },
 ];
 
 /** Every table of the client schema, in an order that deletes children before parents. */

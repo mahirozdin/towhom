@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Inbox list (P6.07): a virtualized, cursor-paged list of Worker DTOs (StoredMessage from MessagePager). Only the
 // visible window is in the DOM; reaching the end of the loaded rows asks the pager for the next page.
-import { type UIEvent, useEffect, useState } from 'react';
+// P11.01: the Unified Inbox adds the mailbox of each row, its importance state and a per-row control beside the row
+// button ("Why important?"); the plain per-account list passes none of them.
+import { type ReactNode, type UIEvent, useEffect, useState } from 'react';
 import { useT } from '../../i18n/I18nProvider';
 import type { StoredMessage } from '../../store/localStore';
 import type { PagerState } from '../../store/mailbox';
@@ -16,9 +18,19 @@ export interface InboxListProps {
   onLoadMore(): void;
   /** Initial viewport height (px) before the element is measured; tests render with it. */
   viewportHeight?: number;
+  /** Mailbox label of a row (Unified Inbox); omitted = no mailbox shown. */
+  accountLabel?(accountId: string): string;
+  /** Shows the importance state of review rows (needs review / not classified yet). */
+  showImportance?: boolean;
+  /** A control rendered next to each row button (outside it: buttons do not nest). */
+  rowAside?(message: StoredMessage): ReactNode;
+  /** Text when the list is empty (default: the plain inbox text). */
+  emptyText?: string;
 }
 
-export function InboxList({ state, selectedId, onOpen, onLoadMore, viewportHeight = 640 }: InboxListProps) {
+export function InboxList({
+  state, selectedId, onOpen, onLoadMore, viewportHeight = 640, accountLabel, showImportance = false, rowAside, emptyText,
+}: InboxListProps) {
   const t = useT();
   const [scrollTop, setScrollTop] = useState(0);
   const [height, setHeight] = useState(viewportHeight);
@@ -32,7 +44,7 @@ export function InboxList({ state, selectedId, onOpen, onLoadMore, viewportHeigh
     setHeight(e.currentTarget.clientHeight || viewportHeight);
   };
   if (state.items.length === 0 && !state.loading && !state.hasMore) {
-    return <p className="inbox-empty" data-inbox="empty">{t('mail.inbox.empty')}</p>;
+    return <p className="inbox-empty" data-inbox="empty">{emptyText ?? t('mail.inbox.empty')}</p>;
   }
   return (
     <div className="inbox" data-inbox={state.loading ? 'loading' : 'ready'} aria-busy={state.loading} onScroll={onScroll}
@@ -44,14 +56,20 @@ export function InboxList({ state, selectedId, onOpen, onLoadMore, viewportHeigh
           const subject = m.envelope?.subject || t('mail.message.noSubject');
           return (
             <li key={m.messageId} aria-setsize={state.hasMore ? -1 : state.items.length} aria-posinset={index + 1}
-              style={{ position: 'absolute', top: index * ROW_HEIGHT, height: ROW_HEIGHT, left: 0, right: 0 }}>
-              <button type="button" className="inbox-row" data-message-id={m.messageId} data-unread={!m.flags.seen}
-                data-pending={m.pending} aria-current={m.messageId === selectedId} onClick={() => onOpen(m)}>
+              style={{ position: 'absolute', top: index * ROW_HEIGHT, height: ROW_HEIGHT, left: 0, right: 0, display: 'flex', alignItems: 'center' }}>
+              <button type="button" className="inbox-row" style={{ flex: '1 1 auto', minWidth: 0 }} data-message-id={m.messageId} data-unread={!m.flags.seen}
+                data-pending={m.pending} data-account={m.accountId} data-importance={m.importance.decision}
+                aria-current={m.messageId === selectedId} onClick={() => onOpen(m)}>
+                {accountLabel ? <span className="inbox-account">{accountLabel(m.accountId)}</span> : null}
                 <span className="inbox-sender">{sender}</span>
                 <span className="inbox-subject">{subject}</span>
                 {m.envelope?.snippet ? <span className="inbox-snippet">{m.envelope.snippet}</span> : null}
                 {m.pending ? <span className="inbox-pending">{t('mail.message.pending')}</span> : null}
+                {showImportance && (m.importance.decision === 'needs_review' || m.importance.decision === 'pending') ? (
+                  <span className="inbox-importance">{t(`mail.importance.${m.importance.decision}`)}</span>
+                ) : null}
               </button>
+              {rowAside ? rowAside(m) : null}
             </li>
           );
         })}

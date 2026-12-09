@@ -1,7 +1,7 @@
 # ToWhom Master TODO — P0 → P19
 
 - **Plan sürümü:** 1.0 · **Baseline:** 2026-12-03 · **Kaynak blueprint:** v2.0 ([docs/blueprint/email-client-blueprint-v2.0.md](docs/blueprint/email-client-blueprint-v2.0.md))
-- **Genel durum:** Project system set up (P0.01–P0.06 done), no product code yet; next: feasibility P1/P2; P0.07/P0.08 wait on M01/M02.
+- **Genel durum:** P0–P9 under way, P11 started; manual items block P0, P2, P3 (status summary below).
 
 > Structural keywords stay Turkish because the task tooling parses them; all else is English. Phases are an order, not a schedule.
 
@@ -24,7 +24,7 @@
 | P8 | IN_PROGRESS | Providers: JMAP, sync, send | P8.12 (⏸M05,M06), P8.13 |
 | P9 | IN_PROGRESS | Smart mail: decision engine | P9.08 (⏸M15), P9.10 (⏸M12,M15), P9.11–14 |
 | P10 | NOT_STARTED | Smart mail: boxes, push | P10.01 |
-| P11 | NOT_STARTED | Product UX: inbox, reader, search | P11.01 |
+| P11 | IN_PROGRESS | Product UX: inbox, reader, search | P11.02 |
 | P12 | NOT_STARTED | Product UX: compose, settings | P12.01 |
 | P13 | NOT_STARTED | AI | P13.01 |
 | P14 | NOT_STARTED | Agents | P14.01 |
@@ -40,19 +40,7 @@
 
 ## Blueprint phase → TODO phases
 
-| Blueprint | TODO |
-|---|---|
-| — | P0 |
-| P0 Feasibility | P1, P2, P3 |
-| P1 Foundation | P4, P5, P6 |
-| P2 Providers | P7, P8 |
-| P3 Smart mail | P9, P10 |
-| P4 Product UX | P11, P12 |
-| P5 AI + agents | P13, P14 (credits: P15) |
-| P6 Hosting + commerce | P15, P16 |
-| P7 Hardening + beta | P17 |
-| P8 GA | P18 |
-| Post-MVP | P19 |
+Mapping and dependencies: [implementation plan](docs/reference/implementation-plan.md#blueprint-phase--todomd-phases).
 
 ## P0 — Project system
 
@@ -446,6 +434,7 @@ P10 builds on classification events.
 - [ ] **P10.07 — Action views and safety net (UX-08).** Action Required / Awaiting Reply (date filter, one-action correction, uncertain shown); "possibly missed" list.
 - [ ] **P10.08 — Push delivery (E07).** Web Push/APNs/FCM with opaque ID + type, opt-in previews, encrypted tokens, delta reconcile; mock gateways; devices-off test. Kritik yol.
 - [ ] **P10.09 — EN+TR quality review.** Evaluator + latency run vs [TARGET] thresholds per language; report in `docs/benchmarks/` (E12 classification).
+- [ ] **P10.10 — Classification to client.** Decision + reason codes in sync → `applyClassifications` (P11.01).
 
 ### Kabul kriterleri
 - Blueprint P3 exit gate: EN + TR quality/latency review recorded; E09 green (boxes never mutate the provider).
@@ -475,7 +464,7 @@ P11 surfaces Important and boxes.
 - **Blueprint:** P4 Product UX · docs: [ux](docs/product/ux.md), [ADR-0003](docs/adr/0003-html-reader-sandbox.md)
 
 ### Alt işler
-- [ ] **P11.01 — Important + Unified Inbox (UX-01).** All active mailboxes, account filter, pending/needs-review surface, unread counter, "Why important?"; component + e2e.
+- [x] **P11.01 — Important + Unified Inbox (UX-01).** All active mailboxes, account filter, pending/needs-review surface, unread counter, "Why important?"; component + e2e.
 - [ ] **P11.02 — Folders and layouts (UX-02).** Provider folders + virtual map, mailbox identity; three/two/one-pane responsive tree; visual regression light/dark/RTL/density.
 - [ ] **P11.03 — Reader (UX-03).** UX-03 criteria: thread, real sender + Reply-To, DOMPurify in sandboxed iframe + CSP, headers/source, collapsed quotes. Kritik yol.
 - [ ] **P11.04 — Remote content, links, unsubscribe.** Images on action via backend proxy; links in system browser; RFC 8058 one-click only, never for suspected spam. Kritik yol.
