@@ -33,9 +33,9 @@ use domain::mail::{MessageFlags, Timestamp};
 use domain::provider::{JmapKey, OpaqueCursor, OpaqueId, ProviderKey};
 use provider_core::fake::{FakeAccount, FakeProvider, Op, ScriptedFailure};
 use provider_core::{
-    AccountRef, ChangePage, CommandOutcome, FetchFields, MessagePayload, ProviderAdapter,
-    ProviderCommand, ProviderDraftRef, ProviderQuery, ProviderRef, RemoteMessage, Result,
-    SearchPage, SnapshotPage, SubmissionOutcome, ThreadHeaders,
+    AccountRef, ChangePage, CommandOutcome, DraftMessage, FetchFields, MessagePayload,
+    ProviderAdapter, ProviderCommand, ProviderDraftRef, ProviderQuery, ProviderRef, RemoteMessage,
+    Result, SearchPage, SnapshotPage, SubmissionOutcome, ThreadHeaders,
 };
 use provider_sync::memory::{EventKind, Fault, MemoryStore};
 use provider_sync::{BodySink, InitialSync, NoBodies, Stage, StoreError, SyncConfig, SyncError};
@@ -479,6 +479,14 @@ impl ProviderAdapter for Counting<'_> {
         command: &ProviderCommand,
     ) -> impl Future<Output = Result<CommandOutcome>> + Send {
         self.inner.apply(command)
+    }
+    fn save_draft(
+        &self,
+        account: &AccountRef,
+        draft: &DraftMessage,
+        replaces: Option<&ProviderKey>,
+    ) -> impl Future<Output = Result<ProviderKey>> + Send {
+        self.inner.save_draft(account, draft, replaces)
     }
     fn submit(
         &self,

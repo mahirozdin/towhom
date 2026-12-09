@@ -18,8 +18,9 @@ use std::num::NonZeroU32;
 
 use provider_core::ProviderErrorKind;
 use provider_imap::{
-    ArchiveTarget, Credentials, DeleteOutcome, ImapError, ImapServer, ImapSession, Limits,
-    MailboxName, MoveMethod, SearchDate, SearchQuery, Security, SystemFlag, archive_target,
+    ArchiveTarget, Credentials, DeleteOutcome, DraftSaved, ImapError, ImapServer, ImapSession,
+    Limits, MailboxName, MoveMethod, ReplacedDraft, SearchDate, SearchQuery, Security, SystemFlag,
+    archive_target,
 };
 use support::{Script, Server, ServerTls, loopback_guard, start, test_cert};
 
@@ -434,4 +435,90 @@ async fn refused_search_is_typed() {
         .unwrap_err();
     assert_eq!(err, ImapError::CommandRefused);
     assert!(!err.to_string().contains("charset"));
+}
+
+// P8.09 (blueprint §8.5): a draft is appended to Drafts with `\Draft` + `\Seen`; an edit appends the new version
+// first and then removes exactly the previous copy's UID — never a global `EXPUNGE`, never across epochs.
+#[tokio::test]
+async fn save_draft_appends_then_removes_only_the_previous_copy() {
+    let drafts = MailboxName::new("Drafts");
+    let raw = b"From: a@example.test\r\nSubject: draft\r\n\r\nhello\r\n";
+    let s =
+        script("IMAP4rev1 UIDPLUS").reply("APPEND", "", "OK [APPENDUID 77 31] APPEND completed");
+    let (srv, mut s) = open(s).await;
+    let first = s.save_draft(&drafts, raw, None).await.expect("save");
+    assert_eq!(
+        first,
+        DraftSaved {
+            appended: Some((uv(), nz(31))),
+            replaced: ReplacedDraft::Nothing
+        }
+    );
+    let edit = s
+        .save_draft(&drafts, raw, Some((uv(), nz(30))))
+        .await
+        .expect("edit");
+    assert_eq!(
+        edit.replaced,
+        ReplacedDraft::Removed(DeleteOutcome::Expunged)
+    );
+    let cmds = sent(&srv);
+    let n = raw.len();
+    assert_eq!(
+        cmds,
+        [
+            format!("APPEND \"Drafts\" (\\Draft \\Seen) <literal {n}>"),
+            format!("APPEND \"Drafts\" (\\Draft \\Seen) <literal {n}>"),
+            "SELECT \"Drafts\"".to_owned(),
+            "UID STORE 30 +FLAGS.SILENT (\\Deleted)".to_owned(),
+            "UID EXPUNGE 30".to_owned(),
+        ]
+    );
+    assert_no_global_expunge(&srv);
+
+    // A new Drafts epoch: the old UID may name another message, so nothing is removed.
+    let stale = s
+        .save_draft(&drafts, raw, Some((nz(76), nz(30))))
+        .await
+        .expect("stale");
+    assert_eq!(stale.replaced, ReplacedDraft::StaleEpoch);
+    assert!(
+        !sent(&srv)[5..].iter().any(|l| l.starts_with("UID")),
+        "nothing removed across epochs"
+    );
+}
+
+#[tokio::test]
+async fn save_draft_without_uidplus_marks_the_previous_copy_and_refused_append_removes_nothing() {
+    let drafts = MailboxName::new("Drafts");
+    let s = script("IMAP4rev1").reply("APPEND", "", "OK APPEND completed");
+    let (srv, mut s) = open(s).await;
+    let saved = s
+        .save_draft(&drafts, b"Subject: x\r\n\r\ny\r\n", Some((uv(), nz(4))))
+        .await
+        .expect("save");
+    assert_eq!(saved.appended, None);
+    assert_eq!(
+        saved.replaced,
+        ReplacedDraft::Removed(DeleteOutcome::MarkedDeleted)
+    );
+    assert_eq!(
+        sent(&srv).last().unwrap(),
+        "UID STORE 4 +FLAGS.SILENT (\\Deleted)"
+    );
+    assert_no_global_expunge(&srv);
+
+    let s = script("IMAP4rev1 UIDPLUS").reply("APPEND", "", "NO [OVERQUOTA] quota exceeded");
+    let (srv, mut s) = open(s).await;
+    assert!(
+        s.save_draft(&drafts, b"Subject: x\r\n\r\ny\r\n", Some((uv(), nz(4))))
+            .await
+            .is_err()
+    );
+    assert!(
+        sent(&srv)
+            .iter()
+            .all(|l| !l.starts_with("UID") && !l.starts_with("SELECT")),
+        "the previous copy stays when the new one was not written"
+    );
 }

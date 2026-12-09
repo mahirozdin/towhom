@@ -946,3 +946,83 @@ fn template_expansion_percent_encodes_values() {
         "https://h/d/a1/b%2F..%2Fc/a%20b?accept=text%2Fplain&x="
     );
 }
+
+// P8.09 (blueprint §8.5): a draft is uploaded and imported into Drafts with `$draft` + `$seen`; an edit destroys
+// the previous copy in the same request, after the import; a refused import destroys nothing.
+#[tokio::test(flavor = "current_thread")]
+async fn save_draft_imports_into_drafts_and_destroys_the_previous_copy() {
+    let cert = cert();
+    let server = jmap_server(cert, json!({}), |req| {
+        if req.path() == "/jmap/upload/a1/" {
+            return Reply::json(201, &json!({"accountId": "a1", "blobId": "b9", "type": "message/rfc822", "size": req.body.len()}));
+        }
+        let cs = calls(req);
+        let import = &cs[0];
+        if import[1]["emails"]["draft"]["mailboxIds"]["full"] == true {
+            return responses(vec![json!(["Email/import", {"accountId": "a1",
+                "notCreated": {"draft": {"type": "overQuota"}}}, import[2]])]);
+        }
+        let mut out = vec![json!(["Email/import", {"accountId": "a1", "newState": "s2",
+            "created": {"draft": {"id": "e42", "blobId": "b9", "threadId": "t1", "size": 20}}}, import[2]])];
+        if let Some(set) = cs.get(1) {
+            out.push(json!(["Email/set", {"accountId": "a1", "newState": "s3", "destroyed": set[1]["destroy"]}, set[2]]));
+        }
+        responses(out)
+    })
+    .await;
+    let client = connect(&server, Limits::default()).await;
+    let raw = bytes::Bytes::from_static(b"Subject: d\r\n\r\nbody\r\n");
+    let first = client
+        .save_draft("mb-drafts", raw.clone(), None)
+        .await
+        .unwrap();
+    assert_eq!(first.email_id, "e42");
+    assert!(!first.replaced);
+    let edit = client
+        .save_draft("mb-drafts", raw.clone(), Some("e41"))
+        .await
+        .unwrap();
+    assert!(edit.replaced);
+    let api = server.to("/jmap/");
+    let first_calls = calls(&api[0]);
+    assert_eq!(first_calls.len(), 1, "no destroy without a previous copy");
+    assert_eq!(first_calls[0][0], "Email/import");
+    assert_eq!(
+        first_calls[0][1]["emails"]["draft"],
+        json!({"blobId": "b9", "mailboxIds": {"mb-drafts": true}, "keywords": {"$draft": true, "$seen": true}})
+    );
+    let edit_calls = calls(&api[1]);
+    assert_eq!(edit_calls[0][0], "Email/import");
+    assert_eq!(edit_calls[1][0], "Email/set");
+    assert_eq!(edit_calls[1][1]["destroy"], json!(["e41"]));
+    assert_eq!(
+        server.to("/jmap/upload/a1/")[1].body,
+        b"Subject: d\r\n\r\nbody\r\n"
+    );
+
+    // Refused import: a typed error, nothing else written.
+    assert_eq!(
+        client
+            .save_draft("full", raw.clone(), Some("e42"))
+            .await
+            .unwrap_err(),
+        JmapError::RequestRejected
+    );
+    // Invalid ids are refused before any upload.
+    let n = server.requests().len();
+    assert_eq!(
+        client
+            .save_draft("bad id", raw.clone(), None)
+            .await
+            .unwrap_err(),
+        JmapError::InvalidRequest
+    );
+    assert_eq!(
+        client
+            .save_draft("mb", raw, Some("../x"))
+            .await
+            .unwrap_err(),
+        JmapError::InvalidRequest
+    );
+    assert_eq!(server.requests().len(), n);
+}

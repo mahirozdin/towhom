@@ -29,10 +29,10 @@ use domain::mail::{MessageFlags, Timestamp};
 use domain::provider::{ImapKey, JmapKey, OpaqueId, ProviderKey};
 use provider_core::fake::{FakeAccount, FakeProvider, Op, ScriptedFailure};
 use provider_core::{
-    AccountRef, ChangePage, CommandOutcome, FetchFields, MessagePayload, OpaqueCursor,
-    ProviderAction, ProviderAdapter, ProviderCommand, ProviderDraftRef, ProviderError,
-    ProviderQuery, ProviderRef, RemoteMessage, Result, SearchPage, SnapshotPage, SubmissionOutcome,
-    ThreadHeaders,
+    AccountRef, ChangePage, CommandOutcome, DraftMessage, FetchFields, MessagePayload,
+    OpaqueCursor, ProviderAction, ProviderAdapter, ProviderCommand, ProviderDraftRef,
+    ProviderError, ProviderQuery, ProviderRef, RemoteMessage, Result, SearchPage, SnapshotPage,
+    SubmissionOutcome, ThreadHeaders,
 };
 use provider_sync::backfill::{
     Backfill, BackfillPlan, BackfillStage, BackfillState, BackfillStatus,
@@ -539,6 +539,14 @@ impl ProviderAdapter for Limited<'_> {
                 .with_retry_after(Duration::from_secs(30)));
         }
         self.inner.apply(command).await
+    }
+    fn save_draft(
+        &self,
+        account: &AccountRef,
+        draft: &DraftMessage,
+        replaces: Option<&ProviderKey>,
+    ) -> impl Future<Output = Result<ProviderKey>> + Send {
+        self.inner.save_draft(account, draft, replaces)
     }
     fn submit(
         &self,

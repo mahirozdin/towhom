@@ -38,6 +38,10 @@ use crate::key::{key_text, parse_key};
 use crate::store::{Applied, Checkpoint, Stage, StoreError, SyncStore};
 use crate::threading::ThreadKeys;
 
+#[path = "send_pg.rs"]
+mod send_store;
+pub use send_store::PgSendStore;
+
 /// `threads.confidence` (domain `ThreadConfidence`), ordered weakest first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Confidence {

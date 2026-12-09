@@ -14,7 +14,10 @@
 //!   (the UIDVALIDITY change / `cannotCalculateChanges` case).
 //! * Commands are desired state; an IMAP move re-keys the message (new folder, next UID, as with
 //!   UIDPLUS) and logs `Vanished(old)` + `Upsert(new)`.
+//! * Drafts ([`FakeAccount::with_drafts`]) are saved as new messages in the Drafts folder (`\Draft` +
+//!   `\Seen`, next UID); a replaced draft vanishes. [`FakeProvider::draft_count`] counts them.
 //! * Submission is deduplicated by operation key; the same key for another draft is `conflict`.
+//!   [`FakeProvider::sent_count`] counts what the provider really accepted (an ambiguous one included).
 //! * Scripted failures ([`FakeProvider::script`]) fire once, in order, per account and [`Op`], with an
 //!   optional `Retry-After`, either before the effect (state untouched) or after it ([`Effect::After`]:
 //!   the provider did it but the reply was lost — the `ambiguous_submission` case).
@@ -30,12 +33,14 @@ use std::time::Duration;
 use domain::capability::{ArchiveSemantics, Capabilities, Capability};
 use domain::error::ProviderErrorKind;
 use domain::id::{FolderId, MailboxAccountId, OperationId, OrganizationId};
-use domain::provider::{OpaqueCursor, ProviderKey};
+use domain::mail::{MessageFlags, Timestamp};
+use domain::provider::{ImapKey, OpaqueCursor, ProviderKey};
 
 use crate::{
-    AccountRef, ChangePage, CommandOutcome, FetchFields, MessagePayload, ProviderAction,
-    ProviderAdapter, ProviderCommand, ProviderDraftRef, ProviderError, ProviderQuery, ProviderRef,
-    RemoteChange, RemoteMessage, Result, SearchPage, SnapshotPage, SubmissionOutcome,
+    AccountRef, ChangePage, CommandOutcome, DraftMessage, FetchFields, MessagePayload,
+    ProviderAction, ProviderAdapter, ProviderCommand, ProviderDraftRef, ProviderError,
+    ProviderQuery, ProviderRef, RemoteChange, RemoteMessage, Result, SearchPage, SnapshotPage,
+    SubmissionOutcome, ThreadHeaders,
 };
 
 /// An adapter operation, for scripting failures.
@@ -53,6 +58,8 @@ pub enum Op {
     Search,
     /// `apply`.
     Apply,
+    /// `save_draft`.
+    SaveDraft,
     /// `submit`.
     Submit,
 }
@@ -106,6 +113,7 @@ pub struct FakeAccount {
     inbox: FolderId,
     trash: FolderId,
     archive: Option<FolderId>,
+    drafts: Option<FolderId>,
 }
 
 impl FakeAccount {
@@ -124,6 +132,15 @@ impl FakeAccount {
             inbox,
             trash,
             archive: None,
+            drafts: None,
+        }
+    }
+
+    /// The `\Drafts` folder (needed by `save_draft`).
+    pub fn with_drafts(self, drafts: FolderId) -> Self {
+        Self {
+            drafts: Some(drafts),
+            ..self
         }
     }
 
@@ -311,6 +328,18 @@ impl FakeProvider {
     /// Submissions the provider actually accepted (an ambiguous one included).
     pub fn sent_count(&self, account: &AccountRef) -> u64 {
         self.with_setup(account, |s| s.sent)
+    }
+
+    /// Drafts currently held in the account's Drafts folder.
+    pub fn draft_count(&self, account: &AccountRef) -> usize {
+        self.with_setup(account, |s| match s.config.drafts {
+            Some(d) => s
+                .messages
+                .values()
+                .filter(|m| m.meta.locations.contains(&d))
+                .count(),
+            None => 0,
+        })
     }
 
     /// Resolves the account, fires a scripted failure for `op`, and runs `f`.
@@ -540,6 +569,60 @@ impl FakeProvider {
         })
     }
 
+    fn do_save_draft(
+        &self,
+        account: &AccountRef,
+        draft: &DraftMessage,
+        replaces: Option<&ProviderKey>,
+    ) -> Result<ProviderKey> {
+        self.call(account, Op::SaveDraft, |s, _| {
+            let drafts = s.config.drafts.ok_or_else(unsupported)?;
+            if replaces.is_some_and(|k| k.account() != s.config.account) {
+                return Err(not_found());
+            }
+            let uid = s.max_uid.checked_add(1).and_then(NonZeroU32::new);
+            let uid = uid.ok_or(ProviderError::new(ProviderErrorKind::Permanent))?;
+            s.max_uid = uid.get();
+            let key = ProviderKey::Imap(ImapKey {
+                account: s.config.account,
+                folder: drafts,
+                uidvalidity: NonZeroU32::MIN,
+                uid,
+                gm_msgid: None,
+            });
+            let seq = s.next_seq;
+            s.next_seq += 1;
+            let meta = RemoteMessage {
+                key: key.clone(),
+                thread: None,
+                locations: vec![drafts],
+                flags: MessageFlags {
+                    seen: true,
+                    draft: true,
+                    ..MessageFlags::default()
+                },
+                received_at: Timestamp(i64::try_from(seq).unwrap_or(i64::MAX)),
+                size: draft.raw().len() as u64,
+                headers: ThreadHeaders::default(),
+            };
+            s.messages.insert(
+                seq,
+                Stored {
+                    meta: meta.clone(),
+                    raw: draft.raw().to_vec(),
+                },
+            );
+            s.log.push(RemoteChange::Upsert(meta));
+            if let Some(old) = replaces
+                && let Some(old_seq) = s.find(old)
+            {
+                s.messages.remove(&old_seq);
+                s.log.push(RemoteChange::Vanished(old.clone()));
+            }
+            Ok(key)
+        })
+    }
+
     fn do_submit(&self, draft: &ProviderDraftRef, key: OperationId) -> Result<SubmissionOutcome> {
         self.call(draft.account(), Op::Submit, |s, _| {
             if !draft.is_consistent() {
@@ -617,6 +700,15 @@ impl ProviderAdapter for FakeProvider {
         command: &ProviderCommand,
     ) -> impl Future<Output = Result<CommandOutcome>> + Send {
         ready(self.do_apply(command))
+    }
+
+    fn save_draft(
+        &self,
+        account: &AccountRef,
+        draft: &DraftMessage,
+        replaces: Option<&ProviderKey>,
+    ) -> impl Future<Output = Result<ProviderKey>> + Send {
+        ready(self.do_save_draft(account, draft, replaces))
     }
 
     fn submit(

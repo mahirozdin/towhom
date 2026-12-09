@@ -1,6 +1,6 @@
 # Sync and message operations
 
-> Last updated: 2026-12-09 — P8.08
+> Last updated: 2026-12-09 — P8.09
 > Source: blueprint §8.1–§8.6 · Owner of: the two sync planes, initial and delta sync, jobs/idempotency, offline commands and conflicts, sending/scheduled send/snooze, local cache/search/threading/attachments
 
 Related decisions: [ADR-0006 canonical IDs, threading, draft and sync protocol](../adr/0006-canonical-ids-threading-sync-protocol.md) ·
@@ -182,7 +182,7 @@ Acceptance: E04 (offline + reconnect) in [acceptance-matrix.md](../quality/accep
   one send key (a UUID, the idempotency key of the later send request) whether or not the device is online. A repeat
   returns the same key, the queued send survives a restart, a queued draft is read-only until cancelled, and a new
   Send after a cancel is a new key. Addresses are checked locally (one address per entry, internationalized parts
-  allowed, ≤ 100 recipients, 1 MiB text). The dispatch to `/v1/drafts` and the §8.5 send states are P8.09.
+  allowed, ≤ 100 recipients, 1 MiB text). The §8.5 send states are P8.09 (below); the `/v1/drafts` REST dispatch is P8.16.
 
 ### Scheduled send
 
@@ -196,6 +196,17 @@ Acceptance: E04 (offline + reconnect) in [acceptance-matrix.md](../quality/accep
 - A provider draft changed externally before a scheduled send pauses the send and notifies the user.
 - Cancel is an atomic claim before submission starts.
 - Downgrade, credential revocation or disconnect cancels scheduled and automation jobs (automation: [automation.md](automation.md)).
+
+### Drafts and send engine (P8.09)
+
+[`provider_sync::send`](../../backend/crates/provider-sync/src/send.rs) (`SendEngine`, `SendStore`, `MemorySendStore`) and [`provider_sync::pg::PgSendStore`](../../backend/crates/provider-sync/src/send_pg.rs); tables in [data model — drafts and sends](data-model.md#drafts-and-sends-p809).
+
+- **Drafts:** `ProviderAdapter::save_draft` writes the composed message to the provider's Drafts (IMAP `APPEND` with `\Draft \Seen`, JMAP upload + `Email/import` with `$draft $seen`); an edit writes the new copy first and then removes exactly the old one (IMAP `UID EXPUNGE` of that UID, or `\Deleted` without UIDPLUS, nothing across a UIDVALIDITY change; JMAP `Email/set` destroy in the same request). The backend records only the provider key and a revision (`provider_drafts`). An edit names its base revision: stale → `conflict` before the provider is touched; a draft held by a send → `draft_busy`, also before the provider is touched.
+- **Send request:** a human's Send of revision *n* is one `operation_dedupe` row (action `send`) in `pending_undo` with `due_at` = now + undo window (engine default 10 s), bound to the draft's current provider copy. Same key + same digest → the first record; another digest, or a draft revision that moved → `conflict`; a draft with a send that is live or may have been delivered → `draft_busy` (also a unique index in the database). `cancelled`, `permanent` and `provider_draft` free the draft for a new Send (new key).
+- **Submission:** the worker's due scan claims a due `pending_undo` / `retry_wait` send with one conditional update to `submitting` (cancel uses the same claim towards `cancelled`, so exactly one wins), then submits under the operation id. Outcome: accept → `accepted`; `ambiguous_submission` → `unknown_outcome` (terminal, reconcile against Sent, never resubmitted); `unauthorized` or a backoff/`Retry-After` kind → `retry_wait` (engine defaults: 30 s doubling to 30 min, 5 attempts, then `permanent`); anything else → `permanent`. `operation_dedupe.state` follows: `applied` once accepted, `failed` for `permanent` / `cancelled` / `unknown_outcome`.
+- **Recovery:** a worker that takes an account first turns every `submitting` send into `unknown_outcome` (its previous holder may have delivered it). Automatic submission is therefore at most once per send; `accepted` → `sent_reconciled` when the message is seen in Sent.
+- **Proof:** [`backend/crates/provider-sync/tests/send.rs`](../../backend/crates/provider-sync/tests/send.rs) — scenario tests and a seeded property test (400 random interleavings of edits, sends, replays, cancels, provider failures, crashes before/after the provider and restarts): no operation is submitted after a possible delivery, at most one send per draft may be delivered, and a possibly delivered send is never shown as cancelled, failed or retrying; the same rules on PostgreSQL with two concurrent claims, RLS and a no-content canary scan.
+- Not yet: the REST surface (`POST/PATCH /v1/drafts`, `POST /v1/drafts/{id}/send`, cancel) and the worker loop calling `submit_due` / `recover` (P8.16, P8.14); scheduled send, external-edit pause and revoke cancel (P8.10).
 
 ### Snooze
 

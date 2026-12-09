@@ -1,6 +1,6 @@
 # Data model and retention
 
-> Last updated: 2026-12-09 — P8.08
+> Last updated: 2026-12-09 — P8.09
 > Source: blueprint §9.1–§9.5 · Owner of: what data lives where (provider/backend/client), retention defaults, the tenancy model, the PostgreSQL logical schema and the client SQLite schema
 
 Related decisions: [ADR-0005 server-side sync, no body persistence, credential vault](../adr/0005-server-side-sync-and-credential-vault.md) ·
@@ -154,7 +154,8 @@ Migration draft. All tenant-owned tables carry `organization_id` (invariant **I-
 | jobs | id, mailbox_account_id?, type, ref_id, status, priority (lane), attempts, max_attempts, lease (owner, expiry, token), next_run, coalesce_key, cursor_hint_enc, error_code; **no body** |
 | connection_leases | mailbox_account_id (unique), lease_owner, lease_epoch, lease_expires_at; connection-manager account lease (P8.03) |
 | job_dead_letters | job_id, mailbox_account_id?, type, ref_id, attempts, error_code, dead_at; IDs and codes only |
-| operation_dedupe | mailbox_account_id, key, payload_digest, state, provider_ref?, result_code; recorded action (P5.13): action, message_ids (IDs only, 1–100), target_folder_id?, desired_value?, requested_by_membership_id; unique (account, key) |
+| operation_dedupe | mailbox_account_id, key, payload_digest, state, provider_ref?, result_code; recorded action (P5.13): action, message_ids (IDs only, 1–100), target_folder_id?, desired_value?, requested_by_membership_id; unique (account, key); send (P8.09): action `send`, draft_id, provider_ref = draft copy, send_state, due_at, attempts |
+| provider_drafts | mailbox_account_id, created_by_membership_id, provider_key, revision; the provider draft reference, **no content** (P8.09) |
 | scheduled_actions | id, user_id, mailbox_account_id, provider_draft_ref, expected_revision, execute_at, state |
 | snoozes / followups | user_id, message_id or thread_id, due_at, state |
 | assignments / internal_comments | thread_id, assignee or author membership_id, state / body_enc, created_at (tables exist in MVP; no UI) |
@@ -270,6 +271,13 @@ Implemented by [`backend/migrations/20261209000011_threading.up.sql`](../../back
 
 - `message_thread_keys`: one row per threading id of a message (its own `Message-ID` = `id`, each `In-Reply-To` / `References` id = `ref`) as a tenant-scoped keyed hash (`storage::field`, purpose `message-id`, 32 bytes) with its key version; unique per (message, kind, version, hash), index (account, key_hash), composite tenant FK to `messages` with cascade, forced RLS, `towhom_app` read/write. No header value is stored (I-06).
 - `threads.subject_hash` / `subject_key_version` (both or neither; partial index on live rows per account): keyed hash (purpose `thread-subject`) of the founding message's normalized subject, for the low-confidence fallback only.
+
+### Drafts and sends (P8.09)
+
+Implemented by [`backend/migrations/20261209000012_send_state.up.sql`](../../backend/migrations/20261209000012_send_state.up.sql) and [`provider_sync::pg::PgSendStore`](../../backend/crates/provider-sync/src/send_pg.rs) ([sync — drafts and send engine](sync.md#drafts-and-send-engine-p809)).
+
+- `provider_drafts`: the provider key of a draft's current copy, the composing membership (composite tenant FK) and the optimistic `revision`; cascade with the account, forced RLS, `towhom_app` read/write. Never the draft's content (I-06).
+- `operation_dedupe` action `send`: `draft_id` (composite tenant FK, cascade), `provider_ref` (the copy being sent), `send_state` (§8.5 codes), `due_at`, `attempts`; the shape check requires draft, copy and requesting membership for a send and keeps message actions as before. `operation_dedupe_one_live_send_idx` (unique `draft_id` where the send is not `cancelled` / `permanent` / `provider_draft`) allows one live or possibly delivered send per draft; `operation_dedupe_send_due_idx` serves the due scan.
 
 ### Audit trail and operator access
 

@@ -23,6 +23,10 @@
 //!   tenant-keyed hashes; threads are never merged across accounts.
 //! * [`stream`] (P8.08, blueprint §8.6) — short-lived, scope-bound body and attachment streams with
 //!   size, type and decompression-bomb limits; nothing is kept (I-06).
+//! * [`send`] (P8.09, blueprint §8.5) — provider drafts and the send state machine: idempotent send
+//!   requests in `operation_dedupe`, undo window, atomic claim/cancel, at-most-once automatic submission
+//!   (`ambiguous_submission` and a crash mid-submission end in `unknown_outcome`, never a resend); stores
+//!   [`send::MemorySendStore`] and [`pg::PgSendStore`].
 //!
 //! Provider cursors and page tokens stay inside the checkpoint (they are never shown to clients,
 //! I-03); bodies are handed to a [`BodySink`] in memory and never reach the store (I-06).
@@ -35,6 +39,7 @@ pub mod key;
 pub mod memory;
 pub mod pg;
 pub mod pipeline;
+pub mod send;
 mod store;
 pub mod stream;
 pub mod threading;

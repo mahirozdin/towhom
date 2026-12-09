@@ -264,6 +264,8 @@ typed_id! {
     ThreadId,
     /// An asynchronous mutation (`POST /v1/actions` operation, outbox entry, submission key).
     OperationId,
+    /// A draft whose provider copy the backend references (`provider_drafts`; never its content, I-06).
+    DraftId,
     /// A change-feed / webhook event, used for dedupe at every hop.
     EventId,
 }

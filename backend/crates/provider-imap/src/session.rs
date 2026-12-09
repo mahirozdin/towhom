@@ -861,7 +861,7 @@ impl ImapSession {
     }
 
     /// Appends `message` to `mailbox` with `flags` (e.g. `["\\Draft"]`). Returns `(UIDVALIDITY, UID)` from
-    /// UIDPLUS `APPENDUID` when the server reports it. Draft persistence on top of this is P7.07/P8.09.
+    /// UIDPLUS `APPENDUID` when the server reports it. Drafts use [`ImapSession::save_draft`] (P8.09).
     pub async fn append(
         &mut self,
         mailbox: &MailboxName,

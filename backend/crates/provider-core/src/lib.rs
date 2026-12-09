@@ -6,7 +6,7 @@
 //!
 //! * [`ProviderAdapter`] — the one canonical contract every adapter implements (`provider-imap`,
 //!   `provider-jmap`, the [`fake`] provider): `capabilities`, `bootstrap`, `changes`, `fetch_message`,
-//!   `search`, `apply`, `submit`.
+//!   `search`, `apply`, `save_draft` (P8.09), `submit`.
 //! * [`ProviderError`] — a typed error: one [`ProviderErrorKind`] of the §7.1 taxonomy (with its one
 //!   recovery policy) plus the provider's `Retry-After`. It never carries mail content, provider
 //!   messages or credentials.
@@ -303,6 +303,34 @@ impl fmt::Debug for MessagePayload {
     }
 }
 
+/// A draft to persist at the provider (IMAP `APPEND` to Drafts, JMAP `Email/import` + `Email/set`): the RFC 5322
+/// message the user composed. Transient: the backend hands it to the adapter and keeps only the resulting
+/// provider key (I-06). `Debug` shows only the length.
+#[derive(Clone, PartialEq, Eq)]
+pub struct DraftMessage {
+    raw: Vec<u8>,
+}
+
+impl DraftMessage {
+    /// A draft from its raw RFC 5322 bytes.
+    pub fn new(raw: Vec<u8>) -> Self {
+        Self { raw }
+    }
+
+    /// The raw message.
+    pub fn raw(&self) -> &[u8] {
+        &self.raw
+    }
+}
+
+impl fmt::Debug for DraftMessage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DraftMessage")
+            .field("raw_len", &self.raw.len())
+            .finish()
+    }
+}
+
 /// A server-side search. `Debug` redacts the text (search terms are user content).
 #[derive(Clone, PartialEq, Eq)]
 pub struct ProviderQuery {
@@ -469,6 +497,17 @@ pub trait ProviderAdapter {
         &self,
         command: &ProviderCommand,
     ) -> impl Future<Output = Result<CommandOutcome>> + Send;
+
+    /// Persists `draft` in the account's Drafts (flags `\Draft` + `\Seen`) and returns its provider key; with
+    /// `replaces`, the earlier copy of the same draft is then removed (an edit replaces the provider draft, it
+    /// never adds a second one; an already-gone earlier copy is not an error). No Drafts folder is
+    /// `unsupported`.
+    fn save_draft(
+        &self,
+        account: &AccountRef,
+        draft: &DraftMessage,
+        replaces: Option<&ProviderKey>,
+    ) -> impl Future<Output = Result<ProviderKey>> + Send;
 
     /// Submits a provider draft under the operation key `key`. The same key never sends twice; a
     /// lost final reply is `ambiguous_submission` (reconcile, never resend).

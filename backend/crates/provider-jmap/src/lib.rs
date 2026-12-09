@@ -17,6 +17,8 @@
 //!   events and blobs have byte and time bounds.
 //! * **Writes** ([`JmapClient::set_emails`]): desired-state patches (keywords, mailbox membership) under
 //!   `ifInState`; `stateMismatch` is [`SetOutcome::StateMismatch`] with nothing applied.
+//! * **Drafts** ([`JmapClient::save_draft`], P8.09): upload + `Email/import` into Drafts (`$draft`, `$seen`),
+//!   then `Email/set` destroy of the previous copy of an edited draft in the same request.
 //! * **Push** ([`JmapClient::event_source`]): EventSource as a wake-up hint only.
 //! * **Blobs** ([`JmapClient::download_blob`], [`JmapClient::upload_blob`]): streamed, never stored (I-06).
 //!
@@ -38,7 +40,7 @@ pub use http::{JmapAuth, TlsTrust};
 pub use mail::{
     Changes, ChangesOutcome, DataType, EMAIL_METADATA, EmailAddress, EmailFilter, EmailPatch,
     EmailQuery, EmailSet, EmailsPage, JmapEmail, JmapMailbox, QueryChanges, QueryChangesOutcome,
-    QueryPage, SetOutcome, SetResult, keyword,
+    QueryPage, SavedDraft, SetOutcome, SetResult, keyword,
 };
 pub use push::{EventSource, PushEvent, StateChange};
 pub use session::{CoreLimits, JmapServer, JmapSession, Limits, expand_template};

@@ -1,6 +1,6 @@
 # Provider integrations (IMAP/SMTP and JMAP)
 
-> Last updated: 2026-12-09 — P8.08
+> Last updated: 2026-12-09 — P8.09
 > Source: blueprint §7.1–§7.6 · Owner of: the canonical `ProviderAdapter` contract, provider presets, provider authentication reality, the Google Workspace path, and the IMAP + SMTP and JMAP adapters, and MIME parse/canonicalization, the server HTML pass and text extraction.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model](data-model.md) · [threat model](../security/threat-model.md)
@@ -281,7 +281,7 @@ Crate: `provider-imap` · ADR: [ADR-0006](../adr/0006-canonical-ids-threading-sy
   selectable; a missing choice is `Unavailable`, never silently replaced) > Gmail (`X-GM-EXT-1`): remove the
   Inbox label (`UID STORE … -X-GM-LABELS (\Inbox)` from INBOX) > the `\Archive` special-use folder >
   unavailable.
-- **APPEND:** `ImapSession::append` with flags (e.g. `\Draft`) and `APPENDUID`; draft persistence on top is P8.09.
+- **APPEND:** `ImapSession::append` with flags (e.g. `\Draft`) and `APPENDUID`. **Drafts (P8.09):** `ImapSession::save_draft` appends to Drafts with `\Draft \Seen`, then for an edit selects Drafts and removes exactly the previous UID (`delete_permanently`: `UID EXPUNGE` with UIDPLUS, else `\Deleted` only); a changed UIDVALIDITY removes nothing (`ReplacedDraft::StaleEpoch`); a refused APPEND touches nothing.
 - **Search:** `ImapSession::search` on an examined or selected mailbox: a `SearchQuery` tree (text, from/to/cc,
   subject, body, since/before, seen, flagged, size, and/or/not; depth ≤ 8, ≤ 64 keys), every user value sent
   as an IMAP string (quoted or literal), `CHARSET UTF-8` for non-ASCII, results from `SEARCH` or `ESEARCH`,
@@ -361,6 +361,9 @@ request resolves and checks afresh), `Basic` or `Bearer` auth (redacted).
   `mailboxIds/<id>: true|null`, RFC 6901 escaped, keywords validated and lower-cased, a toggle inside one patch
   refused); `stateMismatch` → `StateMismatch`, nothing applied. More objects than one `/set` allows is refused,
   not split (one `ifInState` cannot span two requests).
+- **Drafts (P8.09):** `save_draft(drafts_mailbox, raw, replaces)` uploads the message, `Email/import`s it into
+  Drafts with `$draft` + `$seen` and, for an edit, `Email/set`-destroys the previous copy in the same request
+  after the import; a refused import (`notCreated`) is a typed error and destroys nothing.
 - **Push:** `event_source(types, ping)` with `closeafter=no`; `StateChange` and `ping` are parsed incrementally
   (CR, LF, CRLF, comments, multi-line data); silence past the caller's deadline is `timeout`, the end of the
   stream `connection_closed`. Only the open holds a request permit.

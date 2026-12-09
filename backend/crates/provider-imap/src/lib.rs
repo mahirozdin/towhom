@@ -53,9 +53,13 @@
 //!   [`SmtpError::Ambiguous`], never retried.
 //! * **Reconcile** ([`ImapSession::reconcile_submission`]) by `Message-ID` header fetch, and the
 //!   exactly-once Sent copy ([`ImapSession::append_sent_copy`]) for providers that keep none.
+//!
+//! P8.09 adds provider drafts ([`draft`]): [`ImapSession::save_draft`] appends to `\Drafts` (`\Draft` +
+//! `\Seen`) and removes exactly the previous copy of an edited draft.
 
 pub mod capability;
 pub mod delta;
+pub mod draft;
 pub mod error;
 #[cfg(test)]
 mod fuzz_smoke;
@@ -78,6 +82,7 @@ pub use delta::{
     DeltaMode, DeltaOutcome, DeltaStrategy, Fingerprint, FolderCursor, FolderDelta, FolderTarget,
     KnownMessage, KnownMessages, MessageChange, NewMessage,
 };
+pub use draft::{DRAFT_FLAGS, DraftSaved, ReplacedDraft};
 pub use error::{ImapError, Result};
 pub use idle::{Backoff, IdleEvent};
 pub use mailbox::{Mailbox, MailboxName, MailboxState, SpecialUse};

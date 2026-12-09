@@ -826,3 +826,79 @@ impl<R: Resolve> JmapClient<R> {
         }))
     }
 }
+
+/// Result of [`JmapClient::save_draft`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SavedDraft {
+    /// The new draft's `Email` id.
+    pub email_id: String,
+    /// The previous copy was destroyed (`false` without one, or when it was already gone).
+    pub replaced: bool,
+}
+
+/// Client-side creation id of the imported draft.
+const DRAFT_CREATION_ID: &str = "draft";
+
+impl<R: Resolve> JmapClient<R> {
+    /// Persists a draft (P8.09, blueprint §8.5): uploads `raw` (RFC 5322) as a blob, then in one request
+    /// `Email/import`s it into `drafts_mailbox` with `$draft` + `$seen` and, for an edit, `Email/set`-destroys the
+    /// previous copy `replaces`. The destroy runs only after the import succeeded in the same request, so a
+    /// failure leaves the old copy rather than none. The bytes are transient (I-06).
+    pub async fn save_draft(
+        &self,
+        drafts_mailbox: &str,
+        raw: bytes::Bytes,
+        replaces: Option<&str>,
+    ) -> Result<SavedDraft> {
+        check_id(drafts_mailbox)?;
+        if let Some(old) = replaces {
+            check_id(old)?;
+        }
+        let blob = self.upload_blob("message/rfc822", raw).await?;
+        let mut calls = vec![Invocation::new(
+            "Email/import",
+            json!({
+                "accountId": self.account(),
+                "emails": {DRAFT_CREATION_ID: {
+                    "blobId": blob.blob_id,
+                    "mailboxIds": {drafts_mailbox: true},
+                    "keywords": {"$draft": true, "$seen": true},
+                }},
+            }),
+        )];
+        if let Some(old) = replaces {
+            calls.push(Invocation::new(
+                "Email/set",
+                json!({"accountId": self.account(), "destroy": [old]}),
+            ));
+        }
+        let responses = self.call(&calls).await?;
+        let imported = response_for(&responses, 0)?;
+        let email_id = match imported
+            .get("created")
+            .and_then(|c| c.get(DRAFT_CREATION_ID))
+            .and_then(|c| c.get("id"))
+            .and_then(Value::as_str)
+        {
+            Some(id) if valid_id(id) => id.to_owned(),
+            Some(_) => return Err(JmapError::Protocol),
+            None => {
+                let refused = set_errors(imported, "notCreated");
+                return Err(match refused.first().map(|(_, t)| t.as_str()) {
+                    Some("forbidden") => JmapError::Forbidden,
+                    Some(_) => JmapError::RequestRejected,
+                    None => JmapError::Protocol,
+                });
+            }
+        };
+        let replaced = match replaces {
+            None => false,
+            Some(old) => match response_for(&responses, 1) {
+                Ok(r) => ids_of(r, "destroyed")?.iter().any(|d| d == old),
+                // The new copy exists; a failed destroy leaves both copies (draft conflicts keep both).
+                Err(_) => false,
+            },
+        };
+        Ok(SavedDraft { email_id, replaced })
+    }
+}
