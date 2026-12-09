@@ -1,6 +1,6 @@
 # Testing strategy
 
-> Last updated: 2026-12-09 — P7.05
+> Last updated: 2026-12-09 — P7.06
 > Source: blueprint §17.1 · Owner of: the test pyramid, test suites and fixtures every part of ToWhom must have
 
 End-to-end acceptance scenarios E01…E20 live in the [acceptance matrix](acceptance-matrix.md). Shared suites
@@ -96,6 +96,11 @@ never passes silently. Every test gets its own new database.
   untrusted certificate, no plaintext fallback and egress denial (≈ 10 s). Cargo integration tests live in their
   crate, so this suite runs with `cargo test -p provider-imap` (K1 for the crate, K2 workspace) instead of a
   root `tests/provider-contracts/` runner. It needs Docker and fails without it — never a silent pass.
+- **Delta and IDLE (P7.06):** the second Stalwart case (`stalwart_delta_idle_remap`) checks that QRESYNC,
+  CONDSTORE and the full compare report the same tombstone and changes after another session's flag change,
+  expunge and append, that a bounded IDLE wakes on another session's APPEND, and the UIDVALIDITY re-map after
+  DELETE + CREATE. IDLE disconnects are covered by the scripted `tests/delta_idle.rs` (drop, `BYE`, reconnect
+  with backoff, resync from the committed cursor).
 
 <sub>Blueprint §17.1</sub>
 

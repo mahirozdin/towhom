@@ -7,6 +7,7 @@
 //! announced (`{n}` / `{n+}` / `~{n}` followed by CRLF and exactly `n` octets).
 
 use crate::error::{ImapError, Result};
+use crate::uidset::UidSet;
 
 /// One token of a response's data part.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -81,6 +82,8 @@ pub(crate) enum Untagged {
         code: Option<Code>,
     },
     Capability(Vec<String>),
+    /// `ENABLED cap…` (RFC 5161), upper-cased.
+    Enabled(Vec<String>),
     /// `LIST` or `XLIST`: attributes, hierarchy delimiter, raw mailbox name.
     List {
         attributes: Vec<String>,
@@ -88,6 +91,13 @@ pub(crate) enum Untagged {
         name: Vec<u8>,
     },
     Exists(u32),
+    /// `n EXPUNGE`: a sequence number (transient); only a change hint.
+    Expunge(u32),
+    /// `VANISHED [(EARLIER)] uid-set` (QRESYNC, RFC 7162 §3.2.10): expunged UIDs, never expanded.
+    Vanished {
+        earlier: bool,
+        uids: UidSet,
+    },
     /// `n FETCH (…)`: the message sequence number (transient, never an id) and the item list.
     Fetch {
         seq: u32,
@@ -383,9 +393,34 @@ fn untagged(c: &mut Cursor<'_>) -> Result<Untagged> {
             }
             Ok(Untagged::Capability(caps))
         }
+        "ENABLED" => {
+            let mut caps = Vec::new();
+            for v in c.values()? {
+                caps.push(v.as_atom().ok_or(ImapError::Protocol)?.to_ascii_uppercase());
+            }
+            Ok(Untagged::Enabled(caps))
+        }
         "LIST" | "XLIST" => {
             c.skip_spaces();
             list_response(c)
+        }
+        "VANISHED" => {
+            let values = c.values()?;
+            let (earlier, set) = match values.as_slice() {
+                [Value::List(tag), Value::Atom(set)] => {
+                    let earlier = matches!(tag.as_slice(), [Value::Atom(t)] if t.eq_ignore_ascii_case("EARLIER"));
+                    if !earlier {
+                        return Err(ImapError::Protocol);
+                    }
+                    (true, set)
+                }
+                [Value::Atom(set)] => (false, set),
+                _ => return Err(ImapError::Protocol),
+            };
+            Ok(Untagged::Vanished {
+                earlier,
+                uids: UidSet::parse(set)?,
+            })
         }
         _ if first.bytes().all(|b| b.is_ascii_digit()) => {
             let n: u32 = first.parse().map_err(|_| ImapError::Protocol)?;
@@ -393,6 +428,7 @@ fn untagged(c: &mut Cursor<'_>) -> Result<Untagged> {
             let what = c.atom()?.to_ascii_uppercase();
             match what.as_str() {
                 "EXISTS" => Ok(Untagged::Exists(n)),
+                "EXPUNGE" => Ok(Untagged::Expunge(n)),
                 "FETCH" => {
                     c.skip_spaces();
                     match c.value(0)? {
@@ -609,8 +645,30 @@ mod tests {
         assert_eq!(items[7], Value::Str(b"ab\r\nc".to_vec()));
         assert_eq!(untag("* 4 EXISTS\r\n"), Untagged::Exists(4));
         assert_eq!(untag("* STATUS \"Sent\" (MESSAGES 2)\r\n"), Untagged::Other);
-        assert_eq!(untag("* 3 EXPUNGE\r\n"), Untagged::Other);
+        assert_eq!(untag("* 3 EXPUNGE\r\n"), Untagged::Expunge(3));
         assert!(parse_response(b"*  junk\x01\r\n").is_err());
+    }
+
+    #[test]
+    fn vanished() {
+        let Untagged::Vanished { earlier, uids } = untag("* VANISHED (EARLIER) 41,43:116\r\n")
+        else {
+            panic!("vanished")
+        };
+        assert!(earlier);
+        assert!(uids.contains(std::num::NonZeroU32::new(50).unwrap()));
+        assert!(!uids.contains(std::num::NonZeroU32::new(42).unwrap()));
+        assert!(matches!(
+            untag("* VANISHED 7\r\n"),
+            Untagged::Vanished { earlier: false, .. }
+        ));
+        assert!(parse_response(b"* VANISHED (LATER) 7\r\n").is_err());
+        assert!(parse_response(b"* VANISHED 0\r\n").is_err());
+        assert!(parse_response(b"* VANISHED\r\n").is_err());
+        assert_eq!(
+            untag("* ENABLED qresync CONDSTORE\r\n"),
+            Untagged::Enabled(vec!["QRESYNC".into(), "CONDSTORE".into()])
+        );
     }
 
     #[test]

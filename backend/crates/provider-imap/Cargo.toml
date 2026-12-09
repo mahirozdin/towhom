@@ -21,7 +21,7 @@ provider-core = { path = "../provider-core" }
 # TLS only (no plaintext fallback). rustls with the `ring` provider (already in the graph; the G-05 connection
 # scale probe measured this stack), TLS 1.2 kept for older IMAP servers. Apache-2.0 OR ISC OR MIT.
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
-tokio = { version = "1.54.1", features = ["net", "time", "io-util"] }
+tokio = { version = "1.54.1", features = ["net", "time", "io-util", "macros"] }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
 # Mozilla's root store as the default trust (CDLA-Permissive-2.0, accepted by the P3.05 license audit tier).
 webpki-roots = "1.0.12"

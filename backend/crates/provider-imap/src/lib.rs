@@ -19,22 +19,48 @@
 //!
 //! Responses are framed with size bounds and every command has a deadline ([`Limits`]). Errors are typed
 //! codes without server text, hosts or credentials ([`ImapError`]); `Debug` of credentials and mailbox names
-//! is redacted. Delta sync and IDLE (P7.06), mutations and search (P7.07) and SMTP (P7.08) build on this.
+//! is redacted.
+//!
+//! P7.06 adds change tracking on top:
+//!
+//! * **Delta** ([`ImapSession::delta`]): QRESYNC (`VANISHED (EARLIER)` + changed `FETCH` in `EXAMINE`),
+//!   CONDSTORE (`CHANGEDSINCE`, expunges by count then by UID list) or a full compare, chosen from the
+//!   capabilities; tombstones for expunged known messages; [`FolderCursor`] committed with the changes.
+//! * **UIDVALIDITY** change → [`DeltaOutcome::UidValidityChanged`] with fingerprints, and [`plan_remap`]
+//!   re-maps that folder only and sends unmatched pending actions to review.
+//! * **IDLE** ([`ImapSession::idle`]): bounded, ends on a change notice, a drop is an error; [`watch_folder`]
+//!   reconnects with jittered [`Backoff`] and runs a delta first; [`plan_watch`] / [`PollScheduler`] poll
+//!   the folders without IDLE. Mutations and search (P7.07) and SMTP (P7.08) follow.
 
 pub mod capability;
+pub mod delta;
 pub mod error;
+pub mod idle;
 pub mod mailbox;
 mod parse;
+pub mod remap;
 pub mod session;
 pub mod tls;
+mod uidset;
+pub mod watch;
 mod wire;
 
 pub use capability::ImapCapabilities;
+pub use delta::{
+    DeltaMode, DeltaOutcome, DeltaStrategy, Fingerprint, FolderCursor, FolderDelta, FolderTarget,
+    KnownMessage, KnownMessages, MessageChange, NewMessage,
+};
 pub use error::{ImapError, Result};
+pub use idle::{Backoff, IdleEvent};
 pub use mailbox::{Mailbox, MailboxName, MailboxState, SpecialUse};
 pub use parse::decode_mutf7;
+pub use remap::{PendingAction, RemapCandidate, RemapPlan, plan_remap};
 pub use session::{Credentials, ImapServer, ImapSession, Security, UidRange};
 pub use tls::TlsTrust;
+pub use watch::{
+    FolderSink, PollScheduler, SessionFactory, WatchConfig, WatchError, WatchPlan, WatchReport,
+    default_backoff, plan_watch, watch_folder,
+};
 pub use wire::Limits;
 
 /// The certificate type [`TlsTrust`] takes (re-exported so callers need no direct rustls dependency).

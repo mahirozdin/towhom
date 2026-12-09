@@ -90,6 +90,19 @@ pub enum ServerTls {
     Plaintext,
 }
 
+/// How the scripted server answers `IDLE` (after its `+` continuation).
+#[derive(Clone, Debug)]
+pub enum IdleMode {
+    /// Sends these CRLF-terminated lines at once, then waits for `DONE`.
+    Push(String),
+    /// Sends nothing until `DONE`.
+    Silent,
+    /// Closes the TCP connection without a word (NAT drop, server crash).
+    Drop,
+    /// Sends `* BYE` and closes.
+    Bye,
+}
+
 /// The script.
 #[derive(Clone, Debug)]
 pub struct Script {
@@ -106,6 +119,10 @@ pub struct Script {
     pub login_failure: String,
     /// `(command prefix, untagged lines (CRLF-terminated), tagged completion text)`; longest prefix wins.
     pub replies: Vec<(String, String, String)>,
+    /// Replies that take precedence from the second connection on (state after a reconnect).
+    pub later_replies: Vec<(String, String, String)>,
+    /// IDLE behaviour per connection (index = connection number from 0; the last entry repeats).
+    pub idle: Vec<IdleMode>,
 }
 
 impl Script {
@@ -120,11 +137,19 @@ impl Script {
             password: "correct horse".into(),
             login_failure: "NO [AUTHENTICATIONFAILED] Invalid credentials".into(),
             replies: Vec::new(),
+            later_replies: Vec::new(),
+            idle: vec![IdleMode::Silent],
         }
     }
 
     pub fn reply(mut self, prefix: &str, untagged: &str, tagged: &str) -> Self {
         self.replies
+            .push((prefix.to_ascii_uppercase(), untagged.into(), tagged.into()));
+        self
+    }
+
+    pub fn later(mut self, prefix: &str, untagged: &str, tagged: &str) -> Self {
+        self.later_replies
             .push((prefix.to_ascii_uppercase(), untagged.into(), tagged.into()));
         self
     }
@@ -162,7 +187,7 @@ pub async fn start(script: Script, cert: &TestCert) -> Server {
             let Ok((tcp, _)) = listener.accept().await else {
                 return;
             };
-            a2.fetch_add(1, Ordering::SeqCst);
+            let conn = a2.fetch_add(1, Ordering::SeqCst);
             let (script, log, acceptor) = (script.clone(), l2.clone(), acceptor.clone());
             tokio::spawn(async move {
                 match script.tls {
@@ -170,22 +195,22 @@ pub async fn start(script: Script, cert: &TestCert) -> Server {
                         if let Ok(tls) = acceptor.accept(tcp).await {
                             let mut s = BufReader::new(tls);
                             let _ = greet(&mut s, &script).await;
-                            let _ = serve(&mut s, &script, &log, true).await;
+                            let _ = serve(&mut s, &script, &log, true, conn).await;
                         }
                     }
                     ServerTls::Plaintext => {
                         let mut s = BufReader::new(tcp);
                         let _ = greet(&mut s, &script).await;
-                        let _ = serve(&mut s, &script, &log, false).await;
+                        let _ = serve(&mut s, &script, &log, false, conn).await;
                     }
                     ServerTls::StartTls { .. } => {
                         let mut s = BufReader::new(tcp);
                         let _ = greet(&mut s, &script).await;
-                        if let Ok(Phase::Upgrade) = serve(&mut s, &script, &log, false).await
+                        if let Ok(Phase::Upgrade) = serve(&mut s, &script, &log, false, conn).await
                             && let Ok(tls) = acceptor.accept(s.into_inner()).await
                         {
                             let mut s = BufReader::new(tls);
-                            let _ = serve(&mut s, &script, &log, true).await;
+                            let _ = serve(&mut s, &script, &log, true, conn).await;
                         }
                     }
                 }
@@ -262,6 +287,7 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
     script: &Script,
     log: &Log,
     tls: bool,
+    conn: usize,
 ) -> io::Result<Phase> {
     let mut authed = script.greeting.starts_with("* PREAUTH");
     while let Some((line, literals)) = read_command(s).await? {
@@ -319,12 +345,47 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
                 .write_all(format!("* BYE logging out\r\n{tag} OK LOGOUT completed\r\n").as_bytes())
                 .await?;
             return Ok(Phase::Closed);
-        } else if let Some((_, untagged, tagged)) = script
-            .replies
-            .iter()
-            .filter(|(p, _, _)| upper.starts_with(p.as_str()))
-            .max_by_key(|(p, _, _)| p.len())
-        {
+        } else if upper == "IDLE" {
+            s.get_mut().write_all(b"+ idling\r\n").await?;
+            let mode = script
+                .idle
+                .get(conn)
+                .or(script.idle.last())
+                .cloned()
+                .unwrap_or(IdleMode::Silent);
+            match mode {
+                IdleMode::Drop => return Ok(Phase::Closed),
+                IdleMode::Bye => {
+                    s.get_mut()
+                        .write_all(b"* BYE server shutting down\r\n")
+                        .await?;
+                    return Ok(Phase::Closed);
+                }
+                IdleMode::Push(lines) => s.get_mut().write_all(lines.as_bytes()).await?,
+                IdleMode::Silent => {}
+            }
+            let mut done = String::new();
+            if s.read_line(&mut done).await? == 0 {
+                return Ok(Phase::Closed);
+            }
+            log.lock().unwrap().push((tls, done.trim_end().to_string()));
+            format!("{tag} OK IDLE terminated\r\n")
+        } else if let Some((_, untagged, tagged)) = (if conn > 0 {
+            script
+                .later_replies
+                .iter()
+                .filter(|(p, _, _)| upper.starts_with(p.as_str()))
+                .max_by_key(|(p, _, _)| p.len())
+        } else {
+            None
+        })
+        .or_else(|| {
+            script
+                .replies
+                .iter()
+                .filter(|(p, _, _)| upper.starts_with(p.as_str()))
+                .max_by_key(|(p, _, _)| p.len())
+        }) {
             let _ = &literals;
             format!("{untagged}{tag} {tagged}\r\n")
         } else {

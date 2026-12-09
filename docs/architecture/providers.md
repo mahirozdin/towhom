@@ -1,6 +1,6 @@
 # Provider integrations (IMAP/SMTP and JMAP)
 
-> Last updated: 2026-12-09 — P7.05
+> Last updated: 2026-12-09 — P7.06
 > Source: blueprint §7.1–§7.6 · Owner of: the canonical `ProviderAdapter` contract, provider presets, provider authentication reality, the Google Workspace path, and the IMAP + SMTP and JMAP adapters, and MIME parse/canonicalization, the server HTML pass and text extraction.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model](data-model.md) · [threat model](../security/threat-model.md)
@@ -175,7 +175,47 @@ Crate: `provider-imap` · ADR: [ADR-0006](../adr/0006-canonical-ids-threading-sy
 - **Tests:** `cargo test -p provider-imap` — unit tests (grammar, mUTF-7, framing, encoding), scripted TLS
   servers (`tests/scripted.rs`: legacy IMAP4rev1, Gmail, every STARTTLS/TLS refusal, egress denial, failure
   mapping, bounds) and the Stalwart contract suite ([provider contract tests](../quality/testing.md#provider-contract-tests)).
-  `APPEND` exists for the contract suite and drafts; delta/IDLE, mutations and SMTP follow in P7.06–P7.08.
+  `APPEND` exists for the contract suite and drafts; mutations and SMTP follow in P7.07–P7.08.
+
+**Delta, IDLE and polling (P7.06, [`delta.rs`](../../backend/crates/provider-imap/src/delta.rs),
+[`remap.rs`](../../backend/crates/provider-imap/src/remap.rs), [`idle.rs`](../../backend/crates/provider-imap/src/idle.rs),
+[`watch.rs`](../../backend/crates/provider-imap/src/watch.rs)):**
+
+- **Delta** (`ImapSession::delta`, read-only `EXAMINE` + `BODY.PEEK`, I-07): input is the folder's
+  `FolderCursor` (UIDVALIDITY, `HIGHESTMODSEQ`, `UIDNEXT`; backend-only, opaque form `imap1.…` for the job
+  record) and the known UIDs with flags. **QRESYNC:** `ENABLE QRESYNC`, `EXAMINE box (QRESYNC (uv modseq
+  known-uids))`; `VANISHED (EARLIER)` and the changed `FETCH` lines are read after the last `[CLOSED]`, plus
+  `UID FETCH <uidnext>:* … (CHANGEDSINCE m)` for arrivals, because a server may limit its report to the known
+  UIDs (Stalwart does). **CONDSTORE:** `EXAMINE box (CONDSTORE)` + `UID FETCH 1:* (UID FLAGS MODSEQ)
+  (CHANGEDSINCE m)`; expunges by count (`EXISTS` = known + new → none), else a UID listing. **Full compare**
+  (legacy IMAP4rev1, `NOMODSEQ`, first listing): every UID and flag in 20,000-UID windows, diffed with the
+  known state. Metadata of new messages (`RFC822.SIZE`, `INTERNALDATE`, Gmail `X-GM-MSGID`/`X-GM-THRID`)
+  comes in one follow-up fetch; a new UID expunged meanwhile is dropped. The cursor's `HIGHESTMODSEQ` is the
+  one `EXAMINE` reported before the fetches, so a change during the delta is read again (duplicates are safe).
+- **Tombstones:** expunged known messages come back as `vanished` keys; a server-sent UID range is kept as
+  ranges and only intersected with known UIDs (never expanded), so an unknown UID never becomes a tombstone.
+  The caller commits changes, tombstones and the new cursor in one transaction.
+- **UIDVALIDITY change:** checked by the engine itself (QRESYNC with a stale epoch returns nothing, G-05) →
+  `DeltaOutcome::UidValidityChanged` with the new epoch's fingerprints (UID, size, internal date,
+  `Message-ID` via `BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)]`, `X-GM-MSGID`). `plan_remap` re-maps that folder
+  only: `X-GM-MSGID`, else the triple (Message-ID, size, internal date) when it is unique on both sides;
+  everything else becomes a tombstone or a new message. Pending optimistic actions on a mapped key are
+  re-targeted (desired state, replay-safe); on an unmapped key they go to review, never to another message.
+- **IDLE** (`ImapSession::idle`): bounded (default 10 min, below RFC 2177's 29 min); ends with `DONE` at the
+  first `EXISTS`/`EXPUNGE`/`VANISHED`/`FETCH`; keep-alives and other mailboxes' `STATUS`/`LIST` are ignored;
+  `BYE` or a dropped connection is a transient error.
+- **Watch loop** (`watch_folder`): connect → delta → IDLE (or sleep for the poll interval, default 2 min, when
+  the server has no IDLE) → delta …; a transient error (drop, timeout, throttling) reconnects after a jittered
+  exponential `Backoff` (1 s → 5 min, reset after a successful delta) and the first step after a reconnect is a
+  delta, so mail pushed while the connection was down is not lost; a permanent error (credentials,
+  permission, TLS) stops the loop. `plan_watch` gives IDLE to INBOX, Drafts, Sent (bounded); every other
+  selectable folder is polled by the `PollScheduler` (a hint makes a folder due at once). Intervals are
+  engineering defaults, not measured targets.
+- **Tests:** `tests/delta_idle.rs` (scripted: QRESYNC, CONDSTORE count/listing, legacy compare, UIDVALIDITY
+  re-map with pending review, bounded IDLE, IDLE drop → reconnect + resync, polling, permanent failure) and
+  `stalwart_delta_idle_remap` in the Stalwart suite (QRESYNC = CONDSTORE = full compare after another
+  session's flag change, expunge and append; IDLE wakes on another session's APPEND; DELETE + CREATE →
+  re-map; fingerprinting leaves the message unseen).
 
 <sub>Blueprint §7.5</sub>
 

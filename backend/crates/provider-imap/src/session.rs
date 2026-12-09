@@ -114,10 +114,10 @@ impl UidRange {
 }
 
 /// What a completed command returned.
-struct Done {
-    status: Status,
-    code: Option<Code>,
-    untagged: Vec<Untagged>,
+pub(crate) struct Done {
+    pub(crate) status: Status,
+    pub(crate) code: Option<Code>,
+    pub(crate) untagged: Vec<Untagged>,
 }
 
 fn base64(input: &[u8]) -> String {
@@ -142,7 +142,7 @@ fn base64(input: &[u8]) -> String {
 }
 
 /// Maps a `NO`/`BAD` completion to an error; `default` is the meaning of a plain `NO` for this command.
-fn refusal(status: Status, code: &Option<Code>, default: ImapError) -> ImapError {
+pub(crate) fn refusal(status: Status, code: &Option<Code>, default: ImapError) -> ImapError {
     if let Some(Code::Other(k)) = code {
         match k.as_str() {
             "AUTHENTICATIONFAILED" | "AUTHORIZATIONFAILED" | "EXPIRED" => {
@@ -243,14 +243,16 @@ fn capabilities_of(done: &Done) -> Option<ImapCapabilities> {
 
 /// An IMAP session over TLS. Every method is bounded by [`Limits::command_timeout`].
 pub struct ImapSession {
-    wire: Wire<TlsStream<TcpStream>>,
-    limits: Limits,
+    pub(crate) wire: Wire<TlsStream<TcpStream>>,
+    pub(crate) limits: Limits,
     next_tag: u32,
-    caps: ImapCapabilities,
+    pub(crate) caps: ImapCapabilities,
     /// Capabilities before login: the `AUTH=` mechanisms (servers drop them once authenticated).
     pre_auth_caps: ImapCapabilities,
     authenticated: bool,
-    selected: Option<(MailboxName, MailboxState)>,
+    pub(crate) selected: Option<(MailboxName, MailboxState)>,
+    /// `ENABLE QRESYNC` succeeded on this connection (RFC 7162 §3.2.3).
+    pub(crate) qresync_enabled: bool,
 }
 
 impl fmt::Debug for ImapSession {
@@ -344,6 +346,7 @@ impl ImapSession {
             pre_auth_caps: ImapCapabilities::default(),
             authenticated: status == Status::Preauth,
             selected: None,
+            qresync_enabled: false,
         };
         if session.caps.atoms().next().is_none() {
             session.refresh_capabilities().await?;
@@ -355,12 +358,12 @@ impl ImapSession {
         Ok(session)
     }
 
-    fn tag(&mut self) -> String {
+    pub(crate) fn tag(&mut self) -> String {
         self.next_tag += 1;
         format!("T{:04}", self.next_tag)
     }
 
-    async fn command(&mut self, args: &[Arg<'_>]) -> Result<Done> {
+    pub(crate) async fn command(&mut self, args: &[Arg<'_>]) -> Result<Done> {
         let tag = self.tag();
         let encoded = encode(&tag, args, self.caps.literal_plus());
         self.send(&tag, encoded).await
@@ -466,7 +469,7 @@ impl ImapSession {
         Ok(())
     }
 
-    fn require_auth(&self) -> Result<()> {
+    pub(crate) fn require_auth(&self) -> Result<()> {
         if self.authenticated {
             Ok(())
         } else {
@@ -517,19 +520,40 @@ impl ImapSession {
     /// Opens `name` read-only (`EXAMINE`: never changes `\Recent` or any flag, I-07) and reads its
     /// UIDVALIDITY. A server that reports none (or zero) is a protocol error: without it no key is safe.
     pub async fn examine(&mut self, name: &MailboxName) -> Result<MailboxState> {
+        self.examine_with(name, None).await.map(|(state, _)| state)
+    }
+
+    /// `EXAMINE name [params]` (`(CONDSTORE)` or `(QRESYNC (…))`, RFC 7162). Returns the state and every
+    /// untagged response after the last `[CLOSED]` (QRESYNC marks where the previous mailbox's responses
+    /// end), so `VANISHED (EARLIER)` and `FETCH` lines of the resync reach the caller.
+    pub(crate) async fn examine_with(
+        &mut self,
+        name: &MailboxName,
+        params: Option<&str>,
+    ) -> Result<(MailboxState, Vec<Untagged>)> {
         self.require_auth()?;
         self.selected = None;
-        let done = self
-            .command(&[Arg::Raw("EXAMINE"), Arg::Str(name.as_bytes())])
-            .await?;
+        let mut args = vec![Arg::Raw("EXAMINE"), Arg::Str(name.as_bytes())];
+        if let Some(p) = params {
+            args.push(Arg::Raw(p));
+        }
+        let done = self.command(&args).await?;
         if done.status != Status::Ok {
             return Err(refusal(done.status, &done.code, ImapError::NoSuchMailbox));
         }
+        let start = done
+            .untagged
+            .iter()
+            .rposition(|u| {
+                matches!(u, Untagged::Status { status: Status::Ok, code: Some(Code::Other(k)) } if k == "CLOSED")
+            })
+            .map_or(0, |i| i + 1);
+        let untagged: Vec<Untagged> = done.untagged.into_iter().skip(start).collect();
         let mut uidvalidity = None;
         let mut uidnext = None;
         let mut exists = 0;
         let mut highest_modseq = None;
-        for u in &done.untagged {
+        for u in &untagged {
             match u {
                 Untagged::Exists(n) => exists = *n,
                 Untagged::Status {
@@ -554,7 +578,7 @@ impl ImapSession {
             highest_modseq,
         };
         self.selected = Some((name.clone(), state));
-        Ok(state)
+        Ok((state, untagged))
     }
 
     /// Reads the canonical keys `(account, folder, UIDVALIDITY, UID)` — plus `X-GM-MSGID` on Gmail — of the

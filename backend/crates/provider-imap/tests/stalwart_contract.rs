@@ -11,6 +11,10 @@
 //!   the same name the server restarts UIDs under a new UIDVALIDITY, so the old keys are stale and never
 //!   collide with the new ones (G-05 finding).
 //! * A wrong password is `unauthorized`; the official-cloud egress policy refuses the loopback server.
+//! * P7.06 (`stalwart_delta_idle_remap`): a second session changes a flag, expunges one message and appends
+//!   another; QRESYNC, CONDSTORE and the full compare all report the same tombstone and the same changes; a
+//!   bounded IDLE wakes on another session's APPEND; DELETE + CREATE gives `UidValidityChanged` with
+//!   fingerprints (Message-ID read with `BODY.PEEK`, the message stays unseen) and a scoped re-map.
 //!
 //! Needs Docker (like the PostgreSQL tests): without it the test fails, it never passes silently.
 
@@ -25,8 +29,9 @@ use domain::id::{FolderId, MailboxAccountId};
 use egress::{AddressClass, EgressError, EgressGuard, EgressPolicy};
 use provider_core::ProviderErrorKind;
 use provider_imap::{
-    Credentials, ImapError, ImapServer, ImapSession, Limits, Mailbox, MailboxName, Security,
-    SpecialUse, TlsTrust, UidRange,
+    Credentials, DeltaMode, DeltaOutcome, DeltaStrategy, FolderDelta, FolderTarget, IdleEvent,
+    ImapError, ImapServer, ImapSession, KnownMessage, KnownMessages, Limits, Mailbox, MailboxName,
+    PendingAction, RemapCandidate, Security, SpecialUse, TlsTrust, UidRange, plan_remap,
 };
 use serde_json::{Value, json};
 use support::{TestCert, b64, loopback_guard, test_cert};
@@ -44,7 +49,7 @@ fn random_hex(n: usize) -> String {
     buf.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// A throwaway Stalwart container; removed on drop (also when an assertion fails).
+/// A throwaway Stalwart container; removed with its anonymous volumes on drop (also when an assertion fails).
 struct Stalwart {
     id: String,
     admin_auth: String,
@@ -53,7 +58,10 @@ struct Stalwart {
 
 impl Drop for Stalwart {
     fn drop(&mut self) {
-        let _ = Command::new("docker").args(["rm", "-f", &self.id]).output();
+        // `-v`: the image declares volumes; without it every run leaves two anonymous volumes behind.
+        let _ = Command::new("docker")
+            .args(["rm", "-f", "-v", &self.id])
+            .output();
     }
 }
 
@@ -459,4 +467,251 @@ async fn stalwart_imap_contract() {
         err,
         ImapError::Egress(EgressError::Denied(AddressClass::Loopback))
     );
+}
+
+fn as_delta(o: DeltaOutcome) -> FolderDelta {
+    match o {
+        DeltaOutcome::Delta(d) => d,
+        other => panic!("expected a delta, got {other:?}"),
+    }
+}
+
+fn uids_of(d: &FolderDelta) -> Vec<u32> {
+    d.changes.iter().map(|c| c.key.uid.get()).collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stalwart_delta_idle_remap() {
+    let cert = test_cert(&[HOST]);
+    let stalwart = Stalwart::start(&cert).await;
+    let trust = cert.trust();
+    let mut s = session(&stalwart.imaps(), &trust, &stalwart.creds()).await;
+    let mut m = session(&stalwart.imaps(), &trust, &stalwart.creds()).await;
+
+    let name = format!("Delta-{}", random_hex(4));
+    let mbox = MailboxName::new(name.clone());
+    m.raw_command("CREATE", &[name.as_bytes()])
+        .await
+        .expect("create");
+    let mut uids = Vec::new();
+    for n in 1..=3 {
+        let (_, uid) = m
+            .append(&mbox, &[], &message(n))
+            .await
+            .expect("append")
+            .expect("APPENDUID");
+        uids.push(uid);
+    }
+    let target = FolderTarget {
+        account: account(),
+        folder: folder(),
+        mailbox: mbox.clone(),
+    };
+
+    // First listing.
+    let first = as_delta(
+        s.delta(&target, None, &KnownMessages::new(), DeltaStrategy::Auto)
+            .await
+            .expect("first delta"),
+    );
+    assert_eq!(
+        uids_of(&first),
+        uids.iter().map(|u| u.get()).collect::<Vec<_>>()
+    );
+    assert!(
+        first
+            .changes
+            .iter()
+            .all(|c| c.new.is_some_and(|n| n.size > 0))
+    );
+    assert!(first.vanished.is_empty());
+    let cursor = first.cursor;
+    assert!(cursor.highest_modseq.is_some(), "QRESYNC/CONDSTORE cursor");
+    let known: KnownMessages = first
+        .changes
+        .iter()
+        .map(|c| {
+            (
+                c.key.uid,
+                KnownMessage {
+                    flags: c.flags,
+                    gm_msgid: None,
+                },
+            )
+        })
+        .collect();
+
+    // Another session: \Seen on the first, expunge the second, append a fourth.
+    m.raw_command("SELECT", &[name.as_bytes()])
+        .await
+        .expect("select");
+    m.raw_command(
+        &format!("UID STORE {} +FLAGS.SILENT (\\Seen)", uids[0]),
+        &[],
+    )
+    .await
+    .expect("store");
+    m.raw_command(
+        &format!("UID STORE {} +FLAGS.SILENT (\\Deleted)", uids[1]),
+        &[],
+    )
+    .await
+    .expect("delete flag");
+    m.raw_command(&format!("UID EXPUNGE {}", uids[1]), &[])
+        .await
+        .expect("uid expunge");
+    m.raw_command("UNSELECT", &[]).await.expect("unselect");
+    let (_, uid4) = m
+        .append(&mbox, &[], &message(4))
+        .await
+        .expect("append")
+        .expect("APPENDUID");
+
+    let mut results = Vec::new();
+    for strategy in [
+        DeltaStrategy::Auto,
+        DeltaStrategy::Condstore,
+        DeltaStrategy::Full,
+    ] {
+        let d = as_delta(
+            s.delta(&target, Some(&cursor), &known, strategy)
+                .await
+                .unwrap_or_else(|e| panic!("{strategy:?}: {e}")),
+        );
+        assert_eq!(
+            d.vanished.iter().map(|k| k.uid).collect::<Vec<_>>(),
+            [uids[1]],
+            "{strategy:?}: tombstone for the expunged message"
+        );
+        assert_eq!(uids_of(&d), [uids[0].get(), uid4.get()], "{strategy:?}");
+        assert!(
+            d.changes[0].flags.seen && d.changes[0].new.is_none(),
+            "{strategy:?}"
+        );
+        assert!(d.changes[1].new.is_some(), "{strategy:?}");
+        results.push(d.mode);
+    }
+    assert_eq!(
+        results,
+        [DeltaMode::Qresync, DeltaMode::Condstore, DeltaMode::Full]
+    );
+
+    // Bounded IDLE wakes on another session's APPEND.
+    let latest = as_delta(
+        s.delta(&target, Some(&cursor), &known, DeltaStrategy::Auto)
+            .await
+            .expect("delta"),
+    );
+    let appender = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let r = m
+            .append(&MailboxName::new(name.clone()), &[], &message(5))
+            .await;
+        (m, name, r)
+    });
+    let started = Instant::now();
+    let ev = s.idle(Duration::from_secs(20)).await.expect("idle");
+    assert_eq!(ev, IdleEvent::Changed);
+    assert!(started.elapsed() < Duration::from_secs(10));
+    let (mut m, name, appended) = appender.await.unwrap();
+    appended.expect("append during IDLE");
+    let mut known2: KnownMessages = known.clone();
+    known2.remove(&uids[1]);
+    for c in &latest.changes {
+        known2.insert(
+            c.key.uid,
+            KnownMessage {
+                flags: c.flags,
+                gm_msgid: None,
+            },
+        );
+    }
+    let after_idle = as_delta(
+        s.delta(&target, Some(&latest.cursor), &known2, DeltaStrategy::Auto)
+            .await
+            .expect("delta after IDLE"),
+    );
+    assert_eq!(after_idle.changes.len(), 1);
+    assert!(after_idle.changes[0].new.is_some());
+    assert!(after_idle.vanished.is_empty());
+
+    // UIDVALIDITY change: DELETE + CREATE, one message again.
+    s.raw_command("UNSELECT", &[]).await.ok();
+    m.raw_command("DELETE", &[name.as_bytes()])
+        .await
+        .expect("delete");
+    m.raw_command("CREATE", &[name.as_bytes()])
+        .await
+        .expect("re-create");
+    m.append(&mbox, &[], &message(6))
+        .await
+        .expect("append")
+        .expect("APPENDUID");
+    let outcome = s
+        .delta(
+            &target,
+            Some(&after_idle.cursor),
+            &known2,
+            DeltaStrategy::Auto,
+        )
+        .await
+        .expect("delta after re-create");
+    let DeltaOutcome::UidValidityChanged {
+        previous,
+        state,
+        fingerprints,
+        cursor: new_cursor,
+    } = outcome
+    else {
+        panic!("expected UidValidityChanged, got {outcome:?}")
+    };
+    assert_eq!(previous, cursor.uidvalidity);
+    assert_ne!(state.uidvalidity, previous);
+    assert_eq!(new_cursor.uidvalidity, state.uidvalidity);
+    assert_eq!(fingerprints.len(), 1);
+    let mid = fingerprints[0].message_id.clone().expect("Message-ID read");
+    assert!(mid.starts_with(b"<p705-6-"));
+    // BODY.PEEK: the message is still unseen.
+    let check = as_delta(
+        s.delta(
+            &target,
+            Some(&new_cursor),
+            &KnownMessages::new(),
+            DeltaStrategy::Full,
+        )
+        .await
+        .expect("delta"),
+    );
+    assert!(
+        !check.changes[0].flags.seen,
+        "fingerprinting must not set \\Seen"
+    );
+
+    let old_key = first.changes[0].key;
+    let plan = plan_remap(
+        account(),
+        folder(),
+        state.uidvalidity,
+        &[RemapCandidate {
+            key: old_key,
+            message_id: Some(b"<not-there@towhom.test>".to_vec()),
+            size: 1,
+            received_at: fingerprints[0].received_at,
+        }],
+        &fingerprints,
+        &[PendingAction {
+            operation: "01900000-0000-7000-8000-0000000000c1".parse().unwrap(),
+            target: old_key,
+        }],
+    );
+    assert_eq!(plan.vanished, [old_key]);
+    assert_eq!(plan.added.len(), 1);
+    assert_eq!(plan.review.len(), 1, "the pending action goes to review");
+
+    s.raw_command("UNSELECT", &[]).await.ok();
+    m.raw_command("DELETE", &[name.as_bytes()])
+        .await
+        .expect("cleanup");
+    s.logout().await;
+    m.logout().await;
 }
