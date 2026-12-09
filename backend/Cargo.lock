@@ -1480,11 +1480,16 @@ dependencies = [
 name = "provider-sync"
 version = "0.0.0"
 dependencies = [
+ "base64 0.22.1",
  "domain",
+ "hmac",
+ "mime 0.0.0",
  "provider-core",
+ "sha2",
  "sqlx",
  "storage",
  "tokio",
+ "zeroize",
 ]
 
 [[package]]

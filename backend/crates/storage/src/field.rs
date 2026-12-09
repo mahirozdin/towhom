@@ -106,6 +106,10 @@ pub enum HashPurpose {
     Address,
     /// A mailbox account's provider identity (`mailbox_accounts.external_identity_hash`).
     ProviderIdentity,
+    /// An RFC `Message-ID` / `In-Reply-To` / `References` id (`message_thread_keys.key_hash`, threading).
+    MessageId,
+    /// A normalized subject (`threads.subject_hash`, the low-confidence threading fallback).
+    ThreadSubject,
 }
 
 impl HashPurpose {
@@ -113,6 +117,8 @@ impl HashPurpose {
         match self {
             Self::Address => b"address",
             Self::ProviderIdentity => b"provider-identity",
+            Self::MessageId => b"message-id",
+            Self::ThreadSubject => b"thread-subject",
         }
     }
 }

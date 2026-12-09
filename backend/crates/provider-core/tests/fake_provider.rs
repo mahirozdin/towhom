@@ -33,6 +33,7 @@ use provider_core::fake::{Effect, FakeAccount, FakeProvider, Op, ScriptedFailure
 use provider_core::{
     AccountRef, CommandOutcome, FetchFields, ProviderAction, ProviderAdapter, ProviderCommand,
     ProviderError, ProviderQuery, ProviderRef, RemoteChange, RemoteMessage, SubmissionOutcome,
+    ThreadHeaders,
 };
 
 const ORG_A: &str = "01900000-0000-7000-8000-0000000000a0";
@@ -110,6 +111,7 @@ fn msg(key: ProviderKey, at: i64) -> RemoteMessage {
         flags: MessageFlags::default(),
         received_at: Timestamp(at),
         size: 120,
+        headers: ThreadHeaders::default(),
     }
 }
 

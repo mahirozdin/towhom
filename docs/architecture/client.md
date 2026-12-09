@@ -1,6 +1,6 @@
 # Client architecture — one codebase, six surfaces
 
-> Last updated: 2026-12-09 — P7.02
+> Last updated: 2026-12-09 — P8.08
 > Source: blueprint §6.1–§6.6 · Owner of: ToWhom's single TypeScript/React client, its shells, surface matrix, client rules, local storage/offline, HTML mail rendering and notifications.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model (client SQLite schema)](data-model.md) · [threat model](../security/threat-model.md) · [performance budget](../benchmarks/performance-budget.md)
@@ -97,7 +97,7 @@ The mobile shell choice (Capacitor) and the local store on mobile web views rema
   de-duplicated, single-flight; the next page loads within 10 rows of the end). `MessageReader` opens from the local
   cache; an uncached body shows a skeleton and is fetched through the backend `BodySource`, then cached sealed as
   text (an HTML body reopens from cache as its simplified text). The production body source is the scoped body
-  stream of TODO P8.08; until then an uncached body reports "not available". `Composer` is the plain composer with
+  stream (engine P8.08, endpoint and `BodySource` TODO P8.15); until then an uncached body reports "not available". `Composer` is the plain composer with
   the offline pending send ([sync](sync.md#drafts)); rich compose is P12.01.
 - Electron: `contextIsolation` on, `sandbox` on, `nodeIntegration` off, strict IPC allowlist, no remote code, navigation locked to the app origin.
   **Implementation (P6.08):** [`apps/shell-electron`](../../apps/shell-electron/README.md) — `policy.cjs` (window

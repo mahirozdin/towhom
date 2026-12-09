@@ -28,7 +28,7 @@ use domain::id::{FolderId, MailboxAccountId, OrganizationId};
 use domain::mail::{MessageFlags, Timestamp};
 use domain::provider::{ImapKey, JmapKey, OpaqueId, ProviderKey};
 use provider_core::fake::{FakeAccount, FakeProvider};
-use provider_core::{AccountRef, MessagePayload, ProviderRef, RemoteMessage};
+use provider_core::{AccountRef, MessagePayload, ProviderRef, RemoteMessage, ThreadHeaders};
 use provider_sync::backfill::{
     Backfill, BackfillPlan, BackfillStage, BackfillState, BackfillStatus,
 };
@@ -78,6 +78,7 @@ fn msg(n: u32, folders: &[FolderId]) -> RemoteMessage {
         flags: MessageFlags::default(),
         received_at: Timestamp(T0 - 86_400_000 * (20 - i64::from(n))),
         size: 1_000 + u64::from(n),
+        headers: ThreadHeaders::default(),
     }
 }
 
@@ -323,6 +324,7 @@ async fn postgres_sync_store_delta_reconcile_and_backfill() {
         },
         received_at: Timestamp(T0 - 1),
         size: 77,
+        headers: ThreadHeaders::default(),
     };
     p.deliver(&account(), imap.clone(), raw(42));
 

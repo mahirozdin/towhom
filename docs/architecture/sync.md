@@ -1,6 +1,6 @@
 # Sync and message operations
 
-> Last updated: 2026-12-09 — P8.06
+> Last updated: 2026-12-09 — P8.08
 > Source: blueprint §8.1–§8.6 · Owner of: the two sync planes, initial and delta sync, jobs/idempotency, offline commands and conflicts, sending/scheduled send/snooze, local cache/search/threading/attachments
 
 Related decisions: [ADR-0006 canonical IDs, threading, draft and sync protocol](../adr/0006-canonical-ids-threading-sync-protocol.md) ·
@@ -69,7 +69,7 @@ Acceptance: E05 (first sync + incoming race) in [acceptance-matrix.md](../qualit
 
 All in [`provider-sync`](../../backend/crates/provider-sync/src/lib.rs).
 
-- **PostgreSQL store** ([`pg.rs`](../../backend/crates/provider-sync/src/pg.rs)): one `PgSyncStore` per leased account. Each commit is one tenant transaction: lease fence (`towhom_conn_lease_fence`, else `fenced`) → lock and compare the checkpoint (`sync_states` scope `account`, else `conflict`) → upsert `messages` / `message_locations` / `threads` by provider key with one `change_log` event per real change (`message.created` / `message.updated` with `thread_id`, `received_at_ms`, `size`, the four flags, `folder_count` and every `folder_id`; `message.deleted`) → the next checkpoint, field-encrypted, stamped with the lease epoch. Re-applied rows emit nothing; a provider thread id is shared per account, threadless mail gets its own thread (threading proper: P8.08).
+- **PostgreSQL store** ([`pg.rs`](../../backend/crates/provider-sync/src/pg.rs)): one `PgSyncStore` per leased account. Each commit is one tenant transaction: lease fence (`towhom_conn_lease_fence`, else `fenced`) → lock and compare the checkpoint (`sync_states` scope `account`, else `conflict`) → upsert `messages` / `message_locations` / `threads` by provider key with one `change_log` event per real change (`message.created` / `message.updated` with `thread_id`, `received_at_ms`, `size`, the four flags, `folder_count` and every `folder_id`; `message.deleted`) → the next checkpoint, field-encrypted, stamped with the lease epoch. Re-applied rows emit nothing; the thread of each new row follows [threading](#threading) (P8.08).
 - **Folder map** ([`folders.rs`](../../backend/crates/provider-sync/src/folders.rs)): `sync_folders` turns the mailbox enumeration into `folders` rows (fenced, one transaction): IDs stay while the provider keeps the mailbox; rename, role or UIDVALIDITY change → `folder.updated` (`uidvalidity_changed` flag); unlisted → tombstone + `folder.deleted`. A message location outside the map is left out until the next enumeration.
 - **Delta run** ([`pipeline.rs`](../../backend/crates/provider-sync/src/pipeline.rs)): `HintGate` coalesces hints per account (one run, at most one follow-up); `sync_until_caught_up` steps until the provider has nothing more waiting or the page budget (default 64) is spent.
 - **Reconciliation and scoped resync:** `ReconcilePolicy` is due periodically and on reconnect; `InitialSync::reconcile` (and any `cursor_invalid`) takes a controlled snapshot as the next generation of that account only. Rows stay until its last page, which tombstones exactly the rows the provider no longer reported; pending actions and other accounts are untouched.
@@ -218,8 +218,25 @@ Acceptance: E04 (offline + reconnect) in [acceptance-matrix.md](../quality/accep
 
 - Threading: provider thread ID first (Gmail `X-GM-THRID`, JMAP `threadId`), then `References` / `In-Reply-To` / `Message-ID`; normalized subject only as a low-confidence fallback. Threads are never merged across accounts. See [ADR-0006](../adr/0006-canonical-ids-threading-sync-protocol.md).
 
+Implementation (P8.08, [`provider_sync::threading`](../../backend/crates/provider-sync/src/threading.rs) + `PgSyncStore`): adapters fill `RemoteMessage::headers` (`ThreadHeaders`: `Message-ID`, `In-Reply-To`, `References`, subject; `thread_headers` converts a `mime::parse` of a header fetch). The store keeps only tenant-keyed hashes ([threading keys](data-model.md#threading-keys-p808)) and picks the thread of a new row, every lookup scoped to the lease's account:
+
+1. **Provider thread id** → that account's thread with the same id, else a new one (`high`). Authoritative: headers never join two provider threads.
+2. **Header chain** → every live thread of the account (without a provider id) in which some message shares any id key with the new message — its own `Message-ID` or any reference against theirs. Replies find parents, parents find earlier-synced replies, siblings meet through their common root, so newest-first snapshots thread like in-order mail. Several matching threads are merged into the oldest: each moved message gets one `message.updated` with its new `thread_id`, the emptied thread is tombstoned. Confidence: `medium` (never above the merged threads' weakest).
+3. **Normalized subject** (`domain::mail::normalize_subject`: `Re:`/`Fwd:`/`AW:`/`YNT:`/`İLT:`… and counters stripped) → the most recently active thread of the account with that subject hash; its confidence drops to `low` (shown as uncertain).
+4. Otherwise a new thread (`medium`; it carries the subject hash).
+
+A row that already exists keeps its thread unless its provider thread id changes; its keys are still recorded (idempotent). Tests: `backend/crates/provider-sync/tests/threading.rs` (PostgreSQL: all six arrival orders of a three-message chain, siblings before the root, merge with its events and tombstone, subject fallback incl. Turkish/German prefixes, provider-thread authority, same ids in another account of the same and of another organization, no plaintext, RLS).
+
 ### Attachments
 
 - Attachments stream provider → backend → client through short-lived, scope-bound URLs; sanitized filenames; declared vs sniffed MIME check; size limits; sandboxed preview; no auto-open of executables; decompression-bomb limits. The backend never stores attachment bytes (invariant **I-06**).
+
+Implementation (P8.08, [`provider_sync::stream`](../../backend/crates/provider-sync/src/stream.rs), part extraction [`mime::part_content`](../../backend/crates/mime/src/part.rs)); the REST endpoints and the client `BodySource` are TODO P8.15:
+
+- **Grant:** `StreamKeyring::issue` → opaque base64url token, HMAC-SHA256 (context `towhom.stream-grant.v1`, rotating key IDs like change-feed cursors) over organization, account, user, ToWhom message, target (body or one attachment section number) and expiry. Lifetime 60 s by default, at most 300 s (engineering defaults). `verify` needs the exact scope the handler derives from the authenticated request; altered, foreign, expired or retired-key grants all answer `not_found`. Not single-use: a grant can be replayed by its own user within its lifetime.
+- **Limits** (`StreamLimits`, engineering defaults): raw message 64 MiB (`admit_size` before the fetch, again after it), decoded attachment 50 MiB (checked before decoding), 64 KiB chunks; archives: 10 000 entries, 1 GiB declared unpacked, ratio 100, 16 nested archives.
+- **Body** (`open_body`): the top-level HTML part through the server sanitizer pass ([MIME](providers.md#server-html-pass-and-text-extraction); simplified text mode when too large or deep), else the top-level plain text; inline `cid:` parts listed as descriptors, each streamed by its own grant.
+- **Attachment** (`open_attachment` → `AttachmentStream`): sanitized filename; signature sniffing (PDF, PNG, JPEG, GIF, WebP, ZIP, gzip, RAR, 7z, OLE, PE, ELF, Mach-O, `#!`, HTML, SVG) against the declared type; executables (by bytes, declared type or extension, incl. macro-enabled Office) are never previewed; HTML/SVG never previewed; ZIP central directory / gzip trailer checked against the bomb limits without inflating (ZIP64 or unreadable → no preview). Served type is the declared one only when consistent and safe, else `application/octet-stream`; headers: `Content-Disposition: attachment` with RFC 5987 name, `nosniff`, `no-store`, `CSP: default-src 'none'; sandbox`, `no-referrer`. Previews are rendered sandboxed by the client ([HTML reader](client.md#html-mail-rendering)).
+- Tests: `backend/crates/provider-sync/tests/stream.rs` (grant scope/expiry/tamper/rotation, sanitized body, byte-identical PDF, disguised executable, zip bomb, HTML attachment, traversal + bidi filename, type mismatch, size limits, foreign account, Debug redaction).
 
 <sub>Blueprint §8.6</sub>

@@ -14,6 +14,13 @@ workspace = true
 [dependencies]
 domain = { path = "../domain" }
 provider-core = { path = "../provider-core" }
+# Threading headers and transient body/attachment extraction for streams (P8.08); nothing is persisted (I-06).
+mime = { path = "../mime" }
+# Stream grants (P8.08): HMAC-SHA256 tags, base64url tokens, zeroized keys — the change-cursor scheme of `events`.
+base64 = "0.22.1"
+hmac = "0.13.0"
+sha2 = { version = "0.11.3", default-features = false }
+zeroize = "1.9.2"
 # PostgreSQL `SyncStore` (P8.07): metadata, change feed and checkpoint in one tenant transaction; the
 # checkpoint is field-encrypted. No `vault-open`: this crate never sees a credential (I-10).
 storage = { path = "../storage" }

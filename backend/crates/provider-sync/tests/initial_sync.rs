@@ -35,7 +35,7 @@ use provider_core::fake::{FakeAccount, FakeProvider, Op, ScriptedFailure};
 use provider_core::{
     AccountRef, ChangePage, CommandOutcome, FetchFields, MessagePayload, ProviderAdapter,
     ProviderCommand, ProviderDraftRef, ProviderQuery, ProviderRef, RemoteMessage, Result,
-    SearchPage, SnapshotPage, SubmissionOutcome,
+    SearchPage, SnapshotPage, SubmissionOutcome, ThreadHeaders,
 };
 use provider_sync::memory::{EventKind, Fault, MemoryStore};
 use provider_sync::{BodySink, InitialSync, NoBodies, Stage, StoreError, SyncConfig, SyncError};
@@ -85,6 +85,7 @@ fn msg(n: u32) -> RemoteMessage {
         flags: MessageFlags::default(),
         received_at: Timestamp(1_000 + i64::from(n)),
         size: 100 + u64::from(n),
+        headers: ThreadHeaders::default(),
     }
 }
 

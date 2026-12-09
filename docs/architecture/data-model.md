@@ -1,6 +1,6 @@
 # Data model and retention
 
-> Last updated: 2026-12-09 — P8.04
+> Last updated: 2026-12-09 — P8.08
 > Source: blueprint §9.1–§9.5 · Owner of: what data lives where (provider/backend/client), retention defaults, the tenancy model, the PostgreSQL logical schema and the client SQLite schema
 
 Related decisions: [ADR-0005 server-side sync, no body persistence, credential vault](../adr/0005-server-side-sync-and-credential-vault.md) ·
@@ -139,7 +139,8 @@ Migration draft. All tenant-owned tables carry `organization_id` (invariant **I-
 | messages | id, mailbox_account_id, provider_key, thread_id, revision, received_at, subject_enc?, flags, size, metadata_version, deleted_at; **no body**; sync_generation (P8.07: snapshot generation that last reported the row) |
 | message_locations | message_id, folder_id, provider_uid, label membership, flags |
 | participants | message_id, role, address_enc, keyed_lookup_hash, display_name_enc?; BCC scope-restricted |
-| threads | id, mailbox_account_id, provider_thread_id?, last_activity, revision, confidence, status |
+| threads | id, mailbox_account_id, provider_thread_id?, last_activity, revision, confidence, status; subject_hash? + subject_key_version (P8.08: keyed hash of the normalized subject) |
+| message_thread_keys | message_id, kind (`id` / `ref`), key_hash, key_version; keyed hashes of `Message-ID` / `In-Reply-To` / `References`, never the ids (P8.08) |
 | attachment_meta | message_id, provider_attachment_id, filename_enc?, size, mime_type; **no bytes** |
 | classifications | message_id, message_revision, model_version, taxonomy_version, task_outputs (JSONB), sender_type, confidence, reason_codes, updated_at |
 | priorities | user_id, message_id, score, decision, reason_codes, policy_version; unique (user, message) |
@@ -262,6 +263,13 @@ Implemented by [`backend/migrations/20261209000010_sync_generation.up.sql`](../.
 - `messages.sync_generation` (default 1, index on live rows per account) records the snapshot generation that last reported a row; a generation's last page tombstones the account's live rows below it. Rows of a reported but unchanged message only get the new generation (no event).
 - `provider_key` text: `imap:<folder>:<uidvalidity>:<uid>[:<X-GM-MSGID>]` or `jmap:<Email id>` ([`provider_sync::key`](../../backend/crates/provider-sync/src/key.rs)).
 - Messages, locations, threads, change events and the checkpoint (`sync_states`, scope `account`, field-encrypted, bound to the account) commit in one fenced tenant transaction as `towhom_app`; tombstones are never revived, a re-delivered key gets a new row.
+
+### Threading keys (P8.08)
+
+Implemented by [`backend/migrations/20261209000011_threading.up.sql`](../../backend/migrations/20261209000011_threading.up.sql) and [`provider_sync::threading`](../../backend/crates/provider-sync/src/threading.rs) ([sync — threading](sync.md#threading)).
+
+- `message_thread_keys`: one row per threading id of a message (its own `Message-ID` = `id`, each `In-Reply-To` / `References` id = `ref`) as a tenant-scoped keyed hash (`storage::field`, purpose `message-id`, 32 bytes) with its key version; unique per (message, kind, version, hash), index (account, key_hash), composite tenant FK to `messages` with cascade, forced RLS, `towhom_app` read/write. No header value is stored (I-06).
+- `threads.subject_hash` / `subject_key_version` (both or neither; partial index on live rows per account): keyed hash (purpose `thread-subject`) of the founding message's normalized subject, for the low-confidence fallback only.
 
 ### Audit trail and operator access
 

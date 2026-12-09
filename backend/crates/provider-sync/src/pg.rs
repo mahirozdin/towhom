@@ -36,6 +36,33 @@ use crate::backfill::{BackfillItem, BackfillSource, Position, StageFilter};
 use crate::folders::{FolderChanges, FolderMap, FolderRole, RemoteFolder};
 use crate::key::{key_text, parse_key};
 use crate::store::{Applied, Checkpoint, Stage, StoreError, SyncStore};
+use crate::threading::ThreadKeys;
+
+/// `threads.confidence` (domain `ThreadConfidence`), ordered weakest first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Confidence {
+    Low,
+    Medium,
+    High,
+}
+
+impl Confidence {
+    fn code(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+        }
+    }
+
+    fn parse(s: &str) -> Self {
+        match s {
+            "high" => Self::High,
+            "medium" => Self::Medium,
+            _ => Self::Low,
+        }
+    }
+}
 
 /// `sync_states.folder_scope` of the account-level checkpoint.
 pub const ACCOUNT_SCOPE: &str = "account";
@@ -387,50 +414,246 @@ impl PgSyncStore {
         }))
     }
 
-    /// The thread of a message: the provider's thread when it has one, else the row's own (or a new
-    /// single-message thread). Threads never span accounts (the lookup is account-scoped).
+    /// The thread a new (or re-threaded) message joins (blueprint §8.6, ADR-0006): the provider's thread when
+    /// it names one (authoritative, confidence `high`); else every thread of this account that shares a
+    /// threading key with the message (`medium`; several such threads are merged into the oldest); else the
+    /// newest thread with the same normalized subject (`low`); else a new thread. Every lookup is scoped to
+    /// the lease's account, so threads never span accounts. A thread's confidence is its weakest link.
     async fn thread_for(
         &self,
         conn: &mut PgConnection,
         meta: &RemoteMessage,
-        current: Option<Uuid>,
+        keys: &ThreadKeys,
+        applied: &mut Applied,
     ) -> Result<Uuid, StoreError> {
-        let provider_thread = meta.thread.as_ref().map(|t| t.as_str().to_owned());
-        if provider_thread.is_none()
-            && let Some(current) = current
-        {
-            return Ok(current);
-        }
-        if let Some(t) = &provider_thread {
+        let account = self.lease.account.to_string();
+        if let Some(t) = meta.thread.as_ref().map(|t| t.as_str().to_owned()) {
             let found: Option<String> = sqlx::query_scalar(
                 "SELECT id::text FROM threads
                   WHERE mailbox_account_id = $1::uuid AND provider_thread_id = $2 AND deleted_at IS NULL
                   ORDER BY created_at, id LIMIT 1",
             )
-            .bind(self.lease.account.to_string())
-            .bind(t)
+            .bind(&account)
+            .bind(&t)
             .fetch_optional(&mut *conn)
             .await
             .map_err(unavailable)?;
-            if let Some(id) = found {
-                return parse_uuid(&id);
+            return match found {
+                Some(id) => parse_uuid(&id),
+                None => self.new_thread(conn, meta, Some(&t), keys).await,
+            };
+        }
+        if !keys.lookup.is_empty() {
+            let linked = sqlx::query(
+                "SELECT t.id::text, t.confidence FROM threads t
+                  WHERE t.mailbox_account_id = $1::uuid AND t.deleted_at IS NULL AND t.provider_thread_id IS NULL
+                    AND EXISTS (SELECT 1 FROM message_thread_keys k JOIN messages m ON m.id = k.message_id
+                                 WHERE k.mailbox_account_id = $1::uuid AND k.key_hash = ANY($2)
+                                   AND m.thread_id = t.id AND m.deleted_at IS NULL)
+                  ORDER BY t.created_at, t.id
+                  FOR UPDATE OF t",
+            )
+            .bind(&account)
+            .bind(keys.lookup.iter().map(|d| d.to_vec()).collect::<Vec<_>>())
+            .fetch_all(&mut *conn)
+            .await
+            .map_err(unavailable)?;
+            if let Some(first) = linked.first() {
+                let winner = parse_uuid(first.get::<&str, _>(0))?;
+                let mut confidence = Confidence::Medium;
+                let mut losers = Vec::new();
+                for r in &linked {
+                    confidence = confidence.min(Confidence::parse(r.get::<&str, _>(1)));
+                    let id = parse_uuid(r.get::<&str, _>(0))?;
+                    if id != winner {
+                        losers.push(id);
+                    }
+                }
+                self.merge_threads(conn, winner, &losers, applied).await?;
+                self.set_confidence(conn, winner, confidence).await?;
+                return Ok(winner);
             }
         }
+        if !keys.subject_lookup.is_empty() {
+            let found = sqlx::query(
+                "SELECT id::text, confidence FROM threads
+                  WHERE mailbox_account_id = $1::uuid AND subject_hash = ANY($2)
+                    AND provider_thread_id IS NULL AND deleted_at IS NULL
+                  ORDER BY last_activity_at DESC, id LIMIT 1
+                  FOR UPDATE",
+            )
+            .bind(&account)
+            .bind(
+                keys.subject_lookup
+                    .iter()
+                    .map(|d| d.to_vec())
+                    .collect::<Vec<_>>(),
+            )
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(unavailable)?;
+            if let Some(r) = found {
+                let id = parse_uuid(r.get::<&str, _>(0))?;
+                self.set_confidence(conn, id, Confidence::Low).await?;
+                return Ok(id);
+            }
+        }
+        self.new_thread(conn, meta, None, keys).await
+    }
+
+    async fn new_thread(
+        &self,
+        conn: &mut PgConnection,
+        meta: &RemoteMessage,
+        provider_thread: Option<&str>,
+        keys: &ThreadKeys,
+    ) -> Result<Uuid, StoreError> {
         let id: String = sqlx::query_scalar(
             "INSERT INTO threads (id, organization_id, mailbox_account_id, provider_thread_id, last_activity_at,
-                                  confidence)
-             VALUES (uuidv7(), $1::uuid, $2::uuid, $3, to_timestamp(0) + $4 * interval '1 millisecond', $5)
+                                  confidence, subject_hash, subject_key_version)
+             VALUES (uuidv7(), $1::uuid, $2::uuid, $3, to_timestamp(0) + $4 * interval '1 millisecond', $5, $6, $7)
              RETURNING id::text",
         )
         .bind(self.lease.organization.to_string())
         .bind(self.lease.account.to_string())
-        .bind(&provider_thread)
+        .bind(provider_thread)
         .bind(meta.received_at.0)
-        .bind(if provider_thread.is_some() { "high" } else { "low" })
+        .bind(if provider_thread.is_some() {
+            Confidence::High
+        } else {
+            Confidence::Medium
+        }
+        .code())
+        .bind(keys.subject.map(|h| h.digest.to_vec()))
+        .bind(keys.subject.map(|h| i32::try_from(h.key_version).unwrap_or(i32::MAX)))
         .fetch_one(&mut *conn)
         .await
         .map_err(unavailable)?;
         parse_uuid(&id)
+    }
+
+    /// Lowers a thread's confidence to `at_most` (never raises it).
+    async fn set_confidence(
+        &self,
+        conn: &mut PgConnection,
+        thread: Uuid,
+        at_most: Confidence,
+    ) -> Result<(), StoreError> {
+        let current: String =
+            sqlx::query_scalar("SELECT confidence FROM threads WHERE id = $1::uuid")
+                .bind(thread.to_string())
+                .fetch_one(&mut *conn)
+                .await
+                .map_err(unavailable)?;
+        let next = Confidence::parse(&current).min(at_most);
+        if next.code() != current {
+            sqlx::query("UPDATE threads SET confidence = $2 WHERE id = $1::uuid")
+                .bind(thread.to_string())
+                .bind(next.code())
+                .execute(&mut *conn)
+                .await
+                .map_err(unavailable)?;
+        }
+        Ok(())
+    }
+
+    /// Moves the live messages of `losers` into `winner` (one `message.updated` each) and tombstones the
+    /// emptied threads. All of them are threads of the lease's account (the caller found them account-scoped).
+    async fn merge_threads(
+        &self,
+        conn: &mut PgConnection,
+        winner: Uuid,
+        losers: &[Uuid],
+        applied: &mut Applied,
+    ) -> Result<(), StoreError> {
+        if losers.is_empty() {
+            return Ok(());
+        }
+        let ids: Vec<String> = losers.iter().map(ToString::to_string).collect();
+        let moved = sqlx::query(
+            "UPDATE messages SET thread_id = $1::uuid
+              WHERE mailbox_account_id = $2::uuid AND thread_id::text = ANY($3) AND deleted_at IS NULL
+             RETURNING id::text, revision, uuidv7()::text, flags, size,
+                       (extract(epoch FROM received_at) * 1000)::bigint,
+                       ARRAY(SELECT l.folder_id::text FROM message_locations l
+                              WHERE l.message_id = messages.id ORDER BY 1)",
+        )
+        .bind(winner.to_string())
+        .bind(self.lease.account.to_string())
+        .bind(&ids)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(unavailable)?;
+        let mut latest = i64::MIN;
+        for r in moved {
+            let id = parse_uuid(r.get::<&str, _>(0))?;
+            let revision: i64 = r.get(1);
+            let event: String = r.get(2);
+            let flags: i16 = r.get(3);
+            let size: i64 = r.get(4);
+            let received_ms: i64 = r.get(5);
+            let folders: Vec<String> = r.get(6);
+            let folders: Vec<Uuid> = folders
+                .iter()
+                .map(|s| parse_uuid(s))
+                .collect::<Result<_, _>>()?;
+            latest = latest.max(received_ms);
+            let payload = Self::payload(
+                winner,
+                received_ms,
+                u64::try_from(size).unwrap_or(0),
+                flags,
+                &folders,
+            );
+            self.event(conn, &event, "message.updated", id, revision, payload)
+                .await?;
+            applied.updated += 1;
+        }
+        sqlx::query(
+            "UPDATE threads SET deleted_at = now()
+              WHERE mailbox_account_id = $1::uuid AND id::text = ANY($2) AND deleted_at IS NULL",
+        )
+        .bind(self.lease.account.to_string())
+        .bind(&ids)
+        .execute(&mut *conn)
+        .await
+        .map_err(unavailable)?;
+        if latest > i64::MIN {
+            self.touch_thread(conn, winner, Timestamp(latest)).await?;
+        }
+        Ok(())
+    }
+
+    /// Records the message's threading keys (idempotent; keyed hashes only, never the ids, I-06).
+    async fn record_keys(
+        &self,
+        conn: &mut PgConnection,
+        message: Uuid,
+        keys: &ThreadKeys,
+    ) -> Result<(), StoreError> {
+        let rows = keys
+            .own
+            .iter()
+            .map(|h| ("id", h))
+            .chain(keys.refs.iter().map(|h| ("ref", h)));
+        for (kind, h) in rows {
+            sqlx::query(
+                "INSERT INTO message_thread_keys (id, organization_id, mailbox_account_id, message_id, kind,
+                                                  key_hash, key_version)
+                 VALUES (uuidv7(), $1::uuid, $2::uuid, $3::uuid, $4, $5, $6)
+                 ON CONFLICT (message_id, kind, key_version, key_hash) DO NOTHING",
+            )
+            .bind(self.lease.organization.to_string())
+            .bind(self.lease.account.to_string())
+            .bind(message.to_string())
+            .bind(kind)
+            .bind(h.digest.to_vec())
+            .bind(i32::try_from(h.key_version).unwrap_or(i32::MAX))
+            .execute(&mut *conn)
+            .await
+            .map_err(unavailable)?;
+        }
+        Ok(())
     }
 
     async fn touch_thread(
@@ -495,17 +718,30 @@ impl PgSyncStore {
     /// The content-free payload of a message change (the field keys the client reads,
     /// docs/architecture/sync.md#client-sync-engine-p604).
     fn message_payload(meta: &RemoteMessage, thread: Uuid, folders: &[Uuid]) -> SafePayload {
+        Self::payload(
+            thread,
+            meta.received_at.0,
+            meta.size,
+            flag_bits(meta.flags),
+            folders,
+        )
+    }
+
+    fn payload(
+        thread: Uuid,
+        received_ms: i64,
+        size: u64,
+        flags: i16,
+        folders: &[Uuid],
+    ) -> SafePayload {
         SafePayload::new()
             .with("thread_id", thread)
-            .with(
-                "received_at_ms",
-                u64::try_from(meta.received_at.0).unwrap_or(0),
-            )
-            .with("size", meta.size)
-            .with("seen", meta.flags.seen)
-            .with("flagged", meta.flags.flagged)
-            .with("answered", meta.flags.answered)
-            .with("draft", meta.flags.draft)
+            .with("received_at_ms", u64::try_from(received_ms).unwrap_or(0))
+            .with("size", size)
+            .with("seen", flags & 1 != 0)
+            .with("flagged", flags & 2 != 0)
+            .with("answered", flags & 4 != 0)
+            .with("draft", flags & 8 != 0)
             .with("folder_count", folders.len() as u64)
             .with_ids("folder_id", folders.iter().copied())
     }
@@ -533,6 +769,7 @@ impl PgSyncStore {
             .collect();
         let bits = flag_bits(meta.flags);
         let size = i64::try_from(meta.size).map_err(|_| StoreError::Unavailable)?;
+        let keys = ThreadKeys::derive(&self.keys, &meta.headers);
         match self.stored_row(conn, &key).await? {
             Some(row) => {
                 let thread_same = match &meta.thread {
@@ -545,6 +782,8 @@ impl PgSyncStore {
                     && row.received_ms == meta.received_at.0
                     && row.folders == folders;
                 if same {
+                    // Keys of a row first seen without headers (idempotent; never re-threads it).
+                    self.record_keys(conn, row.id, &keys).await?;
                     if row.generation < generation {
                         sqlx::query("UPDATE messages SET sync_generation = $2 WHERE id = $1::uuid")
                             .bind(row.id.to_string())
@@ -559,7 +798,7 @@ impl PgSyncStore {
                 let thread = if thread_same {
                     row.thread
                 } else {
-                    self.thread_for(conn, meta, None).await?
+                    self.thread_for(conn, meta, &keys, applied).await?
                 };
                 let r = sqlx::query(
                     "UPDATE messages SET thread_id = $2::uuid,
@@ -578,6 +817,7 @@ impl PgSyncStore {
                 .await
                 .map_err(unavailable)?;
                 self.set_locations(conn, row.id, meta, &folders).await?;
+                self.record_keys(conn, row.id, &keys).await?;
                 self.touch_thread(conn, thread, meta.received_at).await?;
                 let revision: i64 = r.get(0);
                 let event: String = r.get(1);
@@ -593,7 +833,7 @@ impl PgSyncStore {
                 applied.updated += 1;
             }
             None => {
-                let thread = self.thread_for(conn, meta, None).await?;
+                let thread = self.thread_for(conn, meta, &keys, applied).await?;
                 let r = sqlx::query(
                     "INSERT INTO messages (id, organization_id, mailbox_account_id, provider_key, thread_id,
                                            received_at, flags, size, sync_generation)
@@ -614,6 +854,7 @@ impl PgSyncStore {
                 .map_err(unavailable)?;
                 let id = parse_uuid(r.get::<&str, _>(0))?;
                 self.set_locations(conn, id, meta, &folders).await?;
+                self.record_keys(conn, id, &keys).await?;
                 self.touch_thread(conn, thread, meta.received_at).await?;
                 let revision: i64 = r.get(1);
                 let event: String = r.get(2);

@@ -17,6 +17,7 @@ mod canonical;
 mod css;
 mod html;
 mod language;
+mod part;
 mod segment;
 
 use std::fmt;
@@ -28,6 +29,7 @@ use mail_parser::{
 pub use canonical::{MAX_FILENAME_BYTES, canonical_text, sanitize_filename};
 pub use html::{HtmlLimits, SanitizeReport, SanitizedHtml, SimplifyReason, sanitize_html};
 pub use language::{LanguageSource, LanguageTag, detect_language};
+pub use part::{PartContent, PartError, part_content};
 pub use segment::{Omission, Segment, SegmentKind, omissions, segment_text};
 
 /// Bounds applied to one parse. The defaults are engineering limits sized for real mail (providers accept

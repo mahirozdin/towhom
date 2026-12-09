@@ -19,6 +19,10 @@
 //! * [`backfill`] (P8.07, blueprint §8.2) — staged history backfill with pause, resume, progress and
 //!   cancel.
 //! * [`batch`] (P8.07, blueprint §3.4) — batch actions split per mailbox with partial success.
+//! * [`threading`] (P8.08, blueprint §8.6) — provider thread id → header chain → normalized subject, as
+//!   tenant-keyed hashes; threads are never merged across accounts.
+//! * [`stream`] (P8.08, blueprint §8.6) — short-lived, scope-bound body and attachment streams with
+//!   size, type and decompression-bomb limits; nothing is kept (I-06).
 //!
 //! Provider cursors and page tokens stay inside the checkpoint (they are never shown to clients,
 //! I-03); bodies are handed to a [`BodySink`] in memory and never reach the store (I-06).
@@ -32,6 +36,8 @@ pub mod memory;
 pub mod pg;
 pub mod pipeline;
 mod store;
+pub mod stream;
+pub mod threading;
 
 pub use engine::{
     BodySink, DEFAULT_PREFETCH_BODIES, InitialSync, NoBodies, StepReport, SyncConfig, SyncError,

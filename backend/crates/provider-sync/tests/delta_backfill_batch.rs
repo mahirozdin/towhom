@@ -32,6 +32,7 @@ use provider_core::{
     AccountRef, ChangePage, CommandOutcome, FetchFields, MessagePayload, OpaqueCursor,
     ProviderAction, ProviderAdapter, ProviderCommand, ProviderDraftRef, ProviderError,
     ProviderQuery, ProviderRef, RemoteMessage, Result, SearchPage, SnapshotPage, SubmissionOutcome,
+    ThreadHeaders,
 };
 use provider_sync::backfill::{
     Backfill, BackfillPlan, BackfillStage, BackfillState, BackfillStatus,
@@ -92,6 +93,7 @@ fn msg(a: &str, n: u32, age_days: i64, flagged: bool) -> RemoteMessage {
         },
         received_at: Timestamp(NOW - age_days * DAY),
         size: 100,
+        headers: ThreadHeaders::default(),
     }
 }
 

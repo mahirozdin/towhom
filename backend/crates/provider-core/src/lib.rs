@@ -172,6 +172,44 @@ pub struct RemoteMessage {
     pub received_at: Timestamp,
     /// RFC 822 size in octets.
     pub size: u64,
+    /// Threading header values (blueprint §8.6); empty when the adapter did not read them.
+    pub headers: ThreadHeaders,
+}
+
+/// The header values the threader reads (blueprint §8.6, ADR-0006): `Message-ID`, `In-Reply-To`,
+/// `References` (ids without angle brackets) and the decoded subject. Transient input only: the sync
+/// store keeps tenant-keyed hashes of them, never the values (I-06), and `Debug` shows only counts.
+#[derive(Clone, Default, PartialEq, Eq, Hash)]
+pub struct ThreadHeaders {
+    /// `Message-ID` (not assumed unique).
+    pub message_id: Option<String>,
+    /// `In-Reply-To` ids.
+    pub in_reply_to: Vec<String>,
+    /// `References` ids, thread root first.
+    pub references: Vec<String>,
+    /// Decoded subject (used only through `domain::mail::normalize_subject`).
+    pub subject: Option<String>,
+}
+
+impl ThreadHeaders {
+    /// No header was read: the message can thread only by the provider's thread id.
+    pub fn is_empty(&self) -> bool {
+        self.message_id.is_none()
+            && self.in_reply_to.is_empty()
+            && self.references.is_empty()
+            && self.subject.is_none()
+    }
+}
+
+impl fmt::Debug for ThreadHeaders {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ThreadHeaders")
+            .field("message_id", &self.message_id.is_some())
+            .field("in_reply_to", &self.in_reply_to.len())
+            .field("references", &self.references.len())
+            .field("subject", &self.subject.is_some())
+            .finish()
+    }
 }
 
 /// One page of an initial (or controlled re-) snapshot.
