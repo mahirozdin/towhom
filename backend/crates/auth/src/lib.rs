@@ -12,9 +12,14 @@
 //!   recent-authentication step-up, session and device revocation (migration `20261209000004_auth_sessions`).
 //! * [`pkce`], [`secret`] — S256 and redacted, zeroized bearer secrets stored only as SHA-256 hashes.
 //!
+//! P8.05: [`mailbox_oauth`] — the backend as OAuth client of a mail provider (Microsoft) for SASL XOAUTH2: PKCE
+//! S256, state + nonce, exact redirect, ID-token proof of the mailbox, token set for the vault, refresh with
+//! rotation, reconnect, and the admin-consent / reconnect / transient error classes. Sans-IO.
+//!
 //! Product-account identity (OIDC issuer + subject on `users`) is separate from mailbox credentials, which live
 //! only in the vault (`provider_secrets`).
 
+pub mod mailbox_oauth;
 pub mod oidc;
 pub mod pkce;
 pub mod secret;

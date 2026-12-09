@@ -120,6 +120,11 @@ pub struct Script {
     pub password: String,
     /// Tagged reply to a failed login (default `NO [AUTHENTICATIONFAILED] Invalid credentials`).
     pub login_failure: String,
+    /// The access token `AUTHENTICATE XOAUTH2` accepts (for `username`).
+    pub bearer: String,
+    /// The RFC 7628 error challenge (JSON) sent before the failure completion of `AUTHENTICATE XOAUTH2`;
+    /// `None` = complete with `login_failure` straight away (Microsoft style).
+    pub xoauth2_challenge: Option<String>,
     /// `(command prefix, untagged lines (CRLF-terminated), tagged completion text)`; longest prefix wins.
     pub replies: Vec<(String, String, String)>,
     /// Replies that take precedence from the second connection on (state after a reconnect).
@@ -139,6 +144,8 @@ impl Script {
             username: "alice@example.test".into(),
             password: "correct horse".into(),
             login_failure: "NO [AUTHENTICATIONFAILED] Invalid credentials".into(),
+            bearer: "access-token-1".into(),
+            xoauth2_challenge: Some(r#"{"status":"401","schemes":"bearer","scope":"imap"}"#.into()),
             replies: Vec::new(),
             later_replies: Vec::new(),
             idle: vec![IdleMode::Silent],
@@ -343,6 +350,33 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
             } else {
                 format!("{tag} {}\r\n", script.login_failure)
             }
+        } else if upper.starts_with("AUTHENTICATE XOAUTH2") {
+            let given = match rest.split_whitespace().nth(2) {
+                Some(p) => p.to_owned(),
+                None => {
+                    s.get_mut().write_all(b"+ \r\n").await?;
+                    let mut resp = String::new();
+                    s.read_line(&mut resp).await?;
+                    resp.trim_end().to_string()
+                }
+            };
+            log.lock().unwrap().push((tls, format!("<sasl {given}>")));
+            if given == xoauth2_b64(&script.username, &script.bearer) {
+                authed = true;
+                format!("{tag} OK AUTHENTICATE completed\r\n")
+            } else {
+                if let Some(challenge) = &script.xoauth2_challenge {
+                    s.get_mut()
+                        .write_all(format!("+ {}\r\n", b64(challenge.as_bytes())).as_bytes())
+                        .await?;
+                    let mut resp = String::new();
+                    s.read_line(&mut resp).await?;
+                    log.lock()
+                        .unwrap()
+                        .push((tls, format!("<challenge answer {:?}>", resp)));
+                }
+                format!("{tag} {}\r\n", script.login_failure)
+            }
         } else if upper == "LOGOUT" {
             s.get_mut()
                 .write_all(format!("* BYE logging out\r\n{tag} OK LOGOUT completed\r\n").as_bytes())
@@ -406,6 +440,11 @@ pub fn plain_b64(user: &str, password: &str) -> String {
     input.push(0);
     input.extend_from_slice(password.as_bytes());
     b64(&input)
+}
+
+/// The SASL XOAUTH2 initial response for `user` and `token` (base64).
+pub fn xoauth2_b64(user: &str, token: &str) -> String {
+    b64(format!("user={user}\x01auth=Bearer {token}\x01\x01").as_bytes())
 }
 
 /// Standard base64 with padding.

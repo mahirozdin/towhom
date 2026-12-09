@@ -88,7 +88,7 @@ pub use parse::decode_mutf7;
 pub use remap::{PendingAction, RemapCandidate, RemapPlan, plan_remap};
 pub use search::{SearchDate, SearchQuery, SearchResult};
 pub use sent::{SentCopyOutcome, SubmissionResolution};
-pub use session::{Credentials, ImapServer, ImapSession, Security, UidRange};
+pub use session::{Credentials, ImapServer, ImapSession, OAuthBearer, Security, UidRange};
 pub use smtp::{
     Envelope, OutgoingMessage, SmtpConfig, SmtpError, SmtpExtensions, SmtpServer, SmtpSession,
     SmtpStage, Submitted, stable_message_id,

@@ -352,7 +352,7 @@ P8 adds JMAP, presets, sync.
 - [x] **P8.02 — Presets.** All §7.2 presets incl. Other + autodiscovery: auth method, limits, archive map, capabilities; table tests. Kritik yol.
 - [x] **P8.03 — Connection manager.** Fenced leases, IDLE/poll scheduling, per-account/provider limits, backoff, circuit breakers; two-worker lease test. Kritik yol.
 - [x] **P8.04 — Connect and disconnect.** `POST /v1/accounts` (credential → vault, OAuth start); `DELETE` + step-up runs the §9.2 disconnect cascade. Kritik yol.
-- [ ] **P8.05 — XOAUTH2 flow.** PKCE S256, state/nonce, exact redirects, single-flight refresh, reconnect; admin-consent/IMAP/SMTP-off errors; mock IdP. Kritik yol.
+- [x] **P8.05 — XOAUTH2 flow.** PKCE S256, state/nonce, exact redirects, single-flight refresh, reconnect; admin-consent/IMAP/SMTP-off errors; mock IdP. Kritik yol.
 - [ ] **P8.06 — Initial sync (E05).** §8.2 watermark, newest pages first, scoped bodies, replay of snapshot-time changes, duplicate-safe resume; race test. Kritik yol.
 - [ ] **P8.07 — Delta sync, backfill, batch.** §8.1–8.3 delta pipeline, atomic cursor commit, reconciliation, scoped resync; staged backfill; per-mailbox batch. Kritik yol.
 - [ ] **P8.08 — Threading and streaming.** §8.6 threading, never cross-account; short-lived scoped body/attachment streams with limits. Kritik yol.
@@ -360,6 +360,7 @@ P8 adds JMAP, presets, sync.
 - [ ] **P8.10 — Scheduled send.** §8.5 rules: `waiting_for_sync`, transient fetch or native scheduling, external-edit pause, atomic cancel, revoke cancels. Kritik yol.
 - [ ] **P8.11 — Sync chaos suite.** Random ops converge (provider = backend = client) under duplicate/reordered/lost events, crashes, stale cursor, expired lease, revoke.
 - [ ] ⏸M05,M06 **P8.12 — Live contract suites (E02).** Opt-in runs for every §7.2 launch preset; no unsolicited mail; limits in ADR-0009. Kritik yol.
+- [ ] **P8.13 — Mailbox OAuth endpoints.** Contract + `server-api`/`service` over `auth::mailbox_oauth`: authorize (`next=oauth_authorization` → URL; reconnect for `refresh_status=revoked`), pending authorizations kept server-side single use, provider callback (token endpoint over HTTPS with client auth, JWKS) → vault + account state; mock-IdP e2e. Kaynak: P8.05 (engine done; endpoints split out). Kritik yol.
 
 ### Kabul kriterleri
 - Blueprint P2 exit gate: live suites green for all launch presets (unusable presets removed by ADR); chaos suite green.

@@ -143,6 +143,22 @@ Code (P8.02): [`backend/crates/provider-presets`](../../backend/crates/provider-
 - OAuth flows always use the system browser, PKCE (S256), state and nonce, exact redirect URIs, refresh single-flight and a reconnect flow.
 - Passwords and app passwords are full-mailbox credentials. They are accepted only over TLS, never logged, stored only in the [credential vault](../security/threat-model.md#credential-vault) (invariant **I-10**), and the UI explains this before the user submits them.
 
+**XOAUTH2 flow (P8.05):** [`auth::mailbox_oauth`](../../backend/crates/auth/src/mailbox_oauth.rs) (sans-IO) builds
+the authorization URL (PKCE S256, `state`, `nonce`, exact redirect, `openid email` + the preset's mail scopes;
+`prompt=select_account` to connect, `login_hint` to reconnect), binds it to one organization and account, refuses a
+foreign/old `state` and a mix-up `iss`, and accepts a token answer only with Bearer type, a refresh token, every mail
+scope granted and a valid ID token (Microsoft `{tenantid}` issuer matched against `tid`; a reconnect must sign in the
+same mailbox). Errors are stable codes: `oauth_admin_consent_required` (`AADSTS90094`/`90095`), `oauth_access_denied`,
+`oauth_reconnect_required` (`invalid_grant`, `interaction_required`, …), `oauth_client_rejected`, `oauth_transient`.
+[`connection_manager::oauth`](../../backend/crates/connection-manager/src/oauth.rs) hands workers access tokens from the
+vault with **single-flight refresh** per account (refresh 5 min before expiry; a "token rejected" report refreshes
+once however many callers send it), stores rotated refresh tokens, and sets `provider_secrets.refresh_status`
+(`refreshing` → `ok` / `failed` / `revoked`; `revoked` = reconnect). The IMAP and SMTP adapters log in with
+`AUTHENTICATE XOAUTH2` / `AUTH XOAUTH2` (initial response when offered, RFC 7628 error challenge answered empty):
+`imap_token_rejected` / `smtp_token_rejected` → refresh once; `imap_disabled` ("authenticated but not connected") and
+`smtp_auth_disabled` (`5.7.139`) → an admin must enable the protocol. The REST authorize/callback endpoints are TODO
+P8.13; live Microsoft sign-in waits for M05/M06 (P8.12).
+
 <sub>Blueprint §7.3</sub>
 
 ## Google Workspace as first enterprise target

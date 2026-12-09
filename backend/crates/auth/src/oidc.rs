@@ -99,7 +99,7 @@ pub struct OidcProvider {
     iss_parameter_supported: bool,
 }
 
-fn is_https_or_loopback(url: &str) -> bool {
+pub(crate) fn is_https_or_loopback(url: &str) -> bool {
     url.starts_with("https://")
         || url.starts_with("http://127.0.0.1:")
         || url.starts_with("http://127.0.0.1/")
@@ -189,7 +189,7 @@ fn query_escape(out: &mut String, value: &str) {
     }
 }
 
-fn push_params(out: &mut String, params: &[(&str, &str)]) {
+pub(crate) fn push_params(out: &mut String, params: &[(&str, &str)]) {
     for (i, (k, v)) in params.iter().enumerate() {
         if i > 0 {
             out.push('&');
@@ -411,7 +411,7 @@ impl CodeExchange {
     }
 }
 
-fn as_seconds(v: &Value) -> Option<i64> {
+pub(crate) fn as_seconds(v: &Value) -> Option<i64> {
     v.as_i64().or_else(|| {
         v.as_f64()
             .filter(|f| f.is_finite() && f.abs() < 1e15)
@@ -511,7 +511,10 @@ fn decode_json(part: &str) -> Result<serde_json::Map<String, Value>, OidcError> 
 }
 
 /// Verifies a compact JWS against `jwks` and returns its claims.
-fn verify_jws(token: &str, jwks: &Jwks) -> Result<serde_json::Map<String, Value>, OidcError> {
+pub(crate) fn verify_jws(
+    token: &str,
+    jwks: &Jwks,
+) -> Result<serde_json::Map<String, Value>, OidcError> {
     let mut parts = token.split('.');
     let (Some(h), Some(p), Some(s), None) =
         (parts.next(), parts.next(), parts.next(), parts.next())

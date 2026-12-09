@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 
-use super::{ServerTls, TestCert, b64, plain_b64};
+use super::{ServerTls, TestCert, b64, plain_b64, xoauth2_b64};
 
 /// What the server does once it has read the end-of-data marker.
 #[derive(Clone, Debug)]
@@ -33,6 +33,12 @@ pub struct SmtpScript {
     pub ehlo_tls: Vec<String>,
     pub username: String,
     pub password: String,
+    /// The access token `AUTH XOAUTH2` accepts (for `username`).
+    pub bearer: String,
+    /// The RFC 7628 error challenge (JSON) sent as `334` before the failure reply; `None` = fail at once.
+    pub xoauth2_challenge: Option<String>,
+    /// The reply to a refused `AUTH XOAUTH2`.
+    pub xoauth2_failure: String,
     /// `(verb prefix upper-case, reply line)`, longest prefix wins (`MAIL`, `RCPT TO:<x@y>`, `DATA`).
     pub replies: Vec<(String, String)>,
     pub after_data: AfterData,
@@ -50,6 +56,9 @@ impl SmtpScript {
             ehlo_tls: ehlo,
             username: "alice@example.test".into(),
             password: "correct horse".into(),
+            bearer: "access-token-1".into(),
+            xoauth2_challenge: Some(r#"{"status":"401","schemes":"bearer","scope":"smtp"}"#.into()),
+            xoauth2_failure: "535 5.7.8 Username and Password not accepted".into(),
             replies: Vec::new(),
             after_data: AfterData::Reply("250 2.0.0 queued".into()),
         }
@@ -225,6 +234,18 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
             s.get_mut().write_all(out.as_bytes()).await?;
             if reply.starts_with("220") {
                 return Ok(true);
+            }
+        } else if upper.starts_with("AUTH XOAUTH2") {
+            let given = cmd.split_whitespace().nth(2).unwrap_or_default().to_owned();
+            if given == xoauth2_b64(&script.username, &script.bearer) {
+                say(s, "235 2.7.0 Accepted").await?;
+            } else {
+                if let Some(challenge) = &script.xoauth2_challenge {
+                    say(s, &format!("334 {}", b64(challenge.as_bytes()))).await?;
+                    let answer = line(s).await?.unwrap_or_default();
+                    ctx.log.lock().unwrap().push((tls, answer));
+                }
+                say(s, &script.xoauth2_failure).await?;
             }
         } else if upper.starts_with("AUTH PLAIN") {
             let given = match cmd.split_whitespace().nth(2) {

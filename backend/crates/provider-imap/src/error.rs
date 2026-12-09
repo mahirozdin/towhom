@@ -43,6 +43,12 @@ pub enum ImapError {
     NoLoginMechanism,
     /// Credentials rejected (`NO` to LOGIN/AUTHENTICATE, `[AUTHENTICATIONFAILED]`).
     AuthenticationFailed,
+    /// The OAuth access token was refused (XOAUTH2 `401` challenge, or a `NO` to `AUTHENTICATE XOAUTH2`):
+    /// refresh the token once and retry; a second refusal means the account must be reconnected (P8.05).
+    TokenRejected,
+    /// The token was accepted but IMAP is switched off for the mailbox or tenant (Microsoft "User is
+    /// authenticated but not connected"): only the mailbox's admin can change it (P8.05).
+    ImapDisabled,
     /// The account may not use IMAP (`[CONTACTADMIN]`, `[NOPERM]`, `[PRIVACYREQUIRED]`, admin-disabled IMAP).
     PermissionDenied,
     /// The server is throttling (`[LIMIT]`, `[INUSE]`, `[UNAVAILABLE]`).
@@ -83,6 +89,8 @@ impl ImapError {
             Self::NotImap4 => "imap_not_imap4",
             Self::NoLoginMechanism => "imap_no_login_mechanism",
             Self::AuthenticationFailed => "imap_authentication_failed",
+            Self::TokenRejected => "imap_token_rejected",
+            Self::ImapDisabled => "imap_disabled",
             Self::PermissionDenied => "imap_permission_denied",
             Self::Throttled => "imap_throttled",
             Self::NoSuchMailbox => "imap_no_such_mailbox",
@@ -119,7 +127,8 @@ impl ImapError {
             | Self::Protocol
             | Self::ResponseTooLarge => ProviderErrorKind::Transient,
             Self::NotImap4 | Self::Unsupported => ProviderErrorKind::Unsupported,
-            Self::AuthenticationFailed => ProviderErrorKind::Unauthorized,
+            Self::AuthenticationFailed | Self::TokenRejected => ProviderErrorKind::Unauthorized,
+            Self::ImapDisabled => ProviderErrorKind::PermissionDenied,
             Self::PermissionDenied => ProviderErrorKind::PermissionDenied,
             Self::Throttled => ProviderErrorKind::RateLimited,
             Self::NoSuchMailbox => ProviderErrorKind::NotFound,

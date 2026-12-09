@@ -33,7 +33,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio_rustls::client::TlsStream;
 
-use crate::session::{Credentials, Security, base64};
+use crate::session::{Credentials, OAuthBearer, Security, base64, xoauth2_challenge_is_401};
 use crate::tls::{TlsTrust, handshake};
 
 /// SMTP result.
@@ -103,6 +103,12 @@ pub enum SmtpError {
     NoLoginMechanism,
     /// `submit` before a successful `login`.
     NotAuthenticated,
+    /// The OAuth access token was refused (`XOAUTH2` `401` challenge or `535`): refresh once and retry; a
+    /// second refusal means the account must be reconnected (P8.05).
+    TokenRejected,
+    /// SMTP AUTH is switched off for the mailbox or tenant (Microsoft `5.7.139` "SmtpClientAuthentication is
+    /// disabled"): sending is unavailable until the admin enables it; no Graph fallback (ADR-0009).
+    SmtpAuthDisabled,
     /// An envelope address is not a valid mailbox (control characters, angle brackets, no `@`, too long).
     InvalidAddress,
     /// The envelope has no recipient or too many.
@@ -147,6 +153,8 @@ impl SmtpError {
             Self::NotEsmtp => "smtp_not_esmtp",
             Self::NoLoginMechanism => "smtp_no_login_mechanism",
             Self::NotAuthenticated => "smtp_not_authenticated",
+            Self::TokenRejected => "smtp_token_rejected",
+            Self::SmtpAuthDisabled => "smtp_auth_disabled",
             Self::InvalidAddress => "smtp_invalid_address",
             Self::InvalidEnvelope => "smtp_invalid_envelope",
             Self::InvalidMessage => "smtp_invalid_message",
@@ -186,6 +194,8 @@ impl SmtpError {
             | Self::Timeout
             | Self::ResponseTooLarge
             | Self::Protocol => ProviderErrorKind::Transient,
+            Self::TokenRejected => ProviderErrorKind::Unauthorized,
+            Self::SmtpAuthDisabled => ProviderErrorKind::PermissionDenied,
             Self::NotEsmtp | Self::SmtpUtf8Unsupported | Self::EightBitUnsupported => {
                 ProviderErrorKind::Unsupported
             }
@@ -937,6 +947,54 @@ impl SmtpSession {
         }
         self.authenticated = true;
         Ok(())
+    }
+
+    /// `AUTH XOAUTH2` with an OAuth 2.0 access token (initial response), over TLS only (P8.05). An error
+    /// challenge (`334`) is answered with an empty line; a `401` challenge or a `535` is
+    /// [`SmtpError::TokenRejected`]; Microsoft's `5.7.139` (SMTP AUTH disabled for the tenant or mailbox) is
+    /// [`SmtpError::SmtpAuthDisabled`].
+    pub async fn login_xoauth2(&mut self, bearer: &OAuthBearer) -> SmtpResult<()> {
+        if self.authenticated {
+            return Ok(());
+        }
+        if !self.ext.auth("XOAUTH2") {
+            return Err(SmtpError::NoLoginMechanism);
+        }
+        let payload = bearer
+            .initial_response()
+            .ok_or(SmtpError::NoLoginMechanism)?;
+        let mut reply = self
+            .exchange(format!("AUTH XOAUTH2 {payload}\r\n").as_bytes())
+            .await?;
+        drop(payload);
+        let mut token_401 = false;
+        if reply.code == 334 {
+            token_401 = reply
+                .lines
+                .first()
+                .is_some_and(|l| xoauth2_challenge_is_401(l));
+            reply = self.exchange(b"\r\n").await?;
+        }
+        if reply.code == 235 {
+            self.authenticated = true;
+            return Ok(());
+        }
+        let disabled = reply.lines.iter().any(|l| {
+            const NEEDLE: &[u8] = b"SmtpClientAuthentication";
+            l.windows(7).any(|w| w == b"5.7.139")
+                || l.windows(NEEDLE.len())
+                    .any(|w| w.eq_ignore_ascii_case(NEEDLE))
+        });
+        if disabled {
+            return Err(SmtpError::SmtpAuthDisabled);
+        }
+        if token_401 || reply.code == 535 {
+            return Err(SmtpError::TokenRejected);
+        }
+        Err(SmtpError::Rejected {
+            stage: SmtpStage::Auth,
+            code: reply.code,
+        })
     }
 
     /// Best-effort `RSET` after a refused transaction, so the session stays usable.

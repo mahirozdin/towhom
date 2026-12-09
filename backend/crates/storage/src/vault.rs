@@ -217,6 +217,32 @@ impl AuthMethod {
     }
 }
 
+/// The refresh state of an OAuth credential (`provider_secrets.refresh_status`, P8.05). A freshly stored token set
+/// is [`RefreshStatus::Ok`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RefreshStatus {
+    /// Tokens usable.
+    Ok,
+    /// A refresh is in flight.
+    Refreshing,
+    /// The last refresh failed transiently (retry with backoff).
+    Failed,
+    /// The grant is dead (revoked, expired, consent withdrawn): the user must reconnect.
+    Revoked,
+}
+
+impl RefreshStatus {
+    /// The column value.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::Refreshing => "refreshing",
+            Self::Failed => "failed",
+            Self::Revoked => "revoked",
+        }
+    }
+}
+
 /// Credential bytes in memory: zeroized on drop, never printed.
 pub struct SecretBytes(Zeroizing<Vec<u8>>);
 
@@ -817,6 +843,47 @@ impl<K: KeyEncryptionKey> VaultWriter<K> {
             .execute(&mut *tx)
             .await?
             .rows_affected();
+        tx.commit().await?;
+        Ok(n > 0)
+    }
+
+    /// Records the refresh state of the OAuth credential of `account` (P8.05). `Ok(false)` when the account has no
+    /// OAuth credential in this organization. The sealed token set is unchanged (a new set is [`Self::store`]d).
+    pub async fn set_refresh_status(
+        &self,
+        organization: OrganizationId,
+        account: MailboxAccountId,
+        status: RefreshStatus,
+    ) -> Result<bool, VaultError> {
+        let result = self
+            .set_refresh_status_inner(organization, account, status)
+            .await;
+        log_op(
+            "vault.refresh_status",
+            organization,
+            account,
+            &result,
+            |changed, e| e.with(Field::Changed, *changed),
+        );
+        result
+    }
+
+    async fn set_refresh_status_inner(
+        &self,
+        organization: OrganizationId,
+        account: MailboxAccountId,
+        status: RefreshStatus,
+    ) -> Result<bool, VaultError> {
+        let mut tx = vault_tx(&self.pool, organization).await?;
+        let n = sqlx::query(
+            "UPDATE provider_secrets SET refresh_status = $2
+              WHERE mailbox_account_id = $1::uuid AND auth_method = 'oauth2'",
+        )
+        .bind(account.to_string())
+        .bind(status.as_str())
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
         tx.commit().await?;
         Ok(n > 0)
     }

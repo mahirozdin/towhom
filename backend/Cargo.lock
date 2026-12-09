@@ -298,12 +298,14 @@ checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
 name = "connection-manager"
 version = "0.0.0"
 dependencies = [
+ "auth",
  "domain",
  "provider-presets",
  "sqlx",
  "storage",
  "tenancy",
  "tokio",
+ "zeroize",
 ]
 
 [[package]]
@@ -1428,6 +1430,7 @@ dependencies = [
 name = "provider-imap"
 version = "0.0.0"
 dependencies = [
+ "base64 0.22.1",
  "domain",
  "egress",
  "provider-core",

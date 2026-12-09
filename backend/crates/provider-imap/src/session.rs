@@ -91,6 +91,67 @@ impl fmt::Debug for Credentials {
     }
 }
 
+/// An OAuth 2.0 bearer credential for SASL `XOAUTH2` (P8.05): the mailbox address and a short-lived access
+/// token obtained by the connection manager's single-flight refresher. `Debug` redacts the token (I-10).
+#[derive(Clone, PartialEq, Eq)]
+pub struct OAuthBearer {
+    username: String,
+    access_token: String,
+}
+
+impl OAuthBearer {
+    /// The mailbox address and its current access token.
+    pub fn new(username: impl Into<String>, access_token: impl Into<String>) -> Self {
+        Self {
+            username: username.into(),
+            access_token: access_token.into(),
+        }
+    }
+
+    /// The SASL `XOAUTH2` initial response, base64: `user=<address>^Aauth=Bearer <token>^A^A`. `None` when a
+    /// value is empty or holds a control character (it would split the SASL message).
+    pub(crate) fn initial_response(&self) -> Option<String> {
+        let clean = |v: &str| !v.is_empty() && !v.bytes().any(|b| b.is_ascii_control());
+        if !clean(&self.username) || !clean(&self.access_token) {
+            return None;
+        }
+        let mut msg = Vec::with_capacity(self.username.len() + self.access_token.len() + 20);
+        msg.extend_from_slice(b"user=");
+        msg.extend_from_slice(self.username.as_bytes());
+        msg.extend_from_slice(b"\x01auth=Bearer ");
+        msg.extend_from_slice(self.access_token.as_bytes());
+        msg.extend_from_slice(b"\x01\x01");
+        let out = base64(&msg);
+        msg.fill(0);
+        Some(out)
+    }
+}
+
+impl fmt::Debug for OAuthBearer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("OAuthBearer(<redacted>)")
+    }
+}
+
+/// What an `XOAUTH2` error challenge says (RFC 7628 §3.2.2 JSON, base64 after `+ ` / `334 `): `true` when its
+/// `status` is `401` (the token is invalid or expired), `false` for anything else or an unreadable challenge.
+pub(crate) fn xoauth2_challenge_is_401(challenge: &[u8]) -> bool {
+    use base64::Engine;
+    let text = String::from_utf8_lossy(challenge);
+    let Ok(json) = base64::engine::general_purpose::STANDARD.decode(text.trim()) else {
+        return false;
+    };
+    let Ok(serde_json::Value::Object(map)) = serde_json::from_slice::<serde_json::Value>(&json)
+    else {
+        return false;
+    };
+    match map.get("status") {
+        Some(serde_json::Value::String(s)) => s == "401",
+        Some(serde_json::Value::Number(n)) => n.as_u64() == Some(401),
+        _ => false,
+    }
+}
+
 /// An inclusive UID range for identity reads. `last: None` means "up to the newest message".
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UidRange {
@@ -212,6 +273,76 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin>(
         }
     }
     Err(ImapError::Protocol)
+}
+
+/// The outcome of `AUTHENTICATE XOAUTH2`: the completion, the raw tagged line and the error challenge (if any).
+struct SaslDone {
+    done: Done,
+    tagged_line: Vec<u8>,
+    challenge: Option<Vec<u8>>,
+}
+
+/// Runs `AUTHENTICATE XOAUTH2`. With SASL-IR `first` carries the initial response; otherwise the server's
+/// first `+` gets `payload`. A later `+` is the RFC 7628 error challenge: it is answered with an empty line
+/// and the server then completes the command with `NO`.
+async fn run_xoauth2<S: AsyncRead + AsyncWrite + Unpin>(
+    wire: &mut Wire<S>,
+    tag: &str,
+    first: &[u8],
+    mut payload: Option<Vec<u8>>,
+    max_untagged: usize,
+) -> Result<SaslDone> {
+    let mut untagged = Vec::new();
+    let mut challenge = None;
+    wire.write_all(first).await?;
+    loop {
+        let raw = wire.read_response().await?;
+        match parse_response(&raw)? {
+            Response::Continuation => {
+                if let Some(p) = payload.take() {
+                    wire.write_all(&p).await?;
+                } else if challenge.is_none() {
+                    let text = raw.strip_prefix(b"+").unwrap_or(&raw);
+                    let text = text.strip_prefix(b" ").unwrap_or(text);
+                    let end = text.len() - usize::from(text.ends_with(b"\r\n")) * 2;
+                    challenge = Some(text[..end].to_vec());
+                    wire.write_all(b"\r\n").await?;
+                } else {
+                    return Err(ImapError::Protocol);
+                }
+            }
+            Response::Tagged {
+                tag: t,
+                status,
+                code,
+            } => {
+                if t != tag {
+                    return Err(ImapError::Protocol);
+                }
+                return Ok(SaslDone {
+                    done: Done {
+                        status,
+                        code,
+                        untagged,
+                    },
+                    tagged_line: raw,
+                    challenge,
+                });
+            }
+            Response::Untagged(u) => {
+                if untagged.len() >= max_untagged {
+                    return Err(ImapError::ResponseTooLarge);
+                }
+                untagged.push(u);
+            }
+        }
+    }
+}
+
+fn contains_ignore_case(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack
+        .windows(needle.len())
+        .any(|w| w.eq_ignore_ascii_case(needle))
 }
 
 /// Reads the greeting: `OK` (with optional capabilities) or `PREAUTH`; `BYE` closes.
@@ -469,6 +600,67 @@ impl ImapSession {
                 &done.code,
                 ImapError::AuthenticationFailed,
             ));
+        }
+        self.authenticated = true;
+        match capabilities_of(&done) {
+            Some(c) => self.caps = c,
+            None => {
+                self.refresh_capabilities().await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Logs in with an OAuth 2.0 access token: `AUTHENTICATE XOAUTH2` (with the initial response when the
+    /// server has `SASL-IR`). Over TLS only, like every login. A refused token is [`ImapError::TokenRejected`]
+    /// (refresh once, then reconnect); a mailbox or tenant with IMAP switched off is [`ImapError::ImapDisabled`].
+    /// Re-reads the capabilities afterwards.
+    pub async fn login_xoauth2(&mut self, bearer: &OAuthBearer) -> Result<()> {
+        if self.authenticated {
+            return Ok(());
+        }
+        if !self.caps.has("AUTH=XOAUTH2") {
+            return Err(ImapError::NoLoginMechanism);
+        }
+        let payload = bearer.initial_response().ok_or(ImapError::InvalidRequest)?;
+        let tag = self.tag();
+        let (first, rest) = if self.caps.has("SASL-IR") {
+            (
+                format!("{tag} AUTHENTICATE XOAUTH2 {payload}\r\n").into_bytes(),
+                None,
+            )
+        } else {
+            (
+                format!("{tag} AUTHENTICATE XOAUTH2\r\n").into_bytes(),
+                Some(format!("{payload}\r\n").into_bytes()),
+            )
+        };
+        drop(payload);
+        let max = self.limits.max_untagged;
+        let outcome = tokio::time::timeout(
+            self.limits.command_timeout,
+            run_xoauth2(&mut self.wire, &tag, &first, rest, max),
+        )
+        .await
+        .map_err(|_| ImapError::Timeout)??;
+        let SaslDone {
+            done,
+            tagged_line,
+            challenge,
+        } = outcome;
+        if done.status != Status::Ok {
+            if challenge.as_deref().is_some_and(xoauth2_challenge_is_401) {
+                return Err(ImapError::TokenRejected);
+            }
+            if contains_ignore_case(&tagged_line, b"authenticated but not connected") {
+                return Err(ImapError::ImapDisabled);
+            }
+            return Err(
+                match refusal(done.status, &done.code, ImapError::TokenRejected) {
+                    ImapError::AuthenticationFailed => ImapError::TokenRejected,
+                    other => other,
+                },
+            );
         }
         self.authenticated = true;
         match capabilities_of(&done) {
