@@ -324,23 +324,28 @@ export function MessageReaderView({ message, onArchive, thread, expanded, onExpa
   );
 }
 
-/** Loads one message's body (cache first, else skeleton + backend fetch) and its participants. */
+/**
+ * Loads one message's body (cache first, else skeleton + backend fetch) and its participants. The body belongs to the
+ * message's identity: a new object for the same message (flags flipped by star, read/unread) keeps the loaded body,
+ * since reloading would swap a fetched HTML body for the cached plain text and fetch the body twice on open.
+ */
 function useMessage(message: StoredMessage, store: MailStoreCaller, bodySource: BodySource) {
   const [state, setState] = useState<ReaderState>({ step: 'skeleton' });
   const [participants, setParticipants] = useState<readonly Participant[]>([]);
   const [attempt, setAttempt] = useState(0);
+  const { accountId, messageId } = message;
   useEffect(() => {
     const ctrl = new AbortController();
     void (async () => {
       try {
-        const body = (await cachedBody(store, message.messageId)) ?? (await fetchBody(store, bodySource, message, ctrl.signal));
+        const body = (await cachedBody(store, messageId)) ?? (await fetchBody(store, bodySource, { accountId, messageId }, ctrl.signal));
         if (!ctrl.signal.aborted) setState({ step: 'ready', body });
       } catch (e) {
         if (!ctrl.signal.aborted) setState({ step: 'error', reason: e instanceof BodyUnavailableError ? 'unavailable' : 'failed' });
       }
     })();
     return () => ctrl.abort();
-  }, [store, bodySource, message, attempt]);
+  }, [store, bodySource, accountId, messageId, attempt]);
   useEffect(() => {
     let live = true;
     store.call('getParticipants', message.messageId).then((p) => live && setParticipants(p), () => undefined);
