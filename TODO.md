@@ -401,7 +401,7 @@ P9 consumes new-message events.
 - [x] **P9.04 — Calibration and commit.** Scores → important/not_important/needs_review/pending, bounded per-user shift; commit only on matching revision + model. Kritik yol.
 - [x] **P9.05 — Availability and overload (E06).** Model down → visible `pending`; overload → visible delay, new mail first; flood test hides nothing. Kritik yol.
 - [x] **P9.06 — No-LLM, no-rule test (I-05, E11).** Egress spy + arch test in K2; a deliberate LLM call and rule branch both fail. Kritik yol.
-- [ ] **P9.07 — Model regression gate.** §10.6 metrics per language on the locked hold-out on model/preprocessing change; fast subset in K2. Kritik yol.
+- [x] **P9.07 — Model regression gate.** §10.6 metrics per language on the locked hold-out on model/preprocessing change; fast subset in K2. Kritik yol.
 - [ ] ⏸M15 **P9.08 — Fine-tune if G-06 requires.** Reproducible `models/training` run on licensed/synthetic data per §10.6; hold-out untouched. Kritik yol.
 - [ ] **P9.09 — Rollout and cost.** Versioned models, shadow/canary on aggregates, instant rollback, no forced reprocessing; throughput/RSS/cost per 1M recorded. Kritik yol.
 

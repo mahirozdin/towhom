@@ -1,6 +1,6 @@
 # Decision Model Engine (classification)
 
-> Last updated: 2026-12-09 — P9.04
+> Last updated: 2026-12-09 — P9.07
 > Source: blueprint §10.1–§10.6 · Owner of: how messages are classified — decisions and constraints, candidate models, the pipeline, personalization, user overrides, and the training/evaluation plan
 
 Related decisions: [ADR-0008 decision model](../adr/0008-decision-model.md) (constraints accepted; model choice pending gate G-06).
@@ -297,6 +297,32 @@ Macro/micro F1, per-label precision/recall, confusion matrix, Important false-ne
 | Preprocessing | p95 < 5 ms |
 
 Throughput, cold start, RSS and cost per million messages measured for CPU INT8, CPU FP32 and GPU (capacity and cost: [capacity-and-cost.md](../benchmarks/capacity-and-cost.md)).
+
+### Regression gate
+
+**As built (P9.07, [regression.rs](../../backend/crates/decision-engine/src/regression.rs), records in
+[models/eval](../../models/eval/README.md)):** every model or preprocessing change is measured on the locked
+hold-out and compared with the record of the model it replaces.
+
+- **Metrics:** the §10.6 importance metrics of the G-06 evaluator per language cohort — critical and important
+  actionable recall, Important false-negative rate, routine promotion exclusion precision/recall, promotion
+  contamination, abstain coverage, selective accuracy, override burden, category micro/macro-F1, ECE/Brier of
+  P(important). Each proportion carries its sample size and a 95 % Wilson interval; latency per language and
+  stage (`preprocess`, `fixed_set`, …) carries n, p50, p95 and max.
+- **Record** `towhom.model-eval/1` (`models/eval/records/<model_version>.json`): model, previous model, taxonomy,
+  preprocessing fingerprint, hold-out id + SHA-256 + size, environment, cohorts, latency. Valid only on split
+  `holdout`, with non-empty English and Turkish cohorts and latency for both.
+- **Gate:** a record is stale when the active model, taxonomy, preprocessing fingerprint or hold-out pin differs.
+  Against the previous model's record on the same hold-out (same n per language) a safety metric (critical
+  recall, important actionable recall, Important false negatives) may not get worse by a single message; the
+  other gated metrics allow 0.01 absolute (engineering default). Latency is recorded, not gated (only comparable
+  on one machine). The gate reports aggregates only; nothing is tuned on the hold-out.
+- **Fast subset in K2** (`cargo test -p decision-engine --test regression_gate`): metric and gate tests, the
+  preprocessing fingerprint (SHA-256 of the serialized states of seven EN/TR probe messages) against the pin in
+  `models/eval/gate.json` — any preprocessing or state-format change fails until the hold-out is re-run and the
+  pin moved — and every `selected` registry model must have a current, unregressed record.
+- **Not yet run:** no model is selected (ADR-0008, G-06 waits for M15), so no hold-out is pinned and no
+  per-language quality/latency record exists; the full hold-out run starts with the first selected model.
 
 ### Rollout
 

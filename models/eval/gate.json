@@ -1,0 +1,15 @@
+{
+  "schema": "towhom.model-gate/1",
+  "probe": [
+    "golden/en_receipt.eml",
+    "golden/html_only.eml",
+    "golden/injection.eml",
+    "golden/tr_reply.eml",
+    "regression_probe/en_forwarded_html.eml",
+    "regression_probe/en_long_newsletter.eml",
+    "regression_probe/tr_security_notice.eml"
+  ],
+  "preprocessing_fingerprint": "b1ee30e7d0702b8e2c1ef3c8d3d6aa9a2093a59a494ec2a366fcd3f3faf7d735",
+  "holdout": null,
+  "holdout_note": "No locked hold-out is pinned: no decision model is selected yet (ADR-0008; G-06 verdict P2.08 waits for the licensed evaluation set, M15). The first selected model pins its hold-out here and commits models/eval/records/<model_version>.json."
+}

@@ -14,7 +14,8 @@ mime = { path = "../mime" }
 # Top-level header block only, for the bulk/automation header facts `mime::Headers` does not carry.
 mail-parser = "1.0.2"
 serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0.157"
+# `float_roundtrip`: committed evaluation records (P9.07) read back bit-exact.
+serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
 # Model artifact pins (P9.02): SHA-256 of every loaded file; already in the graph through auth/storage.
 sha2 = { version = "0.11.3", default-features = false }
 

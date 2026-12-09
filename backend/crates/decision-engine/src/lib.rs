@@ -22,11 +22,16 @@
 //! P9.05 adds availability and overload (E06): priority [`Lane`]s (new mail first, lower lanes shed under
 //! overload), [`Ticket::wait_for`] with a visible [`ServingError::Delayed`], [`ModelPool::backlog`], and
 //! [`Calibrator::settle`], which turns every serving outcome into a committable result — calibrated, or `pending`.
+//!
+//! P9.07 adds the model regression gate ([`gate`]): §10.6 metrics per language with sample sizes and Wilson
+//! intervals ([`per_language`]), the hold-out [`EvalRecord`], and the [`preprocessing_fingerprint`] that makes a
+//! record stale on any preprocessing change.
 
 mod artifact;
 mod calibration;
 mod commit;
 mod preprocess;
+mod regression;
 mod sender_context;
 mod serving;
 mod state;
@@ -48,6 +53,12 @@ pub use commit::{
 };
 pub use preprocess::{
     PreprocessConfig, PreprocessError, PreprocessInput, TRUNCATION_MARKER, preprocess,
+};
+pub use regression::{
+    Better, CohortMetrics, DatasetRef, ECE_BINS, EVAL_RECORD_SCHEMA, EvalError, EvalExample,
+    EvalRecord, GATED_METRICS, GateContext, GateFinding, GoldImportance, GoldLabels,
+    LatencySummary, PredictedLabels, Proportion, REQUIRED_LANGUAGES, REQUIRED_STAGES, Z95,
+    cohort_metrics, gate, metric, per_language, preprocessing_fingerprint, wilson,
 };
 pub use sender_context::{
     DecayedCounters, LastContact, Level, REPLY_HALF_LIFE_DAYS, RepliesTotal, SenderContext,
