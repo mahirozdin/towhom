@@ -278,6 +278,7 @@ Implemented by [`backend/migrations/20261209000012_send_state.up.sql`](../../bac
 
 - `provider_drafts`: the provider key of a draft's current copy, the composing membership (composite tenant FK) and the optimistic `revision`; cascade with the account, forced RLS, `towhom_app` read/write. Never the draft's content (I-06).
 - `operation_dedupe` action `send`: `draft_id` (composite tenant FK, cascade), `provider_ref` (the copy being sent), `send_state` (§8.5 codes), `due_at`, `attempts`; the shape check requires draft, copy and requesting membership for a send and keeps message actions as before. `operation_dedupe_one_live_send_idx` (unique `draft_id` where the send is not `cancelled` / `permanent` / `provider_draft`) allows one live or possibly delivered send per draft; `operation_dedupe_send_due_idx` serves the due scan.
+- P8.10 ([`20261209000013_scheduled_send.up.sql`](../../backend/migrations/20261209000013_scheduled_send.up.sql)): `scheduled_for` (the time the user chose; NULL for an immediate send; only sends carry it and `scheduled` requires it) stays through pause and retry so downgrade/revocation/disconnect cancels exactly the scheduled sends; the due index also covers `scheduled`.
 
 ### Audit trail and operator access
 

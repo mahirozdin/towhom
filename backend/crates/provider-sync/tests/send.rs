@@ -891,8 +891,21 @@ async fn postgres_send_store_dedupes_claims_once_and_keeps_no_content() {
     let due = Timestamp(T0 + 10_000);
     let (r1, r2) = tokio::join!(e.submit_one(&a, op(1), due), e2.submit_one(&a, op(1), due));
     let (r1, r2) = (r1.unwrap(), r2.unwrap());
-    assert_eq!(r1.state, SendState::Accepted, "{r1:?}");
-    assert_eq!(r2.state, SendState::Accepted, "{r2:?}");
+    // The losing claim returns a snapshot: the winner may still be submitting at that moment.
+    for r in [&r1, &r2] {
+        assert!(
+            matches!(r.state, SendState::Accepted | SendState::Submitting),
+            "{r:?}"
+        );
+    }
+    assert!(
+        r1.state == SendState::Accepted || r2.state == SendState::Accepted,
+        "the winner reports its accept"
+    );
+    assert_eq!(
+        store.send(&a, op(1)).await.unwrap().unwrap().state,
+        SendState::Accepted
+    );
     assert_eq!(*w.submits.lock().unwrap(), 1, "one claim wins");
     assert_eq!(p.sent_count(&a), 1);
     assert_eq!(e.cancel(&a, op(1)).await, Err(SendError::TooLate));

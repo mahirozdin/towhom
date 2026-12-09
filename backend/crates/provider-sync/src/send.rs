@@ -27,6 +27,19 @@
 //! * **Reconciliation** ([`SendEngine::reconcile_sent`]): `accepted` → `sent_reconciled` once the message is
 //!   seen in Sent (`accepted` is provider acceptance, not delivery).
 //!
+//! * **Scheduled send** (P8.10, [`SendEngine::schedule_send`]): only a draft that already exists at the provider
+//!   can be scheduled — otherwise [`SendError::WaitingForSync`] and nothing is recorded (the client keeps the
+//!   request and shows `waiting_for_sync`). The send waits in `scheduled` until its time; then the due scan
+//!   fetches the provider copy transiently (headers, never stored) and submits it through the same atomic claim.
+//!   ToWhom does not hand the message to a provider's native delayed submission: a message held by the provider
+//!   could not be cancelled by an atomic claim nor after a credential revocation.
+//! * **External edit** ([`SendEngine::pause_changed_drafts`], and the fetch at the due time): IMAP and JMAP
+//!   messages are immutable, so a draft edited by another client is a new message and the scheduled copy is gone.
+//!   The send is paused (`scheduled → provider_draft`, result `draft_changed`) instead of sent or failed; the
+//!   worker notifies the user, who edits and schedules again.
+//! * **Revoke** ([`SendEngine::cancel_scheduled`]): downgrade, credential revocation or disconnect cancels the
+//!   account's scheduled sends — scheduled, paused, or waiting to retry — with the reason as result code.
+//!
 //! [`MemorySendStore`] is the in-memory reference store; [`crate::pg::PgSendStore`] keeps the same semantics
 //! in PostgreSQL (`provider_drafts`, `operation_dedupe`).
 
@@ -40,7 +53,7 @@ use domain::error::{ProviderErrorKind, RecoveryPolicy};
 use domain::id::{DraftId, MembershipId, OperationId};
 use domain::mail::Timestamp;
 use provider_core::{
-    AccountRef, DraftMessage, ProviderAdapter, ProviderError, ProviderKey, ProviderRef,
+    AccountRef, DraftMessage, FetchFields, ProviderAdapter, ProviderError, ProviderKey, ProviderRef,
 };
 
 /// The stored code of a send state (`operation_dedupe.send_state`).
@@ -131,9 +144,37 @@ pub struct SendRecord {
     pub due_at: Timestamp,
     /// Submission attempts so far.
     pub attempts: u32,
-    /// Error code of the last failure (a provider error kind), if any.
+    /// Error code of the last failure (a provider error kind, `draft_changed`, a [`ScheduleCancel`] reason).
     pub result_code: Option<String>,
+    /// The time the user scheduled the send for; `None` for an immediate send (undo window).
+    pub scheduled_for: Option<Timestamp>,
 }
+
+/// Why an account's scheduled sends are cancelled (blueprint §8.5: downgrade, revocation or disconnect cancels
+/// scheduled and automation jobs).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ScheduleCancel {
+    /// The plan no longer includes scheduled send.
+    PlanDowngraded,
+    /// The provider credentials were revoked.
+    CredentialsRevoked,
+    /// The account was disconnected.
+    AccountDisconnected,
+}
+
+impl ScheduleCancel {
+    /// The stored result code.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::PlanDowngraded => "plan_downgraded",
+            Self::CredentialsRevoked => "credentials_revoked",
+            Self::AccountDisconnected => "account_disconnected",
+        }
+    }
+}
+
+/// Result code of a scheduled send paused because its provider draft changed externally.
+pub const DRAFT_CHANGED: &str = "draft_changed";
 
 /// A compare-and-set state change of one send.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -211,14 +252,16 @@ pub trait SendStore {
         key: &ProviderKey,
     ) -> impl Future<Output = Result<DraftRecord, SendStoreError>> + Send;
 
-    /// Records a send of the draft's current copy in `pending_undo`, due at `due_at`, atomically with the dedupe
-    /// rule: the same key and digest return the first record (`false`), another digest or a moved draft
-    /// revision is `Conflict`, a draft held by another send is `Busy`. `true` when this call created it.
+    /// Records a send of the draft's current copy, due at `due_at` — in `pending_undo`, or with `scheduled` in
+    /// `scheduled` with `scheduled_for = due_at` — atomically with the dedupe rule: the same key and digest
+    /// return the first record (`false`), another digest or a moved draft revision is `Conflict`, a draft held
+    /// by another send is `Busy`. `true` when this call created it.
     fn insert_send(
         &self,
         account: &AccountRef,
         request: &SendRequest,
         due_at: Timestamp,
+        scheduled: bool,
     ) -> impl Future<Output = Result<(SendRecord, bool), SendStoreError>> + Send;
 
     /// The send, if it exists in this account.
@@ -236,7 +279,7 @@ pub trait SendStore {
         change: &SendChange,
     ) -> impl Future<Output = Result<Option<SendRecord>, SendStoreError>> + Send;
 
-    /// Sends in `pending_undo` / `retry_wait` due at `now`, oldest due first, at most `limit`.
+    /// Sends in `scheduled` / `pending_undo` / `retry_wait` due at `now`, oldest due first, at most `limit`.
     fn due(
         &self,
         account: &AccountRef,
@@ -263,6 +306,8 @@ pub enum SendError {
     NotFound,
     /// The send is already submitting or finished: too late to cancel.
     TooLate,
+    /// The draft is not at the provider yet: a scheduled send waits until it is (`waiting_for_sync`).
+    WaitingForSync,
     /// The provider refused or failed (draft save).
     Provider(ProviderError),
     /// The store could not be reached.
@@ -287,6 +332,7 @@ impl fmt::Display for SendError {
             Self::DraftBusy => f.write_str("draft has a live send"),
             Self::NotFound => f.write_str("not found"),
             Self::TooLate => f.write_str("send already submitting or finished"),
+            Self::WaitingForSync => f.write_str("draft not at the provider yet"),
             Self::Provider(e) => write!(f, "provider: {e}"),
             Self::Unavailable => f.write_str("send store unavailable"),
         }
@@ -320,9 +366,20 @@ impl Default for SendConfig {
 }
 
 /// States a submission claim starts from.
-const CLAIMABLE: [SendState; 2] = [SendState::PendingUndo, SendState::RetryWait];
-/// States a cancel starts from (before `submitting`).
-const CANCELLABLE: [SendState; 3] = [
+const CLAIMABLE: [SendState; 3] = [
+    SendState::Scheduled,
+    SendState::PendingUndo,
+    SendState::RetryWait,
+];
+/// States a scheduled send is cancelled from on downgrade, revocation or disconnect (paused included).
+const SCHEDULED_CANCELLABLE: [SendState; 3] = [
+    SendState::Scheduled,
+    SendState::ProviderDraft,
+    SendState::RetryWait,
+];
+/// States a cancel starts from (before `submitting`; a paused scheduled send included).
+const CANCELLABLE: [SendState; 4] = [
+    SendState::ProviderDraft,
     SendState::Scheduled,
     SendState::PendingUndo,
     SendState::RetryWait,
@@ -413,8 +470,93 @@ impl<'a, A: ProviderAdapter + Sync, S: SendStore + Sync> SendEngine<'a, A, S> {
         now: Timestamp,
     ) -> Result<SendRecord, SendError> {
         let due = Timestamp(now.0.saturating_add(self.config.undo_window_ms.max(0)));
-        let (record, _created) = self.store.insert_send(account, request, due).await?;
+        let (record, _created) = self.store.insert_send(account, request, due, false).await?;
         Ok(record)
+    }
+
+    /// Schedules a human's Send of the draft for `send_at` (a time already past is due at `now`). Only a draft
+    /// that exists at the provider can be scheduled: otherwise [`SendError::WaitingForSync`], nothing recorded.
+    /// Idempotent per key like [`Self::request_send`].
+    pub async fn schedule_send(
+        &self,
+        account: &AccountRef,
+        request: &SendRequest,
+        send_at: Timestamp,
+        now: Timestamp,
+    ) -> Result<SendRecord, SendError> {
+        if self.store.draft(account, request.draft).await?.is_none() {
+            return Err(SendError::WaitingForSync);
+        }
+        let due = Timestamp(send_at.0.max(now.0));
+        match self.store.insert_send(account, request, due, true).await {
+            // The draft went away between the two calls.
+            Err(SendStoreError::NotFound) => Err(SendError::WaitingForSync),
+            r => Ok(r?.0),
+        }
+    }
+
+    /// Sync saw these provider keys vanish (another client edited or deleted the draft): every scheduled send
+    /// of one of them is paused (`provider_draft`, [`DRAFT_CHANGED`]) and returned so the user can be told.
+    pub async fn pause_changed_drafts(
+        &self,
+        account: &AccountRef,
+        vanished: &[ProviderKey],
+    ) -> Result<Vec<SendRecord>, SendError> {
+        let mut out = Vec::new();
+        if vanished.is_empty() {
+            return Ok(out);
+        }
+        for op in self.store.in_state(account, SendState::Scheduled).await? {
+            let Some(s) = self.store.send(account, op).await? else {
+                continue;
+            };
+            if vanished.contains(&s.draft_key)
+                && let Some(r) = self.pause(account, op).await?
+            {
+                out.push(r);
+            }
+        }
+        Ok(out)
+    }
+
+    async fn pause(
+        &self,
+        account: &AccountRef,
+        operation: OperationId,
+    ) -> Result<Option<SendRecord>, SendError> {
+        let change = SendChange {
+            result_code: Some(DRAFT_CHANGED),
+            ..SendChange::new(&[SendState::Scheduled], SendState::ProviderDraft)
+        };
+        Ok(self.store.transition(account, operation, &change).await?)
+    }
+
+    /// Downgrade, revocation or disconnect: cancels every scheduled send of the account that has not started
+    /// submitting (scheduled, paused or waiting to retry); immediate sends are left alone. Returns the cancelled.
+    pub async fn cancel_scheduled(
+        &self,
+        account: &AccountRef,
+        reason: ScheduleCancel,
+    ) -> Result<Vec<SendRecord>, SendError> {
+        let change = SendChange {
+            result_code: Some(reason.as_str()),
+            ..SendChange::new(&SCHEDULED_CANCELLABLE, SendState::Cancelled)
+        };
+        let mut out = Vec::new();
+        for state in SCHEDULED_CANCELLABLE {
+            for op in self.store.in_state(account, state).await? {
+                let Some(s) = self.store.send(account, op).await? else {
+                    continue;
+                };
+                if s.scheduled_for.is_none() {
+                    continue;
+                }
+                if let Some(r) = self.store.transition(account, op, &change).await? {
+                    out.push(r);
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// Cancels the send if it has not started submitting (atomic claim); a cancelled send stays cancelled.
@@ -461,12 +603,37 @@ impl<'a, A: ProviderAdapter + Sync, S: SendStore + Sync> SendEngine<'a, A, S> {
         operation: OperationId,
         now: Timestamp,
     ) -> Result<SendRecord, SendError> {
-        let claim = SendChange {
+        let claim = |from: &[SendState]| SendChange {
             due_by: Some(now),
             count_attempt: true,
-            ..SendChange::new(&CLAIMABLE, SendState::Submitting)
+            ..SendChange::new(from, SendState::Submitting)
         };
-        let Some(claimed) = self.store.transition(account, operation, &claim).await? else {
+        let mut claimed = self
+            .store
+            .transition(
+                account,
+                operation,
+                &claim(&[SendState::PendingUndo, SendState::RetryWait]),
+            )
+            .await?;
+        if claimed.is_none() {
+            let current = self
+                .store
+                .send(account, operation)
+                .await?
+                .ok_or(SendError::NotFound)?;
+            if current.state != SendState::Scheduled || current.due_at > now {
+                return Ok(current);
+            }
+            if let Some(paused) = self.check_scheduled_draft(account, &current).await? {
+                return Ok(paused);
+            }
+            claimed = self
+                .store
+                .transition(account, operation, &claim(&[SendState::Scheduled]))
+                .await?;
+        }
+        let Some(claimed) = claimed else {
             return self
                 .store
                 .send(account, operation)
@@ -487,6 +654,35 @@ impl<'a, A: ProviderAdapter + Sync, S: SendStore + Sync> SendEngine<'a, A, S> {
                 .send(account, operation)
                 .await?
                 .ok_or(SendError::NotFound),
+        }
+    }
+
+    /// A due `scheduled` send: fetch its provider copy transiently (headers only, never stored). Gone → the draft
+    /// was changed externally → paused. Any other fetch failure lets the submission run its normal course.
+    async fn check_scheduled_draft(
+        &self,
+        account: &AccountRef,
+        current: &SendRecord,
+    ) -> Result<Option<SendRecord>, SendError> {
+        let operation = current.operation;
+        let draft = ProviderRef::new(*account, current.draft_key.clone());
+        match self
+            .adapter
+            .fetch_message(&draft, FetchFields::Headers)
+            .await
+        {
+            Err(e) if e.kind() == ProviderErrorKind::NotFound => {
+                Ok(Some(match self.pause(account, operation).await? {
+                    Some(r) => r,
+                    // Cancelled or claimed meanwhile: that decision stands.
+                    None => self
+                        .store
+                        .send(account, operation)
+                        .await?
+                        .ok_or(SendError::NotFound)?,
+                }))
+            }
+            _ => Ok(None),
         }
     }
 
@@ -606,6 +802,7 @@ impl MemorySendStore {
         account: &AccountRef,
         request: &SendRequest,
         due_at: Timestamp,
+        scheduled: bool,
     ) -> Result<(SendRecord, bool), SendStoreError> {
         let mut st = self.lock();
         if let Some(existing) = st.sends.values().find(|s| {
@@ -643,10 +840,15 @@ impl MemorySendStore {
             idempotency_key: request.idempotency_key.clone(),
             digest: request.digest,
             requested_by: request.requested_by,
-            state: SendState::PendingUndo,
+            state: if scheduled {
+                SendState::Scheduled
+            } else {
+                SendState::PendingUndo
+            },
             due_at,
             attempts: 0,
             result_code: None,
+            scheduled_for: scheduled.then_some(due_at),
         };
         st.sends.insert(request.operation, record.clone());
         Ok((record, true))
@@ -754,8 +956,9 @@ impl SendStore for MemorySendStore {
         account: &AccountRef,
         request: &SendRequest,
         due_at: Timestamp,
+        scheduled: bool,
     ) -> impl Future<Output = Result<(SendRecord, bool), SendStoreError>> + Send {
-        ready(self.do_insert_send(account, request, due_at))
+        ready(self.do_insert_send(account, request, due_at, scheduled))
     }
 
     fn send(

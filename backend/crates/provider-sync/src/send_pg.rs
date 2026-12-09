@@ -8,7 +8,7 @@
 //! (`FOR UPDATE`), so they serialize and each sees the other's commit; every state change is one conditional
 //! `UPDATE … WHERE send_state = ANY(from)` (the atomic claim — two workers or a cancel and a submission never
 //! both win); `operation_dedupe_one_live_send_idx` keeps at most one live or possibly delivered send per draft
-//! even if a caller skips the engine.
+//! even if a caller skips the engine. A scheduled send (P8.10) carries `scheduled_for`, the time the user chose.
 
 use std::future::Future;
 
@@ -27,7 +27,8 @@ use crate::send::{
 
 /// Columns of a send row, in [`row_to_send`] order.
 const SEND_COLUMNS: &str = "id::text, draft_id::text, provider_ref, dedupe_key, payload_digest, \
-     requested_by_membership_id::text, send_state, (extract(epoch FROM due_at) * 1000)::int8, attempts, result_code";
+     requested_by_membership_id::text, send_state, (extract(epoch FROM due_at) * 1000)::int8, attempts, result_code, \
+     (extract(epoch FROM scheduled_for) * 1000)::int8";
 
 /// The live (or possibly delivered) states, as stored.
 const HOLDING: &str = "send_state NOT IN ('cancelled', 'permanent', 'provider_draft')";
@@ -73,6 +74,7 @@ fn row_to_send(account: &AccountRef, row: &PgRow) -> Result<SendRecord, SendStor
         due_at: Timestamp(row.try_get(7).map_err(u)?),
         attempts: u32::try_from(attempts).map_err(|_| SendStoreError::Unavailable)?,
         result_code: row.try_get(9).map_err(u)?,
+        scheduled_for: row.try_get::<Option<i64>, _>(10).map_err(u)?.map(Timestamp),
     })
 }
 
@@ -160,7 +162,7 @@ impl PgSendStore {
         .map_err(db)?;
         match row {
             None => Ok(None),
-            Some(r) if r.try_get::<bool, _>(10).map_err(db)? => {
+            Some(r) if r.try_get::<bool, _>(11).map_err(db)? => {
                 Ok(Some((row_to_send(account, &r)?, true)))
             }
             // The key belongs to another kind of operation.
@@ -173,6 +175,7 @@ impl PgSendStore {
         account: &AccountRef,
         request: &SendRequest,
         due_at: Timestamp,
+        scheduled: bool,
     ) -> Result<(SendRecord, bool), SendStoreError> {
         let mut tx = self.scoped(account).await?;
         if let Some((existing, _)) =
@@ -195,9 +198,10 @@ impl PgSendStore {
         }
         let inserted = sqlx::query(
             "INSERT INTO operation_dedupe (id, organization_id, mailbox_account_id, dedupe_key, payload_digest, state,
-                 action, requested_by_membership_id, draft_id, provider_ref, send_state, due_at)
-             VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, 'pending', 'send', $6::uuid, $7::uuid, $8, 'pending_undo',
-                     to_timestamp($9::float8 / 1000))
+                 action, requested_by_membership_id, draft_id, provider_ref, send_state, due_at, scheduled_for)
+             VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, 'pending', 'send', $6::uuid, $7::uuid, $8,
+                     CASE WHEN $10 THEN 'scheduled' ELSE 'pending_undo' END, to_timestamp($9::float8 / 1000),
+                     CASE WHEN $10 THEN to_timestamp($9::float8 / 1000) END)
              ON CONFLICT ON CONSTRAINT operation_dedupe_key DO NOTHING",
         )
         .bind(request.operation.to_string())
@@ -209,6 +213,7 @@ impl PgSendStore {
         .bind(request.draft.to_string())
         .bind(key_text(&draft.key))
         .bind(due_at.0 as f64)
+        .bind(scheduled)
         .execute(&mut *tx)
         .await
         .map_err(db)?
@@ -444,8 +449,9 @@ impl SendStore for PgSendStore {
         account: &AccountRef,
         request: &SendRequest,
         due_at: Timestamp,
+        scheduled: bool,
     ) -> impl Future<Output = Result<(SendRecord, bool), SendStoreError>> + Send {
-        self.do_insert_send(account, request, due_at)
+        self.do_insert_send(account, request, due_at, scheduled)
     }
 
     fn send(
@@ -474,7 +480,7 @@ impl SendStore for PgSendStore {
         let query = sqlx::query_scalar(
             "SELECT id::text FROM operation_dedupe
               WHERE mailbox_account_id = $1::uuid AND action = 'send'
-                AND send_state IN ('pending_undo', 'retry_wait') AND due_at <= to_timestamp($2::float8 / 1000)
+                AND send_state IN ('scheduled', 'pending_undo', 'retry_wait') AND due_at <= to_timestamp($2::float8 / 1000)
               ORDER BY due_at, id LIMIT $3",
         )
         .bind(account.account().to_string())
