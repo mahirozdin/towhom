@@ -181,7 +181,7 @@ policy hooks; remote resources removed and counted, `cid:` resolved only to smal
 `frame.ts` (srcdoc document with the reader CSP as the first element, `no-referrer`) and `ReaderFrame.tsx` (the only
 component that renders mail: `<iframe sandbox="allow-same-origin" srcdoc>`, no `dangerouslySetInnerHTML`). A click
 on a frame link opens only http(s)/mailto through `PlatformAdapter.openExternalLink` (web: a new context with
-`noopener,noreferrer`; the app page never navigates). Remote images stay blocked; the image proxy is not wired yet.
+`noopener,noreferrer`; the app page never navigates). Remote images stay blocked until the user loads them (P11.04).
 
 **Server pass (P7.02):** `mime::sanitize_html` runs the same URL/CSS policy and bounds on the backend before the
 client sees the HTML; a remote image arrives as `<img data-towhom-remote="n">` (no `src`) indexing the remote URL list
@@ -191,6 +191,12 @@ the image proxy will use, and tracking pixels are already gone. Detail: [provide
 skipped over 2 MiB) and each part goes through the full client pass into its own sandboxed frame; the source view is
 a `text` body in the same frame. Header values, addresses and snippets render only as React text. `listThread`
 (local store) bounds a thread view to its newest 200 messages of one account.
+
+**Remote images and unsubscribe (P11.04):** `reader/remote.ts` reads the server placeholders, loads them on user
+action through `RemoteImageSource` (indices only, 4 in parallel, at most 100 per message), sniffs the bytes and
+builds bounded `data:` URLs; the sanitizer (`remote` option) fills only `<img data-towhom-remote>` placeholders with
+such URLs and counts the rest as blocked. `reader/unsubscribe.ts` decides the RFC 8058 offer; `UnsubscribeSource`
+sends the message ID only. Production sources: TODO P8.20.
 
 <sub>Blueprint §6.5</sub>
 

@@ -4,13 +4,22 @@
 // the same account, oldest first; the opened one expanded, the others collapsed until clicked), the real sender address
 // and Reply-To with spoofing notices (reader/sender.ts), a headers view and a source view, and the quoted history
 // collapsed in its own frame (reader/quotes.ts). Mail content renders only in the sandboxed ReaderFrame (ADR-0003);
-// header values, addresses and snippets are React text, never markup.
-import { type ReactNode, useEffect, useMemo, useState } from 'react';
+// header values, addresses and snippets are React text, never markup. P11.04 adds remote images on action (blocked by
+// default; "Load images" fetches each placeholder through the backend image proxy, reader/remote.ts) and RFC 8058
+// one-click unsubscribe (offered only for the full header pair, never for suspected spam/phishing, after a confirm
+// step; reader/unsubscribe.ts). Links already open only on click, in the system browser (ReaderFrame).
+import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocale, useT } from '../../i18n/I18nProvider';
 import { ReaderFrame } from '../../reader/ReaderFrame';
 import { splitQuoted } from '../../reader/quotes';
 import type { MailSanitizer } from '../../reader/sanitize';
+import {
+  RemoteContentUnavailableError, type RemoteImageSource, loadRemoteImages, remoteImageIndices, unavailableRemoteImageSource,
+} from '../../reader/remote';
 import { senderFacts } from '../../reader/sender';
+import {
+  UnsubscribeUnavailableError, type UnsubscribeSource, unavailableUnsubscribeSource, unsubscribeOffer,
+} from '../../reader/unsubscribe';
 import type { Participant, StoredMessage } from '../../store/localStore';
 import {
   BodyUnavailableError, type BodySource, type MailStoreCaller, type MessageBody, type MessageHeader, cachedBody, fetchBody,
@@ -22,6 +31,25 @@ export type ReaderState =
   | { readonly step: 'error'; readonly reason: 'unavailable' | 'failed' };
 
 export type ReaderPanel = 'none' | 'headers' | 'source';
+
+/** Backend services behind remote content (P11.04); production: TODO P8.20, until then both report unavailable. */
+export interface RemoteContentSources {
+  images: RemoteImageSource;
+  unsubscribe: UnsubscribeSource;
+}
+
+export const unavailableRemoteContent: RemoteContentSources = {
+  images: unavailableRemoteImageSource,
+  unsubscribe: unavailableUnsubscribeSource,
+};
+
+type RemoteStep =
+  | { readonly step: 'blocked' }
+  | { readonly step: 'loading' }
+  | { readonly step: 'loaded'; readonly images: Readonly<Record<number, string>>; readonly failed: number }
+  | { readonly step: 'unavailable' };
+
+type UnsubscribeStep = 'idle' | 'confirm' | 'sending' | 'done' | 'failed' | 'unavailable';
 
 /** Bounds of the headers view: header values are untrusted and may be huge. */
 export const MAX_SHOWN_HEADERS = 200;
@@ -55,11 +83,55 @@ export interface MessageCardProps {
   onPanel?(panel: ReaderPanel): void;
   /** Parser for the quote split (tests pass a jsdom one); defaults to the window's. */
   parser?: DOMParser;
+  /** Image proxy and unsubscribe services (P11.04); default: unavailable. */
+  remoteContent?: RemoteContentSources;
+  /** The message is in a junk/spam folder of its account (no unsubscribe is offered). */
+  inJunk?: boolean;
+  /** False while the account's folders are still loading: nothing is offered before junk is known. */
+  riskKnown?: boolean;
 }
 
 /** One expanded message: who sent it, where replies go, its body, quoted history, headers and source. */
+/** Remote images: blocked notice and the "Load images" action; loaded images go to the frames by placeholder index. */
+function useRemoteImages(message: StoredMessage, indices: readonly number[], source: RemoteImageSource) {
+  // The state belongs to one message: another message opened in the same card starts blocked again.
+  const [state, setState] = useState<{ id: string; step: RemoteStep } | null>(null);
+  const ctrl = useRef<AbortController | null>(null);
+  useEffect(() => () => ctrl.current?.abort(), []);
+  const id = message.messageId;
+  const remote: RemoteStep = state?.id === id ? state.step : { step: 'blocked' };
+  const load = () => {
+    ctrl.current?.abort();
+    const c = (ctrl.current = new AbortController());
+    const set = (step: RemoteStep) => !c.signal.aborted && setState({ id, step });
+    set({ step: 'loading' });
+    void loadRemoteImages(source, message.accountId, id, indices, c.signal).then(
+      (r) => set(r.unavailable ? { step: 'unavailable' } : { step: 'loaded', images: r.images, failed: r.failed }),
+      (e: unknown) => set(e instanceof RemoteContentUnavailableError ? { step: 'unavailable' } : { step: 'loaded', images: {}, failed: indices.length }),
+    );
+  };
+  return { remote, load };
+}
+
+function useUnsubscribe(message: StoredMessage, source: UnsubscribeSource) {
+  const [step, setStep] = useState<UnsubscribeStep>('idle');
+  const ctrl = useRef<AbortController | null>(null);
+  useEffect(() => () => ctrl.current?.abort(), []);
+  const send = () => {
+    ctrl.current?.abort();
+    const c = (ctrl.current = new AbortController());
+    setStep('sending');
+    source(message.accountId, message.messageId, c.signal).then(
+      () => !c.signal.aborted && setStep('done'),
+      (e: unknown) => !c.signal.aborted && setStep(e instanceof UnsubscribeUnavailableError ? 'unavailable' : 'failed'),
+    );
+  };
+  return { step, setStep, send };
+}
+
 export function MessageCard({
   message, state, participants = [], sanitizer, onRetry, quotedOpen = false, onToggleQuoted, panel = 'none', onPanel, parser,
+  remoteContent = unavailableRemoteContent, inJunk = false, riskKnown = true,
 }: MessageCardProps) {
   const t = useT();
   const when = useDateText(message.receivedAt);
@@ -67,7 +139,14 @@ export function MessageCard({
   const shownName = facts.name || facts.address || t('mail.message.noSender');
   const body = state.step === 'ready' ? state.body : null;
   const split = useMemo(() => (body ? splitQuoted(body, parser ?? new DOMParser()) : null), [body, parser]);
-  const san = sanitizer ? { sanitizer } : {};
+  const indices = useMemo(() => (body ? remoteImageIndices(body, parser ?? new DOMParser()) : []), [body, parser]);
+  const { remote, load } = useRemoteImages(message, indices, remoteContent.images);
+  const offer = riskKnown
+    ? unsubscribeOffer(body?.headers, { inJunk, reasons: message.importance.reasons, spoofedName: facts.nameLooksLikeOtherAddress })
+    : { kind: 'none' as const };
+  const unsub = useUnsubscribe(message, remoteContent.unsubscribe);
+  const loaded = remote.step === 'loaded' ? { remoteImages: remote.images } : {};
+  const san = sanitizer ? { sanitizer, ...loaded } : loaded;
   const toggle = (p: ReaderPanel) => onPanel?.(panel === p ? 'none' : p);
   return (
     <section className="reader-message" data-message-id={message.messageId} data-reader={state.step}>
@@ -91,6 +170,48 @@ export function MessageCard({
           <span className="skeleton-line" />
         </div>
       )}
+      {body && offer.kind === 'withheld' ? (
+        <p className="reader-note" role="note" data-unsubscribe="withheld">{t('mail.reader.unsubscribeWithheld')}</p>
+      ) : null}
+      {body && offer.kind === 'one-click' ? (
+        <div className="reader-unsubscribe" data-unsubscribe={unsub.step}>
+          {unsub.step === 'idle' ? (
+            <button type="button" data-action="unsubscribe" onClick={() => unsub.setStep('confirm')}>{t('mail.reader.unsubscribe')}</button>
+          ) : null}
+          {unsub.step === 'confirm' ? (
+            <div role="group" aria-label={t('mail.reader.unsubscribe')}>
+              <p>{t('mail.reader.unsubscribeConfirm', { host: offer.host })}</p>
+              <button type="button" data-action="unsubscribe-confirm" onClick={unsub.send}>{t('mail.reader.unsubscribeYes')}</button>
+              <button type="button" data-action="unsubscribe-cancel" onClick={() => unsub.setStep('idle')}>{t('mail.reader.unsubscribeCancel')}</button>
+            </div>
+          ) : null}
+          {unsub.step === 'sending' ? <p role="status">{t('mail.reader.unsubscribeSending')}</p> : null}
+          {unsub.step === 'done' ? <p role="status">{t('mail.reader.unsubscribeDone')}</p> : null}
+          {unsub.step === 'failed' || unsub.step === 'unavailable' ? (
+            <p role="alert">
+              {t(unsub.step === 'failed' ? 'mail.reader.unsubscribeFailed' : 'mail.reader.unsubscribeUnavailable')}
+            </p>
+          ) : null}
+          {unsub.step === 'failed' ? (
+            <button type="button" data-action="unsubscribe-retry" onClick={unsub.send}>{t('mail.reader.retry')}</button>
+          ) : null}
+        </div>
+      ) : null}
+      {body && indices.length > 0 ? (
+        <div className="reader-remote" data-remote={remote.step} data-remote-count={indices.length}>
+          {remote.step === 'blocked' ? (
+            <>
+              <p role="note">{t('mail.reader.remoteBlocked')}</p>
+              <button type="button" data-action="load-remote" onClick={load}>{t('mail.reader.loadRemote')}</button>
+            </>
+          ) : null}
+          {remote.step === 'loading' ? <p role="status">{t('mail.reader.remoteLoading')}</p> : null}
+          {remote.step === 'loaded' ? (
+            <p role="status">{t(remote.failed > 0 ? 'mail.reader.remotePartial' : 'mail.reader.remoteLoaded')}</p>
+          ) : null}
+          {remote.step === 'unavailable' ? <p role="alert">{t('mail.reader.remoteUnavailable')}</p> : null}
+        </div>
+      ) : null}
       {body && split ? (
         <>
           <div className="reader-tools">
@@ -230,27 +351,47 @@ interface LoadedProps {
   store: MailStoreCaller;
   bodySource: BodySource;
   sanitizer?: MailSanitizer;
+  /** Image proxy and unsubscribe services (P11.04); default: unavailable. */
+  remoteContent?: RemoteContentSources;
+  /** Junk/spam folder IDs of the message's account (loaded by MessageReader); null while loading. */
+  junkFolders?: ReadonlySet<string> | null;
 }
 
+/** Junk facts of a message for its card: unknown (nothing offered) until the folders loaded. */
+const junkProps = (m: StoredMessage, junk: ReadonlySet<string> | null | undefined) =>
+  junk ? { inJunk: m.folderIds.some((f) => junk.has(f)), riskKnown: true } : { inJunk: false, riskKnown: false };
+
 /** An expanded thread message other than the opened one. */
-function ThreadMessage({ message, store, bodySource, sanitizer }: LoadedProps) {
+function ThreadMessage({ message, store, bodySource, sanitizer, remoteContent, junkFolders }: LoadedProps) {
   const { state, participants, retry } = useMessage(message, store, bodySource);
   const [quotedOpen, setQuotedOpen] = useState(false);
   const [panel, setPanel] = useState<ReaderPanel>('none');
   return <MessageCard message={message} state={state} participants={participants} onRetry={retry} quotedOpen={quotedOpen}
-    onToggleQuoted={() => setQuotedOpen((o) => !o)} panel={panel} onPanel={setPanel} {...(sanitizer ? { sanitizer } : {})} />;
+    onToggleQuoted={() => setQuotedOpen((o) => !o)} panel={panel} onPanel={setPanel} {...(sanitizer ? { sanitizer } : {})}
+    {...(remoteContent ? { remoteContent } : {})} {...junkProps(message, junkFolders)} />;
 }
 
 export interface MessageReaderProps extends LoadedProps {
   onArchive?(): void;
 }
 
-export function MessageReader({ message, store, bodySource, sanitizer, onArchive }: MessageReaderProps) {
+export function MessageReader({ message, store, bodySource, sanitizer, remoteContent, onArchive }: MessageReaderProps) {
   const { state, participants, retry } = useMessage(message, store, bodySource);
   const [quotedOpen, setQuotedOpen] = useState(false);
   const [panel, setPanel] = useState<ReaderPanel>('none');
   const [thread, setThread] = useState<readonly StoredMessage[]>([message]);
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
+  const [junkFolders, setJunkFolders] = useState<{ account: string; ids: ReadonlySet<string> } | null>(null);
+  useEffect(() => {
+    let live = true;
+    store.call('listFolders', message.accountId).then(
+      (rows) => live && setJunkFolders({ account: message.accountId, ids: new Set(rows.filter((f) => f.role === 'junk').map((f) => f.folderId)) }),
+      () => undefined,
+    );
+    return () => {
+      live = false;
+    };
+  }, [store, message.accountId]);
   useEffect(() => {
     let live = true;
     store.call('listThread', message.accountId, message.threadId).then(
@@ -262,11 +403,13 @@ export function MessageReader({ message, store, bodySource, sanitizer, onArchive
     };
   }, [store, message]);
   const san = sanitizer ? { sanitizer } : {};
+  const rc = remoteContent ? { remoteContent } : {};
+  const junk = junkFolders?.account === message.accountId ? junkFolders.ids : null;
   return (
     <MessageReaderView message={message} state={state} participants={participants} onRetry={retry}
       quotedOpen={quotedOpen} onToggleQuoted={() => setQuotedOpen((o) => !o)} panel={panel} onPanel={setPanel}
       thread={thread} expanded={expanded} onExpand={(id) => setExpanded((s) => new Set(s).add(id))}
-      renderExpanded={(m) => <ThreadMessage message={m} store={store} bodySource={bodySource} {...san} />}
-      {...san} {...(onArchive ? { onArchive } : {})} />
+      renderExpanded={(m) => <ThreadMessage message={m} store={store} bodySource={bodySource} junkFolders={junk} {...san} {...rc} />}
+      {...junkProps(message, junk)} {...san} {...rc} {...(onArchive ? { onArchive } : {})} />
   );
 }

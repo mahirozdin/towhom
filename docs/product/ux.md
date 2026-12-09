@@ -89,7 +89,24 @@ shows whenever replies would not go to the sender. **Quoted history** (`src/read
 server segmentation) is collapsed behind "Show quoted text" and opens in its own sandboxed frame. **Headers** show as
 bounded text and the **source** escaped in the sandboxed frame; both report when this copy has none (the local cache
 keeps body text only). Body, headers and source arrive with the backend body stream (TODO P8.15); attachments are
-UX-11 (P11.08), remote images on action P11.04.
+UX-11 (P11.08).
+
+**Remote content, links, unsubscribe in code (P11.04):** remote images stay blocked behind a notice until the user
+chooses **Load images**; each server placeholder is then fetched by index through the backend image proxy
+(`src/reader/remote.ts`; the client never sends or opens the remote URL), and only sniffed PNG/GIF/JPEG/WebP bytes
+up to 1 MiB enter the sandboxed frame as `data:` URLs (the frame CSP is unchanged). Links open only on click and only
+http(s)/mailto, through the platform's system-browser path. **One-click unsubscribe** (`src/reader/unsubscribe.ts`)
+is offered only for exactly one `List-Unsubscribe` with a safe HTTPS URI, exactly one
+`List-Unsubscribe-Post: List-Unsubscribe=One-Click` and a DKIM signature covering both; never for mail in a junk
+folder, flagged `phishing_suspected` or with a spoofed display name (a notice says why), and never before the
+account's folders are known. A confirm step names the target host; the backend makes the POST from the message ID
+alone. No mailto unsubscribe (it would send mail, I-08). The proxy and unsubscribe endpoints are TODO P8.20; until
+then both report "not available yet". P8.20 scope: contract + backend; the proxy fetches by message + placeholder index
+from the server pass's `remote_images` list (never a client URL) through the P7.04 egress guard, forwards no cookies,
+referrer, client IP or user agent, enforces size/time/type limits with sniffing and keeps no cache (I-06); the
+unsubscribe POST (`List-Unsubscribe=One-Click`) re-reads and re-checks the headers from the provider (DKIM through the
+provider's trusted `Authentication-Results`, never for junk/phishing-flagged mail), goes through the egress guard and
+is rate-limited and audited; SSRF and cross-tenant negative tests.
 
 Invariants behind specific rows: UX-10 never mutates the provider (I-07, [ADR-0019](../adr/0019-virtual-boxes-never-mutate-provider.md)); UX-11 keeps no attachment copies on the server (I-06); UX-16 is the human approval point of the draft-only MVP (I-08, [automation](../architecture/automation.md)). Box semantics behind UX-01, UX-02, UX-07, UX-08: [smart boxes](smart-boxes.md).
 

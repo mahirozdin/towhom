@@ -9,11 +9,14 @@ import DOMPurify from 'dompurify';
 import {
   MAX_DEPTH, MAX_HTML_BYTES, auditCss, classifyLinkUrl, classifyResourceUrl, scrubCss, simplifyText, textToHtml,
 } from './policy';
+import { REMOTE_ATTR, isProxiedImageUrl, remoteIndex } from './remote';
 
 export interface SanitizeCounts {
   remoteBlocked: number;
   cidResolved: number;
   removed: number;
+  /** Remote-image placeholders filled with an image the user loaded through the backend proxy (P11.04). */
+  remoteLoaded: number;
 }
 
 export interface Sanitized {
@@ -29,6 +32,11 @@ export interface SanitizeOptions {
   kind?: 'html' | 'text';
   /** Inline parts by Content-ID (without "cid:"), as data: URLs. */
   inline?: Readonly<Record<string, string>>;
+  /**
+   * Remote images the user chose to load, by the server placeholder index (`data-towhom-remote`), as proxied data:
+   * URLs (reader/remote.ts). Absent: every placeholder stays blocked.
+   */
+  remote?: Readonly<Record<number, string>>;
 }
 
 export interface MailSanitizer {
@@ -70,12 +78,17 @@ function depthOf(root: Element): number {
   return max;
 }
 
-const empty = (): SanitizeCounts => ({ remoteBlocked: 0, cidResolved: 0, removed: 0 });
+const empty = (): SanitizeCounts => ({ remoteBlocked: 0, cidResolved: 0, removed: 0, remoteLoaded: 0 });
 
 /** A sanitizer bound to one window (the app window in the client, a jsdom window in unit tests). */
 export function createMailSanitizer(win: Window & typeof globalThis): MailSanitizer {
   const purify = DOMPurify(win);
-  let ctx: { counts: SanitizeCounts; inline: Readonly<Record<string, string>> } | null = null;
+  let ctx: {
+    counts: SanitizeCounts;
+    inline: Readonly<Record<string, string>>;
+    remote: Readonly<Record<number, string>>;
+    placeholders: WeakMap<Element, number>;
+  } | null = null;
 
   purify.addHook('uponSanitizeElement', (node, data) => {
     if (ctx && data.tagName === 'style' && node.textContent) {
@@ -97,6 +110,13 @@ export function createMailSanitizer(win: Window & typeof globalThis): MailSaniti
       return;
     }
     const tag = node.nodeName.toLowerCase();
+    if (name === REMOTE_ATTR) {
+      // The server placeholder never survives itself; afterSanitizeAttributes counts it or fills it.
+      const i = remoteIndex(data.attrValue);
+      if (tag === 'img' && i !== null) ctx.placeholders.set(node, i);
+      data.keepAttr = false;
+      return;
+    }
     if (name === 'href' && LINK_TAGS.has(tag)) {
       if (classifyLinkUrl(data.attrValue) === 'blocked') {
         data.keepAttr = false;
@@ -130,6 +150,20 @@ export function createMailSanitizer(win: Window & typeof globalThis): MailSaniti
 
   // Web/mail links get target=_blank: the sandbox has no allow-popups, so a click can never navigate the reader frame
   // or open a window by itself; the host opens it in the system browser on an explicit click (ReaderFrame).
+  // A remote-image placeholder gets the proxied image the user loaded, else it stays an empty, blocked <img>.
+  purify.addHook('afterSanitizeAttributes', (node) => {
+    if (!ctx) return;
+    const i = ctx.placeholders.get(node);
+    if (i === undefined || node.hasAttribute('src')) return;
+    const url = Object.hasOwn(ctx.remote, i) ? ctx.remote[i] : undefined;
+    if (url !== undefined && isProxiedImageUrl(url)) {
+      node.setAttribute('src', url);
+      ctx.counts.remoteLoaded++;
+    } else {
+      ctx.counts.remoteBlocked++;
+    }
+  });
+
   purify.addHook('afterSanitizeAttributes', (node) => {
     if (!LINK_TAGS.has(node.nodeName.toLowerCase()) || !node.hasAttribute('href')) return;
     node.setAttribute('rel', 'noopener noreferrer');
@@ -145,7 +179,7 @@ export function createMailSanitizer(win: Window & typeof globalThis): MailSaniti
     const inert = new win.DOMParser().parseFromString(source, 'text/html');
     const rawDepth = depthOf(inert.body ?? inert.createElement('body'));
     if (rawDepth > MAX_DEPTH) return simplified('depth', simplifyText(source), rawDepth, empty());
-    ctx = { counts: empty(), inline: opts.inline ?? {} };
+    ctx = { counts: empty(), inline: opts.inline ?? {}, remote: opts.remote ?? {}, placeholders: new WeakMap() };
     try {
       // RETURN_DOM yields null when the parse has no <body> (a <frameset> document): nothing renderable is left.
       const root = purify.sanitize(source, CONFIG) as unknown as HTMLElement | null;
@@ -176,7 +210,8 @@ export function createMailSanitizer(win: Window & typeof globalThis): MailSaniti
         } else if (FORBID_ATTR.includes(n)) out.push(`attr:${n}`);
         else if (n === 'href' && LINK_TAGS.has(tag)) {
           if (classifyLinkUrl(a.value) === 'blocked') out.push('link');
-        } else if (RESOURCE_ATTRS.has(n) && classifyResourceUrl(a.value) !== 'data-image') out.push(`resource:${n}`);
+        } else if (RESOURCE_ATTRS.has(n) && classifyResourceUrl(a.value) !== 'data-image'
+          && !(tag === 'img' && n === 'src' && isProxiedImageUrl(a.value))) out.push(`resource:${n}`);
       }
     }
     if (doc.head.children.length) out.push(`head:${Array.from(doc.head.children).map((e) => e.localName).join(',')}`);

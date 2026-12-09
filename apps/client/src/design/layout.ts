@@ -101,6 +101,12 @@ const rules: [string, string[]][] = [
   ]],
   ['.reader-tools, .reader-quoted', ['display: flex;', 'flex-wrap: wrap;', 'gap: var(--space-2);', 'margin-block: var(--space-2);']],
   ['.reader-frame', ['inline-size: 100%;', 'border: 0;']],
+  ['.reader-remote, .reader-unsubscribe', [
+    'display: flex;', 'flex-wrap: wrap;', 'align-items: center;', 'gap: var(--space-2);', 'margin-block: var(--space-2);',
+    'font-size: var(--font-size-sm);',
+  ]],
+  ['.reader-remote p, .reader-unsubscribe p, .reader-note', ['margin: 0;']],
+  ['.reader-note', ['font-size: var(--font-size-sm);', 'color: var(--color-text-muted);']],
   ['.reader-headers', ['font-size: var(--font-size-xs);', 'max-block-size: 40vh;', 'overflow: auto;', 'overflow-wrap: anywhere;']],
   ['.reader-header', ['display: grid;', 'grid-template-columns: minmax(6rem, max-content) minmax(0, 1fr);', 'column-gap: var(--space-2);']],
   ['.reader-header dd', ['margin: 0;']],

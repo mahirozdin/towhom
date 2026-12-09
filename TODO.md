@@ -355,6 +355,7 @@ P8 adds JMAP, presets, sync.
 - [ ] **P8.17 — Concurrent idempotent send retry replays.** `PgSendStore::insert_send` (`backend/crates/provider-sync/src/send_pg.rs:196`): two concurrent requests with the same idempotency key and payload digest both miss `send_by_key`, the second waits on the draft `FOR UPDATE`, then `held_in` sees the first's committed row and returns `Busy` (409) instead of replaying through the `ON CONFLICT` path (lines 221-230); re-check the key after taking the draft lock and replay, with a concurrent PG test. Kaynak: P8 faz review.
 - [ ] **P8.18 — Message location flags follow the message.** `set_locations` (`backend/crates/provider-sync/src/pg.rs:707`) uses `ON CONFLICT (folder_id, message_id) DO NOTHING`, so a message marked read while staying in its folder leaves `message_locations.flags` stale (0) while `messages.flags` updates (line 807); update flags on conflict, with a test. Kaynak: P8 faz review.
 - [ ] **P8.19 — Disconnect counts cancelled scheduled sends.** `remove_account` (`backend/crates/service/src/accounts.rs:632-640`) computes `jobs_cancelled` from `jobs` and `scheduled_actions` only; scheduled sends in `operation_dedupe` (`action = 'send'`, `scheduled_for IS NOT NULL`, `send_state = 'scheduled'`) are deleted by the cascade but not counted, so `AccountDisconnected.jobs_cancelled` reads 0 instead of 1; include them in the count, with a test. Kaynak: P8 faz review.
+- [ ] **P8.20 — Image proxy and unsubscribe endpoints.** Backend for the P11.04 sources (ux.md). Kaynak: P11.04. Kritik yol.
 
 ### Kabul kriterleri
 - Blueprint P2 exit gate: live suites green for all launch presets (unusable presets removed by ADR); chaos suite green.
@@ -467,7 +468,7 @@ P11 surfaces Important and boxes.
 - [x] **P11.01 — Important + Unified Inbox (UX-01).** All active mailboxes, account filter, pending/needs-review surface, unread counter, "Why important?"; component + e2e.
 - [x] **P11.02 — Folders and layouts (UX-02).** Provider folders + virtual map, mailbox identity; three/two/one-pane responsive tree; visual regression light/dark/RTL/density.
 - [x] **P11.03 — Reader (UX-03).** UX-03 criteria: thread, real sender + Reply-To, DOMPurify in sandboxed iframe + CSP, headers/source, collapsed quotes. Kritik yol.
-- [ ] **P11.04 — Remote content, links, unsubscribe.** Images on action via backend proxy; links in system browser; RFC 8058 one-click only, never for suspected spam. Kritik yol.
+- [x] **P11.04 — Remote content, links, unsubscribe.** Images on action via backend proxy; links in system browser; RFC 8058 one-click only, never for suspected spam. Kritik yol.
 - [ ] **P11.05 — Reader corpus gate.** Golden-corpus visual regression on three engines + Electron and sandbox-escape tests (`tests/html-corpus`) in K2. Kritik yol.
 - [ ] **P11.06 — Optimistic actions.** Archive/delete/move/star/read ≤50 ms feedback, undo, batch partial success, mark-read preference, cache-first open; e2e.
 - [ ] **P11.07 — Search (UX-05).** Local FTS5 + filters, local-first + coverage indicator, `POST /v1/search` fallback; Turkish casing/diacritics + CJK tests (E12).
