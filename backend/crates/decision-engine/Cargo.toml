@@ -28,5 +28,11 @@ storage = { path = "../storage", features = ["harness"] }
 tenancy = { path = "../tenancy" }
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "time"] }
 
+# E11 egress spy (P9.06): the child test process installs a seccomp filter (safe builder; the workspace forbids
+# `unsafe`) that kills it on any network syscall; libc gives the syscall numbers.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+libc = "0.2.191"
+seccompiler = "0.5.0"
+
 [lints]
 workspace = true

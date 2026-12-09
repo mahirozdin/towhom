@@ -11,7 +11,7 @@ Invariants: I-05, I-06, I-15, I-02 (see `AGENTS.md`). What the model's outputs m
 **[DECISION]**
 
 - Classification is done by **one small, open-weights decision model running on the backend** ("System 1" style: it reads a state and chooses among labels; it does not generate text).
-- **No LLM** is called for classification, on any plan, ever. **No hand-written rule engine** routes or decides categories or importance. (Invariant **I-05**; verified by acceptance test E11 in [acceptance-matrix.md](../quality/acceptance-matrix.md): `decision-engine` must not depend on `ai-gateway`.)
+- **No LLM** is called for classification, on any plan, ever. **No hand-written rule engine** routes or decides categories or importance. (Invariant **I-05**; verified by acceptance test E11 in [acceptance-matrix.md](../quality/acceptance-matrix.md): `decision-engine` must not depend on `ai-gateway` (`arch:check`), and [`tests/no_llm_no_rule.rs`](../../backend/crates/decision-engine/tests/no_llm_no_rule.rs) runs the classification path under a seccomp egress spy and checks that, with the model's answer fixed, rule-bait mails all get the same decision.)
 - **No inference on client devices.** (Invariant I-02.)
 - The model must understand multiple languages or be trainable to do so. English and Turkish quality are release gates (gate G-06 in [implementation-plan.md](../reference/implementation-plan.md); acceptance test E12).
 - Free on every plan with the same model and quality. Self-hosted instances run the same model image.
