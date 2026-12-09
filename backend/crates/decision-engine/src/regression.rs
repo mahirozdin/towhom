@@ -154,7 +154,7 @@ pub fn wilson(successes: u64, n: u64) -> Option<[f64; 2]> {
 }
 
 /// A proportion with its sample size and 95 % Wilson interval (`value` and `ci95` are `None` when `n == 0`).
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Proportion {
     /// successes / n.

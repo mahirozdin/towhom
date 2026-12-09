@@ -1,6 +1,6 @@
 # Decision Model Engine (classification)
 
-> Last updated: 2026-12-09 — P9.07
+> Last updated: 2026-12-09 — P9.09
 > Source: blueprint §10.1–§10.6 · Owner of: how messages are classified — decisions and constraints, candidate models, the pipeline, personalization, user overrides, and the training/evaluation plan
 
 Related decisions: [ADR-0008 decision model](../adr/0008-decision-model.md) (constraints accepted; model choice pending gate G-06).
@@ -330,5 +330,31 @@ hold-out and compared with the record of the model it replaces.
 - Shadow/canary on transient traffic with safe aggregate metrics only.
 - Instant rollback.
 - No forced full reprocessing on every deploy; current inbox first, history at low priority.
+
+**As built (P9.09, [rollout.rs](../../backend/crates/decision-engine/src/rollout.rs),
+[capacity.rs](../../backend/crates/decision-engine/src/capacity.rs), tests
+`backend/crates/decision-engine/tests/rollout.rs`):**
+
+- **Plan** `towhom.rollout/1`: `active`, `previous` (rollback target) and at most one `candidate` with stage
+  `shadow` or `canary` (`per_mille` 1–999; 1000 is a promotion). Every id is a registry `model_version`
+  (`<id>@<≥12 hex>`); roles must differ; unknown fields are refused. All planned models stay loaded.
+- **Routing** per mailbox account: `serve` is the model whose result commits; the versioned commit accepts only
+  that model (`Route::active_model` → `check_current`). Shadow: the candidate scores the same transient state in
+  the background lane and never commits. Canary: membership is `SHA-256(candidate ‖ 0 ‖ account) mod 1000 <
+  per_mille` — stable per account, independent per candidate, and a growing share never moves an account back.
+- **Promotion and rollback** are single plan swaps (no model load): promote needs a canary; rollback drops the
+  candidate, or returns to `previous` once. A result of a model that no longer serves its account is discarded
+  as stale (`Stale::ModelVersion`).
+- **No forced reprocessing:** a deploy enqueues nothing. A touched message whose result came from another model
+  is re-scored in catch-up (current inbox) or background (history), never in the new-mail lane; its old result
+  stays visible until then (`reprocess_lane`).
+- **Aggregates only** (`RolloutMetrics`): shadow agreement per language (decision and per-task top label, n and
+  Wilson 95 %), lost/gained Important, pending pairs skipped; served decision counts per model and language.
+  Language tags outside a 2–3 letter code become `other`; no account, message, revision or content.
+- **Throughput, RSS, cost per 1M:** `measure_capacity` (pool cold start, back-pressured run, process `VmHWM`) →
+  `towhom.capacity/1` record in [models/capacity](../../models/capacity/README.md). Cost per 1M =
+  hourly price ÷ (per-worker throughput × 3600) × 10⁶, only from an owner-given price with source and currency;
+  validation recomputes it. Every `selected` model needs a record (K2). **Not yet measured:** no model is selected
+  (G-06 waits for M15) and the reference server and prices wait for M12.
 
 <sub>Blueprint §10.6</sub>

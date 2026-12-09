@@ -26,12 +26,19 @@
 //! P9.07 adds the model regression gate ([`gate`]): §10.6 metrics per language with sample sizes and Wilson
 //! intervals ([`per_language`]), the hold-out [`EvalRecord`], and the [`preprocessing_fingerprint`] that makes a
 //! record stale on any preprocessing change.
+//!
+//! P9.09 adds rollout and cost: the versioned [`RolloutPlan`] and live [`Rollout`] (shadow in the background lane,
+//! stable per-account canary, promotion, instant rollback), [`reprocess_lane`] (no forced reprocessing, never in
+//! the new-mail lane), aggregate-only [`RolloutMetrics`], and the [`CapacityRecord`] of throughput, peak RSS and
+//! cost per 1M measured by [`measure_capacity`].
 
 mod artifact;
 mod calibration;
+mod capacity;
 mod commit;
 mod preprocess;
 mod regression;
+mod rollout;
 mod sender_context;
 mod serving;
 mod state;
@@ -48,6 +55,10 @@ pub use calibration::{
     MAX_TRUNCATION_MARGIN, MAX_USER_SHIFT_LIMIT, Platt, USER_SHIFT_PRIOR, UserCorrections, brier,
     expected_calibration_error,
 };
+pub use capacity::{
+    CAPACITY_SCHEMA, CapacityError, CapacityRecord, CapacitySample, CostInput, RuntimeClass,
+    cost_per_million, measure_capacity, peak_rss_bytes,
+};
 pub use commit::{
     ActiveModel, CommitOutcome, CommitTarget, Stale, check_current, commit_classification,
 };
@@ -59,6 +70,10 @@ pub use regression::{
     EvalRecord, GATED_METRICS, GateContext, GateFinding, GoldImportance, GoldLabels,
     LatencySummary, PredictedLabels, Proportion, REQUIRED_LANGUAGES, REQUIRED_STAGES, Z95,
     cohort_metrics, gate, metric, per_language, preprocessing_fingerprint, wilson,
+};
+pub use rollout::{
+    Candidate, DecisionCounts, Placement, ROLLOUT_SCHEMA, Rollout, RolloutError, RolloutMetrics,
+    RolloutPlan, Route, SHADOW_LANE, ShadowCohort, Stage, reprocess_lane,
 };
 pub use sender_context::{
     DecayedCounters, LastContact, Level, REPLY_HALF_LIFE_DAYS, RepliesTotal, SenderContext,
