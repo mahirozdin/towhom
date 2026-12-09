@@ -47,6 +47,8 @@
 pub mod capability;
 pub mod delta;
 pub mod error;
+#[cfg(test)]
+mod fuzz_smoke;
 pub mod idle;
 pub mod mailbox;
 pub mod mutate;

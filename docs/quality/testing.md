@@ -107,6 +107,13 @@ never passes silently. Every test gets its own new database.
   leaves another client's `\Deleted` message in place (no global `EXPUNGE`) and archive to the chosen folder.
   Text criteria are polled: Stalwart indexes new mail asynchronously. Paths Stalwart cannot show (no MOVE, no
   UIDPLUS, Gmail) are in the scripted `tests/mutations.rs`.
+- **IMAP fuzz smoke (P7.07):** `cargo test -p provider-imap --lib fuzz_smoke` runs a deterministic mutation
+  run (fixed xorshift seeds, 2,000 cases per target, 1 s per-case bound) over the server-input path: framing
+  (`Wire::read_response`, frame never over `max_response`), the response grammar (literals, `COPYUID`,
+  `APPENDUID`, `SEARCH`/`ESEARCH`, `VANISHED`, `LIST`, `FETCH`, 5,000-deep lists), UID sets (round-trip,
+  bounded `highest`) and the `COPYUID` expansion (never more UIDs than the command named); plus the command
+  side (any user string reads back byte-for-byte and never ends the command line early). It found and now
+  guards an oversized line accepted when its CRLF arrived in the same read.
 
 <sub>Blueprint §17.1</sub>
 

@@ -101,6 +101,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Wire<S> {
                 }
                 self.fill().await?;
             };
+            // The CRLF can arrive in the same read as an oversized line: bound the framed part itself.
+            if line_end > self.max_response {
+                return Err(ImapError::ResponseTooLarge);
+            }
             match announced_literal(&self.buf[pos..line_end]) {
                 None => {
                     let out: Vec<u8> = self.buf.drain(..line_end).collect();
@@ -279,5 +283,24 @@ mod tests {
         a.write_all(&[b'x'; 200]).await.unwrap();
         assert_eq!(w.read_response().await, Err(ImapError::ResponseTooLarge));
         drop(a);
+    }
+
+    #[tokio::test]
+    async fn long_line_in_one_read_is_bounded() {
+        // Found by the fuzz smoke: the CRLF arrives in the same read as the oversized line.
+        let (mut a, b) = tokio::io::duplex(1 << 16);
+        let mut w = Wire::new(b, 64);
+        let mut line = vec![b'x'; 200];
+        line.extend_from_slice(b"\r\n");
+        a.write_all(&line).await.unwrap();
+        assert_eq!(w.read_response().await, Err(ImapError::ResponseTooLarge));
+        // A line after a literal is bounded with the literal.
+        let (mut a, b) = tokio::io::duplex(1 << 16);
+        let mut w = Wire::new(b, 64);
+        let mut resp = b"* LIST () \"/\" {3}\r\nabc".to_vec();
+        resp.extend_from_slice(&[b' '; 100]);
+        resp.extend_from_slice(b"\r\n");
+        a.write_all(&resp).await.unwrap();
+        assert_eq!(w.read_response().await, Err(ImapError::ResponseTooLarge));
     }
 }

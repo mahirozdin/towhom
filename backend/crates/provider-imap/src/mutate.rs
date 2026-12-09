@@ -129,7 +129,7 @@ pub fn archive_target(
 }
 
 /// Expands `COPYUID` sets in order, bounded by `max` UIDs (the number of UIDs the command named).
-fn expand(ranges: &[(u32, u32)], max: u64) -> Result<Vec<NonZeroU32>> {
+pub(crate) fn expand(ranges: &[(u32, u32)], max: u64) -> Result<Vec<NonZeroU32>> {
     let total: u64 = ranges
         .iter()
         .map(|(a, b)| u64::from(*b) - u64::from(*a) + 1)
