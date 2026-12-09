@@ -1,6 +1,6 @@
 # Verification
 
-> Last updated: 2026-12-09 — P3.08
+> Last updated: 2026-12-09 — P4.04
 > Source: project system ([ADR-0016](../adr/0016-project-system.md), [ADR-0018](../adr/0018-ci-self-hosted-manual-local-merge-gate.md)) · Owner of: verification layers K1–K4, the merge gate, the run test and the status of every machine-enforced gate
 
 A rule that only a document states is a wish; a gate enforces it. Every invariant in [AGENTS.md](../../AGENTS.md)
@@ -27,9 +27,12 @@ or a missing step script is a `FAIL`, never a skip.
 
 ## K2 time budget
 
-- Target: `verify:batch` **≤ ~10 minutes**. If it grows past that, parallelize before accepting it: Rust tests and
-  client test workers run in parallel, heavy integration and performance runs
-  as separate steps. K1 needs no parallelization (narrow target).
+- Target: `verify:batch` **≤ ~10 minutes**. Since P4.04 it runs three lanes in parallel — gates, Rust
+  (fmt → clippy → test, sequential because they share `target/`; `cargo test` runs tests in parallel threads) and
+  client (frozen `pnpm install` → lint → typecheck → test → build; Vitest runs files in worker threads, half the
+  cores) — and prints `TOTAL verify:batch <s>s`; above `VERIFY_BUDGET_S` (default 600) it prints `OVER BUDGET`.
+  If it grows past that, parallelize further before accepting it: heavy integration and performance runs as
+  separate steps. K1 needs no parallelization (narrow target).
 - Temporary files: gate scripts never write fixed `/tmp` paths; they use `mktemp -d`, which follows `TMPDIR`
   (the phase workflow points it into its own worktree).
 - A budget overrun is a TODO task (`chore(test): parallel K2 …`), never silently accepted; the phase row in
@@ -106,6 +109,7 @@ fail is not a check until you have seen it fail (a test runner that finds no con
 | INV-SECRETS | no secrets in the repository (blueprint §18.1) | `invariants:check` | `test_invariants_check.py` | wired |
 | INV-NO-BODY-COLS | I-06 schema part: no body/MIME/attachment/prompt/embedding columns in migrations | `invariants:check` | `test_invariants_check.py` | wired (passes trivially until migrations exist) |
 | `ci:guard` E1–E4 (+ W1 warning) | I-18 self-hosted only, no hosted labels, no foreign reusable workflow, no mobile/Apple build | `ci:guard` | `test_ci_guard.py` | wired |
+| `verify:batch` orchestration | every K2 step present; any red step (e.g. a planted lint error) fails the batch; lanes run in parallel; budget overrun reported | `verify:batch` | `test_verify.py` (stub toolchains) + `apps/client/tests/lint-gate.test.ts` (real ESLint config rejects planted `any`, unused var, rules-of-hooks) · manual: planted `any` in `apps/client/src` → `pnpm -r run lint` exit 1 (P4.04) | wired |
 | `verify:smoke` fake-gate guard | run test cannot stay `SKIP` once an app exists | `verify:smoke` | manual proof at setup (app stub without `infra/smoke/run.sh` → exit 1) | wired |
 
 ### Pending

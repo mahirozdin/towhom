@@ -1,0 +1,152 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
+"""verify.sh batch regression test (P4.04): `python3 test_verify.py` (exit 0 = passed).
+
+Runs the real verify.sh against a throwaway repository whose `npm`, `cargo` and `pnpm` are stubs,
+so the orchestration (every step present, a failing step fails the batch, lanes run in parallel,
+time budget reported) is proven without running the real, slow toolchains. The real lint config
+is proven to reject a planted error by apps/client/tests/lint-gate.test.ts.
+"""
+import os
+import shutil
+import subprocess
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REAL_TOOLS = ['bash', 'python3', 'mktemp', 'tail', 'sed', 'sort', 'cat', 'grep', 'rm', 'mkdir',
+              'sleep', 'touch', 'env', 'dirname', 'head', 'wc', 'tr', 'date', 'ls', 'test', 'true', 'false']
+
+# One stub serves npm, cargo and pnpm: it logs "<tool> <args>" and exits 1 when that line matches
+# STUB_FAIL. With STUB_RENDEZVOUS=<dir>, the first Rust step and the first client step each wait for
+# the other to start: if verify.sh ran them one after the other, both would time out and FAIL.
+STUB = r'''#!/usr/bin/env bash
+tool=$(basename "$0")
+line="$tool $*"
+printf '%s\n' "$line" >> "$STUB_LOG"
+if [ -n "${STUB_RENDEZVOUS:-}" ]; then
+  me=""; other=""
+  case "$line" in
+    "cargo fmt"*) me=rust; other=client ;;
+    "pnpm install"*) me=client; other=rust ;;
+  esac
+  if [ -n "$me" ]; then
+    touch "$STUB_RENDEZVOUS/$me"
+    for _ in $(seq 1 100); do [ -e "$STUB_RENDEZVOUS/$other" ] && break; sleep 0.1; done
+    [ -e "$STUB_RENDEZVOUS/$other" ] || { echo "rendezvous timeout: $other never started"; exit 1; }
+  fi
+fi
+if [ -n "${STUB_FAIL:-}" ] && [[ "$line" == *"$STUB_FAIL"* ]]; then
+  echo "src/planted.ts  1:10  error  Unexpected any  @typescript-eslint/no-explicit-any"
+  exit 1
+fi
+exit 0
+'''
+
+EXPECTED_STEPS = ['docs:check', 'blueprint:check', 'invariants:check', 'ci:guard', 'gates:test',
+                  'cargo fmt --check', 'cargo clippy', 'cargo test', 'pnpm install',
+                  'pnpm lint', 'pnpm typecheck', 'pnpm test', 'pnpm build']
+
+
+def make_repo(root, tools=('npm', 'cargo', 'pnpm')):
+    os.makedirs(os.path.join(root, 'infra', 'scripts'))
+    shutil.copy(os.path.join(HERE, 'verify.sh'), os.path.join(root, 'infra', 'scripts', 'verify.sh'))
+    os.makedirs(os.path.join(root, 'backend'))
+    open(os.path.join(root, 'backend', 'Cargo.toml'), 'w').write('[workspace]\n')
+    os.makedirs(os.path.join(root, 'apps', 'client'))
+    open(os.path.join(root, 'pnpm-workspace.yaml'), 'w').write('packages:\n  - apps/*\n')
+    open(os.path.join(root, 'apps', 'client', 'package.json'), 'w').write(
+        '{"scripts": {"lint": "x", "typecheck": "x", "test": "x", "build": "x"}}')
+    bindir = os.path.join(root, 'bin')
+    os.makedirs(bindir)
+    for t in REAL_TOOLS + ['seq', 'basename']:
+        p = shutil.which(t)
+        if p:
+            os.symlink(p, os.path.join(bindir, t))
+    for t in tools:
+        p = os.path.join(bindir, t)
+        open(p, 'w').write(STUB)
+        os.chmod(p, 0o755)
+    return bindir
+
+
+def run(root, bindir, **env_extra):
+    env = {'PATH': bindir, 'HOME': root, 'TMPDIR': root, 'STUB_LOG': os.path.join(root, 'calls.log')}
+    env.update(env_extra)
+    return subprocess.run(['bash', os.path.join(root, 'infra', 'scripts', 'verify.sh'), 'batch'],
+                          capture_output=True, text=True, env=env, cwd=root, timeout=120)
+
+
+def lines_for(out, status):
+    return [ln for ln in out.splitlines() if ln.startswith(status + ' ')]
+
+
+def test_all_green():
+    with tempfile.TemporaryDirectory() as d:
+        r = run(d, make_repo(d))
+        assert r.returncode == 0, r.stdout + r.stderr
+        passed = ' | '.join(lines_for(r.stdout, 'PASS'))
+        for step in EXPECTED_STEPS:
+            assert f'PASS {step} (' in passed, (step, r.stdout)
+        assert not lines_for(r.stdout, 'FAIL') and not lines_for(r.stdout, 'SKIP'), r.stdout
+        assert any(ln.startswith('TOTAL ') for ln in r.stdout.splitlines()), r.stdout
+        calls = open(os.path.join(d, 'calls.log')).read()
+        assert 'pnpm install --frozen-lockfile' in calls, calls
+        assert 'cargo clippy --manifest-path backend/Cargo.toml --workspace --all-targets -- -D warnings' in calls, calls
+
+
+def test_planted_lint_error_fails_batch():
+    with tempfile.TemporaryDirectory() as d:
+        r = run(d, make_repo(d), STUB_FAIL='pnpm -r run lint')
+        assert r.returncode == 1, r.stdout
+        assert any(ln.startswith('FAIL pnpm lint') for ln in r.stdout.splitlines()), r.stdout
+        assert 'no-explicit-any' in r.stdout, 'the failing step tail is shown: ' + r.stdout
+        # The other steps still ran and were reported (one red step does not hide the rest).
+        for step in ['cargo test', 'pnpm test', 'gates:test']:
+            assert f'PASS {step} (' in r.stdout, (step, r.stdout)
+        assert 'logs: ' in r.stdout, r.stdout
+
+
+def test_each_step_can_fail_the_batch():
+    for needle, step in [('npm run -s invariants:check', 'invariants:check'),
+                         ('cargo clippy', 'cargo clippy'), ('cargo test', 'cargo test'),
+                         ('pnpm -r run typecheck', 'pnpm typecheck'), ('pnpm -r run build', 'pnpm build')]:
+        with tempfile.TemporaryDirectory() as d:
+            r = run(d, make_repo(d), STUB_FAIL=needle)
+            assert r.returncode == 1 and f'FAIL {step}' in r.stdout, (needle, r.stdout)
+
+
+def test_rust_and_client_lanes_run_in_parallel():
+    with tempfile.TemporaryDirectory() as d:
+        rv = os.path.join(d, 'rv')
+        os.makedirs(rv)
+        r = run(d, make_repo(d), STUB_RENDEZVOUS=rv)
+        assert r.returncode == 0, 'lanes ran sequentially: ' + r.stdout
+
+
+def test_time_budget_overrun_is_reported():
+    with tempfile.TemporaryDirectory() as d:
+        bindir = make_repo(d)
+        r = run(d, bindir, VERIFY_BUDGET_S='-1')
+        assert any(ln.startswith('OVER BUDGET') for ln in r.stdout.splitlines()), r.stdout
+        r = run(d, bindir)
+        assert not any(ln.startswith('OVER BUDGET') for ln in r.stdout.splitlines()), r.stdout
+
+
+def test_missing_tool_is_fail_not_skip():
+    with tempfile.TemporaryDirectory() as d:
+        r = run(d, make_repo(d, tools=('npm', 'cargo')))
+        assert r.returncode == 1 and 'FAIL pnpm lint — pnpm-workspace.yaml exists but pnpm is not installed' in r.stdout, r.stdout
+
+
+def main():
+    test_all_green()
+    test_planted_lint_error_fails_batch()
+    test_each_step_can_fail_the_batch()
+    test_rust_and_client_lanes_run_in_parallel()
+    test_time_budget_overrun_is_reported()
+    test_missing_tool_is_fail_not_skip()
+    print('verify.sh batch testleri geçti')
+
+
+if __name__ == '__main__':
+    main()

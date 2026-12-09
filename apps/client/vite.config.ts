@@ -8,5 +8,10 @@ export default defineConfig({
   test: {
     include: ['tests/**/*.test.{ts,tsx}', 'src/**/*.test.{ts,tsx}'],
     environment: 'node',
+    // verify:batch (P4.04): test files run in parallel worker threads; half the cores, because the Rust lane
+    // (clippy, cargo test) runs at the same time.
+    pool: 'threads',
+    fileParallelism: true,
+    maxWorkers: '50%',
   },
 });

@@ -17,24 +17,25 @@ shift || true
 # Pinned toolchains (Node, pnpm, Rust) first on PATH; `npm run toolchain:check` proves the pins.
 eval "$(python3 infra/scripts/toolchain.py env 2>/dev/null)" || true
 
-fail=0
-summary=()
 logdir=$(mktemp -d -t towhom-verify.XXXXXX) || { echo "FAIL verify — cannot create a temp dir"; exit 1; }
+start=$SECONDS
 
+# Step results go to a per-lane file so lanes can run as parallel background jobs (batch mode):
+#   $logdir/<lane>.summary  one PASS/FAIL/SKIP line per step, in step order
+#   $logdir/<lane>.tails    the last 40 log lines of each failing step
+lane=main
 run() {
   local name=$1; shift
   local t0=$SECONDS log="$logdir/${name//[^a-zA-Z0-9]/_}.log"
   if "$@" >"$log" 2>&1; then
-    summary+=("PASS $name ($((SECONDS - t0))s)")
+    echo "PASS $name ($((SECONDS - t0))s)" >>"$logdir/$lane.summary"
   else
-    summary+=("FAIL $name ($((SECONDS - t0))s)")
-    fail=1
-    echo "── $name (last 40 lines) ──"
-    tail -n 40 "$log"
+    echo "FAIL $name ($((SECONDS - t0))s)" >>"$logdir/$lane.summary"
+    { echo "── $name (last 40 lines) ──"; tail -n 40 "$log"; } >>"$logdir/$lane.tails"
   fi
 }
-skip() { summary+=("SKIP $1 — $2"); }
-broken() { summary+=("FAIL $1 — $2"); fail=1; }
+skip() { echo "SKIP $1 — $2" >>"$logdir/$lane.summary"; }
+broken() { echo "FAIL $1 — $2" >>"$logdir/$lane.summary"; }
 have() { command -v "$1" >/dev/null 2>&1; }
 
 # A component exists once its manifest exists; from then on a missing tool or script is a FAIL.
@@ -98,15 +99,30 @@ case "$mode" in
     done
     ;;
   batch)
-    run "docs:check" npm run -s docs:check
-    run "blueprint:check" npm run -s blueprint:check
-    run "invariants:check" npm run -s invariants:check
-    run "ci:guard" npm run -s ci:guard
-    run "gates:test" npm run -s gates:test
-    CARGO_TAIL=(--all -- --check);                cargo_step "cargo fmt --check" fmt
-    CARGO_TAIL=(--workspace --all-targets -- -D warnings); cargo_step "cargo clippy" clippy
-    CARGO_TAIL=(--workspace);                      cargo_step "cargo test" test
-    for s in lint typecheck test build; do pnpm_step "$s"; done
+    # Three independent lanes run in parallel; inside a lane the steps run in order. Budget ≤ ~10 min
+    # (VERIFY_BUDGET_S, default 600): an overrun prints OVER BUDGET and becomes a chore(test) TODO task.
+    lane_gates() {
+      run "docs:check" npm run -s docs:check
+      run "blueprint:check" npm run -s blueprint:check
+      run "invariants:check" npm run -s invariants:check
+      run "ci:guard" npm run -s ci:guard
+      run "gates:test" npm run -s gates:test
+    }
+    lane_rust() {  # clippy and test share target/, so they stay sequential; cargo test runs tests in parallel threads
+      CARGO_TAIL=(--all -- --check);                         cargo_step "cargo fmt --check" fmt
+      CARGO_TAIL=(--workspace --all-targets -- -D warnings); cargo_step "cargo clippy" clippy
+      CARGO_TAIL=(--workspace);                              cargo_step "cargo test" test
+    }
+    lane_client() {  # fresh checkout → frozen install first; vitest runs files in worker threads (vite.config.ts)
+      if ! ts_present; then skip "pnpm install" "client not present yet (TODO P4)"
+      elif ! have pnpm; then broken "pnpm install" "pnpm-workspace.yaml exists but pnpm is not installed"
+      else run "pnpm install" pnpm install --frozen-lockfile --prefer-offline; fi
+      for s in lint typecheck test build; do pnpm_step "$s"; done
+    }
+    lanes=(gates rust client)
+    pids=()
+    for l in "${lanes[@]}"; do ( lane=$l; "lane_$l" ) & pids+=($!); done
+    wait "${pids[@]}"
     ;;
   *)
     echo "usage: verify.sh task [paths…] | batch" >&2
@@ -115,7 +131,18 @@ case "$mode" in
     ;;
 esac
 
-printf '%s\n' "${summary[@]}"
+order=(main)
+[ "$mode" = batch ] && order=(main "${lanes[@]}")
+for l in "${order[@]}"; do [ -f "$logdir/$l.tails" ] && cat "$logdir/$l.tails"; done
+for l in "${order[@]}"; do [ -f "$logdir/$l.summary" ] && cat "$logdir/$l.summary"; done
+fail=0
+grep -qs '^FAIL' "$logdir"/*.summary && fail=1
+if [ "$mode" = batch ]; then
+  total=$((SECONDS - start)) budget=${VERIFY_BUDGET_S:-600}
+  echo "TOTAL verify:batch ${total}s (budget ${budget}s)"
+  [ "$total" -gt "$budget" ] &&
+    echo "OVER BUDGET verify:batch ${total}s > ${budget}s — parallelize, and record a chore(test) TODO task"
+fi
 if [ "$fail" -ne 0 ]; then
   echo "logs: $logdir"
 else
