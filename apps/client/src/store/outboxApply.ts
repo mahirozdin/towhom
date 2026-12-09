@@ -331,10 +331,14 @@ export function reconcileTx(db: SqlDb, accountId: string, now: string): Reconcil
   return out;
 }
 
-/** After a crash, an action left IN_FLIGHT may or may not have reached the backend: resend it with the same key. */
+/**
+ * After a crash, an action left IN_FLIGHT may or may not have reached the backend: resend it with the same key. It is
+ * due at once (no not_before): the wall clock at open need not match the dispatcher's clock, and a not_before taken
+ * from it could hold the resend back until that clock catches up.
+ */
 export function recoverInFlightTx(db: SqlDb, now: string): number {
   const rows = db.selectArrays(`SELECT ${ACTION_COLS} FROM pending_actions WHERE state = 'IN_FLIGHT'`).map((r) => toAction(db, r));
-  for (const a of rows) setState(db, a, 'RETRY_WAIT', now, { not_before: now });
+  for (const a of rows) setState(db, a, 'RETRY_WAIT', now, { not_before: null });
   return rows.length;
 }
 

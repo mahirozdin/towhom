@@ -240,6 +240,19 @@ describe('outbox and optimistic projection (P6.05)', () => {
     expect(b.received.filter((x) => x.key === uuid(8)).length).toBe(1);
   });
 
+  it('an action recovered after a crash is due at once, whatever the wall clock says (P7 review r1)', async () => {
+    const { b, store, ms, reopen } = await setup();
+    await store.enqueueAction({ actionId: uuid(9), accountId: ACC, kind: 'set_read', value: true, messageIds: [idOf(ms, 1)] }, NOW);
+    await store.claimNextActions(NOW);
+    const store2 = await reopen();
+    const recovered = (await store2.listActions(ACC)).find((x) => x.actionId === uuid(9));
+    expect(recovered).toMatchObject({ state: 'RETRY_WAIT', notBefore: null });
+    // the dispatcher clock is a day behind the wall clock used at open: the resend still goes out now
+    const behind = () => new Date(Date.parse(NOW) - 86_400_000);
+    await new OutboxDispatcher({ api: b, store: store2, now: behind }).flush();
+    expect(b.received.filter((x) => x.key === uuid(9)).length).toBe(1);
+  });
+
   it('API acceptance is not provider confirmation: the overlay stays until the base or the operation reconciles it', async () => {
     const { b, real, store, engine, outbox, ms } = await setup();
     b.deferApply = true;
