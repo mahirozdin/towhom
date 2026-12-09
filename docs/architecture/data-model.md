@@ -1,6 +1,6 @@
 # Data model and retention
 
-> Last updated: 2026-12-09 — P5.05
+> Last updated: 2026-12-09 — P5.06
 > Source: blueprint §9.1–§9.5 · Owner of: what data lives where (provider/backend/client), retention defaults, the tenancy model, the PostgreSQL logical schema and the client SQLite schema
 
 Related decisions: [ADR-0005 server-side sync, no body persistence, credential vault](../adr/0005-server-side-sync-and-credential-vault.md) ·
@@ -199,6 +199,18 @@ Implemented by [`backend/migrations/20261209000002_mailbox_metadata.up.sql`](../
 
 Two cluster roles are created by the P5.05 migration when missing (the migration role needs `CREATEROLE`, or operations create them first; the down migration revokes their privileges and never drops them): `towhom_app` (API and workers, `storage::APP_ROLE`) has DML on every metadata table but **no privilege on `provider_secrets`**; `towhom_vault` (`storage::VAULT_ROLE`) has DML on `provider_secrets` only (I-10). Neither is superuser or `BYPASSRLS`; the vault table is under the same tenant RLS. A later migration grants its new tables to `towhom_app` explicitly. The harness lint (`role_violations`) fails any other role holding a vault-table privilege, the vault role holding one elsewhere, or either role bypassing RLS; the schema snapshot includes non-owner table and schema grants, so a down migration must restore them. Ciphertext format, writer and KEK are the vault's (P5.08).
 
+### Remaining schema
+
+Implemented by [`backend/migrations/20261209000003_remaining_schema.up.sql`](../../backend/migrations/20261209000003_remaining_schema.up.sql) (P5.06): every other table of the logical schema above (`tenancy::SCHEMA_TABLES`), plus the global `model_registry`.
+
+- **Tenant-owned, one path:** all except `model_registry` carry `organization_id` with forced RLS. Per-user rows (`priorities`, `user_overrides`, `sender_context`, `scheduled_actions`, `snoozes`, `followups`) reference `(organization_id, user_id) → memberships`, so personal state never crosses a tenant. Billing owners (`subscriptions`, `entitlements`, `credit_ledger`) are organizations — an individual owns a personal organization — never a bare user ID; `consent_records` / `deletion_jobs` reference the user directly so they outlive a removed membership.
+- **Account cascade:** rows about a message, thread or account carry `mailbox_account_id` and cascade with it (classification, priorities, matches, sync, change log, jobs, dedupe, scheduling, collaboration, automation and its runs, approvals), so a disconnect removes classification too ([Retention defaults](#retention-defaults)).
+- **Append-only:** `audit_events`, `credit_ledger`, `consent_records` (`storage::APPEND_ONLY_TABLES`): trigger `towhom_append_only` rejects every UPDATE and `towhom_app` holds only `SELECT, INSERT`; the harness lint fails either missing. `model_registry` is `SELECT`-only for the application.
+- **Content-free (I-06):** no body, MIME, snippet, prompt, response or embedding column; `internal_comments.body_enc` is a member's own comment, field-encrypted. Sync cursors and webhook URLs are `*_enc`; senders and recipients appear only as keyed hashes (`sender_hash`, `allowed_recipient_hashes`, `recipients_hash`); webhook signing secrets are `secret_ref` references.
+- **Draft-only (I-08):** `automation_policies.allowed_actions` ⊆ {`draft`, `reply_with_template`}; an approval binds `exact_payload_hash`, account and `recipients_hash`, and a decided approval names its decider.
+- **Renamed columns:** a per-row counter is always `revision`, so the entity revision in `change_log` is `entity_revision`, the model's in `model_registry` is `model_revision`; the dedupe key is `dedupe_key`, sync `last_ok` is `last_ok_at`.
+- The cross-tenant job claim path of workers and the change-sequence allocator belong to P5.10 / P5.11; these tables only fix their shape.
+
 ### Field encryption and keyed lookup
 
 [`storage::field`](../../backend/crates/storage/src/field.rs) (P5.05). Content-derived PII (`email_enc`, `subject_enc`, `address_enc`, `display_name_enc`, `filename_enc`) is XChaCha20-Poly1305 in a self-describing envelope `0x01 | key version (u32 BE) | 24-byte nonce | ciphertext + tag` (≥ 45 bytes, shape-checked in SQL by `towhom_is_field_ciphertext`); the associated data binds organization, `table.column` and row ID, so a value copied to another row, column or tenant does not decrypt. Lookups use a keyed hash: HMAC-SHA-256 over the trimmed, lowercased value with a purpose label (address, provider identity), stored as `*_hash` (32 bytes) next to its key version.
@@ -211,12 +223,12 @@ Encrypted PII fields that need lookup use a tenant-scoped keyed hash with rotati
 
 Index plan:
 
-- `(mailbox_account_id, received_at DESC, id)`
-- `(mailbox_account_id, thread_id, received_at)`
-- `(folder_id, message_id)`
-- `(user_id, decision, score)`
-- `(mailbox_account_id, seq)`
-- partial index on active jobs
+- `(mailbox_account_id, received_at DESC, id)` — `messages_account_received_idx`
+- `(mailbox_account_id, thread_id, received_at)` — `messages_account_thread_idx`
+- `(folder_id, message_id)` — unique `message_locations_folder_message_key`
+- `(user_id, decision, score)` — `priorities_user_decision_score_idx`
+- `(mailbox_account_id, seq)` — unique `change_log_account_seq_key`
+- partial index on active jobs — `jobs_active_idx` (`status IN ('queued','leased')`)
 
 No plaintext full-text index on the backend.
 

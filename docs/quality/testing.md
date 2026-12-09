@@ -1,6 +1,6 @@
 # Testing strategy
 
-> Last updated: 2026-12-09 — P5.05
+> Last updated: 2026-12-09 — P5.06
 > Source: blueprint §17.1 · Owner of: the test pyramid, test suites and fixtures every part of ToWhom must have
 
 End-to-end acceptance scenarios E01…E20 live in the [acceptance matrix](acceptance-matrix.md). Shared suites
@@ -35,6 +35,8 @@ test [`tests/migrations.rs`](../../backend/crates/storage/tests/migrations.rs), 
   tenant-owned tables include `organization_id`.
 - **role lint** (P5.05) — only `towhom_vault` reaches `provider_secrets`, the vault role nothing else, neither role
   bypasses RLS; `*_enc` / `*_hash` columns are `bytea`. The snapshot includes non-owner grants.
+- **append-only lint** (P5.06) — `audit_events`, `credit_ledger`, `consent_records` carry the `towhom_append_only`
+  trigger and `towhom_app` holds no UPDATE/DELETE/TRUNCATE on them.
 
 RLS cross-tenant negatives (P5.03, I-09, [`tenancy/tests/rls.rs`](../../backend/crates/tenancy/tests/rls.rs)): two
 tenants and a personal organization; through `tenancy::scoped` as a role without `BYPASSRLS`, a tenant reads,
@@ -61,6 +63,14 @@ caught by the probe and the role lint); composite keys refuse rows that cross an
 keyed hash across a rotation; no body-like column exists (red once with planted columns); deleting an account
 removes its secret and every metadata row. Field-encryption unit tests: `storage/tests/field.rs` (context binding,
 tampering, truncation, unknown version, rotation, tenant-scoped normalized hashes, redacted `Debug`).
+
+Remaining schema (P5.06, I-06/I-08/I-09, [`tenancy/tests/schema.rs`](../../backend/crates/tenancy/tests/schema.rs)):
+two tenants with a row in every `tenancy::SCHEMA_TABLES` table; as `towhom_app` no tenant reads, updates, deletes,
+moves or inserts (a copy of) the other's rows, no scope sees nothing (red once with RLS disabled on one table, also
+caught by the tenant lint); composite keys refuse cross-tenant and cross-account rows and checks refuse inconsistent
+ones; the append-only tables reject updates even by the owner and the application cannot update or delete them (red
+once through the append-only lint); the §9.4 index plan exists and there is no `tsvector`; no body-like column (red
+once); disconnecting an account removes every account-scoped row and nothing of the other tenant.
 
 Each check is shown red on a deliberately broken synthetic migration set in the same test. PostgreSQL comes from
 `TOWHOM_TEST_DATABASE_URL` (a role allowed to `CREATE DATABASE`) or else a throwaway loopback `postgres:18.6`

@@ -324,7 +324,9 @@ pub async fn snapshot(pool: &PgPool) -> Result<Snapshot, HarnessError> {
 /// column is `timestamptz`; `revision` is `bigint NOT NULL`; a `deleted_at` table has `revision`; a `revision`
 /// table carries the `towhom_row_conventions` trigger with flags matching its `updated_at` / `deleted_at`; a table
 /// with `organization_id` has forced row-level security and tenant-inclusive foreign keys (`tenant_violations`);
-/// `*_enc` / `*_hash` columns are `bytea`; the vault table is reachable only by the vault role (`role_violations`).
+/// `*_enc` / `*_hash` columns are `bytea`; the vault table is reachable only by the vault role (`role_violations`);
+/// an append-only table carries the `towhom_append_only` trigger and the application role cannot change or remove
+/// its rows (`append_only_violations`).
 pub async fn convention_violations(pool: &PgPool) -> Result<Vec<String>, HarnessError> {
     let rows = sqlx::query(
         "SELECT c.relname, a.attname, format_type(a.atttypid, a.atttypmod), a.attnotnull
@@ -407,6 +409,47 @@ pub async fn convention_violations(pool: &PgPool) -> Result<Vec<String>, Harness
     }
     out.extend(tenant_violations(pool).await?);
     out.extend(role_violations(pool).await?);
+    out.extend(append_only_violations(pool).await?);
+    Ok(out)
+}
+
+/// Append-only lint (docs/architecture/data-model.md#remaining-schema): every existing table of
+/// [`crate::APPEND_ONLY_TABLES`] has the `towhom_append_only` BEFORE UPDATE trigger, and [`crate::APP_ROLE`] holds
+/// no UPDATE, DELETE or TRUNCATE on it.
+async fn append_only_violations(pool: &PgPool) -> Result<Vec<String>, HarnessError> {
+    let mut out = Vec::new();
+    let rows = sqlx::query(
+        "SELECT c.relname::text,
+                EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgrelid = c.oid AND t.tgname = 'towhom_append_only'
+                          AND t.tgenabled <> 'D'
+                          AND pg_get_triggerdef(t.oid) LIKE '%BEFORE UPDATE%EXECUTE FUNCTION towhom_append_only()'),
+                coalesce((SELECT string_agg(a.privilege_type, ',' ORDER BY a.privilege_type)
+                            FROM aclexplode(c.relacl) a
+                           WHERE a.grantee = (SELECT oid FROM pg_roles WHERE rolname = $2)
+                             AND a.privilege_type IN ('UPDATE', 'DELETE', 'TRUNCATE')), '')
+           FROM pg_class c
+          WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r','p') AND c.relname = ANY($1)
+          ORDER BY 1",
+    )
+    .bind(crate::APPEND_ONLY_TABLES)
+    .bind(crate::APP_ROLE)
+    .fetch_all(pool)
+    .await?;
+    for row in rows {
+        let (table, guarded, privileges): (String, bool, String) =
+            (row.try_get(0)?, row.try_get(1)?, row.try_get(2)?);
+        if !guarded {
+            out.push(format!(
+                "{table}: append-only table has no towhom_append_only BEFORE UPDATE trigger"
+            ));
+        }
+        if !privileges.is_empty() {
+            out.push(format!(
+                "{table}: {} holds {privileges}: append-only tables are SELECT, INSERT only",
+                crate::APP_ROLE
+            ));
+        }
+    }
     Ok(out)
 }
 

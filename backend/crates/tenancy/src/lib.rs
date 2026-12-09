@@ -15,6 +15,9 @@
 //!
 //! P5.05: the mailbox and message metadata tables ([`MAILBOX_TABLES`]) follow the same tenant rules; the mailbox
 //! grant `(mailbox_account, member or team, scope)` is stored in `mailbox_grants`.
+//!
+//! P5.06: the remaining tenant-owned §9.4 tables ([`SCHEMA_TABLES`]) — classification to consent/deletion — with
+//! the same forced RLS; per-user rows are tied to a membership. `model_registry` is global, not tenant-owned.
 
 pub mod authz;
 #[cfg(feature = "harness")]
@@ -51,6 +54,38 @@ pub const MAILBOX_TABLES: &[&str] = &[
     "message_locations",
     "participants",
     "attachment_meta",
+];
+
+/// Remaining tenant-owned §9.4 tables (P5.06, `20261209000003_remaining_schema`); each carries `organization_id`
+/// and forced RLS. The global `model_registry` is not among them.
+pub const SCHEMA_TABLES: &[&str] = &[
+    "classifications",
+    "priorities",
+    "user_overrides",
+    "sender_context",
+    "smart_boxes",
+    "semantic_box_matches",
+    "sync_states",
+    "change_log",
+    "jobs",
+    "operation_dedupe",
+    "scheduled_actions",
+    "snoozes",
+    "followups",
+    "assignments",
+    "internal_comments",
+    "automation_policies",
+    "automation_runs",
+    "approvals",
+    "agent_grants",
+    "webhook_endpoints",
+    "webhook_deliveries",
+    "audit_events",
+    "subscriptions",
+    "entitlements",
+    "credit_ledger",
+    "consent_records",
+    "deletion_jobs",
 ];
 
 /// Begins a transaction bound to `organization` (and, when known, `user`). The settings are transaction-local,

@@ -13,6 +13,9 @@
 //! P5.05: [`field`] encrypts content-derived PII columns (`*_enc`) and makes the tenant-scoped keyed lookup
 //! hashes (`*_hash`) of the mailbox and message metadata tables; the vault role and table separation live in the
 //! migration (`provider_secrets` is reachable only by [`VAULT_ROLE`]).
+//!
+//! P5.06: the remaining blueprint §9.4 tables; [`APPEND_ONLY_TABLES`] are written once and never changed by the
+//! application (trigger + grants, checked by the harness lint).
 
 use sqlx::migrate::{MigrateError, Migrator};
 use sqlx::postgres::{PgPool, PgPoolOptions};
@@ -28,6 +31,9 @@ pub const APP_ROLE: &str = "towhom_app";
 pub const VAULT_ROLE: &str = "towhom_vault";
 /// Tables only [`VAULT_ROLE`] may reach.
 pub const VAULT_TABLES: &[&str] = &["provider_secrets"];
+/// Tables whose rows are never updated (trigger `towhom_append_only`) and on which [`APP_ROLE`] holds only
+/// `SELECT, INSERT` (P5.06).
+pub const APPEND_ONLY_TABLES: &[&str] = &["audit_events", "credit_ledger", "consent_records"];
 
 /// Every migration in `backend/migrations/`, embedded at compile time.
 pub static MIGRATOR: Migrator = sqlx::migrate!("../../migrations");
