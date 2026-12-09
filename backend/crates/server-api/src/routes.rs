@@ -7,6 +7,9 @@
 //! P5.13: the declared permission is the one the handler's service method passes to `authorize`
 //! (`service::Service`); mailbox endpoints additionally check a live grant on the account. `WS /v1/live` is not
 //! an OpenAPI operation, so its declaration is [`LIVE`], run through the same harness.
+//!
+//! P8.04: connecting an account needs `MailboxModify` (the caller gets a `manage` grant on what they connect);
+//! disconnecting additionally needs a live `manage` grant on the account and a recent authentication (step-up).
 
 use tenancy::authz::{Access, Declared, Permission};
 
@@ -23,6 +26,14 @@ pub const ROUTES: &[Declared] = &[
     Declared {
         id: "getMe",
         access: Access::Member(Permission::OrganizationRead),
+    },
+    Declared {
+        id: "connectAccount",
+        access: Access::Member(Permission::MailboxModify),
+    },
+    Declared {
+        id: "disconnectAccount",
+        access: Access::Member(Permission::MailboxModify),
     },
     Declared {
         id: "getAccountSnapshot",

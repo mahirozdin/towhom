@@ -167,10 +167,12 @@ pub enum ApiErrorCode {
     Internal,
     /// 503.
     ProviderUnavailable,
+    /// 401: a high-risk operation needs a recent authentication (step-up); the session stays valid.
+    StepUpRequired,
 }
 
 /// All API error codes, for exhaustive tests.
-pub const API_ERROR_CODES: [ApiErrorCode; 10] = [
+pub const API_ERROR_CODES: [ApiErrorCode; 11] = [
     ApiErrorCode::BadRequest,
     ApiErrorCode::Unauthorized,
     ApiErrorCode::ScopeRequired,
@@ -181,6 +183,7 @@ pub const API_ERROR_CODES: [ApiErrorCode; 10] = [
     ApiErrorCode::RateLimited,
     ApiErrorCode::Internal,
     ApiErrorCode::ProviderUnavailable,
+    ApiErrorCode::StepUpRequired,
 ];
 
 impl ApiErrorCode {
@@ -197,6 +200,7 @@ impl ApiErrorCode {
             Self::RateLimited => "rate_limited",
             Self::Internal => "internal",
             Self::ProviderUnavailable => "provider_unavailable",
+            Self::StepUpRequired => "step_up_required",
         }
     }
 
@@ -213,6 +217,7 @@ impl ApiErrorCode {
             Self::RateLimited => 429,
             Self::Internal => 500,
             Self::ProviderUnavailable => 503,
+            Self::StepUpRequired => 401,
         }
     }
 }

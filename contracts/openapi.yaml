@@ -5,7 +5,8 @@
 # backend/crates/server-api/src/generated.rs — regenerate with `npm run contracts:gen`,
 # check with `npm run contracts:check`.
 # Skeleton (P4.06): capabilities, health, the error shape, §13.2 headers and status map. P5.13: me, the sync
-# endpoints (account snapshot and changes), idempotent actions and operations. Further endpoints of the map in
+# endpoints (account snapshot and changes), idempotent actions and operations. P8.04: connect and disconnect a
+# mailbox account (credential → vault, OAuth start; disconnect cascade behind step-up). Further endpoints of the map in
 # docs/api/rest.md are added here first, additively, by the task that builds them. `WS /v1/live` is not an
 # OpenAPI operation; its frames are specified in docs/architecture/sync.md#live-channel.
 # Generator subset (infra/scripts/openapi_gen.py): GET/POST/PUT/PATCH/DELETE operations with header, path and
@@ -31,6 +32,8 @@ tags:
     description: The signed-in user and their organizations.
   - name: sync
     description: Backend → client metadata sync (snapshot, change feed) and mailbox actions.
+  - name: accounts
+    description: Connecting and disconnecting mailbox accounts.
 paths:
   /health:
     get:
@@ -109,6 +112,96 @@ paths:
                 $ref: '#/components/schemas/Me'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/accounts:
+    post:
+      operationId: connectAccount
+      summary: Connect a mailbox account (credential to the vault, or OAuth start).
+      description: >-
+        Creates a mailbox account of the request's organization for a provider preset and gives the caller a
+        manage grant on it. With `password` or `app_password` the credential goes straight to the encrypted
+        vault (I-10) and is never returned, logged or echoed; the account starts `pending` until the connection
+        manager signs in. With `oauth2` (presets that sign in with OAuth only) no credential is accepted: the
+        account starts `auth_required` and `next` is `oauth_authorization` (the authorization flow is
+        P8.05). The same Idempotency-Key with the same payload replays the first result (the credential is not
+        part of the compared payload and is not stored again); another payload is 409 conflict. An address
+        already connected in the organization for the protocol is 409 conflict.
+      tags: [accounts]
+      x-scope: accounts:write
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ConnectAccountRequest'
+      responses:
+        '201':
+          description: The account is created (or the first result is replayed).
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConnectedAccount'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/accounts/{account_id}:
+    delete:
+      operationId: disconnectAccount
+      summary: Disconnect a mailbox account and revoke everything tied to it (step-up).
+      description: >-
+        High-risk: needs a manage grant on the account and a recent authentication (step-up; otherwise 401
+        step_up_required). Runs the blueprint §9.2 disconnect cascade: the vault credential is deleted at once,
+        queued and running jobs and scheduled sends are cancelled, the account's metadata, classification and
+        change feed are deleted, and agent grants and webhook endpoints scoped to the account lose it (a grant
+        or endpoint left with no account is revoked or disabled). Provider data is never touched. A read-only
+        grantee is 403; an ungranted, foreign or already disconnected account is not_found, so a repeat answers
+        not_found.
+      tags: [accounts]
+      x-scope: accounts:manage
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/AccountId'
+      responses:
+        '200':
+          description: The account is disconnected; counts of what the cascade removed.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccountDisconnected'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
         '404':
           $ref: '#/components/responses/NotFound'
         '429':
@@ -434,6 +527,18 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
+    StepUpRequired:
+      description: >-
+        The high-risk operation needs a recent authentication: re-authenticate with the identity provider
+        (step-up) and retry. The session itself stays valid.
+      x-error-code: step_up_required
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
     InvalidPolicy:
       description: A policy, box filter or automation failed validation.
       x-error-code: invalid_policy
@@ -489,7 +594,8 @@ components:
       description: >-
         Machine-readable error code. Status mapping (§13.2): 403 scope_required, 409 conflict, 410 cursor_expired,
         422 invalid_policy, 429 rate_limited (with Retry-After), 503 provider_unavailable; plus 400 bad_request,
-        401 unauthorized, 404 not_found and 500 internal. New codes are additive; clients treat an unknown code by
+        401 unauthorized, 401 step_up_required (re-authenticate, the session stays valid), 404 not_found and 500
+        internal. New codes are additive; clients treat an unknown code by
         its status.
       enum:
         - bad_request
@@ -502,6 +608,7 @@ components:
         - rate_limited
         - internal
         - provider_unavailable
+        - step_up_required
       x-status:
         bad_request: 400
         unauthorized: 401
@@ -513,6 +620,7 @@ components:
         rate_limited: 429
         internal: 500
         provider_unavailable: 503
+        step_up_required: 401
     ErrorBody:
       type: object
       required: [code, message, retryable, request_id]
@@ -897,3 +1005,76 @@ components:
           type: string
           format: uuid
           description: Destination folder for move.
+    CredentialMethod:
+      type: string
+      description: >-
+        How the mailbox signs in: password or app_password send the credential with the request (vault, I-10);
+        oauth2 starts the provider's OAuth flow instead.
+      enum:
+        - password
+        - app_password
+        - oauth2
+    ConnectAccountRequest:
+      type: object
+      required: [provider_preset, protocol, email, auth_method]
+      properties:
+        provider_preset:
+          type: string
+          minLength: 1
+          maxLength: 64
+          description: Preset key (docs/architecture/providers.md#provider-presets), e.g. icloud, outlook_com, other.
+        protocol:
+          $ref: '#/components/schemas/MailProtocol'
+        kind:
+          $ref: '#/components/schemas/AccountKind'
+        email:
+          type: string
+          minLength: 3
+          maxLength: 254
+          description: Login address; stored only field-encrypted with a keyed lookup hash, never returned.
+        auth_method:
+          $ref: '#/components/schemas/CredentialMethod'
+        secret:
+          type: string
+          minLength: 1
+          maxLength: 4096
+          description: >-
+            Password or app password; required for those methods, refused for oauth2. Write-only: stored only in
+            the encrypted vault, never returned, logged or echoed.
+    ConnectNextStep:
+      type: string
+      description: What the client does next; none = wait for the connection state, oauth_authorization = run OAuth.
+      enum:
+        - none
+        - oauth_authorization
+    ConnectedAccount:
+      type: object
+      required: [account, next]
+      properties:
+        account:
+          $ref: '#/components/schemas/AccountSummary'
+        next:
+          $ref: '#/components/schemas/ConnectNextStep'
+    AccountDisconnected:
+      type: object
+      description: What the disconnect cascade removed (counts only).
+      required: [account_id, credential_deleted, jobs_cancelled, agent_grants_changed, webhook_endpoints_changed]
+      properties:
+        account_id:
+          type: string
+          format: uuid
+        credential_deleted:
+          type: boolean
+          description: A vault credential existed and was deleted.
+        jobs_cancelled:
+          type: integer
+          minimum: 0
+          description: Queued or running jobs and scheduled sends of the account that were cancelled.
+        agent_grants_changed:
+          type: integer
+          minimum: 0
+          description: Agent grants that lost the account (revoked when it was their only account).
+        webhook_endpoints_changed:
+          type: integer
+          minimum: 0
+          description: Webhook endpoints that lost the account (disabled when it was their only account).

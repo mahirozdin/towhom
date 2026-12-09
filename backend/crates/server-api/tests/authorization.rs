@@ -50,6 +50,8 @@ fn every_p5_13_operation_needs_a_member() {
         "getAccountChanges",
         "createAction",
         "getOperation",
+        "connectAccount",
+        "disconnectAccount",
     ] {
         let op = OPERATIONS.iter().find(|o| o.id == id).expect(id);
         assert!(!op.public, "{id}");

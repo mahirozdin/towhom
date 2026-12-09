@@ -37,6 +37,7 @@ fn caller(user: &str, org: Option<&str>) -> Caller {
     Caller {
         user: id::<UserId>(user),
         organization: org.map(id::<OrganizationId>),
+        authenticated_at_s: None,
     }
 }
 

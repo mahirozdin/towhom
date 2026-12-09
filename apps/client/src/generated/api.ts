@@ -17,8 +17,8 @@ export const HEADERS = {
 /** Opaque correlation ID, e.g. req_123. */
 export type RequestId = string;
 
-/** Machine-readable error code. Status mapping (§13.2): 403 scope_required, 409 conflict, 410 cursor_expired, 422 invalid_policy, 429 rate_limited (with Retry-After), 503 provider_unavailable; plus 400 bad_request, 401 unauthorized, 404 not_found and 500 internal. New codes are additive; clients treat an unknown code by its status. */
-export type ErrorCode = 'bad_request' | 'unauthorized' | 'scope_required' | 'not_found' | 'conflict' | 'cursor_expired' | 'invalid_policy' | 'rate_limited' | 'internal' | 'provider_unavailable';
+/** Machine-readable error code. Status mapping (§13.2): 403 scope_required, 409 conflict, 410 cursor_expired, 422 invalid_policy, 429 rate_limited (with Retry-After), 503 provider_unavailable; plus 400 bad_request, 401 unauthorized, 401 step_up_required (re-authenticate, the session stays valid), 404 not_found and 500 internal. New codes are additive; clients treat an unknown code by its status. */
+export type ErrorCode = 'bad_request' | 'unauthorized' | 'scope_required' | 'not_found' | 'conflict' | 'cursor_expired' | 'invalid_policy' | 'rate_limited' | 'internal' | 'provider_unavailable' | 'step_up_required';
 
 export interface ErrorBody {
   code: ErrorCode;
@@ -205,6 +205,42 @@ export interface MailActionRequest {
   target_folder_id?: string;
 }
 
+/** How the mailbox signs in: password or app_password send the credential with the request (vault, I-10); oauth2 starts the provider's OAuth flow instead. */
+export type CredentialMethod = 'password' | 'app_password' | 'oauth2';
+
+export interface ConnectAccountRequest {
+  /** Preset key (docs/architecture/providers.md#provider-presets), e.g. icloud, outlook_com, other. */
+  provider_preset: string;
+  protocol: MailProtocol;
+  kind?: AccountKind;
+  /** Login address; stored only field-encrypted with a keyed lookup hash, never returned. */
+  email: string;
+  auth_method: CredentialMethod;
+  /** Password or app password; required for those methods, refused for oauth2. Write-only: stored only in the encrypted vault, never returned, logged or echoed. */
+  secret?: string;
+}
+
+/** What the client does next; none = wait for the connection state, oauth_authorization = run OAuth. */
+export type ConnectNextStep = 'none' | 'oauth_authorization';
+
+export interface ConnectedAccount {
+  account: AccountSummary;
+  next: ConnectNextStep;
+}
+
+/** What the disconnect cascade removed (counts only). */
+export interface AccountDisconnected {
+  account_id: string;
+  /** A vault credential existed and was deleted. */
+  credential_deleted: boolean;
+  /** Queued or running jobs and scheduled sends of the account that were cancelled. */
+  jobs_cancelled: number;
+  /** Agent grants that lost the account (revoked when it was their only account). */
+  agent_grants_changed: number;
+  /** Webhook endpoints that lost the account (disabled when it was their only account). */
+  webhook_endpoints_changed: number;
+}
+
 /** HTTP status of every error code (blueprint §13.2 status map). */
 export const ERROR_STATUS: Readonly<Record<ErrorCode, number>> = {
   bad_request: 400,
@@ -217,6 +253,7 @@ export const ERROR_STATUS: Readonly<Record<ErrorCode, number>> = {
   rate_limited: 429,
   internal: 500,
   provider_unavailable: 503,
+  step_up_required: 401,
 };
 
 /** Error code of a response that is not the typed JSON error (or not JSON at all). */
@@ -374,6 +411,34 @@ export interface GetMeOptions {
   signal?: AbortSignal;
 }
 
+/** Options of connectAccount. */
+export interface ConnectAccountOptions {
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: ConnectAccountRequest;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of disconnectAccount. */
+export interface DisconnectAccountOptions {
+  /** Mailbox account ID (UUID). An ungranted or foreign account is not_found. */
+  accountId: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
 /** Options of getAccountSnapshot. */
 export interface GetAccountSnapshotOptions {
   /** Mailbox account ID (UUID). An ungranted or foreign account is not_found. */
@@ -440,6 +505,10 @@ export interface ApiClient {
   getCapabilities(options?: GetCapabilitiesOptions): Promise<Capabilities>;
   /** The signed-in user and their organizations. `GET /v1/me` · scope `profile:read`. */
   getMe(options?: GetMeOptions): Promise<Me>;
+  /** Connect a mailbox account (credential to the vault, or OAuth start). `POST /v1/accounts` · scope `accounts:write`. */
+  connectAccount(options: ConnectAccountOptions): Promise<ConnectedAccount>;
+  /** Disconnect a mailbox account and revoke everything tied to it (step-up). `DELETE /v1/accounts/{account_id}` · scope `accounts:manage`. */
+  disconnectAccount(options: DisconnectAccountOptions): Promise<AccountDisconnected>;
   /** Initial or resync metadata of one mailbox account. `GET /v1/accounts/{account_id}/snapshot` · scope `sync:read`. */
   getAccountSnapshot(options: GetAccountSnapshotOptions): Promise<Snapshot>;
   /** Changes of one mailbox account after a cursor. `GET /v1/accounts/{account_id}/changes` · scope `sync:read`. */
@@ -471,6 +540,22 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       };
       if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
       return call<Me>(options, 'GET', `/v1/me`, headers, true, opts.signal, undefined);
+    },
+    connectAccount(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<ConnectedAccount>(options, 'POST', `/v1/accounts`, headers, true, opts.signal, opts.body);
+    },
+    disconnectAccount(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<AccountDisconnected>(options, 'DELETE', `/v1/accounts/${encodeURIComponent(opts.accountId)}`, headers, true, opts.signal, undefined);
     },
     getAccountSnapshot(opts) {
       const headers: Record<string, string> = {

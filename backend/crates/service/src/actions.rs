@@ -189,6 +189,17 @@ async fn existing(
     Ok(Some(operation(row.get(0), row.get(2), row.get(3))?))
 }
 
+/// An `Idempotency-Key`: 1–255 bytes, no control characters.
+pub(crate) fn validate_key(key: &str) -> Result<(), ServiceError> {
+    if key.is_empty() || key.len() > MAX_KEY_LEN || key.chars().any(char::is_control) {
+        Err(ServiceError::BadRequest(
+            "Idempotency-Key must be 1-255 characters",
+        ))
+    } else {
+        Ok(())
+    }
+}
+
 impl Service {
     /// `POST /v1/actions` with `Idempotency-Key: key`.
     pub async fn submit_action(
@@ -197,11 +208,7 @@ impl Service {
         key: &str,
         request: &ActionRequest,
     ) -> Result<Operation, ServiceError> {
-        if key.is_empty() || key.len() > MAX_KEY_LEN || key.chars().any(char::is_control) {
-            return Err(ServiceError::BadRequest(
-                "Idempotency-Key must be 1-255 characters",
-            ));
-        }
+        validate_key(key)?;
         request.validate()?;
         let account = request.account;
         let mut auth = self.begin(caller, Permission::MailboxModify).await?;

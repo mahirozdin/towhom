@@ -16,6 +16,9 @@
 //!   headers on a WebSocket), as the subprotocol `towhom.bearer.<token>` next to `towhom.v1`; the organization in
 //!   `X-Organization-Id` or the query parameter `organization_id`. Authentication, organization and membership
 //!   are checked before the upgrade; the session protocol is `events::live`. Tokens are never put in a URL.
+//! * **Accounts** (P8.04) — `POST /v1/accounts` moves the credential straight into a zeroizing buffer for the
+//!   service (vault, I-10) and never echoes it; `DELETE /v1/accounts/{id}` passes the session's last
+//!   authentication time to the service for the step-up check (`401 step_up_required`).
 //! * **Nothing is logged** here: no path, header, query or body (I-06, I-15).
 
 use std::sync::Arc;
@@ -28,10 +31,11 @@ use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use domain::error::ApiErrorCode;
 use domain::id::{FolderId, MailboxAccountId, MessageId, OperationId, OrganizationId};
 use serde::Deserialize;
+use service::accounts::{ConnectNext, ConnectRequest, CredentialMethod, SecretBytes};
 use service::actions::{ActionKind, ActionRequest};
 use service::{Caller, Service, ServiceError};
 
@@ -165,6 +169,7 @@ fn wire_code(code: ApiErrorCode) -> wire::ErrorCode {
         ApiErrorCode::RateLimited => wire::ErrorCode::RateLimited,
         ApiErrorCode::Internal => wire::ErrorCode::Internal,
         ApiErrorCode::ProviderUnavailable => wire::ErrorCode::ProviderUnavailable,
+        ApiErrorCode::StepUpRequired => wire::ErrorCode::StepUpRequired,
     }
 }
 
@@ -203,7 +208,7 @@ async fn caller(
     let token = token
         .or_else(|| bearer(headers))
         .ok_or(ServiceError::Unauthorized)?;
-    let user = state.service.authenticate(&token).await?;
+    let (user, authenticated_at) = state.service.authenticate_session(&token).await?;
     let organization = organization
         .map(str::to_owned)
         .or_else(|| {
@@ -216,7 +221,11 @@ async fn caller(
                 .map_err(|_| ServiceError::NotFound)
         })
         .transpose()?;
-    Ok(Caller { user, organization })
+    Ok(Caller {
+        user,
+        organization,
+        authenticated_at_s: Some(authenticated_at),
+    })
 }
 
 fn path_id<T: std::str::FromStr>(raw: &str) -> Result<T, ServiceError> {
@@ -314,14 +323,7 @@ async fn snapshot(
             .snapshot(&c, account, q.page_token.as_deref(), limit)
             .await?;
         Ok::<_, ServiceError>(wire::Snapshot {
-            account: wire::AccountSummary {
-                account_id: s.account.account.to_string(),
-                kind: wire_enum(&s.account.kind)?,
-                protocol: wire_enum(&s.account.protocol)?,
-                provider_preset: s.account.provider_preset,
-                connection_state: wire_enum(&s.account.connection_state)?,
-                revision: s.account.revision,
-            },
+            account: account_summary(s.account)?,
             folders: s
                 .folders
                 .into_iter()
@@ -466,11 +468,7 @@ async fn create_action(
 ) -> Result<(StatusCode, Json<wire::Operation>), ApiError> {
     let run = async {
         let c = caller(&state, &headers, None, None).await?;
-        let key = headers
-            .get(wire::headers::IDEMPOTENCY_KEY)
-            .and_then(|v| v.to_str().ok())
-            .ok_or(ServiceError::BadRequest("Idempotency-Key is required"))?
-            .to_owned();
+        let key = idempotency_key(&headers)?;
         let Json(body) = body.map_err(|_| ServiceError::BadRequest("malformed JSON body"))?;
         let req = action_request(body)?;
         state.service.submit_action(&c, &key, &req).await
@@ -478,6 +476,90 @@ async fn create_action(
     run.await
         .map(|op| (StatusCode::ACCEPTED, Json(operation(op, &rid))))
         .map_err(|e| fail(&rid, e))
+}
+
+fn idempotency_key(headers: &HeaderMap) -> Result<String, ServiceError> {
+    headers
+        .get(wire::headers::IDEMPOTENCY_KEY)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned)
+        .ok_or(ServiceError::BadRequest("Idempotency-Key is required"))
+}
+
+fn account_summary(a: service::sync::AccountSummary) -> Result<wire::AccountSummary, ServiceError> {
+    Ok(wire::AccountSummary {
+        account_id: a.account.to_string(),
+        kind: wire_enum(&a.kind)?,
+        protocol: wire_enum(&a.protocol)?,
+        provider_preset: a.provider_preset,
+        connection_state: wire_enum(&a.connection_state)?,
+        revision: a.revision,
+    })
+}
+
+async fn connect_account(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    body: Result<Json<wire::ConnectAccountRequest>, JsonRejection>,
+) -> Result<(StatusCode, Json<wire::ConnectedAccount>), ApiError> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let key = idempotency_key(&headers)?;
+        let Json(body) = body.map_err(|_| ServiceError::BadRequest("malformed JSON body"))?;
+        let req = ConnectRequest {
+            provider_preset: body.provider_preset,
+            protocol: body.protocol.as_str().to_owned(),
+            kind: body.kind.map(|k| k.as_str().to_owned()),
+            email: body.email,
+            method: match body.auth_method {
+                wire::CredentialMethod::Password => CredentialMethod::Password,
+                wire::CredentialMethod::AppPassword => CredentialMethod::AppPassword,
+                wire::CredentialMethod::Oauth2 => CredentialMethod::OAuth2,
+            },
+            // Moved, not copied: the only copy of the credential is the zeroizing buffer.
+            secret: body.secret.map(|s| SecretBytes::new(s.into_bytes())),
+        };
+        let connected = state
+            .service
+            .connect_account(&c, &key, &req, Some(&rid.0))
+            .await?;
+        Ok::<_, ServiceError>(wire::ConnectedAccount {
+            account: account_summary(connected.account)?,
+            next: match connected.next {
+                ConnectNext::None => wire::ConnectNextStep::None,
+                ConnectNext::OAuthAuthorization => wire::ConnectNextStep::OauthAuthorization,
+            },
+        })
+    };
+    run.await
+        .map(|c| (StatusCode::CREATED, Json(c)))
+        .map_err(|e| fail(&rid, e))
+}
+
+async fn disconnect_account(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path(account): Path<String>,
+) -> Reply<Json<wire::AccountDisconnected>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let key = idempotency_key(&headers)?;
+        let account: MailboxAccountId = path_id(&account)?;
+        let d = state
+            .service
+            .disconnect_account(&c, &key, account, Some(&rid.0))
+            .await?;
+        Ok::<_, ServiceError>(wire::AccountDisconnected {
+            account_id: d.account.to_string(),
+            credential_deleted: d.credential_deleted,
+            jobs_cancelled: d.jobs_cancelled,
+            agent_grants_changed: d.agent_grants_changed,
+            webhook_endpoints_changed: d.webhook_endpoints_changed,
+        })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
 }
 
 async fn get_operation(
@@ -580,6 +662,8 @@ pub fn router(service: Service, instance: InstanceConfig) -> Router {
         .route("/health", get(health))
         .route("/v1/capabilities", get(capabilities))
         .route("/v1/me", get(me))
+        .route("/v1/accounts", post(connect_account))
+        .route("/v1/accounts/{account_id}", delete(disconnect_account))
         .route("/v1/accounts/{account_id}/snapshot", get(snapshot))
         .route("/v1/accounts/{account_id}/changes", get(changes))
         .route("/v1/actions", post(create_action))

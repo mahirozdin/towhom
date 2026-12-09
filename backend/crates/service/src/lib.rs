@@ -17,10 +17,12 @@
 //!    with `Retry-After`;
 //! 5. the work itself, in that transaction.
 //!
-//! Modules: [`sync`] (snapshot and change feed), [`actions`] (idempotent actions and operations). Responses carry
+//! Modules: [`sync`] (snapshot and change feed), [`actions`] (idempotent actions and operations), [`accounts`]
+//! (connect and disconnect, P8.04). Responses carry
 //! IDs, codes, flags, times and counts — never a body, subject or address (I-06, I-15). Errors are
 //! [`ServiceError`]: codes of the contract's `ErrorCode`, never an internal message.
 
+pub mod accounts;
 pub mod actions;
 #[cfg(feature = "harness")]
 pub mod harness;
@@ -60,6 +62,12 @@ pub enum ServiceError {
     },
     /// The call could not run (500); the detail is a machine code, never a database message.
     Internal(&'static str),
+    /// A high-risk operation needs a recent authentication (401 `step_up_required`).
+    StepUpRequired,
+    /// The mailbox address is already connected for this protocol in the organization (409).
+    AlreadyConnected,
+    /// A backend dependency this call needs is not configured or not reachable (503).
+    Unavailable,
 }
 
 impl ServiceError {
@@ -74,12 +82,18 @@ impl ServiceError {
             Self::CursorExpired => ApiErrorCode::CursorExpired,
             Self::RateLimited { .. } => ApiErrorCode::RateLimited,
             Self::Internal(_) => ApiErrorCode::Internal,
+            Self::StepUpRequired => ApiErrorCode::StepUpRequired,
+            Self::AlreadyConnected => ApiErrorCode::Conflict,
+            Self::Unavailable => ApiErrorCode::ProviderUnavailable,
         }
     }
 
     /// Whether retrying the same request may succeed.
     pub fn retryable(&self) -> bool {
-        matches!(self, Self::RateLimited { .. } | Self::Internal(_))
+        matches!(
+            self,
+            Self::RateLimited { .. } | Self::Internal(_) | Self::Unavailable
+        )
     }
 
     /// A short, content-free, human-readable message for the error body.
@@ -93,6 +107,9 @@ impl ServiceError {
             Self::CursorExpired => "Cursor expired; take a fresh snapshot",
             Self::RateLimited { .. } => "Try again later",
             Self::Internal(_) => "Internal error",
+            Self::StepUpRequired => "Recent authentication required; re-authenticate and retry",
+            Self::AlreadyConnected => "This mailbox is already connected",
+            Self::Unavailable => "Service unavailable; try again later",
         }
     }
 }
@@ -131,6 +148,9 @@ pub struct Caller {
     pub user: UserId,
     /// The organization the request names (`X-Organization-Id`); `None` = the user's personal organization.
     pub organization: Option<OrganizationId>,
+    /// The session's last identity-provider authentication (Unix seconds), for step-up checks; `None` = unknown,
+    /// so every high-risk operation answers `step_up_required`.
+    pub authenticated_at_s: Option<i64>,
 }
 
 /// Configuration of the service layer.
@@ -147,6 +167,7 @@ pub struct Service {
     keyring: Arc<CursorKeyring>,
     quota: Arc<Quota>,
     hub: Arc<LiveHub>,
+    accounts: Option<Arc<accounts::AccountsConfig>>,
 }
 
 impl std::fmt::Debug for Service {
@@ -193,6 +214,7 @@ impl Service {
             keyring: Arc::new(keyring),
             quota: Arc::new(Quota::new(config.quota)),
             hub: LiveHub::new(),
+            accounts: None,
         }
     }
 
@@ -200,6 +222,19 @@ impl Service {
     pub async fn authenticate(&self, access_token: &str) -> Result<UserId, ServiceError> {
         match auth::session::authenticate(&self.pool, access_token, now_s()).await {
             Ok(ctx) => Ok(ctx.user),
+            Err(auth::session::SessionError::Unauthenticated) => Err(ServiceError::Unauthorized),
+            Err(_) => Err(ServiceError::Internal("authentication")),
+        }
+    }
+
+    /// Resolves a bearer access token to its user and the session's last identity-provider authentication (for
+    /// step-up checks); 401 like [`Self::authenticate`].
+    pub async fn authenticate_session(
+        &self,
+        access_token: &str,
+    ) -> Result<(UserId, i64), ServiceError> {
+        match auth::session::authenticate(&self.pool, access_token, now_s()).await {
+            Ok(ctx) => Ok((ctx.user, ctx.authenticated_at)),
             Err(auth::session::SessionError::Unauthenticated) => Err(ServiceError::Unauthorized),
             Err(_) => Err(ServiceError::Internal("authentication")),
         }

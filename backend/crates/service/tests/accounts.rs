@@ -1,0 +1,831 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! P8.04 acceptance: connect and disconnect a mailbox account (blueprint §7.2, §9.2, §13.2, §14.3; ADR-0005,
+//! ADR-0009, ADR-0010, ADR-0011; I-06, I-09, I-10).
+//!
+//! Expected behaviour comes from docs/api/rest.md (endpoint map: connect = preset + credential or OAuth start;
+//! disconnect = manage + step-up), blueprint §9.2 ("disconnecting a mailbox revokes credentials, cancels jobs,
+//! deletes its metadata and classification, and removes related webhook/agent access") and the credential rules
+//! (.claude/rules/credentials.md), not from the implementation:
+//!
+//! * connect with a password / app password stores the credential only in the vault: the address and the secret
+//!   appear nowhere in the database in plaintext; the account starts `pending`, the caller gets a `manage` grant,
+//!   the connect is audited;
+//! * an OAuth-only preset starts `auth_required` with no credential and asks for the OAuth authorization;
+//! * the preset table decides protocol and auth method; malformed requests change nothing;
+//! * the same idempotency key + payload replays, another payload conflicts; the same address (any case) cannot be
+//!   connected twice in one organization;
+//! * a failed vault write leaves no account behind;
+//! * disconnect needs a manage grant (read-only 403, ungranted/foreign 404) and a recent authentication
+//!   (`step_up_required`, audited as denied);
+//! * the cascade deletes the credential, every row of the account in every table, cancels its jobs and scheduled
+//!   sends, removes the account from agent grants and webhook endpoints (revoking / disabling those left with
+//!   none) and leaves other accounts untouched; a repeat is 404.
+//!
+//! Needs PostgreSQL: `TOWHOM_TEST_DATABASE_URL`, else a throwaway `postgres:18.6` container through Docker.
+
+use domain::id::{MailboxAccountId, MessageId, OrganizationId, UserId};
+use service::accounts::{
+    AccountsConfig, ConnectNext, ConnectRequest, CredentialMethod, CredentialVault, VaultFuture,
+};
+use service::actions::{ActionKind, ActionRequest};
+use service::harness::*;
+use service::{Caller, Service, ServiceConfig, ServiceError};
+use storage::harness;
+use storage::vault::{AuthMethod, FileKek, SecretBytes, VaultError, VaultWriter};
+
+const ADDRESS: &str = "Ayşe.Kaya@Example.COM";
+const SECRET: &str = "abcd efgh ijkl mnop çğış";
+
+fn id<T: std::str::FromStr>(s: &str) -> T
+where
+    T::Err: std::fmt::Debug,
+{
+    s.parse().expect("fixture id")
+}
+
+/// A caller whose session authenticated just now (fresh for step-up).
+fn fresh(user: &str, org: Option<&str>) -> Caller {
+    Caller {
+        user: id::<UserId>(user),
+        organization: org.map(id::<OrganizationId>),
+        authenticated_at_s: Some(now_s()),
+    }
+}
+
+fn now_s() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_secs() as i64
+}
+
+fn connect(
+    preset: &str,
+    protocol: &str,
+    email: &str,
+    method: CredentialMethod,
+    secret: Option<&str>,
+) -> ConnectRequest {
+    ConnectRequest {
+        provider_preset: preset.to_owned(),
+        protocol: protocol.to_owned(),
+        kind: None,
+        email: email.to_owned(),
+        method,
+        secret: secret.map(SecretBytes::copy_from_str),
+    }
+}
+
+fn app_password(preset: &str, protocol: &str, email: &str) -> ConnectRequest {
+    connect(
+        preset,
+        protocol,
+        email,
+        CredentialMethod::AppPassword,
+        Some(SECRET),
+    )
+}
+
+async fn secrets(f: &ApiFixture, account: &str) -> i64 {
+    f.count(&format!(
+        "SELECT count(*) FROM provider_secrets WHERE mailbox_account_id = '{account}'"
+    ))
+    .await
+}
+
+async fn accounts(f: &ApiFixture) -> i64 {
+    f.count("SELECT count(*) FROM mailbox_accounts").await
+}
+
+async fn audits(f: &ApiFixture, action: &str, outcome: &str, account: &str) -> i64 {
+    f.count(&format!(
+        "SELECT count(*) FROM audit_events
+          WHERE action = '{action}' AND outcome = '{outcome}' AND target_ref = 'mailbox_account:{account}'"
+    ))
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn connect_and_disconnect_against_postgres() {
+    let f = ApiFixture::start().await.expect("fixture");
+    let personal = connect_with_app_password(&f).await;
+    connect_oauth_start(&f).await;
+    connect_validation(&f).await;
+    connect_cross_tenant(&f).await;
+    connect_vault_failure_leaves_nothing(&f).await;
+    disconnect_access_and_step_up(&f).await;
+    disconnect_cascade(&f).await;
+    disconnect_connected_account(&f, personal).await;
+    unconfigured_service(&f).await;
+}
+
+/// Returns the connected account.
+async fn connect_with_app_password(f: &ApiFixture) -> MailboxAccountId {
+    let me = fresh(U_PERSONAL, None);
+    let req = app_password("icloud", "imap", ADDRESS);
+    let c = f
+        .service
+        .connect_account(&me, "key-1", &req, Some("req-connect-1"))
+        .await
+        .expect("connect");
+    assert_eq!(c.next, ConnectNext::None);
+    assert_eq!(c.account.connection_state, "pending");
+    assert_eq!(c.account.kind, "personal");
+    assert_eq!(c.account.protocol, "imap");
+    assert_eq!(c.account.provider_preset, "icloud");
+    assert_eq!(c.account.revision, 1);
+    let account = c.account.account;
+    let a = account.to_string();
+
+    // The account lives in the caller's personal organization, the credential in the vault only.
+    assert_eq!(
+        f.count(&format!(
+            "SELECT count(*) FROM mailbox_accounts WHERE id = '{a}' AND organization_id = '{ORG_P}'"
+        ))
+        .await,
+        1
+    );
+    assert_eq!(secrets(f, &a).await, 1);
+    assert_eq!(
+        f.count(&format!(
+            "SELECT count(*) FROM provider_secrets WHERE mailbox_account_id = '{a}' AND auth_method = 'app_password'"
+        ))
+        .await,
+        1
+    );
+    // The caller holds a manage grant: the snapshot is readable.
+    assert_eq!(
+        f.count(&format!(
+            "SELECT count(*) FROM mailbox_grants WHERE mailbox_account_id = '{a}' AND scope = 'manage'
+                AND grantee_membership_id = '01900000-0000-7000-8000-00000003c001'"
+        ))
+        .await,
+        1
+    );
+    f.service
+        .snapshot(&me, account, None, None)
+        .await
+        .expect("snapshot of the new account");
+    assert_eq!(audits(f, "mailbox.connect", "succeeded", &a).await, 1);
+    // Neither the address (in any normalization) nor the secret is stored in plaintext anywhere (I-06, I-10).
+    let hits = f
+        .canary_hits(&[
+            ADDRESS,
+            "ayşe.kaya@example.com",
+            "Ayşe.Kaya",
+            SECRET,
+            "ijkl mnop",
+        ])
+        .await;
+    assert!(hits.is_empty(), "plaintext found: {hits:?}");
+
+    // Same key, same payload: replay, nothing new (the credential is not stored again).
+    let before = accounts(f).await;
+    let again = f
+        .service
+        .connect_account(&me, "key-1", &req, Some("req-connect-2"))
+        .await
+        .expect("replay");
+    assert_eq!(again.account.account, account);
+    assert_eq!(accounts(f).await, before);
+    assert_eq!(secrets(f, &a).await, 1);
+    // Same key, other payload: conflict.
+    assert_eq!(
+        f.service
+            .connect_account(
+                &me,
+                "key-1",
+                &app_password("icloud", "imap", "other@example.com"),
+                None,
+            )
+            .await,
+        Err(ServiceError::Conflict)
+    );
+    // The same address in another spelling under a new key: already connected.
+    assert_eq!(
+        f.service
+            .connect_account(
+                &me,
+                "key-2",
+                &app_password("icloud", "imap", "  ayşe.kaya@EXAMPLE.com "),
+                None,
+            )
+            .await,
+        Err(ServiceError::AlreadyConnected)
+    );
+    assert_eq!(accounts(f).await, before);
+    account
+}
+
+async fn connect_oauth_start(f: &ApiFixture) {
+    let me = fresh(U_PERSONAL, None);
+    let c = f
+        .service
+        .connect_account(
+            &me,
+            "oauth-1",
+            &connect(
+                "outlook_com",
+                "imap",
+                "someone@outlook.com",
+                CredentialMethod::OAuth2,
+                None,
+            ),
+            None,
+        )
+        .await
+        .expect("oauth start");
+    assert_eq!(c.next, ConnectNext::OAuthAuthorization);
+    assert_eq!(c.account.connection_state, "auth_required");
+    assert_eq!(secrets(f, &c.account.account.to_string()).await, 0);
+}
+
+async fn connect_validation(f: &ApiFixture) {
+    let me = fresh(U_PERSONAL, None);
+    let before = accounts(f).await;
+    let long = "x".repeat(4097);
+    let cases: Vec<(&str, ConnectRequest)> = vec![
+        (
+            "unknown preset",
+            app_password("hotmail", "imap", "a@example.com"),
+        ),
+        (
+            "protocol not offered",
+            app_password("gmail", "jmap", "a@gmail.com"),
+        ),
+        (
+            "unknown protocol",
+            app_password("gmail", "pop3", "a@gmail.com"),
+        ),
+        (
+            "gmail takes no password",
+            connect(
+                "gmail",
+                "imap",
+                "a@gmail.com",
+                CredentialMethod::Password,
+                Some("pw"),
+            ),
+        ),
+        (
+            "gmail takes no oauth",
+            connect(
+                "gmail",
+                "imap",
+                "a@gmail.com",
+                CredentialMethod::OAuth2,
+                None,
+            ),
+        ),
+        (
+            "outlook is oauth only",
+            app_password("outlook_com", "imap", "a@outlook.com"),
+        ),
+        (
+            "oauth takes no secret",
+            connect(
+                "outlook_com",
+                "imap",
+                "a@outlook.com",
+                CredentialMethod::OAuth2,
+                Some("x"),
+            ),
+        ),
+        (
+            "other has no oauth provider",
+            connect(
+                "other",
+                "imap",
+                "a@example.org",
+                CredentialMethod::OAuth2,
+                None,
+            ),
+        ),
+        (
+            "missing secret",
+            connect(
+                "icloud",
+                "imap",
+                "a@icloud.com",
+                CredentialMethod::AppPassword,
+                None,
+            ),
+        ),
+        (
+            "empty secret",
+            connect(
+                "icloud",
+                "imap",
+                "a@icloud.com",
+                CredentialMethod::AppPassword,
+                Some(""),
+            ),
+        ),
+        (
+            "oversized secret",
+            connect(
+                "icloud",
+                "imap",
+                "a@icloud.com",
+                CredentialMethod::AppPassword,
+                Some(&long),
+            ),
+        ),
+        (
+            "fastmail jmap needs an api token",
+            app_password("fastmail", "jmap", "a@fastmail.com"),
+        ),
+        ("no at sign", app_password("icloud", "imap", "icloud.com")),
+        ("no domain dot", app_password("icloud", "imap", "a@icloud")),
+        (
+            "two at signs",
+            app_password("icloud", "imap", "a@b@icloud.com"),
+        ),
+        (
+            "display name",
+            app_password("icloud", "imap", "A <a@icloud.com>"),
+        ),
+        ("empty", app_password("icloud", "imap", "")),
+        (
+            "too long",
+            app_password("icloud", "imap", &format!("{}@icloud.com", "a".repeat(250))),
+        ),
+        ("bad kind", {
+            let mut r = app_password("icloud", "imap", "k@icloud.com");
+            r.kind = Some("team".to_owned());
+            r
+        }),
+    ];
+    for (n, (why, req)) in cases.iter().enumerate() {
+        let got = f
+            .service
+            .connect_account(&me, &format!("bad-{n}"), req, None)
+            .await;
+        assert!(
+            matches!(got, Err(ServiceError::BadRequest(_))),
+            "{why}: {got:?}"
+        );
+    }
+    for key in ["", &"k".repeat(256), "a\nb"] {
+        assert!(matches!(
+            f.service
+                .connect_account(
+                    &me,
+                    key,
+                    &app_password("icloud", "imap", "k@icloud.com"),
+                    None
+                )
+                .await,
+            Err(ServiceError::BadRequest(_))
+        ));
+    }
+    assert_eq!(
+        accounts(f).await,
+        before,
+        "a refused connect stores nothing"
+    );
+    // Allowed variants: Fastmail over IMAP with an app password, Other with a password, a shared account.
+    let mut shared = app_password("fastmail", "imap", "team@fastmail.com");
+    shared.kind = Some("shared".to_owned());
+    let c = f
+        .service
+        .connect_account(&me, "ok-fastmail", &shared, None)
+        .await
+        .expect("fastmail imap");
+    assert_eq!(c.account.kind, "shared");
+    f.service
+        .connect_account(
+            &me,
+            "ok-other",
+            &connect(
+                "other",
+                "imap",
+                "me@mail.example.org",
+                CredentialMethod::Password,
+                Some("pw"),
+            ),
+            None,
+        )
+        .await
+        .expect("other with password");
+}
+
+async fn connect_cross_tenant(f: &ApiFixture) {
+    let req = app_password("icloud", "imap", "x@icloud.com");
+    // No membership anywhere; a foreign organization; an unknown organization.
+    for (who, org) in [
+        (U_OUTSIDER, None),
+        (U_OWNER_B, Some(ORG_A)),
+        (U_OWNER_A, Some(ORG_UNKNOWN)),
+    ] {
+        assert_eq!(
+            f.service
+                .connect_account(&fresh(who, org), "x-1", &req, None)
+                .await
+                .map(|c| c.account.account),
+            Err(ServiceError::NotFound),
+            "{who} in {org:?}"
+        );
+    }
+    // A plain member connects into their organization and manages what they connected.
+    let c = f
+        .service
+        .connect_account(&fresh(U_NOGRANT_A, Some(ORG_A)), "member-1", &req, None)
+        .await
+        .expect("member connects");
+    assert_eq!(
+        f.count(&format!(
+            "SELECT count(*) FROM mailbox_accounts WHERE id = '{}' AND organization_id = '{ORG_A}'",
+            c.account.account
+        ))
+        .await,
+        1
+    );
+    // The same address may be connected in another organization (identity is unique per organization).
+    f.service
+        .connect_account(&fresh(U_OWNER_B, Some(ORG_B)), "b-1", &req, None)
+        .await
+        .expect("same address in another organization");
+    // Another organization's member cannot replay a key of A's member.
+    assert_eq!(
+        f.service
+            .connect_account(&fresh(U_OWNER_A, Some(ORG_A)), "member-1", &req, None)
+            .await
+            .map(|c| c.account.account),
+        Err(ServiceError::AlreadyConnected),
+        "a key is per membership: A's owner does not replay the member's connect"
+    );
+}
+
+/// A vault that refuses every write.
+struct BrokenVault;
+
+impl CredentialVault for BrokenVault {
+    fn store<'a>(
+        &'a self,
+        _: OrganizationId,
+        _: MailboxAccountId,
+        _: AuthMethod,
+        _: &'a SecretBytes,
+    ) -> VaultFuture<'a, ()> {
+        Box::pin(async { Err(VaultError::Database(Some("57P01".to_owned()))) })
+    }
+
+    fn delete(&self, _: OrganizationId, _: MailboxAccountId) -> VaultFuture<'_, bool> {
+        Box::pin(async { Err(VaultError::Database(Some("57P01".to_owned()))) })
+    }
+}
+
+fn service_with(f: &ApiFixture, vault: Box<dyn CredentialVault>) -> Service {
+    Service::new(f.app_pool().clone(), keyring(), ServiceConfig::default()).with_accounts(
+        AccountsConfig {
+            vault,
+            field_roots: vec![(1, zeroize::Zeroizing::new(FIELD_ROOT.to_vec()))],
+            field_current: 1,
+            step_up_max_age_s: 300,
+        },
+    )
+}
+
+async fn connect_vault_failure_leaves_nothing(f: &ApiFixture) {
+    let broken = service_with(f, Box::new(BrokenVault));
+    let before = accounts(f).await;
+    let got = broken
+        .connect_account(
+            &fresh(U_PERSONAL, None),
+            "broken-1",
+            &app_password("yahoo", "imap", "v@yahoo.com"),
+            Some("req-broken"),
+        )
+        .await;
+    assert_eq!(
+        got.map(|c| c.account.account),
+        Err(ServiceError::Internal("vault"))
+    );
+    assert_eq!(
+        accounts(f).await,
+        before,
+        "no account without its credential"
+    );
+    assert_eq!(
+        f.count(
+            "SELECT count(*) FROM audit_events WHERE action = 'mailbox.connect' AND outcome = 'failed'
+                AND request_id = 'req-broken'"
+        )
+        .await,
+        1
+    );
+    // A disconnect whose vault delete fails changes nothing.
+    assert_eq!(
+        broken
+            .disconnect_account(&fresh(U_OWNER_A, Some(ORG_A)), "k", id(ACCT_A2), None)
+            .await,
+        Err(ServiceError::Internal("vault"))
+    );
+    assert_eq!(
+        f.count(&format!(
+            "SELECT count(*) FROM mailbox_accounts WHERE id = '{ACCT_A2}'"
+        ))
+        .await,
+        1
+    );
+}
+
+async fn disconnect_access_and_step_up(f: &ApiFixture) {
+    let a: MailboxAccountId = id(ACCT_A);
+    let cases = [
+        (fresh(U_READER_A, Some(ORG_A)), ServiceError::ScopeRequired),
+        (fresh(U_NOGRANT_A, Some(ORG_A)), ServiceError::NotFound),
+        (fresh(U_OWNER_B, Some(ORG_A)), ServiceError::NotFound),
+        (fresh(U_OWNER_B, Some(ORG_B)), ServiceError::NotFound),
+        (fresh(U_OUTSIDER, None), ServiceError::NotFound),
+    ];
+    for (who, want) in cases {
+        assert_eq!(
+            f.service.disconnect_account(&who, "d-1", a, None).await,
+            Err(want.clone()),
+            "{who:?}"
+        );
+    }
+    assert_eq!(
+        f.service
+            .disconnect_account(
+                &fresh(U_OWNER_A, Some(ORG_A)),
+                "d-1",
+                id(ACCT_UNKNOWN),
+                None
+            )
+            .await,
+        Err(ServiceError::NotFound)
+    );
+    // A stale authentication (or none known) needs a step-up; the refusal is audited and nothing changes.
+    let mut stale = fresh(U_OWNER_A, Some(ORG_A));
+    stale.authenticated_at_s = Some(now_s() - 301);
+    let mut unknown = stale;
+    unknown.authenticated_at_s = None;
+    for c in [stale, unknown] {
+        assert_eq!(
+            f.service
+                .disconnect_account(&c, "d-1", a, Some("req-stale"))
+                .await,
+            Err(ServiceError::StepUpRequired)
+        );
+    }
+    assert_eq!(audits(f, "mailbox.disconnect", "denied", ACCT_A).await, 2);
+    assert_eq!(
+        f.count(&format!(
+            "SELECT count(*) FROM mailbox_accounts WHERE id = '{ACCT_A}'"
+        ))
+        .await,
+        1
+    );
+    // The session the service resolves carries its last authentication: aged in the database, it is stale too.
+    f.set_authenticated_ago(U_OWNER_A, 3600).await;
+    let (user, at) = f
+        .service
+        .authenticate_session(&token(U_OWNER_A))
+        .await
+        .expect("session");
+    assert_eq!(user, id::<UserId>(U_OWNER_A));
+    assert!(
+        now_s() - at >= 3600,
+        "authenticated_at comes from the session"
+    );
+    f.set_authenticated_ago(U_OWNER_A, 0).await;
+}
+
+async fn disconnect_cascade(f: &ApiFixture) {
+    let owner = fresh(U_OWNER_A, Some(ORG_A));
+    // Work tied to ACCT_A: a queued job (an action), a scheduled send, a change, a credential, agent grants and
+    // webhook endpoints scoped to it.
+    f.service
+        .submit_action(
+            &owner,
+            "act-1",
+            &ActionRequest {
+                account: id(ACCT_A),
+                kind: ActionKind::SetRead,
+                messages: vec![id::<MessageId>(MSG_A[0])],
+                value: Some(true),
+                target_folder: None,
+            },
+        )
+        .await
+        .expect("action");
+    f.append_change(ORG_A, ACCT_A, MSG_A[1]).await;
+    let url_enc = "decode('01' || repeat('cd', 48), 'hex')";
+    f.exec(&format!(
+        "INSERT INTO scheduled_actions (id, organization_id, user_id, mailbox_account_id, provider_draft_ref,
+                                        expected_revision, execute_at)
+         VALUES ('01900000-0000-7000-8000-0000000fa001', '{ORG_A}', '{U_OWNER_A}', '{ACCT_A}', 'draft-1', 1,
+                 now() + interval '1 hour');
+         INSERT INTO agent_grants (id, organization_id, grant_scope, principal_id, scopes, allowed_accounts) VALUES
+            ('01900000-0000-7000-8000-0000000fb001', '{ORG_A}', 'organization', 'agent-only-a', '{{mail:read}}',
+             ARRAY['{ACCT_A}']::uuid[]),
+            ('01900000-0000-7000-8000-0000000fb002', '{ORG_A}', 'organization', 'agent-both', '{{mail:read}}',
+             ARRAY['{ACCT_A}', '{ACCT_A2}']::uuid[]),
+            ('01900000-0000-7000-8000-0000000fb003', '{ORG_A}', 'organization', 'agent-a2', '{{mail:read}}',
+             ARRAY['{ACCT_A2}']::uuid[]);
+         INSERT INTO webhook_endpoints (id, organization_id, membership_id, url_enc, secret_ref, filters) VALUES
+            ('01900000-0000-7000-8000-0000000fc001', '{ORG_A}', '01900000-0000-7000-8000-00000003a001', {url_enc},
+             'whsec-1', '{{\"account_ids\": [\"{ACCT_A}\"]}}'),
+            ('01900000-0000-7000-8000-0000000fc002', '{ORG_A}', '01900000-0000-7000-8000-00000003a001', {url_enc},
+             'whsec-2', '{{\"account_ids\": [\"{ACCT_A}\", \"{ACCT_A2}\"]}}'),
+            ('01900000-0000-7000-8000-0000000fc003', '{ORG_A}', '01900000-0000-7000-8000-00000003a001', {url_enc},
+             'whsec-3', '{{}}');"
+    ))
+    .await;
+    let vault_login = harness::login_pool(f.admin_pool(), storage::VAULT_ROLE)
+        .await
+        .expect("vault login");
+    let writer = VaultWriter::new(
+        vault_login,
+        FileKek::from_roots(&[(1, VAULT_ROOT)], 1).expect("kek"),
+    );
+    writer
+        .store(
+            id(ORG_A),
+            id(ACCT_A),
+            AuthMethod::Password,
+            &SecretBytes::copy_from_str("hunter2"),
+        )
+        .await
+        .expect("seed credential");
+    writer
+        .store(
+            id(ORG_A),
+            id(ACCT_A2),
+            AuthMethod::Password,
+            &SecretBytes::copy_from_str("hunter3"),
+        )
+        .await
+        .expect("seed credential 2");
+
+    let d = f
+        .service
+        .disconnect_account(&owner, "d-2", id(ACCT_A), Some("req-disconnect"))
+        .await
+        .expect("disconnect");
+    assert_eq!(d.account, id(ACCT_A));
+    assert!(d.credential_deleted);
+    assert_eq!(d.jobs_cancelled, 2, "one queued job and one scheduled send");
+    assert_eq!(d.agent_grants_changed, 2);
+    assert_eq!(d.webhook_endpoints_changed, 2);
+
+    // No row of any table references the account any more (metadata, classification, feed, jobs, grants, …).
+    let tables: Vec<String> = sqlx::query_scalar(
+        "SELECT c.table_name::text FROM information_schema.columns c
+           JOIN information_schema.tables t USING (table_schema, table_name)
+          WHERE c.table_schema = 'public' AND c.column_name = 'mailbox_account_id' AND t.table_type = 'BASE TABLE'",
+    )
+    .fetch_all(f.admin_pool())
+    .await
+    .expect("tables");
+    assert!(
+        tables.len() >= 20,
+        "scan found the account-scoped tables: {tables:?}"
+    );
+    for t in &tables {
+        assert_eq!(
+            f.count(&format!(
+                "SELECT count(*) FROM {t} WHERE mailbox_account_id = '{ACCT_A}'"
+            ))
+            .await,
+            0,
+            "{t} still holds rows of the disconnected account"
+        );
+    }
+    assert_eq!(
+        f.count(&format!(
+            "SELECT count(*) FROM mailbox_accounts WHERE id = '{ACCT_A}'"
+        ))
+        .await,
+        0
+    );
+    // Agent grants: the only-A grant is revoked; the shared one keeps A2 and stays live; A2's grant is untouched.
+    assert_eq!(
+        f.count(
+            "SELECT count(*) FROM agent_grants WHERE principal_id = 'agent-only-a' AND revoked_at IS NOT NULL
+                AND cardinality(allowed_accounts) = 0"
+        )
+        .await,
+        1
+    );
+    assert_eq!(
+        f.count(&format!(
+            "SELECT count(*) FROM agent_grants WHERE principal_id = 'agent-both' AND revoked_at IS NULL
+                AND allowed_accounts = ARRAY['{ACCT_A2}']::uuid[]"
+        ))
+        .await,
+        1
+    );
+    assert_eq!(
+        f.count(
+            "SELECT count(*) FROM agent_grants WHERE principal_id = 'agent-a2' AND revoked_at IS NULL AND revision = 1"
+        )
+        .await,
+        1
+    );
+    // Webhooks: only-A disabled, shared keeps A2 enabled, the unfiltered one untouched.
+    assert_eq!(
+        f.count(
+            "SELECT count(*) FROM webhook_endpoints WHERE secret_ref = 'whsec-1' AND NOT enabled
+                AND filters -> 'account_ids' = '[]'::jsonb"
+        )
+        .await,
+        1
+    );
+    assert_eq!(
+        f.count(&format!(
+            "SELECT count(*) FROM webhook_endpoints WHERE secret_ref = 'whsec-2' AND enabled
+                AND filters -> 'account_ids' = '[\"{ACCT_A2}\"]'::jsonb"
+        ))
+        .await,
+        1
+    );
+    assert_eq!(
+        f.count(
+            "SELECT count(*) FROM webhook_endpoints WHERE secret_ref = 'whsec-3' AND enabled AND revision = 1"
+        )
+        .await,
+        1
+    );
+    // The other account of the organization keeps its credential, grant and rows.
+    assert_eq!(secrets(f, ACCT_A2).await, 1);
+    assert_eq!(
+        f.count(&format!(
+            "SELECT count(*) FROM mailbox_grants WHERE mailbox_account_id = '{ACCT_A2}'"
+        ))
+        .await,
+        1
+    );
+    assert_eq!(
+        audits(f, "mailbox.disconnect", "succeeded", ACCT_A).await,
+        1
+    );
+    // Afterwards the account is gone for everyone; a repeat is 404.
+    assert_eq!(
+        f.service
+            .snapshot(&owner, id(ACCT_A), None, None)
+            .await
+            .map(|s| s.cursor),
+        Err(ServiceError::NotFound)
+    );
+    assert_eq!(
+        f.service
+            .disconnect_account(&owner, "d-2", id(ACCT_A), None)
+            .await,
+        Err(ServiceError::NotFound)
+    );
+    // Another organization's data was not touched.
+    assert_eq!(
+        f.count(&format!(
+            "SELECT count(*) FROM messages WHERE mailbox_account_id = '{ACCT_B}'"
+        ))
+        .await,
+        1
+    );
+}
+
+async fn disconnect_connected_account(f: &ApiFixture, account: MailboxAccountId) {
+    let a = account.to_string();
+    assert_eq!(secrets(f, &a).await, 1);
+    let d = f
+        .service
+        .disconnect_account(&fresh(U_PERSONAL, None), "d-3", account, Some("req-d3"))
+        .await
+        .expect("disconnect the connected account");
+    assert!(d.credential_deleted);
+    assert_eq!(d.jobs_cancelled, 0);
+    assert_eq!(secrets(f, &a).await, 0);
+    // Reconnecting the same address works again after the disconnect.
+    f.service
+        .connect_account(
+            &fresh(U_PERSONAL, None),
+            "key-3",
+            &app_password("icloud", "imap", ADDRESS),
+            None,
+        )
+        .await
+        .expect("reconnect");
+}
+
+async fn unconfigured_service(f: &ApiFixture) {
+    let bare = Service::new(f.app_pool().clone(), keyring(), ServiceConfig::default());
+    assert_eq!(
+        bare.connect_account(
+            &fresh(U_PERSONAL, None),
+            "u-1",
+            &app_password("icloud", "imap", "u@icloud.com"),
+            None
+        )
+        .await
+        .map(|c| c.account.account),
+        Err(ServiceError::Unavailable)
+    );
+    assert_eq!(
+        bare.disconnect_account(&fresh(U_OWNER_A, Some(ORG_A)), "u-1", id(ACCT_A2), None)
+            .await,
+        Err(ServiceError::Unavailable)
+    );
+}

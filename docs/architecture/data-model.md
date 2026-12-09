@@ -1,6 +1,6 @@
 # Data model and retention
 
-> Last updated: 2026-12-09 — P6.04
+> Last updated: 2026-12-09 — P8.04
 > Source: blueprint §9.1–§9.5 · Owner of: what data lives where (provider/backend/client), retention defaults, the tenancy model, the PostgreSQL logical schema and the client SQLite schema
 
 Related decisions: [ADR-0005 server-side sync, no body persistence, credential vault](../adr/0005-server-side-sync-and-credential-vault.md) ·
@@ -196,7 +196,7 @@ Implemented by [`backend/migrations/20261209000002_mailbox_metadata.up.sql`](../
 - **One account per row family:** folders, threads, messages, locations, participants and attachments carry `mailbox_account_id`, and composite keys `(organization_id, mailbox_account_id, id)` pin a message to its thread's account (threads never span accounts) and a location to a folder of the same account.
 - **Provider identity** is unique per organization and protocol through `external_identity_hash` (keyed hash of the normalized login); the address itself is `email_enc`. An email address is never a key; `provider_key` is the canonical text of the domain `ProviderKey`; RFC Message-ID is not unique.
 - **Grants** `(mailbox_account, member or team, scope: read / draft / send_as / send_on_behalf / manage)`; one live grant per grantee and scope, a revoked grant frees the slot.
-- **Disconnect** is a hard `DELETE FROM mailbox_accounts`: the secret, grants and all metadata go with it (`ON DELETE CASCADE`, [Retention defaults](#retention-defaults)). The account has `disabled_at`, no tombstone.
+- **Disconnect** is a hard `DELETE FROM mailbox_accounts`: the secret, grants and all metadata go with it (`ON DELETE CASCADE`, [Retention defaults](#retention-defaults)). The account has `disabled_at`, no tombstone. P8.04 runs it behind step-up: the vault deletes the secret first, then one tenant transaction strips the account from `agent_grants.allowed_accounts` (revoking a grant left empty) and `webhook_endpoints.filters.account_ids` (disabling an endpoint left empty) and deletes the row; the acceptance test scans every table with a `mailbox_account_id` column for leftovers ([connect and disconnect](../api/rest.md#connect-and-disconnect)).
 - **BCC** participants are stored with `role = 'bcc'` so the read path can restrict them by grant scope; that restriction belongs to the read API's grant checks, not to RLS.
 
 ### Role separation

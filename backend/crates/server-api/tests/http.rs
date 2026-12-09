@@ -10,7 +10,10 @@
 //! * errors are the typed JSON error with the request ID; the request ID is echoed or generated; 429 carries
 //!   `Retry-After`; same `Idempotency-Key` + other payload is 409; an invalid cursor is 410;
 //! * `WS /v1/live` authenticates before the upgrade (header or `towhom.bearer.<token>` subprotocol), answers a
-//!   subscribe with the snapshot cursor and sends `changed` after a committed change.
+//!   subscribe with the snapshot cursor and sends `changed` after a committed change;
+//! * P8.04: `POST /v1/accounts` answers 201 without ever echoing the credential; `DELETE /v1/accounts/{id}` answers
+//!   `401 step_up_required` (typed, the session stays valid) for a stale authentication, 403 to a read-only
+//!   grantee, 200 with the cascade counts to a manager, then 404.
 //!
 //! Needs PostgreSQL: `TOWHOM_TEST_DATABASE_URL`, else a throwaway `postgres:18.6` container through Docker.
 
@@ -116,6 +119,19 @@ fn action(account: &str, messages: &[&str], value: bool) -> wire::MailActionRequ
     }
 }
 
+const APP_SECRET: &str = "app-secret-canary-0123";
+
+fn connect_body(email: &str) -> wire::ConnectAccountRequest {
+    wire::ConnectAccountRequest {
+        provider_preset: "icloud".to_owned(),
+        protocol: wire::MailProtocol::Imap,
+        kind: None,
+        email: email.to_owned(),
+        auth_method: wire::CredentialMethod::AppPassword,
+        secret: Some(APP_SECRET.to_owned()),
+    }
+}
+
 /// A request for operation `op_id` in organization `org` on account `account`, or `None` for an operation this
 /// test does not know (which fails the test: every contract operation needs a case).
 fn request_for(
@@ -136,6 +152,19 @@ fn request_for(
             wire::create_action_request(key, None, org, &action(account, &[MSG_A[0]], true))
         }
         "getOperation" => wire::get_operation_request(op, None, org),
+        "connectAccount" => wire::connect_account_request(
+            key,
+            None,
+            org,
+            &connect_body(&format!("{key}@icloud.com")),
+        ),
+        // ACCT_A stays for the other operations: disconnect the owner's second account.
+        "disconnectAccount" => wire::disconnect_account_request(
+            if account == ACCT_A { ACCT_A2 } else { account },
+            key,
+            None,
+            org,
+        ),
         _ => return None,
     })
 }
@@ -239,6 +268,12 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
             if spec.id == "getMe" && *user == U_OWNER_B && *org == Some(ORG_B) {
                 continue; // own organization, own profile
             }
+            if spec.id == "connectAccount"
+                && ((*user == U_PERSONAL && org.is_none())
+                    || (*user == U_OWNER_B && *org == Some(ORG_B)))
+            {
+                continue; // connecting into one's own organization is allowed
+            }
             let r = send(
                 &app,
                 request_for(spec.id, *org, ACCT_A, &snapshot.cursor, &op, "k-404").unwrap(),
@@ -254,7 +289,8 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
             );
         }
         // An ungranted member of A, and an ungranted account for the owner, are 404 on account endpoints.
-        if spec.id != "getMe" {
+        // (A member may connect a mailbox of their own into the organization: covered by `accounts_over_http`.)
+        if spec.id != "getMe" && spec.id != "connectAccount" {
             let r = send(
                 &app,
                 request_for(spec.id, Some(ORG_A), ACCT_A, &snapshot.cursor, &op, "k-ng").unwrap(),
@@ -630,4 +666,163 @@ async fn recv(ws: &mut Ws) -> serde_json::Value {
             other => panic!("unexpected {other:?}"),
         }
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn accounts_over_http() {
+    let f = ApiFixture::start().await.expect("fixture");
+    let app = router(f.service.clone(), InstanceConfig::default());
+    let owner = token(U_OWNER_A);
+
+    // Connect: 201, the credential is never echoed (not in the body, not in a header).
+    let r = send(
+        &app,
+        wire::connect_account_request(
+            "c-1",
+            Some("req-c1"),
+            Some(ORG_A),
+            &connect_body("new.box@icloud.com"),
+        ),
+        Some(&owner),
+    )
+    .await;
+    assert_eq!(r.status, 201, "{}", String::from_utf8_lossy(&r.body));
+    let raw = String::from_utf8_lossy(&r.body).into_owned();
+    assert!(
+        !raw.contains(APP_SECRET) && !raw.contains("new.box"),
+        "{raw}"
+    );
+    for (_, v) in r.headers.iter() {
+        assert!(!v.to_str().unwrap_or("").contains(APP_SECRET));
+    }
+    let connected = r.decode_as(wire::connect_account_decode).expect("decode");
+    assert_eq!(connected.next, wire::ConnectNextStep::None);
+    assert_eq!(
+        connected.account.connection_state,
+        wire::ConnectionState::Pending
+    );
+    assert_eq!(connected.account.provider_preset, "icloud");
+    // OAuth start.
+    let mut oauth = connect_body("x@outlook.com");
+    oauth.provider_preset = "outlook_com".to_owned();
+    oauth.auth_method = wire::CredentialMethod::Oauth2;
+    oauth.secret = None;
+    let r = send(
+        &app,
+        wire::connect_account_request("c-2", None, Some(ORG_A), &oauth),
+        Some(&owner),
+    )
+    .await;
+    assert_eq!(r.status, 201);
+    let o = r.decode_as(wire::connect_account_decode).expect("decode");
+    assert_eq!(o.next, wire::ConnectNextStep::OauthAuthorization);
+    assert_eq!(
+        o.account.connection_state,
+        wire::ConnectionState::AuthRequired
+    );
+    // A refused credential method, a duplicate address, a missing key, no token.
+    let mut wrong = connect_body("y@outlook.com");
+    wrong.provider_preset = "outlook_com".to_owned();
+    let r = send(
+        &app,
+        wire::connect_account_request("c-3", None, Some(ORG_A), &wrong),
+        Some(&owner),
+    )
+    .await;
+    assert_eq!((r.status, r.error_code().as_str()), (400, "bad_request"));
+    assert!(!String::from_utf8_lossy(&r.body).contains(APP_SECRET));
+    let r = send(
+        &app,
+        wire::connect_account_request(
+            "c-4",
+            None,
+            Some(ORG_A),
+            &connect_body("NEW.BOX@icloud.com"),
+        ),
+        Some(&owner),
+    )
+    .await;
+    assert_eq!((r.status, r.error_code().as_str()), (409, "conflict"));
+    let mut nokey =
+        wire::connect_account_request("c-5", None, Some(ORG_A), &connect_body("z@icloud.com"));
+    nokey
+        .headers
+        .retain(|(k, _)| *k != wire::headers::IDEMPOTENCY_KEY);
+    let r = send(&app, nokey, Some(&owner)).await;
+    assert_eq!((r.status, r.error_code().as_str()), (400, "bad_request"));
+    let r = send(
+        &app,
+        wire::connect_account_request("c-6", None, Some(ORG_A), &connect_body("w@icloud.com")),
+        None,
+    )
+    .await;
+    assert_eq!((r.status, r.error_code().as_str()), (401, "unauthorized"));
+
+    // Disconnect: read-only grantee 403; stale authentication 401 step_up_required (typed); then 200 and 404.
+    let r = send(
+        &app,
+        wire::disconnect_account_request(ACCT_A, "d-1", None, Some(ORG_A)),
+        Some(&token(U_READER_A)),
+    )
+    .await;
+    assert_eq!((r.status, r.error_code().as_str()), (403, "scope_required"));
+    f.set_authenticated_ago(U_OWNER_A, 3600).await;
+    let r = send(
+        &app,
+        wire::disconnect_account_request(ACCT_A, "d-1", Some("req-stale"), Some(ORG_A)),
+        Some(&owner),
+    )
+    .await;
+    assert_eq!(
+        (r.status, r.error_code().as_str()),
+        (401, "step_up_required"),
+        "{}",
+        String::from_utf8_lossy(&r.body)
+    );
+    assert_eq!(r.json()["error"]["request_id"], "req-stale");
+    // The session is still valid for everything else.
+    let r = send(&app, wire::get_me_request(None, Some(ORG_A)), Some(&owner)).await;
+    assert_eq!(r.status, 200);
+    f.set_authenticated_ago(U_OWNER_A, 0).await;
+    let r = send(
+        &app,
+        wire::disconnect_account_request(ACCT_A, "d-2", None, Some(ORG_A)),
+        Some(&owner),
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    let d = r
+        .decode_as(wire::disconnect_account_decode)
+        .expect("decode");
+    assert_eq!(d.account_id, ACCT_A);
+    let r = send(
+        &app,
+        wire::disconnect_account_request(ACCT_A, "d-3", None, Some(ORG_A)),
+        Some(&owner),
+    )
+    .await;
+    assert_eq!((r.status, r.error_code().as_str()), (404, "not_found"));
+    let r = send(
+        &app,
+        wire::get_account_snapshot_request(ACCT_A, None, None, None, Some(ORG_A)),
+        Some(&owner),
+    )
+    .await;
+    assert_eq!((r.status, r.error_code().as_str()), (404, "not_found"));
+    // The connected account can be disconnected by its connector.
+    let r = send(
+        &app,
+        wire::disconnect_account_request(&connected.account.account_id, "d-4", None, Some(ORG_A)),
+        Some(&owner),
+    )
+    .await;
+    assert_eq!(r.status, 200);
+    assert!(
+        r.decode_as(wire::disconnect_account_decode)
+            .expect("decode")
+            .credential_deleted
+    );
+    // Neither the credential nor the address reached the database in plaintext.
+    let hits = f.canary_hits(&[APP_SECRET, "new.box@icloud.com"]).await;
+    assert!(hits.is_empty(), "{hits:?}");
 }

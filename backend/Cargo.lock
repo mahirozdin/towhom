@@ -1752,6 +1752,7 @@ dependencies = [
  "domain",
  "events",
  "getrandom 0.4.4",
+ "provider-presets",
  "serde_json",
  "service",
  "sha2",
@@ -1759,6 +1760,7 @@ dependencies = [
  "storage",
  "tenancy",
  "tokio",
+ "zeroize",
 ]
 
 [[package]]

@@ -6,6 +6,10 @@
 //! manage), folders, threads, messages with locations, and one live bearer access token per user. The service runs
 //! on a pool that logs in like production: a `NOINHERIT` login role that is a member of `towhom_app` only and acts
 //! as it (no superuser, no `BYPASSRLS`), so the explicit check and row-level security are both live.
+//!
+//! P8.04: the service is built with an accounts configuration: a [`VaultWriter`] on its own login role that is a
+//! member of `towhom_vault` only, a file KEK and the fixture's field-key root, so connect and disconnect run the
+//! production vault path.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -13,12 +17,14 @@ use domain::id::{MailboxAccountId, OrganizationId, Uuid};
 use events::cursor::{CursorKey, CursorKeyring};
 use sqlx::postgres::{PgPool, PgPoolOptions};
 use sqlx::{AssertSqlSafe, Executor};
-use storage::APP_ROLE;
 use storage::changes::{self, Appended, NewChange, SafePayload};
 use storage::field::{FieldContext, FieldKeyring};
 use storage::harness::{self, TestServer};
 use storage::jobs::{self, Backoff, FailOutcome, Failure, JobQueue, Lane};
+use storage::vault::{FileKek, VaultWriter};
+use storage::{APP_ROLE, VAULT_ROLE};
 
+use crate::accounts::{AccountsConfig, DEFAULT_STEP_UP_MAX_AGE_S};
 use crate::{Service, ServiceConfig};
 
 /// Company organization A.
@@ -246,7 +252,16 @@ impl ApiFixture {
             .await
             .map_err(|e| e.to_string())?;
         login.close().await;
-        let service = Service::new(app.clone(), keyring(), config);
+        let vault = harness::login_pool(&admin, VAULT_ROLE)
+            .await
+            .map_err(|e| e.to_string())?;
+        let kek = FileKek::from_roots(&[(1, VAULT_ROOT)], 1).map_err(|e| e.to_string())?;
+        let service = Service::new(app.clone(), keyring(), config).with_accounts(AccountsConfig {
+            vault: Box::new(VaultWriter::new(vault, kek)),
+            field_roots: vec![(1, zeroize::Zeroizing::new(FIELD_ROOT.to_vec()))],
+            field_current: 1,
+            step_up_max_age_s: DEFAULT_STEP_UP_MAX_AGE_S,
+        });
         Ok(ApiFixture {
             _server: server,
             admin,
@@ -352,6 +367,24 @@ impl ApiFixture {
         dead
     }
 
+    /// Sets the last identity-provider authentication of every session of `user` to `seconds_ago` before now
+    /// (step-up tests).
+    pub async fn set_authenticated_ago(&self, user: &str, seconds_ago: i64) {
+        self.exec(&format!(
+            "UPDATE auth_sessions SET authenticated_at = now() - make_interval(secs => {seconds_ago})
+              WHERE user_id = '{user}'"
+        ))
+        .await;
+    }
+
+    /// Runs `sql` as the owner and returns the single `bigint` it selects (inspection only).
+    pub async fn count(&self, sql: &str) -> i64 {
+        sqlx::query_scalar(AssertSqlSafe(sql.to_owned()))
+            .fetch_one(&self.admin)
+            .await
+            .unwrap_or_else(|e| panic!("fixture count failed: {e}"))
+    }
+
     /// `messages.subject_enc` of `message`, read as the owner (inspection only).
     pub async fn subject_enc(&self, message: &str) -> Option<Vec<u8>> {
         sqlx::query_scalar("SELECT subject_enc FROM messages WHERE id = $1::uuid")
@@ -370,4 +403,6 @@ impl ApiFixture {
 }
 
 /// Deployment root of the fixture's field-encryption keys (test-only).
-const FIELD_ROOT: &[u8] = b"fixture-field-root-0123456789abcdef";
+pub const FIELD_ROOT: &[u8] = b"fixture-field-root-0123456789abcdef";
+/// Deployment root of the fixture's vault KEK (test-only).
+pub const VAULT_ROOT: &[u8] = b"fixture-vault-root-0123456789abcdef";

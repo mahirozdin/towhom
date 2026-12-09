@@ -31,7 +31,7 @@ pub mod headers {
 /// Opaque correlation ID, e.g. req_123.
 pub type RequestId = String;
 
-/// Machine-readable error code. Status mapping (§13.2): 403 scope_required, 409 conflict, 410 cursor_expired, 422 invalid_policy, 429 rate_limited (with Retry-After), 503 provider_unavailable; plus 400 bad_request, 401 unauthorized, 404 not_found and 500 internal. New codes are additive; clients treat an unknown code by its status.
+/// Machine-readable error code. Status mapping (§13.2): 403 scope_required, 409 conflict, 410 cursor_expired, 422 invalid_policy, 429 rate_limited (with Retry-After), 503 provider_unavailable; plus 400 bad_request, 401 unauthorized, 401 step_up_required (re-authenticate, the session stays valid), 404 not_found and 500 internal. New codes are additive; clients treat an unknown code by its status.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ErrorCode {
     /// `bad_request`
@@ -64,6 +64,9 @@ pub enum ErrorCode {
     /// `provider_unavailable`
     #[serde(rename = "provider_unavailable")]
     ProviderUnavailable,
+    /// `step_up_required`
+    #[serde(rename = "step_up_required")]
+    StepUpRequired,
 }
 
 impl ErrorCode {
@@ -80,6 +83,7 @@ impl ErrorCode {
             ErrorCode::RateLimited => "rate_limited",
             ErrorCode::Internal => "internal",
             ErrorCode::ProviderUnavailable => "provider_unavailable",
+            ErrorCode::StepUpRequired => "step_up_required",
         }
     }
 
@@ -96,6 +100,7 @@ impl ErrorCode {
             ErrorCode::RateLimited => 429,
             ErrorCode::Internal => 500,
             ErrorCode::ProviderUnavailable => 503,
+            ErrorCode::StepUpRequired => 401,
         }
     }
 }
@@ -639,6 +644,95 @@ pub struct MailActionRequest {
     pub target_folder_id: Option<String>,
 }
 
+/// How the mailbox signs in: password or app_password send the credential with the request (vault, I-10); oauth2 starts the provider's OAuth flow instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum CredentialMethod {
+    /// `password`
+    #[serde(rename = "password")]
+    Password,
+    /// `app_password`
+    #[serde(rename = "app_password")]
+    AppPassword,
+    /// `oauth2`
+    #[serde(rename = "oauth2")]
+    Oauth2,
+}
+
+impl CredentialMethod {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            CredentialMethod::Password => "password",
+            CredentialMethod::AppPassword => "app_password",
+            CredentialMethod::Oauth2 => "oauth2",
+        }
+    }
+}
+
+/// `ConnectAccountRequest` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConnectAccountRequest {
+    /// Preset key (docs/architecture/providers.md#provider-presets), e.g. icloud, outlook_com, other.
+    pub provider_preset: String,
+    /// `protocol`
+    pub protocol: MailProtocol,
+    /// `kind`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<AccountKind>,
+    /// Login address; stored only field-encrypted with a keyed lookup hash, never returned.
+    pub email: String,
+    /// `auth_method`
+    pub auth_method: CredentialMethod,
+    /// Password or app password; required for those methods, refused for oauth2. Write-only: stored only in the encrypted vault, never returned, logged or echoed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret: Option<String>,
+}
+
+/// What the client does next; none = wait for the connection state, oauth_authorization = run OAuth.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ConnectNextStep {
+    /// `none`
+    #[serde(rename = "none")]
+    None,
+    /// `oauth_authorization`
+    #[serde(rename = "oauth_authorization")]
+    OauthAuthorization,
+}
+
+impl ConnectNextStep {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            ConnectNextStep::None => "none",
+            ConnectNextStep::OauthAuthorization => "oauth_authorization",
+        }
+    }
+}
+
+/// `ConnectedAccount` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConnectedAccount {
+    /// `account`
+    pub account: AccountSummary,
+    /// `next`
+    pub next: ConnectNextStep,
+}
+
+/// What the disconnect cascade removed (counts only).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AccountDisconnected {
+    /// `account_id`
+    pub account_id: String,
+    /// A vault credential existed and was deleted.
+    pub credential_deleted: bool,
+    /// Queued or running jobs and scheduled sends of the account that were cancelled.
+    pub jobs_cancelled: i64,
+    /// Agent grants that lost the account (revoked when it was their only account).
+    pub agent_grants_changed: i64,
+    /// Webhook endpoints that lost the account (disabled when it was their only account).
+    pub webhook_endpoints_changed: i64,
+}
+
 /// `HealthStatus` enumeration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum HealthStatus {
@@ -821,6 +915,20 @@ pub const OPERATIONS: &[OperationSpec] = &[
         public: false,
     },
     OperationSpec {
+        id: "connectAccount",
+        method: "POST",
+        path: "/v1/accounts",
+        scope: "accounts:write",
+        public: false,
+    },
+    OperationSpec {
+        id: "disconnectAccount",
+        method: "DELETE",
+        path: "/v1/accounts/{account_id}",
+        scope: "accounts:manage",
+        public: false,
+    },
+    OperationSpec {
         id: "getAccountSnapshot",
         method: "GET",
         path: "/v1/accounts/{account_id}/snapshot",
@@ -910,6 +1018,66 @@ pub fn get_me_request(request_id: Option<&str>, organization_id: Option<&str>) -
 
 /// Decodes the response of [`get_me_request`].
 pub fn get_me_decode(response: &Response<'_>) -> Result<Me, ClientError> {
+    decode(response)
+}
+
+/// Connect a mailbox account (credential to the vault, or OAuth start). `POST /v1/accounts` · scope `accounts:write`.
+pub fn connect_account_request(
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+    body: &ConnectAccountRequest,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "POST",
+        path: "/v1/accounts".to_string(),
+        headers: hdrs,
+        body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`connect_account_request`].
+pub fn connect_account_decode(response: &Response<'_>) -> Result<ConnectedAccount, ClientError> {
+    decode(response)
+}
+
+/// Disconnect a mailbox account and revoke everything tied to it (step-up). `DELETE /v1/accounts/{account_id}` · scope `accounts:manage`.
+pub fn disconnect_account_request(
+    account_id: &str,
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "DELETE",
+        path: format!("/v1/accounts/{}", encode_component(account_id)),
+        headers: hdrs,
+        body: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`disconnect_account_request`].
+pub fn disconnect_account_decode(
+    response: &Response<'_>,
+) -> Result<AccountDisconnected, ClientError> {
     decode(response)
 }
 
