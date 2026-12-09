@@ -1,6 +1,6 @@
 # ADR-0008: Decision model: selection criteria, benchmark corpus, licenses, serving runtime
 
-- **Status:** Accepted (constraints); model choice pending G-06
+- **Status:** Accepted (constraints) — G-06 zero-shot fail, fallback fine-tune path; model choice pending M15
 - **Date:** 2026-12-03
 - **Sources:** blueprint §10, §4.2–4.3, §2.1, §5.4, §5.6, §14.1, §15.1, §15.2, §16.2, §19.1, §20.2, §20.3; owner decision D-11
 - **Invariants:** I-02, I-05, I-15

@@ -13,6 +13,10 @@ Checks (stable codes, printed with every failure):
   D5  living-doc header `> Last updated: YYYY-MM-DD — <task>` within the first 8 lines
   D6  root contract: .claude/rules/*.md have a `paths:` frontmatter list and are linked from
       AGENTS.md; every invariant ID used in rules/ARCHITECTURE.md is defined in AGENTS.md
+  D7  feasibility gate outcomes (docs/reference/implementation-plan.md "## Feasibility gates"): gate IDs
+      contiguous from G-01; every gate has an Outcome cell with pass, fail + fallback or "pending M.."
+      (an M/MV row, never a bare "pending"); every gate row links its ADR, whose Status line names the
+      gate and follows the same outcome rule
 
 Usage: docs_check.py [--root DIR]      Exit: 0 clean · 1 violation(s)
 Stdlib only.
@@ -39,6 +43,12 @@ WALK_SKIP_DIRS = {'.git', 'node_modules', '.setup', '.faz', 'target', 'dist', 'b
 D5_EXCLUDE = ('docs/blueprint/', 'docs/adr/', 'docs/run-log/', 'docs/todo/')
 HEADER_RE = re.compile(r'^> Last updated: \d{4}-\d{2}-\d{2} — \S+')
 ADR_FILE_RE = re.compile(r'^docs/adr/(\d{4})-[^/]+\.md$')
+GATE_PLAN = 'docs/reference/implementation-plan.md'
+GATE_ID_RE = re.compile(r'^\**(G-(\d{2}))\b')
+PASS_RE = re.compile(r'\bpass(?:es|ed)?\b', re.I)
+FAIL_RE = re.compile(r'\bfail(?:s|ed)?\b', re.I)
+PENDING_M_RE = re.compile(r'\bpending\**\s+\**MV?-?\d{2}\b', re.I)
+BARE_PENDING_RE = re.compile(r'\bpending\b(?!\**\s+\**MV?-?\d{2}\b)', re.I)
 ADR_HEADINGS = ['## Context', '## Decision', '## Alternatives', '## Consequences', '## Enforcement']
 
 FENCE_RE = re.compile(r'^\s*(```|~~~)')
@@ -443,8 +453,97 @@ def check_root_contract(root, rep, missing):
                      f'{len(used)} invariant IDs used, all defined')
 
 
+def outcome_problems(text):
+    """Problems with one outcome statement (D7): pass, fail + fallback or "pending M.."."""
+    plain = INLINE_CODE_RE.sub('', text)
+    out = []
+    if not (PASS_RE.search(plain) or FAIL_RE.search(plain) or PENDING_M_RE.search(plain)):
+        out.append('no outcome (pass, fail + fallback or "pending M..")')
+    if BARE_PENDING_RE.search(plain):
+        out.append('"pending" without an M row (write "pending M05", "pending MV-01", …)')
+    if FAIL_RE.search(plain) and 'fallback' not in plain.lower():
+        out.append('"fail" without the fallback it triggers')
+    return out
+
+
+def check_gates(root, rep):
+    errors = []
+    path = os.path.join(root, GATE_PLAN)
+    if not os.path.isfile(path):
+        rep.fail('D7', 'gate plan missing', [f'{GATE_PLAN}: missing'])
+        return
+    lines = read(path).splitlines()
+    start = next((i for i, l in enumerate(lines) if l.strip() == '## Feasibility gates'), None)
+    if start is None:
+        rep.fail('D7', 'no gate table', [f'{GATE_PLAN}: no "## Feasibility gates" section'])
+        return
+    header, rows = None, []
+    for n in range(start + 1, len(lines)):
+        line = lines[n]
+        if line.startswith('## '):
+            break
+        cells = split_row(line)
+        if cells is None:
+            if header is not None:
+                break
+            continue
+        if header is None:
+            header = [c.lower() for c in cells]
+        elif not all(re.fullmatch(r':?-+:?', c) for c in cells):
+            rows.append((n + 1, cells))
+    if header is None:
+        rep.fail('D7', 'no gate table', [f'{GATE_PLAN}: no table under "## Feasibility gates"'])
+        return
+    col = {name: next((i for i, h in enumerate(header) if h.startswith(name)), None)
+           for name in ('gate', 'outcome', 'adr')}
+    for name, i in col.items():
+        if i is None:
+            errors.append(f'{GATE_PLAN}: gate table has no "{name.capitalize()}" column')
+    if errors:
+        rep.fail('D7', 'gate table incomplete', errors)
+        return
+    seen = []
+    for n, cells in rows:
+        where = f'{GATE_PLAN}:{n}'
+        cells += [''] * (len(header) - len(cells))
+        m = GATE_ID_RE.match(cells[col['gate']])
+        if not m:
+            errors.append(f'{where}: first cell is not a gate ID (G-NN)')
+            continue
+        gate = m.group(1)
+        seen.append(int(m.group(2)))
+        for p in outcome_problems(cells[col['outcome']]):
+            errors.append(f'{where}: {gate} outcome: {p}')
+        adrs = []
+        for _, t in extract_links(cells[col['adr']]):
+            target = resolve(root, GATE_PLAN, t)
+            rel = os.path.relpath(target, root).replace(os.sep, '/') if target else None
+            if rel and ADR_FILE_RE.match(rel) and os.path.isfile(target):
+                adrs.append(rel)
+        if not adrs:
+            errors.append(f'{where}: {gate} links no existing ADR in its ADR cell')
+        for rel in adrs:
+            sm = re.search(r'^\s*(?:[-*]\s*)?\*\*Status:\*\*\s*(.+)$', read(os.path.join(root, rel)), re.M)
+            status = sm.group(1) if sm else ''
+            if not re.search(rf'\b{gate}\b', status):
+                errors.append(f'{rel}: Status line does not name {gate} ({where})')
+                continue
+            for p in outcome_problems(status):
+                errors.append(f'{rel}: Status line ({gate}): {p}')
+    if not seen:
+        errors.append(f'{GATE_PLAN}: gate table has no G-NN rows')
+    elif seen != list(range(1, len(seen) + 1)):
+        errors.append(f'{GATE_PLAN}: gate IDs not contiguous from G-01 '
+                      f'(found {", ".join(f"G-{x:02d}" for x in seen)})')
+    if errors:
+        rep.fail('D7', f'feasibility gate outcomes incomplete ({len(errors)} problem(s))', errors)
+    else:
+        rep.ok('D7', f'{len(seen)} feasibility gates carry pass, fail + fallback or "pending M.." '
+                     f'in the plan and their ADRs')
+
+
 def main():
-    ap = argparse.ArgumentParser(description='ToWhom documentation consistency gate (D0–D6)')
+    ap = argparse.ArgumentParser(description='ToWhom documentation consistency gate (D0–D7)')
     ap.add_argument('--root', default=default_root())
     a = ap.parse_args()
     root = os.path.abspath(a.root)
@@ -457,11 +556,12 @@ def main():
     check_commands(root, rep, missing)
     check_headers(root, files, rep)
     check_root_contract(root, rep, missing)
+    check_gates(root, rep)
     print('\n'.join(rep.lines))
     if rep.failures:
         print(f'✗ docs:check FAILED: {", ".join(sorted(set(rep.failures)))}')
         return 1
-    print('✓ docs:check passed (D0–D6)')
+    print('✓ docs:check passed (D0–D7)')
     return 0
 
 

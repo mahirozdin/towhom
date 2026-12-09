@@ -1,6 +1,6 @@
 # Verification
 
-> Last updated: 2026-12-08 — P1.01
+> Last updated: 2026-12-09 — P3.08
 > Source: project system ([ADR-0016](../adr/0016-project-system.md), [ADR-0018](../adr/0018-ci-self-hosted-manual-local-merge-gate.md)) · Owner of: verification layers K1–K4, the merge gate, the run test and the status of every machine-enforced gate
 
 A rule that only a document states is a wish; a gate enforces it. Every invariant in [AGENTS.md](../../AGENTS.md)
@@ -95,6 +95,7 @@ fail is not a check until you have seen it fail (a test runner that finds no con
 | D4 commands ↔ manifest | [commands.md](commands.md) == `package.json` scripts | `docs:check` | `test_docs_check.py` | wired |
 | D5 living-doc header | "Last updated" header on living docs | `docs:check` | `test_docs_check.py` | wired |
 | D6 root contract references | rule files scoped (`paths:`) and linked from `AGENTS.md`; invariant IDs defined | `docs:check` | `test_docs_check.py` | wired |
+| D7 feasibility gate outcomes | every gate G-01… in the [implementation plan](../reference/implementation-plan.md#feasibility-gates) and its ADR Status line states pass, fail + fallback or "pending M.." (P3.08) | `docs:check` | `test_docs_check.py` | wired |
 | Doc budget | `AGENTS.md` ≤ 120 lines/10 KB, `CLAUDE.md` ≤ 20 lines, rules ≤ 60 lines, `TODO.md` ≤ 60 KB, `RUNLOG.md` ≤ 40 KB | `docs:check` (`doc_budget.py`, `next_task.py --check-budget`) | `test_doc_budget.py`, `test_next_task.py` | wired |
 | `blueprint:check` (B0–B3) | I-17 frozen blueprint | `blueprint:check` | `test_blueprint_check.py` | wired |
 | INV-LANG | I-01 no Dart/Flutter, no hand-written native code outside Capacitor-generated `ios/`/`android/`, no Rust on the client | `invariants:check` | `test_invariants_check.py` | wired |

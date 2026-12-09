@@ -1,6 +1,6 @@
 # ToWhom architecture
 
-> Last updated: 2026-12-08 — P1.07 · Not auto-loaded by agents; read it before touching a module boundary.
+> Last updated: 2026-12-09 — P3.08 · Not auto-loaded by agents; read it before touching a module boundary.
 > Binding sources: [`AGENTS.md`](AGENTS.md) (invariants), [ADRs](docs/adr/README.md), the frozen
 > [blueprint](docs/blueprint/email-client-blueprint-v2.0.md).
 
@@ -95,20 +95,20 @@ Detail: [client architecture](docs/architecture/client.md), [conventions](docs/d
 
 | ADR | Title | Status |
 |---|---|---|
-| [0001](docs/adr/0001-single-client-codebase.md) | Single client codebase: React/TypeScript, Electron and Capacitor shells | Accepted (decision); evidence pending G-01 |
+| [0001](docs/adr/0001-single-client-codebase.md) | Single client codebase: React/TypeScript, Electron and Capacitor shells | Accepted (decision) — G-01 pass on browser, Electron, Capacitor Android, macOS; iOS pending MV-01, device scroll budget pending MV-07; G-09 signing dry run pass, signed builds pending M07–M09 |
 | [0002](docs/adr/0002-local-store.md) | Local store: SQLite WASM/OPFS, FTS tokenizer, encryption per surface | Accepted — G-02 pass on web, Electron, Android; iOS pending MV-01 |
 | [0003](docs/adr/0003-html-reader-sandbox.md) | HTML reader sandbox, two-pass sanitization, image proxy | Accepted — G-03 pass on Chromium, Firefox, WebKitGTK, Electron; iOS pending MV-01 |
 | [0004](docs/adr/0004-composer-library.md) | Composer library | Accepted — Lexical (G-04 fallback; TipTap failed large-document latency on WebKit); iOS pending MV-01 |
 | [0005](docs/adr/0005-server-side-sync-and-credential-vault.md) | Server-side sync ownership, no body persistence, credential vault | Accepted |
 | [0006](docs/adr/0006-canonical-ids-threading-sync-protocol.md) | Canonical message IDs, threading, draft and sync protocol | Accepted (design) |
 | [0007](docs/adr/0007-postgres-jobs-outbox-leasing.md) | PostgreSQL jobs/outbox, at-least-once consistency, connection-manager leasing | Accepted (design) |
-| [0008](docs/adr/0008-decision-model.md) | Decision model: selection criteria, benchmark corpus, licenses, serving runtime | Accepted (constraints); model choice pending G-06 |
-| [0009](docs/adr/0009-provider-presets-and-auth.md) | Provider presets and authentication methods | Accepted; live evidence pending G-05, G-08 |
+| [0008](docs/adr/0008-decision-model.md) | Decision model: selection criteria, benchmark corpus, licenses, serving runtime | Accepted (constraints) — G-06 zero-shot fail, fallback fine-tune path; model choice pending M15 |
+| [0009](docs/adr/0009-provider-presets-and-auth.md) | Provider presets and authentication methods | Accepted — G-05 pass on Stalwart, live presets pending M05, M06; G-08 Gmail flow pass, usability pending MV-02, Microsoft pending M05 |
 | [0010](docs/adr/0010-tenancy-roles-policy-audit.md) | Tenancy, roles, grants, policy engine, audit | Accepted |
 | [0011](docs/adr/0011-api-contracts-scopes-approvals.md) | API contracts, scopes, event schemas, approval and automation safety | Accepted |
 | [0012](docs/adr/0012-billing-credits-entitlements.md) | Billing, credits and plan entitlements | Accepted (contract); numbers TBD |
-| [0013](docs/adr/0013-self-hosted-push-relay-custom-server.md) | Custom server address and self-hosted push relay | Accepted (custom server); relay pending G-07 |
-| [0014](docs/adr/0014-license-cla-dependency-policy.md) | Project license, CLA, dependency policy | Accepted (owner, 2026-12-03): AGPL-3.0-only; CLA decision pending (G-10 remainder) |
+| [0013](docs/adr/0013-self-hosted-push-relay-custom-server.md) | Custom server address and self-hosted push relay | Accepted (custom server) — G-07 Web Push pass; APNs/FCM pending M07, M08; relay choice pending M17 |
+| [0014](docs/adr/0014-license-cla-dependency-policy.md) | Project license, CLA, dependency policy | Accepted (owner, 2026-12-03): AGPL-3.0-only; G-10 dependency audit pass; contributor agreement pending M04 |
 | [0015](docs/adr/0015-retention-deletion-backup-region.md) | Metadata retention, deletion, backup, data region | Proposed defaults |
 | [0016](docs/adr/0016-project-system.md) | Project system: layered verification, phase workflow, root budget, docs layout | Accepted |
 | [0017](docs/adr/0017-brand-towhom-and-public-repository.md) | Brand "ToWhom" and public repository from day one | Accepted (owner, 2026-12-03); public under AGPL-3.0-only |

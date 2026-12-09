@@ -3,7 +3,7 @@
 """docs_check.py regression test (proof by violation): `python3 test_docs_check.py` (exit 0 = passed).
 
 Builds a tiny fake repo (git-initialised, untracked files count), asserts it is clean, then injects
-one deliberate violation per check (D0–D6), asserts the gate fails with the right code, reverts it
+one deliberate violation per check (D0–D7), asserts the gate fails with the right code, reverts it
 and asserts clean again.
 """
 import json
@@ -86,8 +86,21 @@ I-01 holds.
 | §2 | References | [vision](../product/vision.md) | yes |
 """,
     'docs/adr/README.md': '# ADRs\n- [0001](0001-first.md)\n- [0002](0002-second.md)\n',
-    'docs/adr/0001-first.md': ADR.format(n='0001', title='First'),
-    'docs/adr/0002-second.md': ADR.format(n='0002', title='Second'),
+    'docs/adr/0001-first.md': ADR.format(n='0001', title='First').replace(
+        '- **Status:** Accepted\n', '- **Status:** Accepted — G-01 pass on web; iOS pending MV-01\n'),
+    'docs/adr/0002-second.md': ADR.format(n='0002', title='Second').replace(
+        '- **Status:** Accepted\n', '- **Status:** Accepted — G-02 fail, fallback B adopted; G-03 pending M05\n'),
+    'docs/reference/implementation-plan.md': '# Plan\n\n' + HDR + """
+## Feasibility gates
+
+| Gate | Question | Fallback | Outcome | ADR |
+|---|---|---|---|---|
+| G-01 Shells | One build? | Perf work | **pass** on web; iOS **pending MV-01** | [0001](../adr/0001-first.md) |
+| G-02 Store | WASM? | Plugin | **fail** → fallback B adopted | [0002](../adr/0002-second.md) |
+| G-03 Sign-in | Entra? | Postpone | **pending M05** | [0002](../adr/0002-second.md) |
+
+## Next
+""",
     'docs/development/commands.md': '# Commands\n\n' + HDR + """
 | Command | Layer | What it does |
 |---|---|---|
@@ -172,7 +185,7 @@ VIOLATIONS = [
                                     edit('docs/adr/README.md', '- [0002]', '- [dupe](0002-dupe.md)\n- [0002]'),
                                     edit('ARCHITECTURE.md', '- [ADR-0001]', '- [d](docs/adr/0002-dupe.md)\n- [ADR-0001]')]),
     ('D3', 'title number mismatch', [edit('docs/adr/0002-second.md', '# ADR-0002:', '# ADR-0007:')]),
-    ('D3', 'missing Status line', [edit('docs/adr/0001-first.md', '- **Status:** Accepted\n', '')]),
+    ('D3', 'missing Status line', [edit('docs/adr/0001-first.md', '- **Status:** Accepted — G-01 pass on web; iOS pending MV-01\n', '')]),
     ('D3', 'missing Enforcement heading', [edit('docs/adr/0001-first.md', '## Enforcement', '## Notes')]),
     ('D4', 'script not documented', [pkg_with(**{'verify:task': 'bash v.sh'})]),
     ('D4', 'documented command is not a script', [edit('docs/development/commands.md', '| `npm run next` |',
@@ -183,6 +196,16 @@ VIOLATIONS = [
     ('D6', 'rule with empty paths', [add('.claude/rules/shells.md', '---\npaths: []\n---\n# Shells\n')]),
     ('D6', 'rule not linked from AGENTS.md', [add('.claude/rules/extra.md', '---\npaths:\n  - "x/**"\n---\n# X\n')]),
     ('D6', 'undefined invariant ID', [edit('ARCHITECTURE.md', 'I-01 holds.', 'I-01 and I-99 hold.')]),
+    ('D7', 'gate plan missing', [remove('docs/reference/implementation-plan.md')]),
+    ('D7', 'gate table without Outcome column', [edit('docs/reference/implementation-plan.md', '| Fallback | Outcome | ADR |', '| Fallback | Notes | ADR |')]),
+    ('D7', 'gate without an outcome', [edit('docs/reference/implementation-plan.md', '**pending M05**', '—')]),
+    ('D7', 'pending without an M row', [edit('docs/reference/implementation-plan.md', '**pending M05**', 'pending G-03')]),
+    ('D7', 'fail without a fallback', [edit('docs/reference/implementation-plan.md', '**fail** → fallback B adopted', '**fail**')]),
+    ('D7', 'gate IDs not contiguous', [edit('docs/reference/implementation-plan.md', '| G-02 Store |', '| G-04 Store |')]),
+    ('D7', 'gate row without an ADR link', [edit('docs/reference/implementation-plan.md', '| [0002](../adr/0002-second.md) |\n\n', '| ADR-0002 |\n\n')]),
+    ('D7', 'ADR status does not name its gate', [edit('docs/adr/0002-second.md', 'G-03 pending M05', 'Microsoft pending M05')]),
+    ('D7', 'ADR status pending a gate, not an M row', [edit('docs/adr/0001-first.md',
+                                                              'G-01 pass on web; iOS pending MV-01', 'evidence pending G-01')]),
 ]
 
 
@@ -224,7 +247,7 @@ def main():
         assert r.returncode != 0 and '✗ D1 ' in r.stdout, r.stdout
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
-    print(f'docs_check.py tests passed ({len(VIOLATIONS)} violations caught: D0–D6)')
+    print(f'docs_check.py tests passed ({len(VIOLATIONS)} violations caught: D0–D7)')
 
 
 if __name__ == '__main__':

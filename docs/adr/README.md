@@ -1,6 +1,6 @@
 # Architecture Decision Records
 
-> Last updated: 2026-12-08 — P1.07
+> Last updated: 2026-12-09 — P3.08
 > Source: blueprint §19.3, §0.2 · Owner of: the ADR index and how to add an ADR
 
 An ADR records a binding architectural decision for ToWhom, or a deviation from the frozen
@@ -12,20 +12,20 @@ needs an ADR. The same table (without summaries) appears in [`ARCHITECTURE.md`](
 
 | # | Title | Status | Summary | Pending gate |
 |---|---|---|---|---|
-| 0001 | [Single client codebase: React/TypeScript, Electron and Capacitor shells](0001-single-client-codebase.md) | Accepted (decision); evidence pending G-01 | All feature code once in `apps/client`; shells are config, packaging and thin adapters | G-01 |
+| 0001 | [Single client codebase: React/TypeScript, Electron and Capacitor shells](0001-single-client-codebase.md) | Accepted (decision) — G-01 pass on browser, Electron, Capacitor Android, macOS; iOS pending MV-01, device scroll budget pending MV-07; G-09 signing dry run pass, signed builds pending M07–M09 | All feature code once in `apps/client`; shells are config, packaging and thin adapters | G-01, G-09 |
 | 0002 | [Local store: SQLite WASM/OPFS, FTS tokenizer, encryption per surface](0002-local-store.md) | Accepted — G-02 pass on web, Electron, Android; iOS pending MV-01 | SQLite WASM + FTS5 on OPFS behind `LocalStore`; app-side Turkish/CJK tokenizer; AES-GCM rows + HMAC-hashed contentless FTS; native plugin fallback per failing surface | G-02 |
 | 0003 | [HTML reader sandbox, two-pass sanitization, image proxy](0003-html-reader-sandbox.md) | Accepted — G-03 pass on Chromium, Firefox, WebKitGTK, Electron; iOS pending MV-01 | Server sanitizer + DOMPurify, sandboxed iframe (`allow-same-origin` only) + CSP, bounds before the sanitizer, remote images only via backend proxy | G-03 |
 | 0004 | [Composer library](0004-composer-library.md) | Accepted — Lexical (G-04 fallback; TipTap failed large-document latency on WebKit); iOS pending MV-01 | Lexical core in `apps/client`; quoted history never in the editable document; paste policy before parse; `cid:` inline images; `dir` on every outgoing block | G-04 |
 | 0005 | [Server-side sync ownership, no body persistence, credential vault](0005-server-side-sync-and-credential-vault.md) | Accepted | Backend is the single sync hub; bodies transient; credentials only in the envelope-encrypted vault | — |
 | 0006 | [Canonical message IDs, threading, draft and sync protocol](0006-canonical-ids-threading-sync-protocol.md) | Accepted (design) | Opaque provider IDs, provider-thread-first threading, own monotonic change sequence | — |
 | 0007 | [PostgreSQL jobs/outbox, at-least-once consistency, connection-manager leasing](0007-postgres-jobs-outbox-leasing.md) | Accepted (design) | Transactional outbox and leased jobs in PostgreSQL; fenced account leases | — |
-| 0008 | [Decision model: selection criteria, benchmark corpus, licenses, serving runtime](0008-decision-model.md) | Accepted (constraints); model choice pending G-06 | One small open-weights model on the backend; no LLM, no rule engine | G-06 |
-| 0009 | [Provider presets and authentication methods](0009-provider-presets-and-auth.md) | Accepted; live evidence pending G-05, G-08 | IMAP/SMTP and JMAP only; Gmail app password, Microsoft XOAUTH2 | G-05, G-08 |
+| 0008 | [Decision model: selection criteria, benchmark corpus, licenses, serving runtime](0008-decision-model.md) | Accepted (constraints) — G-06 zero-shot fail, fallback fine-tune path; model choice pending M15 | One small open-weights model on the backend; no LLM, no rule engine | G-06 |
+| 0009 | [Provider presets and authentication methods](0009-provider-presets-and-auth.md) | Accepted — G-05 pass on Stalwart, live presets pending M05, M06; G-08 Gmail flow pass, usability pending MV-02, Microsoft pending M05 | IMAP/SMTP and JMAP only; Gmail app password, Microsoft XOAUTH2 | G-05, G-08 |
 | 0010 | [Tenancy, roles, grants, policy engine, audit](0010-tenancy-roles-policy-audit.md) | Accepted | Organization-aware schema and API from the first migration; personal org = same path | — |
 | 0011 | [API contracts, scopes, event schemas, approval and automation safety](0011-api-contracts-scopes-approvals.md) | Accepted | OpenAPI first; one service layer for UI/REST/MCP; draft-only MVP with per-action approval | — |
 | 0012 | [Billing, credits and plan entitlements](0012-billing-credits-entitlements.md) | Accepted (contract); numbers TBD | Server-side entitlements, append-only credit ledger, free classifier and BYOK | — (numbers in [open items](../reference/open-items.md)) |
-| 0013 | [Custom server address and self-hosted push relay](0013-self-hosted-push-relay-custom-server.md) | Accepted (custom server); relay pending G-07 | Custom address isolates all traffic; mobile push for self-hosted pending relay gate | G-07 |
-| 0014 | [Project license, CLA, dependency policy](0014-license-cla-dependency-policy.md) | Accepted (owner, 2026-12-03): AGPL-3.0-only; CLA decision pending | Whole repository open source under AGPL-3.0-only; no external merge before the contributor agreement decision; permissive/weak-copyleft dependencies only | G-10 (CLA remainder) |
+| 0013 | [Custom server address and self-hosted push relay](0013-self-hosted-push-relay-custom-server.md) | Accepted (custom server) — G-07 Web Push pass; APNs/FCM pending M07, M08; relay choice pending M17 | Custom address isolates all traffic; mobile push for self-hosted pending relay gate | G-07 |
+| 0014 | [Project license, CLA, dependency policy](0014-license-cla-dependency-policy.md) | Accepted (owner, 2026-12-03): AGPL-3.0-only; G-10 dependency audit pass; contributor agreement pending M04 | Whole repository open source under AGPL-3.0-only; no external merge before the contributor agreement decision; permissive/weak-copyleft dependencies only | G-10 (CLA remainder) |
 | 0015 | [Metadata retention, deletion, backup, data region](0015-retention-deletion-backup-region.md) | Proposed defaults | No content persisted; config-driven retention; single EU region proposed | — (owner confirmation) |
 | 0016 | [Project system: layered verification, phase workflow, root budget, docs layout](0016-project-system.md) | Accepted | blueprint-system v3: small root, K1–K4, phase chains; records layout deviations | — |
 | 0017 | [Brand "ToWhom" and public repository from day one](0017-brand-towhom-and-public-repository.md) | Accepted (owner, 2026-12-03) | Name is ToWhom; repository public from day one under AGPL-3.0-only, license fixed before publication | — |
@@ -45,7 +45,7 @@ ADRs `0016` and later were added during project setup or later development.
    ```markdown
    # ADR-NNNN: <Title>
 
-   - **Status:** Proposed | Accepted | Accepted (…); … pending G-xx | Superseded by ADR-NNNN
+   - **Status:** Proposed | Accepted | Accepted (…) — G-xx pass / fail, fallback … / pending Mnn | Superseded by ADR-NNNN
    - **Date:** YYYY-MM-DD
    - **Sources:** blueprint §…, owner decisions D-…
    - **Invariants:** I-..
@@ -59,7 +59,8 @@ ADRs `0016` and later were added during project setup or later development.
 
    `Enforcement` names a gate or test (existing, or the `TODO.md` phase that wires it); an unenforceable
    decision is a wish. An ADR pending a gate adds `### Pending evidence (G-xx)`: question, evidence required,
-   blueprint fallback, result.
+   blueprint fallback, result. A gate ADR's Status line names the gate and states pass, fail + fallback or
+   "pending Mnn"/"pending MV-nn" (an owner or device row in `TODO.md`), never a bare "pending" (`docs:check` D7).
 3. Link the living doc that holds the detail instead of restating it.
 4. Add a row to the index above **and** to the ADR table in [`ARCHITECTURE.md`](../../ARCHITECTURE.md).
 5. Run `npm run docs:check`: it compares the `docs/adr/NNNN-*.md` files with both tables.

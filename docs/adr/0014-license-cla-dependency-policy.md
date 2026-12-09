@@ -1,6 +1,6 @@
 # ADR-0014: Project license, CLA, dependency policy
 
-- **Status:** Accepted (owner, 2026-12-03) — license AGPL-3.0-only; CLA decision pending (remainder of G-10)
+- **Status:** Accepted (owner, 2026-12-03) — license AGPL-3.0-only; G-10 dependency audit pass; contributor agreement pending M04
 - **Date:** 2026-12-03
 - **Sources:** owner decision 2026-12-03; supersedes blueprint D-22, §15.1 (license class, proposed texts,
   terminology rule), the word "source-available" in D-01/§1.1, the §20.2 row "Exact license text" and the

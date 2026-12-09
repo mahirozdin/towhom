@@ -151,7 +151,7 @@ P7–P9 use the chosen crates, model, runtime.
 - [x] **P3.05 — G-10 dependency audit tool.** `tools/license-audit` (npm + cargo) per §15.1 allow/deny list; prove with a deliberate GPL dependency.
 - [x] **P3.06 — G-10 contributor agreement options.** CLA vs DCO vs none under AGPL-3.0-only; consequences for separate commercial licensing; recommendation in ADR-0014 for M04.
 - [ ] ⏸M04 **P3.07 — G-10 apply contributor agreement.** `CLA.md` or DCO check, CONTRIBUTING update, G-10 verdict in ADR-0014.
-- [ ] **P3.08 — Feasibility exit.** All G-01…G-10 ADRs carry pass, fail + fallback or "pending M.."; gate table in `docs/reference/implementation-plan.md` updated.
+- [x] **P3.08 — Feasibility exit.** All G-01…G-10 ADRs carry pass, fail + fallback or "pending M.."; gate table in `docs/reference/implementation-plan.md` updated.
 
 ### Kabul kriterleri
 - Blueprint P0 exit gate: ADRs with pass/fail evidence, no hidden blocker; each fallback is an ADR decision.

@@ -1,6 +1,6 @@
 # ADR-0009: Provider presets and authentication methods
 
-- **Status:** Accepted; live evidence pending G-05, G-08
+- **Status:** Accepted — G-05 pass on Stalwart, live presets pending M05, M06; G-08 Gmail flow pass, usability pending MV-02, Microsoft pending M05
 - **Date:** 2026-12-03
 - **Sources:** blueprint §7.2–7.4, §7.5, §7.6, §9.3, §14.4, §19.1, §20.2, §20.3; owner decisions D-12, D-13, D-14, D-15, D-24
 - **Invariants:** I-04, I-10

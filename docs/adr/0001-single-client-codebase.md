@@ -1,6 +1,6 @@
 # ADR-0001: Single client codebase: React/TypeScript, Electron and Capacitor shells
 
-- **Status:** Accepted (decision); evidence pending G-01
+- **Status:** Accepted (decision) — G-01 pass on browser, Electron, Capacitor Android, macOS; iOS pending MV-01, device scroll budget pending MV-07; G-09 signing dry run pass, signed builds pending M07–M09
 - **Date:** 2026-12-03
 - **Sources:** blueprint §6, §1.1, §1.3, §5.4, §0.3, §19.1, §20.2, §20.3; owner decisions D-06, D-07, D-09, D-10
 - **Invariants:** I-01, I-02

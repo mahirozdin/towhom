@@ -1,6 +1,6 @@
 # ADR-0013: Custom server address and self-hosted push relay
 
-- **Status:** Accepted (custom server); relay pending G-07
+- **Status:** Accepted (custom server) — G-07 Web Push pass; APNs/FCM pending M07, M08; relay choice pending M17
 - **Date:** 2026-12-03 · evidence updated 2026-12-08 (P2.09)
 - **Sources:** blueprint §15.3, §6.6, §3.2, §6.3, §6.4, §5.1, §19.1 (G-07), §20.2, §19.3 (ADR-013); owner decisions D-05, D-08
 - **Invariants:** I-12, I-03
