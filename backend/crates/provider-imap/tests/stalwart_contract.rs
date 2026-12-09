@@ -102,8 +102,46 @@ fn docker(args: &[&str]) -> String {
 
 impl Stalwart {
     /// The loopback host port mapped to `container_port` (it changes on every restart).
+    /// A container that is not running has no published port; then the failure names its state and Stalwart's
+    /// last log lines (e.g. `Startup failed: … No space left on device`) instead of Docker's bare "no public port".
     fn port(&self, container_port: u16) -> u16 {
-        let out = docker(&["port", &self.id, &format!("{container_port}/tcp")]);
+        let out = Command::new("docker")
+            .args(["port", &self.id, &format!("{container_port}/tcp")])
+            .output()
+            .unwrap_or_else(|e| panic!("docker is required for the Stalwart contract suite: {e}"));
+        if !out.status.success() {
+            let state = docker(&[
+                "inspect",
+                "-f",
+                "{{.State.Status}} {{.State.ExitCode}}",
+                &self.id,
+            ]);
+            let (status, code) = state.split_once(' ').unwrap_or((&state, "?"));
+            if status != "running" {
+                let logs = Command::new("docker")
+                    .args(["logs", "--tail", "20", &self.id])
+                    .output()
+                    .map(|l| {
+                        format!(
+                            "{}{}",
+                            String::from_utf8_lossy(&l.stdout),
+                            String::from_utf8_lossy(&l.stderr)
+                        )
+                    })
+                    .unwrap_or_default();
+                panic!(
+                    "Stalwart container {} is not running (status {status}, exit code {code}); \
+                     a full Docker disk is a known cause. Last log lines:\n{}",
+                    self.id,
+                    logs.trim()
+                );
+            }
+            panic!(
+                "docker port {container_port}/tcp: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
+        }
+        let out = String::from_utf8_lossy(&out.stdout).trim().to_owned();
         out.lines()
             .find_map(|l| l.strip_prefix("127.0.0.1:"))
             .and_then(|p| p.trim().parse().ok())
@@ -1121,4 +1159,42 @@ async fn stalwart_smtp_submission() {
     assert_eq!(wait_for(&mut alice, &inbox, &id2, 1).await.len(), 1);
     alice.logout().await;
     bob.logout().await;
+}
+
+/// P7 review r2: when Stalwart dies at startup (K2 hit `Failed to open database: … No space left on device`),
+/// the port lookup used to fail with Docker's bare "no public port '8080/tcp' published", which hid the cause.
+/// The failure must name the container state and carry Stalwart's own last log lines.
+#[test]
+fn stalwart_exit_is_reported_with_state_and_log() {
+    let id = docker(&[
+        "run",
+        "-d",
+        "--label",
+        "t3.project=towhom",
+        "--label",
+        "towhom.purpose=imap-contract",
+        "-p",
+        "127.0.0.1::8080",
+        "--entrypoint",
+        "/bin/sh",
+        IMAGE,
+        "-c",
+        "echo 'Startup failed: synthetic disk full' >&2; exit 1",
+    ]);
+    let server = Stalwart {
+        id,
+        admin_auth: String::new(),
+        user_password: String::new(),
+    };
+    docker(&["wait", &server.id]);
+    let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| server.port(8080)))
+        .expect_err("an exited container has no port");
+    let msg = panic
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| panic.downcast_ref::<&str>().map(|s| (*s).to_owned()))
+        .unwrap_or_default();
+    assert!(msg.contains("is not running"), "{msg}");
+    assert!(msg.contains("status exited, exit code 1"), "{msg}");
+    assert!(msg.contains("Startup failed: synthetic disk full"), "{msg}");
 }
