@@ -1,5 +1,41 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! `provider-imap`: IMAP/SMTP protocol adapter (I-04: IMAP/SMTP and JMAP only).
 //!
-//! Module boundary from blueprint §5.5 / §18.1 (docs/architecture/overview.md). Workspace skeleton
-//! (P4.03): no behavior yet.
+//! Module boundary from blueprint §5.5 / §18.1 (docs/architecture/overview.md). P7.05 (blueprint §7.5,
+//! ADR-0006, `.claude/rules/sync-send.md`) adds the connection and identity layer:
+//!
+//! * **Connect** ([`ImapSession::connect`]): the user-supplied host goes through the SSRF guard (`egress`,
+//!   P7.04) and the socket opens only to the pinned addresses. TLS only — implicit TLS (993) or STARTTLS —
+//!   with certificate and name verification; [`Security`] has no plaintext variant. In STARTTLS mode a
+//!   server that does not offer it, refuses it, injects bytes after its `OK` or greets with a plaintext
+//!   `PREAUTH` is refused before any credential is written.
+//! * **CAPABILITY** ([`ImapCapabilities`]): read over TLS (pre-TLS capabilities are discarded), re-read after
+//!   login, mapped to the domain capability model. IMAP4rev1 and IMAP4rev2 servers are accepted.
+//! * **Special-use LIST** ([`ImapSession::list_mailboxes`]): `LIST … RETURN (SPECIAL-USE)` (RFC 6154/5258),
+//!   Gmail's `XLIST`, or plain `LIST` on legacy servers; mUTF-7 names are decoded for display only.
+//! * **IDs** ([`ImapSession::examine`], [`ImapSession::fetch_keys`]): `EXAMINE` (read-only, I-07) gives the
+//!   UIDVALIDITY; `UID FETCH (UID)` gives `(account, folder, UIDVALIDITY, UID)` keys, plus `X-GM-MSGID` when
+//!   the server has `X-GM-EXT-1`. Sequence numbers are never kept.
+//!
+//! Responses are framed with size bounds and every command has a deadline ([`Limits`]). Errors are typed
+//! codes without server text, hosts or credentials ([`ImapError`]); `Debug` of credentials and mailbox names
+//! is redacted. Delta sync and IDLE (P7.06), mutations and search (P7.07) and SMTP (P7.08) build on this.
+
+pub mod capability;
+pub mod error;
+pub mod mailbox;
+mod parse;
+pub mod session;
+pub mod tls;
+mod wire;
+
+pub use capability::ImapCapabilities;
+pub use error::{ImapError, Result};
+pub use mailbox::{Mailbox, MailboxName, MailboxState, SpecialUse};
+pub use parse::decode_mutf7;
+pub use session::{Credentials, ImapServer, ImapSession, Security, UidRange};
+pub use tls::TlsTrust;
+pub use wire::Limits;
+
+/// The certificate type [`TlsTrust`] takes (re-exported so callers need no direct rustls dependency).
+pub use rustls::pki_types::CertificateDer;

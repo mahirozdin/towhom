@@ -64,5 +64,12 @@ Compiled into the backend (backend/, full list in backend/Cargo.lock):
   hashbrown 0.15.5   MIT OR Apache-2.0, Copyright Amanieu d'Antras
   foldhash 0.1.5     Zlib, Copyright (c) 2024 Orson Peters
   whatlang 0.18.0    MIT, Copyright (c) Serhii Potapov
+  rustls 0.23.46     Apache-2.0 OR ISC OR MIT, Copyright (c) Joseph Birr-Pixton and rustls contributors
+  rustls-webpki 0.103.17 ISC, Copyright 2015 Brian Smith; Copyright rustls contributors
+  rustls-pki-types 1.16.0, tokio-rustls 0.26.6
+                     MIT OR Apache-2.0, Copyright the rustls and tokio-rustls contributors
+  webpki-roots 1.0.12 CDLA-Permissive-2.0 (Mozilla root store data via the CCADB), Copyright rustls contributors
+  untrusted 0.9.0    ISC, Copyright 2015-2016 Brian Smith
+  subtle 2.6.1       BSD-3-Clause, Copyright (c) 2016-2017 Isis Agora Lovecruft, Henry de Valence
 Build and test tools (not distributed) are listed in apps/client/package.json and
 pnpm-lock.yaml; licensing policy: docs/self-hosting/licensing.md.

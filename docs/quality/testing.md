@@ -1,6 +1,6 @@
 # Testing strategy
 
-> Last updated: 2026-12-09 — P7.02
+> Last updated: 2026-12-09 — P7.05
 > Source: blueprint §17.1 · Owner of: the test pyramid, test suites and fixtures every part of ToWhom must have
 
 End-to-end acceptance scenarios E01…E20 live in the [acceptance matrix](acceptance-matrix.md). Shared suites
@@ -88,6 +88,14 @@ never passes silently. Every test gets its own new database.
 - Cases: UIDVALIDITY change, QRESYNC and legacy servers, IDLE disconnects, Gmail labels and All Mail,
   `cannotCalculateChanges`, ambiguous SMTP `DATA`, throttling, admin-disabled IMAP/SMTP.
 - Tests never send unsolicited mail.
+- **IMAP part (P7.05):** [`backend/crates/provider-imap/tests/stalwart_contract.rs`](../../backend/crates/provider-imap/tests/stalwart_contract.rs)
+  starts a throwaway `stalwartlabs/stalwart:v1.2.4` container on loopback (random host ports, label
+  `t3.project=towhom`, removed on drop), provisions it through Stalwart's registry API with a synthetic account,
+  a STARTTLS listener and a certificate generated for the run, and checks IMAPS + STARTTLS, CAPABILITY,
+  special-use LIST, `APPENDUID` = fetched keys and the UIDVALIDITY epoch after DELETE + CREATE, wrong password,
+  untrusted certificate, no plaintext fallback and egress denial (≈ 10 s). Cargo integration tests live in their
+  crate, so this suite runs with `cargo test -p provider-imap` (K1 for the crate, K2 workspace) instead of a
+  root `tests/provider-contracts/` runner. It needs Docker and fails without it — never a silent pass.
 
 <sub>Blueprint §17.1</sub>
 

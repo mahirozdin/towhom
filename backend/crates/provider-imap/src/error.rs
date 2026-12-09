@@ -1,0 +1,138 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! Typed IMAP failures. They carry no server text, host, mailbox name or credential (logs, I-06/I-10): a
+//! server's free-form text can echo user data, so only stable codes leave this crate.
+
+use std::fmt;
+
+use egress::EgressError;
+use provider_core::{ProviderError, ProviderErrorKind};
+
+/// Adapter result.
+pub type Result<T> = std::result::Result<T, ImapError>;
+
+/// Why an IMAP operation failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ImapError {
+    /// The SSRF guard refused or could not reach the host (P7.04).
+    Egress(EgressError),
+    /// The TLS handshake failed (untrusted or mismatched certificate, no common protocol, a plaintext
+    /// server on an implicit-TLS port). Never followed by a plaintext attempt.
+    TlsHandshake,
+    /// STARTTLS mode, but the server does not advertise `STARTTLS`: the connection is closed before any
+    /// credential is sent (no plaintext fallback).
+    StartTlsUnavailable,
+    /// The server answered `STARTTLS` with something other than a tagged `OK`.
+    StartTlsRefused,
+    /// Bytes arrived after the `STARTTLS` `OK` before the handshake (response injection, CVE-2011-0411 class).
+    StartTlsInjection,
+    /// A plaintext `PREAUTH` greeting: the session would be authenticated without TLS.
+    PlaintextPreauth,
+    /// The server greeted with `BYE` or closed the connection.
+    ConnectionClosed,
+    /// Reading or writing the socket failed.
+    Io,
+    /// No answer within the deadline.
+    Timeout,
+    /// A response line or literal exceeded its bound.
+    ResponseTooLarge,
+    /// The server sent something that is not valid IMAP.
+    Protocol,
+    /// The server is neither IMAP4rev1 nor IMAP4rev2.
+    NotImap4,
+    /// No usable login mechanism (`LOGINDISABLED` and no `AUTH=PLAIN`).
+    NoLoginMechanism,
+    /// Credentials rejected (`NO` to LOGIN/AUTHENTICATE, `[AUTHENTICATIONFAILED]`).
+    AuthenticationFailed,
+    /// The account may not use IMAP (`[CONTACTADMIN]`, `[NOPERM]`, `[PRIVACYREQUIRED]`, admin-disabled IMAP).
+    PermissionDenied,
+    /// The server is throttling (`[LIMIT]`, `[INUSE]`, `[UNAVAILABLE]`).
+    Throttled,
+    /// The mailbox does not exist (`[NONEXISTENT]`).
+    NoSuchMailbox,
+    /// A command got `NO` for another reason.
+    CommandRefused,
+    /// A command got `BAD` (a client bug or a server that does not speak the extension).
+    CommandRejected,
+    /// The command needs a capability the server does not advertise.
+    Unsupported,
+}
+
+impl ImapError {
+    /// Stable code for logs and API errors.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Egress(e) => e.code(),
+            Self::TlsHandshake => "imap_tls_handshake",
+            Self::StartTlsUnavailable => "imap_starttls_unavailable",
+            Self::StartTlsRefused => "imap_starttls_refused",
+            Self::StartTlsInjection => "imap_starttls_injection",
+            Self::PlaintextPreauth => "imap_plaintext_preauth",
+            Self::ConnectionClosed => "imap_connection_closed",
+            Self::Io => "imap_io",
+            Self::Timeout => "imap_timeout",
+            Self::ResponseTooLarge => "imap_response_too_large",
+            Self::Protocol => "imap_protocol",
+            Self::NotImap4 => "imap_not_imap4",
+            Self::NoLoginMechanism => "imap_no_login_mechanism",
+            Self::AuthenticationFailed => "imap_authentication_failed",
+            Self::PermissionDenied => "imap_permission_denied",
+            Self::Throttled => "imap_throttled",
+            Self::NoSuchMailbox => "imap_no_such_mailbox",
+            Self::CommandRefused => "imap_command_refused",
+            Self::CommandRejected => "imap_command_rejected",
+            Self::Unsupported => "imap_unsupported",
+        }
+    }
+
+    /// The §7.1 taxonomy kind (one recovery policy each, ADR-0006).
+    pub fn kind(&self) -> ProviderErrorKind {
+        match self {
+            Self::Egress(e) => match e {
+                EgressError::DnsFailed
+                | EgressError::DnsTimeout
+                | EgressError::ConnectFailed
+                | EgressError::NoAddress => ProviderErrorKind::Transient,
+                _ => ProviderErrorKind::Permanent,
+            },
+            // A certificate or TLS-offer problem needs a person (fix the server or the settings); retrying
+            // cannot help and falling back to plaintext is never allowed.
+            Self::TlsHandshake
+            | Self::StartTlsUnavailable
+            | Self::StartTlsRefused
+            | Self::StartTlsInjection
+            | Self::PlaintextPreauth
+            | Self::NoLoginMechanism => ProviderErrorKind::Permanent,
+            Self::ConnectionClosed
+            | Self::Io
+            | Self::Timeout
+            | Self::Protocol
+            | Self::ResponseTooLarge => ProviderErrorKind::Transient,
+            Self::NotImap4 | Self::Unsupported => ProviderErrorKind::Unsupported,
+            Self::AuthenticationFailed => ProviderErrorKind::Unauthorized,
+            Self::PermissionDenied => ProviderErrorKind::PermissionDenied,
+            Self::Throttled => ProviderErrorKind::RateLimited,
+            Self::NoSuchMailbox => ProviderErrorKind::NotFound,
+            Self::CommandRefused | Self::CommandRejected => ProviderErrorKind::Permanent,
+        }
+    }
+}
+
+impl fmt::Display for ImapError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.code())
+    }
+}
+
+impl std::error::Error for ImapError {}
+
+impl From<EgressError> for ImapError {
+    fn from(e: EgressError) -> Self {
+        Self::Egress(e)
+    }
+}
+
+impl From<ImapError> for ProviderError {
+    fn from(e: ImapError) -> Self {
+        ProviderError::new(e.kind())
+    }
+}

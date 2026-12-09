@@ -1,6 +1,6 @@
 # Provider integrations (IMAP/SMTP and JMAP)
 
-> Last updated: 2026-12-09 — P7.02
+> Last updated: 2026-12-09 — P7.05
 > Source: blueprint §7.1–§7.6 · Owner of: the canonical `ProviderAdapter` contract, provider presets, provider authentication reality, the Google Workspace path, and the IMAP + SMTP and JMAP adapters, and MIME parse/canonicalization, the server HTML pass and text extraction.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model](data-model.md) · [threat model](../security/threat-model.md)
@@ -143,6 +143,39 @@ Crate: `provider-imap` · ADR: [ADR-0006](../adr/0006-canonical-ids-threading-sy
 - Drafts are persisted with IMAP `APPEND` to the Drafts folder so scheduled send can work while devices are off ([sending, scheduled send, snooze](sync.md)).
 - Search fallback via IMAP `SEARCH` / Gmail `X-GM-RAW` where available.
 - SSRF and egress control on every user-supplied host ([threat model](../security/threat-model.md)).
+
+**Connect and identity (P7.05, [`backend/crates/provider-imap`](../../backend/crates/provider-imap/src/lib.rs)):**
+
+- **Connect:** the host goes through the `egress` guard (resolve, check every answer, connect only to the
+  pinned addresses); TLS is rustls 0.23 (`ring`, TLS 1.3 + 1.2) with name verification against the user's host,
+  trust = Mozilla roots (`webpki-roots`) or an operator-supplied CA (`TlsTrust`). `Security` is implicit TLS or
+  STARTTLS, with no plaintext variant. STARTTLS is refused — before any credential is written — when the server
+  does not offer it, answers anything but a tagged `OK`, sends bytes after that `OK` (response injection) or
+  greets with a plaintext `PREAUTH`. A failed handshake is final (`imap_tls_handshake`, never a plaintext retry).
+- **CAPABILITY:** read over TLS only (pre-TLS capabilities are discarded), re-read after login; IMAP4rev1 and
+  IMAP4rev2 are accepted, anything else is `unsupported`. Mapping to the domain model: `X-GM-EXT-1` → label
+  model, native thread ids, archive = remove Inbox label; `QRESYNC`/`CONDSTORE` → delta; `IDLE` → push;
+  `MOVE`, `UIDPLUS`, `APPENDLIMIT`; auth methods from the pre-login set (`AUTH=XOAUTH2`/`OAUTHBEARER` →
+  OAuth 2.0). Login is `LOGIN`, or `AUTHENTICATE PLAIN` (SASL-IR when offered) under `LOGINDISABLED`.
+- **Special-use LIST:** `LIST "" "*" RETURN (SPECIAL-USE)` when SPECIAL-USE and LIST-EXTENDED (or IMAP4rev2)
+  are advertised, Gmail's `XLIST` when only that exists, plain `LIST` on legacy servers (attributes still
+  honored). Names stay as the server spells them for commands; mUTF-7 is decoded for display only;
+  `\Noselect`/`\NonExistent` entries are not selectable.
+- **IDs:** `EXAMINE` (read-only, I-07) gives UIDVALIDITY (missing or 0 → protocol error); `UID FETCH <set>
+  (UID [X-GM-MSGID])` gives `domain::provider::ImapKey` = `(account, folder, UIDVALIDITY, UID)` plus
+  `X-GM-MSGID` on Gmail. Sequence numbers are never kept, FETCH lines without a UID (unsolicited flag updates)
+  are skipped, UID 0 is a protocol error, and UIDs outside the requested range are dropped (the `n:*` rule
+  returns the newest message even when its UID is below `n`). Re-creating a mailbox restarts UIDs under a new
+  UIDVALIDITY, so old keys become stale (`ImapKey::is_stale`) and never collide (asserted on Stalwart).
+- **Bounds and errors:** responses are framed with literals and bounded (`Limits`: 1 MiB per response,
+  100,000 untagged lines per command, 30 s connect, 60 s per command — engineering defaults). `ImapError` codes
+  carry no server text, host, mailbox name or credential; each maps to one §7.1 kind (`[AUTHENTICATIONFAILED]`
+  → unauthorized, `[CONTACTADMIN]`/`[NOPERM]` → permission denied, `[LIMIT]`/`[INUSE]`/`[UNAVAILABLE]` → rate
+  limited, `[NONEXISTENT]` → not found, I/O and timeouts → transient, TLS/STARTTLS problems → permanent).
+- **Tests:** `cargo test -p provider-imap` — unit tests (grammar, mUTF-7, framing, encoding), scripted TLS
+  servers (`tests/scripted.rs`: legacy IMAP4rev1, Gmail, every STARTTLS/TLS refusal, egress denial, failure
+  mapping, bounds) and the Stalwart contract suite ([provider contract tests](../quality/testing.md#provider-contract-tests)).
+  `APPEND` exists for the contract suite and drafts; delta/IDLE, mutations and SMTP follow in P7.06–P7.08.
 
 <sub>Blueprint §7.5</sub>
 
