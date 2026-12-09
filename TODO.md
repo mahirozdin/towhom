@@ -470,7 +470,7 @@ P11 surfaces Important and boxes.
 - [x] **P11.03 — Reader (UX-03).** UX-03 criteria: thread, real sender + Reply-To, DOMPurify in sandboxed iframe + CSP, headers/source, collapsed quotes. Kritik yol.
 - [x] **P11.04 — Remote content, links, unsubscribe.** Images on action via backend proxy; links in system browser; RFC 8058 one-click only, never for suspected spam. Kritik yol.
 - [x] **P11.05 — Reader corpus gate.** Golden-corpus visual regression on three engines + Electron and sandbox-escape tests (`tests/html-corpus`) in K2. Kritik yol.
-- [ ] **P11.06 — Optimistic actions.** Archive/delete/move/star/read ≤50 ms feedback, undo, batch partial success, mark-read preference, cache-first open; e2e.
+- [x] **P11.06 — Optimistic actions.** Archive/delete/move/star/read ≤50 ms feedback, undo, batch partial success, mark-read preference, cache-first open; e2e.
 - [ ] **P11.07 — Search (UX-05).** Local FTS5 + filters, local-first + coverage indicator, `POST /v1/search` fallback; Turkish casing/diacritics + CJK tests (E12).
 - [ ] **P11.08 — Attachments and contacts (UX-11).** Attachment explorer + correspondent history from metadata; sandboxed preview, no executable auto-open.
 - [ ] **P11.09 — Offline scope and sync health (UX-13).** Per-mailbox scope (§6.4 defaults), quota/eviction notice; offline, last sync, pending, outage, retry.

@@ -115,6 +115,18 @@ The mobile shell choice (Capacitor) and the local store on mobile web views rema
   counts on the optimistic projection, `sortFolders`) and the `all` view of `listInbox` (every provider-inbox message).
   Read-only: selecting a view or folder never writes provider state (I-07). The app shell does not mount the workspace
   yet (it still shows the per-account `MailScreen` until a session exists, P6.11).
+- **Optimistic actions (P11.06):** `MailWorkspace` with `actions` on (`src/features/mail/mailActions.ts` logic,
+  `MailActions.tsx` action bar, notice and mark-read setting): a selection checkbox per row (`InboxList` `selection`)
+  and an action bar on the selection or the open message — Archive, Delete (to the provider Trash), Star, Read/Unread,
+  Move (folders of the targets' mailbox only). An optimistic layer over the pager hides the rows or flips the flags in the
+  same event (the reader closes and the notice appears in a transition), then `runBatch` commits per mailbox in chunks
+  of ≤ 100 (`MAX_ACTION_MESSAGES`) through `enqueueAction`; a chunk the store refuses is retried message by message, so
+  the notice names exactly how many did not change and why (gone, other mailbox, not saved). The layer entries go once
+  the pager re-read the store's projection. Undo goes through `undoAction` ([sync](sync.md#client-outbox-p605)). The
+  mark-read preference (`mail.markRead` setting: at once — default, after 3 s, never) applies on open; bodies open
+  cache-first (P6.07). `onQueued` lets the mail runtime flush. Proof: `apps/client/tests/mail-actions.test.ts`,
+  `apps/client/e2e/actions.spec.ts` (≤ 50 ms from click to DOM change measured in the page; best of at most three
+  attempts, an over-budget attempt is undone first, so a stalled runner thread does not fail the gate).
 - Electron: `contextIsolation` on, `sandbox` on, `nodeIntegration` off, strict IPC allowlist, no remote code, navigation locked to the app origin.
   **Implementation (P6.08):** [`apps/shell-electron`](../../apps/shell-electron/README.md) — `policy.cjs` (window
   flags incl. no Node in workers/subframes and no `<webview>`; the client build served from its directory through the

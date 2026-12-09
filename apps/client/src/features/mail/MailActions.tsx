@@ -1,0 +1,128 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Action bar, result/undo notice and mark-read preference of the mail workspace (P11.06; logic in mailActions.ts).
+import { useEffect, useRef } from 'react';
+import { useT } from '../../i18n/I18nProvider';
+import type { StoredMessage } from '../../store/localStore';
+import type { MailboxFolder } from '../../store/mailboxes';
+import {
+  type ActionRequest, type BatchResult, MARK_READ_PREFERENCES, type MarkReadPreference, actionLabel, doneCount, failedCount,
+} from './mailActions';
+
+export interface ActionBarProps {
+  /** The messages the bar acts on (the selection, or the open message). */
+  targets: readonly StoredMessage[];
+  /** Provider folders of the active mailboxes (the move menu lists those of the targets' mailbox). */
+  folders: readonly MailboxFolder[];
+  /** Shown as "Selected: n" with a clear button when the bar acts on a selection. */
+  selection?: { onClear(): void };
+  onAction(request: ActionRequest): void;
+}
+
+export function ActionBar({ targets, folders, selection, onAction }: ActionBarProps) {
+  const t = useT();
+  if (targets.length === 0) return null;
+  const accounts = new Set(targets.map((m) => m.accountId));
+  const single = accounts.size === 1 ? [...accounts][0] : undefined;
+  const allSeen = targets.every((m) => m.flags.seen);
+  const allFlagged = targets.every((m) => m.flags.flagged);
+  const moveTo = single === undefined ? [] : folders.filter((f) => f.accountId === single
+    && !targets.every((m) => m.folderIds.length === 1 && m.folderIds[0] === f.folderId));
+  return (
+    <div className="mail-actions" role="toolbar" aria-label={t('mail.actions.toolbar')} data-targets={targets.length}>
+      {selection ? (
+        <>
+          <span className="mail-actions-count" data-count="selected">{t('mail.actions.selected', { count: targets.length })}</span>
+          <button type="button" data-action="clear-selection" onClick={selection.onClear}>{t('mail.actions.clear')}</button>
+        </>
+      ) : null}
+      <button type="button" data-action="archive" onClick={() => onAction({ kind: 'archive' })}>{t('mail.actions.archive')}</button>
+      <button type="button" data-action="trash" onClick={() => onAction({ kind: 'trash' })}>{t('mail.actions.trash')}</button>
+      <button type="button" data-action={allFlagged ? 'unstar' : 'star'} aria-pressed={allFlagged}
+        onClick={() => onAction({ kind: 'set_flagged', value: !allFlagged })}>
+        {allFlagged ? t('mail.actions.unstar') : t('mail.actions.star')}
+      </button>
+      <button type="button" data-action={allSeen ? 'unread' : 'read'}
+        onClick={() => onAction({ kind: 'set_read', value: !allSeen })}>
+        {allSeen ? t('mail.actions.unread') : t('mail.actions.read')}
+      </button>
+      {single !== undefined && moveTo.length > 0 ? (
+        <label className="mail-actions-move">
+          <span>{t('mail.actions.move')}</span>
+          <select data-action="move" value="" onChange={(e) => {
+            const target = e.currentTarget.value;
+            if (target !== '') onAction({ kind: 'move', targetFolderId: target, targetAccountId: single });
+          }}>
+            <option value="">{t('mail.actions.moveChoose')}</option>
+            {moveTo.map((f) => <option key={f.folderId} value={f.folderId}>{f.name}</option>)}
+          </select>
+        </label>
+      ) : null}
+    </div>
+  );
+}
+
+/** The last action's notice: what changed, what did not (partial success), and Undo. */
+export type ActionNotice =
+  | { phase: 'saving'; request: ActionRequest; total: number }
+  | { phase: 'done'; result: BatchResult }
+  | { phase: 'undoing'; result: BatchResult }
+  | { phase: 'undone'; result: BatchResult };
+
+export interface ActionNoticeProps {
+  notice: ActionNotice;
+  onUndo(): void;
+  onDismiss(): void;
+  /** The notice closes itself after this long once settled (default 10 s; 0 = stays). */
+  closeAfterMs?: number;
+}
+
+export function ActionNoticeBar({ notice, onUndo, onDismiss, closeAfterMs = 10_000 }: ActionNoticeProps) {
+  const t = useT();
+  const close = useRef(onDismiss);
+  useEffect(() => {
+    close.current = onDismiss;
+  });
+  const settled = notice.phase === 'done' || notice.phase === 'undone';
+  useEffect(() => {
+    if (!settled || closeAfterMs <= 0) return undefined;
+    const h = setTimeout(() => close.current(), closeAfterMs);
+    return () => clearTimeout(h);
+  }, [settled, closeAfterMs, notice]);
+  const request = notice.phase === 'saving' ? notice.request : notice.result.request;
+  const label = t(`mail.actions.result.${actionLabel(request)}`);
+  let text: string;
+  if (notice.phase === 'saving') text = t('mail.actions.summary', { label, count: notice.total });
+  else if (notice.phase === 'undoing') text = t('mail.actions.undoing');
+  else if (notice.phase === 'undone') text = t('mail.actions.undone');
+  else {
+    const r = notice.result;
+    const failed = failedCount(r);
+    text = failed === 0 ? t('mail.actions.summary', { label, count: doneCount(r) })
+      : t('mail.actions.partial', {
+        label, done: doneCount(r), total: r.total, failed,
+        reason: t(`mail.actions.reason.${r.failed[0]?.reason ?? 'error'}`),
+      });
+  }
+  const partial = notice.phase === 'done' && failedCount(notice.result) > 0;
+  const canUndo = notice.phase === 'done' && notice.result.queued.length > 0;
+  return (
+    <div className="mail-notice" data-notice={notice.phase} data-partial={partial}>
+      <p role="status" className="mail-notice-text">{text}</p>
+      {canUndo ? <button type="button" data-action="undo" onClick={onUndo}>{t('mail.actions.undo')}</button> : null}
+      <button type="button" data-action="dismiss-notice" onClick={onDismiss}>{t('mail.actions.dismiss')}</button>
+    </div>
+  );
+}
+
+export function MarkReadSetting({ value, onChange }: { value: MarkReadPreference; onChange(v: MarkReadPreference): void }) {
+  const t = useT();
+  return (
+    <label className="mark-read-setting">
+      <span>{t('mail.markRead.label')}</span>
+      <select id="mark-read-preference" value={value}
+        onChange={(e) => onChange(MARK_READ_PREFERENCES.find((p) => p === e.currentTarget.value) ?? value)}>
+        {MARK_READ_PREFERENCES.map((p) => <option key={p} value={p}>{t(`mail.markRead.${p}`)}</option>)}
+      </select>
+    </label>
+  );
+}

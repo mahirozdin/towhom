@@ -110,6 +110,25 @@ const rules: [string, string[]][] = [
   ['.reader-headers', ['font-size: var(--font-size-xs);', 'max-block-size: 40vh;', 'overflow: auto;', 'overflow-wrap: anywhere;']],
   ['.reader-header', ['display: grid;', 'grid-template-columns: minmax(6rem, max-content) minmax(0, 1fr);', 'column-gap: var(--space-2);']],
   ['.reader-header dd', ['margin: 0;']],
+  // P11.06 optimistic actions: selection, action bar, result/undo notice, mark-read preference.
+  ['.inbox-select', ['flex: 0 0 auto;', 'margin-inline: var(--space-2) 0;', 'min-inline-size: 1.25rem;', 'min-block-size: 1.25rem;']],
+  ['.inbox-star', ['grid-column: 3;', 'grid-row: 2;', 'font-size: var(--font-size-xs);', 'color: var(--color-accent-text);']],
+  ['.inbox-row[data-flagged="true"] .inbox-subject', ['grid-column: 1 / 3;']],
+  ['.mail-actions', [
+    'display: flex;', 'flex-wrap: wrap;', 'align-items: center;', 'gap: var(--space-2);', 'padding-block: var(--space-2);',
+    'padding-inline: var(--density-row-padding-x);', 'border-block-end: 1px solid var(--color-border);',
+  ]],
+  ['.mail-actions-count', ['font-size: var(--font-size-sm);', 'font-weight: var(--font-weight-semibold);']],
+  ['.mail-actions-move, .mark-read-setting', ['display: inline-flex;', 'flex-wrap: wrap;', 'align-items: center;', 'gap: var(--space-1);']],
+  ['.mark-read-setting', ['padding: var(--space-2) var(--density-row-padding-x);', 'font-size: var(--font-size-sm);']],
+  ['.mail-notice', [
+    'position: fixed;', 'inset-block-end: var(--space-3);', 'inset-inline: 0;', 'margin-inline: auto;', 'inline-size: fit-content;',
+    'display: flex;', 'flex-wrap: wrap;', 'align-items: center;', 'gap: var(--space-2);', 'max-inline-size: min(36rem, calc(100vw - 2rem));',
+    'padding: var(--space-2) var(--space-3);', 'border: 1px solid var(--color-border);', 'border-radius: var(--radius-md);',
+    'background: var(--color-surface-raised);', 'color: var(--color-text);', 'z-index: 10;',
+  ]],
+  ['.mail-notice-text', ['margin: 0;', 'font-size: var(--font-size-sm);']],
+  ['.mail-notice button', ['font: inherit;', 'color: inherit;', 'min-block-size: var(--density-control);', 'cursor: pointer;']],
 ];
 
 export function buildLayoutStylesheet(): string {

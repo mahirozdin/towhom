@@ -91,6 +91,16 @@ bounded text and the **source** escaped in the sandboxed frame; both report when
 keeps body text only). Body, headers and source arrive with the backend body stream (TODO P8.15); attachments are
 UX-11 (P11.08).
 
+**Mail actions in code (P11.06):** the workspace action bar acts on the open message or a selection: Archive, Delete
+(moves to the provider's Trash), Star / Remove star, Mark as read / unread, Move to a folder of the same mailbox. The
+list shows the result at once (≤ 50 ms in the e2e gate), the store commits it as desired-state outbox actions and a
+notice says what changed, with **Undo**: an action not yet sent is cancelled; one already sent is reversed by new
+actions back to the previous state (read/star value, previous inbox folder). A selection across mailboxes becomes one
+action per mailbox and at most 100 messages per action; messages that cannot change (removed by sync meanwhile, a
+folder of another mailbox) are counted in the notice ("Archived: 2 of 3 messages. 1 could not be changed: …").
+**Mark-read preference** "When I open a message": mark it as read (default), after 3 seconds, or leave it unread.
+Rolled-back actions after the backend answered surface with the pending-operations view of UX-13 (P11.09).
+
 **Remote content, links, unsubscribe in code (P11.04):** remote images stay blocked behind a notice until the user
 chooses **Load images**; each server placeholder is then fetched by index through the backend image proxy
 (`src/reader/remote.ts`; the client never sends or opens the remote URL), and only sniffed PNG/GIF/JPEG/WebP bytes

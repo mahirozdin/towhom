@@ -7,13 +7,21 @@
 // Width decides the layout (layout.ts): three panes with a collapsible sidebar, two adaptive panes, or a one-pane
 // navigation stack with Back buttons (no gesture needed). Everything here reads the local store; the only writes are
 // the reader's explicit Archive and the composer, as in the basic mail screen (I-07, I-08).
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+// P11.06 (`actions`): optimistic archive / delete / move / star / read on the open message or a selection, shown at
+// once from an optimistic layer over the pager, committed through the outbox (mailActions.ts), with a result notice
+// (partial success) and Undo; the mark-read preference decides whether opening an unread message marks it read.
+import { startTransition, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useT } from '../../i18n/I18nProvider';
 import type { InboxCounts, MailboxAccount } from '../../store/importance';
 import type { StoredMessage } from '../../store/localStore';
 import type { MailboxFolder } from '../../store/mailboxes';
-import { type BodySource, type MailStoreCaller, MessagePager } from '../../store/mailbox';
+import { type BodySource, type MailStoreCaller, MessagePager, type PagerState } from '../../store/mailbox';
 import { Composer } from './Composer';
+import { ActionBar, type ActionNotice, ActionNoticeBar, MarkReadSetting } from './MailActions';
+import {
+  type ActionRequest, DEFAULT_MARK_READ, MARK_READ_SETTING, type MarkReadPreference, leavesList, markReadDelay,
+  markReadPreference, optimisticFlags, runBatch, undoBatch,
+} from './mailActions';
 import { WhyImportant, mailboxLabels } from './ImportantInbox';
 import { InboxList } from './InboxList';
 import { MailboxTree, type MailboxSelection, VIEW_TITLE, buildMailboxTree } from './MailboxTree';
@@ -29,6 +37,35 @@ export interface MailWorkspaceProps {
   refreshKey?: number;
   /** Fixed width in px (tests, embedding); omitted = the window width, following resizes. */
   width?: number;
+  /** P11.06: mail actions on (action bar, selection, undo, mark-read on open); omitted = read-only views. */
+  actions?: WorkspaceActions;
+}
+
+export interface WorkspaceActions {
+  /** Called once actions were committed locally: the mail runtime then sends the outbox. */
+  onQueued?(): void;
+  /** Delay of the "mark as read after a moment" preference (default MARK_READ_DELAY_MS). */
+  markReadDelayMs?: number;
+  /** How long a settled notice stays (default 10 s; 0 = until dismissed). */
+  noticeMs?: number;
+}
+
+/** Optimistic layer entry: what the UI already shows for a message before the store's projection arrives. */
+interface Optimistic {
+  token: number;
+  hide: boolean;
+  seen?: boolean;
+  flagged?: boolean;
+}
+
+function withOptimistic(state: PagerState, layer: ReadonlyMap<string, Optimistic>): PagerState {
+  if (layer.size === 0) return state;
+  const items = state.items.filter((m) => !layer.get(m.messageId)?.hide).map((m) => {
+    const o = layer.get(m.messageId);
+    if (!o || (o.seen === undefined && o.flagged === undefined)) return m;
+    return { ...m, pending: true, flags: { ...m.flags, ...(o.seen === undefined ? {} : { seen: o.seen }), ...(o.flagged === undefined ? {} : { flagged: o.flagged }) } };
+  });
+  return { ...state, items };
 }
 
 const NO_COUNTS: InboxCounts = { importantUnread: 0, review: 0 };
@@ -46,7 +83,7 @@ function useWidth(fixed: number | undefined): number {
   return fixed ?? width;
 }
 
-export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width: fixedWidth }: MailWorkspaceProps) {
+export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width: fixedWidth, actions }: MailWorkspaceProps) {
   const t = useT();
   const layout = paneLayout(useWidth(fixedWidth));
   const [selection, setSelection] = useState<MailboxSelection>(IMPORTANT);
@@ -61,6 +98,11 @@ export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width:
   const [collapsed, setCollapsed] = useState(false);
   const [drawer, setDrawer] = useState(false);
   const [metaKey, setMetaKey] = useState(0);
+  const [layer, setLayer] = useState<ReadonlyMap<string, Optimistic>>(new Map());
+  const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
+  const [notice, setNotice] = useState<ActionNotice | null>(null);
+  const [markRead, setMarkRead] = useState<MarkReadPreference>(DEFAULT_MARK_READ);
+  const tokens = useRef(0);
 
   // A selection or filter whose mailbox is no longer active (disabled, removed) falls back.
   const known = (id: string) => accounts === null || accounts.some((a) => a.accountId === id);
@@ -72,7 +114,8 @@ export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width:
     : new MessagePager(store, { accountId: current.accountId, folderId: current.folderId }),
   // `current` is the selection state or the IMPORTANT constant: its identity changes only on a new selection.
   [store, current, active]);
-  const state = useSyncExternalStore(pager.subscribe, pager.snapshot);
+  const pagerState = useSyncExternalStore(pager.subscribe, pager.snapshot);
+  const state = useMemo(() => withOptimistic(pagerState, layer), [pagerState, layer]);
   const loadMore = useCallback(() => void pager.loadMore(), [pager]);
 
   useEffect(() => {
@@ -87,6 +130,15 @@ export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width:
       live = false;
     };
   }, [store, refreshKey, metaKey]);
+
+  useEffect(() => {
+    if (!actions) return undefined;
+    let live = true;
+    store.call('getSetting', MARK_READ_SETTING).then((v) => live && setMarkRead(markReadPreference(v)), () => undefined);
+    return () => {
+      live = false;
+    };
+  }, [store, actions]);
 
   const shownKey = useRef(refreshKey);
   useEffect(() => {
@@ -118,6 +170,7 @@ export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width:
 
   const select = (s: MailboxSelection) => {
     setSelection(s);
+    setSelected(new Set());
     setOpen(null);
     setWhy(null);
     setComposing(false);
@@ -134,6 +187,86 @@ export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width:
       return pager.refresh();
     });
   } : undefined;
+
+  /**
+   * One action on `targets`: the optimistic layer shows the result in the same event (rows leave, flags flip), then
+   * the batch commits through the store; once the pager re-read the store's projection the layer entries go, and a
+   * chunk the store refused comes back (the notice says which part did not change).
+   */
+  const act = (request: ActionRequest, targets: readonly StoredMessage[], quiet = false) => {
+    if (targets.length === 0) return;
+    const token = ++tokens.current;
+    const ids = targets.map((m) => m.messageId);
+    const hide = leavesList(request, current.kind === 'folder' ? current.folderId : null);
+    setLayer((prev) => {
+      const next = new Map(prev);
+      for (const id of ids) {
+        const was = next.get(id);
+        next.set(id, {
+          ...was, token, hide: hide || (was?.hide ?? false),
+          ...(request.kind === 'set_read' ? { seen: request.value === true } : {}),
+          ...(request.kind === 'set_flagged' ? { flagged: request.value === true } : {}),
+        });
+      }
+      return next;
+    });
+    if (open && ids.includes(open.messageId)) {
+      if (hide) {
+        // the row leaves in this event; closing the reader (unmounting its frame) may follow a frame later
+        startTransition(() => {
+          setOpen(null);
+          setWhy(null);
+          go('list');
+        });
+      } else {
+        setOpen(optimisticFlags(open, request));
+      }
+    }
+    // only the rows are urgent; the selection bar and the notice follow in the next render
+    startTransition(() => {
+      setSelected(new Set());
+      if (!quiet) setNotice({ phase: 'saving', request, total: new Set(ids).size });
+    });
+    const settle = (after: () => void) => {
+      actions?.onQueued?.();
+      setMetaKey((n) => n + 1);
+      void pager.refresh().then(() => {
+        setLayer((prev) => {
+          const next = new Map(prev);
+          for (const id of ids) if (next.get(id)?.token === token) next.delete(id);
+          return next;
+        });
+        after();
+      });
+    };
+    void runBatch(store, request, targets).then((result) => settle(() => {
+      if (!quiet) setNotice((n) => (n?.phase === 'saving' && n.request === request ? { phase: 'done', result } : n));
+    }), () => settle(() => undefined));
+  };
+  const undo = () => {
+    if (notice?.phase !== 'done') return;
+    const result = notice.result;
+    setNotice({ phase: 'undoing', result });
+    void undoBatch(store, result).then(() => {
+      actions?.onQueued?.();
+      setMetaKey((n) => n + 1);
+      return pager.refresh();
+    }).then(() => setNotice((n) => (n?.phase === 'undoing' && n.result === result ? { phase: 'undone', result } : n)),
+      () => setNotice((n) => (n?.phase === 'undoing' && n.result === result ? { phase: 'done', result } : n)));
+  };
+
+  // Mark-read preference: opening an unread message marks it read at once, after a moment, or never.
+  const actRef = useRef(act);
+  useEffect(() => {
+    actRef.current = act;
+  });
+  useEffect(() => {
+    if (!actions || open === null || open.flags.seen) return undefined;
+    const delay = markReadDelay(markRead, actions.markReadDelayMs);
+    if (delay === null) return undefined;
+    const h = setTimeout(() => actRef.current({ kind: 'set_read', value: true }, [open], true), delay);
+    return () => clearTimeout(h);
+  }, [actions, open, markRead]);
 
   if (accounts !== null && accounts.length === 0) {
     return <p className="unified-empty" data-unified="no-accounts">{t('mail.unified.noAccounts')}</p>;
@@ -154,6 +287,10 @@ export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width:
       {panes.sidebar ? (
         <aside className="workspace-pane workspace-sidebar" ref={treePane}>
           <MailboxTree tree={tree} selected={current} onSelect={select} />
+          {actions ? <MarkReadSetting value={markRead} onChange={(v) => {
+            setMarkRead(v);
+            void store.call('setSetting', MARK_READ_SETTING, v).catch(() => undefined);
+          }} /> : null}
         </aside>
       ) : null}
       {panes.list ? (
@@ -191,6 +328,10 @@ export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width:
               }}>{t('mail.compose.new')}</button>
             ) : null}
           </header>
+          {actions && selected.size > 0 ? (
+            <ActionBar targets={state.items.filter((m) => selected.has(m.messageId))} folders={folders}
+              selection={{ onClear: () => setSelected(new Set()) }} onAction={(r) => act(r, state.items.filter((m) => selected.has(m.messageId)))} />
+          ) : null}
           {why && explains && current.kind === 'view' ? <WhyImportant message={why} view={current.view} onClose={() => setWhy(null)} /> : null}
           <InboxList state={state} selectedId={open?.messageId ?? null} onLoadMore={loadMore}
             onOpen={(m) => {
@@ -200,6 +341,17 @@ export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width:
             }}
             {...(current.kind === 'view' && active === null && (accounts?.length ?? 0) > 1 ? { accountLabel: (id: string) => labels.get(id) ?? '' } : {})}
             showImportance={current.kind === 'view' && current.view !== 'important'}
+            {...(actions ? {
+              selection: {
+                selected,
+                onToggle: (m: StoredMessage) => setSelected((prev) => {
+                  const next = new Set(prev);
+                  if (next.has(m.messageId)) next.delete(m.messageId);
+                  else next.add(m.messageId);
+                  return next;
+                }),
+              },
+            } : {})}
             emptyText={emptyText}
             {...(explains && current.kind === 'view' ? {
               rowAside: (m: StoredMessage) => (
@@ -222,11 +374,19 @@ export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width:
           {composing && sendFrom ? (
             <Composer store={store} accountId={sendFrom} />
           ) : open ? (
-            <MessageReader key={open.messageId} message={open} store={store} bodySource={bodySource} {...(archive ? { onArchive: archive } : {})} />
+            <>
+              {actions ? <ActionBar targets={[open]} folders={folders} onAction={(r) => act(r, [open])} /> : null}
+              <MessageReader key={open.messageId} message={open} store={store} bodySource={bodySource}
+                {...(archive && !actions ? { onArchive: archive } : {})} />
+            </>
           ) : (
             <p className="pane-empty">{t('mail.reader.none')}</p>
           )}
         </section>
+      ) : null}
+      {actions && notice ? (
+        <ActionNoticeBar notice={notice} onUndo={undo} onDismiss={() => setNotice(null)}
+          {...(actions.noticeMs === undefined ? {} : { closeAfterMs: actions.noticeMs })} />
       ) : null}
     </div>
   );

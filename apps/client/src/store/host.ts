@@ -12,7 +12,7 @@ export const STORE_METHODS = [
   'upsertAccount', 'upsertFolders', 'listFolders', 'upsertMessages', 'removeMessages', 'putEnvelope', 'putBody',
   'getBody', 'getParticipants', 'listMessages', 'getMessage', 'listThread', 'search', 'setCursor', 'getCursor', 'setSetting',
   'getSetting', 'purgeAccount', 'purgeAll', 'getSyncState', 'requestResync', 'applySnapshotPage', 'applyChangePage',
-  'enqueueAction', 'listActions', 'claimNextActions', 'settleAction', 'retryAction', 'dismissAction',
+  'enqueueAction', 'listActions', 'claimNextActions', 'settleAction', 'retryAction', 'dismissAction', 'undoAction',
   'saveDraft', 'queueSend', 'cancelSend', 'getDraft', 'listDrafts', 'deleteDraft',
   'listAccounts', 'listInbox', 'inboxCounts', 'applyClassifications', 'listMailboxFolders',
 ] as const;

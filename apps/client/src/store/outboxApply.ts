@@ -438,3 +438,67 @@ export function dismissActionTx(db: SqlDb, actionId: string): void {
   if (!ROLLED_BACK_STATES.includes(a.state)) throw new OutboxError(`cannot dismiss an action in state ${a.state}`);
   run(db, 'DELETE FROM pending_actions WHERE action_id = ?', [actionId]);
 }
+
+/** States in which an action has not left the device yet: the user's undo simply cancels it (P11.06). */
+export const CANCELLABLE_STATES: readonly LocalActionState[] = ['CREATED', 'QUEUED', 'RETRY_WAIT'];
+
+/** A message's state as the user saw it right before an action (the undo target, P11.06). */
+export interface PriorState {
+  messageId: string;
+  seen: boolean;
+  flagged: boolean;
+  folderIds: string[];
+}
+
+/** The user's undo of one queued action: what it did and the state each of its messages had before. */
+export interface UndoRequest {
+  actionId: string;
+  accountId: string;
+  kind: MailActionKind;
+  prior: PriorState[];
+}
+
+export type UndoOutcome = 'cancelled' | 'dismissed' | 'compensated';
+
+/** Removes an action that has not been sent (undo before it left the device) and recomputes the projection. */
+export function cancelActionTx(db: SqlDb, actionId: string): void {
+  const a = readAction(db, actionId);
+  if (!a) return;
+  if (!CANCELLABLE_STATES.includes(a.state)) throw new OutboxError(`cannot cancel an action in state ${a.state}`);
+  run(db, 'DELETE FROM pending_actions WHERE action_id = ?', [actionId]);
+  recomputeOverlay(db, a.accountId);
+}
+
+/**
+ * The desired-state actions that bring the messages of an action that already left the device (IN_FLIGHT, ACCEPTED
+ * or reconciled) back to the state the user saw before it: set_read / set_flagged restore each message's previous
+ * value; archive / trash / move move each message back to its previous provider inbox folder, else its first previous
+ * folder (a move has one target: extra Gmail labels a message had besides that folder are not restored). Messages
+ * that no longer exist, or had no folder, are left alone. Pure over the local base; the caller enqueues the result.
+ */
+export function compensationFor(db: SqlDb, u: Omit<UndoRequest, 'actionId'>): NewAction[] {
+  const known = new Set(db.selectArrays('SELECT folder_id FROM folders WHERE account_id = ?', [u.accountId]).map((r) => String(r[0])));
+  const roles = folderRoles(db, u.accountId);
+  const live = u.prior.filter((p) => db.selectValue('SELECT 1 FROM messages WHERE message_id = ? AND account_id = ?', [p.messageId, u.accountId]) !== undefined);
+  const groups = new Map<string, string[]>();
+  const add = (key: string, id: string) => groups.set(key, [...(groups.get(key) ?? []), id]);
+  for (const p of live) {
+    if (u.kind === 'set_read') add(String(p.seen), p.messageId);
+    else if (u.kind === 'set_flagged') add(String(p.flagged), p.messageId);
+    else {
+      const folders = p.folderIds.filter((f) => known.has(f));
+      const home = folders.find((f) => roles.inbox.has(f)) ?? [...folders].sort()[0];
+      if (home !== undefined) add(home, p.messageId);
+    }
+  }
+  const out: NewAction[] = [];
+  for (const [key, ids] of groups) {
+    for (let i = 0; i < ids.length; i += MAX_ACTION_MESSAGES) {
+      const messageIds = ids.slice(i, i + MAX_ACTION_MESSAGES);
+      out.push(u.kind === 'set_read' || u.kind === 'set_flagged'
+        ? { accountId: u.accountId, kind: u.kind, messageIds, value: key === 'true' }
+        : { accountId: u.accountId, kind: 'move', messageIds, targetFolderId: key });
+    }
+  }
+  return out;
+}

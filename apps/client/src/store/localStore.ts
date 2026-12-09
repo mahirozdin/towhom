@@ -23,8 +23,9 @@ import {
   type ChangePageResult, type SnapshotPageResult, type SyncState,
 } from './syncApply';
 import {
-  claimNextTx, dismissActionTx, enqueueActionTx, listActionsTx, reconcileTx, recoverInFlightTx, retryActionTx, settleActionTx,
-  requestOf, validateNewAction, type ActionOutcome, type LocalAction, type NewAction,
+  CANCELLABLE_STATES, ROLLED_BACK_STATES, cancelActionTx, claimNextTx, compensationFor, dismissActionTx, enqueueActionTx,
+  listActionsTx, readAction, reconcileTx, recoverInFlightTx, retryActionTx, settleActionTx, requestOf, validateNewAction,
+  type ActionOutcome, type LocalAction, type NewAction, type UndoOutcome, type UndoRequest,
 } from './outboxApply';
 import type { MailActionRequest } from '../generated/api';
 import { checkDraft, checkSendable, DraftError, type DraftInput, type LocalDraft } from './drafts';
@@ -510,6 +511,34 @@ export class LocalStore {
   /** Removes a rolled-back action the user dismissed. */
   dismissAction(actionId: string): Promise<void> {
     return this.serial(() => transaction(this.db, () => dismissActionTx(this.db, actionId)));
+  }
+
+  /**
+   * The user's undo of an action (P11.06, docs/product/ux.md "Mail actions and undo"), atomically: an action that has
+   * not left the device is cancelled (removed from the outbox, its projection gone); a rolled-back one is dismissed;
+   * one already sent or reconciled cannot be recalled, so new desired-state actions restore the state the user saw
+   * before it (`compensationFor`), queued behind it in per-account order.
+   */
+  undoAction(u: UndoRequest, now: string = new Date().toISOString()): Promise<{ outcome: UndoOutcome; actions: LocalAction[] }> {
+    return this.serial(async () => {
+      const a = readAction(this.db, u.actionId);
+      if (a && a.accountId !== u.accountId) throw new Error('local store: undo names another mailbox');
+      if (a && CANCELLABLE_STATES.includes(a.state)) {
+        transaction(this.db, () => cancelActionTx(this.db, u.actionId));
+        return { outcome: 'cancelled' as const, actions: [] };
+      }
+      if (a && ROLLED_BACK_STATES.includes(a.state)) {
+        transaction(this.db, () => dismissActionTx(this.db, u.actionId));
+        return { outcome: 'dismissed' as const, actions: [] };
+      }
+      const plans = compensationFor(this.db, u).map((n) => {
+        const actionId = crypto.randomUUID();
+        return { actionId, valid: validateNewAction(this.db, n, actionId) };
+      });
+      const sealed = await Promise.all(plans.map((p) => sealJson(this.keys, `pending_actions:${p.actionId}`, requestOf(p.valid))));
+      const actions = transaction(this.db, () => plans.map((p, i) => enqueueActionTx(this.db, p.actionId, p.valid, sealed[i] as Uint8Array, now)));
+      return { outcome: 'compensated' as const, actions };
+    });
   }
 
   /** Saves a plain-text draft (sealed). A draft already queued for sending is not editable until cancelled. */

@@ -1,0 +1,228 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// P11.06 acceptance — optimistic actions, store and batch logic. Expected behaviour from docs/product/ux.md ("Mail
+// actions and undo": archive, delete, move, star and read are optimistic; undo cancels the pending action; batch
+// actions are split per mailbox, respect provider limits and show partial success; "Opening messages": mark-read
+// follows user preference) and blueprint §8.4 (desired state, never a toggle; per-account order):
+//   * undo of an action still on the device removes it from the outbox and the projection returns to the base;
+//   * undo of an action already sent (in flight, accepted) or already reconciled cannot recall it: new desired-state
+//     actions restore exactly the state the user saw before (read/star value, previous inbox folder);
+//   * undo of a rolled-back action only dismisses it;
+//   * a batch over several mailboxes becomes one action per mailbox and ≤ 100 messages per action;
+//   * a message removed by sync meanwhile fails alone: the rest of its chunk still commits (partial success);
+//   * a move only applies to the mailbox that owns the folder; the others are reported, not moved elsewhere;
+//   * the mark-read preference: at once (default), after a delay, never; unknown stored values fall back to default.
+import { describe, expect, it } from 'vitest';
+import type { MessageFlags } from '../src/generated/api';
+import {
+  type BatchResult, doneCount, failedCount, leavesList, markReadDelay, markReadPreference, runBatch, splitBatch, undoBatch,
+} from '../src/features/mail/mailActions';
+import { LocalStore, type StoredMessage } from '../src/store/localStore';
+import type { MailStoreCaller } from '../src/store/mailbox';
+import { MemoryKeyStore } from '../src/store/keyStore';
+import type { LocalProfile } from '../src/store/profile';
+import { account, folder, memDb, message } from './store-support';
+
+const P: LocalProfile = { instanceId: 'https://mail.example.org', organizationId: 'org-1' };
+const NOW = '2026-12-09T10:00:00.000Z';
+const iso = (i: number) => new Date(Date.parse('2026-12-01T00:00:00Z') + i * 60_000).toISOString();
+const flags = (over: Partial<MessageFlags> = {}): MessageFlags => ({ seen: false, flagged: false, answered: false, draft: false, ...over });
+
+/**
+ * A (Gmail-like): inbox a-in, label a-imp, archive a-ar, trash a-tr, user folder a-user.
+ *   a1 inbox+label unread · a2 inbox seen+flagged · a3 inbox unread
+ * B: inbox b-in, archive b-ar.   b1 inbox unread
+ */
+async function fixture() {
+  const store = await LocalStore.open({ db: await memDb(), profile: P, keyStore: new MemoryKeyStore() });
+  await store.upsertAccount(account('acc-a'));
+  await store.upsertAccount(account('acc-b'));
+  await store.upsertFolders('acc-a', [
+    folder('a-in', 'Gelen Kutusu', 'inbox'), folder('a-imp', 'Önemli'), folder('a-ar', 'Arşiv', 'archive'),
+    folder('a-tr', 'Çöp', 'trash'), folder('a-user', 'Projeler'),
+  ]);
+  await store.upsertFolders('acc-b', [folder('b-in', 'INBOX', 'inbox'), folder('b-ar', 'Archive', 'archive')]);
+  await store.upsertMessages('acc-a', [
+    message('a1', iso(3), ['a-in', 'a-imp']), message('a2', iso(2), ['a-in'], { flags: flags({ seen: true, flagged: true }) }),
+    message('a3', iso(1), ['a-in']),
+  ]);
+  await store.upsertMessages('acc-b', [message('b1', iso(4), ['b-in'])]);
+  const caller: MailStoreCaller = {
+    call: (method, ...args) => (store[method] as (...a: unknown[]) => Promise<never>).apply(store, args),
+  };
+  return { store, caller };
+}
+
+const get = async (store: LocalStore, id: string) => (await store.getMessage(id)) as StoredMessage;
+const state = async (store: LocalStore, id: string) => {
+  const m = await get(store, id);
+  return { seen: m.flags.seen, flagged: m.flags.flagged, folders: [...m.folderIds].sort(), pending: m.pending };
+};
+const first = (r: BatchResult) => {
+  const c = r.queued[0];
+  if (!c) throw new Error('nothing queued');
+  return c;
+};
+let n = 0;
+const ids = () => `00000000-0000-4000-8000-${String(++n).padStart(12, '0')}`;
+
+/** Sends every due action and lets the backend accept it (the outbox's work, without a network). */
+async function sendAll(store: LocalStore) {
+  for (const { action } of await store.claimNextActions(NOW)) {
+    await store.settleAction(action.actionId, {
+      type: 'operation',
+      operation: { operation_id: action.actionId, status: 'accepted', provider_confirmed: false, revision: 1, request_id: 'r' },
+    }, NOW);
+  }
+}
+
+describe('undo (P11.06)', () => {
+  it('cancels an action that has not left the device: the outbox is empty and the base shows again', async () => {
+    const { store, caller } = await fixture();
+    const msgs = [await get(store, 'a1'), await get(store, 'a3')];
+    const r = await runBatch(caller, { kind: 'archive' }, msgs, ids);
+    expect(await state(store, 'a1')).toEqual({ seen: false, flagged: false, folders: ['a-ar', 'a-imp'], pending: true });
+    expect(await undoBatch(caller, r)).toBe(2);
+    expect(await store.listActions()).toEqual([]);
+    expect(await state(store, 'a1')).toEqual({ seen: false, flagged: false, folders: ['a-imp', 'a-in'], pending: false });
+    expect(await state(store, 'a3')).toEqual({ seen: false, flagged: false, folders: ['a-in'], pending: false });
+  });
+
+  it('restores the previous state with new desired-state actions once the action was sent', async () => {
+    const { store, caller } = await fixture();
+    const a2 = await get(store, 'a2');
+    const a3 = await get(store, 'a3');
+    // a2 was read, a3 unread: "mark unread" on both, sent and accepted, then undone
+    const r = await runBatch(caller, { kind: 'set_read', value: false }, [a2, a3], ids);
+    await sendAll(store);
+    expect((await store.listActions()).map((a) => a.state)).toEqual(['ACCEPTED']);
+    const out = await store.undoAction({ actionId: first(r).actionId, accountId: 'acc-a', kind: 'set_read', prior: first(r).prior }, NOW);
+    expect(out.outcome).toBe('compensated');
+    // one action per previous value, each a desired state (never a toggle)
+    expect(out.actions.map((a) => [a.kind, a.value, a.messageIds])).toEqual([['set_read', true, ['a2']], ['set_read', false, ['a3']]]);
+    expect((await state(store, 'a2')).seen).toBe(true);
+    expect((await state(store, 'a3')).seen).toBe(false);
+    // queued behind the accepted action (per-account order)
+    const seqs = (await store.listActions('acc-a')).map((a) => a.seq);
+    expect(seqs).toEqual([...seqs].sort((x, y) => x - y));
+  });
+
+  it('moves an archived or deleted message back to its previous inbox folder, also after reconciliation', async () => {
+    const { store, caller } = await fixture();
+    const r = await runBatch(caller, { kind: 'trash' }, [await get(store, 'a1'), await get(store, 'a2')], ids);
+    await sendAll(store);
+    // the provider applied it and the sync delivered it: the action is reconciled and gone from the outbox
+    await store.upsertMessages('acc-a', [
+      message('a1', iso(3), ['a-tr'], { revision: 2 }), message('a2', iso(2), ['a-tr'], { revision: 2, flags: flags({ seen: true, flagged: true }) }),
+    ]);
+    expect(await store.listActions()).toEqual([]);
+    const out = await store.undoAction({ actionId: first(r).actionId, accountId: 'acc-a', kind: 'trash', prior: first(r).prior }, NOW);
+    expect(out.outcome).toBe('compensated');
+    expect(out.actions.map((a) => [a.kind, a.targetFolderId, a.messageIds])).toEqual([['move', 'a-in', ['a1', 'a2']]]);
+    expect((await state(store, 'a1')).folders).toEqual(['a-in']);
+    expect((await state(store, 'a2')).folders).toEqual(['a-in']);
+  });
+
+  it('a message whose only previous folder was a user folder goes back there; a message gone at the provider is left alone', async () => {
+    const { store, caller } = await fixture();
+    await store.upsertMessages('acc-a', [message('a4', iso(0), ['a-user'])]);
+    const r = await runBatch(caller, { kind: 'archive' }, [await get(store, 'a4'), await get(store, 'a3')], ids);
+    await sendAll(store);
+    await store.removeMessages(['a3']);
+    const out = await store.undoAction({ actionId: first(r).actionId, accountId: 'acc-a', kind: 'archive', prior: first(r).prior }, NOW);
+    expect(out.actions.map((a) => [a.targetFolderId, a.messageIds])).toEqual([['a-user', ['a4']]]);
+  });
+
+  it('only dismisses a rolled-back action (its projection is already gone)', async () => {
+    const { store, caller } = await fixture();
+    const r = await runBatch(caller, { kind: 'set_flagged', value: true }, [await get(store, 'a1')], ids);
+    const claimed = await store.claimNextActions(NOW);
+    expect(claimed.map((c) => c.action.actionId)).toEqual([first(r).actionId]);
+    await store.settleAction(first(r).actionId, { type: 'conflict', code: 'conflict' }, NOW);
+    const out = await store.undoAction({ actionId: first(r).actionId, accountId: 'acc-a', kind: 'set_flagged', prior: first(r).prior }, NOW);
+    expect(out).toEqual({ outcome: 'dismissed', actions: [] });
+    expect(await store.listActions()).toEqual([]);
+    expect((await state(store, 'a1')).flagged).toBe(false);
+  });
+
+  it('refuses an undo that names another mailbox than the action', async () => {
+    const { store, caller } = await fixture();
+    const r = await runBatch(caller, { kind: 'archive' }, [await get(store, 'a1')], ids);
+    await expect(store.undoAction({ actionId: first(r).actionId, accountId: 'acc-b', kind: 'archive', prior: [] }, NOW)).rejects.toThrow(/another mailbox/);
+    expect(await store.listActions()).toHaveLength(1);
+  });
+});
+
+describe('batch actions (P11.06)', () => {
+  const fake = (id: string, accountId: string): StoredMessage => ({
+    messageId: id, accountId, threadId: id, receivedAt: NOW, flags: flags(), size: 1, revision: 1, folderIds: [], envelope: null,
+    pending: false, importance: { decision: 'pending', reasons: [], score: null, modelVersion: null },
+  } as unknown as StoredMessage);
+
+  it('splits per mailbox and into chunks of at most 100 messages, keeping order and dropping duplicates', () => {
+    const a = Array.from({ length: 230 }, (_, i) => fake(`a${i}`, 'acc-a'));
+    const b = Array.from({ length: 3 }, (_, i) => fake(`b${i}`, 'acc-b'));
+    const chunks = splitBatch([...a.slice(0, 1), ...b.slice(0, 1), ...a.slice(1), ...b.slice(1), ...a.slice(5, 6)]);
+    expect(chunks.map((c) => [c.accountId, c.messages.length])).toEqual([['acc-a', 100], ['acc-a', 100], ['acc-a', 30], ['acc-b', 3]]);
+    expect(chunks[0]?.messages.slice(0, 3).map((m) => m.messageId)).toEqual(['a0', 'a1', 'a2']);
+    expect(splitBatch([])).toEqual([]);
+  });
+
+  it('commits one action per mailbox; all messages change', async () => {
+    const { store, caller } = await fixture();
+    const r = await runBatch(caller, { kind: 'archive' }, [await get(store, 'a1'), await get(store, 'b1'), await get(store, 'a3')], ids);
+    expect(r.failed).toEqual([]);
+    expect(doneCount(r)).toBe(3);
+    expect((await store.listActions()).map((a) => [a.accountId, a.kind, a.messageIds])).toEqual([
+      ['acc-a', 'archive', ['a1', 'a3']], ['acc-b', 'archive', ['b1']],
+    ]);
+    expect((await state(store, 'b1')).folders).toEqual(['b-ar']);
+  });
+
+  it('partial success: a message removed by sync meanwhile fails alone, the rest of its chunk commits', async () => {
+    const { store, caller } = await fixture();
+    const shown = [await get(store, 'a1'), await get(store, 'a2'), await get(store, 'a3'), await get(store, 'b1')];
+    await store.removeMessages(['a2']);
+    const r: BatchResult = await runBatch(caller, { kind: 'set_flagged', value: true }, shown, ids);
+    expect(r.total).toBe(4);
+    expect(doneCount(r)).toBe(3);
+    expect(failedCount(r)).toBe(1);
+    expect(r.failed).toEqual([{ accountId: 'acc-a', messageIds: ['a2'], reason: 'gone' }]);
+    expect((await state(store, 'a1')).flagged).toBe(true);
+    expect((await state(store, 'a3')).flagged).toBe(true);
+    expect((await state(store, 'b1')).flagged).toBe(true);
+  });
+
+  it('a move only applies to the mailbox that owns the folder', async () => {
+    const { store, caller } = await fixture();
+    const r = await runBatch(caller, { kind: 'move', targetFolderId: 'a-user', targetAccountId: 'acc-a' },
+      [await get(store, 'a3'), await get(store, 'b1')], ids);
+    expect(doneCount(r)).toBe(1);
+    expect(r.failed).toEqual([{ accountId: 'acc-b', messageIds: ['b1'], reason: 'other_mailbox' }]);
+    expect((await state(store, 'a3')).folders).toEqual(['a-user']);
+    expect((await state(store, 'b1')).folders).toEqual(['b-in']);
+  });
+
+  it('rows leave the list for archive, delete and a move elsewhere; never for flag changes', () => {
+    expect(leavesList({ kind: 'archive' }, null)).toBe(true);
+    expect(leavesList({ kind: 'trash' }, 'a-in')).toBe(true);
+    expect(leavesList({ kind: 'move', targetFolderId: 'a-user' }, 'a-in')).toBe(true);
+    expect(leavesList({ kind: 'move', targetFolderId: 'a-user' }, 'a-user')).toBe(false);
+    expect(leavesList({ kind: 'set_read', value: true }, null)).toBe(false);
+    expect(leavesList({ kind: 'set_flagged', value: false }, 'a-in')).toBe(false);
+  });
+});
+
+describe('mark-read preference (P11.06)', () => {
+  it('defaults to marking read on open; a delay or never are the alternatives; unknown values fall back', async () => {
+    expect(markReadPreference(null)).toBe('open');
+    expect(markReadPreference('delay')).toBe('delay');
+    expect(markReadPreference('manual')).toBe('manual');
+    expect(markReadPreference('sometimes')).toBe('open');
+    expect(markReadDelay('open')).toBe(0);
+    expect(markReadDelay('delay', 1500)).toBe(1500);
+    expect(markReadDelay('manual')).toBeNull();
+    const { store } = await fixture();
+    await store.setSetting('mail.markRead', 'manual');
+    expect(markReadPreference(await store.getSetting('mail.markRead'))).toBe('manual');
+  });
+});
