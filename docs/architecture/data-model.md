@@ -1,6 +1,6 @@
 # Data model and retention
 
-> Last updated: 2026-12-09 — P5.02
+> Last updated: 2026-12-09 — P5.03
 > Source: blueprint §9.1–§9.5 · Owner of: what data lives where (provider/backend/client), retention defaults, the tenancy model, the PostgreSQL logical schema and the client SQLite schema
 
 Related decisions: [ADR-0005 server-side sync, no body persistence, credential vault](../adr/0005-server-side-sync-and-credential-vault.md) ·
@@ -97,13 +97,13 @@ Migration draft. All tenant-owned tables carry `organization_id` (invariant **I-
 
 | Table | Main columns / indexes / invariants |
 |---|---|
-| organizations | id, kind (personal/company), name, plan_ref, data_region, kms_key_ref, status |
-| users | id, primary identity, status, locale |
+| organizations | id, kind (personal/company), name, plan_ref, data_region, kms_key_ref, status; a personal organization has exactly one membership, role owner (trigger) |
+| users | id, primary identity (OIDC `identity_issuer` + `identity_subject`, unique; never an email address), status, locale; global, not tenant-owned |
 | memberships | organization_id, user_id, role, status; unique (org, user) |
-| teams / team_members | organization_id, name / team_id, membership_id, role |
-| idp_configs | organization_id, type (oidc/saml/scim/mail_oauth_client), config_enc, status |
-| policies | organization_id, scope, kind, document, revision, enabled |
-| devices | organization_id, user_id, device_id, platform, push_token_enc, last_seen, revoked_at |
+| teams / team_members | organization_id, name / organization_id, team_id, membership_id, role; unique (team, membership) |
+| idp_configs | organization_id, type (oidc/saml/scim/mail_oauth_client), config_enc (encrypted, client secret included), status |
+| policies | organization_id, scope (organization/team/user + team_id or membership_id), kind (ai_models/byok/agent_access/auto_send/external_sharing/retention/notification_previews), document (JSON object), revision (= policy version), enabled |
+| devices | organization_id, user_id (a member: FK to memberships), device_id, platform, push_token_enc, last_seen_at, revoked_at; unique (org, user, device_id) |
 | mailbox_accounts | id, organization_id, kind, provider_preset, protocol (imap/jmap), external_identity, email_enc, capabilities, connection_state, secret_ref, disabled_at; unique provider identity per org |
 | mailbox_grants | mailbox_account_id, grantee_type, grantee_id, scope, granted_by, expires_at, revoked_at |
 | provider_secrets | id, organization_id, ciphertext, nonce, key_version, auth_method, refresh_status; separate DB role |
@@ -147,6 +147,15 @@ Implemented by the first migration ([`backend/migrations/20261209000000_row_conv
 - Soft delete sets `deleted_at`; the row stays as a tombstone until retention purges it (`DELETE`), and the trigger rejects reviving or re-dating it, so a restore that re-applies tombstones cannot be undone by a stale writer ([ADR-0015](../adr/0015-retention-deletion-backup-region.md)). A table with `deleted_at` must also have `revision`.
 - A table with `revision` opts in with `SELECT towhom_attach_row_conventions('<table>')` after creating its columns, and again after adding `updated_at` or `deleted_at` (the trigger flags are fixed at attach time; stale flags fail the lint).
 - Migrations are reversible `<version>_<name>.up.sql` / `.down.sql` pairs run by SQLx (`storage::migrate`, advisory-locked, checksum-verified); each ships the fresh + upgrade + down proofs and an upgrade seed for every new table ([testing.md](../quality/testing.md#database-tests)).
+
+### Tenant isolation
+
+Implemented by [`backend/migrations/20261209000001_tenancy.up.sql`](../../backend/migrations/20261209000001_tenancy.up.sql) (P5.03) and enforced on every migrated schema by the harness tenant lint (`tenant_violations` in [`harness.rs`](../../backend/crates/storage/src/harness.rs)):
+
+- A table with `organization_id` has row-level security **enabled and forced** (the table owner is filtered too) with a policy; the tenant policies compare `organization_id` with `towhom_current_organization_id()`, the transaction-local setting `towhom.organization_id` that `tenancy::scoped` sets ([`backend/crates/tenancy/src/lib.rs`](../../backend/crates/tenancy/src/lib.rs)). Unset or empty → no row is visible or writable (fail closed). `organizations` is filtered on `id`; `users` (global) shows the user itself (`towhom.user_id`) and members of the current organization, and a user writes only its own row.
+- A foreign key between two tenant-owned tables pairs `organization_id` with `organization_id` (composite key against a `UNIQUE (organization_id, id)`), so no row can point into another tenant even with RLS bypassed.
+- Enumerations (roles, statuses, policy kinds, platforms) are `text` + `CHECK`, extended by migration.
+- RLS is the second line only; the explicit authorization check in the service layer stays mandatory (P5.04). The application must connect as a role without `SUPERUSER` / `BYPASSRLS`.
 
 ### Encrypted PII lookup and index plan
 

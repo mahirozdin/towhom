@@ -311,7 +311,8 @@ pub async fn snapshot(pool: &PgPool) -> Result<Snapshot, HarnessError> {
 /// Row-convention lint over the `public` schema (docs/architecture/data-model.md#row-conventions):
 /// `id` is `uuid`; `organization_id` is `uuid NOT NULL`; no `timestamp without time zone`, and every `*_at`
 /// column is `timestamptz`; `revision` is `bigint NOT NULL`; a `deleted_at` table has `revision`; a `revision`
-/// table carries the `towhom_row_conventions` trigger with flags matching its `updated_at` / `deleted_at`.
+/// table carries the `towhom_row_conventions` trigger with flags matching its `updated_at` / `deleted_at`; a table
+/// with `organization_id` has forced row-level security and tenant-inclusive foreign keys (`tenant_violations`).
 pub async fn convention_violations(pool: &PgPool) -> Result<Vec<String>, HarnessError> {
     let rows = sqlx::query(
         "SELECT c.relname, a.attname, format_type(a.atttypid, a.atttypmod), a.attnotnull
@@ -385,6 +386,75 @@ pub async fn convention_violations(pool: &PgPool) -> Result<Vec<String>, Harness
                 "{table}: towhom_row_conventions flags are stale ({def}); re-run towhom_attach_row_conventions('{table}')"
             )),
             Some(_) => {}
+        }
+    }
+    out.extend(tenant_violations(pool).await?);
+    Ok(out)
+}
+
+/// Tenant lint (I-09, docs/architecture/data-model.md#tenancy-model): a table with `organization_id` has row-level
+/// security enabled **and** forced with at least one policy, and every foreign key between two such tables pairs
+/// `organization_id` with `organization_id` (composite foreign keys include the tenant).
+async fn tenant_violations(pool: &PgPool) -> Result<Vec<String>, HarnessError> {
+    let mut out = Vec::new();
+    let rls = sqlx::query(
+        "SELECT c.relname::text, c.relrowsecurity, c.relforcerowsecurity,
+                (SELECT count(*) FROM pg_policy p WHERE p.polrelid = c.oid)
+           FROM pg_class c
+          WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r','p') AND c.relname <> $1
+            AND EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attname = 'organization_id'
+                          AND NOT a.attisdropped)
+          ORDER BY 1",
+    )
+    .bind(BOOKKEEPING)
+    .fetch_all(pool)
+    .await?;
+    for row in rls {
+        let (table, enabled, forced, policies): (String, bool, bool, i64) = (
+            row.try_get(0)?,
+            row.try_get(1)?,
+            row.try_get(2)?,
+            row.try_get(3)?,
+        );
+        if !enabled || !forced || policies == 0 {
+            out.push(format!(
+                "{table} has organization_id but no forced row-level security with a policy \
+                 (enabled={enabled} forced={forced} policies={policies}) (I-09)"
+            ));
+        }
+    }
+    // For each FK whose both ends carry organization_id: is the referencing organization_id paired with the
+    // referenced organization_id?
+    let fks = sqlx::query(
+        "SELECT con.conname::text, src.relname::text, dst.relname::text,
+                EXISTS (SELECT 1 FROM unnest(con.conkey, con.confkey) AS k(s, d)
+                          JOIN pg_attribute sa ON sa.attrelid = con.conrelid AND sa.attnum = k.s
+                          JOIN pg_attribute da ON da.attrelid = con.confrelid AND da.attnum = k.d
+                         WHERE sa.attname = 'organization_id' AND da.attname = 'organization_id')
+           FROM pg_constraint con
+           JOIN pg_class src ON src.oid = con.conrelid
+           JOIN pg_class dst ON dst.oid = con.confrelid
+          WHERE con.contype = 'f' AND con.connamespace = 'public'::regnamespace
+            AND EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = con.conrelid
+                          AND a.attname = 'organization_id' AND NOT a.attisdropped)
+            AND EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = con.confrelid
+                          AND a.attname = 'organization_id' AND NOT a.attisdropped)
+          ORDER BY 2, 1",
+    )
+    .fetch_all(pool)
+    .await?;
+    for row in fks {
+        let (name, src, dst, paired): (String, String, String, bool) = (
+            row.try_get(0)?,
+            row.try_get(1)?,
+            row.try_get(2)?,
+            row.try_get(3)?,
+        );
+        if !paired {
+            out.push(format!(
+                "{src}.{name} references tenant table {dst} without organization_id: \
+                 composite foreign keys include the tenant (I-09)"
+            ));
         }
     }
     Ok(out)

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Database tests for P5.02 (docs/quality/testing.md#database-tests): the real migrations pass the fresh +
 //! upgrade + down harness, the row conventions behave (server-owned `revision`, optimistic concurrency, final
-//! tombstones), and every harness check is shown red once on a deliberately broken migration set.
+//! tombstones), and every harness check is shown red once on a deliberately broken migration set. P5.03 adds
+//! the I-09 tenant lint (forced RLS with a policy, tenant-inclusive foreign keys) to the lint's red cases.
 //!
 //! Needs PostgreSQL: `TOWHOM_TEST_DATABASE_URL`, else a throwaway `postgres:18.6` container through Docker.
 //! Without either the test fails; it never passes silently. One test function, so one server per run.
@@ -36,8 +37,15 @@ fn migrator(steps: &[(i64, &'static str, &'static str)]) -> Migrator {
     Migrator::with_migrations(ms)
 }
 
+fn real_seeds() -> Seeds {
+    Seeds::from_dir(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/seeds")).expect("seeds")
+}
+
+/// The real seeds (the synthetic sets sit on top of the real migrations) plus `items`.
 fn seeds(items: &[(i64, &str)]) -> Seeds {
-    Seeds(items.iter().map(|(v, s)| (*v, s.to_string())).collect())
+    let mut all = real_seeds();
+    all.0.extend(items.iter().map(|(v, s)| (*v, s.to_string())));
+    all
 }
 
 fn assert_red(failures: &[String], needle: &str, case: &str) {
@@ -50,7 +58,9 @@ fn assert_red(failures: &[String], needle: &str, case: &str) {
 const GOOD_TABLE: &str = "CREATE TABLE notes (id uuid PRIMARY KEY, organization_id uuid NOT NULL,
     revision bigint NOT NULL DEFAULT 1, created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(), deleted_at timestamptz);
-    SELECT towhom_attach_row_conventions('notes');";
+    SELECT towhom_attach_row_conventions('notes');
+    ALTER TABLE notes ENABLE ROW LEVEL SECURITY; ALTER TABLE notes FORCE ROW LEVEL SECURITY;
+    CREATE POLICY tenant_isolation ON notes USING (organization_id = towhom_current_organization_id());";
 const GOOD_SEED: &str = "INSERT INTO notes (id, organization_id) VALUES
     ('01900000-0000-7000-8000-000000000001', '01900000-0000-7000-8000-0000000000aa'),
     ('01900000-0000-7000-8000-000000000002', '01900000-0000-7000-8000-0000000000aa');";
@@ -68,8 +78,7 @@ const LATER: i64 = 99_990_000_000_001;
 const LATEST: i64 = 99_990_000_000_002;
 
 async fn real_migrations(server: &TestServer) {
-    let seed_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/seeds");
-    let seeds = Seeds::from_dir(&seed_dir).expect("seeds");
+    let seeds = real_seeds();
     let failures = harness::check_migrations(server, &storage::MIGRATOR, &seeds)
         .await
         .expect("harness");
@@ -195,7 +204,15 @@ async fn lint_red(server: &TestServer) {
          CREATE TABLE stale (id uuid PRIMARY KEY, revision bigint NOT NULL DEFAULT 1);
          SELECT towhom_attach_row_conventions('stale');
          ALTER TABLE stale ADD COLUMN deleted_at timestamptz;
-         CREATE TABLE gone (id uuid PRIMARY KEY, deleted_at timestamptz);",
+         CREATE TABLE gone (id uuid PRIMARY KEY, deleted_at timestamptz);
+         CREATE TABLE parent (id uuid PRIMARY KEY, organization_id uuid NOT NULL, UNIQUE (organization_id, id));
+         ALTER TABLE parent ENABLE ROW LEVEL SECURITY;
+         CREATE POLICY p ON parent USING (true);
+         CREATE TABLE child (id uuid PRIMARY KEY, organization_id uuid NOT NULL,
+            parent_id uuid NOT NULL CONSTRAINT child_parent_fkey REFERENCES parent (id),
+            other_id uuid, CONSTRAINT child_ok_fkey FOREIGN KEY (organization_id, other_id)
+                REFERENCES parent (organization_id, id));
+         ALTER TABLE child ENABLE ROW LEVEL SECURITY; ALTER TABLE child FORCE ROW LEVEL SECURITY;",
     )
     .await
     .expect("bad tables");
@@ -218,7 +235,32 @@ async fn lint_red(server: &TestServer) {
     );
     assert_red(&v, "stale: towhom_row_conventions flags are stale", case);
     assert_red(&v, "gone has deleted_at but no revision", case);
-    assert_eq!(v.len(), 9, "{v:#?}");
+    // I-09 tenant lint (P5.03): RLS missing, not forced, or without a policy; an FK that drops the tenant.
+    assert_red(
+        &v,
+        "bad has organization_id but no forced row-level security with a policy (enabled=false forced=false policies=0)",
+        case,
+    );
+    assert_red(
+        &v,
+        "parent has organization_id but no forced row-level security with a policy (enabled=true forced=false policies=1)",
+        case,
+    );
+    assert_red(
+        &v,
+        "child has organization_id but no forced row-level security with a policy (enabled=true forced=true policies=0)",
+        case,
+    );
+    assert_red(
+        &v,
+        "child.child_parent_fkey references tenant table parent without organization_id",
+        case,
+    );
+    assert!(
+        !v.iter().any(|l| l.contains("child_ok_fkey")),
+        "a composite FK with the tenant passes: {v:#?}"
+    );
+    assert_eq!(v.len(), 13, "{v:#?}");
 }
 
 async fn harness_red(server: &TestServer) {
@@ -282,7 +324,7 @@ async fn harness_red(server: &TestServer) {
 
     // A table no seed covers.
     let unseeded = real_plus(&[(LATER, GOOD_TABLE, "DROP TABLE notes;")]);
-    let f = harness::check_migrations(server, &unseeded, &Seeds::default())
+    let f = harness::check_migrations(server, &unseeded, &real_seeds())
         .await
         .expect("unseeded");
     assert_red(
@@ -319,7 +361,7 @@ async fn harness_red(server: &TestServer) {
         "CREATE TABLE x (id uuid PRIMARY KEY",
         "DROP TABLE x;",
     )]);
-    let f = harness::check_migrations(server, &broken, &Seeds::default())
+    let f = harness::check_migrations(server, &broken, &real_seeds())
         .await
         .expect("broken");
     assert_red(

@@ -1,5 +1,48 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! `tenancy`: Organizations, teams, memberships, roles, grants and policy evaluation (I-09).
 //!
-//! Module boundary from blueprint §5.5 / §18.1 (docs/architecture/overview.md). Workspace skeleton
-//! (P4.03): no behavior yet.
+//! Module boundary from blueprint §5.5 / §18.1 (docs/architecture/overview.md).
+//!
+//! P5.03: the tenancy schema lives in `backend/migrations/20261209000001_tenancy.up.sql` (organizations, users,
+//! memberships, teams, team members, identity configs incl. the mail OAuth client, policies, devices). Every
+//! tenant-owned table has forced PostgreSQL row-level security keyed on the request's organization, which
+//! [`scoped`] sets for one transaction. RLS is the second line of defence; the explicit authorization check in
+//! the service layer is still required on every request (P5.04).
+
+use domain::id::{OrganizationId, UserId};
+use sqlx::Transaction;
+use sqlx::postgres::{PgPool, Postgres};
+
+/// Transaction-local setting the RLS policies read the current organization from.
+pub const ORGANIZATION_SETTING: &str = "towhom.organization_id";
+/// Transaction-local setting the RLS policies read the current user from.
+pub const USER_SETTING: &str = "towhom.user_id";
+
+/// Tenant-owned tables created by the tenancy migration (each carries `organization_id` and forced RLS).
+pub const TENANT_TABLES: &[&str] = &[
+    "memberships",
+    "teams",
+    "team_members",
+    "idp_configs",
+    "policies",
+    "devices",
+];
+
+/// Begins a transaction bound to `organization` (and, when known, `user`). The settings are transaction-local,
+/// so they end with the transaction and never leak to the next user of a pooled connection. Without this scope
+/// every tenant-owned row is invisible and unwritable (fail closed).
+pub async fn scoped(
+    pool: &PgPool,
+    organization: OrganizationId,
+    user: Option<UserId>,
+) -> Result<Transaction<'static, Postgres>, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT set_config($1, $2, true), set_config($3, $4, true)")
+        .bind(ORGANIZATION_SETTING)
+        .bind(organization.to_string())
+        .bind(USER_SETTING)
+        .bind(user.map(|u| u.to_string()).unwrap_or_default())
+        .execute(&mut *tx)
+        .await?;
+    Ok(tx)
+}

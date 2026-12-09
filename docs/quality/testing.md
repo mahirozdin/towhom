@@ -1,6 +1,6 @@
 # Testing strategy
 
-> Last updated: 2026-12-09 — P5.02
+> Last updated: 2026-12-09 — P5.03
 > Source: blueprint §17.1 · Owner of: the test pyramid, test suites and fixtures every part of ToWhom must have
 
 End-to-end acceptance scenarios E01…E20 live in the [acceptance matrix](acceptance-matrix.md). Shared suites
@@ -30,6 +30,15 @@ test [`tests/migrations.rs`](../../backend/crates/storage/tests/migrations.rs), 
   schema must equal the fresh one;
 - **down** — every migration has a down file; undoing one version restores exactly the previous schema
   (catalog snapshot of the `public` schema), down to empty, and re-applying gives the fresh schema again.
+
+- **tenant lint** (P5.03) — a table with `organization_id` has forced RLS with a policy, and foreign keys between
+  tenant-owned tables include `organization_id`.
+
+RLS cross-tenant negatives (P5.03, I-09, [`tenancy/tests/rls.rs`](../../backend/crates/tenancy/tests/rls.rs)): two
+tenants and a personal organization; through `tenancy::scoped` as a role without `BYPASSRLS`, a tenant reads,
+updates, deletes, moves into or creates no row of the other tenant in any tenancy table and sees only its own
+members in `users`; no scope sees nothing; the check is shown red by disabling RLS on one table. Composite foreign
+keys refuse cross-tenant references even as superuser; a personal organization takes exactly one member (owner).
 
 Each check is shown red on a deliberately broken synthetic migration set in the same test. PostgreSQL comes from
 `TOWHOM_TEST_DATABASE_URL` (a role allowed to `CREATE DATABASE`) or else a throwaway loopback `postgres:18.6`
