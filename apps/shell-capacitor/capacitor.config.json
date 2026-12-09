@@ -1,0 +1,28 @@
+{
+  "appId": "app.towhom.client",
+  "appName": "ToWhom",
+  "webDir": "../client/dist",
+  "loggingBehavior": "none",
+  "server": {
+    "androidScheme": "https",
+    "iosScheme": "capacitor",
+    "hostname": "localhost",
+    "cleartext": false,
+    "allowNavigation": []
+  },
+  "android": {
+    "allowMixedContent": false,
+    "captureInput": false,
+    "webContentsDebuggingEnabled": false,
+    "useLegacyBridge": false
+  },
+  "ios": {
+    "webContentsDebuggingEnabled": false,
+    "limitsNavigationsToAppBoundDomains": false
+  },
+  "plugins": {
+    "CapacitorHttp": { "enabled": false },
+    "CapacitorCookies": { "enabled": false },
+    "PushNotifications": { "presentationOptions": [] }
+  }
+}

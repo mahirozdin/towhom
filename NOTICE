@@ -25,6 +25,15 @@ Bundled into the client build (apps/client):
   @sqlite.org/sqlite-wasm 3.54.1-build1
                      Apache-2.0 (npm packaging, Copyright the SQLite project); SQLite itself is in the
                      public domain (https://sqlite.org/copyright.html)
+  @capacitor/core 9.1.1
+                     MIT, Copyright (c) 2017-present Drifty Co. (loaded only inside the mobile shell)
+Shipped in the mobile binaries (apps/shell-capacitor, native code from these packages):
+  @capacitor/android 9.1.1, @capacitor/ios 9.1.1
+                     MIT, Copyright (c) 2017-present Drifty Co.
+  @capacitor/app 9.0.2, @capacitor/browser 9.0.2, @capacitor/push-notifications 9.0.2
+                     MIT, Copyright 2020-present Ionic (Android push pulls Firebase Messaging, Apache-2.0)
+  capacitor-secure-storage-plugin 0.15.0
+                     MIT, Copyright (c) 2019 martinkasa
 Compiled into the backend (backend/, full list in backend/Cargo.lock):
   sqlx 0.9.1         MIT OR Apache-2.0, Copyright (C) SQLx Contributors; portions (C) LaunchBadge, LLC
   chacha20poly1305 0.11.0, hmac 0.13.0, sha2 0.11.3, zeroize 1.9.2
