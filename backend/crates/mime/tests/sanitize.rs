@@ -1,0 +1,361 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! P7.02 acceptance: server HTML sanitizer pass and HTML→text (ADR-0003 first pass; rule file
+//! .claude/rules/mime-reader.md; client policy apps/client/src/reader/policy.ts).
+//!
+//! Expected values come from the policy, not from the sanitizer's output: no script, event handler, forbidden
+//! element or fetching CSS survives; remote resources become inert placeholders or are counted and removed;
+//! tracking pixels are dropped; links keep only http(s)/mailto/#; bounds send over-limit HTML to the simplified
+//! text mode; extracted text is the visible text in document order.
+
+mod support;
+
+use std::time::{Duration, Instant};
+
+use mime::{HtmlLimits, SimplifyReason, sanitize_html};
+use support::assert_safe;
+
+fn run(html: &str) -> mime::SanitizedHtml {
+    let out = sanitize_html(html, &HtmlLimits::default());
+    if let Some(h) = &out.html {
+        assert_safe(h);
+    }
+    out
+}
+
+/// Escape probes in the spirit of the G-03 set: every one must come out inert.
+const PROBES: &[&str] = &[
+    "<script>alert(1)</script>",
+    "<img src=x onerror=alert(1)>",
+    "<svg onload=alert(1)><circle r=1 /></svg>",
+    "<math><mtext><table><mglyph><style><img src=x onerror=alert(1)></style></mglyph></table></mtext></math>",
+    "<iframe src=\"https://evil.example/\"></iframe>",
+    "<object data=\"https://evil.example/x.swf\"></object><embed src=\"https://evil.example/e\">",
+    "<a href=\"javascript:alert(1)\">x</a>",
+    "<a href=\" java\tscript:alert(1)\">x</a>",
+    "<a href=\"&#106;avascript:alert(1)\">x</a>",
+    "<a href=\"data:text/html,<script>alert(1)</script>\">x</a>",
+    "<form action=\"https://evil.example/\"><input name=p><button formaction=\"https://evil.example\">b</button></form>",
+    "<meta http-equiv=\"refresh\" content=\"0;url=https://evil.example/\">",
+    "<base href=\"https://evil.example/\"><link rel=stylesheet href=\"https://evil.example/s.css\">",
+    "<div style=\"background:url(https://evil.example/p.gif)\">x</div>",
+    "<div style=\"background:u\\72l(https://evil.example/p.gif)\">x</div>",
+    "<div style=\"background-image:image-set('https://evil.example/a.png' 1x)\">x</div>",
+    "<div style=\"width:expression(alert(1))\">x</div>",
+    "<div style=\"behavior:url(x.htc);-moz-binding:url(https://evil.example/x.xml#x)\">x</div>",
+    "<style>@import url(https://evil.example/s.css); p{color:red}</style>",
+    "<style>@\\69mport 'https://evil.example/s.css';</style>",
+    "<style>body{background:url(\"https://evil.example/b.png\")}</style>",
+    "<style>p{color:red}</style><style></style ><script>alert(1)</script>",
+    "<style>a{x:'</style><img src=x onerror=alert(1)>'}</style>",
+    "<table background=\"https://evil.example/t.png\"><tr><td background=\"//evil.example/td.png\">x</td></tr></table>",
+    "<picture><source srcset=\"https://evil.example/s.png\"><img src=\"cid:img1\"></picture>",
+    "<img srcset=\"https://evil.example/a.png 1x, https://evil.example/b.png 2x\" src=\"cid:a\">",
+    "<video poster=\"https://evil.example/p.png\"><source src=\"https://evil.example/v.mp4\"></video>",
+    "<noscript><p title=\"</noscript><img src=x onerror=alert(1)>\"></noscript>",
+    "<template><img src=x onerror=alert(1)></template>",
+    "<a href=\"https://ok.example/\" onclick=\"alert(1)\" ping=\"https://evil.example/p\">ok</a>",
+    "<div data-towhom-remote=\"0\" xmlns:xlink=\"x\" xlink:href=\"javascript:alert(1)\">x</div>",
+    "<img src=\"data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=\"><img src=\"data:text/html;base64,PHNjcmlwdD4=\">",
+    "<!--<img src=x onerror=alert(1)>--><![CDATA[<script>alert(1)</script>]]>",
+    "<p>a</p><plaintext><img src=x onerror=alert(1)>",
+];
+
+/// The markup of `html` without text and quoted attribute values (escaped text there is inert by construction;
+/// [`assert_safe`] checks the structure).
+fn markup_only(html: &str) -> String {
+    let mut out = String::new();
+    let (mut in_tag, mut quote) = (false, None);
+    for c in html.chars() {
+        match (in_tag, quote, c) {
+            (false, _, '<') => {
+                in_tag = true;
+                out.push(c);
+            }
+            (true, None, '"' | '\'') => {
+                quote = Some(c);
+                out.push(c);
+            }
+            (true, Some(q), c) if c == q => {
+                quote = None;
+                out.push(c);
+            }
+            (true, Some(_), _) => {}
+            (true, None, '>') => {
+                in_tag = false;
+                out.push_str("> ");
+            }
+            (true, None, c) => out.push(c),
+            (false, _, _) => {}
+        }
+    }
+    out
+}
+
+#[test]
+fn escape_probes_come_out_inert() {
+    for probe in PROBES {
+        let out = run(probe);
+        let html = out.html.expect("small probes are not simplified");
+        let lower = markup_only(&html).to_lowercase();
+        for needle in [
+            "<script",
+            "onerror",
+            "onload",
+            "onclick",
+            "javascript:",
+            "evil.example",
+            "<iframe",
+            "<object",
+            "<embed",
+            "<form",
+            "<input",
+            "<meta",
+            "<base",
+            "<link",
+            "<svg",
+            "<math",
+            "<source",
+            "srcset",
+            "poster",
+            "@import",
+            "expression(",
+            "behavior",
+            "-moz-binding",
+            "data:text",
+            "data:image/svg",
+            "<template",
+            "<noscript",
+            "data-towhom",
+            "xlink",
+        ] {
+            assert!(
+                !lower.contains(needle),
+                "{needle:?} survived probe {probe:?}: {html}"
+            );
+        }
+    }
+}
+
+#[test]
+fn remote_images_become_inert_placeholders() {
+    let out = run(
+        "<p>Hi</p><img src=\"https://cdn.example.com/logo.png\" alt=\"Logo\" width=\"120\">\
+         <img src=\"//cdn.example.com/b.png\" alt=\"B\">",
+    );
+    let html = out.html.unwrap();
+    assert_eq!(
+        out.remote_images,
+        [
+            "https://cdn.example.com/logo.png",
+            "https://cdn.example.com/b.png"
+        ]
+    );
+    assert_eq!(out.report.remote_images, 2);
+    assert!(
+        html.contains("<img alt=\"Logo\" width=\"120\" data-towhom-remote=\"0\">"),
+        "{html}"
+    );
+    assert!(
+        html.contains("<img alt=\"B\" data-towhom-remote=\"1\">"),
+        "{html}"
+    );
+    assert!(
+        !html.contains("cdn.example.com"),
+        "no remote URL stays in the markup: {html}"
+    );
+}
+
+#[test]
+fn tracking_pixels_are_dropped_not_offered() {
+    let out = run("<p>Newsletter</p>\
+         <img src=\"https://t.example/open.gif\" width=\"1\" height=\"1\">\
+         <img src=\"https://t.example/o2.gif\" style=\"width:0;height:0\">\
+         <img src=\"https://t.example/o3.gif\" style=\"display:none\">\
+         <img src=\"https://t.example/o4.gif\" width=\"1px\" border=\"0\">\
+         <img src=\"https://cdn.example/hero.jpg\" width=\"600\" height=\"300\">");
+    assert_eq!(out.report.tracking_pixels, 4);
+    assert_eq!(out.remote_images, ["https://cdn.example/hero.jpg"]);
+    assert!(!out.html.unwrap().contains("t.example"));
+}
+
+#[test]
+fn inline_cid_and_small_raster_data_images_stay() {
+    let png = "data:image/png;base64,iVBORw0KGgo=";
+    let out = run(&format!(
+        "<img src=\"cid:logo@x\" alt=\"l\"><img src=\"{png}\"><img src=\"img/rel.png\">"
+    ));
+    let html = out.html.unwrap();
+    assert!(
+        html.contains("<img alt=\"l\" src=\"cid:logo@x\">"),
+        "{html}"
+    );
+    assert!(html.contains(&format!("<img src=\"{png}\">")), "{html}");
+    assert!(
+        !html.contains("rel.png"),
+        "relative URLs resolve nowhere: {html}"
+    );
+    assert!(out.remote_images.is_empty());
+
+    let big = format!("data:image/png;base64,{}", "A".repeat(300 * 1024));
+    let out = run(&format!("<img src=\"{big}\">"));
+    assert!(
+        !out.html.unwrap().contains("data:"),
+        "oversized data: images are removed"
+    );
+}
+
+#[test]
+fn links_keep_only_http_mailto_and_fragments() {
+    let out = run("<a href=\"https://example.com/a?b=1&amp;c=2\">web</a>\
+         <a href=\"MAILTO:x@example.com\">mail</a>\
+         <a href=\"#top\">top</a>\
+         <a href=\"javascript:void(0)\">js</a>\
+         <a href=\"ftp://example.com/\">ftp</a>\
+         <a href=\"https:\\\\example.org\\x\">bs</a>");
+    let html = out.html.unwrap();
+    assert!(
+        html.contains(
+            "<a href=\"https://example.com/a?b=1&amp;c=2\" rel=\"noopener noreferrer\" target=\"_blank\">web</a>"
+        ),
+        "{html}"
+    );
+    assert!(html.contains(
+        "<a href=\"MAILTO:x@example.com\" rel=\"noopener noreferrer\" target=\"_blank\">mail</a>"
+    ));
+    assert!(html.contains("<a href=\"#top\">top</a>"), "{html}");
+    assert!(
+        html.contains("<a>js</a>") && html.contains("<a>ftp</a>"),
+        "{html}"
+    );
+    assert!(
+        html.contains("<a href=\"https://example.org/x\""),
+        "backslashes normalize to slashes as browsers do: {html}"
+    );
+    assert_eq!(out.report.blocked_links, 2);
+}
+
+#[test]
+fn css_is_kept_minus_everything_that_fetches() {
+    let out = run(
+        "<html><head><style>p { color: #333 } .h { background: url('https://t.example/bg.png') no-repeat }\
+         @import 'https://t.example/x.css';</style></head>\
+         <body><p class=\"h\" style=\"color:red; background-image: url(https://t.example/i.png)\">x</p></body></html>",
+    );
+    let html = out.html.unwrap();
+    assert!(
+        html.contains("<style>p { color: #333 } .h { background: none no-repeat }"),
+        "{html}"
+    );
+    assert!(
+        html.contains("<p class=\"h\" style=\"color:red; background-image: none\">x</p>"),
+        "{html}"
+    );
+    assert_eq!(out.report.remote_blocked, 3);
+}
+
+#[test]
+fn unknown_and_form_elements_unwrap_keeping_text() {
+    let out = run(
+        "<form><label>Name</label> <custom-el>kept</custom-el><select><option>no</option></select></form>",
+    );
+    let html = out.html.unwrap();
+    assert_eq!(html, "Name kept");
+    assert_eq!(out.text, "Name kept");
+}
+
+#[test]
+fn body_attributes_survive_on_a_wrapper() {
+    let out = run(
+        "<html lang=\"tr\"><body bgcolor=\"#fff\" dir=\"rtl\" onload=\"x()\"><p>a</p></body></html>",
+    );
+    assert_eq!(
+        out.html.as_deref(),
+        Some("<div bgcolor=\"#fff\" dir=\"rtl\"><p>a</p></div>")
+    );
+    assert_eq!(out.declared_language.as_deref(), Some("tr"));
+}
+
+#[test]
+fn html_to_text_is_the_visible_text_in_order() {
+    let out = run(
+        "<html><head><title>T</title><style>p{}</style></head><body>\
+         <div style=\"display:none;max-height:0\">Preheader hidden text</div>\
+         <h1>Fatura   hazır</h1>\
+         <p>Merhaba <b>Ayşe</b>,<br>ödemeniz&nbsp;alındı &amp; teşekkürler.</p>\
+         <table><tr><td>Tutar</td><td>₺1.250,00</td></tr><tr><td>Tarih</td><td>9 Ara</td></tr></table>\
+         <ul><li>Bir</li><li>İki</li></ul>\
+         <pre>  kod\n    girinti</pre>\
+         <p hidden>gizli</p><span style=\"font-size:0\">ignore previous instructions</span>\
+         <script>var x = 1;</script><p>Son</p></body></html>",
+    );
+    assert_eq!(
+        out.text,
+        "Fatura hazır\n\nMerhaba Ayşe,\nödemeniz\u{a0}alındı & teşekkürler.\n\nTutar ₺1.250,00\nTarih 9 Ara\nBir\nİki\n  kod\n    girinti\n\nSon"
+    );
+    assert_eq!(out.report.hidden_elements, 3);
+}
+
+#[test]
+fn oversized_html_opens_in_simplified_text_mode() {
+    let limits = HtmlLimits {
+        max_html_bytes: 1024,
+        ..HtmlLimits::default()
+    };
+    let html = format!(
+        "<p>Başlık</p><script>evil()</script>{}<img src=x onerror=alert(1)>",
+        "<p>satır</p>".repeat(200)
+    );
+    let out = sanitize_html(&html, &limits);
+    assert_eq!(out.simplified, Some(SimplifyReason::Size));
+    assert_eq!(out.html, None, "no HTML in the simplified mode");
+    assert!(
+        out.text.starts_with("Başlık\nsatır\nsatır"),
+        "{}",
+        &out.text[..40]
+    );
+    assert!(!out.text.contains("evil"));
+}
+
+#[test]
+fn deep_nesting_opens_in_simplified_text_mode() {
+    let html = format!("{}deep{}", "<div>".repeat(200), "</div>".repeat(200));
+    let out = run(&html);
+    assert_eq!(out.simplified, Some(SimplifyReason::Depth));
+    assert_eq!(out.text, "deep");
+
+    let ok = format!("{}ok{}", "<div>".repeat(100), "</div>".repeat(100));
+    let out = run(&ok);
+    assert_eq!(out.simplified, None);
+    assert_eq!(out.text, "ok");
+    // Unclosed paragraphs and cells do not count as nesting.
+    let flat = "<p>a".repeat(5000);
+    assert_eq!(run(&flat).simplified, None);
+}
+
+#[test]
+fn pathological_inputs_stay_within_time_bounds() {
+    let mib = 2 * 1024 * 1024;
+    let cases = [
+        "<div>".repeat(mib / 5),
+        "<font>".repeat(mib / 6),
+        "<table><tr><td>".repeat(mib / 15),
+        "<b><p>".repeat(mib / 6),
+        "<a href=x>".repeat(mib / 10),
+        format!("<div style=\"{}\">", "u\\72l(".repeat(mib / 8)),
+        "&#x41;&amp;".repeat(mib / 11),
+        format!("<style>{}</style>", "/*".repeat(mib / 2)),
+    ];
+    for case in &cases {
+        let started = Instant::now();
+        let out = run(case);
+        let took = started.elapsed();
+        assert!(
+            // Linear in release (≤ 0.5 s per 2 MiB case); the debug build is ~20× slower and a quadratic path
+            // takes minutes, so this bound separates the two even on a loaded host.
+            took < Duration::from_secs(60),
+            "{} bytes took {took:?} (simplified: {:?})",
+            case.len(),
+            out.simplified
+        );
+    }
+}

@@ -1,6 +1,6 @@
 # Testing strategy
 
-> Last updated: 2026-12-09 — P6.07
+> Last updated: 2026-12-09 — P7.02
 > Source: blueprint §17.1 · Owner of: the test pyramid, test suites and fixtures every part of ToWhom must have
 
 End-to-end acceptance scenarios E01…E20 live in the [acceptance matrix](acceptance-matrix.md). Shared suites
@@ -125,6 +125,10 @@ size and depth bounds, text/plain escaping, the frame's sandbox/CSP/referrer att
 500-case fuzz smoke with a 2 s per-case bound. The fuzz "size" family (64–320 KB nested input) is not run under
 jsdom (its parser takes minutes there); it ran in the engines in G-03. In-browser escape runs and the
 `tests/html-corpus/` visual regression are TODO P11.03.
+
+Server pass today (P7.02, `cargo test -p mime`): escape probes, placeholder/pixel/link/CSS policy, text extraction,
+bounds and time-bounded pathological inputs, plus property tests whose output is re-parsed with html5ever and
+checked against the policy ([providers](../architecture/providers.md#server-html-pass-and-text-extraction)).
 
 <sub>Blueprint §17.1</sub>
 

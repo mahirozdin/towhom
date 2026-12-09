@@ -4,13 +4,20 @@
 //! Module boundary from blueprint §5.5 / §18.1 (docs/architecture/overview.md). P7.01 adds the parse and
 //! canonicalization step ([`parse`]): one RFC 5322 message in RAM → [`CanonicalMessage`] with single-line
 //! headers, UTF-8 body text per text/HTML part (IMAP section numbers as part ids), attachment descriptors (no
-//! bytes) and the structural anomalies found. Every dimension is bounded by [`Limits`]. The HTML sanitizer pass,
-//! HTML→text and segmentation are P7.02; fuzzing is P7.03.
+//! bytes) and the structural anomalies found. Every dimension is bounded by [`Limits`]. P7.02 adds the per-part
+//! text step ([`extract_part`]): the server HTML sanitizer pass ([`sanitize_html`]: ADR-0003 first pass, remote
+//! resources turned into inert placeholders, tracking pixels dropped, size/depth bounds → simplified text mode),
+//! HTML→text, quote/forward/signature segmentation ([`segment_text`]) and a language tag ([`detect_language`]).
+//! Fuzzing is P7.03.
 //!
 //! Nothing here is persisted or logged (I-06): the output lives in RAM for one request, and its `Debug` output
 //! redacts every content-bearing value (body, subject, names, addresses, ids, filenames).
 
 mod canonical;
+mod css;
+mod html;
+mod language;
+mod segment;
 
 use std::fmt;
 
@@ -19,6 +26,9 @@ use mail_parser::{
 };
 
 pub use canonical::{MAX_FILENAME_BYTES, canonical_text, sanitize_filename};
+pub use html::{HtmlLimits, SanitizeReport, SanitizedHtml, SimplifyReason, sanitize_html};
+pub use language::{LanguageSource, LanguageTag, detect_language};
+pub use segment::{Omission, Segment, SegmentKind, omissions, segment_text};
 
 /// Bounds applied to one parse. The defaults are engineering limits sized for real mail (providers accept
 /// 25–50 MB messages); they are not product entitlements and every caller may tighten them.
@@ -175,7 +185,8 @@ impl fmt::Debug for Mailbox {
 pub enum TextKind {
     /// `text/plain` and every other non-HTML text part in a body list.
     Plain,
-    /// `text/html`, with `<meta>` charset declarations rewritten to UTF-8. Not sanitized yet (P7.02).
+    /// `text/html`, with `<meta>` charset declarations rewritten to UTF-8. Unsanitized here: [`extract_part`] runs
+    /// the sanitizer pass.
     Html,
 }
 
@@ -306,7 +317,7 @@ impl fmt::Debug for Redacted {
     }
 }
 
-struct Len(usize);
+pub(crate) struct Len(pub(crate) usize);
 
 impl fmt::Debug for Len {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -637,4 +648,72 @@ fn bound_ids(mut ids: Vec<String>, max: usize) -> Vec<String> {
         ids.extend(tail);
     }
     ids
+}
+
+/// Canonical text of one body part with its segments and language (P7.02).
+#[derive(Clone, PartialEq, Eq)]
+pub struct PartText {
+    /// IMAP section number of the source part ([`TextPart::part_id`]); context spans name it.
+    pub part_id: String,
+    /// Plain or HTML source.
+    pub kind: TextKind,
+    /// Canonical extracted text: the part text for `text/plain`, the visible text for HTML. Context spans and
+    /// [`PartText::segments`] are byte offsets into it.
+    pub text: String,
+    /// Contiguous segments covering [`PartText::text`].
+    pub segments: Vec<Segment>,
+    /// Language of the body segments (the whole text when it has no body).
+    pub language: Option<LanguageTag>,
+    /// The sanitizer pass output for an HTML part.
+    pub html: Option<SanitizedHtml>,
+}
+
+impl PartText {
+    /// Characters per non-body kind ([`omissions`]).
+    pub fn omissions(&self) -> Vec<Omission> {
+        omissions(&self.text, &self.segments)
+    }
+}
+
+impl fmt::Debug for PartText {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PartText")
+            .field("part_id", &self.part_id)
+            .field("kind", &self.kind)
+            .field("text", &Len(self.text.len()))
+            .field("segments", &self.segments)
+            .field("language", &self.language)
+            .field("html", &self.html)
+            .finish()
+    }
+}
+
+/// Sanitizes (HTML), extracts, segments and language-tags one body part. Runs in RAM; nothing is kept.
+pub fn extract_part(part: &TextPart, limits: &HtmlLimits) -> PartText {
+    let (text, hints, html, declared) = match part.kind {
+        TextKind::Plain => (part.text.clone(), Vec::new(), None, None),
+        TextKind::Html => {
+            let mut pass = sanitize_html(&part.text, limits);
+            let hints = std::mem::take(&mut pass.hints);
+            let declared = pass.declared_language.clone();
+            (pass.text.clone(), hints, Some(pass), declared)
+        }
+    };
+    let segments = segment::segment_with_hints(&text, &hints);
+    let mut body = String::new();
+    for s in segments.iter().filter(|s| s.kind == SegmentKind::Body) {
+        body.push_str(&text[s.start..s.end]);
+    }
+    let language = detect_language(
+        if body.trim().is_empty() { &text } else { &body },
+        declared.as_deref(),
+    );
+    PartText {
+        part_id: part.part_id.clone(),
+        kind: part.kind,
+        text,
+        segments,
+        language,
+        html,
+    }
 }

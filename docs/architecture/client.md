@@ -1,6 +1,6 @@
 # Client architecture — one codebase, six surfaces
 
-> Last updated: 2026-12-09 — P6.09
+> Last updated: 2026-12-09 — P7.02
 > Source: blueprint §6.1–§6.6 · Owner of: ToWhom's single TypeScript/React client, its shells, surface matrix, client rules, local storage/offline, HTML mail rendering and notifications.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model (client SQLite schema)](data-model.md) · [threat model](../security/threat-model.md) · [performance budget](../benchmarks/performance-budget.md)
@@ -166,6 +166,10 @@ policy hooks; remote resources removed and counted, `cid:` resolved only to smal
 component that renders mail: `<iframe sandbox="allow-same-origin" srcdoc>`, no `dangerouslySetInnerHTML`). A click
 on a frame link opens only http(s)/mailto through `PlatformAdapter.openExternalLink` (web: a new context with
 `noopener,noreferrer`; the app page never navigates). Remote images stay blocked; the image proxy is not wired yet.
+
+**Server pass (P7.02):** `mime::sanitize_html` runs the same URL/CSS policy and bounds on the backend before the
+client sees the HTML; a remote image arrives as `<img data-towhom-remote="n">` (no `src`) indexing the remote URL list
+the image proxy will use, and tracking pixels are already gone. Detail: [providers](providers.md#server-html-pass-and-text-extraction).
 
 <sub>Blueprint §6.5</sub>
 

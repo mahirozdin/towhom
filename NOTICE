@@ -52,5 +52,17 @@ Compiled into the backend (backend/, full list in backend/Cargo.lock):
   encoding_rs 0.8.44 (Apache-2.0 OR MIT) AND BSD-3-Clause, Copyright Mozilla Foundation;
                      WHATWG Encoding Standard index data under BSD-3-Clause
   simdutf8 0.1.5     MIT OR Apache-2.0, Copyright Hans Kratz
+  html5ever 0.40.1, markup5ever 0.40.0, markup5ever_rcdom 0.40.1, xml5ever 0.40.0, web_atoms 0.3.0
+                     MIT OR Apache-2.0, Copyright The html5ever Project Developers
+  string_cache 0.11.0 MIT OR Apache-2.0, Copyright The Servo Project Developers
+  tendril 0.5.1      MIT OR Apache-2.0, Copyright Keegan McAllister and contributors
+  phf 0.14.0, phf_shared 0.14.0
+                     MIT, Copyright (c) 2014 Steven Fackler
+  siphasher 1.0.4    MIT OR Apache-2.0, Copyright Frank Denis
+  precomputed-hash 0.1.1 MIT, Copyright Emilio Cobos Álvarez
+  new_debug_unreachable 1.0.6 MIT, Copyright Matt Brubeck, Jonathan Reem
+  hashbrown 0.15.5   MIT OR Apache-2.0, Copyright Amanieu d'Antras
+  foldhash 0.1.5     Zlib, Copyright (c) 2024 Orson Peters
+  whatlang 0.18.0    MIT, Copyright (c) Serhii Potapov
 Build and test tools (not distributed) are listed in apps/client/package.json and
 pnpm-lock.yaml; licensing policy: docs/self-hosting/licensing.md.
