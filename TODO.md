@@ -231,7 +231,7 @@ P5/P6 build inside this skeleton.
 - [x] **P5.05 — Mailbox and metadata schema.** §9.4 mailbox and message tables (no body), `provider_secrets` with own role, field encryption + keyed hash. Kritik yol.
 - [x] **P5.06 — Remaining §9.4 schema.** All other §9.4 table groups (classification to consent/deletion) + index plan; migration tests. Kritik yol.
 - [x] **P5.07 — Auth.** OIDC/OAuth 2.1 + PKCE in system browser, rotating refresh tokens, step-up, session/device revoke (§14.3); CSRF/substitution tests. Kritik yol.
-- [ ] **P5.08 — Credential vault (I-10).** Envelope encryption, KMS/file KEK, single writer, own DB role, decrypt only in connection-manager; prove other decrypts fail. Kritik yol.
+- [x] **P5.08 — Credential vault (I-10).** Envelope encryption, KMS/file KEK, single writer, own DB role, decrypt only in connection-manager; prove other decrypts fail. Kritik yol.
 - [ ] **P5.09 — Log and telemetry allowlist (I-10, I-15).** Allowlisted log schema; scan logs for secrets, body, subject, sender; deliberately logged secret fails. Kritik yol.
 - [ ] **P5.10 — Jobs and outbox.** §8.3 leased job states, jittered backoff, Retry-After, coalescing, priority lanes, ID-only dead letters; crash-before-ack test. Kritik yol.
 - [ ] **P5.11 — Change feed and live channel.** Monotonic `change_seq`, signed tenant-bound cursors, event dedupe, `WS /v1/live` with reconnect cursor. Kritik yol.

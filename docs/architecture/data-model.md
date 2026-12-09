@@ -1,6 +1,6 @@
 # Data model and retention
 
-> Last updated: 2026-12-09 — P5.07
+> Last updated: 2026-12-09 — P5.08
 > Source: blueprint §9.1–§9.5 · Owner of: what data lives where (provider/backend/client), retention defaults, the tenancy model, the PostgreSQL logical schema and the client SQLite schema
 
 Related decisions: [ADR-0005 server-side sync, no body persistence, credential vault](../adr/0005-server-side-sync-and-credential-vault.md) ·
@@ -197,7 +197,7 @@ Implemented by [`backend/migrations/20261209000002_mailbox_metadata.up.sql`](../
 
 ### Role separation
 
-Two cluster roles are created by the P5.05 migration when missing (the migration role needs `CREATEROLE`, or operations create them first; the down migration revokes their privileges and never drops them): `towhom_app` (API and workers, `storage::APP_ROLE`) has DML on every metadata table but **no privilege on `provider_secrets`**; `towhom_vault` (`storage::VAULT_ROLE`) has DML on `provider_secrets` only (I-10). Neither is superuser or `BYPASSRLS`; the vault table is under the same tenant RLS. A later migration grants its new tables to `towhom_app` explicitly. The harness lint (`role_violations`) fails any other role holding a vault-table privilege, the vault role holding one elsewhere, or either role bypassing RLS; the schema snapshot includes non-owner table and schema grants, so a down migration must restore them. Ciphertext format, writer and KEK are the vault's (P5.08).
+Two cluster roles are created by the P5.05 migration when missing (the migration role needs `CREATEROLE`, or operations create them first; the down migration revokes their privileges and never drops them): `towhom_app` (API and workers, `storage::APP_ROLE`) has DML on every metadata table but **no privilege on `provider_secrets`**; `towhom_vault` (`storage::VAULT_ROLE`) has DML on `provider_secrets` only (I-10). Neither is superuser or `BYPASSRLS`; the vault table is under the same tenant RLS. A later migration grants its new tables to `towhom_app` explicitly. The harness lint (`role_violations`) fails any other role holding a vault-table privilege, the vault role holding one elsewhere, or either role bypassing RLS; the schema snapshot includes non-owner table and schema grants, so a down migration must restore them. The vault (P5.08) writes `provider_secrets` as `ciphertext` = format byte `0x02` ‖ wrapped-DEK length ‖ wrapped DEK ‖ sealed credential, `nonce` = the credential's 24-byte nonce, `key_version` = the KEK version; its single writer and the decrypt-only-in-connection-manager rule are in the [credential vault](../security/threat-model.md#credential-vault).
 
 ### Remaining schema
 

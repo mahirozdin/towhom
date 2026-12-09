@@ -16,6 +16,10 @@
 //!
 //! P5.06: the remaining blueprint §9.4 tables; [`APPEND_ONLY_TABLES`] are written once and never changed by the
 //! application (trigger + grants, checked by the harness lint).
+//!
+//! P5.08: [`vault`] is the credential vault (I-10): envelope encryption under a KMS / file key-encryption key, the
+//! single writer of `provider_secrets` through [`VAULT_ROLE`], and decryption only with the `vault-open` feature,
+//! which only connection-manager enables.
 
 use sqlx::migrate::{MigrateError, Migrator};
 use sqlx::postgres::{PgPool, PgPoolOptions};
@@ -23,6 +27,7 @@ use sqlx::postgres::{PgPool, PgPoolOptions};
 pub mod field;
 #[cfg(feature = "harness")]
 pub mod harness;
+pub mod vault;
 
 /// Database role of the API and workers (group role of their login roles): every metadata table, never
 /// `provider_secrets`.

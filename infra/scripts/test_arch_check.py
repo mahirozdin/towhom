@@ -7,7 +7,8 @@ case (decision-engine → domain, façades → domain/tenancy/billing, a type-on
 client, a feature that reads data through src/store, the word "fetch" in comments and strings), asserts
 it is clean, then injects one deliberate violation per rule (I-05 direct and transitive, LLM crate,
 I-11 façade → storage/provider/database driver, features → fetch/WebSocket/IndexedDB/HTTP package/
-sync engine), asserts the gate fails and names the rule, reverts and asserts clean again. It also
+sync engine; I-10 storage/vault-open outside connection-manager, provider_secrets SQL outside the vault
+module), asserts the gate fails and names the rule, reverts and asserts clean again. It also
 runs the gate on the real repository, which must be clean.
 """
 import json
@@ -22,7 +23,7 @@ SCRIPT = os.path.join(HERE, 'arch_check.py')
 REPO = os.path.abspath(os.path.join(HERE, '..', '..'))
 
 CRATES = ['domain', 'mime', 'provider-core', 'provider-imap', 'storage', 'tenancy', 'billing',
-          'decision-engine', 'ai-gateway', 'server-api', 'agent-api', 'events']
+          'decision-engine', 'ai-gateway', 'server-api', 'agent-api', 'events', 'connection-manager', 'auth']
 CLEAN_DEPS = {
     'decision-engine': '[dependencies]\ndomain = { path = "../domain" }\nreqwest = "0.12"\n',
     'server-api': '[dependencies]\ndomain = { path = "../domain" }\ntenancy = { path = "../tenancy" }\n'
@@ -30,8 +31,18 @@ CLEAN_DEPS = {
     'agent-api': '[dependencies]\ndomain = { path = "../domain" }\nbilling = { path = "../billing" }\n'
                  '# the service layer owns storage; this comment names storage and sqlx harmlessly\n',
     'events': '[dependencies]\nai-gateway = { path = "../ai-gateway" }\nstorage = { path = "../storage" }\n',
-    'storage': '[dependencies]\nsqlx = "0.8"\n',
+    'storage': '[features]\nharness = ["dep:tokio"]\nvault-open = []\n\n[dependencies]\nsqlx = "0.8"\n',
+    'connection-manager': '[dependencies]\nstorage = { path = "../storage", features = ["vault-open"] }\n'
+                          '[dev-dependencies]\nstorage = { path = "../storage", features = ["harness", "vault-open"] }\n',
+    'auth': '[dev-dependencies]\nstorage = { path = "../storage", features = ["harness"] }\n'
+            '[dependencies]\ndomain = { path = "../domain" }\n',
 }
+CLEAN_VAULT = ('// SPDX-License-Identifier: AGPL-3.0-only\n'
+               'pub const SQL: &str = "DELETE FROM provider_secrets WHERE mailbox_account_id = $1";\n')
+CLEAN_STORAGE_LIB = ('//! `provider_secrets` is reachable only by the vault role; never SELECT from provider_secrets here.\n'
+                     'pub const VAULT_TABLES: &[&str] = &["provider_secrets"];\n'
+                     'fn f<\'a>(x: &\'a str) -> &\'a str { x }\n')
+CLEAN_TEST_FIXTURE = 'const F: &str = "INSERT INTO provider_secrets (id) VALUES (1)";\n'
 
 CLEAN_FEATURE = """// SPDX-License-Identifier: AGPL-3.0-only
 // Inbox list: data comes from the query/state layer; never fetch() here.
@@ -58,6 +69,10 @@ def make_repo(root):
     for c in CRATES:
         write(root, f'backend/crates/{c}/Cargo.toml',
               f'[package]\nname = "{c}"\nversion = "0.0.0"\n\n' + CLEAN_DEPS.get(c, ''))
+    write(root, 'backend/crates/storage/src/vault.rs', CLEAN_VAULT)
+    write(root, 'backend/crates/storage/src/lib.rs', CLEAN_STORAGE_LIB)
+    write(root, 'backend/crates/tenancy/tests/mailbox.rs', CLEAN_TEST_FIXTURE)
+    write(root, 'backend/crates/tenancy/src/harness.rs', 'const G: &str = "REVOKE ALL ON provider_secrets FROM x";\n')
     write(root, 'apps/client/src/features/inbox/InboxView.tsx', CLEAN_FEATURE)
     write(root, 'apps/client/src/features/inbox/InboxView.test.tsx', FEATURE_TEST)
     write(root, 'apps/client/src/app/backendStatus.ts', "export const f = () => fetch('/api/health');\n")
@@ -99,6 +114,20 @@ VIOLATIONS = [
     ('ARCH-FACADE', 'backend/crates/agent-api/Cargo.toml', 'sqlx = "0.8"\n', 'agent-api → sqlx'),
     ('ARCH-FACADE', 'backend/crates/server-api/Cargo.toml',
      '\n[dependencies.mail]\npackage = "mime"\npath = "../mime"\n', 'server-api → mime'),
+    ('ARCH-VAULT', 'backend/crates/auth/Cargo.toml',
+     'storage = { path = "../storage", features = ["vault-open"] }\n', 'auth enables storage/vault-open'),
+    ('ARCH-VAULT', 'backend/crates/billing/Cargo.toml',  # a dev-dependency still compiles the decrypt path in
+     '\n[dev-dependencies]\nstorage = { path = "../storage", features = ["harness", "vault-open"] }\n',
+     'dev-dependencies: billing enables storage/vault-open'),
+    ('ARCH-VAULT', 'backend/crates/events/Cargo.toml',
+     '\n[dependencies.store]\npackage = "storage"\npath = "../storage"\nfeatures = ["vault-open"]\n',
+     'events enables storage/vault-open'),
+    ('ARCH-VAULT', 'backend/crates/storage/Cargo.toml',  # the test harness must not drag decryption in
+     '\n[package.metadata.x]\n', None),
+    ('ARCH-VAULT', 'backend/crates/storage/src/lib.rs',
+     'pub const Q: &str = "SELECT ciphertext FROM provider_secrets";\n', 'outside backend/crates/storage/src/vault.rs'),
+    ('ARCH-VAULT', 'backend/crates/connection-manager/src/lib.rs',
+     'const U: &str = "UPDATE provider_secrets SET key_version = 2";\n', 'single reader and writer'),
     ('ARCH-FEATURE', 'apps/client/src/features/inbox/InboxView.tsx',
      "export const load = () => fetch('/api/v1/messages');\n", 'fetch()'),
     ('ARCH-FEATURE', 'apps/client/src/features/inbox/InboxView.tsx',
@@ -125,13 +154,21 @@ def test_clean_fixture_and_each_violation():
         make_repo(d)
         assert_clean(d, 'fixture')
         for rule, rel, text, needle in VIOLATIONS:
-            original = open(os.path.join(d, rel)).read()
-            append(d, rel, text)
+            path = os.path.join(d, rel)
+            original = open(path).read() if os.path.exists(path) else None
+            if needle is None:  # storage's harness feature (or default) enables vault-open
+                write(d, rel, original.replace('harness = ["dep:tokio"]', 'harness = ["dep:tokio", "vault-open"]'))
+                needle = 'storage feature "harness" enables vault-open'
+            else:
+                write(d, rel, (original or '') + text)
             code, hits, _ = run(d)
             assert code == 1, (rule, rel, text, hits)
             assert any(h['rule'] == rule and needle in h['msg'] and h['path'] == rel for h in hits), \
                 (rule, needle, hits)
-            write(d, rel, original)
+            if original is None:
+                os.remove(path)
+            else:
+                write(d, rel, original)
             assert_clean(d, f'reverted {rule} {needle}')
 
 

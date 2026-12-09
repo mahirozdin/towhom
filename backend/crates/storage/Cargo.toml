@@ -13,6 +13,9 @@ publish.workspace = true
 # PostgreSQL server for database tests. Test-only: enabled by this crate's own dev-dependency and by other
 # crates' dev-dependencies, never by a production build.
 harness = ["dep:tokio"]
+# Decrypting the credential vault (`vault::VaultOpener`, `vault::open`, KEK unwrap, rotation). Only the
+# connection-manager crate may enable it (arch:check ARCH-VAULT, I-10): no other process can open a credential.
+vault-open = []
 
 [dependencies]
 chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["alloc"] }

@@ -1,6 +1,6 @@
 # AGENTS.md — ToWhom binding working contract
 
-> Sistem: blueprint-system v3 · Last updated: 2026-12-09 — P4.11
+> Sistem: blueprint-system v3 · Last updated: 2026-12-09 — P5.08
 
 **Product in one sentence:** ToWhom is one fast, AI-native email client for all of your accounts — open source (AGPL-3.0-only), self-hostable, and an auditable gateway for AI agents (TypeScript/React client on six surfaces, Rust backend, IMAP/SMTP + JMAP).
 
@@ -25,7 +25,7 @@ Breaking one is never a local decision: stop and write an ADR proposal instead.
 | I-07 | Classification, virtual boxes, Screener and snooze never change provider folders, labels or flags | test E09 | [0019](docs/adr/0019-virtual-boxes-never-mutate-provider.md) |
 | I-08 | MVP is draft-only: nothing is sent, deleted or moved without a human action; agent send needs a high-risk scope and per-action approval | test E15 | [0011](docs/adr/0011-api-contracts-scopes-approvals.md) |
 | I-09 | Every tenant-owned row has `organization_id`; RLS plus explicit authorization; personal org uses the team code path | cross-tenant negative tests (E17) | [0010](docs/adr/0010-tenancy-roles-policy-audit.md) |
-| I-10 | Provider credentials and BYOK keys live only in the encrypted vault: never logged, never on the client | vault access tests | [0005](docs/adr/0005-server-side-sync-and-credential-vault.md) |
+| I-10 | Provider credentials and BYOK keys live only in the encrypted vault: never logged, never on the client | vault access tests, `arch:check` ARCH-VAULT | [0005](docs/adr/0005-server-side-sync-and-credential-vault.md) |
 | I-11 | UI, REST and MCP share one service layer, one authorization and one quota system; agents reach mail only through ToWhom's own MCP/REST | `arch:check` ARCH-FACADE/ARCH-FEATURE, E16 | [0011](docs/adr/0011-api-contracts-scopes-approvals.md) |
 | I-12 | A backend account is always required; with a custom server address nothing calls official endpoints | test E03 | [0013](docs/adr/0013-self-hosted-push-relay-custom-server.md) |
 | I-13 | Open source under AGPL-3.0-only (© BUBIAPPS): unmodified AGPL text in `LICENSE`, SPDX header in every source file; permissive/weak-copyleft dependencies only (no GPL/AGPL/SSPL) unless an ADR changes it; no external contribution merged before the CLA decision | `invariants:check` INV-LICENSE, license audit | [0014](docs/adr/0014-license-cla-dependency-policy.md) |

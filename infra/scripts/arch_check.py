@@ -16,6 +16,10 @@ client feature sources. Rules — each hit prints `RULE path:line: message`:
                        IndexedDB/Web Storage/Cache Storage/OPFS, no HTTP/socket/DB package, no value
                        import of the sync engine or the generated API client (type-only imports allowed);
                        it goes through the query/state layer (`src/store`) instead
+  ARCH-VAULT     I-10  credentials are decrypted only in connection-manager: only that crate enables the
+                       `storage` feature `vault-open` (no other crate, no other storage feature or default
+                       enables it); every SQL statement on `provider_secrets` in backend sources lives in
+                       `backend/crates/storage/src/vault.rs` (single writer; tests/ fixtures excluded)
   ARCH-PARSE     —     an unreadable Cargo.toml, or the backend workspace without the crates the rules
                        name (a gate that cannot find its subject is not a pass)
 
@@ -79,6 +83,11 @@ SPEC_RE = re.compile(
     r'''\brequire\s*\(\s*|\bimport\s+[^'";]*?\bfrom\s*|\bexport\s+[^'";]*?\bfrom\s*|\bimport\s*)'''
     r'''(?P<q>['"])(?P<spec>[^'"]+)(?P=q)''', re.S)
 DEP_KEYS = ('dependencies', 'dev-dependencies', 'build-dependencies')
+VAULT_FEATURE = 'vault-open'
+VAULT_DECRYPTOR = 'connection-manager'
+VAULT_MODULE = 'backend/crates/storage/src/vault.rs'
+VAULT_SQL = re.compile(r'\b(?:insert\s+into|update|delete\s+from|from|join|truncate(?:\s+table)?|copy)\s+'
+                       r'(?:public\.)?"?provider_secrets\b', re.I)
 
 
 def default_root():
@@ -120,6 +129,15 @@ def cargo_files(root):
     return sorted(out)
 
 
+def dep_tables(doc):
+    """(section, table) for every dependency table, target-specific ones included."""
+    tables = [(k, doc.get(k)) for k in DEP_KEYS]
+    for target, spec in (doc.get('target') or {}).items():
+        if isinstance(spec, dict):
+            tables += [(f'target.{target}.{k}', spec.get(k)) for k in DEP_KEYS]
+    return [(s, t) for s, t in tables if isinstance(t, dict)]
+
+
 def deps_of(doc):
     """(section, dependency name as the crate graph sees it) for every dependency table."""
     tables = [(k, doc.get(k)) for k in DEP_KEYS]
@@ -147,7 +165,7 @@ def load_crates(root, hits):
             continue
         pkg = doc.get('package')
         if isinstance(pkg, dict) and isinstance(pkg.get('name'), str):
-            crates[pkg['name']] = dict(path=f, text=text, deps=list(deps_of(doc)))
+            crates[pkg['name']] = dict(path=f, text=text, doc=doc, deps=list(deps_of(doc)))
     return crates
 
 
@@ -191,6 +209,42 @@ def check_facades(crates, hits):
                 hits.add('ARCH-FACADE', c['path'], dep_line(c['text'], key),
                          f'{section}: {facade} → {name} — a façade holds no database or mail-protocol access of '
                          f'its own (I-11)')
+
+
+def check_vault(root, crates, hits):
+    if 'storage' not in crates:
+        hits.add('ARCH-PARSE', 'backend/Cargo.toml', 1, 'workspace crate "storage" not found — ARCH-VAULT has no subject')
+        return
+    for name, c in sorted(crates.items()):
+        for section, table in dep_tables(c['doc']):
+            for key, val in table.items():
+                if not isinstance(val, dict) or val.get('package', key) != 'storage':
+                    continue
+                if VAULT_FEATURE in (val.get('features') or []) and name != VAULT_DECRYPTOR:
+                    hits.add('ARCH-VAULT', c['path'], dep_line(c['text'], key),
+                             f'{section}: {name} enables storage/{VAULT_FEATURE} — credentials are decrypted only '
+                             f'in {VAULT_DECRYPTOR} (I-10)')
+    st = crates['storage']
+    for feat, enables in sorted(((st['doc'].get('features') or {}).items())):
+        if feat != VAULT_FEATURE and isinstance(enables, list) and VAULT_FEATURE in enables:
+            hits.add('ARCH-VAULT', st['path'], line_of(st['text'], f'{feat} ='),
+                     f'storage feature "{feat}" enables {VAULT_FEATURE} — decryption is opt-in for '
+                     f'{VAULT_DECRYPTOR} only (I-10)')
+    base = os.path.join(root, 'backend')
+    for d, dirs, files in os.walk(base):
+        dirs[:] = sorted(x for x in dirs if x not in {'target', 'node_modules', '.git', 'tests'})
+        for fname in files:
+            rel = os.path.relpath(os.path.join(d, fname), root).replace(os.sep, '/')
+            if not fname.endswith('.rs') or rel == VAULT_MODULE:
+                continue
+            with open(os.path.join(root, rel), encoding='utf-8', errors='replace') as fh:
+                # Rust comments (lifetimes like 'a rule out the JS-style string-aware stripper).
+                src = re.sub(r'/\*.*?\*/', lambda b: re.sub(r'[^\n]', ' ', b.group(0)), fh.read(), flags=re.S)
+                code = re.sub(r'//[^\n]*', '', src)
+            for m in VAULT_SQL.finditer(code):
+                hits.add('ARCH-VAULT', rel, code.count('\n', 0, m.start()) + 1,
+                         f'SQL on provider_secrets outside {VAULT_MODULE} — the vault is the single reader and '
+                         f'writer of credentials (I-10)')
 
 
 def strip_comments(src):
@@ -284,7 +338,7 @@ def check_features(root, hits):
 
 
 def main():
-    ap = argparse.ArgumentParser(description='ToWhom architecture gates (I-05, I-11)')
+    ap = argparse.ArgumentParser(description='ToWhom architecture gates (I-05, I-10, I-11)')
     ap.add_argument('--root', default=default_root())
     ap.add_argument('--json', action='store_true')
     a = ap.parse_args()
@@ -296,11 +350,12 @@ def main():
     else:
         check_decision(crates, hits)
         check_facades(crates, hits)
+        check_vault(root, crates, hits)
     n_feat = check_features(root, hits)
     if a.json:
         print(json.dumps(dict(crates=len(crates or {}), feature_files=n_feat, hits=hits.items), ensure_ascii=False))
         return 1 if hits.items else 0
-    for r in ('ARCH-DECISION', 'ARCH-FACADE', 'ARCH-FEATURE', 'ARCH-PARSE'):
+    for r in ('ARCH-DECISION', 'ARCH-FACADE', 'ARCH-VAULT', 'ARCH-FEATURE', 'ARCH-PARSE'):
         rh = [h for h in hits.items if h['rule'] == r]
         if rh:
             print(f'✗ {r}: {len(rh)} hit(s)')

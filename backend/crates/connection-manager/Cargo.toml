@@ -8,5 +8,18 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[dependencies]
+domain = { path = "../domain" }
+# The only crate allowed to enable `vault-open` (arch:check ARCH-VAULT, I-10): credentials are decrypted only
+# inside connection-manager workers.
+storage = { path = "../storage", features = ["vault-open"] }
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "postgres"] }
+tokio = { version = "1.54.1", features = ["time"] }
+
+[dev-dependencies]
+storage = { path = "../storage", features = ["harness", "vault-open"] }
+tenancy = { path = "../tenancy" }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "time"] }
+
 [lints]
 workspace = true

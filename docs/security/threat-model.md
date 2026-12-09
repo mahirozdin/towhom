@@ -1,6 +1,6 @@
 # Threat model and credential security
 
-> Last updated: 2026-12-09 — P5.07
+> Last updated: 2026-12-09 — P5.08
 > Source: blueprint §14.1–14.3 · Owner of: threats and their controls, the credential vault design, product-account auth and operator access
 
 ToWhom's backend holds full-mailbox credentials for every user, which makes it the highest-value security
@@ -45,6 +45,28 @@ self-hosted CI — see [ADR-0018](../adr/0018-ci-self-hosted-manual-local-merge-
 - Decryption happens only in connection-manager workers and only in memory.
 - Disconnecting a mailbox deletes its secret immediately.
 - The connect screen states in plain language that the credential is stored encrypted on the chosen backend.
+
+Implementation (P5.08, [`storage::vault`](../../backend/crates/storage/src/vault.rs)):
+
+- **Envelope encryption:** each stored credential gets a fresh random 256-bit DEK (XChaCha20-Poly1305, random
+  24-byte nonce); the DEK is wrapped by a versioned key-encryption key behind the `KeyEncryptionKey` interface —
+  a KMS / secret-store adapter, or `FileKek` for self-hosting (a key file outside the database, refused when group
+  or others can read it; per-organization KEKs derived from it). Associated data binds the credential to its
+  organization, mailbox account, row, auth method and KEK version, so a copied or altered row does not decrypt.
+  The KMS adapter itself (per-organization `kms_key_ref`) waits for the cloud KMS choice (M12).
+- **Single writer, own role:** `VaultWriter` is the only code that stores, replaces or deletes a secret; every
+  statement runs under `SET LOCAL ROLE towhom_vault` in one organization's RLS scope. A login role that is not a
+  member of the vault role (the API's) cannot use it, and the answer for another tenant's account is the same as
+  for a missing one. `arch:check` ARCH-VAULT fails any `provider_secrets` SQL outside the vault module.
+- **Decrypt only in connection-manager:** opening, unwrapping and rotation compile only with the `storage`
+  feature `vault-open`, which only `connection-manager` enables (ARCH-VAULT); workers read through
+  `connection_manager::credentials` with a timeout, into zeroizing buffers whose `Debug` is redacted. Errors carry
+  no key, credential or ciphertext bytes and no database message (SQLSTATE only).
+- **Rotation and revoke:** rotation re-wraps a row under the current KEK version; removing a version from the KEK
+  revokes every row still wrapped by it at once. Disconnect deletes the secret immediately.
+- Proofs: `backend/crates/storage/tests/vault.rs` (writer, role separation) and
+  `backend/crates/connection-manager/tests/vault.rs` (other tenants, other accounts, copied or tampered rows,
+  foreign or revoked KEKs and the application role all fail to decrypt).
 
 How credentials are collected (TLS only, never logged, explained before submission) is described in
 [provider authentication](../architecture/providers.md).

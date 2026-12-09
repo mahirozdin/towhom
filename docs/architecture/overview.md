@@ -1,6 +1,6 @@
 # System architecture overview
 
-> Last updated: 2026-12-09 — P4.11
+> Last updated: 2026-12-09 — P5.08
 > Source: blueprint §5.1–§5.6 · Owner of: ToWhom's core system model, the server-side sync trade-off, the system diagram, technology selection, backend module boundaries and deployment topology.
 
 Related: [client architecture](client.md) · [provider integrations](providers.md) · [sync](sync.md) · [data model](data-model.md) · [decision engine](decision-engine.md) · [AI gateway](ai-gateway.md)
@@ -128,7 +128,9 @@ Each module is a crate under `backend/crates/`. Provider dependencies are restri
 Machine-checked layering (`npm run arch:check`, P4.11): `decision-engine` never depends on `ai-gateway` or an LLM
 client crate, directly or transitively (I-05); the façades `server-api` (REST) and `agent-api` (REST/MCP) never
 depend on `provider-*`, `connection-manager`, `provider-sync`, `mime`, `storage`, a database driver or a
-mail-protocol crate — they reach mail and data only through the shared service layer (I-11). `bin/api` and
+mail-protocol crate — they reach mail and data only through the shared service layer (I-11). Only
+`connection-manager` enables `storage`'s credential-decrypting feature `vault-open`, and only the vault module
+touches `provider_secrets` (ARCH-VAULT, I-10, P5.08). `bin/api` and
 `bin/worker` are composition roots that wire the layers and hold no request handlers of their own.
 
 <sub>Blueprint §5.5</sub>

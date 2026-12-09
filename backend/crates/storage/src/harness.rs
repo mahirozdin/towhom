@@ -177,6 +177,26 @@ impl TestServer {
     }
 }
 
+/// A pool on `db`'s database that logs in as a fresh `LOGIN` role (unique name, random password) which is a member
+/// of `member_of` only — how a production API or worker process connects. Roles are cluster-wide; the name carries
+/// the database name so parallel tests never collide.
+pub async fn login_pool(db: &PgPool, member_of: &str) -> Result<PgPool, HarnessError> {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let opts = db.connect_options();
+    let database = opts.get_database().unwrap_or("postgres").to_owned();
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let role = format!("{database}_login_{n}");
+    let password = random_hex(16)?;
+    db.execute(AssertSqlSafe(format!(
+        "CREATE ROLE \"{role}\" LOGIN NOSUPERUSER NOBYPASSRLS NOINHERIT PASSWORD '{password}' IN ROLE {member_of}"
+    )))
+    .await?;
+    Ok(PgPoolOptions::new()
+        .max_connections(2)
+        .connect_with((*opts).clone().username(&role).password(&password))
+        .await?)
+}
+
 impl Drop for TestServer {
     fn drop(&mut self) {
         if let Some(id) = self.container.take() {
