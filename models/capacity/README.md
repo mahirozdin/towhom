@@ -11,4 +11,4 @@ Records come from `decision_engine::measure_capacity` on the measured machine. V
 never guessed: without an owner-given price (M12) `cost` and `cost_per_million` stay `null`.
 
 Gate (`cargo test -p decision-engine --test rollout`, K2): every record validates and every `selected` registry
-model has at least one record. No record exists yet: no model is selected (G-06 waits for M15).
+model has at least one record. No record exists yet: no model is selected (G-06 waits for M15); the first records are task P9.10.

@@ -48,7 +48,7 @@ GLiNER2.5 candidates, far from the `r` = 50/s of the illustrative example. Refer
 **Recording `r`, RSS and cost per 1M** (P9.09): one `towhom.capacity/1` record per model and runtime class
 (CPU INT8, CPU FP32, GPU) in [models/capacity/records](../../models/capacity/README.md), measured by
 `decision_engine::measure_capacity`; cost per 1M messages = hourly price ÷ (per-worker `r` × 3600) × 10⁶, derived
-only from an owner-given price with its source (M12). No record exists yet: no model is selected (M15).
+only from an owner-given price with its source (M12). No record exists yet: no model is selected (M15); the first records are task P9.10 (⏸M12, M15).
 
 <sub>Blueprint §16.2</sub>
 

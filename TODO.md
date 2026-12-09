@@ -403,7 +403,8 @@ P9 consumes new-message events.
 - [x] **P9.06 — No-LLM, no-rule test (I-05, E11).** Egress spy + arch test in K2; a deliberate LLM call and rule branch both fail. Kritik yol.
 - [x] **P9.07 — Model regression gate.** §10.6 metrics per language on the locked hold-out on model/preprocessing change; fast subset in K2. Kritik yol.
 - [ ] ⏸M15 **P9.08 — Fine-tune if G-06 requires.** Reproducible `models/training` run on licensed/synthetic data per §10.6; hold-out untouched. Kritik yol.
-- [x] **P9.09 — Rollout and cost.** Versioned models, shadow/canary on aggregates, instant rollback, no forced reprocessing; throughput/RSS/cost per 1M recorded. Kritik yol.
+- [x] **P9.09 — Rollout and cost.** Versioned models, shadow/canary on aggregates, instant rollback, no forced reprocessing; capacity record schema, `measure_capacity` and record gate for throughput/RSS/cost per 1M (real records: P9.10). Kritik yol.
+- [ ] ⏸M12,M15 **P9.10 — Capacity and per-language quality record.** For the selected model: `towhom.capacity/1` records (throughput, RSS, cold start, cost per 1M from an owner-given price) per runtime class on the reference server, and hold-out/shadow quality + latency per language (EN, TR) with sample sizes. Kritik yol.
 
 ### Kabul kriterleri
 - E06 and E11 green in K2; latency and quality recorded per language with sample sizes.
@@ -806,10 +807,10 @@ Scope creep into MVP.
 | M09 | Windows code-signing certificate | Signed installer | P3.04, P18.03 | OPEN |
 | M10 | Payment vendor, exact prices, store price tiers | Checkout, store billing | P15.04, P15.05 | OPEN |
 | M11 | Confirm plan entitlements (§2.1 [PROPOSED]) | Config defaults until then | P18.05 | OPEN |
-| M12 | Official cloud hosting (EU region), KMS/secret store, deploy runner `towhom-deploy` | Production | P18.01 | OPEN |
+| M12 | Official cloud hosting (EU region), KMS/secret store, deploy runner `towhom-deploy` | Production, capacity record | P9.10, P18.01 | OPEN |
 | M13 | Managed-AI vendor accounts, no-training terms, credit amounts | Managed AI | P13.10 | OPEN |
 | M14 | Privacy policy and terms texts (owner, D-12) | Stores, GA | P18.04 | OPEN |
-| M15 | Licensed/consented training + evaluation data and annotators | G-06, fine-tune | P2.08, P9.08 | OPEN |
+| M15 | Licensed/consented training + evaluation data and annotators | G-06, fine-tune, quality record | P2.08, P9.08, P9.10 | OPEN |
 | M16 | Approve launch language list (G-06) | E12 release gate | P18.05 | OPEN |
 | M17 | Self-hosted push relay decision A/B/C (G-07) | Relay build | P16.06 | OPEN |
 | M18 | Penetration test before GA | Release blocker | P17.08 | OPEN |
