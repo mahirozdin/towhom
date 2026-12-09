@@ -1,11 +1,11 @@
 # REST API
 
-> Last updated: 2026-12-03 — P0.02
+> Last updated: 2026-12-09 — P4.06
 > Source: blueprint §13.1–13.2 · Owner of: agent-access decisions, REST API conventions (headers, status mapping, errors) and the `/v1` endpoint map
 
 Related: [MCP server](mcp.md) · [webhooks](webhooks.md) · [automation and send safety](../architecture/automation.md) · [AI Gateway](../architecture/ai-gateway.md) · [ADR-0011 API contracts, scopes, approvals](../adr/0011-api-contracts-scopes-approvals.md)
 
-**Source of truth.** Once it exists, `contracts/openapi.yaml` — not this document — is the machine source of truth for every path, type and schema; TypeScript and Rust clients are generated from it and never hand-edited (**I-16**). This document explains the conventions and the endpoint map. Endpoints, types and schemas here are implementation contract drafts, not tested code.
+**Source of truth.** [`contracts/openapi.yaml`](../../contracts/openapi.yaml) — not this document — is the machine source of truth for every path, type and schema; TypeScript and Rust clients are generated from it and never hand-edited (**I-16**): `npm run contracts:gen` writes `apps/client/src/generated/api.ts` and `backend/crates/server-api/src/generated.rs`, `npm run contracts:check` lints the contract against the conventions below and fails on drift ([commands](../development/commands.md)). This document explains the conventions and the endpoint map. The contract holds so far (P4.06 skeleton) `GET /v1/capabilities`, `GET /health`, the error shape, the headers and the status map; every other endpoint below is an implementation contract draft, added to the contract first by the task that builds it.
 
 ## Decisions — [DECISION]
 
@@ -44,6 +44,8 @@ Related: [MCP server](mcp.md) · [webhooks](webhooks.md) · [automation and send
 | `422` | `invalid_policy` |
 | `403` | `scope_required` |
 | `503` | `provider_unavailable` |
+
+Contract choices (P4.06, [`contracts/openapi.yaml`](../../contracts/openapi.yaml)): the 429 code is `rate_limited`; the remaining codes are `400 bad_request`, `401 unauthorized`, `404 not_found` and `500 internal`. A stale `If-Match` revision and a reused `Idempotency-Key` with a different payload are both `409 conflict`. An ungranted or foreign account answers `404 not_found`, never `403`, so its existence is not revealed. Every operation names its scope in `x-scope`; `GET /v1/capabilities` and `GET /health` are `public` (no token) because the handshake runs before sign-in. Clients treat an unknown future code by its status.
 
 <sub>Blueprint §13.2</sub>
 

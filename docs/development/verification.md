@@ -1,6 +1,6 @@
 # Verification
 
-> Last updated: 2026-12-09 — P4.05
+> Last updated: 2026-12-09 — P4.06
 > Source: project system ([ADR-0016](../adr/0016-project-system.md), [ADR-0018](../adr/0018-ci-self-hosted-manual-local-merge-gate.md)) · Owner of: verification layers K1–K4, the merge gate, the run test and the status of every machine-enforced gate
 
 A rule that only a document states is a wish; a gate enforces it. Every invariant in [AGENTS.md](../../AGENTS.md)
@@ -127,7 +127,7 @@ fail is not a check until you have seen it fail (a test runner that finds no con
 |---|---|---|
 | Client network-layer test (client opens connections only to the configured backend) | I-03 | pending — wired in TODO P6 (Foundation, client core) |
 | i18n key-parity check (English == Turkish keys, no hard-coded UI strings) | I-14 | pending — wired in TODO P4 (Foundation, i18n scaffolding) |
-| OpenAPI generated-code drift check | I-16 | pending — wired in TODO P4 (Foundation, contracts) |
+| OpenAPI generated-code drift check | I-16 | `npm run contracts:check` (contract lint + regenerate-and-compare) exists and runs in K1 when `contracts/**` or a generated client changes; proof `test_openapi_gen.py` (P4.06) · K2 wiring and the hand-edit proof pending (TODO P4.07) |
 | License audit gate (I-13: open source under AGPL-3.0-only; SPDX headers; permissive-only dependencies; contributor-agreement decision pending) | I-13 | tool ready: `tools/license-audit` (P3.05; npm + Cargo lockfiles, proven red on a deliberate GPL dependency) · wiring into `verify:batch` pending (TODO P4.10) |
 | Vault access tests; log allowlist scan | I-10, I-15 | pending — wired in TODO P5 (Foundation, backend core) |
 | E17 cross-tenant negative tests | I-09 | pending — wired in TODO P5 (tenancy + RLS), extended per endpoint/tool |

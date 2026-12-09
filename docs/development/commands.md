@@ -1,6 +1,6 @@
 # Commands
 
-> Last updated: 2026-12-09 — P4.05
+> Last updated: 2026-12-09 — P4.06
 > Source: project system ([ADR-0016](../adr/0016-project-system.md)) · Owner of: every `npm run` entry point, its verification layer and its flags
 
 The root [`package.json`](../../package.json) holds the entry points; the scripts live in `infra/scripts/`
@@ -16,6 +16,8 @@ The root [`package.json`](../../package.json) holds the entry points; the script
 | `npm run blueprint:check` | K1 (`docs/blueprint/**` touched), K2 | Verifies `docs/blueprint/SHA256SUMS` against every frozen blueprint file (I-17). |
 | `npm run invariants:check` | K1 (always), K2 | Repository-wide scan: INV-LANG, INV-SHELL, INV-CLIENT-AI, INV-PROVIDER, INV-LICENSE (L1–L4), INV-SECRETS, INV-NO-BODY-COLS. |
 | `npm run ci:guard` | K1 (`.github/**` touched), K2 | Workflows run only on `[self-hosted, linux, towhom-ci]`, no hosted labels, no foreign reusable workflows, no mobile/Apple builds (E1–E4, W1). |
+| `npm run contracts:gen` | Dev | Lints `contracts/openapi.yaml` and writes the generated clients `apps/client/src/generated/api.ts` (fetch client) and `backend/crates/server-api/src/generated.rs` (serde types + sans-IO client, through the pinned rustfmt). Needs PyYAML. Never hand-edit the outputs (I-16). |
+| `npm run contracts:check` | K1 (`contracts/**`, generated clients or `openapi_gen.py` touched) | Contract lint (§13.2: `x-scope` on every operation, `X-Request-Id`, `Idempotency-Key` on mutations, `/v1` paths, typed error shape, status map with `Retry-After` on 429, generator subset) plus regenerate-and-compare of both clients; red on a hand edit. Proof: `infra/scripts/test_openapi_gen.py` (P4.06). K2 wiring: P4.07. |
 | `npm run toolchain:check` | Setup, K4 | Proves the pins in a fresh shell: a clean login shell (`env -i`) evals `toolchain.py env` and compares `node`, `pnpm`, `rustc` with `.node-version`, `package.json` `packageManager` and `rust-toolchain.toml`; red on any mismatch or missing tool. |
 | `npm run toolchain:install` | Setup | Idempotent: rustup (user-level, `--no-modify-path`) and the pinned Rust toolchain if absent; Corepack pnpm shim in the git-ignored `.tools/bin` plus the pinned pnpm. Never installs Node (one install per machine); points at `TOWHOM_NODE_BIN` instead. |
 | `npm run gates:test` | K1 (`infra/scripts/**` touched), K2 | Runs every `infra/scripts/test_*.py` — the proof-by-violation regression tests of the gates themselves. |

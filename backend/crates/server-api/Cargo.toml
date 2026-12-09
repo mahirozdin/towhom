@@ -10,3 +10,8 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+# Wire types of the generated client (src/generated.rs, from contracts/openapi.yaml). MIT OR Apache-2.0; exact versions pinned by Cargo.lock.
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"

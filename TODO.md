@@ -186,7 +186,7 @@ Foundation starts on the decided stack.
 - [x] **P4.03 — Backend workspace.** Cargo workspace with the §5.5 crates + `bin/{api,worker}`; arch test: `domain` has no HTTP/DB deps; `cargo test --workspace` green.
 - [x] **P4.04 — Real verify:batch.** eslint, tsc, vitest workers, clippy, parallel cargo tests, gates, build in `verify.sh`; ≤ ~10 min; prove a planted lint error fails it.
 - [x] **P4.05 — Real verify:smoke.** Start backend with fake-provider stub + web client, Playwright drives start page, stop; prove it fails with backend down.
-- [ ] **P4.06 — OpenAPI skeleton.** `contracts/openapi.yaml`: capabilities, error shape, §13.2 headers and status map; generated TS + Rust clients. Kritik yol.
+- [x] **P4.06 — OpenAPI skeleton.** `contracts/openapi.yaml`: capabilities, error shape, §13.2 headers and status map; generated TS + Rust clients. Kritik yol.
 - [ ] ⛓P4.06 **P4.07 — Contract drift gate (I-16).** Regenerate-and-diff in K2; prove a hand edit of generated code fails it. Kritik yol.
 - [ ] **P4.08 — i18n scaffolding (I-14).** EN/TR catalogues, lint against literal UI strings, key-parity gate; prove with a missing TR key and a literal JSX string.
 - [ ] **P4.09 — Design tokens (§3.1).** Themes, contrast, type scale, density, 8-pt spacing, one accent, semantic colours, 100–200 ms motion + reduced motion; snapshots.

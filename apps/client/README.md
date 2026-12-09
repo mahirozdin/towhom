@@ -12,7 +12,7 @@ ToWhom's single client codebase (TypeScript/React, Vite, strict TS; I-01). Layou
 | `src/reader/` | HTML reader (critical path: `.claude/rules/mime-reader.md`) |
 | `src/composer/` | Composer |
 | `src/platform/` | `PlatformAdapter` per surface |
-| `src/generated/` | Generated from `contracts/openapi.yaml`; never hand-edited (I-16) |
+| `src/generated/` | `api.ts`: types + fetch client generated from `contracts/openapi.yaml` by `npm run contracts:gen`; never hand-edited (I-16) |
 | `tests/` | Vitest unit/component tests |
 | `e2e/` | Playwright end-to-end specs, driven by `npm run verify:smoke` (`playwright.config.ts`; servers are started by `infra/smoke/run.sh`) |
 

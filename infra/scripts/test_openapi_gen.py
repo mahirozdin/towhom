@@ -1,0 +1,166 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
+"""openapi_gen.py regression test (P4.06): `python3 test_openapi_gen.py` (exit 0 = passed).
+
+Proves the contract lint on contracts/openapi.yaml: the real contract is clean, and each §13.2 rule
+(scope on every operation, X-Request-Id, Idempotency-Key on mutations, the typed error shape, the status
+map with Retry-After on 429) turns red on a planted defect. Also proves the committed TypeScript and Rust
+clients equal a fresh generation, generation is deterministic, and constructs outside the generator subset
+are rejected instead of silently dropped. Expected values come from blueprint §13.2 / docs/api/rest.md.
+"""
+import copy
+import os
+import sys
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(HERE))
+sys.path.insert(0, HERE)
+
+import openapi_gen  # noqa: E402
+
+SPEC = openapi_gen.load(os.path.join(ROOT, 'contracts', 'openapi.yaml'))
+
+# Blueprint §13.2 status mapping (docs/api/rest.md "Status mapping").
+STATUS_MAP = {
+    'scope_required': 403,
+    'conflict': 409,
+    'cursor_expired': 410,
+    'invalid_policy': 422,
+    'rate_limited': 429,
+    'provider_unavailable': 503,
+}
+
+
+def lint(mutate):
+    spec = copy.deepcopy(SPEC)
+    mutate(spec)
+    return openapi_gen.lint(spec)
+
+
+def has(problems, needle):
+    return any(needle in p for p in problems)
+
+
+def mutation_op(params):
+    return {
+        'operationId': 'createThing',
+        'x-scope': 'things:write',
+        'parameters': params,
+        'responses': {
+            '202': {'description': 'accepted',
+                    'content': {'application/json': {'schema': {'$ref': '#/components/schemas/Operation'}}}},
+            'default': {'$ref': '#/components/responses/Error'},
+        },
+    }
+
+
+class ContractLint(unittest.TestCase):
+    def test_real_contract_is_clean(self):
+        self.assertEqual(openapi_gen.lint(SPEC), [])
+
+    def test_contract_declares_capabilities_and_health(self):
+        self.assertEqual(SPEC['paths']['/v1/capabilities']['get']['operationId'], 'getCapabilities')
+        self.assertEqual(SPEC['paths']['/v1/capabilities']['get']['x-scope'], 'public')
+        self.assertIn('/health', SPEC['paths'])
+
+    def test_status_map_matches_blueprint(self):
+        status = SPEC['components']['schemas']['ErrorCode']['x-status']
+        for code, expected in STATUS_MAP.items():
+            self.assertEqual(status.get(code), expected, code)
+
+    def test_missing_scope_is_red(self):
+        problems = lint(lambda s: s['paths']['/v1/capabilities']['get'].pop('x-scope'))
+        self.assertTrue(has(problems, 'x-scope'), problems)
+
+    def test_public_scope_without_empty_security_is_red(self):
+        problems = lint(lambda s: s['paths']['/v1/capabilities']['get'].pop('security'))
+        self.assertTrue(has(problems, 'security'), problems)
+
+    def test_missing_request_id_is_red(self):
+        problems = lint(lambda s: s['paths']['/v1/capabilities']['get'].update(parameters=[]))
+        self.assertTrue(has(problems, 'X-Request-Id'), problems)
+
+    def test_mutation_without_idempotency_key_is_red(self):
+        ref = {'$ref': '#/components/parameters/XRequestId'}
+        problems = lint(lambda s: s['paths'].update({'/v1/things': {'delete': mutation_op([ref])}}))
+        self.assertTrue(has(problems, 'Idempotency-Key'), problems)
+        idem = {'$ref': '#/components/parameters/IdempotencyKey'}
+        problems = lint(lambda s: s['paths'].update({'/v1/things': {'delete': mutation_op([ref, idem])}}))
+        self.assertEqual(problems, [])
+
+    def test_path_outside_v1_is_red(self):
+        problems = lint(lambda s: s['paths'].update({'/v2/x': copy.deepcopy(s['paths']['/health'])}))
+        self.assertTrue(has(problems, '/v1'), problems)
+
+    def test_error_shape_missing_retryable_is_red(self):
+        def drop(s):
+            body = s['components']['schemas']['ErrorBody']
+            body['required'].remove('retryable')
+            body['properties'].pop('retryable')
+        self.assertTrue(has(lint(drop), 'retryable'))
+
+    def test_wrong_status_mapping_is_red(self):
+        problems = lint(lambda s: s['components']['schemas']['ErrorCode']['x-status'].update(conflict=412))
+        self.assertTrue(has(problems, 'conflict'), problems)
+
+    def test_missing_cursor_expired_response_is_red(self):
+        problems = lint(lambda s: s['components']['responses'].pop('CursorExpired'))
+        self.assertTrue(has(problems, 'cursor_expired'), problems)
+
+    def test_rate_limited_without_retry_after_is_red(self):
+        problems = lint(lambda s: s['components']['responses']['RateLimited']['headers'].pop('Retry-After'))
+        self.assertTrue(has(problems, 'Retry-After'), problems)
+
+    def test_operation_without_error_response_is_red(self):
+        problems = lint(lambda s: s['paths']['/health']['get']['responses'].pop('default'))
+        self.assertTrue(has(problems, 'default'), problems)
+
+    def test_duplicate_operation_id_is_red(self):
+        def dup(s):
+            s['paths']['/health']['get']['operationId'] = 'getCapabilities'
+        self.assertTrue(has(lint(dup), 'duplicate operationId'))
+
+    def test_unsupported_construct_is_red(self):
+        def one_of(s):
+            s['components']['schemas']['Health']['properties']['provider'] = {'oneOf': [{'type': 'string'}]}
+        self.assertTrue(has(lint(one_of), 'unsupported'))
+        def body(s):
+            s['paths']['/health']['get']['requestBody'] = {'content': {}}
+        self.assertTrue(has(lint(body), 'requestBody'))
+
+
+class Generation(unittest.TestCase):
+    def test_committed_clients_match_fresh_generation(self):
+        outputs = openapi_gen.generate(SPEC)
+        self.assertEqual(sorted(outputs), sorted(openapi_gen.OUTPUTS.values()))
+        for rel, text in outputs.items():
+            with open(os.path.join(ROOT, rel), encoding='utf-8') as f:
+                self.assertEqual(f.read(), text, f'{rel} drifted: run npm run contracts:gen')
+
+    def test_generation_is_deterministic(self):
+        self.assertEqual(openapi_gen.generate(SPEC), openapi_gen.generate(copy.deepcopy(SPEC)))
+
+    def test_outputs_carry_do_not_edit_header(self):
+        for text in openapi_gen.generate(SPEC).values():
+            self.assertIn('generated from contracts/openapi.yaml', text.splitlines()[1])
+            self.assertIn('do not edit', text.splitlines()[1])
+
+    def test_check_mode_detects_hand_edit(self):
+        with tempfile.TemporaryDirectory(dir=os.environ.get('TMPDIR')) as tmp:
+            for rel, text in openapi_gen.generate(SPEC).items():
+                path = os.path.join(tmp, rel)
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, 'w', encoding='utf-8') as f:
+                    f.write(text)
+            self.assertEqual(openapi_gen.drift(SPEC, tmp), [])
+            ts = os.path.join(tmp, openapi_gen.OUTPUTS['ts'])
+            with open(ts, 'a', encoding='utf-8') as f:
+                f.write('// hand edit\n')
+            self.assertEqual(openapi_gen.drift(SPEC, tmp), [openapi_gen.OUTPUTS['ts']])
+
+
+if __name__ == '__main__':
+    result = unittest.main(exit=False, verbosity=1).result
+    sys.exit(0 if result.wasSuccessful() else 1)

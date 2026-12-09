@@ -71,6 +71,8 @@ case "$mode" in
     grep -q '^docs/blueprint/' <<<"$all" && run "blueprint:check" npm run -s blueprint:check
     grep -q '^infra/scripts/' <<<"$all" && run "gates:test" npm run -s gates:test
     grep -q '^\.github/' <<<"$all" && run "ci:guard" npm run -s ci:guard
+    grep -qE '^(contracts/|apps/client/src/generated/|backend/crates/server-api/src/generated\.rs$|infra/scripts/openapi_gen\.py$)' <<<"$all" &&
+      run "contracts:check" npm run -s contracts:check
     run "invariants:check" npm run -s invariants:check
     if [ $# -eq 0 ]; then
       skip "narrow test" "no paths given (npm run verify:task -- <path>)"

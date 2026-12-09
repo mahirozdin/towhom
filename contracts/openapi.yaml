@@ -1,0 +1,356 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# ToWhom REST API contract: the machine source of truth for paths, types and errors (I-16, ADR-0011).
+# Conventions: docs/api/rest.md (blueprint §13.2) · rules: .claude/rules/contracts.md.
+# Generated from this file (never hand-edit): apps/client/src/generated/api.ts and
+# backend/crates/server-api/src/generated.rs — regenerate with `npm run contracts:gen`,
+# check with `npm run contracts:check`.
+# Skeleton (P4.06): capabilities, health, the error shape, §13.2 headers and status map. Further
+# endpoints of the map in docs/api/rest.md are added here first, additively, by the task that builds them.
+# Generator subset (infra/scripts/openapi_gen.py): GET/POST/PUT/PATCH/DELETE operations with header
+# parameters by $ref and JSON responses by $ref; schemas of object/string/integer/boolean/array/enum/$ref.
+openapi: 3.1.1
+info:
+  title: ToWhom API
+  version: 1.0.0
+  summary: One AI-native email client for all of your accounts; also the auditable gateway for AI agents.
+  license:
+    name: AGPL-3.0-only
+    identifier: AGPL-3.0-only
+servers:
+  - url: /
+    description: The ToWhom backend the client is signed in to (official cloud or a custom server address, I-12).
+security:
+  - bearer: []
+tags:
+  - name: meta
+    description: Instance identity, versions and liveness.
+paths:
+  /health:
+    get:
+      operationId: getHealth
+      summary: Process liveness.
+      description: Liveness of the API process; carries no tenant data. Used by verify:smoke and load balancers.
+      tags: [meta]
+      security: []
+      x-scope: public
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+      responses:
+        '200':
+          description: The process is up.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/capabilities:
+    get:
+      operationId: getCapabilities
+      summary: Capability and version handshake.
+      description: >-
+        Instance identity, API versions, features and push support. The client calls it when a server address
+        is entered (HTTPS, valid certificate) before sign-in, so it needs no token and reveals no tenant data
+        (ADR-0013, docs/self-hosting/deployment.md).
+      tags: [meta]
+      security: []
+      x-scope: public
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+      responses:
+        '200':
+          description: Capabilities of this instance.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Capabilities'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+      description: Audience-bound ToWhom product token. Provider credentials are never exposed to any client (I-10).
+  parameters:
+    XRequestId:
+      name: X-Request-Id
+      in: header
+      required: false
+      description: Request correlation ID; the server generates one when absent and echoes it on every response.
+      schema:
+        $ref: '#/components/schemas/RequestId'
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: >-
+        Required on every mutation. The same key with the same payload replays the first result; the same key with
+        a different payload is 409 conflict.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 255
+    IfMatch:
+      name: If-Match
+      in: header
+      required: false
+      description: Conditional revision (ETag) of a revisioned resource; a stale value is 409 conflict.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 255
+  headers:
+    XRequestId:
+      x-name: X-Request-Id
+      description: The request's correlation ID (echoed or server-generated).
+      schema:
+        $ref: '#/components/schemas/RequestId'
+    ETag:
+      x-name: ETag
+      description: Revision of a revisioned resource, for If-Match.
+      schema:
+        type: string
+    RetryAfter:
+      x-name: Retry-After
+      description: Seconds to wait before retrying.
+      required: true
+      schema:
+        type: integer
+        minimum: 0
+  responses:
+    ScopeRequired:
+      description: The token lacks the endpoint's scope.
+      x-error-code: scope_required
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Conflict:
+      description: Idempotency key reused with a different payload, or a stale conditional revision.
+      x-error-code: conflict
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    CursorExpired:
+      description: The opaque cursor is no longer valid; resync from a snapshot.
+      x-error-code: cursor_expired
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    InvalidPolicy:
+      description: A policy, box filter or automation failed validation.
+      x-error-code: invalid_policy
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    RateLimited:
+      description: A limit (organization, user, agent or mailbox) was reached.
+      x-error-code: rate_limited
+      headers:
+        Retry-After:
+          $ref: '#/components/headers/RetryAfter'
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    ProviderUnavailable:
+      description: The mail provider (or a backend dependency) is unavailable; retryable.
+      x-error-code: provider_unavailable
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Error:
+      description: >-
+        Any other typed error (see ErrorCode). An ungranted or foreign account is not_found, never forbidden, so
+        responses never reveal its existence (I-09).
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+  schemas:
+    RequestId:
+      type: string
+      minLength: 1
+      maxLength: 128
+      pattern: '^[A-Za-z0-9._-]+$'
+      description: Opaque correlation ID, e.g. req_123.
+    ErrorCode:
+      type: string
+      description: >-
+        Machine-readable error code. Status mapping (§13.2): 403 scope_required, 409 conflict, 410 cursor_expired,
+        422 invalid_policy, 429 rate_limited (with Retry-After), 503 provider_unavailable; plus 400 bad_request,
+        401 unauthorized, 404 not_found and 500 internal. New codes are additive; clients treat an unknown code by
+        its status.
+      enum:
+        - bad_request
+        - unauthorized
+        - scope_required
+        - not_found
+        - conflict
+        - cursor_expired
+        - invalid_policy
+        - rate_limited
+        - internal
+        - provider_unavailable
+      x-status:
+        bad_request: 400
+        unauthorized: 401
+        scope_required: 403
+        not_found: 404
+        conflict: 409
+        cursor_expired: 410
+        invalid_policy: 422
+        rate_limited: 429
+        internal: 500
+        provider_unavailable: 503
+    ErrorBody:
+      type: object
+      required: [code, message, retryable, request_id]
+      properties:
+        code:
+          $ref: '#/components/schemas/ErrorCode'
+        message:
+          type: string
+          description: Human-readable, never contains mail content or credentials.
+        retryable:
+          type: boolean
+        request_id:
+          $ref: '#/components/schemas/RequestId'
+    Error:
+      type: object
+      description: 'Typed JSON error: {"error": {"code", "message", "retryable", "request_id"}}.'
+      required: [error]
+      properties:
+        error:
+          $ref: '#/components/schemas/ErrorBody'
+    OperationStatus:
+      type: string
+      description: >-
+        Server-side state of an asynchronous mutation. accepted never means delivered (provider_confirmed stays
+        false until reconciled).
+      enum:
+        - accepted
+        - reconciled
+        - conflict
+        - failed
+        - unknown_outcome
+    Operation:
+      type: object
+      description: Returned by asynchronous mutations and GET /v1/operations/{id}.
+      required: [operation_id, status, provider_confirmed, revision, request_id]
+      properties:
+        operation_id:
+          type: string
+          format: uuid
+        status:
+          $ref: '#/components/schemas/OperationStatus'
+        provider_confirmed:
+          type: boolean
+        revision:
+          type: integer
+          format: int64
+          minimum: 0
+        request_id:
+          $ref: '#/components/schemas/RequestId'
+    Health:
+      type: object
+      required: [status, provider]
+      properties:
+        status:
+          type: string
+          enum: [ok]
+        provider:
+          type: string
+          description: Provider mode of the process, e.g. fake for the development stub.
+    InstanceIdentity:
+      type: object
+      required: [name, official]
+      properties:
+        name:
+          type: string
+          description: Display name of the instance shown during the handshake.
+        official:
+          type: boolean
+          description: True only for the official ToWhom cloud.
+    ApiVersions:
+      type: object
+      required: [current, supported]
+      properties:
+        current:
+          type: string
+          description: API version this server implements (semver, /v1 namespace).
+        supported:
+          type: array
+          description: API minor versions this server still serves (current and previous).
+          items:
+            type: string
+    MobilePushMode:
+      type: string
+      description: >-
+        Mobile push path (ADR-0013): official_relay (path A), operator_push (path B, self-built apps), none
+        (path C, degraded background notifications).
+      enum:
+        - official_relay
+        - operator_push
+        - none
+    PushSupport:
+      type: object
+      required: [web_push, mobile]
+      properties:
+        web_push:
+          type: boolean
+          description: The backend sends Web Push with its own VAPID key.
+        mobile:
+          $ref: '#/components/schemas/MobilePushMode'
+    Capabilities:
+      type: object
+      required: [instance, api, features, push]
+      properties:
+        instance:
+          $ref: '#/components/schemas/InstanceIdentity'
+        api:
+          $ref: '#/components/schemas/ApiVersions'
+        features:
+          type: array
+          description: Feature flags this instance offers; additive, unknown values are ignored by clients.
+          items:
+            type: string
+        push:
+          $ref: '#/components/schemas/PushSupport'
