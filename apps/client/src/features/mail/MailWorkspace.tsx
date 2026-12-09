@@ -12,6 +12,8 @@
 // (partial success) and Undo; the mark-read preference decides whether opening an unread message marks it read.
 // P11.07 (`search`): a search form over the list (UX-05); while a search is active the list shows local results first,
 // then what the server-side provider search added, under a coverage indicator (mailSearch.ts, MailSearch.tsx).
+// P11.09 (`health`): the connection / sync health line over the list, with details, pending operations, storage and
+// the per-mailbox offline scope (SyncHealth.tsx).
 import { startTransition, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useT } from '../../i18n/I18nProvider';
 import type { InboxCounts, MailboxAccount } from '../../store/importance';
@@ -33,6 +35,7 @@ import type { SearchQuery } from '../../store/search';
 import { MessageReader } from './MessageReader';
 import type { AttachmentServices } from './attachmentFiles';
 import { type PaneStage, paneLayout, visiblePanes } from './layout';
+import { SyncHealthPanel, type SyncHealthPanelProps } from './SyncHealth';
 
 export interface MailWorkspaceProps {
   store: MailStoreCaller;
@@ -49,6 +52,8 @@ export interface MailWorkspaceProps {
   search?: WorkspaceSearch;
   /** P11.08: attachment bytes for the reader's preview/save; default: unavailable source, browser download. */
   attachmentFiles?: AttachmentServices;
+  /** P11.09: connection / sync health over the list (the mail runtimes, storage status); omitted = not shown. */
+  health?: Omit<SyncHealthPanelProps, 'store' | 'labels' | 'refreshKey'>;
 }
 
 export interface WorkspaceSearch {
@@ -98,7 +103,7 @@ function useWidth(fixed: number | undefined): number {
   return fixed ?? width;
 }
 
-export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width: fixedWidth, actions, search, attachmentFiles }: MailWorkspaceProps) {
+export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width: fixedWidth, actions, search, attachmentFiles, health }: MailWorkspaceProps) {
   const t = useT();
   const layout = paneLayout(useWidth(fixedWidth));
   const [selection, setSelection] = useState<MailboxSelection>(IMPORTANT);
@@ -368,6 +373,7 @@ export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width:
               }}>{t('mail.compose.new')}</button>
             ) : null}
           </header>
+          {health ? <SyncHealthPanel {...health} store={store} labels={labels} {...(refreshKey === undefined ? {} : { refreshKey })} /> : null}
           {search ? (
             <SearchForm accounts={accounts ?? []} labels={labels} folders={folders} active={searching}
               onSearch={(q) => {

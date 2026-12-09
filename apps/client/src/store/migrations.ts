@@ -252,13 +252,32 @@ CREATE TABLE message_correspondents (
 CREATE INDEX message_correspondents_message_idx ON message_correspondents (message);
 INSERT INTO settings (k, v) VALUES ('_fts_reindex', X'01') ON CONFLICT (k) DO UPDATE SET v = excluded.v;`,
   },
+  {
+    version: 7,
+    name: 'offline scope and sync health (P11.09)',
+    // UX-13 / §6.4: `offline_scopes` holds a mailbox's chosen offline cache scope (days; NULL = full; no row = the
+    // surface default, reserved setting `_offline_default`). `sync_health` holds the last sync attempt per mailbox
+    // (time of the last run that read the change feed to its end, time and problem code of the last attempt). Both go
+    // with their mailbox (ON DELETE CASCADE); neither holds mail content.
+    sql: `
+CREATE TABLE offline_scopes (
+  account_id TEXT PRIMARY KEY REFERENCES accounts (account_id) ON DELETE CASCADE,
+  days INTEGER
+) WITHOUT ROWID;
+CREATE TABLE sync_health (
+  account_id TEXT PRIMARY KEY REFERENCES accounts (account_id) ON DELETE CASCADE,
+  last_success_at TEXT,
+  last_attempt_at TEXT NOT NULL,
+  problem TEXT
+) WITHOUT ROWID;`,
+  },
 ];
 
 /** Every table of the client schema, in an order that deletes children before parents. */
 export const DATA_TABLES = [
   'fts_messages', 'body_cache', 'attachment_cache', 'attachments', 'message_correspondents', 'correspondents',
   'classifications', 'user_overrides', 'participants',
-  'overlay_locations', 'message_overlay', 'message_locations', 'messages', 'threads', 'pending_action_messages', 'pending_actions', 'local_drafts', 'sync_events', 'sync_cursors', 'smart_boxes',
+  'overlay_locations', 'message_overlay', 'message_locations', 'messages', 'threads', 'pending_action_messages', 'pending_actions', 'local_drafts', 'sync_events', 'sync_cursors', 'smart_boxes', 'offline_scopes', 'sync_health',
   'folders', 'accounts', 'settings',
 ] as const;
 

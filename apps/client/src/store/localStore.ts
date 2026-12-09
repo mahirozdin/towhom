@@ -43,6 +43,10 @@ import {
   type AttachmentList, type AttachmentMeta, type AttachmentQuery, type ContactList, type ContactQuery, type CorrespondentRole,
 } from './attachments';
 import { parseMailbox } from '../reader/sender';
+import {
+  FALLBACK_SCOPE, SYNC_PROBLEMS, isOfflineScope, scopeCutoff, scopeFromDays, scopeToDays, type MailboxScope, type OfflineScope,
+  type ScopeChange, type SyncHealthRecord, type SyncProblem, type SyncResult,
+} from './offlineScope';
 
 export interface MessageEnvelope {
   sender: string;
@@ -134,6 +138,8 @@ export type OpenOutcome = 'fresh' | 'reused' | 'wiped_keys_missing' | 'wiped_key
 const PROFILE_KEY = '_profile';
 const FTS_REINDEX_KEY = '_fts_reindex';
 const CANARY_KEY = '_canary';
+/** The surface's default offline scope (P11.09), set by the app when it opens the store. */
+const SCOPE_DEFAULT_KEY = '_offline_default';
 const CANARY = 'towhom-local-canary-v1';
 export const DEFAULT_PAGE = 50;
 const MAX_PAGE = 500;
@@ -302,10 +308,14 @@ export class LocalStore {
     });
   }
 
-  /** Caches a message body (plain text for search and offline reading); re-indexes the message. */
-  putBody(messageId: string, text: string, fetchedAt: string): Promise<void> {
+  /**
+   * Caches a message body (plain text for search and offline reading); re-indexes the message. A message outside its
+   * mailbox's offline scope (P11.09) is not kept: the body was shown, but this device does not hold it (returns false).
+   */
+  putBody(messageId: string, text: string, fetchedAt: string): Promise<boolean> {
     return this.serial(async () => {
       const id = this.requireRow(messageId);
+      if (!this.inScope(id, new Date())) return false;
       const blob = await seal(this.keys, `body_cache:${messageId}`, text);
       const fts = await this.ftsColumns(await this.readEnvelope(id, messageId), await this.readParticipants(id, messageId), text);
       transaction(this.db, () => {
@@ -314,6 +324,7 @@ export class LocalStore {
         [id, blob, te.encode(text).length, fetchedAt]);
         this.writeFts(id, fts);
       });
+      return true;
     });
   }
 
@@ -840,6 +851,108 @@ export class LocalStore {
     });
   }
 
+  /** The surface's default offline scope (P11.09): mailboxes without their own choice follow it. */
+  setOfflineScopeDefault(scope: OfflineScope): Promise<void> {
+    return this.serial(() => {
+      if (!isOfflineScope(scope)) throw new Error('local store: unknown offline scope');
+      writeSetting(this.db, SCOPE_DEFAULT_KEY, te.encode(JSON.stringify(scope)));
+    });
+  }
+
+  /** Every active mailbox's offline scope and what this device holds of it (P11.09, UX-12/UX-13). */
+  listOfflineScopes(): Promise<MailboxScope[]> {
+    return this.serial(() => {
+      const fallback = this.scopeDefault();
+      return this.db.selectArrays(`SELECT a.account_id, s.account_id IS NOT NULL, s.days,
+          (SELECT count(*) FROM messages m JOIN body_cache b ON b.message = m.id WHERE m.account_id = a.account_id),
+          (SELECT coalesce(sum(b.bytes), 0) FROM messages m JOIN body_cache b ON b.message = m.id WHERE m.account_id = a.account_id)
+          + (SELECT coalesce(sum(c.bytes), 0) FROM messages m JOIN attachment_cache c ON c.message = m.id WHERE m.account_id = a.account_id)
+        FROM accounts a LEFT JOIN offline_scopes s ON s.account_id = a.account_id
+        WHERE a.connection_state <> 'disabled' ORDER BY a.account_id`).map(([id, explicit, days, bodies, bytes]) => ({
+        accountId: String(id),
+        scope: explicit === 1 ? scopeFromDays(days, fallback) : fallback,
+        explicit: explicit === 1,
+        cachedBodies: Number(bodies),
+        cachedBytes: Number(bytes),
+      }));
+    });
+  }
+
+  /** What choosing `scope` for a mailbox would remove from this device now (shown before a narrowing is confirmed). */
+  previewOfflineScope(accountId: string, scope: OfflineScope, now: string = new Date().toISOString()): Promise<ScopeChange> {
+    return this.serial(() => {
+      if (!isOfflineScope(scope)) throw new Error('local store: unknown offline scope');
+      const out = this.outOfScope(accountId, scope, new Date(now));
+      return { accountId, scope, purgedBodies: out.length, purgedBytes: out.reduce((n, [, , b]) => n + b, 0) };
+    });
+  }
+
+  /**
+   * Sets a mailbox's offline scope and removes the local copies (bodies, attachment bytes, their search text) of its
+   * messages received before the new cutoff, in one transaction. Local only: no action is queued, the provider and
+   * the server are untouched (I-07); message metadata stays.
+   */
+  setOfflineScope(accountId: string, scope: OfflineScope, now: string = new Date().toISOString()): Promise<ScopeChange> {
+    return this.serial(async () => {
+      if (!isOfflineScope(scope)) throw new Error('local store: unknown offline scope');
+      if (this.db.selectValue('SELECT 1 FROM accounts WHERE account_id = ?', [accountId]) === undefined) {
+        throw new Error('local store: unknown mailbox');
+      }
+      const out = this.outOfScope(accountId, scope, new Date(now));
+      const fts = await this.ftsWithoutBodies(out);
+      transaction(this.db, () => {
+        run(this.db, `INSERT INTO offline_scopes (account_id, days) VALUES (?, ?)
+          ON CONFLICT (account_id) DO UPDATE SET days = excluded.days`, [accountId, scopeToDays(scope)]);
+        this.dropCopies(out, fts);
+      });
+      return { accountId, scope, purgedBodies: out.length, purgedBytes: out.reduce((n, [, , b]) => n + b, 0) };
+    });
+  }
+
+  /**
+   * Applies every mailbox's scope at `now` (the window moves every day): local copies that fell out of it are
+   * removed. Called by the mail runtime after a sync run. Returns the number of messages whose copies went.
+   */
+  enforceOfflineScopes(now: string = new Date().toISOString()): Promise<number> {
+    return this.serial(async () => {
+      const at = new Date(now);
+      const fallback = this.scopeDefault();
+      const out: [number, string, number][] = [];
+      for (const [id, explicit, days] of this.db.selectArrays(`SELECT a.account_id, s.account_id IS NOT NULL, s.days
+        FROM accounts a LEFT JOIN offline_scopes s ON s.account_id = a.account_id`)) {
+        out.push(...this.outOfScope(String(id), explicit === 1 ? scopeFromDays(days, fallback) : fallback, at));
+      }
+      if (out.length === 0) return 0;
+      const fts = await this.ftsWithoutBodies(out);
+      transaction(this.db, () => this.dropCopies(out, fts));
+      return out.length;
+    });
+  }
+
+  /** Records how a sync attempt of a mailbox ended (P11.09). An unknown mailbox (never synced) is not recorded. */
+  recordSyncResult(accountId: string, r: SyncResult): Promise<void> {
+    return this.serial(() => {
+      const problem = r.ok ? null : SYNC_PROBLEMS.includes(r.problem as SyncProblem) ? (r.problem as SyncProblem) : 'error';
+      run(this.db, `INSERT INTO sync_health (account_id, last_success_at, last_attempt_at, problem)
+          SELECT ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM accounts WHERE account_id = ?)
+        ON CONFLICT (account_id) DO UPDATE SET last_attempt_at = excluded.last_attempt_at, problem = excluded.problem,
+          last_success_at = coalesce(excluded.last_success_at, sync_health.last_success_at)`,
+      [accountId, r.ok ? r.at : null, r.at, problem, accountId]);
+    });
+  }
+
+  /** The stored sync health of every active mailbox that has been tried on this device. */
+  listSyncHealth(): Promise<SyncHealthRecord[]> {
+    return this.serial(() => this.db.selectArrays(`SELECT h.account_id, h.last_success_at, h.last_attempt_at, h.problem
+      FROM sync_health h JOIN accounts a ON a.account_id = h.account_id
+      WHERE a.connection_state <> 'disabled' ORDER BY h.account_id`).map(([id, ok, at, problem]) => ({
+      accountId: String(id),
+      lastSuccessAt: ok === null || ok === undefined ? null : String(ok),
+      lastAttemptAt: String(at),
+      problem: problem === null || problem === undefined ? null : (String(problem) as SyncProblem),
+    })));
+  }
+
   /** Removes one account and everything under it (account removed, or narrowed to nothing) in one transaction. */
   purgeAccount(accountId: string): Promise<void> {
     return this.serial(() => {
@@ -892,6 +1005,61 @@ export class LocalStore {
     if (this.closed) return;
     this.closed = true;
     this.db.close();
+  }
+
+  private scopeDefault(): OfflineScope {
+    const raw = readSetting(this.db, SCOPE_DEFAULT_KEY);
+    if (raw === null) return FALLBACK_SCOPE;
+    try {
+      const v: unknown = JSON.parse(td.decode(raw));
+      return isOfflineScope(v) ? v : FALLBACK_SCOPE;
+    } catch {
+      return FALLBACK_SCOPE;
+    }
+  }
+
+  private scopeOf(accountId: string): OfflineScope {
+    const r = this.db.selectArrays('SELECT days FROM offline_scopes WHERE account_id = ?', [accountId])[0];
+    const fallback = this.scopeDefault();
+    return r ? scopeFromDays(r[0], fallback) : fallback;
+  }
+
+  /** True when message row `id` lies within its mailbox's offline scope at `now`. */
+  private inScope(id: number, now: Date): boolean {
+    const r = this.db.selectArrays('SELECT account_id, received_at FROM messages WHERE id = ?', [id])[0];
+    if (!r) return false;
+    const cutoff = scopeCutoff(this.scopeOf(String(r[0])), now);
+    return cutoff === null || Number(this.db.selectValue('SELECT julianday(?) >= julianday(?)', [String(r[1]), cutoff])) === 1;
+  }
+
+  /** Messages of a mailbox with local copies received before the scope's cutoff: [row id, message ID, bytes]. */
+  private outOfScope(accountId: string, scope: OfflineScope, now: Date): [number, string, number][] {
+    const cutoff = scopeCutoff(scope, now);
+    if (cutoff === null) return [];
+    return this.db.selectArrays(`SELECT m.id, m.message_id,
+        coalesce((SELECT b.bytes FROM body_cache b WHERE b.message = m.id), 0)
+        + coalesce((SELECT sum(c.bytes) FROM attachment_cache c WHERE c.message = m.id), 0)
+      FROM messages m WHERE m.account_id = ? AND julianday(m.received_at) < julianday(?)
+        AND (EXISTS (SELECT 1 FROM body_cache b WHERE b.message = m.id) OR EXISTS (SELECT 1 FROM attachment_cache c WHERE c.message = m.id))
+      ORDER BY m.id`, [accountId, cutoff]).map(([id, mid, bytes]) => [Number(id), String(mid), Number(bytes)]);
+  }
+
+  /** Search columns of each message without its body (metadata stays searchable). */
+  private async ftsWithoutBodies(rows: readonly [number, string, number][]): Promise<[number, [string, string, string, string]][]> {
+    const out: [number, [string, string, string, string]][] = [];
+    for (const [id, messageId] of rows) {
+      out.push([id, await this.ftsColumns(await this.readEnvelope(id, messageId), await this.readParticipants(id, messageId), null)]);
+    }
+    return out;
+  }
+
+  /** Inside a transaction: drops the copies of `rows` and rewrites their search text. */
+  private dropCopies(rows: readonly [number, string, number][], fts: readonly [number, [string, string, string, string]][]): void {
+    for (const [id] of rows) {
+      run(this.db, 'DELETE FROM body_cache WHERE message = ?', [id]);
+      run(this.db, 'DELETE FROM attachment_cache WHERE message = ?', [id]);
+    }
+    for (const [id, cols] of fts) this.writeFts(id, cols);
   }
 
   private sealFolders(folders: readonly FolderMeta[]): Promise<(readonly [FolderMeta, Uint8Array])[]> {

@@ -10,10 +10,12 @@
 #      provider answers /v1/* through request routing and it builds its own Electron test build)
 #   4. the reader corpus gate (P11.05): golden-corpus visual regression and sandbox-escape probes of tests/html-corpus/
 #      in Chromium, Firefox, WebKit and the Electron shell (playwright.corpus.config.ts)
-#   4b. UX e2e on four surfaces (P11.06–P11.08): the optimistic mail actions (≤ 50 ms feedback, undo, batch partial
-#      success, mark-read preference), mail search (Turkish/CJK, local first, coverage, server completion, filters) and
+#   4b. UX e2e on four surfaces (P11.06–P11.09): the optimistic mail actions (≤ 50 ms feedback, undo, batch partial
+#      success, mark-read preference), mail search (Turkish/CJK, local first, coverage, server completion, filters),
 #      the attachment explorer and contacts (sandboxed preview, sniff check, executables never opened, correspondent
-#      history) in Chromium, Firefox, WebKit and the Electron shell (playwright.surfaces.config.ts)
+#      history) and the connection / sync health with the offline scope (offline, server outage, retry, provider
+#      outage, pending changes, scope narrowing purges this device only) in Chromium, Firefox, WebKit and the Electron
+#      shell (playwright.surfaces.config.ts)
 #   5. stop the backend → the start-page spec must FAIL, and passes only when told to expect "down"
 # Every step is bounded; the first failure prints the logs and exits 1. Contract:
 # docs/development/verification.md ("Run test").

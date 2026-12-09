@@ -6,6 +6,11 @@
 // next run — the periodic tick, the browser's `online` event or a local action — picks up where it stopped. Because
 // the outbox and the cursor live in the local store, a restart in between changes nothing: the new runtime resends
 // the same actions with the same keys and the backend replays instead of applying twice (E04).
+// P11.09 (UX-13): every run ends with a health result — the last successful sync time and, when a run stops early, why
+// (no connection, the ToWhom server unavailable, signed out, another error) — kept in the store per mailbox and shown
+// by the sync health view; after a successful run the offline cache scope is applied (copies that aged out go).
+import { ApiError } from '../generated/api';
+import type { SyncProblem, SyncResult } from '../store/offlineScope';
 import type { NewAction } from '../store/outboxApply';
 import { SyncEngine, storeClientSyncStore, type StoreCaller, type SyncApi } from './engine';
 import { OutboxDispatcher, storeClientOutboxStore, type OutboxApi, type OutboxOptions, type OutboxStoreCaller } from './outbox';
@@ -13,7 +18,28 @@ import { OutboxDispatcher, storeClientOutboxStore, type OutboxApi, type OutboxOp
 /** What the runtime needs from the store Worker client (LocalStoreClient.call, or a test double). */
 export type RuntimeStoreCaller = StoreCaller & OutboxStoreCaller & {
   call(method: 'enqueueAction', action: NewAction): Promise<unknown>;
+  call(method: 'recordSyncResult', accountId: string, result: SyncResult): Promise<void>;
+  call(method: 'enforceOfflineScopes', now: string): Promise<number>;
 };
+
+/** What the sync health view reads from a runtime (UX-13). */
+export interface RuntimeHealth {
+  accountId: string;
+  status: RuntimeStatus;
+  /** Why the last finished run stopped early; null after a successful run or before the first. */
+  problem: SyncProblem | null;
+  /** End of the last successful run of this runtime (ISO); the store keeps it across restarts. */
+  lastSuccessAt: string | null;
+}
+
+/** Maps a failed run to what the user is told (docs/product/ux.md UX-13). */
+export function classifySyncError(e: unknown): SyncProblem {
+  if (!(e instanceof ApiError)) return 'offline'; // no response at all: fetch failed, connection reset, timeout
+  if (e.status === 0) return 'offline';
+  if (e.status === 401 || e.status === 403) return 'signed_out';
+  if (e.status >= 500 || e.status === 429 || e.retryable || e.code === 'unexpected_response') return 'server_unavailable';
+  return 'error';
+}
 
 export type RuntimeStatus = 'idle' | 'running' | 'online' | 'offline';
 
@@ -52,6 +78,8 @@ export interface MailRuntimeOptions {
   /** Connectivity hints: an `online` event starts a run at once. */
   connectivity?: ConnectivityEvents;
   timers?: { setInterval(fn: () => void, ms: number): unknown; clearInterval(handle: unknown): void };
+  /** Clock of the health records (default: now). */
+  now?: () => Date;
 }
 
 const DEFAULT_INTERVAL_MS = 30_000;
@@ -63,6 +91,9 @@ export class MailRuntime {
   private again = false;
   private timer: unknown = null;
   private state: RuntimeStatus = 'idle';
+  private problem: SyncProblem | null = null;
+  private lastSuccessAt: string | null = null;
+  private readonly listeners = new Set<() => void>();
   private readonly onOnline = () => void this.kick();
 
   constructor(private readonly opts: MailRuntimeOptions) {
@@ -73,6 +104,21 @@ export class MailRuntime {
 
   get status(): RuntimeStatus {
     return this.state;
+  }
+
+  get health(): RuntimeHealth {
+    return { accountId: this.opts.accountId, status: this.state, problem: this.problem, lastSuccessAt: this.lastSuccessAt };
+  }
+
+  /** Called whenever `health` changes (a run starts or ends). Returns the unsubscribe function. */
+  subscribe(fn: () => void): () => void {
+    this.listeners.add(fn);
+    return () => this.listeners.delete(fn);
+  }
+
+  private setState(s: RuntimeStatus): void {
+    this.state = s;
+    for (const fn of this.listeners) fn();
   }
 
   /** Runs once now, then every `intervalMs` and on every `online` hint, until `stop()`. */
@@ -109,7 +155,7 @@ export class MailRuntime {
       try {
         do {
           this.again = false;
-          this.state = 'running';
+          this.setState('running');
           const r = await this.runOnce();
           total.online = r.online;
           total.sent += r.sent;
@@ -119,7 +165,7 @@ export class MailRuntime {
           total.applied += r.applied;
           total.snapshotPages += r.snapshotPages;
           total.settled += r.settled;
-          this.state = r.online ? 'online' : 'offline';
+          this.setState(r.online ? 'online' : 'offline');
         } while (this.again);
       } finally {
         this.running = null;
@@ -140,10 +186,20 @@ export class MailRuntime {
       r.snapshotPages = s.snapshotPages;
       r.settled = await this.outbox.poll();
       r.online = true;
-    } catch {
+    } catch (e) {
       // No connection (or the backend is unavailable): everything stays in the local store for the next run.
       r.online = false;
+      this.problem = classifySyncError(e);
     }
+    const at = (this.opts.now?.() ?? new Date()).toISOString();
+    if (r.online) {
+      this.problem = null;
+      this.lastSuccessAt = at;
+    }
+    // Health and scope upkeep never fail a run: the mail state above is already committed.
+    await this.opts.store.call('recordSyncResult', this.opts.accountId, r.online ? { ok: true, at } : { ok: false, at, problem: this.problem ?? 'error' })
+      .catch(() => undefined);
+    if (r.online) await this.opts.store.call('enforceOfflineScopes', at).catch(() => undefined);
     return r;
   }
 }

@@ -175,6 +175,25 @@ const rules: [string, string[]][] = [
   ]],
   ['.contact-name, .contact-subject', ['font-weight: var(--font-weight-semibold);', 'overflow-wrap: anywhere;']],
   ['.contact-roles, .contact-mailbox', ['font-size: var(--font-size-xs);', 'color: var(--color-accent-text);']],
+  // P11.09 connection / sync health and offline scope.
+  ['.sync-health', [
+    'display: grid;', 'row-gap: var(--space-2);', 'padding-block: var(--space-2);', 'padding-inline: var(--density-row-padding-x);',
+    'border-block-end: 1px solid var(--color-border);', 'background: var(--color-surface);',
+  ]],
+  ['.sync-health-bar, .scope-confirm, .sync-health-rolled-back li, .sync-health-scopes label', [
+    'display: flex;', 'flex-wrap: wrap;', 'align-items: center;', 'gap: var(--space-2);', 'min-inline-size: 0;',
+  ]],
+  ['.sync-health-status', ['flex: 1 1 16rem;', 'margin: 0;', 'font-size: var(--font-size-sm);', 'overflow-wrap: anywhere;']],
+  ['.sync-health-level', ['font-weight: var(--font-weight-semibold);']],
+  ['.sync-health[data-level="offline"] .sync-health-level, .sync-health[data-level="server_unavailable"] .sync-health-level, .sync-health[data-level="signed_out"] .sync-health-level, .sync-health[data-level="provider_outage"] .sync-health-level, .sync-health[data-level="attention"] .sync-health-level', [
+    'color: var(--color-danger);',
+  ]],
+  ['.sync-health-explain, .sync-health-details p, .sync-health-details li', ['margin: 0;', 'font-size: var(--font-size-sm);', 'overflow-wrap: anywhere;']],
+  ['.sync-health-details', ['display: grid;', 'row-gap: var(--space-2);']],
+  ['.sync-health-details h3', ['margin: 0;', 'font-size: var(--font-size-sm);', 'font-weight: var(--font-weight-semibold);']],
+  ['.sync-health-details ul', ['display: grid;', 'row-gap: var(--space-1);', 'margin: 0;', 'padding: 0;', 'list-style: none;']],
+  ['.mailbox-last, .scope-held, .sync-health-scope-note, .sync-health-eviction', ['font-size: var(--font-size-xs);', 'color: var(--color-text-muted);']],
+  ['.sync-health-scopes li', ['display: grid;', 'row-gap: var(--space-1);']],
 ];
 
 export function buildLayoutStylesheet(): string {

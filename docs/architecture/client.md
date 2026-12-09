@@ -1,6 +1,6 @@
 # Client architecture — one codebase, six surfaces
 
-> Last updated: 2026-12-09 — P11.08
+> Last updated: 2026-12-09 — P11.09
 > Source: blueprint §6.1–§6.6 · Owner of: ToWhom's single TypeScript/React client, its shells, surface matrix, client rules, local storage/offline, HTML mail rendering and notifications.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model (client SQLite schema)](data-model.md) · [threat model](../security/threat-model.md) · [performance budget](../benchmarks/performance-budget.md)
@@ -191,6 +191,22 @@ ADR: [ADR-0002 Local store: SQLite WASM/OPFS, FTS tokenizer, encryption per surf
   **Implementation (P6.06):** the instance ID of a profile is the canonical absolute REST base of the verified server
   (`apps/client/src/session/handshake.ts` `ServerIdentity.instanceId`, e.g. `https://mail.example.org`), so every
   distinct server address opens its own store and key pair.
+- **Implementation (P11.09):** `src/store/offlineScope.ts` (`OFFLINE_SCOPES`, `defaultOfflineScope(capabilities)` —
+  `tray` = desktop → 90 days, else 30 —, `scopeCutoff`, `isNarrower`). The scope governs the **local copies** of a
+  mailbox's messages — cached bodies, attachment bytes and the body words in the search index — of messages received
+  within the window; metadata of every synced message stays, so older mail is still listed and found by sender/subject
+  and opens online. `LocalStore`: `setOfflineScopeDefault` (the surface default, reserved setting `_offline_default`;
+  a store whose surface never stated one keeps everything, as before), `listOfflineScopes`, `previewOfflineScope`,
+  `setOfflineScope` (one transaction: the choice + purge of older copies, search text rewritten without the body; no
+  outbox action), `enforceOfflineScopes` (the window moves: run by `MailRuntime` after each successful run);
+  `putBody` does not keep a body outside the scope (returns false). The app shell states the surface default when it
+  opens the profile (TODO P6.11 wiring). Storage status comes from `PlatformAdapter.requestPersistentStorage()`.
+- **Sync health (P11.09, UX-13):** `MailRuntime` classifies a failed run (`classifySyncError`: no response → offline,
+  5xx/429/retryable → server unavailable, 401/403 → signed out, else error), exposes `health` + `subscribe`, and
+  records each run per mailbox (`LocalStore.recordSyncResult` → v7 `sync_health`; the last success survives failed
+  runs and restarts). `src/features/mail/syncHealth.ts` (`buildSyncHealth`: level, stalest last sync, waiting /
+  retrying / confirming / queued sends, rolled-back actions, per-mailbox issue from `connection_state`) and
+  `SyncHealth.tsx` (`SyncHealthPanel`; `MailWorkspace` `health` prop) — behaviour in [UX](../product/ux.md).
 - Sign-out default: delete the local cache. "Keep locked offline archive" is a separate explicit option.
 - **Implementation (P6.01):** `apps/client/src/store/` — `LocalStore` (`localStore.ts`) runs in the store Worker (`worker.ts`, opfs-sahpool VFS) behind a request/response protocol (`host.ts` ↔ `client.ts`); one database file and one key pair per profile (`profile.ts`: opaque `p-<hash>` of instance + organization; a database bound to another profile is refused); migrations in `PRAGMA user_version`, one transaction per step, a newer database is refused and rebuilt (`migrations.ts`). Purge = one transaction, then crypto-erase by key rotation; lost or mismatched keys wipe the cache on open. "Public computer" = in-memory database + memory keys; the OPFS pool is installed on the first persistent open only, so this mode also opens where OPFS sync access handles are unavailable (Playwright WebKit on Linux; P11.06). Since P6.08 the Worker's persistent key store is the surface's `PlatformAdapter.keyStore()` on the page, reached over the Worker channel (`keyChannel.ts`; keys travel as non-extractable `CryptoKey`s), and a key store whose material is made outside the page implements `KeyStore.create` (Electron `safeStorage`; mobile Keychain/Keystore since P6.09).
 

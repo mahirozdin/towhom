@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-09 — P11.08
+> Last updated: 2026-12-09 — P11.09
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -135,6 +135,23 @@ searchable by words of the name or address; a contact shows their messages newes
 them / to them / Cc / Bcc; "Show older" pages back) and the files they sent. Everything is read from the local
 store; the attachment bytes come with the backend stream (TODO P8.15): until then preview and save say the file is not
 available from the server. Search matches whole words, not prefixes. Not mounted in the app shell yet (P6.11).
+
+**Connection and sync health in code (P11.09, UX-13):** `SyncHealth.tsx` over the model in `syncHealth.ts`
+([client](../architecture/client.md#local-storage-and-offline)), shown over the mail list when the workspace gets
+`health`. A **status line** says, most urgent first: Offline (no response at all), The ToWhom server is not available
+(the backend answered 5xx / 429), Sign in again (401/403), A mail provider is having problems (the backend reports a
+mailbox `degraded`), Some changes need your attention (a rolled-back change, a mailbox that needs sign-in), Syncing…, or
+Up to date — with **Last synced** (the stalest active mailbox; "never on this device" until one run succeeded; kept in
+the store across restarts) and how many changes wait to be sent; a plain-words explanation says what still works and
+that nothing is lost. **Retry now** runs every mailbox's sync at once (a change still in its retry back-off goes with
+the next run). **Sync details:** each mailbox with its state and last sync; pending changes (waiting, will be retried,
+sent and waiting for the provider to confirm, messages waiting to be sent); each change that was **not made** with its
+reason (changed on the server meanwhile, not accepted after several tries, outcome unknown, refused), **Try again**
+(back in the queue with a new idempotency key) and **Dismiss**; **storage** (what offline mail uses, the quota the
+surface reports and, unless storage is persistent, "This device may clear the offline copy … downloads again"); and
+**Offline mail** per mailbox (Last 7 / 30 / 90 days, Last year, All mail). Narrowing first says how many messages
+(and how much) leave this device and that nothing changes on the server or at the provider; Cancel keeps everything.
+Older mail stays listed and searchable by its metadata and opens online; its body is not kept.
 
 **Remote content, links, unsubscribe in code (P11.04):** remote images stay blocked behind a notice until the user
 chooses **Load images**; each server placeholder is then fetched by index through the backend image proxy
