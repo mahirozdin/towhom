@@ -271,7 +271,7 @@ P6 uses sync endpoints; P7 implements `ProviderAdapter`.
 
 ### Alt işler
 - [x] **P6.01 — LocalStore.** SQLite WASM/FTS5 Worker (ADR-0002), §9.5 schema per instance + org, encrypted caches, purge + crypto-erase, sign-out purge; migration tests.
-- [ ] **P6.02 — PlatformAdapter + web adapter.** Capability flags; Service Worker, Web Push, WebCrypto, File System Access; lint: features never branch on platform.
+- [x] **P6.02 — PlatformAdapter + web adapter.** Capability flags; Service Worker, Web Push, WebCrypto, File System Access; lint: features never branch on platform.
 - [ ] **P6.03 — Backend-only network layer (I-03).** Generated client over HTTPS + WSS, CSP `connect-src` = backend; prove a deliberate provider-host call is refused. Kritik yol.
 - [ ] **P6.04 — Sync engine.** §8.3 page application in a Worker (atomic, `next_cursor`, dedupe, `reset_required` → snapshot); property tests. Kritik yol.
 - [ ] **P6.05 — Outbox and optimistic projection.** §8.4 `local_action` states, per-account order, desired state, two-device merge rules; property tests. Kritik yol.

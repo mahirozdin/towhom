@@ -1,6 +1,6 @@
 # Verification
 
-> Last updated: 2026-12-09 — P5.15
+> Last updated: 2026-12-09 — P6.02
 > Source: project system ([ADR-0016](../adr/0016-project-system.md), [ADR-0018](../adr/0018-ci-self-hosted-manual-local-merge-gate.md)) · Owner of: verification layers K1–K4, the merge gate, the run test and the status of every machine-enforced gate
 
 A rule that only a document states is a wish; a gate enforces it. Every invariant in [AGENTS.md](../../AGENTS.md)
@@ -115,6 +115,7 @@ fail is not a check until you have seen it fail (a test runner that finds no con
 | `blueprint:check` (B0–B3) | I-17 frozen blueprint | `blueprint:check` | `test_blueprint_check.py` | wired |
 | INV-LANG | I-01 no Dart/Flutter, no hand-written native code outside Capacitor-generated `ios/`/`android/`, no Rust on the client | `invariants:check` | `test_invariants_check.py` | wired |
 | INV-SHELL | I-01 no UI feature code in `apps/shell-*` | `invariants:check` | `test_invariants_check.py` | wired |
+| Platform-branching lint | I-01 outside `src/platform` and `src/store` no user-agent/platform sniffing, shell globals or packages, `in` probes on `navigator`/`window`, or direct Service Worker/Push/Notification/File System Access use (P6.02) | client lint (`eslint --max-warnings 0`, K2 client lane) | `apps/client/tests/platform-lint.test.ts` (15 planted violations rejected; capability-flag branching and `src/platform` accepted) | wired |
 | INV-CLIENT-AI | I-02 no client-side inference packages | `invariants:check` | `test_invariants_check.py` | wired |
 | INV-PROVIDER | I-04 no Gmail REST / Microsoft Graph SDKs or API hosts | `invariants:check` | `test_invariants_check.py` | wired |
 | INV-LICENSE | I-13 open source under AGPL-3.0-only: L1 root `LICENSE` is the GNU AGPL v3 text · L2 manifests declare `AGPL-3.0-only` · L3 SPDX header in every hand-written source file (generated, vendored, `spikes/**` exempt) · L4 no stale license wording in public-facing files | `invariants:check` | `test_invariants_check.py` | wired |

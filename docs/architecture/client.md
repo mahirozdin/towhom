@@ -1,6 +1,6 @@
 # Client architecture — one codebase, six surfaces
 
-> Last updated: 2026-12-09 — P6.01
+> Last updated: 2026-12-09 — P6.02
 > Source: blueprint §6.1–§6.6 · Owner of: ToWhom's single TypeScript/React client, its shells, surface matrix, client rules, local storage/offline, HTML mail rendering and notifications.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model (client SQLite schema)](data-model.md) · [threat model](../security/threat-model.md) · [performance budget](../benchmarks/performance-budget.md)
@@ -61,6 +61,16 @@ The mobile shell choice (Capacitor) and the local store on mobile web views rema
   client (`src/generated`, types only). It reads and writes through the query/state layer (`src/store`).
   Enforced by `npm run arch:check` ARCH-FEATURE (I-11, P4.11).
 - `LocalStore` and `PlatformAdapter` are the only places where surface differences may exist. Feature code may not branch on platform except through capability flags exposed by these interfaces. (Invariant **I-01**.)
+  **Implementation (P6.02):** `apps/client/src/platform/` — `PlatformAdapter` (`adapter.ts`) exposes frozen capability
+  flags (`serviceWorker`, `webPush`, `nativePush`, `notifications`, `secureKeyStorage`, `fileSystemAccess`,
+  `persistentStorage`, `shareSheet`, `biometrics`, `haptics`, `tray`, `autoUpdate`, `deepLinks`), each true only when
+  the surface really offers it, plus the surface services (service worker, push subscription, notifications, the
+  `KeyStore` for LocalStore, save/open files, persistent storage + quota). The web adapter (`web.ts`) is the default
+  from `platform()`; Electron/Capacitor install theirs with `installPlatform()` (P6.08/P6.09). Without IndexedDB or
+  WebCrypto keys stay in memory (cache rebuilt next session); without File System Access files save via a download
+  link and open via a file input. The client lint (`eslint.config.js`) rejects, outside `src/platform` and
+  `src/store`, user-agent/platform sniffing, shell globals (`Capacitor`, `electron`) and packages, `in` probes on
+  `navigator`/`window`, and direct Service Worker/Push/Notification/File System Access use.
 - Electron: `contextIsolation` on, `sandbox` on, `nodeIntegration` off, strict IPC allowlist, no remote code, navigation locked to the app origin.
 - Capacitor: the app bundle is shipped inside the binary (no remote loading); only maintained official/community plugins; WebView navigation locked.
 - Web: strict Content Security Policy. `connect-src` must allow the configured backend origin; when a custom server address is used, the official web app connects cross-origin (backend CORS allowlist, see [official apps with a custom server address](../self-hosting/deployment.md)) or the user opens the web client served by their own backend.

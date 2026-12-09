@@ -1,0 +1,198 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Web PlatformAdapter (browser and installable PWA): Service Worker, Web Push (VAPID), WebCrypto keys in IndexedDB,
+// File System Access with download/file-input fallbacks, notifications and persistent storage. Capabilities are
+// detected once from the injected scope (globalThis by default), so tests run the same code with fakes. The service
+// worker script itself (versioned offline assets) is registered by URL; this module only wraps the browser APIs.
+import { IndexedDbKeyStore, MemoryKeyStore, type KeyStore } from '../store/keyStore';
+import type {
+  OpenFileOptions,
+  PlatformAdapter,
+  PlatformCapabilities,
+  PushSubscriptionInfo,
+  SaveOutcome,
+  StorageStatus,
+} from './adapter';
+
+interface PushSubLike {
+  toJSON(): { endpoint?: string | null; keys?: Record<string, string> };
+  unsubscribe(): Promise<boolean>;
+}
+interface PushManagerLike {
+  subscribe(o: { userVisibleOnly: boolean; applicationServerKey: Uint8Array }): Promise<PushSubLike>;
+  getSubscription(): Promise<PushSubLike | null>;
+}
+interface RegistrationLike {
+  pushManager?: PushManagerLike;
+}
+interface WritableLike {
+  write(data: Blob): Promise<void>;
+  close(): Promise<void>;
+}
+interface PickerTypes {
+  types?: { accept: Record<string, string[]> }[];
+}
+
+/** The subset of the browser global scope this adapter uses; every member may be missing. */
+export interface WebScope {
+  navigator?: {
+    serviceWorker?: {
+      register(url: string, o: { scope: string; type: 'module' }): Promise<unknown>;
+      getRegistration(): Promise<RegistrationLike | undefined>;
+    } | undefined;
+    storage?: {
+      persist?(): Promise<boolean>;
+      persisted?(): Promise<boolean>;
+      estimate?(): Promise<{ quota?: number; usage?: number }>;
+    } | undefined;
+  } | undefined;
+  PushManager?: unknown;
+  Notification?: {
+    permission: string;
+    requestPermission(): Promise<string>;
+    new (title: string, options?: { body?: string; tag?: string }): unknown;
+  } | undefined;
+  crypto?: Pick<Crypto, 'subtle'> | undefined;
+  indexedDB?: IDBFactory | undefined;
+  showSaveFilePicker?(o: { suggestedName: string } & PickerTypes): Promise<{ createWritable(): Promise<WritableLike> }>;
+  showOpenFilePicker?(o: { multiple?: boolean } & PickerTypes): Promise<{ getFile(): Promise<File> }[]>;
+  document?: { createElement(tag: string): HTMLElement } | undefined;
+  URL?: { createObjectURL(b: Blob): string; revokeObjectURL(u: string): void } | undefined;
+}
+
+const isAbort = (e: unknown) => e instanceof Error && e.name === 'AbortError';
+
+export function webCapabilities(scope: WebScope): PlatformCapabilities {
+  const nav = scope.navigator ?? {};
+  const serviceWorker = typeof nav.serviceWorker?.register === 'function';
+  return Object.freeze({
+    serviceWorker,
+    webPush: serviceWorker && scope.PushManager !== undefined,
+    nativePush: false,
+    notifications: typeof scope.Notification?.requestPermission === 'function',
+    secureKeyStorage: scope.indexedDB !== undefined && scope.crypto?.subtle !== undefined,
+    fileSystemAccess: typeof scope.showSaveFilePicker === 'function' && typeof scope.showOpenFilePicker === 'function',
+    persistentStorage: typeof nav.storage?.persist === 'function',
+    shareSheet: false,
+    biometrics: false,
+    haptics: false,
+    tray: false,
+    autoUpdate: false,
+    deepLinks: true,
+  });
+}
+
+export function createWebAdapter(scope: WebScope = globalThis as unknown as WebScope): PlatformAdapter {
+  const capabilities = webCapabilities(scope);
+  const nav = scope.navigator ?? {};
+
+  const pushManager = async (): Promise<PushManagerLike | null> => {
+    if (!capabilities.webPush) return null;
+    const reg = await nav.serviceWorker?.getRegistration();
+    return reg?.pushManager ?? null;
+  };
+
+  const accept = (o?: OpenFileOptions): PickerTypes => (o?.accept ? { types: [{ accept: o.accept }] } : {});
+
+  return {
+    capabilities,
+
+    async registerServiceWorker(url) {
+      if (!capabilities.serviceWorker || !nav.serviceWorker) return 'unsupported';
+      await nav.serviceWorker.register(url, { scope: '/', type: 'module' });
+      return 'registered';
+    },
+
+    async subscribePush(applicationServerKey): Promise<PushSubscriptionInfo | null> {
+      const pm = await pushManager();
+      if (!pm) return null;
+      try {
+        const json = (await pm.subscribe({ userVisibleOnly: true, applicationServerKey })).toJSON();
+        return json.endpoint ? { endpoint: json.endpoint, keys: { ...json.keys } } : null;
+      } catch (e) {
+        // NotAllowedError = the user refused permission: no subscription, not a failure of the app.
+        if (e instanceof Error && e.name === 'NotAllowedError') return null;
+        throw e;
+      }
+    },
+
+    async unsubscribePush() {
+      const sub = await (await pushManager())?.getSubscription();
+      return sub ? sub.unsubscribe() : false;
+    },
+
+    async notify({ title, body, tag }) {
+      const N = scope.Notification;
+      if (!capabilities.notifications || !N) return false;
+      if (N.permission === 'default') await N.requestPermission();
+      if (N.permission !== 'granted') return false;
+      new N(title, { ...(body !== undefined && { body }), ...(tag !== undefined && { tag }) });
+      return true;
+    },
+
+    keyStore(): KeyStore {
+      // Without IndexedDB/WebCrypto (e.g. some private modes) keys live for the session only: the cache is rebuilt.
+      return capabilities.secureKeyStorage ? new IndexedDbKeyStore() : new MemoryKeyStore();
+    },
+
+    async saveFile(suggestedName, data): Promise<SaveOutcome> {
+      if (capabilities.fileSystemAccess && scope.showSaveFilePicker) {
+        try {
+          const handle = await scope.showSaveFilePicker({ suggestedName });
+          const w = await handle.createWritable();
+          await w.write(data);
+          await w.close();
+          return 'saved';
+        } catch (e) {
+          if (isAbort(e)) return 'cancelled';
+          throw e;
+        }
+      }
+      if (!scope.document || !scope.URL) return 'unsupported';
+      const url = scope.URL.createObjectURL(data);
+      try {
+        const a = scope.document.createElement('a') as HTMLAnchorElement;
+        a.href = url;
+        a.download = suggestedName;
+        a.click();
+      } finally {
+        scope.URL.revokeObjectURL(url);
+      }
+      return 'downloaded';
+    },
+
+    async openFiles(options): Promise<File[]> {
+      if (capabilities.fileSystemAccess && scope.showOpenFilePicker) {
+        try {
+          const handles = await scope.showOpenFilePicker({ multiple: options?.multiple ?? false, ...accept(options) });
+          return await Promise.all(handles.map((h) => h.getFile()));
+        } catch (e) {
+          if (isAbort(e)) return [];
+          throw e;
+        }
+      }
+      const doc = scope.document;
+      if (!doc) return [];
+      const input = doc.createElement('input') as HTMLInputElement;
+      input.type = 'file';
+      input.multiple = options?.multiple ?? false;
+      if (options?.accept) input.accept = Object.entries(options.accept).flatMap(([m, ext]) => [m, ...ext]).join(',');
+      return new Promise((resolve) => {
+        input.addEventListener('change', () => resolve(Array.from(input.files ?? [])), { once: true });
+        input.addEventListener('cancel', () => resolve([]), { once: true });
+        input.click();
+      });
+    },
+
+    async requestPersistentStorage(): Promise<StorageStatus> {
+      const storage = nav.storage;
+      if (!capabilities.persistentStorage || !storage?.persist) return { persisted: false };
+      const persisted = (await storage.persisted?.()) || (await storage.persist());
+      const est = await storage.estimate?.();
+      return {
+        persisted,
+        ...(est?.quota !== undefined && { quota: est.quota }),
+        ...(est?.usage !== undefined && { usage: est.usage }),
+      };
+    },
+  };
+}

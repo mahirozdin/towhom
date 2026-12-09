@@ -11,7 +11,7 @@ ToWhom's single client codebase (TypeScript/React, Vite, strict TS; I-01). Layou
 | `src/store/` | `LocalStore` (ADR-0002, P6.01): `localStore.ts` (encrypted cache of one profile), `migrations.ts` (§9.5 schema), `crypto.ts` (row sealing, hashed FTS tokens), `searchText.ts` (TR/CJK tokenizer), `profile.ts`, `keyStore.ts`, `worker.ts` + `host.ts` (store Worker) and `client.ts` (main-thread handle); the query/state layer comes later |
 | `src/reader/` | HTML reader (critical path: `.claude/rules/mime-reader.md`) |
 | `src/composer/` | Composer |
-| `src/platform/` | `PlatformAdapter` per surface |
+| `src/platform/` | `PlatformAdapter` (ADR-0001, P6.02): `adapter.ts` (capability flags + surface services), `web.ts` (Service Worker, Web Push, WebCrypto key store, File System Access with download/file-input fallback, notifications, persistent storage), `index.ts` (`platform()`; shells call `installPlatform()`). Outside `src/platform` and `src/store` the client lint rejects platform branching (I-01) |
 | `src/i18n/` | Localization (I-14): `locales/en.json` + `locales/tr.json` (flat `"dotted.key": "text"`, English is reference and fallback), `translate`/`resolveLocale`, `I18nProvider` + `useT()`. Components never render literal text (client lint); `npm run i18n:check` gates key parity |
 | `src/generated/` | `api.ts`: types + fetch client generated from `contracts/openapi.yaml` by `npm run contracts:gen`; never hand-edited (I-16) |
 | `tests/` | Vitest unit/component tests |

@@ -2,6 +2,7 @@
 // Baseline lint for the client workspace (P4.02); verify:batch runs it with --max-warnings 0 and
 // tests/lint-gate.test.ts proves it rejects planted errors (P4.04). P4.08 (I-14) adds the no-literal-UI-string
 // rule below; tests/i18n.test.tsx proves it rejects planted JSX text, string/template expressions and attributes.
+// P6.02 (I-01, ADR-0001) adds "features never branch on platform"; tests/platform-lint.test.ts proves it.
 import js from '@eslint/js';
 import reactHooks from 'eslint-plugin-react-hooks';
 import globals from 'globals';
@@ -19,6 +20,24 @@ const noLiteralUiStrings = [
   { selector: `JSXAttribute[name.name=${UI_ATTRS}] > JSXExpressionContainer > TemplateLiteral`, message: LITERAL_MSG },
 ];
 
+// I-01: surfaces differ only inside the PlatformAdapter (src/platform) and LocalStore (src/store). Everywhere else
+// code branches on platform().capabilities, never on a user agent, a shell global, a shell package or a raw browser
+// API the adapter wraps.
+const PLATFORM_MSG = 'Do not branch on platform: use platform().capabilities from the PlatformAdapter (src/platform) (I-01).';
+const SCOPES = '/^(navigator|window|globalThis|self|process)$/';
+const noPlatformBranching = [
+  {
+    selector: `MemberExpression[object.name=${SCOPES}][property.name=/^(userAgent|userAgentData|platform|vendor|oscpu|appVersion|serviceWorker|versions|Capacitor|electron|showSaveFilePicker|showOpenFilePicker|showDirectoryPicker)$/]`,
+    message: PLATFORM_MSG,
+  },
+  { selector: `BinaryExpression[operator='in'][right.name=${SCOPES}]`, message: PLATFORM_MSG },
+];
+const PLATFORM_GLOBALS = [
+  'Capacitor', 'electron', 'PushManager', 'Notification', 'ServiceWorkerRegistration', 'showSaveFilePicker',
+  'showOpenFilePicker', 'showDirectoryPicker',
+].map((name) => ({ name, message: PLATFORM_MSG }));
+const PLATFORM_ONLY = ['src/platform/**', 'src/store/**'];
+
 export default tseslint.config(
   { ignores: ['dist/**', 'src/generated/**', 'test-results/**', 'playwright-report/**'] },
   js.configs.recommended,
@@ -30,7 +49,23 @@ export default tseslint.config(
     rules: { ...reactHooks.configs.recommended.rules },
   },
   {
+    files: ['src/**/*.{ts,tsx}'],
+    ignores: PLATFORM_ONLY,
+    rules: {
+      'no-restricted-syntax': ['error', ...noPlatformBranching],
+      'no-restricted-globals': ['error', ...PLATFORM_GLOBALS],
+      'no-restricted-imports': ['error', {
+        patterns: [{ group: ['electron', 'electron/*', '@capacitor/*', '@capacitor-community/*'], message: PLATFORM_MSG }],
+      }],
+    },
+  },
+  {
     files: ['src/**/*.tsx'],
+    ignores: PLATFORM_ONLY,
+    rules: { 'no-restricted-syntax': ['error', ...noLiteralUiStrings, ...noPlatformBranching] },
+  },
+  {
+    files: ['src/platform/**/*.tsx', 'src/store/**/*.tsx'],
     rules: { 'no-restricted-syntax': ['error', ...noLiteralUiStrings] },
   },
   {

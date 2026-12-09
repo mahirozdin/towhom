@@ -1,0 +1,78 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The PlatformAdapter (ADR-0001, I-01): together with LocalStore the only place where surfaces differ. Feature code
+// branches on platform only through these capability flags — never on a user agent, a shell global or a shell
+// package; the client lint rejects that outside src/platform and src/store (tests/platform-lint.test.ts). One
+// adapter per surface: web (web.ts, P6.02), Electron (P6.08), Capacitor (P6.09). A flag is true only when the
+// surface really offers the capability; the UI never pretends an unavailable one exists.
+import type { KeyStore } from '../store/keyStore';
+
+export interface PlatformCapabilities {
+  /** Service worker for versioned offline assets. */
+  readonly serviceWorker: boolean;
+  /** Web Push (VAPID) through the service worker. */
+  readonly webPush: boolean;
+  /** APNs / FCM through a native plugin. */
+  readonly nativePush: boolean;
+  /** Local OS notifications. */
+  readonly notifications: boolean;
+  /** Profile keys survive restarts in the surface's secret storage (WebCrypto+IndexedDB, safeStorage, Keychain). */
+  readonly secureKeyStorage: boolean;
+  /** Native save/open dialogs (File System Access on the web); otherwise download link / file input. */
+  readonly fileSystemAccess: boolean;
+  /** The surface can be asked not to evict the local cache, and reports quota. */
+  readonly persistentStorage: boolean;
+  readonly shareSheet: boolean;
+  readonly biometrics: boolean;
+  readonly haptics: boolean;
+  /** Background tray process (desktop). */
+  readonly tray: boolean;
+  /** Signed in-app auto-update (desktop); the web updates through its service worker. */
+  readonly autoUpdate: boolean;
+  /** The app can be opened from a link (URL on the web, custom scheme in the shells). */
+  readonly deepLinks: boolean;
+}
+
+export type CapabilityFlag = keyof PlatformCapabilities;
+
+/** A push subscription to register with the backend (Web Push: endpoint + keys; native: device token). */
+export interface PushSubscriptionInfo {
+  endpoint: string;
+  keys: Record<string, string>;
+}
+
+/** Notification content: an opaque event hint by default; sender and subject only when the user opted in. */
+export interface NotifyOptions {
+  title: string;
+  body?: string;
+  tag?: string;
+}
+
+export type SaveOutcome = 'saved' | 'downloaded' | 'cancelled' | 'unsupported';
+
+export interface OpenFileOptions {
+  multiple?: boolean;
+  /** MIME type → extensions, e.g. { 'message/rfc822': ['.eml'] }. */
+  accept?: Record<string, string[]>;
+}
+
+export interface StorageStatus {
+  persisted: boolean;
+  quota?: number;
+  usage?: number;
+}
+
+export interface PlatformAdapter {
+  readonly capabilities: PlatformCapabilities;
+  registerServiceWorker(url: string): Promise<'registered' | 'unsupported'>;
+  /** Subscribes to push; null when the surface cannot (no support, no worker, permission refused). */
+  subscribePush(applicationServerKey: Uint8Array): Promise<PushSubscriptionInfo | null>;
+  unsubscribePush(): Promise<boolean>;
+  /** Shows a local notification, asking permission first; false when not shown. */
+  notify(options: NotifyOptions): Promise<boolean>;
+  /** Where LocalStore keeps profile key pairs on this surface (ADR-0002). */
+  keyStore(): KeyStore;
+  saveFile(suggestedName: string, data: Blob): Promise<SaveOutcome>;
+  /** Files the user picked; empty when cancelled or unsupported. */
+  openFiles(options?: OpenFileOptions): Promise<File[]>;
+  requestPersistentStorage(): Promise<StorageStatus>;
+}
