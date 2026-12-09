@@ -34,6 +34,10 @@ Shipped in the mobile binaries (apps/shell-capacitor, native code from these pac
                      MIT, Copyright 2020-present Ionic (Android push pulls Firebase Messaging, Apache-2.0)
   capacitor-secure-storage-plugin 0.15.0
                      MIT, Copyright (c) 2019 martinkasa
+Model weights in the decision-model image (models/registry, not in this repository; fetched by checksum):
+  fastino/GLiNER2.5-multi-Decide @ 36e46e4c94b7 (interim candidate)
+                     Apache-2.0 (publisher's model card), Copyright Fastino; base gliner2.5-multi-v1
+                     Apache-2.0, mDeBERTa-v3-base MIT, Copyright Microsoft Corporation
 Compiled into the backend (backend/, full list in backend/Cargo.lock):
   sqlx 0.9.1         MIT OR Apache-2.0, Copyright (C) SQLx Contributors; portions (C) LaunchBadge, LLC
   chacha20poly1305 0.11.0, hmac 0.13.0, sha2 0.11.3, zeroize 1.9.2

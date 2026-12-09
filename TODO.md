@@ -396,7 +396,7 @@ P9 consumes new-message events.
 
 ### Alt işler
 - [x] **P9.01 — Preprocessing, state, sender context.** Deterministic clean text, truncation, trusted header facts, decayed `sender_context`; golden tests; p95 < 5 ms. Kritik yol.
-- [ ] **P9.02 — Model artifact.** Checksum-pinned ADR-0008 weights + card, license, datasheet in `models/registry`; image; load fails on mismatch. Kritik yol.
+- [x] **P9.02 — Model artifact.** Checksum-pinned ADR-0008 weights + card, license, datasheet in `models/registry`; image; load fails on mismatch. Kritik yol.
 - [ ] **P9.03 — Serving and task registry.** Warm pool, one batched pass for taxonomy v1 + bounded custom labels; p95 latency bench recorded. Kritik yol.
 - [ ] **P9.04 — Calibration and commit.** Scores → important/not_important/needs_review/pending, bounded per-user shift; commit only on matching revision + model. Kritik yol.
 - [ ] **P9.05 — Availability and overload (E06).** Model down → visible `pending`; overload → visible delay, new mail first; flood test hides nothing. Kritik yol.

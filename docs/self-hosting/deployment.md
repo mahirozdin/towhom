@@ -1,6 +1,6 @@
 # Self-hosted deployment and custom server address
 
-> Last updated: 2026-12-09 — P4.12
+> Last updated: 2026-12-09 — P9.02
 > Source: blueprint §15.2–15.3 · Owner of: the self-host deployment bundle, production compose requirements, official apps with a custom server address, self-hosted mobile push options
 
 Self-hosting is allowed by the [license](licensing.md) without feature or usage limits. A backend account is
@@ -57,7 +57,7 @@ The production compose must provide:
 - non-root containers;
 - network separation;
 - backup/restore CLI;
-- model download with checksum verification;
+- model download with checksum verification (built: `models/image/Dockerfile` fetches the `models/registry` pins and fails the build on any size or SHA-256 difference, P9.02);
 - config schema;
 - one-time admin bootstrap credential;
 - no default passwords;

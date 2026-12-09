@@ -1,0 +1,145 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Acceptance tests for tools/model-fetch (P9.02, ADR-0008: weights are checksum-pinned).
+
+Expected behaviour comes from the rule, not from the tool's output: a file is kept only when its size and
+SHA-256 equal the pin; a mismatch deletes it and fails the run (exit 1); a path that leaves the destination is
+refused before any request. A local HTTP server stands in for Hugging Face (`/<repo>/resolve/<revision>/<path>`).
+"""
+from __future__ import annotations
+
+import hashlib
+import http.server
+import json
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from functools import partial
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+TOOL = HERE.parent
+REPO = TOOL.parent.parent
+SCRIPT = TOOL / 'model_fetch.py'
+REV = '0123456789abcdef0123456789abcdef01234567'
+FILES = {
+    'model.safetensors': b'weights' * 1000,
+    'tokenizer.json': '{"vocab": "türkçe ışğ"}'.encode(),
+    'encoder_config/config.json': b'{"hidden": 768}',
+}
+
+
+class Quiet(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+
+class ModelFetchTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix='model-fetch-'))
+        served = self.tmp / 'served' / 'example' / 'fixture' / 'resolve' / REV
+        for rel, data in FILES.items():
+            (served / rel).parent.mkdir(parents=True, exist_ok=True)
+            (served / rel).write_bytes(data)
+        self.served = served
+        self.server = http.server.ThreadingHTTPServer(('127.0.0.1', 0),
+                                                      partial(Quiet, directory=str(self.tmp / 'served')))
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.base = f'http://127.0.0.1:{self.server.server_address[1]}'
+        self.entry = self.tmp / 'registry' / 'fixture'
+        self.entry.mkdir(parents=True)
+        self.write_manifest(FILES)
+        self.dest = self.tmp / 'out'
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        subprocess.run(['rm', '-rf', str(self.tmp)], check=False)
+
+    def write_manifest(self, pins, paths=None):
+        files = [{'path': rel, 'role': 'weights' if rel.endswith('.safetensors') else 'config',
+                  'size': len(data), 'sha256': hashlib.sha256(data).hexdigest()} for rel, data in pins.items()]
+        if paths:
+            for f, p in zip(files, paths):
+                f['path'] = p
+        (self.entry / 'manifest.json').write_text(json.dumps({
+            'schema': 'towhom-model-artifact/1', 'id': 'fixture',
+            'source': {'kind': 'huggingface', 'repo': 'example/fixture', 'revision': REV},
+            'files': files}))
+
+    def run_tool(self):
+        return subprocess.run([sys.executable, '-I', str(SCRIPT), str(self.entry), str(self.dest),
+                               '--base-url', self.base], capture_output=True, text=True, timeout=60)
+
+    def test_pinned_files_are_fetched_and_kept(self):
+        r = self.run_tool()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        for rel, data in FILES.items():
+            self.assertEqual((self.dest / rel).read_bytes(), data)
+        self.assertEqual(sorted(p.name for p in self.dest.rglob('*.part')), [])
+
+    def test_a_tampered_file_is_deleted_and_the_run_fails(self):
+        tampered = bytearray(FILES['model.safetensors'])
+        tampered[3] ^= 1  # same size, other digest
+        (self.served / 'model.safetensors').write_bytes(bytes(tampered))
+        r = self.run_tool()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn('model.safetensors', r.stderr)
+        self.assertIn('sha256', r.stderr)
+        self.assertFalse((self.dest / 'model.safetensors').exists())
+        self.assertFalse((self.dest / 'model.safetensors.part').exists())
+
+    def test_a_truncated_file_fails_on_size(self):
+        (self.served / 'tokenizer.json').write_bytes(FILES['tokenizer.json'][:5])
+        r = self.run_tool()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn('size', r.stderr)
+        self.assertFalse((self.dest / 'tokenizer.json').exists())
+
+    def test_a_missing_file_on_the_server_fails(self):
+        (self.served / 'encoder_config' / 'config.json').unlink()
+        r = self.run_tool()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn('encoder_config/config.json', r.stderr)
+
+    def test_an_already_verified_file_is_not_downloaded_again(self):
+        self.assertEqual(self.run_tool().returncode, 0)
+        (self.served / 'model.safetensors').unlink()  # would fail if re-fetched
+        r = self.run_tool()
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_a_tampered_local_copy_is_replaced_by_the_pinned_one(self):
+        self.assertEqual(self.run_tool().returncode, 0)
+        (self.dest / 'model.safetensors').write_bytes(b'x' * len(FILES['model.safetensors']))
+        r = self.run_tool()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual((self.dest / 'model.safetensors').read_bytes(), FILES['model.safetensors'])
+
+    def test_paths_leaving_the_destination_are_refused_before_any_request(self):
+        for bad in ('../escape.bin', '/etc/passwd', 'a/../../b', 'x\\y', ''):
+            self.write_manifest(FILES, paths=[bad])
+            r = self.run_tool()
+            self.assertEqual(r.returncode, 2, bad)
+            self.assertIn('unsafe path', r.stderr)
+        self.assertFalse((self.tmp / 'escape.bin').exists())
+
+    def test_a_branch_name_instead_of_a_commit_is_refused(self):
+        m = json.loads((self.entry / 'manifest.json').read_text())
+        m['source']['revision'] = 'main'
+        (self.entry / 'manifest.json').write_text(json.dumps(m))
+        r = self.run_tool()
+        self.assertEqual(r.returncode, 2)
+
+    def test_the_committed_registry_entry_is_readable_by_the_tool(self):
+        r = subprocess.run([sys.executable, '-I', str(SCRIPT), '--list',
+                            str(REPO / 'models' / 'registry' / 'gliner25-multi-decide')],
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn('/fastino/GLiNER2.5-multi-Decide/resolve/36e46e4c94b7307e8bd59b23b6dfa36519a23269/'
+                      'model.safetensors', r.stdout)
+        self.assertIn('9efe0f88c99f2aa794452e9559dc60e98d60d9fa2bf1b60cf2710411b6da5b4e', r.stdout)
+
+
+if __name__ == '__main__':
+    unittest.main()

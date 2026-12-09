@@ -404,6 +404,7 @@ dependencies = [
  "mime 0.0.0",
  "serde",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]

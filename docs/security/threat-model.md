@@ -1,6 +1,6 @@
 # Threat model and credential security
 
-> Last updated: 2026-12-09 — P7.04
+> Last updated: 2026-12-09 — P9.02
 > Source: blueprint §14.1–14.3 · Owner of: threats and their controls, the credential vault design, product-account auth and operator access
 
 ToWhom's backend holds full-mailbox credentials for every user, which makes it the highest-value security
@@ -20,7 +20,7 @@ control catalogue that answers it.
 | OAuth CSRF / token substitution | PKCE S256, state/nonce, exact redirect URIs, issuer/audience validation, short-lived access tokens, refresh rotation | [Provider authentication](../architecture/providers.md) |
 | Replay / duplicate send | Idempotency keys, event dedupe, timestamped signatures, ambiguous-submission reconciliation | — |
 | Free-tier abuse / spam | Verified account, connection quotas, risk checks, per-user send limits, burst controls | — |
-| Supply chain / model artifact tampering | Lockfiles, signed images and releases, SBOM, checksum-pinned model weights, license checks, dependency scanning | I-13; [Licensing](../self-hosting/licensing.md) |
+| Supply chain / model artifact tampering | Lockfiles, signed images and releases, SBOM, checksum-pinned model weights (`models/registry`; refused at fetch and at load on any size or SHA-256 difference, P9.02), license checks, dependency scanning | I-13; [Licensing](../self-hosting/licensing.md) |
 | Device theft / shared browser | Encrypted local cache, secret storage per surface, session revoke and device list, optional app lock, explicit "public computer" sign-in mode with no persistent cache | ADR [0002](../adr/0002-local-store.md) (gate G-02) |
 | Push path leaks content or metadata; flooding or forged wake-ups (Web Push, APNs/FCM, self-hosted relay) | Opaque wake-up only (version, 128-bit random event ID, kind), encrypted per RFC 8291; client treats a push as a hint and fetches over its authenticated API; relay threats and controls per option | ADR [0013](../adr/0013-self-hosted-push-relay-custom-server.md#relay-options-threat-analysis-p209) (gate G-07) |
 | Sensitive logs and backups | Allowlisted log schema, no bodies/secrets, encrypted backups, restore-purge tests | I-06, I-10 |

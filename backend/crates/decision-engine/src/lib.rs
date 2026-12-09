@@ -7,11 +7,20 @@
 //! from the provider's trusted context, per-user facts from the decayed [`SenderContext`], and clean, head + tail
 //! truncated text — serialized by [`DecisionState::serialize`]. It decides nothing: no rules, no model, no LLM.
 //! Nothing here is persisted or logged (I-06); `Debug` output redacts content.
+//!
+//! P9.02 adds the checksum-pinned model artifact ([`ModelArtifact`]): a `models/registry/<id>` entry (manifest,
+//! model card, license record, datasheet) whose every pinned file must match its size and SHA-256 at load.
 
+mod artifact;
 mod preprocess;
 mod sender_context;
 mod state;
 
+pub use artifact::{
+    ArtifactError, ArtifactLicense, ArtifactSource, ArtifactStatus, FileRole, MANIFEST_FILE,
+    MANIFEST_SCHEMA, ModelArtifact, ModelManifest, PERMISSIVE_LICENSES, PinnedFile,
+    TokenizerRecord,
+};
 pub use preprocess::{
     PreprocessConfig, PreprocessError, PreprocessInput, TRUNCATION_MARKER, preprocess,
 };

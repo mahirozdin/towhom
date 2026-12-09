@@ -1,6 +1,6 @@
 # Decision Model Engine (classification)
 
-> Last updated: 2026-12-09 — P9.01
+> Last updated: 2026-12-09 — P9.02
 > Source: blueprint §10.1–§10.6 · Owner of: how messages are classified — decisions and constraints, candidate models, the pipeline, personalization, user overrides, and the training/evaluation plan
 
 Related decisions: [ADR-0008 decision model](../adr/0008-decision-model.md) (constraints accepted; model choice pending gate G-06).
@@ -180,6 +180,16 @@ How overrides surface to the user (importance policy, Screener) is in [smart-box
 - User mail is never used for global training or fine-tuning (invariant **I-15**).
 - Public email corpora are not used before usage rights and PII risks are checked.
 - Every artifact stores hash, revision, tokenizer, model card and dataset datasheet.
+
+**As built (P9.02, [model registry](../../models/registry/README.md)):** each artifact is a `models/registry/<id>/`
+entry — `manifest.json` (source repository + full commit revision, `model_version`, status, tokenizer, weights
+license, size + SHA-256 of every loaded file) plus `MODEL_CARD.md`, `LICENSE.md` and `DATASHEET.md`; weights are
+never in git. `tools/model-fetch` downloads at the pinned revision and deletes any file that differs;
+[`ModelArtifact::load`](../../backend/crates/decision-engine/src/artifact.rs) re-checks records and every pin at
+load and fails on a missing file, size or digest difference, unsafe path, non-commit revision or non-permissive
+license. The `towhom-decision-model` image ([models/image/Dockerfile](../../models/image/Dockerfile)) runs both
+checks at build time. The only entry, `gliner25-multi-decide@36e46e4c94b7`, is an **interim candidate, not
+selected** (ADR-0008: G-06 verdict pending M15); it exists so serving (P9.03+) is built against a real artifact.
 
 ### Labeling
 
