@@ -509,21 +509,27 @@ fn encodings(canary: &str) -> Vec<String> {
     out
 }
 
+/// Whether `text` holds `canary` raw, lower-cased, hex, base64 (standard or URL-safe, any alignment) or
+/// percent-encoded. The same encodings as [`scan`]; used by the database and trace leak scans (E08, I-06).
+/// Canaries shorter than 6 bytes never match (too likely to match by chance).
+pub fn contains_canary(text: &str, canary: &str) -> bool {
+    if canary.len() < 6 {
+        return false;
+    }
+    let lower = text.to_lowercase();
+    encodings(canary)
+        .iter()
+        .any(|e| text.contains(e.as_str()) || lower.contains(&e.to_lowercase()))
+}
+
 /// Scans one log line: it must be exactly the allowlisted schema, and must not contain any of `canaries` (the
 /// sensitive values a test planted: credentials, keys, subjects, senders, body text) raw, lower-cased, hex,
 /// base64 or percent-encoded. Canaries shorter than 6 bytes are ignored (too likely to match by chance).
 /// Returns every violation found.
 pub fn scan(line: &str, canaries: &[&str]) -> Vec<Violation> {
     let mut found = Vec::new();
-    let lower = line.to_lowercase();
     for (idx, canary) in canaries.iter().enumerate() {
-        if canary.len() < 6 {
-            continue;
-        }
-        if encodings(canary)
-            .iter()
-            .any(|e| line.contains(e.as_str()) || lower.contains(&e.to_lowercase()))
-        {
+        if contains_canary(line, canary) {
             found.push(Violation::Canary(idx));
         }
     }

@@ -11,7 +11,8 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// Crates of blueprint §5.5 plus `storage` and `auth` from the §18.1 layout.
+/// Crates of blueprint §5.5 plus `storage` and `auth` from the §18.1 layout, and `service`: the one service layer
+/// behind REST and MCP (I-11, ADR-0011; added in P5.13, docs/architecture/overview.md).
 const CRATES: &[&str] = &[
     "domain",
     "mime",
@@ -30,6 +31,7 @@ const CRATES: &[&str] = &[
     "server-api",
     "storage",
     "auth",
+    "service",
 ];
 const BINS: &[&str] = &["api", "worker"];
 

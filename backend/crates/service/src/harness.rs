@@ -15,7 +15,9 @@ use sqlx::postgres::{PgPool, PgPoolOptions};
 use sqlx::{AssertSqlSafe, Executor};
 use storage::APP_ROLE;
 use storage::changes::{self, Appended, NewChange, SafePayload};
+use storage::field::{FieldContext, FieldKeyring};
 use storage::harness::{self, TestServer};
+use storage::jobs::{self, Backoff, FailOutcome, Failure, JobQueue, Lane};
 
 use crate::{Service, ServiceConfig};
 
@@ -301,4 +303,71 @@ impl ApiFixture {
         tx.commit().await.expect("commit");
         seq
     }
+
+    /// Stores `subject` as the field-encrypted `messages.subject_enc` of `message` in `organization`, through the
+    /// application pool and the tenant transaction, the way sync writes content-derived metadata (P5.14).
+    pub async fn store_subject(&self, organization: &str, message: &str, subject: &str) {
+        let org: OrganizationId = organization.parse().expect("org");
+        let row: Uuid = message.parse().expect("message");
+        let keys = FieldKeyring::derive(org, &[(1, FIELD_ROOT)], 1).expect("keyring");
+        let enc = keys
+            .encrypt(
+                &FieldContext::new("messages.subject_enc", row),
+                subject.as_bytes(),
+            )
+            .expect("encrypt");
+        let mut tx = tenancy::scoped(&self.app, org, None).await.expect("scope");
+        let n = sqlx::query("UPDATE messages SET subject_enc = $1 WHERE id = $2::uuid")
+            .bind(enc)
+            .bind(message)
+            .execute(&mut *tx)
+            .await
+            .expect("update")
+            .rows_affected();
+        assert_eq!(n, 1, "message {message} not found in {organization}");
+        tx.commit().await.expect("commit");
+    }
+
+    /// Runs one worker pass on the application pool: claims every due job of every lane and fails each with the
+    /// permanent `code`, so it becomes a dead letter (P5.14). Returns how many jobs died.
+    pub async fn dead_letter_all(&self, code: &'static str) -> usize {
+        let queue =
+            JobQueue::new(self.app.clone(), "nobody-worker", Backoff::default()).expect("queue");
+        let now = jobs::now_ms();
+        let leased = queue
+            .claim(&Lane::ALL, 100, 30_000, now)
+            .await
+            .expect("claim");
+        let mut dead = 0;
+        for job in &leased {
+            if queue
+                .fail(job, Failure::Permanent { code }, now)
+                .await
+                .expect("fail")
+                == FailOutcome::Dead
+            {
+                dead += 1;
+            }
+        }
+        dead
+    }
+
+    /// `messages.subject_enc` of `message`, read as the owner (inspection only).
+    pub async fn subject_enc(&self, message: &str) -> Option<Vec<u8>> {
+        sqlx::query_scalar("SELECT subject_enc FROM messages WHERE id = $1::uuid")
+            .bind(message)
+            .fetch_one(&self.admin)
+            .await
+            .expect("read subject_enc")
+    }
+
+    /// Canary leak scan of the whole database as the owner (`storage::harness::canary_hits`; P5.14, E08).
+    pub async fn canary_hits(&self, canaries: &[&str]) -> Vec<String> {
+        harness::canary_hits(&self.admin, canaries)
+            .await
+            .expect("canary scan")
+    }
 }
+
+/// Deployment root of the fixture's field-encryption keys (test-only).
+const FIELD_ROOT: &[u8] = b"fixture-field-root-0123456789abcdef";

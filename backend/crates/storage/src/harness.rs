@@ -611,6 +611,223 @@ async fn row_counts(pool: &PgPool) -> Result<BTreeMap<String, i64>, HarnessError
     Ok(counts)
 }
 
+/// Column-name tokens that mean mail content or AI content (I-06): a column carrying one of them persists a body,
+/// raw MIME, attachment bytes, a prompt/response or an embedding — encrypted or not.
+const NO_BODY_TOKENS: &[&str] = &[
+    "body",
+    "bodies",
+    "mime",
+    "eml",
+    "rfc822",
+    "html",
+    "prompt",
+    "prompts",
+    "completion",
+    "completions",
+    "embedding",
+    "embeddings",
+];
+/// Whole column names that are content even without a token above.
+const NO_BODY_NAMES: &[&str] = &[
+    "raw",
+    "raw_message",
+    "raw_source",
+    "attachment_bytes",
+    "attachment_data",
+    "attachment_content",
+    "content_bytes",
+    "plain_text",
+    "text_body",
+    "ai_response",
+    "model_response",
+];
+/// Metadata columns whose names contain a token above but hold no content (blueprint §9.4): the MIME type of an
+/// attachment, and the encrypted internal comment of a team (not mail; the one allowed `body_*` column, mirrored
+/// by `invariants_check.py` COL_ALLOW).
+const NO_BODY_ALLOW: &[&str] = &["attachment_meta.mime_type", "internal_comments.body_enc"];
+/// Column types of backend full-text or vector search (`tsvector`, `tsquery`; pgvector `vector`, `halfvec`,
+/// `sparsevec`). Search runs on the client's local store and through the provider (ADR-0002, I-06).
+const NO_BODY_TYPES: &[&str] = &["tsvector", "tsquery", "vector", "halfvec", "sparsevec"];
+/// Extensions that index or embed text on the backend.
+const NO_BODY_EXTENSIONS: &[&str] = &[
+    "vector",
+    "vectorscale",
+    "vchord",
+    "pg_trgm",
+    "pg_bigm",
+    "pgroonga",
+    "rum",
+    "zhparser",
+    "pg_search",
+    "pg_jieba",
+];
+/// Expression fragments of a backend full-text index or generated search column.
+const NO_BODY_EXPR: &[&str] = &[
+    "to_tsvector",
+    "tsvector",
+    "gin_trgm_ops",
+    "gist_trgm_ops",
+    "websearch_to_tsquery",
+];
+
+/// No-body schema scan of the live catalog (P5.14; I-06, E08 schema part). Every user schema (not only `public`):
+///
+/// * no column whose name means content ([`NO_BODY_TOKENS`] as a `_`-separated token, [`NO_BODY_NAMES`]) unless
+///   allowlisted ([`NO_BODY_ALLOW`]) — `body_enc` is still a body;
+/// * no column of a full-text or vector type ([`NO_BODY_TYPES`]), no generated column, index or text-search
+///   configuration of backend full-text search ([`NO_BODY_EXPR`]), no search/embedding extension
+///   ([`NO_BODY_EXTENSIONS`]).
+///
+/// Complements the static migration scan `invariants:check` INV-NO-BODY-COLS: this one sees what the migrations
+/// really built (dynamic SQL, functions, extensions). Returns readable violations; empty = pass.
+pub async fn no_body_violations(pool: &PgPool) -> Result<Vec<String>, HarnessError> {
+    let mut out = Vec::new();
+    let cols = sqlx::query(
+        "SELECT n.nspname, c.relname, a.attname, t.typname, coalesce(pg_get_expr(d.adbin, d.adrelid), '')
+           FROM pg_attribute a
+           JOIN pg_class c ON c.oid = a.attrelid
+           JOIN pg_namespace n ON n.oid = c.relnamespace
+           JOIN pg_type t ON t.oid = a.atttypid
+           LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+          WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f')
+            AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg\\_%'
+            AND c.relname <> $1 AND a.attnum > 0 AND NOT a.attisdropped
+          ORDER BY 1, 2, a.attnum",
+    )
+    .bind(BOOKKEEPING)
+    .fetch_all(pool)
+    .await?;
+    for row in cols {
+        let (schema, table, col, ty, default): (String, String, String, String, String) = (
+            row.try_get(0)?,
+            row.try_get(1)?,
+            row.try_get(2)?,
+            row.try_get(3)?,
+            row.try_get(4)?,
+        );
+        let at = format!("{table}.{col}");
+        let name = col.to_lowercase();
+        let token = name
+            .split('_')
+            .find(|t| NO_BODY_TOKENS.contains(t))
+            .map(str::to_owned);
+        if !NO_BODY_ALLOW.contains(&at.as_str())
+            && (token.is_some() || NO_BODY_NAMES.contains(&name.as_str()))
+        {
+            out.push(format!(
+                "{schema}.{at}: column name means mail or AI content ({}) — the backend never persists bodies, raw \
+                 MIME, attachments, prompts/responses or embeddings (I-06)",
+                token.unwrap_or(name)
+            ));
+        }
+        let base = ty.trim_start_matches('_');
+        if NO_BODY_TYPES.contains(&base) {
+            out.push(format!(
+                "{schema}.{at} is {ty}: no backend full-text or vector search (I-06)"
+            ));
+        }
+        let lower = default.to_lowercase();
+        if let Some(f) = NO_BODY_EXPR.iter().find(|f| lower.contains(*f)) {
+            out.push(format!(
+                "{schema}.{at} is computed with {f}: no backend full-text search (I-06)"
+            ));
+        }
+    }
+    let indexes = sqlx::query(
+        "SELECT n.nspname, c.relname, pg_get_indexdef(c.oid)
+           FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+          WHERE c.relkind IN ('i', 'I') AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+            AND n.nspname NOT LIKE 'pg\\_%'",
+    )
+    .fetch_all(pool)
+    .await?;
+    for row in indexes {
+        let (schema, index, def): (String, String, String) =
+            (row.try_get(0)?, row.try_get(1)?, row.try_get(2)?);
+        let lower = def.to_lowercase();
+        if let Some(f) = NO_BODY_EXPR.iter().find(|f| lower.contains(*f)) {
+            out.push(format!(
+                "{schema}.{index}: index uses {f}: no backend full-text search (I-06)"
+            ));
+        }
+    }
+    let extensions: Vec<String> = sqlx::query_scalar("SELECT extname::text FROM pg_extension")
+        .fetch_all(pool)
+        .await?;
+    for e in extensions {
+        if NO_BODY_EXTENSIONS.contains(&e.as_str()) {
+            out.push(format!(
+                "extension {e}: no backend full-text, trigram or vector search (I-06)"
+            ));
+        }
+    }
+    let configs: Vec<String> = sqlx::query_scalar(
+        "SELECT n.nspname || '.' || x.name FROM (
+             SELECT cfgname::text AS name, cfgnamespace AS ns FROM pg_ts_config
+             UNION ALL SELECT dictname::text, dictnamespace FROM pg_ts_dict
+         ) x JOIN pg_namespace n ON n.oid = x.ns
+         WHERE n.nspname <> 'pg_catalog'",
+    )
+    .fetch_all(pool)
+    .await?;
+    for c in configs {
+        out.push(format!(
+            "text search configuration/dictionary {c}: no backend full-text search (I-06)"
+        ));
+    }
+    out.sort();
+    out.dedup();
+    Ok(out)
+}
+
+/// Canary leak scan of a whole database (P5.14; I-06, E08): every row of every relation outside the system
+/// schemas (tables, partitions, materialized views — jobs, dead letters, the change feed, audit, the vault) and
+/// every large object, rendered as text, is searched for each canary raw, lower-cased, hex (how `bytea` renders),
+/// base64 or percent-encoded (`domain::log::contains_canary`). Run it on an owner/superuser pool so row-level
+/// security hides nothing. Returns `"<schema>.<table>: canary #<i>"` per hit; empty = clean.
+pub async fn canary_hits(pool: &PgPool, canaries: &[&str]) -> Result<Vec<String>, HarnessError> {
+    let relations: Vec<(String, String)> = sqlx::query_as(
+        "SELECT n.nspname::text, c.relname::text
+           FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+          WHERE c.relkind IN ('r', 'p', 'm')
+            AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg\\_%'
+          ORDER BY 1, 2",
+    )
+    .fetch_all(pool)
+    .await?;
+    let mut out = Vec::new();
+    let mut check = |place: &str, text: &str| {
+        for (i, c) in canaries.iter().enumerate() {
+            let hit = format!("{place}: canary #{i}");
+            if domain::log::contains_canary(text, c) && !out.contains(&hit) {
+                out.push(hit);
+            }
+        }
+    };
+    for (schema, table) in relations {
+        let quote = |s: &str| format!("\"{}\"", s.replace('"', "\"\""));
+        let rows: Vec<String> = sqlx::query_scalar(AssertSqlSafe(format!(
+            "SELECT row_to_json(t)::text FROM {}.{} t",
+            quote(&schema),
+            quote(&table)
+        )))
+        .fetch_all(pool)
+        .await?;
+        let place = format!("{schema}.{table}");
+        for row in rows {
+            check(&place, &row);
+        }
+    }
+    let blobs: Vec<String> =
+        sqlx::query_scalar("SELECT encode(data, 'escape') FROM pg_largeobject")
+            .fetch_all(pool)
+            .await?;
+    for b in blobs {
+        check("pg_largeobject", &b);
+    }
+    Ok(out)
+}
+
 fn push_diff(failures: &mut Vec<String>, what: String, diff: Vec<String>) {
     if !diff.is_empty() {
         failures.push(format!("{what}:\n    {}", diff.join("\n    ")));
@@ -657,6 +874,9 @@ pub async fn check_migrations(
     let fresh = snapshot(&fresh_db).await?;
     for v in convention_violations(&fresh_db).await? {
         failures.push(format!("fresh: convention: {v}"));
+    }
+    for v in no_body_violations(&fresh_db).await? {
+        failures.push(format!("fresh: no-body: {v}"));
     }
 
     // upgrade, one version at a time, with seed data
