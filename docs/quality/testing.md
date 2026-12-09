@@ -1,6 +1,6 @@
 # Testing strategy
 
-> Last updated: 2026-12-09 — P5.03
+> Last updated: 2026-12-09 — P5.05
 > Source: blueprint §17.1 · Owner of: the test pyramid, test suites and fixtures every part of ToWhom must have
 
 End-to-end acceptance scenarios E01…E20 live in the [acceptance matrix](acceptance-matrix.md). Shared suites
@@ -33,6 +33,8 @@ test [`tests/migrations.rs`](../../backend/crates/storage/tests/migrations.rs), 
 
 - **tenant lint** (P5.03) — a table with `organization_id` has forced RLS with a policy, and foreign keys between
   tenant-owned tables include `organization_id`.
+- **role lint** (P5.05) — only `towhom_vault` reaches `provider_secrets`, the vault role nothing else, neither role
+  bypasses RLS; `*_enc` / `*_hash` columns are `bytea`. The snapshot includes non-owner grants.
 
 RLS cross-tenant negatives (P5.03, I-09, [`tenancy/tests/rls.rs`](../../backend/crates/tenancy/tests/rls.rs)): two
 tenants and a personal organization; through `tenancy::scoped` as a role without `BYPASSRLS`, a tenant reads,
@@ -49,6 +51,16 @@ and every declared member route/tool the production check must allow exactly the
 in every other or unknown organization, with the same 404, and the allowed transaction must see only its own
 tenant. Shown red with an authorizer that skips the membership check, one that ignores the role map, one that
 drops the tenant scope, and a contract operation or MCP tool without a declared authorization.
+
+Mailbox metadata (P5.05, I-06/I-09/I-10, [`tenancy/tests/mailbox.rs`](../../backend/crates/tenancy/tests/mailbox.rs)):
+two tenants with a full mailbox fixture written through real field encryption. Through the production roles
+`towhom_app` / `towhom_vault` and `tenancy::scoped`, no tenant reaches the other's rows in any mailbox table; the
+application role is denied `provider_secrets` and the vault role every other table (red once with cross grants,
+caught by the probe and the role lint); composite keys refuse rows that cross an account or tenant; plaintext in an
+`*_enc` column and short hashes are refused; stored PII decrypts only with the owning tenant's keys and is found by
+keyed hash across a rotation; no body-like column exists (red once with planted columns); deleting an account
+removes its secret and every metadata row. Field-encryption unit tests: `storage/tests/field.rs` (context binding,
+tampering, truncation, unknown version, rotation, tenant-scoped normalized hashes, redacted `Debug`).
 
 Each check is shown red on a deliberately broken synthetic migration set in the same test. PostgreSQL comes from
 `TOWHOM_TEST_DATABASE_URL` (a role allowed to `CREATE DATABASE`) or else a throwaway loopback `postgres:18.6`

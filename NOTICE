@@ -23,5 +23,7 @@ Bundled into the client build (apps/client):
   scheduler 0.28.0   MIT License, Copyright (c) Meta Platforms, Inc. and affiliates
 Compiled into the backend (backend/, full list in backend/Cargo.lock):
   sqlx 0.9.1         MIT OR Apache-2.0, Copyright (C) SQLx Contributors; portions (C) LaunchBadge, LLC
+  chacha20poly1305 0.11.0, hmac 0.13.0, sha2 0.11.3, zeroize 1.9.2
+                     MIT OR Apache-2.0 (zeroize: Apache-2.0 OR MIT), Copyright (c) RustCrypto Developers
 Build and test tools (not distributed) are listed in apps/client/package.json and
 pnpm-lock.yaml; licensing policy: docs/self-hosting/licensing.md.

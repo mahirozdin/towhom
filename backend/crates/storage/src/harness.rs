@@ -12,7 +12,8 @@
 //!   schema of the previous version (down to an empty schema), and re-applying must give the fresh schema again.
 //!
 //! Schemas are compared through [`snapshot`]: a sorted, textual catalog dump of the `public` schema (relations,
-//! columns, constraints, indexes, functions, triggers, RLS policies, types, sequences, views, extensions).
+//! columns, constraints, indexes, functions, triggers, RLS policies, types, sequences, views, extensions, and the
+//! table/schema privileges of non-owner roles).
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -294,6 +295,16 @@ const SNAPSHOT_QUERIES: &[&str] = &[
         AND (t.typtype <> 'c' OR (SELECT relkind FROM pg_class WHERE oid = t.typrelid) = 'c')",
     "SELECT format('view %s %s', viewname, md5(definition)) FROM pg_views WHERE schemaname = 'public'",
     "SELECT format('extension %s %s', extname, extversion) FROM pg_extension WHERE extname <> 'plpgsql'",
+    // table and schema privileges of roles other than the owner (role separation, I-10)
+    "SELECT format('grant %s %s %s', c.relname,
+            CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee)::text END, a.privilege_type)
+       FROM pg_class c CROSS JOIN LATERAL aclexplode(c.relacl) a
+      WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r','p','v','m','S')
+        AND c.relname <> '_sqlx_migrations' AND a.grantee <> c.relowner",
+    "SELECT format('schema grant %s %s',
+            CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee)::text END, a.privilege_type)
+       FROM pg_namespace n CROSS JOIN LATERAL aclexplode(n.nspacl) a
+      WHERE n.nspname = 'public' AND a.grantee <> n.nspowner",
 ];
 
 /// Takes a [`Snapshot`] of the database behind `pool`.
@@ -312,7 +323,8 @@ pub async fn snapshot(pool: &PgPool) -> Result<Snapshot, HarnessError> {
 /// `id` is `uuid`; `organization_id` is `uuid NOT NULL`; no `timestamp without time zone`, and every `*_at`
 /// column is `timestamptz`; `revision` is `bigint NOT NULL`; a `deleted_at` table has `revision`; a `revision`
 /// table carries the `towhom_row_conventions` trigger with flags matching its `updated_at` / `deleted_at`; a table
-/// with `organization_id` has forced row-level security and tenant-inclusive foreign keys (`tenant_violations`).
+/// with `organization_id` has forced row-level security and tenant-inclusive foreign keys (`tenant_violations`);
+/// `*_enc` / `*_hash` columns are `bytea`; the vault table is reachable only by the vault role (`role_violations`).
 pub async fn convention_violations(pool: &PgPool) -> Result<Vec<String>, HarnessError> {
     let rows = sqlx::query(
         "SELECT c.relname, a.attname, format_type(a.atttypid, a.atttypmod), a.attnotnull
@@ -338,6 +350,11 @@ pub async fn convention_violations(pool: &PgPool) -> Result<Vec<String>, Harness
             out.push(format!("{at} is {ty}: timestamps are UTC timestamptz"));
         } else if col.ends_with("_at") && ty != "timestamp with time zone" {
             out.push(format!("{at} is {ty}: a *_at column is timestamptz"));
+        }
+        if (col.ends_with("_enc") || col.ends_with("_hash")) && ty != "bytea" {
+            out.push(format!(
+                "{at} is {ty}: field-encrypted (*_enc) and keyed-hash (*_hash) columns are bytea (I-10, I-15)"
+            ));
         }
         match col.as_str() {
             "id" if ty != "uuid" => out.push(format!("{at} is {ty}: IDs are uuid (UUIDv7)")),
@@ -389,6 +406,57 @@ pub async fn convention_violations(pool: &PgPool) -> Result<Vec<String>, Harness
         }
     }
     out.extend(tenant_violations(pool).await?);
+    out.extend(role_violations(pool).await?);
+    Ok(out)
+}
+
+/// Role-separation lint (I-10, docs/architecture/data-model.md#role-separation): only [`crate::VAULT_ROLE`] (besides
+/// the owner) holds privileges on a vault table ([`crate::VAULT_TABLES`]), the vault role holds none on any other
+/// table, and neither the application nor the vault role is a superuser or bypasses row-level security.
+async fn role_violations(pool: &PgPool) -> Result<Vec<String>, HarnessError> {
+    let mut out = Vec::new();
+    let grants = sqlx::query(
+        "SELECT c.relname::text,
+                CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee)::text END,
+                string_agg(a.privilege_type, ',' ORDER BY a.privilege_type)
+           FROM pg_class c CROSS JOIN LATERAL aclexplode(c.relacl) a
+          WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r','p') AND c.relname <> $1
+            AND a.grantee <> c.relowner
+          GROUP BY 1, 2 ORDER BY 1, 2",
+    )
+    .bind(BOOKKEEPING)
+    .fetch_all(pool)
+    .await?;
+    for row in grants {
+        let (table, grantee, privileges): (String, String, String) =
+            (row.try_get(0)?, row.try_get(1)?, row.try_get(2)?);
+        let vault_table = crate::VAULT_TABLES.contains(&table.as_str());
+        if vault_table && grantee != crate::VAULT_ROLE {
+            out.push(format!(
+                "{table}: {grantee} holds {privileges}: only {} reaches the vault table (I-10)",
+                crate::VAULT_ROLE
+            ));
+        } else if !vault_table && grantee == crate::VAULT_ROLE {
+            out.push(format!(
+                "{table}: {grantee} holds {privileges}: the vault role reaches only the vault table (I-10)"
+            ));
+        }
+    }
+    let roles = sqlx::query(
+        "SELECT rolname::text, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = ANY($1) ORDER BY 1",
+    )
+    .bind([crate::APP_ROLE, crate::VAULT_ROLE])
+    .fetch_all(pool)
+    .await?;
+    for row in roles {
+        let (role, superuser, bypass): (String, bool, bool) =
+            (row.try_get(0)?, row.try_get(1)?, row.try_get(2)?);
+        if superuser || bypass {
+            out.push(format!(
+                "role {role} is superuser={superuser} bypassrls={bypass}: row-level security must apply to it (I-09)"
+            ));
+        }
+    }
     Ok(out)
 }
 

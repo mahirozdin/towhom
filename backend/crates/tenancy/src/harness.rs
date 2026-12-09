@@ -148,7 +148,8 @@ impl TenantFixture {
                     CREATE ROLE {APP_ROLE} NOLOGIN NOSUPERUSER NOBYPASSRLS;
                  EXCEPTION WHEN duplicate_object THEN NULL; END $$;
                  GRANT USAGE ON SCHEMA public TO {APP_ROLE};
-                 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO {APP_ROLE};"
+                 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO {APP_ROLE};
+                 REVOKE ALL ON provider_secrets FROM {APP_ROLE};"
             )))
             .await
             .map_err(|e| e.to_string())?;

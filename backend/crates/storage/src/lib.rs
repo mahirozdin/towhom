@@ -9,12 +9,25 @@
 //! starting together never run a migration twice. Row conventions every table follows (`timestamptz`,
 //! server-owned `revision BIGINT`, final tombstones) come from the first migration; the test harness
 //! ([`harness`], feature `harness`) proves each migration fresh, as an upgrade with data and reversed.
+//!
+//! P5.05: [`field`] encrypts content-derived PII columns (`*_enc`) and makes the tenant-scoped keyed lookup
+//! hashes (`*_hash`) of the mailbox and message metadata tables; the vault role and table separation live in the
+//! migration (`provider_secrets` is reachable only by [`VAULT_ROLE`]).
 
 use sqlx::migrate::{MigrateError, Migrator};
 use sqlx::postgres::{PgPool, PgPoolOptions};
 
+pub mod field;
 #[cfg(feature = "harness")]
 pub mod harness;
+
+/// Database role of the API and workers (group role of their login roles): every metadata table, never
+/// `provider_secrets`.
+pub const APP_ROLE: &str = "towhom_app";
+/// Database role of the credential vault: `provider_secrets` only (I-10).
+pub const VAULT_ROLE: &str = "towhom_vault";
+/// Tables only [`VAULT_ROLE`] may reach.
+pub const VAULT_TABLES: &[&str] = &["provider_secrets"];
 
 /// Every migration in `backend/migrations/`, embedded at compile time.
 pub static MIGRATOR: Migrator = sqlx::migrate!("../../migrations");

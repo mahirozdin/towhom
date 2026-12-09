@@ -12,6 +12,9 @@
 //! P5.04: [`authz`] holds that explicit check ([`authz::authorize`]), the role → permission map, personal
 //! organization provisioning and the route coverage rule; [`harness`] (feature `harness`, test-only) runs the
 //! cross-tenant negatives over every declared route and tool.
+//!
+//! P5.05: the mailbox and message metadata tables ([`MAILBOX_TABLES`]) follow the same tenant rules; the mailbox
+//! grant `(mailbox_account, member or team, scope)` is stored in `mailbox_grants`.
 
 pub mod authz;
 #[cfg(feature = "harness")]
@@ -34,6 +37,20 @@ pub const TENANT_TABLES: &[&str] = &[
     "idp_configs",
     "policies",
     "devices",
+];
+
+/// Tenant-owned mailbox and message metadata tables (P5.05, `20261209000002_mailbox_metadata`); each carries
+/// `organization_id` and forced RLS. `provider_secrets` is among them but reachable only by the vault role.
+pub const MAILBOX_TABLES: &[&str] = &[
+    "mailbox_accounts",
+    "mailbox_grants",
+    "provider_secrets",
+    "folders",
+    "threads",
+    "messages",
+    "message_locations",
+    "participants",
+    "attachment_meta",
 ];
 
 /// Begins a transaction bound to `organization` (and, when known, `user`). The settings are transaction-local,

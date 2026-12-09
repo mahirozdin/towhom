@@ -1,6 +1,6 @@
 # Data model and retention
 
-> Last updated: 2026-12-09 — P5.03
+> Last updated: 2026-12-09 — P5.05
 > Source: blueprint §9.1–§9.5 · Owner of: what data lives where (provider/backend/client), retention defaults, the tenancy model, the PostgreSQL logical schema and the client SQLite schema
 
 Related decisions: [ADR-0005 server-side sync, no body persistence, credential vault](../adr/0005-server-side-sync-and-credential-vault.md) ·
@@ -184,9 +184,30 @@ Implemented by [`backend/migrations/20261209000001_tenancy.up.sql`](../../backen
 - Enumerations (roles, statuses, policy kinds, platforms) are `text` + `CHECK`, extended by migration.
 - RLS is the second line only; the explicit authorization check in the service layer stays mandatory (P5.04). The application must connect as a role without `SUPERUSER` / `BYPASSRLS`.
 
+### Mailbox and message metadata
+
+Implemented by [`backend/migrations/20261209000002_mailbox_metadata.up.sql`](../../backend/migrations/20261209000002_mailbox_metadata.up.sql) (P5.05): `mailbox_accounts`, `mailbox_grants`, `provider_secrets`, `folders`, `threads`, `messages`, `message_locations`, `participants`, `attachment_meta` (`tenancy::MAILBOX_TABLES`), all tenant-owned with forced RLS.
+
+- **No body** (I-06): no body, raw MIME, snippet, attachment-bytes, prompt or embedding column; attachments are `attachment_meta` only and stream from the provider.
+- **One account per row family:** folders, threads, messages, locations, participants and attachments carry `mailbox_account_id`, and composite keys `(organization_id, mailbox_account_id, id)` pin a message to its thread's account (threads never span accounts) and a location to a folder of the same account.
+- **Provider identity** is unique per organization and protocol through `external_identity_hash` (keyed hash of the normalized login); the address itself is `email_enc`. An email address is never a key; `provider_key` is the canonical text of the domain `ProviderKey`; RFC Message-ID is not unique.
+- **Grants** `(mailbox_account, member or team, scope: read / draft / send_as / send_on_behalf / manage)`; one live grant per grantee and scope, a revoked grant frees the slot.
+- **Disconnect** is a hard `DELETE FROM mailbox_accounts`: the secret, grants and all metadata go with it (`ON DELETE CASCADE`, [Retention defaults](#retention-defaults)). The account has `disabled_at`, no tombstone.
+- **BCC** participants are stored with `role = 'bcc'` so the read path can restrict them by grant scope; that restriction belongs to the read API's grant checks, not to RLS.
+
+### Role separation
+
+Two cluster roles are created by the P5.05 migration when missing (the migration role needs `CREATEROLE`, or operations create them first; the down migration revokes their privileges and never drops them): `towhom_app` (API and workers, `storage::APP_ROLE`) has DML on every metadata table but **no privilege on `provider_secrets`**; `towhom_vault` (`storage::VAULT_ROLE`) has DML on `provider_secrets` only (I-10). Neither is superuser or `BYPASSRLS`; the vault table is under the same tenant RLS. A later migration grants its new tables to `towhom_app` explicitly. The harness lint (`role_violations`) fails any other role holding a vault-table privilege, the vault role holding one elsewhere, or either role bypassing RLS; the schema snapshot includes non-owner table and schema grants, so a down migration must restore them. Ciphertext format, writer and KEK are the vault's (P5.08).
+
+### Field encryption and keyed lookup
+
+[`storage::field`](../../backend/crates/storage/src/field.rs) (P5.05). Content-derived PII (`email_enc`, `subject_enc`, `address_enc`, `display_name_enc`, `filename_enc`) is XChaCha20-Poly1305 in a self-describing envelope `0x01 | key version (u32 BE) | 24-byte nonce | ciphertext + tag` (≥ 45 bytes, shape-checked in SQL by `towhom_is_field_ciphertext`); the associated data binds organization, `table.column` and row ID, so a value copied to another row, column or tenant does not decrypt. Lookups use a keyed hash: HMAC-SHA-256 over the trimmed, lowercased value with a purpose label (address, provider identity), stored as `*_hash` (32 bytes) next to its key version.
+
+Keys are per organization, derived from versioned deployment root secrets held outside the database (KMS / secret store) with the organization ID as input, so equal plaintexts in two tenants share neither ciphertext nor hash. Rotation: new writes use the current version, older versions still decrypt, `needs_rotation` drives the re-encryption sweep, and lookups match `(key_version, hash)` against every held version (`lookup_candidates`); dropping a version revokes it. Key material is zeroized on drop and absent from `Debug`; errors carry no bytes. `*_enc` and `*_hash` columns must be `bytea` (lint).
+
 ### Encrypted PII lookup and index plan
 
-Encrypted PII fields that need lookup use a tenant-scoped keyed hash with rotation; encryption keys live in a KMS/secret store separate from the database.
+Encrypted PII fields that need lookup use a tenant-scoped keyed hash with rotation; encryption keys live in a KMS/secret store separate from the database ([Field encryption and keyed lookup](#field-encryption-and-keyed-lookup)).
 
 Index plan:
 
