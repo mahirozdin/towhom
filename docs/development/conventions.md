@@ -1,6 +1,6 @@
 # Engineering conventions
 
-> Last updated: 2026-12-09 — P4.08
+> Last updated: 2026-12-09 — P7.04
 > Source: blueprint §0.2 (document/ADR/language/quoting rules), §18.1, §18.2, §18.4 · Owner of: document rules, monorepo layout, engineering workflow and the feature Definition of Done
 
 ## Document rules
@@ -45,6 +45,7 @@ towhom/
       domain/ mime/ provider-core/ provider-imap/ provider-jmap/ provider-presets/
       connection-manager/ provider-sync/ decision-engine/ events/
       ai-gateway/ agent-api/ tenancy/ billing/ server-api/ storage/ auth/
+      service/ egress/
     bin/{api,worker}/
     migrations/
   models/

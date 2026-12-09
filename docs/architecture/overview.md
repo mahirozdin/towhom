@@ -1,6 +1,6 @@
 # System architecture overview
 
-> Last updated: 2026-12-09 — P5.13
+> Last updated: 2026-12-09 — P7.04
 > Source: blueprint §5.1–§5.6 · Owner of: ToWhom's core system model, the server-side sync trade-off, the system diagram, technology selection, backend module boundaries and deployment topology.
 
 Related: [client architecture](client.md) · [provider integrations](providers.md) · [sync](sync.md) · [data model](data-model.md) · [decision engine](decision-engine.md) · [AI gateway](ai-gateway.md)
@@ -125,6 +125,9 @@ Each module is a crate under `backend/crates/`. Provider dependencies are restri
 - `billing`: ledger, purchase events, entitlements, quotas.
 - `service`: the shared application service layer behind REST and MCP: authentication, authorization, grants, quota and data access (P5.13).
 - `server-api`: HTTP façade (axum): auth headers, validation, pagination, OpenAPI, `WS /v1/live`.
+- `egress`: the SSRF egress guard (blueprint §14.1, added in P7.04): every outbound connection to a user-supplied or
+  discovered target — IMAP/SMTP/JMAP hosts, webhook endpoints, BYOK/custom model URLs, the image proxy — is
+  resolved, checked and pinned through it ([threat model](../security/threat-model.md#ssrf-egress-guard)).
 
 Machine-checked layering (`npm run arch:check`, P4.11): `decision-engine` never depends on `ai-gateway` or an LLM
 client crate, directly or transitively (I-05); the façades `server-api` (REST) and `agent-api` (REST/MCP) never

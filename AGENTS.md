@@ -1,6 +1,6 @@
 # AGENTS.md — ToWhom binding working contract
 
-> Sistem: blueprint-system v3 · Last updated: 2026-12-09 — P5.08
+> Sistem: blueprint-system v3 · Last updated: 2026-12-09 — P7.04
 
 **Product in one sentence:** ToWhom is one fast, AI-native email client for all of your accounts — open source (AGPL-3.0-only), self-hostable, and an auditable gateway for AI agents (TypeScript/React client on six surfaces, Rust backend, IMAP/SMTP + JMAP).
 
@@ -44,7 +44,7 @@ A task touching these paths reads the rule file first and runs the area's extra 
 |---|---|---|
 | Credentials & auth | `backend/crates/{auth,connection-manager,storage}/**` | [credentials.md](.claude/rules/credentials.md) |
 | Tenancy & schema | `backend/crates/tenancy/**`, `backend/migrations/**` | [tenancy.md](.claude/rules/tenancy.md) |
-| Sync & send | `backend/crates/provider-*/**`, `apps/client/src/sync/**` | [sync-send.md](.claude/rules/sync-send.md) |
+| Sync & send | `backend/crates/{provider-*,egress}/**`, `apps/client/src/sync/**` | [sync-send.md](.claude/rules/sync-send.md) |
 | MIME & HTML reader | `backend/crates/mime/**`, `apps/client/src/reader/**` | [mime-reader.md](.claude/rules/mime-reader.md) |
 | Decision engine | `backend/crates/decision-engine/**`, `models/**` | [decision-engine.md](.claude/rules/decision-engine.md) |
 | AI, agents, webhooks | `backend/crates/{ai-gateway,agent-api,events}/**`, `contracts/{mcp,policy-schema}/**` | [ai-agents.md](.claude/rules/ai-agents.md) |

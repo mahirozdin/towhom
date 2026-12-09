@@ -1,6 +1,6 @@
 # Threat model and credential security
 
-> Last updated: 2026-12-09 — P6.06
+> Last updated: 2026-12-09 — P7.04
 > Source: blueprint §14.1–14.3 · Owner of: threats and their controls, the credential vault design, product-account auth and operator access
 
 ToWhom's backend holds full-mailbox credentials for every user, which makes it the highest-value security
@@ -15,7 +15,7 @@ control catalogue that answers it.
 | Cross-tenant access (IDOR), agent overreach | `organization_id` on every row, RLS + explicit checks, scope + account + resource checks, negative tests for every endpoint and tool | I-09; ADR [0010](../adr/0010-tenancy-roles-policy-audit.md) |
 | Malicious HTML / MIME / attachment | Two-pass sanitization, sandboxed iframe, no scripts/forms/iframes, CSP, remote images blocked or proxied, bounded parsers, fuzzing | ADR [0003](../adr/0003-html-reader-sandbox.md) (gate G-03) |
 | XSS in the client (critical: one web codebase holds the session on every surface) | Strict CSP, Trusted Types where supported, no `dangerouslySetInnerHTML` outside the sandboxed reader, dependency review, Electron hardening ([client rules](../architecture/client.md)) | — |
-| SSRF via custom IMAP/SMTP/JMAP host, webhook URL, BYOK URL, image proxy | DNS/IP deny rules for private and metadata networks, DNS rebinding prevention, redirect guard, egress isolation; private targets only by explicit operator config on self-hosted | [Deployment](../self-hosting/deployment.md) |
+| SSRF via custom IMAP/SMTP/JMAP host, webhook URL, BYOK URL, image proxy | DNS/IP deny rules for private and metadata networks, DNS rebinding prevention, redirect guard, egress isolation; private targets only by explicit operator config on self-hosted | [SSRF egress guard](#ssrf-egress-guard); [Deployment](../self-hosting/deployment.md) |
 | Prompt injection / data exfiltration | [Prompt-injection defense](../architecture/ai-gateway.md): untrusted-content separation, structured outputs, deterministic policy validator, recipient guard, approvals, CI red-team suite | I-08 |
 | OAuth CSRF / token substitution | PKCE S256, state/nonce, exact redirect URIs, issuer/audience validation, short-lived access tokens, refresh rotation | [Provider authentication](../architecture/providers.md) |
 | Replay / duplicate send | Idempotency keys, event dedupe, timestamped signatures, ambiguous-submission reconciliation | — |
@@ -31,6 +31,33 @@ in this project CI-style gates run in the local K2 gate (`verify:batch`) and in 
 self-hosted CI — see [ADR-0018](../adr/0018-ci-self-hosted-manual-local-merge-gate.md) (I-18).
 
 <sub>Blueprint §14.1</sub>
+
+## SSRF egress guard
+
+One guard, `backend/crates/egress` (P7.04), sits in front of every connection whose target came from a user, a
+mail or a discovered document: custom IMAP/SMTP hosts, JMAP session and discovered URLs, webhook endpoints,
+BYOK/custom model URLs and the image proxy. Callers wire it as they are built (P7 adapters, webhooks, AI gateway,
+image proxy); none of them opens a socket by name.
+
+- **Deny rules.** Only global unicast is reachable. Private (RFC 1918, ULA, site-local), loopback, link-local,
+  CGNAT, documentation, benchmarking and reserved ranges are denied; IPv4-mapped and NAT64 (`64:ff9b::/96`)
+  spellings are judged by the IPv4 host they carry. Metadata endpoints (`169.254.169.254`, `fd00:ec2::254`, …),
+  unspecified and multicast are denied under every configuration.
+- **Host syntax.** IP literal or LDH DNS name only: forms only a resolver reads as an address (`2130706433`,
+  `0x7f.1`, `127.1`), zone indices and `localhost` names are refused. URLs are normalized by the WHATWG parser
+  first; userinfo in a URL is refused.
+- **DNS rebinding.** Resolve once per connection, every answer must pass (one denied answer denies the
+  target), connect only to the pinned addresses and re-check the peer; the next connection or delivery
+  resolves and checks again. Nothing is cached.
+- **Redirects.** Bounded hops chosen by the caller; each hop is joined, scheme-checked and resolved afresh;
+  `https` → anything else is refused.
+- **Self-hosted opt-in.** The operator lists networks (CIDRs) whose private addresses become reachable — only
+  those; the official cloud refuses a list at start-up. Reading the list from the deployment config arrives with
+  the self-host bundle (P16).
+- Errors carry a code and the address class, never the URL, host or address (a webhook URL can hold a token).
+  Network-level egress isolation stays a deployment control on top of the guard.
+
+Tests: `backend/crates/egress/tests/guard.rs`.
 
 ## Credential vault
 

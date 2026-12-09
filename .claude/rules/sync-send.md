@@ -1,6 +1,7 @@
 ---
 paths:
   - "backend/crates/provider-*/**"
+  - "backend/crates/egress/**"
   - "apps/client/src/sync/**"
 ---
 # Sync & send — critical path
@@ -21,7 +22,8 @@ paths:
   - Send chain `local_draft → provider_draft → scheduled / pending_undo → submitting → accepted → sent_reconciled`;
     scheduled send only after the provider draft exists (`waiting_for_sync`); cancel is an atomic claim.
   - `MOVE`/`UIDPLUS` when present, else copy + safe delete with correct UID mapping; JMAP writes use `ifInState`.
-  - Every user-supplied host and every discovered JMAP URL passes the SSRF guard.
+  - Every user-supplied host and every discovered JMAP URL passes the SSRF guard (`egress`: resolve, check,
+    connect only to the pinned addresses; never open a socket by name).
 - **Never:**
   - Use IMAP sequence numbers or an email address as a persistent ID; assume RFC Message-ID is unique.
   - Issue a global `EXPUNGE`; use port 25 relay; add a Gmail REST, Microsoft Graph or client-side provider connection.
