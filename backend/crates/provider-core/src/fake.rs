@@ -1,0 +1,625 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! Deterministic fake provider (P5.12; blueprint §7.1, §15.2; ADR-0006).
+//!
+//! An in-memory [`ProviderAdapter`] for tests and for development without real mail. It has no clock,
+//! no randomness and no I/O: the same calls on the same state give the same results, cursors included.
+//!
+//! * Accounts are registered with their organization ([`FakeAccount`]); every call checks the
+//!   organization, the account and the key's account, and answers `not_found` otherwise.
+//! * Mail arrives through [`FakeProvider::deliver`] / [`FakeProvider::vanish`], which append to a
+//!   per-account change log. `bootstrap` pages over messages in arrival order and ends with a delta
+//!   cursor taken before its first page; `changes` reads the log from a cursor.
+//! * [`FakeProvider::invalidate_cursors`] makes every earlier cursor and page token `cursor_invalid`
+//!   (the UIDVALIDITY change / `cannotCalculateChanges` case).
+//! * Commands are desired state; an IMAP move re-keys the message (new folder, next UID, as with
+//!   UIDPLUS) and logs `Vanished(old)` + `Upsert(new)`.
+//! * Submission is deduplicated by operation key; the same key for another draft is `conflict`.
+//! * Scripted failures ([`FakeProvider::script`]) fire once, in order, per account and [`Op`], with an
+//!   optional `Retry-After`, either before the effect (state untouched) or after it ([`Effect::After`]:
+//!   the provider did it but the reply was lost — the `ambiguous_submission` case).
+//!
+//! Cursor strings are an internal detail of this adapter; they stay on the backend (I-03).
+
+use std::collections::{BTreeMap, VecDeque};
+use std::future::{Future, ready};
+use std::num::NonZeroU32;
+use std::sync::{Mutex, MutexGuard};
+use std::time::Duration;
+
+use domain::capability::{ArchiveSemantics, Capabilities, Capability};
+use domain::error::ProviderErrorKind;
+use domain::id::{FolderId, MailboxAccountId, OperationId, OrganizationId};
+use domain::provider::{OpaqueCursor, ProviderKey};
+
+use crate::{
+    AccountRef, ChangePage, CommandOutcome, FetchFields, MessagePayload, ProviderAction,
+    ProviderAdapter, ProviderCommand, ProviderDraftRef, ProviderError, ProviderQuery, ProviderRef,
+    RemoteChange, RemoteMessage, Result, SearchPage, SnapshotPage, SubmissionOutcome,
+};
+
+/// An adapter operation, for scripting failures.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Op {
+    /// `capabilities`.
+    Capabilities,
+    /// `bootstrap`.
+    Bootstrap,
+    /// `changes`.
+    Changes,
+    /// `fetch_message`.
+    Fetch,
+    /// `search`.
+    Search,
+    /// `apply`.
+    Apply,
+    /// `submit`.
+    Submit,
+}
+
+/// When a scripted failure is reported relative to the operation's effect.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Effect {
+    /// Fail before doing anything: provider state is untouched.
+    #[default]
+    Before,
+    /// Do the operation, then report the failure (the reply was lost).
+    After,
+}
+
+/// A failure to inject into the next matching call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ScriptedFailure {
+    error: ProviderError,
+    effect: Effect,
+}
+
+impl ScriptedFailure {
+    /// A failure of `kind`, before the effect.
+    pub fn new(kind: ProviderErrorKind) -> Self {
+        Self {
+            error: ProviderError::new(kind),
+            effect: Effect::Before,
+        }
+    }
+
+    /// Adds a `Retry-After`.
+    pub fn retry_after(self, after: Duration) -> Self {
+        Self {
+            error: self.error.with_retry_after(after),
+            ..self
+        }
+    }
+
+    /// Sets when the failure is reported.
+    pub fn effect(self, effect: Effect) -> Self {
+        Self { effect, ..self }
+    }
+}
+
+/// A fake mailbox account.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FakeAccount {
+    organization: OrganizationId,
+    account: MailboxAccountId,
+    capabilities: Capabilities,
+    inbox: FolderId,
+    trash: FolderId,
+    archive: Option<FolderId>,
+}
+
+impl FakeAccount {
+    /// An account with its capabilities and its Inbox and Trash folders.
+    pub fn new(
+        organization: OrganizationId,
+        account: MailboxAccountId,
+        capabilities: Capabilities,
+        inbox: FolderId,
+        trash: FolderId,
+    ) -> Self {
+        Self {
+            organization,
+            account,
+            capabilities,
+            inbox,
+            trash,
+            archive: None,
+        }
+    }
+
+    /// The `\Archive` folder (for [`ArchiveSemantics::ArchiveFolder`]).
+    pub fn with_archive(self, archive: FolderId) -> Self {
+        Self {
+            archive: Some(archive),
+            ..self
+        }
+    }
+}
+
+struct Stored {
+    meta: RemoteMessage,
+    raw: Vec<u8>,
+}
+
+struct AccountState {
+    config: FakeAccount,
+    epoch: u64,
+    next_seq: u64,
+    max_uid: u32,
+    /// Messages by arrival sequence (the snapshot and search order).
+    messages: BTreeMap<u64, Stored>,
+    log: Vec<RemoteChange>,
+    submissions: BTreeMap<OperationId, ProviderKey>,
+    sent: u64,
+    script: VecDeque<(Op, ScriptedFailure)>,
+}
+
+impl AccountState {
+    fn find(&self, key: &ProviderKey) -> Option<u64> {
+        self.messages
+            .iter()
+            .find(|(_, s)| &s.meta.key == key)
+            .map(|(seq, _)| *seq)
+    }
+
+    fn note_uid(&mut self, key: &ProviderKey) {
+        if let ProviderKey::Imap(k) = key {
+            self.max_uid = self.max_uid.max(k.uid.get());
+        }
+    }
+
+    fn take_failure(&mut self, op: Op) -> Option<ScriptedFailure> {
+        let i = self.script.iter().position(|(o, _)| *o == op)?;
+        self.script.remove(i).map(|(_, f)| f)
+    }
+
+    fn delta_cursor(&self, pos: usize) -> OpaqueCursor {
+        cursor(format!("fake:{}:{}:{pos}", self.config.account, self.epoch))
+    }
+}
+
+fn cursor(value: String) -> OpaqueCursor {
+    // Built from UUIDs and integers only: never empty, short, no control characters.
+    OpaqueCursor::new(value).expect("fake cursor is a valid opaque value")
+}
+
+fn not_found() -> ProviderError {
+    ProviderError::new(ProviderErrorKind::NotFound)
+}
+
+fn invalid() -> ProviderError {
+    ProviderError::new(ProviderErrorKind::CursorInvalid)
+}
+
+fn unsupported() -> ProviderError {
+    ProviderError::new(ProviderErrorKind::Unsupported)
+}
+
+/// Parses `<prefix>:<account>:<n>:<n>…` with exactly `N` numbers for this account.
+fn parse_token<const N: usize>(
+    token: &OpaqueCursor,
+    prefix: &str,
+    account: MailboxAccountId,
+) -> Option<[u64; N]> {
+    let mut parts = token.expose().split(':');
+    if parts.next()? != prefix || parts.next()? != account.to_string() {
+        return None;
+    }
+    let mut out = [0u64; N];
+    for slot in &mut out {
+        *slot = parts.next()?.parse().ok()?;
+    }
+    parts.next().is_none().then_some(out)
+}
+
+/// The deterministic fake provider.
+pub struct FakeProvider {
+    page_size: usize,
+    accounts: Mutex<BTreeMap<MailboxAccountId, AccountState>>,
+}
+
+impl FakeProvider {
+    /// An empty provider whose snapshot, change and search pages hold at most `page_size` items.
+    pub fn new(page_size: usize) -> Self {
+        Self {
+            page_size: page_size.max(1),
+            accounts: Mutex::new(BTreeMap::new()),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, BTreeMap<MailboxAccountId, AccountState>> {
+        self.accounts.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Registers (or replaces) an account.
+    pub fn add_account(&self, config: FakeAccount) {
+        self.lock().insert(
+            config.account,
+            AccountState {
+                config,
+                epoch: 0,
+                next_seq: 1,
+                max_uid: 0,
+                messages: BTreeMap::new(),
+                log: Vec::new(),
+                submissions: BTreeMap::new(),
+                sent: 0,
+                script: VecDeque::new(),
+            },
+        );
+    }
+
+    /// Runs `f` on the account's state for setup helpers; a wrong organization or unknown account is
+    /// a test-setup bug.
+    fn with_setup<T>(&self, account: &AccountRef, f: impl FnOnce(&mut AccountState) -> T) -> T {
+        let mut accounts = self.lock();
+        let state = accounts
+            .get_mut(&account.account())
+            .filter(|s| s.config.organization == account.organization())
+            .expect("fake account is registered under this organization");
+        f(state)
+    }
+
+    /// New mail (or new metadata for an existing key) arrives at the provider.
+    pub fn deliver(&self, account: &AccountRef, message: RemoteMessage, raw: Vec<u8>) {
+        assert_eq!(
+            message.key.account(),
+            account.account(),
+            "key of this account"
+        );
+        self.with_setup(account, |s| {
+            s.note_uid(&message.key);
+            s.log.push(RemoteChange::Upsert(message.clone()));
+            match s.find(&message.key) {
+                Some(seq) => {
+                    s.messages.insert(seq, Stored { meta: message, raw });
+                }
+                None => {
+                    let seq = s.next_seq;
+                    s.next_seq += 1;
+                    s.messages.insert(seq, Stored { meta: message, raw });
+                }
+            }
+        });
+    }
+
+    /// The message is expunged at the provider (no-op for an unknown key).
+    pub fn vanish(&self, account: &AccountRef, key: &ProviderKey) {
+        self.with_setup(account, |s| {
+            if let Some(seq) = s.find(key) {
+                s.messages.remove(&seq);
+                s.log.push(RemoteChange::Vanished(key.clone()));
+            }
+        });
+    }
+
+    /// Every earlier cursor and page token of the account becomes `cursor_invalid`.
+    pub fn invalidate_cursors(&self, account: &AccountRef) {
+        self.with_setup(account, |s| s.epoch += 1);
+    }
+
+    /// Queues a failure for the account's next `op` call (failures fire in queue order).
+    pub fn script(&self, account: &AccountRef, op: Op, failure: ScriptedFailure) {
+        self.with_setup(account, |s| s.script.push_back((op, failure)));
+    }
+
+    /// Scripted failures not yet fired.
+    pub fn pending_failures(&self, account: &AccountRef) -> usize {
+        self.with_setup(account, |s| s.script.len())
+    }
+
+    /// Submissions the provider actually accepted (an ambiguous one included).
+    pub fn sent_count(&self, account: &AccountRef) -> u64 {
+        self.with_setup(account, |s| s.sent)
+    }
+
+    /// Resolves the account, fires a scripted failure for `op`, and runs `f`.
+    fn call<T>(
+        &self,
+        account: &AccountRef,
+        op: Op,
+        f: impl FnOnce(&mut AccountState, usize) -> Result<T>,
+    ) -> Result<T> {
+        let mut accounts = self.lock();
+        let state = accounts
+            .get_mut(&account.account())
+            .filter(|s| s.config.organization == account.organization())
+            .ok_or_else(not_found)?;
+        let failure = state.take_failure(op);
+        if let Some(ScriptedFailure {
+            error,
+            effect: Effect::Before,
+        }) = failure
+        {
+            return Err(error);
+        }
+        let result = f(state, self.page_size);
+        match failure {
+            Some(ScriptedFailure { error, .. }) if result.is_ok() => Err(error),
+            _ => result,
+        }
+    }
+
+    fn do_bootstrap(
+        &self,
+        account: &AccountRef,
+        page: Option<OpaqueCursor>,
+    ) -> Result<SnapshotPage> {
+        self.call(account, Op::Bootstrap, |s, size| {
+            let (after, logpos) = match &page {
+                None => (0, s.log.len() as u64),
+                Some(t) => {
+                    let [epoch, after, logpos] =
+                        parse_token::<3>(t, "fake-snap", s.config.account).ok_or_else(invalid)?;
+                    if epoch != s.epoch || logpos > s.log.len() as u64 {
+                        return Err(invalid());
+                    }
+                    (after, logpos)
+                }
+            };
+            let mut rest = s.messages.range(after + 1..);
+            let messages: Vec<_> = rest
+                .by_ref()
+                .take(size)
+                .map(|(_, m)| m.meta.clone())
+                .collect();
+            let last = s.messages.range(after + 1..).nth(size.saturating_sub(1));
+            let more = rest.next().is_some();
+            Ok(match (more, last) {
+                (true, Some((seq, _))) => SnapshotPage {
+                    messages,
+                    next_page: Some(cursor(format!(
+                        "fake-snap:{}:{}:{seq}:{logpos}",
+                        s.config.account, s.epoch
+                    ))),
+                    delta_cursor: None,
+                },
+                _ => SnapshotPage {
+                    messages,
+                    next_page: None,
+                    delta_cursor: Some(s.delta_cursor(logpos as usize)),
+                },
+            })
+        })
+    }
+
+    fn do_changes(&self, account: &AccountRef, from: OpaqueCursor) -> Result<ChangePage> {
+        self.call(account, Op::Changes, |s, size| {
+            let [epoch, pos] =
+                parse_token::<2>(&from, "fake", s.config.account).ok_or_else(invalid)?;
+            let pos = usize::try_from(pos).map_err(|_| invalid())?;
+            if epoch != s.epoch || pos > s.log.len() {
+                return Err(invalid());
+            }
+            let end = (pos + size).min(s.log.len());
+            Ok(ChangePage {
+                changes: s.log[pos..end].to_vec(),
+                cursor: s.delta_cursor(end),
+                more: end < s.log.len(),
+            })
+        })
+    }
+
+    fn do_fetch(&self, message: &ProviderRef, fields: FetchFields) -> Result<MessagePayload> {
+        self.call(message.account(), Op::Fetch, |s, _| {
+            if !message.is_consistent() {
+                return Err(not_found());
+            }
+            let seq = s.find(message.key()).ok_or_else(not_found)?;
+            let stored = &s.messages[&seq];
+            let raw = match fields {
+                FetchFields::Full => stored.raw.clone(),
+                FetchFields::Headers => {
+                    let end = stored
+                        .raw
+                        .windows(4)
+                        .position(|w| w == b"\r\n\r\n")
+                        .map_or(stored.raw.len(), |i| i + 4);
+                    stored.raw[..end].to_vec()
+                }
+            };
+            Ok(MessagePayload::new(
+                stored.meta.key.clone(),
+                stored.meta.flags,
+                raw,
+            ))
+        })
+    }
+
+    fn do_search(&self, account: &AccountRef, query: ProviderQuery) -> Result<SearchPage> {
+        self.call(account, Op::Search, |s, _| {
+            if !s.config.capabilities.supports(Capability::ServerSearch) {
+                return Err(unsupported());
+            }
+            let offset = match &query.page {
+                None => 0,
+                Some(t) => {
+                    let [offset] =
+                        parse_token::<1>(t, "fake-search", s.config.account).ok_or_else(invalid)?;
+                    usize::try_from(offset).map_err(|_| invalid())?
+                }
+            };
+            let needle = query.text.to_lowercase();
+            let matching: Vec<_> = s
+                .messages
+                .values()
+                .filter(|m| query.folder.is_none_or(|f| m.meta.locations.contains(&f)))
+                .filter(|m| {
+                    String::from_utf8_lossy(&m.raw)
+                        .to_lowercase()
+                        .contains(&needle)
+                })
+                .map(|m| m.meta.key.clone())
+                .collect();
+            let limit = usize::try_from(query.limit.max(1)).unwrap_or(usize::MAX);
+            let end = offset.saturating_add(limit).min(matching.len());
+            let hits = matching.get(offset..end).unwrap_or_default().to_vec();
+            let next_page = (end < matching.len())
+                .then(|| cursor(format!("fake-search:{}:{end}", s.config.account)));
+            Ok(SearchPage { hits, next_page })
+        })
+    }
+
+    fn do_apply(&self, command: &ProviderCommand) -> Result<CommandOutcome> {
+        self.call(command.target.account(), Op::Apply, |s, _| {
+            if !command.target.is_consistent() {
+                return Err(not_found());
+            }
+            let caps = s.config.capabilities;
+            if command
+                .action
+                .required_capability()
+                .is_some_and(|c| !caps.supports(c))
+            {
+                return Err(unsupported());
+            }
+            let seq = s.find(command.target.key()).ok_or_else(not_found)?;
+            let mut meta = s.messages[&seq].meta.clone();
+            let destination = match command.action {
+                ProviderAction::SetSeen(seen) => {
+                    meta.flags.seen = seen;
+                    None
+                }
+                ProviderAction::SetFlagged(flagged) => {
+                    meta.flags.flagged = flagged;
+                    None
+                }
+                ProviderAction::SetLabel { label, present } => {
+                    set_location(&mut meta.locations, label, present);
+                    None
+                }
+                ProviderAction::Move { to } => Some(to),
+                ProviderAction::Trash => Some(s.config.trash),
+                ProviderAction::Archive => match caps.archive {
+                    ArchiveSemantics::ArchiveFolder => {
+                        Some(s.config.archive.ok_or_else(unsupported)?)
+                    }
+                    ArchiveSemantics::RemoveInboxLabel => {
+                        set_location(&mut meta.locations, s.config.inbox, false);
+                        None
+                    }
+                    ArchiveSemantics::None => return Err(unsupported()),
+                },
+            };
+            let old_key = meta.key.clone();
+            let mut new_key = None;
+            if let Some(to) = destination {
+                meta.locations = vec![to];
+                if let ProviderKey::Imap(k) = &meta.key
+                    && k.folder != to
+                {
+                    let uid = s.max_uid.checked_add(1).and_then(NonZeroU32::new);
+                    let uid = uid.ok_or(ProviderError::new(ProviderErrorKind::Permanent))?;
+                    s.max_uid = uid.get();
+                    let mut moved = *k;
+                    moved.folder = to;
+                    moved.uid = uid;
+                    meta.key = ProviderKey::Imap(moved);
+                    new_key = Some(meta.key.clone());
+                }
+            }
+            let stored = s.messages.get_mut(&seq).ok_or_else(not_found)?;
+            if stored.meta == meta {
+                return Ok(CommandOutcome {
+                    applied: false,
+                    new_key: None,
+                });
+            }
+            stored.meta = meta.clone();
+            if new_key.is_some() {
+                s.log.push(RemoteChange::Vanished(old_key));
+            }
+            s.log.push(RemoteChange::Upsert(meta));
+            Ok(CommandOutcome {
+                applied: true,
+                new_key,
+            })
+        })
+    }
+
+    fn do_submit(&self, draft: &ProviderDraftRef, key: OperationId) -> Result<SubmissionOutcome> {
+        self.call(draft.account(), Op::Submit, |s, _| {
+            if !draft.is_consistent() {
+                return Err(not_found());
+            }
+            if !s.config.capabilities.supports(Capability::Drafts) {
+                return Err(unsupported());
+            }
+            if let Some(previous) = s.submissions.get(&key) {
+                return if previous == draft.key() {
+                    Ok(SubmissionOutcome::AlreadyAccepted)
+                } else {
+                    Err(ProviderError::new(ProviderErrorKind::Conflict))
+                };
+            }
+            s.find(draft.key()).ok_or_else(not_found)?;
+            s.submissions.insert(key, draft.key().clone());
+            s.sent += 1;
+            Ok(SubmissionOutcome::Accepted)
+        })
+    }
+}
+
+fn set_location(locations: &mut Vec<FolderId>, folder: FolderId, present: bool) {
+    let has = locations.contains(&folder);
+    if present && !has {
+        locations.push(folder);
+    } else if !present && has {
+        locations.retain(|f| *f != folder);
+    }
+}
+
+impl ProviderAdapter for FakeProvider {
+    fn capabilities(
+        &self,
+        account: &AccountRef,
+    ) -> impl Future<Output = Result<Capabilities>> + Send {
+        ready(self.call(account, Op::Capabilities, |s, _| Ok(s.config.capabilities)))
+    }
+
+    fn bootstrap(
+        &self,
+        account: &AccountRef,
+        page: Option<OpaqueCursor>,
+    ) -> impl Future<Output = Result<SnapshotPage>> + Send {
+        ready(self.do_bootstrap(account, page))
+    }
+
+    fn changes(
+        &self,
+        account: &AccountRef,
+        cursor: OpaqueCursor,
+    ) -> impl Future<Output = Result<ChangePage>> + Send {
+        ready(self.do_changes(account, cursor))
+    }
+
+    fn fetch_message(
+        &self,
+        message: &ProviderRef,
+        fields: FetchFields,
+    ) -> impl Future<Output = Result<MessagePayload>> + Send {
+        ready(self.do_fetch(message, fields))
+    }
+
+    fn search(
+        &self,
+        account: &AccountRef,
+        query: ProviderQuery,
+    ) -> impl Future<Output = Result<SearchPage>> + Send {
+        ready(self.do_search(account, query))
+    }
+
+    fn apply(
+        &self,
+        command: &ProviderCommand,
+    ) -> impl Future<Output = Result<CommandOutcome>> + Send {
+        ready(self.do_apply(command))
+    }
+
+    fn submit(
+        &self,
+        draft: &ProviderDraftRef,
+        key: OperationId,
+    ) -> impl Future<Output = Result<SubmissionOutcome>> + Send {
+        ready(self.do_submit(draft, key))
+    }
+}

@@ -1,6 +1,6 @@
 # Provider integrations (IMAP/SMTP and JMAP)
 
-> Last updated: 2026-12-09 — P5.01
+> Last updated: 2026-12-09 — P5.12
 > Source: blueprint §7.1–§7.6 · Owner of: the canonical `ProviderAdapter` contract, provider presets, provider authentication reality, the Google Workspace path, and the IMAP + SMTP and JMAP adapters.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model](data-model.md) · [threat model](../security/threat-model.md)
@@ -23,6 +23,20 @@ trait ProviderAdapter {
     async fn submit(&self, draft: ProviderDraftRef, key: OperationId) -> Result<SubmissionOutcome>;
 }
 ```
+
+Code (P5.12): [`backend/crates/provider-core/src/lib.rs`](../../backend/crates/provider-core/src/lib.rs) owns the trait
+(`Send` futures, typed `ProviderError` = taxonomy kind + `Retry-After`, never mail content). Every call is bound to an
+`AccountRef` (organization + account): another organization's account, an unknown account or a key of another account is
+`not_found`. Bootstrap's last page carries a delta cursor taken before its first page, so mail arriving meanwhile is replayed;
+commands are desired state (`applied: false` on replay) and an IMAP move returns the new key; `submit` is deduplicated by
+operation key (same key, other draft → `conflict`). Payloads and search text are redacted in `Debug` (I-06).
+
+**Fake provider** ([`fake.rs`](../../backend/crates/provider-core/src/fake.rs), blueprint §15.2): deterministic in-memory
+adapter (no clock, randomness or I/O) for tests and development without real mail. Mail arrives via `deliver`/`vanish`;
+`invalidate_cursors` makes old cursors `cursor_invalid`; `script(account, op, failure)` injects failures that fire once, in
+order, per account and operation, with optional `Retry-After`, before the effect (state untouched) or after it (the
+`ambiguous_submission` case: sent, reply lost; the retry with the same key never sends twice). Tests:
+`backend/crates/provider-core/tests/fake_provider.rs`.
 
 ### Capabilities
 
