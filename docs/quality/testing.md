@@ -1,6 +1,6 @@
 # Testing strategy
 
-> Last updated: 2026-12-09 — P7.08
+> Last updated: 2026-12-09 — P11.05
 > Source: blueprint §17.1 · Owner of: the test pyramid, test suites and fixtures every part of ToWhom must have
 
 End-to-end acceptance scenarios E01…E20 live in the [acceptance matrix](acceptance-matrix.md). Shared suites
@@ -183,8 +183,19 @@ Client pass today (P6.07, `apps/client/tests/reader.test.tsx`, jsdom): the 31 G-
 sanitizer (no script, handler, forbidden tag, fetching CSS or remote resource left), the remote/`cid:`/link policy,
 size and depth bounds, text/plain escaping, the frame's sandbox/CSP/referrer attributes, link opening, and a seeded
 500-case fuzz smoke with a 2 s per-case bound. The fuzz "size" family (64–320 KB nested input) is not run under
-jsdom (its parser takes minutes there); it ran in the engines in G-03. In-browser escape runs and the
-`tests/html-corpus/` visual regression are TODO P11.03.
+jsdom (its parser takes minutes there); it ran in the engines in G-03.
+
+Reader corpus gate (P11.05, in `verify:smoke`, [tests/html-corpus/](../../tests/html-corpus/README.md)): the real
+`ReaderFrame` in Chromium, Firefox and WebKit (`apps/client/e2e/html-corpus.spec.ts`) and in the Electron shell
+(`html-corpus-electron.spec.ts`, its `app://` test build). Per surface: 13 golden-corpus messages render as counted by
+hand (mode, blocked remote references incl. server placeholders, `cid:` images, links, tags, RTL, text), request nothing
+from the run's beacon server, run nothing, and match their golden screenshot for that surface (zero differing pixels);
+the 31 escape probes through the reader run no script, reach no beacon and navigate nothing (a clicked web link may only
+reach the host's system-browser path); the same probes unprotected on a plain page of the same engine fire the
+control-required set. Red once each: sandbox with `allow-scripts` → 14/15 failed; frame font 14 → 15 px → every
+screenshot failed; remote resources kept unblocked → the newsletter count failed. WebKit still runs no host click
+handler inside the script-less frame (G-03 finding), so clicked links open nothing there; the probe check allows it
+and the open path stays with MV-01.
 
 Server pass today (P7.02, `cargo test -p mime`): escape probes, placeholder/pixel/link/CSS policy, text extraction,
 bounds and time-bounded pathological inputs, plus property tests whose output is re-parsed with html5ever and

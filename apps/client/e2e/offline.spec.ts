@@ -7,19 +7,15 @@
 // while still offline → both are still pending, once → connection back, first action response lost → the archive is
 // applied at the provider exactly once (one resend with the same idempotency key, replayed) and leaves the outbox;
 // the queued send is still exactly one, with its send key unchanged (its server leg is the send chain, TODO P8.09).
-import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { _electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
+import { join } from 'node:path';
+import { expect, test, type ElectronApplication, type Page } from '@playwright/test';
+import { buildHarness, launchShell, shellEnv, virtualDisplay } from './electron-support';
 import { E2EBackend } from './fake-backend';
 
 const ACCOUNT = 'acc-e2e';
 const HARNESS = '/e2e/harness/offline.html';
-const CLIENT = join(dirname(fileURLToPath(import.meta.url)), '..');
-const SHELL = join(CLIENT, '..', 'shell-electron');
 
 interface E2EState {
   actions: { state: string; idempotencyKey: string; kind: string; messageIds: string[] }[];
@@ -116,44 +112,6 @@ test('web: offline archive and send survive a reload and reconcile exactly once'
 /** Backend of the Electron test build: a loopback origin nothing listens on; the requests are routed to the fake. */
 const ELECTRON_BACKEND = 'http://127.0.0.1:9';
 
-/** A virtual X display for the shell on Linux (the host may have DISPLAY set without a running X server). */
-async function virtualDisplay(): Promise<{ display: string; stop(): void } | null> {
-  if (process.platform !== 'linux') return null;
-  const x: ChildProcess = spawn('Xvfb', ['-displayfd', '3', '-nolisten', 'tcp', '-screen', '0', '1280x800x24'], {
-    stdio: ['ignore', 'ignore', 'ignore', 'pipe'],
-  });
-  const n = await new Promise<string>((resolve, reject) => {
-    let out = '';
-    x.stdio[3]?.on('data', (d: Buffer) => {
-      out += d.toString();
-      if (out.includes('\n')) resolve(out.trim());
-    });
-    x.on('error', reject);
-    x.on('exit', (code) => reject(new Error(`Xvfb exited (${code})`)));
-  });
-  return { display: `:${n}`, stop: () => void x.kill() };
-}
-
-async function buildHarness(outDir: string): Promise<void> {
-  const prev = { b: process.env['VITE_TOWHOM_BACKEND'], o: process.env['TOWHOM_BACKEND_ORIGIN'] };
-  process.env['VITE_TOWHOM_BACKEND'] = `${ELECTRON_BACKEND}/api`;
-  process.env['TOWHOM_BACKEND_ORIGIN'] = ELECTRON_BACKEND;
-  try {
-    const { build } = await import('vite');
-    await build({
-      configFile: join(CLIENT, 'vite.config.ts'),
-      root: CLIENT,
-      logLevel: 'warn',
-      build: { outDir, emptyOutDir: true, sourcemap: false, rollupOptions: { input: join(CLIENT, 'e2e', 'harness', 'offline.html') } },
-    });
-  } finally {
-    if (prev.b === undefined) delete process.env['VITE_TOWHOM_BACKEND'];
-    else process.env['VITE_TOWHOM_BACKEND'] = prev.b;
-    if (prev.o === undefined) delete process.env['TOWHOM_BACKEND_ORIGIN'];
-    else process.env['TOWHOM_BACKEND_ORIGIN'] = prev.o;
-  }
-}
-
 test('electron: offline archive and send survive a relaunch and reconcile exactly once', async () => {
   test.setTimeout(180_000);
   const work = mkdtempSync(join(process.env['TMPDIR'] ?? tmpdir(), 'towhom-e2e-electron-'));
@@ -161,28 +119,11 @@ test('electron: offline archive and send survive a relaunch and reconcile exactl
   let app: ElectronApplication | null = null;
   try {
     const dist = join(work, 'dist');
-    await buildHarness(dist);
-    const electronBin = createRequire(join(SHELL, 'package.json'))('electron') as unknown as string;
-    if (!existsSync(electronBin)) {
-      // a fresh install: unpack the pinned runtime from the shared Electron cache, as the shell's own scripts do
-      const r = spawnSync(join(SHELL, 'node_modules', '.bin', 'install-electron'), { cwd: SHELL, stdio: 'inherit' });
-      expect(r.status, 'install-electron').toBe(0);
-    }
+    await buildHarness(dist, 'e2e/harness/offline.html', ELECTRON_BACKEND);
     const fake = new E2EBackend(ACCOUNT);
-    const env: Record<string, string> = {};
-    for (const [k, v] of Object.entries(process.env)) if (v !== undefined && k !== 'WAYLAND_DISPLAY') env[k] = v;
-    Object.assign(env, {
-      E2E_CLIENT_DIST: dist, E2E_USER_DATA: join(work, 'profile'), E2E_PAGE: HARNESS,
-      // a session bus nobody listens on: a locked host keyring would otherwise hang safeStorage (and the main
-      // process) on an unlock prompt no one can answer (see apps/shell-electron/tests/electron.test.cjs)
-      DBUS_SESSION_BUS_ADDRESS: `unix:path=${join(work, 'no-session-bus')}`,
-      ...(x ? { DISPLAY: x.display, XDG_SESSION_TYPE: 'x11', ELECTRON_OZONE_PLATFORM_HINT: 'x11' } : {}),
-    });
-    // --no-sandbox: this Linux host blocks unprivileged user namespaces (see apps/shell-electron/tests/electron.test.cjs).
+    const env = shellEnv({ dist, userData: join(work, 'profile'), page: HARNESS, work, display: x?.display ?? null });
     const launch = async (): Promise<Page> => {
-      app = await _electron.launch({
-        executablePath: electronBin, args: ['--no-sandbox', join(SHELL, 'tests', 'fixtures', 'e2e-main.cjs')], env,
-      });
+      app = await launchShell(env);
       await app.context().route(`${ELECTRON_BACKEND}/api/v1/**`, fake.handle);
       const win = await app.firstWindow();
       await win.waitForURL(`app://towhom${HARNESS}`);

@@ -8,7 +8,9 @@
 #   3. Playwright (headless Chromium) runs every e2e spec: the start page → data-backend="ok", the CSP boundary,
 #      and the offline round trip E04 on the web and in the Electron shell (e2e/offline.spec.ts, P6.10; its fake
 #      provider answers /v1/* through request routing and it builds its own Electron test build)
-#   4. stop the backend → the start-page spec must FAIL, and passes only when told to expect "down"
+#   4. the reader corpus gate (P11.05): golden-corpus visual regression and sandbox-escape probes of tests/html-corpus/
+#      in Chromium, Firefox, WebKit and the Electron shell (playwright.corpus.config.ts)
+#   5. stop the backend → the start-page spec must FAIL, and passes only when told to expect "down"
 # Every step is bounded; the first failure prints the logs and exits 1. Contract:
 # docs/development/verification.md ("Run test").
 
@@ -86,7 +88,17 @@ playwright_run() {  # LABEL EXPECT [SPEC…]
 playwright_run up ok || smoke_fail "Playwright: an e2e spec failed with the backend up" "$SMOKE_TMP/playwright-up.log"
 echo "smoke: PASS start page reaches the backend, CSP boundary, offline round trip E04 web + Electron (Playwright)"
 
-# 4. backend down: the same run must fail
+# 4. reader corpus gate on four surfaces. Firefox and WebKit are the builds pinned by @playwright/test (shared
+# ~/.cache/ms-playwright; installed once here when missing); WebKit's missing host libraries come from
+# infra/scripts/webkit_host.sh (no root).
+(cd "$CLIENT" && node_modules/.bin/playwright install firefox webkit) >"$SMOKE_TMP/playwright-install.log" 2>&1 ||
+  smoke_fail "playwright install firefox webkit failed" "$SMOKE_TMP/playwright-install.log"
+(cd "$CLIENT" && SMOKE_WEB_URL="$WEB_URL" SMOKE_OUTPUT_DIR="$SMOKE_TMP/pw-corpus" \
+  node_modules/.bin/playwright test -c playwright.corpus.config.ts) >"$SMOKE_TMP/playwright-corpus.log" 2>&1 ||
+  smoke_fail "Playwright: the reader corpus gate failed" "$SMOKE_TMP/playwright-corpus.log"
+echo "smoke: PASS reader corpus gate — golden corpus as expected + visual regression, escape probes inert, controls fire (Chromium, Firefox, WebKit, Electron)"
+
+# 5. backend down: the same run must fail
 stop_server towhom-smoke-api
 wait_http "$API_URL/health" 2 && smoke_fail "towhom-api still answers after it was stopped"
 if playwright_run down-ok ok e2e/start-page.spec.ts; then
