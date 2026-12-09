@@ -7,7 +7,7 @@ paths:
 
 - **K1 extra gate:** `npm run verify:task -- <path>` plus the provider contract suite against Stalwart IMAP +
   JMAP (`tests/provider-contracts/`) and the sync chaos/property tests (`tests/chaos/`), wired in TODO P7/P8;
-  for `apps/client/src/sync/` also the client network-layer test (I-03, wired in TODO P6).
+  for `apps/client/src/sync/` also the client network-layer test (I-03): `apps/client/tests/network-boundary.test.ts`.
 - **Invariants:** I-03 (client talks only to backend), I-04 (IMAP/SMTP and JMAP only), I-07 (virtual state never mutates provider).
 - **Must:**
   - TLS only: IMAPS 993 or STARTTLS; SMTP submission 587 STARTTLS or 465 implicit TLS; no plaintext fallback.

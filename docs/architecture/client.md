@@ -55,6 +55,12 @@ The mobile shell choice (Capacitor) and the local store on mobile web views rema
 
 - **No inference on the client.** No embeddings, no classifiers, no local LLM, no WASM models. (Invariant **I-02**.)
 - **No provider connections from the client.** All provider traffic goes through the backend. (Invariant **I-03**.)
+  **Implementation (P6.03):** `apps/client/src/sync/network.ts` is the only network layer: `resolveBackend` binds the
+  client to one backend (default the same-origin `/api` prefix, or `VITE_TOWHOM_BACKEND`; HTTPS only, plain HTTP only
+  on loopback), `createBackendClient` wires the generated client (I-16) through a fetch that rejects any URL outside
+  the backend origin and prefix with `NetworkBoundaryError` before the request is made, and `openBackendSocket` opens
+  the live channel over WSS from a backend path only. The client lint rejects `fetch`, `WebSocket`, `EventSource`,
+  `XMLHttpRequest`, `WebTransport` and `navigator.sendBeacon` outside `src/sync`.
 - The UI thread never parses MIME, scans the database or decodes large JSON. Database access, sync application and search run in Workers; the UI receives paged DTOs and change streams.
 - Feature code (`src/features/**`) never touches the network or a database: no `fetch`/WebSocket/IndexedDB/Web
   Storage, no HTTP or local-database package, no value import of the sync engine (`src/sync`) or the generated API
@@ -73,7 +79,7 @@ The mobile shell choice (Capacitor) and the local store on mobile web views rema
   `navigator`/`window`, and direct Service Worker/Push/Notification/File System Access use.
 - Electron: `contextIsolation` on, `sandbox` on, `nodeIntegration` off, strict IPC allowlist, no remote code, navigation locked to the app origin.
 - Capacitor: the app bundle is shipped inside the binary (no remote loading); only maintained official/community plugins; WebView navigation locked.
-- Web: strict Content Security Policy. `connect-src` must allow the configured backend origin; when a custom server address is used, the official web app connects cross-origin (backend CORS allowlist, see [official apps with a custom server address](../self-hosting/deployment.md)) or the user opens the web client served by their own backend.
+- Web: strict Content Security Policy (P6.03: `apps/client/src/sync/csp.ts`, injected as the first `<head>` element by `vite.config.ts`; `connect-src` = `'self'` plus `TOWHOM_BACKEND_ORIGIN` over HTTPS + WSS when the build targets another origin; the dev server alone adds `'unsafe-inline'` scripts for React Refresh). `connect-src` must allow the configured backend origin; when a custom server address is used, the official web app connects cross-origin (backend CORS allowlist, see [official apps with a custom server address](../self-hosting/deployment.md)) or the user opens the web client served by their own backend.
 - Shortcuts, command palette, focus management and list virtualization are implemented once and must hit the frame budget on every surface ([performance budget](../benchmarks/performance-budget.md)).
 
 <sub>Blueprint §6.3</sub>

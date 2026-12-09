@@ -3,6 +3,7 @@
 // tests/lint-gate.test.ts proves it rejects planted errors (P4.04). P4.08 (I-14) adds the no-literal-UI-string
 // rule below; tests/i18n.test.tsx proves it rejects planted JSX text, string/template expressions and attributes.
 // P6.02 (I-01, ADR-0001) adds "features never branch on platform"; tests/platform-lint.test.ts proves it.
+// P6.03 (I-03) adds "only the network layer (src/sync) opens connections"; tests/network-boundary.test.ts proves it.
 import js from '@eslint/js';
 import reactHooks from 'eslint-plugin-react-hooks';
 import globals from 'globals';
@@ -38,6 +39,16 @@ const PLATFORM_GLOBALS = [
 ].map((name) => ({ name, message: PLATFORM_MSG }));
 const PLATFORM_ONLY = ['src/platform/**', 'src/store/**'];
 
+// I-03: the client talks only to its backend, and every connection leaves through the network layer in src/sync
+// (backend-bound fetch + live channel, CSP connect-src). No other module calls a raw network API.
+const NETWORK_MSG = 'Do not open connections directly: use the backend network layer in src/sync (I-03).';
+const NETWORK_GLOBALS = ['fetch', 'WebSocket', 'EventSource', 'XMLHttpRequest', 'WebTransport']
+  .map((name) => ({ name, message: NETWORK_MSG }));
+const NETWORK_PROPS = ['window', 'globalThis', 'self'].flatMap((object) =>
+  ['fetch', 'WebSocket', 'EventSource', 'XMLHttpRequest', 'WebTransport'].map((property) => ({ object, property, message: NETWORK_MSG })),
+).concat([{ object: 'navigator', property: 'sendBeacon', message: NETWORK_MSG }]);
+const NETWORK_ONLY = ['src/sync/**'];
+
 export default tseslint.config(
   { ignores: ['dist/**', 'src/generated/**', 'test-results/**', 'playwright-report/**'] },
   js.configs.recommended,
@@ -50,10 +61,27 @@ export default tseslint.config(
   },
   {
     files: ['src/**/*.{ts,tsx}'],
+    ignores: NETWORK_ONLY,
+    rules: { 'no-restricted-properties': ['error', ...NETWORK_PROPS] },
+  },
+  {
+    files: ['src/**/*.{ts,tsx}'],
+    ignores: [...PLATFORM_ONLY, ...NETWORK_ONLY],
+    rules: { 'no-restricted-globals': ['error', ...PLATFORM_GLOBALS, ...NETWORK_GLOBALS] },
+  },
+  {
+    files: PLATFORM_ONLY,
+    rules: { 'no-restricted-globals': ['error', ...NETWORK_GLOBALS] },
+  },
+  {
+    files: NETWORK_ONLY,
+    rules: { 'no-restricted-globals': ['error', ...PLATFORM_GLOBALS] },
+  },
+  {
+    files: ['src/**/*.{ts,tsx}'],
     ignores: PLATFORM_ONLY,
     rules: {
       'no-restricted-syntax': ['error', ...noPlatformBranching],
-      'no-restricted-globals': ['error', ...PLATFORM_GLOBALS],
       'no-restricted-imports': ['error', {
         patterns: [{ group: ['electron', 'electron/*', '@capacitor/*', '@capacitor-community/*'], message: PLATFORM_MSG }],
       }],

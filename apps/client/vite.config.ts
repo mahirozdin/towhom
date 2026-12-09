@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import react from '@vitejs/plugin-react';
+import type { Plugin } from 'vite';
 import { defineConfig } from 'vitest/config';
+import { contentSecurityPolicy, cspBackendFromOrigin } from './src/sync/csp';
 
 // The client talks only to the ToWhom backend (I-03). In development and in verify:smoke the Vite server
 // proxies the same-origin /api prefix to it; TOWHOM_API_URL points at the backend (default: local towhom-api).
@@ -12,8 +14,28 @@ const apiProxy = {
   },
 };
 
+// I-03 (P6.03): the page CSP's connect-src names only the backend — 'self' (the /api prefix) plus, for a build
+// against a backend on another origin, TOWHOM_BACKEND_ORIGIN over HTTPS + WSS. Injected as the first <head> element.
+export function backendCsp(backendOrigin = process.env.TOWHOM_BACKEND_ORIGIN): Plugin {
+  const backend = cspBackendFromOrigin(backendOrigin);
+  let dev = false;
+  return {
+    name: 'towhom-backend-csp',
+    configResolved(config) {
+      dev = config.command === 'serve' && !config.isProduction;
+    },
+    transformIndexHtml() {
+      return [{
+        tag: 'meta',
+        attrs: { 'http-equiv': 'Content-Security-Policy', content: contentSecurityPolicy({ backend, dev }) },
+        injectTo: 'head-prepend',
+      }];
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [react()],
+  plugins: [backendCsp(), react()],
   server: { proxy: apiProxy },
   preview: { proxy: apiProxy },
   build: { outDir: 'dist', sourcemap: true },

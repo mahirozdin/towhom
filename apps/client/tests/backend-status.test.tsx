@@ -1,10 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // P4.05: the start page asks the backend's /health (through the same-origin /api prefix, I-03) and exposes
-// the answer as data-backend on the app root; verify:smoke drives it in a real browser.
+// the answer as data-backend on the app root; verify:smoke drives it in a real browser. P6.03: the call goes
+// through the generated client bound to the backend by the network layer (src/sync/network.ts).
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { App } from '../src/app/App';
-import { HEALTH_PATH, checkBackend } from '../src/app/backendStatus';
+import { checkBackend } from '../src/app/backendStatus';
+import { createBackendClient, resolveBackend } from '../src/sync/network';
+
+const endpoint = resolveBackend('/api', 'http://127.0.0.1:5173');
+const via = (f: typeof fetch) => createBackendClient(endpoint, { fetch: f });
 
 function respond(status: number, body: unknown): typeof fetch {
   return () => Promise.resolve(new Response(typeof body === 'string' ? body : JSON.stringify(body), { status }));
@@ -17,13 +22,12 @@ describe('checkBackend (P4.05)', () => {
       asked = String(input);
       return Promise.resolve(new Response('{"status":"ok","provider":"fake"}', { status: 200 }));
     };
-    await checkBackend(f);
-    expect(asked).toBe('/api/health');
-    expect(HEALTH_PATH).toBe('/api/health');
+    await checkBackend(via(f));
+    expect(asked).toBe('http://127.0.0.1:5173/api/health');
   });
 
   it('is ok on 200 with status ok', async () => {
-    expect(await checkBackend(respond(200, { status: 'ok', provider: 'fake' }))).toBe('ok');
+    expect(await checkBackend(via(respond(200, { status: 'ok', provider: 'fake' })))).toBe('ok');
   });
 
   it.each([
@@ -34,7 +38,7 @@ describe('checkBackend (P4.05)', () => {
     ['a 200 with JSON null', respond(200, 'null')],
     ['a network error', (() => Promise.reject(new TypeError('Failed to fetch'))) as typeof fetch],
   ])('is down on %s', async (_label, f) => {
-    expect(await checkBackend(f)).toBe('down');
+    expect(await checkBackend(via(f))).toBe('down');
   });
 });
 
