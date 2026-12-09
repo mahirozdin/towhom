@@ -1,6 +1,6 @@
 # Data model and retention
 
-> Last updated: 2026-12-09 — P5.08
+> Last updated: 2026-12-09 — P5.10
 > Source: blueprint §9.1–§9.5 · Owner of: what data lives where (provider/backend/client), retention defaults, the tenancy model, the PostgreSQL logical schema and the client SQLite schema
 
 Related decisions: [ADR-0005 server-side sync, no body persistence, credential vault](../adr/0005-server-side-sync-and-credential-vault.md) ·
@@ -148,7 +148,8 @@ Migration draft. All tenant-owned tables carry `organization_id` (invariant **I-
 | semantic_box_matches | box_id, box_version, message_id, message_revision, score, model_version |
 | sync_states | mailbox_account_id, folder_scope, cursor_enc, lease_epoch, generation, last_ok |
 | change_log | mailbox_account_id, seq, event_id, kind, entity_id, revision, safe_payload; index (account, seq) |
-| jobs | id, mailbox_account_id?, type, ref_id, status, priority, attempts, lease, next_run, error_code; **no body** |
+| jobs | id, mailbox_account_id?, type, ref_id, status, priority (lane), attempts, max_attempts, lease (owner, expiry, token), next_run, coalesce_key, cursor_hint_enc, error_code; **no body** |
+| job_dead_letters | job_id, mailbox_account_id?, type, ref_id, attempts, error_code, dead_at; IDs and codes only |
 | operation_dedupe | mailbox_account_id, key, payload_digest, state, provider_ref?, result_code; unique (account, key) |
 | scheduled_actions | id, user_id, mailbox_account_id, provider_draft_ref, expected_revision, execute_at, state |
 | snoozes / followups | user_id, message_id or thread_id, due_at, state |
@@ -209,7 +210,7 @@ Implemented by [`backend/migrations/20261209000003_remaining_schema.up.sql`](../
 - **Content-free (I-06):** no body, MIME, snippet, prompt, response or embedding column; `internal_comments.body_enc` is a member's own comment, field-encrypted. Sync cursors and webhook URLs are `*_enc`; senders and recipients appear only as keyed hashes (`sender_hash`, `allowed_recipient_hashes`, `recipients_hash`); webhook signing secrets are `secret_ref` references.
 - **Draft-only (I-08):** `automation_policies.allowed_actions` ⊆ {`draft`, `reply_with_template`}; an approval binds `exact_payload_hash`, account and `recipients_hash`, and a decided approval names its decider.
 - **Renamed columns:** a per-row counter is always `revision`, so the entity revision in `change_log` is `entity_revision`, the model's in `model_registry` is `model_revision`; the dedupe key is `dedupe_key`, sync `last_ok` is `last_ok_at`.
-- The cross-tenant job claim path of workers and the change-sequence allocator belong to P5.10 / P5.11; these tables only fix their shape.
+- The cross-tenant job claim path is implemented in [Jobs and outbox](#jobs-and-outbox) (P5.10); the change-sequence allocator belongs to P5.11.
 
 ### Auth sessions
 
@@ -218,6 +219,19 @@ Implemented by [`backend/migrations/20261209000004_auth_sessions.up.sql`](../../
 - **User-owned, not tenant-owned:** a user is global and one session serves every organization; the organization is checked per request by `tenancy::authz::authorize`. Forced RLS keys on `towhom.user_id` (policy `own_rows`), so the application sees and changes only the acting user's rows; no user bound → nothing.
 - **Resolver role:** lookups before the user is known (resolve an access token, redeem a code, rotate a refresh token, find a user by identity) are SECURITY DEFINER functions owned by the NOLOGIN role `towhom_auth_resolver` (policy `auth_resolver` on the three tables, `SELECT` on `users`); each matches one exact hash and never lists rows. `towhom_app` executes them, is not a member of the resolver role, and holds `SELECT, INSERT, UPDATE` on `auth_sessions` but only `SELECT, INSERT` on `auth_codes` / `auth_tokens`, so code and token state changes only through the functions. No `DELETE` grant: expired rows are pruned by a later retention job.
 - **Hashes only:** `*_hash` columns hold SHA-256 of 256-bit random secrets (`length = 32`), never the token, code or PKCE verifier.
+
+### Jobs and outbox
+
+Implemented by [`backend/migrations/20261209000005_jobs.up.sql`](../../backend/migrations/20261209000005_jobs.up.sql) and [`storage::jobs`](../../backend/crates/storage/src/jobs.rs) (P5.10, [ADR-0007](../adr/0007-postgres-jobs-outbox-leasing.md), [job record and states](sync.md#job-record-and-states)).
+
+- **States** `ready / running / retry / done / dead` plus `cancelled` (disconnect, downgrade, revocation: `jobs::cancel_account`). The P5.06 values map on upgrade (`queued` → `ready`/`retry`, a pre-upgrade `leased` → runs again, `succeeded` → `done`, `failed` → `dead` with a dead letter). `priority` is the lane: 2 interactive, 1 catch-up, 0 backfill.
+- **Outbox:** `jobs::enqueue` is an `INSERT` in the caller's tenant transaction, so the job commits or rolls back with the change that caused it, under tenant RLS.
+- **Scheduler role:** claiming crosses tenants, so `towhom_jobs_reap`, `_claim`, `_heartbeat`, `_complete` and `_fail` are SECURITY DEFINER functions owned by the NOLOGIN role `towhom_job_scheduler` (`storage::JOB_SCHEDULER_ROLE`; policy `job_scheduler` on `jobs` and `job_dead_letters`). `towhom_app` executes them and is not a member. It holds only `SELECT, DELETE` on `job_dead_letters`, so dead letters are written only by the functions.
+- **Leases and fencing:** every claim counts an attempt and issues a fresh UUIDv7 `lease_token`. Complete, fail and heartbeat must present it, so a worker that crashed or stalled before its ack cannot ack after its lease expired and was taken over. Expired leases go back to `retry` at once, or to `dead` (`lease_expired`) when the attempts are used up.
+- **Order:** lane first. Inside a lane each organization's oldest due job comes before any organization's second (fair share over a bounded candidate window), then the due time. `FOR UPDATE SKIP LOCKED` lets workers run side by side.
+- **Coalescing:** `coalesce_key` = `type:account:ref` (IDs only). A new hint merges into the one pending job with that key: the higher lane and the earlier due time win, a `retry` job keeps its backoff, and the newer cursor hint replaces the older one. A running job never absorbs a hint, and the next job with its key waits until it ends.
+- **Retry:** `jobs::Backoff` uses equal-jitter exponential delays (default 1 s base, 15 min cap), never shorter than the provider's `Retry-After` (clamped to 24 h). Type and error codes match `[a-z0-9_.-]{1,64}` in Rust and in SQL checks, so a job row or dead letter cannot hold free text.
+- Not yet: pruning of `done`/`cancelled` rows (retention job) and requeueing dead letters from operator tooling.
 
 ### Field encryption and keyed lookup
 
@@ -236,7 +250,7 @@ Index plan:
 - `(folder_id, message_id)` — unique `message_locations_folder_message_key`
 - `(user_id, decision, score)` — `priorities_user_decision_score_idx`
 - `(mailbox_account_id, seq)` — unique `change_log_account_seq_key`
-- partial index on active jobs — `jobs_active_idx` (`status IN ('queued','leased')`)
+- partial indexes on jobs (P5.10) — `jobs_claim_idx` (`priority DESC, next_run_at, id` where `status IN ('ready','retry')`), `jobs_lease_expiry_idx` (running), unique `jobs_pending_coalesce_key` (one pending job per key), `jobs_running_coalesce_idx`
 
 No plaintext full-text index on the backend.
 

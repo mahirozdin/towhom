@@ -360,7 +360,7 @@ async fn composite_keys_and_checks(db: &PgPool) {
             "UPDATE automation_policies SET allowed_actions = '{{draft,send}}' WHERE id = '{}'", a("d2"))),
         ("approval approved without a decider", format!(
             "UPDATE approvals SET decision = 'approved' WHERE id = '{}'", a("d4"))),
-        ("leased job without a lease", format!("UPDATE jobs SET status = 'leased' WHERE id = '{}'", a("cb"))),
+        ("running job without a lease", format!("UPDATE jobs SET status = 'running' WHERE id = '{}'", a("cb"))),
         ("plaintext internal comment", format!(
             "UPDATE internal_comments SET body_enc = convert_to('a plain comment that is long enough to pass length', 'UTF8')
              WHERE id = '{}'", a("d1"))),

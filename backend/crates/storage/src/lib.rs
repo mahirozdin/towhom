@@ -20,6 +20,10 @@
 //! P5.08: [`vault`] is the credential vault (I-10): envelope encryption under a KMS / file key-encryption key, the
 //! single writer of `provider_secrets` through [`VAULT_ROLE`], and decryption only with the `vault-open` feature,
 //! which only connection-manager enables.
+//!
+//! P5.10: [`jobs`] is the leased job queue and transactional outbox (ADR-0007): enqueue in the caller's tenant
+//! transaction with per-account coalescing, cross-tenant claiming through the [`JOB_SCHEDULER_ROLE`] functions with
+//! fencing tokens, priority lanes, jittered backoff with `Retry-After`, and ID-only dead letters.
 
 use sqlx::migrate::{MigrateError, Migrator};
 use sqlx::postgres::{PgPool, PgPoolOptions};
@@ -27,6 +31,7 @@ use sqlx::postgres::{PgPool, PgPoolOptions};
 pub mod field;
 #[cfg(feature = "harness")]
 pub mod harness;
+pub mod jobs;
 pub mod vault;
 
 /// Database role of the API and workers (group role of their login roles): every metadata table, never
@@ -34,6 +39,8 @@ pub mod vault;
 pub const APP_ROLE: &str = "towhom_app";
 /// Database role of the credential vault: `provider_secrets` only (I-10).
 pub const VAULT_ROLE: &str = "towhom_vault";
+/// Database role owning the cross-tenant job functions (`towhom_jobs_*`); NOLOGIN, no process is a member (P5.10).
+pub const JOB_SCHEDULER_ROLE: &str = "towhom_job_scheduler";
 /// Tables only [`VAULT_ROLE`] may reach.
 pub const VAULT_TABLES: &[&str] = &["provider_secrets"];
 /// Tables whose rows are never updated (trigger `towhom_append_only`) and on which [`APP_ROLE`] holds only

@@ -1,6 +1,6 @@
 # Sync and message operations
 
-> Last updated: 2026-12-09 — P5.01
+> Last updated: 2026-12-09 — P5.10
 > Source: blueprint §8.1–§8.6 · Owner of: the two sync planes, initial and delta sync, jobs/idempotency, offline commands and conflicts, sending/scheduled send/snooze, local cache/search/threading/attachments
 
 Related decisions: [ADR-0006 canonical IDs, threading, draft and sync protocol](../adr/0006-canonical-ids-threading-sync-protocol.md) ·
@@ -69,7 +69,7 @@ Acceptance: E05 (first sync + incoming race) in [acceptance-matrix.md](../qualit
 - Dead-letter rows hold only IDs and redacted errors.
 - Retries re-fetch the body; a body is never written to a queue (invariant **I-06**).
 
-The `jobs` table is defined in [data-model.md](data-model.md#postgresql-logical-schema); the outbox/leasing design is [ADR-0007](../adr/0007-postgres-jobs-outbox-leasing.md).
+The `jobs` table is defined in [data-model.md](data-model.md#postgresql-logical-schema); the outbox/leasing design is [ADR-0007](../adr/0007-postgres-jobs-outbox-leasing.md). Implementation (P5.10): [Jobs and outbox](data-model.md#jobs-and-outbox). The record maps to columns as `tenant` = `organization_id`, `cursor_hint` = `cursor_hint_enc`, `not_before` = `next_run_at`, `priority` = lane, `lease_until` = `lease_expires_at`.
 
 ### Cursor and commit rules
 
