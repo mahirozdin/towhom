@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# pnpm workspace (P4.02). Spikes and repo tools keep their own npm lockfiles and stay outside it.
+packages:
+  - apps/*

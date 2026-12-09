@@ -1,6 +1,6 @@
 # Commands
 
-> Last updated: 2026-12-09 — P4.01
+> Last updated: 2026-12-09 — P4.02
 > Source: project system ([ADR-0016](../adr/0016-project-system.md)) · Owner of: every `npm run` entry point, its verification layer and its flags
 
 The root [`package.json`](../../package.json) holds the entry points; the scripts live in `infra/scripts/`
@@ -50,5 +50,6 @@ Exit codes: `0` work available · `3` only manual/blocked work left · `4` nothi
 | `python3 infra/scripts/doc_budget.py --archive-phases` | Moves fully closed phases from `TODO.md` to `docs/todo/archive.md`, leaving a one-line link. Run when `docs:check` reports the `TODO.md` budget. |
 | `python3 infra/scripts/doc_budget.py --rotate-runlog` | Keeps the newest ~30 KB of `RUNLOG.md`, moving older rows to `docs/run-log/<YYYY-MM>.md`. |
 | `bash infra/scripts/bootstrap.sh` | "Where am I?" for a new developer or agent session: puts the pinned toolchains first on `PATH` (`toolchain.py env`), checks that `python3`, `node`, `npm`, `git`, `cargo`, `pnpm` actually run and match the pins (✗ with `npm run toolchain:install` as the hint), then runs every gate. ✓/!/✗ lines with a hint each. Idempotent; never deletes or installs anything. |
+| `pnpm --filter client <dev\|build\|typecheck\|lint\|test>` | Client workspace ([`apps/client`](../../apps/client/README.md), P4.02): Vite dev server, strict `tsc` + Vite build, ESLint (`--max-warnings 0`), Vitest. `verify:task -- apps/client/<test file>` runs one test file; `verify:batch` runs `lint`, `typecheck`, `test`, `build` in every workspace package. Install with `pnpm install` (frozen by `pnpm-lock.yaml`). |
 | `eval "$(python3 infra/scripts/toolchain.py env)"` | Puts the pinned Node, the Corepack pnpm shim and `~/.cargo/bin` first on `PATH` in the current shell; `verify.sh` and `bootstrap.sh` do this themselves. `toolchain.py pins --json` prints the pins. |
 | `python3 infra/scripts/<gate>.py --root <dir>` | Every gate accepts `--root` (default: the repository root derived from the script path), which is how the regression tests run them against temporary fixture repos. |

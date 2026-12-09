@@ -17,5 +17,9 @@ not licensed under the GNU Affero General Public License.
 
 Third-party software
 --------------------
-None is bundled yet. Attributions for third-party dependencies are added here
-when the first dependency is introduced (see docs/self-hosting/licensing.md).
+Bundled into the client build (apps/client):
+  react 19.3.1       MIT License, Copyright (c) Meta Platforms, Inc. and affiliates
+  react-dom 19.3.1   MIT License, Copyright (c) Meta Platforms, Inc. and affiliates
+  scheduler 0.28.0   MIT License, Copyright (c) Meta Platforms, Inc. and affiliates
+Build and test tools (not distributed) are listed in apps/client/package.json and
+pnpm-lock.yaml; licensing policy: docs/self-hosting/licensing.md.
