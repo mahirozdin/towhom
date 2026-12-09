@@ -18,7 +18,7 @@
 | P2 | BLOCKED | Feasibility: backend, model, push | P2.08 (⏸M15), P2.10 (⏸M07,M08) |
 | P3 | BLOCKED | Feasibility: external gates, exit | P3.01 (⏸M05), P3.04 (⏸M07,M08,M09), P3.07 (⏸M04), P3.09 |
 | P4 | IN_PROGRESS | Foundation: monorepo, gates | P4.13 |
-| P5 | NOT_STARTED | Foundation: backend core | P5.01 |
+| P5 | IN_PROGRESS | Foundation: backend core | P5.16, P5.17 |
 | P6 | NOT_STARTED | Foundation: client core | P6.01 |
 | P7 | NOT_STARTED | Providers: MIME, IMAP/SMTP | P7.01 |
 | P8 | NOT_STARTED | Providers: JMAP, sync, send | P8.01 |
@@ -240,6 +240,7 @@ P5/P6 build inside this skeleton.
 - [x] **P5.14 — No-body gates (I-06, E08).** Schema scan (no body/MIME/prompt/embedding column or backend FTS) + canary leak scan of DB, jobs, logs, traces; red once. Kritik yol.
 - [x] **P5.15 — Audit writer.** Immutable `audit_events` (§9.3 fields, never body/prompt), append-only test; audited least-privilege operator access.
 - [ ] **P5.16 — API composition root.** `bin/api` serves the `server-api` router: database pool, cursor keyring and quota limits from config/secrets, `run_live_listener` task, graceful shutdown; process smoke test against Postgres. Bağımlılık: P5.13.
+- [ ] **P5.17 — Reject malformed snapshot `page_token` timestamps with 400.** `PageToken::decode` (`backend/crates/service/src/sync.rs:212-219`) only checks the `received_at` characters and length, so `GET /v1/accounts/{account_id}/snapshot?page_token=` carrying `s1|<valid_cursor>|2026-99-99T00:00:00Z|<valid_uuid>` (base64url) passes decoding, Postgres rejects the `$2::timestamptz` bind (`sync.rs:343`) and `From<sqlx::Error> for ServiceError` (`service/src/lib.rs:111-115`) returns HTTP 500 `internal` (retryable) instead of 400 `bad_request`. Parse `received_at` as a real timestamp in `decode`, add a regression test that is red first. Kaynak: P5 faz review.
 
 ### Kabul kriterleri
 - Cross-tenant negatives pass for every endpoint (blueprint P1 exit gate, security part).
