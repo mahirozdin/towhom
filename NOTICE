@@ -27,5 +27,12 @@ Compiled into the backend (backend/, full list in backend/Cargo.lock):
                      MIT OR Apache-2.0 (zeroize: Apache-2.0 OR MIT), Copyright (c) RustCrypto Developers
   ring 0.17.14       Apache-2.0 AND ISC, Copyright Brian Smith and the ring contributors; portions
                      (c) The OpenSSL Project and Google Inc. (BoringSSL)
+  axum 0.8.9, axum-core 0.5.6, matchit 0.8.4
+                     MIT, Copyright (c) 2019 Axum Contributors; matchit: MIT AND BSD-3-Clause,
+                     Copyright (c) 2022 Ibraheem Ahmed, portions (c) 2013 Julien Schmidt (httprouter)
+  hyper 1.13.1, hyper-util 0.1.21, tower 0.5.3
+                     MIT, Copyright (c) Sean McArthur; tower: Copyright (c) 2019 Tower Contributors
+  tokio-tungstenite 0.29.0, tungstenite 0.29.0
+                     MIT OR Apache-2.0, Copyright (c) Daniel Abramov, Alexey Galakhov
 Build and test tools (not distributed) are listed in apps/client/package.json and
 pnpm-lock.yaml; licensing policy: docs/self-hosting/licensing.md.

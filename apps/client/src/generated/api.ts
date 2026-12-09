@@ -10,6 +10,7 @@ export const HEADERS = {
   idempotencyKey: 'Idempotency-Key',
   ifMatch: 'If-Match',
   retryAfter: 'Retry-After',
+  organizationId: 'X-Organization-Id',
   requestId: 'X-Request-Id',
 } as const;
 
@@ -79,6 +80,129 @@ export interface Capabilities {
   /** Feature flags this instance offers; additive, unknown values are ignored by clients. */
   features: string[];
   push: PushSupport;
+}
+
+/** personal (auto-created, exactly one member) or company. */
+export type OrganizationKind = 'personal' | 'company';
+
+/** The caller's organization role (ADR-0010). */
+export type OrganizationRole = 'owner' | 'admin' | 'member';
+
+export interface OrganizationMembership {
+  organization_id: string;
+  kind: OrganizationKind;
+  /** Display name of the organization. */
+  name: string;
+  role: OrganizationRole;
+}
+
+export interface Me {
+  user_id: string;
+  /** UI locale of the user. */
+  locale: string;
+  /** The organization this request acted in. */
+  organization_id: string;
+  /** Every organization the caller is an active member of. */
+  organizations: OrganizationMembership[];
+}
+
+export type AccountKind = 'personal' | 'shared' | 'delegated';
+
+export type MailProtocol = 'imap' | 'jmap';
+
+export type ConnectionState = 'pending' | 'connected' | 'degraded' | 'auth_required' | 'disabled';
+
+export interface AccountSummary {
+  account_id: string;
+  kind: AccountKind;
+  protocol: MailProtocol;
+  provider_preset: string;
+  connection_state: ConnectionState;
+  revision: number;
+}
+
+export type FolderRole = 'inbox' | 'sent' | 'drafts' | 'trash' | 'junk' | 'archive' | 'all' | 'flagged' | 'important';
+
+export interface FolderMeta {
+  folder_id: string;
+  /** Provider folder name. */
+  name: string;
+  role?: FolderRole;
+  revision: number;
+}
+
+export interface MessageFlags {
+  seen: boolean;
+  flagged: boolean;
+  answered: boolean;
+  draft: boolean;
+}
+
+/** Metadata of one message: IDs, time, flags, size and locations. Never a body, snippet, subject or address (I-06). */
+export interface MessageMeta {
+  message_id: string;
+  thread_id: string;
+  /** RFC 3339 UTC. */
+  received_at: string;
+  flags: MessageFlags;
+  size: number;
+  revision: number;
+  folder_ids: string[];
+}
+
+export interface Snapshot {
+  account: AccountSummary;
+  /** Live folders of the account on the first page; empty on later pages. */
+  folders: FolderMeta[];
+  /** Live messages, newest first. */
+  messages: MessageMeta[];
+  /** Change-feed cursor taken before the first page; follow /changes from it after the last page. */
+  cursor: string;
+  /** Token of the next page; absent on the last page. */
+  next_page_token?: string;
+}
+
+export type ChangeValueType = 'id' | 'count' | 'flag' | 'code';
+
+/** One allowlisted field of a change payload (IDs, counts, flags, static codes; never content). */
+export interface ChangeField {
+  key: string;
+  type: ChangeValueType;
+  /** The value as text (a UUID, a decimal count, true/false or a code). */
+  value: string;
+}
+
+export interface Change {
+  /** Position in the account's feed; gaps are allowed. */
+  seq: number;
+  /** Stable event ID; clients ignore duplicates. */
+  event_id: string;
+  /** Kind code, e.g. message.created, message.flags, folder.deleted. */
+  kind: string;
+  entity_id: string;
+  entity_revision: number;
+  fields: ChangeField[];
+}
+
+export interface ChangePage {
+  changes: Change[];
+  /** Cursor to continue from (also for WS /v1/live subscribe). */
+  next_cursor: string;
+  has_more: boolean;
+}
+
+/** Desired-state action: set_read and set_flagged take `value`; move takes `target_folder_id`; archive and trash take neither. */
+export type MailActionKind = 'set_read' | 'set_flagged' | 'archive' | 'move' | 'trash';
+
+export interface MailActionRequest {
+  account_id: string;
+  action: MailActionKind;
+  /** 1–100 distinct message IDs of the account. */
+  message_ids: string[];
+  /** Desired flag state for set_read / set_flagged. */
+  value?: boolean;
+  /** Destination folder for move. */
+  target_folder_id?: string;
 }
 
 /** HTTP status of every error code (blueprint §13.2 status map). */
@@ -151,6 +275,14 @@ function asErrorBody(body: unknown): ErrorBody | undefined {
   return { code: code as ErrorCode, message, retryable, request_id };
 }
 
+/** `?a=1&b=x` from the defined query parameters (percent-encoded), or '' when none is set. */
+function query(params: ReadonlyArray<readonly [string, string | number | undefined]>): string {
+  const parts = params
+    .filter((p): p is readonly [string, string | number] => p[1] !== undefined)
+    .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(String(v))}`);
+  return parts.length ? `?${parts.join('&')}` : '';
+}
+
 async function call<T>(
   options: ApiClientOptions,
   method: string,
@@ -158,6 +290,7 @@ async function call<T>(
   headers: Record<string, string>,
   authenticated: boolean,
   signal: AbortSignal | undefined,
+  requestBody: unknown,
 ): Promise<T> {
   const fetchFn = options.fetch ?? globalThis.fetch.bind(globalThis);
   const h = new Headers(headers);
@@ -167,6 +300,10 @@ async function call<T>(
     if (token) h.set('Authorization', `Bearer ${token}`);
   }
   const init: RequestInit = { method, headers: h };
+  if (requestBody !== undefined) {
+    h.set('Content-Type', 'application/json');
+    init.body = JSON.stringify(requestBody);
+  }
   if (signal) init.signal = signal;
   const res = await fetchFn(options.baseUrl.replace(/\/+$/, '') + path, init);
   const text = await res.text();
@@ -227,12 +364,90 @@ export interface GetCapabilitiesOptions {
   signal?: AbortSignal;
 }
 
+/** Options of getMe. */
+export interface GetMeOptions {
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of getAccountSnapshot. */
+export interface GetAccountSnapshotOptions {
+  /** Mailbox account ID (UUID). An ungranted or foreign account is not_found. */
+  accountId: string;
+  /** Opaque token of the next snapshot page (`next_page_token`); absent = the first page. */
+  pageToken?: string;
+  /** Page size (1–1000; default 100 for a snapshot, 500 for changes). */
+  limit?: number;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of getAccountChanges. */
+export interface GetAccountChangesOptions {
+  /** Mailbox account ID (UUID). An ungranted or foreign account is not_found. */
+  accountId: string;
+  /** Opaque change-feed cursor (a snapshot's `cursor` or a previous page's `next_cursor`). */
+  cursor: string;
+  /** Page size (1–1000; default 100 for a snapshot, 500 for changes). */
+  limit?: number;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of createAction. */
+export interface CreateActionOptions {
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: MailActionRequest;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of getOperation. */
+export interface GetOperationOptions {
+  /** Operation ID (UUID) returned by a mutation. */
+  operationId: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
 /** One method per contract operation. */
 export interface ApiClient {
   /** Process liveness. `GET /health` · scope `public`. */
   getHealth(options?: GetHealthOptions): Promise<Health>;
   /** Capability and version handshake. `GET /v1/capabilities` · scope `public`. */
   getCapabilities(options?: GetCapabilitiesOptions): Promise<Capabilities>;
+  /** The signed-in user and their organizations. `GET /v1/me` · scope `profile:read`. */
+  getMe(options?: GetMeOptions): Promise<Me>;
+  /** Initial or resync metadata of one mailbox account. `GET /v1/accounts/{account_id}/snapshot` · scope `sync:read`. */
+  getAccountSnapshot(options: GetAccountSnapshotOptions): Promise<Snapshot>;
+  /** Changes of one mailbox account after a cursor. `GET /v1/accounts/{account_id}/changes` · scope `sync:read`. */
+  getAccountChanges(options: GetAccountChangesOptions): Promise<ChangePage>;
+  /** Idempotent mailbox action (read, star, archive, move, trash). `POST /v1/actions` · scope `mail:modify`. */
+  createAction(options: CreateActionOptions): Promise<Operation>;
+  /** Status of an asynchronous mutation. `GET /v1/operations/{operation_id}` · scope `operation:read`. */
+  getOperation(options: GetOperationOptions): Promise<Operation>;
 }
 
 /** Creates a client bound to one ToWhom backend (I-03, I-12). */
@@ -242,13 +457,49 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       const headers: Record<string, string> = {
         [HEADERS.requestId]: opts.requestId ?? newRequestId(),
       };
-      return call<Health>(options, 'GET', '/health', headers, false, opts.signal);
+      return call<Health>(options, 'GET', `/health`, headers, false, opts.signal, undefined);
     },
     getCapabilities(opts = {}) {
       const headers: Record<string, string> = {
         [HEADERS.requestId]: opts.requestId ?? newRequestId(),
       };
-      return call<Capabilities>(options, 'GET', '/v1/capabilities', headers, false, opts.signal);
+      return call<Capabilities>(options, 'GET', `/v1/capabilities`, headers, false, opts.signal, undefined);
+    },
+    getMe(opts = {}) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<Me>(options, 'GET', `/v1/me`, headers, true, opts.signal, undefined);
+    },
+    getAccountSnapshot(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<Snapshot>(options, 'GET', `/v1/accounts/${encodeURIComponent(opts.accountId)}/snapshot` + query([['page_token', opts.pageToken], ['limit', opts.limit]]), headers, true, opts.signal, undefined);
+    },
+    getAccountChanges(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<ChangePage>(options, 'GET', `/v1/accounts/${encodeURIComponent(opts.accountId)}/changes` + query([['cursor', opts.cursor], ['limit', opts.limit]]), headers, true, opts.signal, undefined);
+    },
+    createAction(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<Operation>(options, 'POST', `/v1/actions`, headers, true, opts.signal, opts.body);
+    },
+    getOperation(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<Operation>(options, 'GET', `/v1/operations/${encodeURIComponent(opts.operationId)}`, headers, true, opts.signal, undefined);
     },
   };
 }

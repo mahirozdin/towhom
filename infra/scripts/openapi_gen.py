@@ -18,7 +18,9 @@ scope (`x-scope`; `public` ⇔ `security: []`), takes X-Request-Id, mutations ta
 {"error": {code, message, retryable, request_id}}, and the status map (403 scope_required, 409 conflict,
 410 cursor_expired, 422 invalid_policy, 429 rate_limited + Retry-After, 503 provider_unavailable) is declared.
 The generator supports a deliberate subset; anything outside it is a lint error ("unsupported"), never
-silently dropped — extend this script in the task that first needs the construct.
+silently dropped — extend this script in the task that first needs the construct. P5.13 adds path parameters
+(`{name}` in the path, required, string/integer), query parameters (string/integer) and a required JSON request
+body (`requestBody` → application/json schema $ref to an object) on POST/PUT/PATCH.
 Requires PyYAML.
 """
 import os
@@ -49,6 +51,8 @@ MUTATIONS = ('post', 'put', 'patch', 'delete')
 SCHEMA_KEYS = {'type', 'properties', 'required', 'items', 'enum', '$ref', 'description', 'format', 'minimum',
                'maximum', 'minLength', 'maxLength', 'pattern', 'x-status', 'title'}
 TYPES = {'object', 'string', 'integer', 'number', 'boolean', 'array'}
+PARAM_LOCATIONS = ('header', 'path', 'query')
+BODY_METHODS = ('post', 'put', 'patch')
 RUST_KEYWORDS = {'type', 'match', 'ref', 'move', 'fn', 'impl', 'mod', 'use', 'self', 'super', 'crate', 'struct',
                  'enum', 'trait', 'where', 'loop', 'async', 'await', 'dyn', 'static', 'const', 'in', 'for'}
 
@@ -180,9 +184,18 @@ def lint(spec):
         if not p or p.get('name') != want or p.get('in') != 'header' or bool(p.get('required')) != req:
             problems.append(f'parameters.{name}: must be the {"required " if req else ""}{want} header')
     for name, p in params.items():
-        if p.get('in') != 'header':
-            problems.append(f'parameters.{name}: unsupported parameter location {p.get("in")!r}')
+        loc = p.get('in')
+        if loc not in PARAM_LOCATIONS:
+            problems.append(f'parameters.{name}: unsupported parameter location {loc!r}')
+            continue
         lint_schema(f'parameters.{name}.schema', p.get('schema'), schemas, problems)
+        if loc in ('path', 'query'):
+            if not re.fullmatch(r'[a-z][a-z0-9_]*', str(p.get('name', ''))):
+                problems.append(f'parameters.{name}: {loc} parameter names are snake_case')
+            if (p.get('schema') or {}).get('type') not in ('string', 'integer'):
+                problems.append(f'parameters.{name}: {loc} parameters are an inline string or integer schema')
+        if loc == 'path' and not p.get('required'):
+            problems.append(f'parameters.{name}: path parameters are required')
     for name, h in (comp.get('headers') or {}).items():
         lint_schema(f'headers.{name}.schema', h.get('schema'), schemas, problems)
     for name, s in schemas.items():
@@ -195,8 +208,9 @@ def lint(spec):
     for path, item in (spec.get('paths') or {}).items():
         if path != '/health' and not path.startswith('/v1/'):
             problems.append(f'{path}: paths live under the stable /v1 namespace')
-        if '{' in path:
-            problems.append(f'{path}: unsupported path parameters (extend openapi_gen.py)')
+        template = re.findall(r'\{([^{}]*)\}', path)
+        if any(not re.fullmatch(r'[a-z][a-z0-9_]*', t) for t in template):
+            problems.append(f'{path}: path parameters are {{snake_case}} segments')
         for method, op in item.items():
             where = f'{method.upper()} {path}'
             if method not in METHODS:
@@ -214,7 +228,17 @@ def lint(spec):
             elif (scope == 'public') != (op.get('security') == []):
                 problems.append(f'{where}: x-scope public ⇔ security: [] (scope {scope!r})')
             if 'requestBody' in op:
-                problems.append(f'{where}: requestBody unsupported by the generator yet (extend openapi_gen.py)')
+                body = op['requestBody'] or {}
+                bref = ref_name(((body.get('content') or {}).get('application/json') or {}).get('schema', {})
+                                .get('$ref'), 'schemas')
+                if method not in BODY_METHODS:
+                    problems.append(f'{where}: requestBody only on POST/PUT/PATCH')
+                elif set(body.get('content') or {}) != {'application/json'} or bref not in schemas:
+                    problems.append(f'{where}: requestBody must be application/json with a schema $ref')
+                elif (schemas[bref] or {}).get('type') != 'object':
+                    problems.append(f'{where}: requestBody schema must be an object')
+                elif body.get('required') is not True:
+                    problems.append(f'{where}: requestBody must be required (optional bodies are unsupported)')
             refs = []
             for p in op.get('parameters') or []:
                 n = ref_name(p.get('$ref'), 'parameters')
@@ -222,6 +246,9 @@ def lint(spec):
                     problems.append(f'{where}: unsupported inline parameter (use a components.parameters $ref)')
                 else:
                     refs.append(n)
+            declared = sorted(params[n].get('name') for n in refs if params[n].get('in') == 'path')
+            if declared != sorted(template):
+                problems.append(f'{where}: path parameters {declared} do not match the template {sorted(template)}')
             if 'XRequestId' not in refs:
                 problems.append(f'{where}: missing the X-Request-Id parameter')
             if method in MUTATIONS and 'IdempotencyKey' not in refs:
@@ -281,9 +308,14 @@ def header_const_rust(name):
     return '_'.join(p.upper() for p in header_parts(name))
 
 
+def camel(s):
+    parts = s.split('_')
+    return parts[0] + ''.join(p.capitalize() for p in parts[1:])
+
+
 def header_names(spec):
     comp = spec['components']
-    names = {p['name'] for p in comp['parameters'].values()}
+    names = {p['name'] for p in comp['parameters'].values() if p['in'] == 'header'}
     names |= {h['x-name'] for h in (comp.get('headers') or {}).values() if 'x-name' in h}
     return sorted(names, key=str.lower)
 
@@ -294,12 +326,17 @@ def operations(spec):
         for method, op in item.items():
             ok = next(k for k in op['responses'] if str(k).startswith('2'))
             ref = op['responses'][ok]['content']['application/json']['schema']['$ref']
-            params = [comp['parameters'][ref_name(p['$ref'], 'parameters')] for p in op.get('parameters') or []]
-            params = [p for p in params if p.get('required')] + [p for p in params if not p.get('required')]
+            allp = [comp['parameters'][ref_name(p['$ref'], 'parameters')] for p in op.get('parameters') or []]
+            ordered = [p for p in allp if p.get('required')] + [p for p in allp if not p.get('required')]
+            body = op.get('requestBody')
             yield {
                 'path': path, 'method': method.upper(), 'id': op['operationId'], 'scope': op['x-scope'],
                 'summary': one_line(op.get('summary') or op['operationId']), 'public': op.get('security') == [],
-                'result': ref_name(ref, 'schemas'), 'params': params,
+                'result': ref_name(ref, 'schemas'),
+                'params': [p for p in ordered if p['in'] == 'header'],
+                'path_params': [p for p in allp if p['in'] == 'path'],
+                'query': [p for p in ordered if p['in'] == 'query'],
+                'body': ref_name(body['content']['application/json']['schema']['$ref'], 'schemas') if body else None,
             }
 
 
@@ -360,13 +397,20 @@ def render_ts(spec):
     opts_names = []
     for op in operations(spec):
         oname = f'{pascal(op["id"])}Options'
-        required = any(p.get('required') for p in op['params'])
+        required = (any(p.get('required') for p in op['params'] + op['query']) or bool(op['path_params'])
+                    or op['body'] is not None)
         opts_names.append((op, oname, required))
         out.append(f'/** Options of {op["id"]}. */')
         out.append(f'export interface {oname} {{')
+        for p in op['path_params'] + op['query']:
+            out += ts_doc(p.get('description'), '  ')
+            ty = 'number' if p['schema']['type'] == 'integer' else 'string'
+            out.append(f'  {camel(p["name"])}{"" if p.get("required") else "?"}: {ty};')
         for p in op['params']:
             out += ts_doc(p.get('description'), '  ')
             out.append(f'  {header_key_ts(p["name"])}{"" if p.get("required") else "?"}: string;')
+        if op['body']:
+            out += ['  /** JSON request body. */', f'  body: {op["body"]};']
         out += ['  /** Aborts the request. */', '  signal?: AbortSignal;', '}', '']
     out += ['/** One method per contract operation. */', 'export interface ApiClient {']
     for op, oname, required in opts_names:
@@ -387,8 +431,13 @@ def render_ts(spec):
                 out.append(f'      headers[HEADERS.{k}] = opts.{k};')
             else:
                 out.append(f'      if (opts.{k} !== undefined) headers[HEADERS.{k}] = opts.{k};')
-        out.append(f"      return call<{op['result']}>(options, '{op['method']}', '{op['path']}', headers, "
-                   f"{'false' if op['public'] else 'true'}, opts.signal);")
+        path = re.sub(r'\{([a-z0-9_]+)\}', lambda m: f'${{encodeURIComponent(opts.{camel(m.group(1))})}}',
+                      op['path'])
+        qs = ', '.join(f"['{p['name']}', opts.{camel(p['name'])}]" for p in op['query'])
+        url = f'`{path}`' + (f' + query([{qs}])' if op['query'] else '')
+        body = 'opts.body' if op['body'] else 'undefined'
+        out.append(f"      return call<{op['result']}>(options, '{op['method']}', {url}, headers, "
+                   f"{'false' if op['public'] else 'true'}, opts.signal, {body});")
         out.append('    },')
     out += ['  };', '}', '']
     return '\n'.join(out)
@@ -450,6 +499,14 @@ function asErrorBody(body: unknown): ErrorBody | undefined {
   return { code: code as ErrorCode, message, retryable, request_id };
 }
 
+/** `?a=1&b=x` from the defined query parameters (percent-encoded), or '' when none is set. */
+function query(params: ReadonlyArray<readonly [string, string | number | undefined]>): string {
+  const parts = params
+    .filter((p): p is readonly [string, string | number] => p[1] !== undefined)
+    .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(String(v))}`);
+  return parts.length ? `?${parts.join('&')}` : '';
+}
+
 async function call<T>(
   options: ApiClientOptions,
   method: string,
@@ -457,6 +514,7 @@ async function call<T>(
   headers: Record<string, string>,
   authenticated: boolean,
   signal: AbortSignal | undefined,
+  requestBody: unknown,
 ): Promise<T> {
   const fetchFn = options.fetch ?? globalThis.fetch.bind(globalThis);
   const h = new Headers(headers);
@@ -466,6 +524,10 @@ async function call<T>(
     if (token) h.set('Authorization', `Bearer ${token}`);
   }
   const init: RequestInit = { method, headers: h };
+  if (requestBody !== undefined) {
+    h.set('Content-Type', 'application/json');
+    init.body = JSON.stringify(requestBody);
+  }
   if (signal) init.signal = signal;
   const res = await fetchFn(options.baseUrl.replace(/\/+$/, '') + path, init);
   const text = await res.text();
@@ -613,9 +675,16 @@ def render_rust(spec):
         for p in op['params']:
             arg = '_'.join(header_parts(p['name']))
             args.append((arg, p))
-        sig = ', '.join(f'{a}: &str' if p.get('required') else f'{a}: Option<&str>' for a, p in args)
+
+        def rty(p):
+            base = 'i64' if p['schema']['type'] == 'integer' else '&str'
+            return base if p.get('required') else f'Option<{base}>'
+        sig = [f'{rs_ident(p["name"])}: {rty(p)}' for p in op['path_params'] + op['query']]
+        sig += [f'{a}: &str' if p.get('required') else f'{a}: Option<&str>' for a, p in args]
+        if op['body']:
+            sig.append(f'body: &{op["body"]}')
         out += ['', f'/// {op["summary"]} `{op["method"]} {op["path"]}` · scope `{op["scope"]}`.',
-                f'pub fn {fn}_request({sig}) -> Request {{']
+                f'pub fn {fn}_request({", ".join(sig)}) -> Request {{']
         req_items = [f'(headers::{header_const_rust(p["name"])}, {a}.to_string())' for a, p in args if p.get('required')]
         opt = [(a, p) for a, p in args if not p.get('required')]
         init = f'vec![{", ".join(req_items)}]' if req_items else 'Vec::new()'
@@ -623,8 +692,27 @@ def render_rust(spec):
         for a, p in opt:
             out += [f'    if let Some(v) = {a} {{',
                     f'        hdrs.push((headers::{header_const_rust(p["name"])}, v.to_string()));', '    }']
-        out += ['    Request {', f'        method: "{op["method"]}",', f'        path: "{op["path"]}".to_string(),',
-                '        headers: hdrs,', f'        authenticated: {"false" if op["public"] else "true"},', '    }',
+        kinds = {p['name']: p['schema']['type'] for p in op['path_params']}
+        fmt = re.sub(r'\{([a-z0-9_]+)\}', '{}', op['path'])
+        fargs = [f'encode_component({rs_ident(n)})' if kinds[n] == 'string'
+                 else f'encode_component(&{rs_ident(n)}.to_string())'
+                 for n in re.findall(r'\{([a-z0-9_]+)\}', op['path'])]
+        if op['query']:
+            req_q = [f'("{p["name"]}", {rs_ident(p["name"])}.to_string())' for p in op['query'] if p.get('required')]
+            opt_q = [p for p in op['query'] if not p.get('required')]
+            qinit = f'vec![{", ".join(req_q)}]' if req_q else 'Vec::new()'
+            out.append(f'    let {"mut " if opt_q else ""}q: Vec<(&\'static str, String)> = {qinit};')
+            for p in opt_q:
+                out += [f'    if let Some(v) = {rs_ident(p["name"])} {{',
+                        f'        q.push(("{p["name"]}", v.to_string()));', '    }']
+            fmt += '{}'
+            fargs.append('query_string(&q)')
+        path_expr = f'format!("{fmt}", {", ".join(fargs)})' if fargs else f'"{op["path"]}".to_string()'
+        body_expr = ('Some(serde_json::to_string(body).expect("generated request bodies serialize"))'
+                     if op['body'] else 'None')
+        out += ['    Request {', f'        method: "{op["method"]}",', f'        path: {path_expr},',
+                '        headers: hdrs,', f'        body: {body_expr},',
+                f'        authenticated: {"false" if op["public"] else "true"},', '    }',
                 '}', '', f'/// Decodes the response of [`{fn}_request`].',
                 f'pub fn {fn}_decode(response: &Response<\'_>) -> Result<{op["result"]}, ClientError> {{',
                 '    decode(response)', '}']
@@ -657,8 +745,34 @@ pub struct Request {
     pub path: String,
     /// Headers to send (name, value).
     pub headers: Vec<(&'static str, String)>,
+    /// JSON request body (send with `Content-Type: application/json`), if the operation has one.
+    pub body: Option<String>,
     /// Whether the bearer product token must be attached.
     pub authenticated: bool,
+}
+
+/// Percent-encodes one path segment or query component (RFC 3986 unreserved characters stay).
+pub fn encode_component(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for b in value.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+fn query_string(params: &[(&'static str, String)]) -> String {
+    if params.is_empty() {
+        return String::new();
+    }
+    let parts: Vec<String> = params
+        .iter()
+        .map(|(k, v)| format!("{}={}", encode_component(k), encode_component(v)))
+        .collect();
+    format!("?{}", parts.join("&"))
 }
 
 impl Request {

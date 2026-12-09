@@ -79,10 +79,16 @@ pub enum Permission {
     AuditReadOwn,
     /// Read the organization-wide audit trail.
     AuditReadOrganization,
+    /// Read mailbox metadata (snapshot, changes, operations, live channel). Every role holds it; which accounts
+    /// a member reaches is decided per account by a live mailbox grant (P5.13).
+    MailboxRead,
+    /// Change mailbox state through actions. Every role holds it; the account additionally needs a live
+    /// `manage` grant for the member (P5.13).
+    MailboxModify,
 }
 
 /// All permissions, for exhaustive tests and the harness.
-pub const PERMISSIONS: [Permission; 13] = [
+pub const PERMISSIONS: [Permission; 15] = [
     Permission::OrganizationRead,
     Permission::OrganizationManage,
     Permission::OrganizationDelete,
@@ -96,6 +102,8 @@ pub const PERMISSIONS: [Permission; 13] = [
     Permission::OwnDevicesManage,
     Permission::AuditReadOwn,
     Permission::AuditReadOrganization,
+    Permission::MailboxRead,
+    Permission::MailboxModify,
 ];
 
 impl Permission {
@@ -115,6 +123,8 @@ impl Permission {
             Self::OwnDevicesManage => "devices.own",
             Self::AuditReadOwn => "audit.read_own",
             Self::AuditReadOrganization => "audit.read_organization",
+            Self::MailboxRead => "mailbox.read",
+            Self::MailboxModify => "mailbox.modify",
         }
     }
 }
@@ -135,7 +145,8 @@ impl OrgRole {
     }
 
     /// The role → permission map. Owner: everything. Admin: everything but deleting the organization. Member:
-    /// read the organization, its members and policies, manage own devices, read own audit events.
+    /// read the organization, its members and policies, manage own devices, read own audit events, read and
+    /// modify mailboxes (each account still needs a live grant).
     pub fn allows(self, permission: Permission) -> bool {
         use Permission as P;
         match self {
@@ -148,6 +159,8 @@ impl OrgRole {
                     | P::PoliciesRead
                     | P::OwnDevicesManage
                     | P::AuditReadOwn
+                    | P::MailboxRead
+                    | P::MailboxModify
             ),
         }
     }

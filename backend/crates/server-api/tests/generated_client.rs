@@ -112,3 +112,58 @@ fn error_envelope_serializes_to_the_contract_shape() {
         r#"{"error":{"code":"scope_required","message":"Missing scope","retryable":false,"request_id":"req_1"}}"#
     );
 }
+
+// P5.13: path, query and body support of the generator (expected values from docs/api/rest.md).
+
+#[test]
+fn changes_request_encodes_path_and_query() {
+    let req = api::get_account_changes_request(
+        "0190a/b",
+        "c+u r/s=",
+        Some(50),
+        Some("req_1"),
+        Some("0190-org"),
+    );
+    assert_eq!(req.method, "GET");
+    assert_eq!(
+        req.path,
+        "/v1/accounts/0190a%2Fb/changes?cursor=c%2Bu%20r%2Fs%3D&limit=50"
+    );
+    assert!(req.authenticated);
+    assert_eq!(req.body, None);
+    assert_eq!(
+        req.headers,
+        vec![
+            ("X-Request-Id", "req_1".to_string()),
+            ("X-Organization-Id", "0190-org".to_string())
+        ]
+    );
+    let first = api::get_account_snapshot_request("a", None, None, None, None);
+    assert_eq!(first.path, "/v1/accounts/a/snapshot");
+}
+
+#[test]
+fn action_request_carries_idempotency_key_and_json_body() {
+    let body = api::MailActionRequest {
+        account_id: "acc".to_string(),
+        action: api::MailActionKind::SetRead,
+        message_ids: vec!["m1".to_string()],
+        value: Some(true),
+        target_folder_id: None,
+    };
+    let req = api::create_action_request("key-1", None, None, &body);
+    assert_eq!((req.method, req.path.as_str()), ("POST", "/v1/actions"));
+    assert_eq!(req.headers, vec![("Idempotency-Key", "key-1".to_string())]);
+    assert_eq!(
+        req.body.as_deref(),
+        Some(r#"{"account_id":"acc","action":"set_read","message_ids":["m1"],"value":true}"#)
+    );
+}
+
+#[test]
+fn decodes_an_operation() {
+    let body = br#"{"operation_id":"0190","status":"accepted","provider_confirmed":false,"revision":1,"request_id":"r"}"#;
+    let op = api::get_operation_decode(&response(200, &[], body)).unwrap();
+    assert_eq!(op.status, api::OperationStatus::Accepted);
+    assert!(!op.provider_confirmed);
+}

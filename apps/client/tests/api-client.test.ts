@@ -110,4 +110,29 @@ describe('generated API client (P4.06)', () => {
     expect(err).toBeInstanceOf(ApiError);
     expect([err.status, err.code, err.retryable]).toEqual([502, 'unexpected_response', false]);
   });
+
+  // P5.13: path, query and JSON body (expected values from docs/api/rest.md).
+  it('GET /v1/accounts/{id}/changes encodes the path and query and sends the token', async () => {
+    const page = { changes: [], next_cursor: 'c2', has_more: false };
+    const { calls, fetchFn } = stubFetch(200, page);
+    const client = createApiClient({ baseUrl: '', fetch: fetchFn, token: () => 'tok' });
+    expect(await client.getAccountChanges({ accountId: 'a/b', cursor: 'c+1 /=', limit: 10, organizationId: 'o1' })).toEqual(page);
+    expect(calls[0]?.url).toBe('/v1/accounts/a%2Fb/changes?cursor=c%2B1%20%2F%3D&limit=10');
+    expect(header(calls[0], 'Authorization')).toBe('Bearer tok');
+    expect(header(calls[0], 'X-Organization-Id')).toBe('o1');
+    const snap = stubFetch(200, {});
+    await createApiClient({ baseUrl: '', fetch: snap.fetchFn }).getAccountSnapshot({ accountId: 'a' });
+    expect(snap.calls[0]?.url).toBe('/v1/accounts/a/snapshot');
+  });
+
+  it('POST /v1/actions sends Idempotency-Key and the JSON body', async () => {
+    const op = { operation_id: 'op', status: 'accepted', provider_confirmed: false, revision: 1, request_id: 'r' };
+    const { calls, fetchFn } = stubFetch(202, op);
+    const body = { account_id: 'acc', action: 'set_read' as const, message_ids: ['m1'], value: true };
+    expect(await createApiClient({ baseUrl: '', fetch: fetchFn }).createAction({ idempotencyKey: 'k1', body })).toEqual(op);
+    expect(calls[0]?.init.method).toBe('POST');
+    expect(header(calls[0], 'Idempotency-Key')).toBe('k1');
+    expect(header(calls[0], 'Content-Type')).toBe('application/json');
+    expect(JSON.parse(String(calls[0]?.init.body))).toEqual(body);
+  });
 });

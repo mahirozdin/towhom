@@ -132,6 +132,71 @@ class ContractLint(unittest.TestCase):
             s['paths']['/health']['get']['requestBody'] = {'content': {}}
         self.assertTrue(has(lint(body), 'requestBody'))
 
+    # P5.13: path parameters, query parameters and JSON request bodies.
+    def test_contract_declares_the_p5_13_operations(self):
+        ops = {op['id']: op for op in openapi_gen.operations(SPEC)}
+        expected = {  # docs/api/rest.md endpoint map
+            'getMe': ('GET', '/v1/me', 'profile:read'),
+            'getAccountSnapshot': ('GET', '/v1/accounts/{account_id}/snapshot', 'sync:read'),
+            'getAccountChanges': ('GET', '/v1/accounts/{account_id}/changes', 'sync:read'),
+            'createAction': ('POST', '/v1/actions', 'mail:modify'),
+            'getOperation': ('GET', '/v1/operations/{operation_id}', 'operation:read'),
+        }
+        for op_id, (method, path, scope) in expected.items():
+            self.assertEqual((ops[op_id]['method'], ops[op_id]['path'], ops[op_id]['scope']),
+                             (method, path, scope), op_id)
+            self.assertFalse(ops[op_id]['public'], op_id)
+        self.assertEqual(ops['createAction']['body'], 'MailActionRequest')
+        self.assertEqual([p['name'] for p in ops['getAccountChanges']['query']], ['cursor', 'limit'])
+        self.assertEqual(SPEC['paths']['/v1/accounts/{account_id}/changes']['get']['responses']['410']['$ref'],
+                         '#/components/responses/CursorExpired')
+        self.assertEqual(SPEC['paths']['/v1/actions']['post']['responses']['409']['$ref'],
+                         '#/components/responses/Conflict')
+
+    def test_path_template_without_parameter_is_red(self):
+        def drop(s):
+            s['paths']['/v1/operations/{operation_id}']['get']['parameters'].pop()
+        self.assertTrue(has(lint(drop), 'do not match the template'))
+
+    def test_path_parameter_without_template_is_red(self):
+        def extra(s):
+            s['paths']['/v1/me']['get']['parameters'].append({'$ref': '#/components/parameters/AccountId'})
+        self.assertTrue(has(lint(extra), 'do not match the template'))
+
+    def test_optional_path_parameter_is_red(self):
+        problems = lint(lambda s: s['components']['parameters']['AccountId'].update(required=False))
+        self.assertTrue(has(problems, 'path parameters are required'), problems)
+
+    def test_cookie_parameter_is_red(self):
+        problems = lint(lambda s: s['components']['parameters']['PageToken'].update({'in': 'cookie'}))
+        self.assertTrue(has(problems, 'unsupported parameter location'), problems)
+
+    def test_request_body_rules_are_red(self):
+        op = lambda s: s['paths']['/v1/actions']['post']  # noqa: E731
+        self.assertTrue(has(lint(lambda s: op(s)['requestBody'].update(required=False)), 'must be required'))
+        self.assertTrue(has(lint(lambda s: op(s)['requestBody']['content']['application/json'].update(
+            schema={'$ref': '#/components/schemas/ErrorCode'})), 'must be an object'))
+        self.assertTrue(has(lint(lambda s: op(s)['requestBody'].update(content={'text/plain': {}})),
+                            'application/json'))
+        def on_get(s):
+            s['paths']['/v1/me']['get']['requestBody'] = copy.deepcopy(op(s)['requestBody'])
+        self.assertTrue(has(lint(on_get), 'only on POST/PUT/PATCH'))
+
+    def test_rust_request_builders_encode_path_query_and_body(self):
+        rust = openapi_gen.render_rust(SPEC)
+        self.assertIn('pub fn get_account_changes_request(\n    account_id: &str,\n    cursor: &str,\n'
+                      '    limit: Option<i64>,', rust)
+        self.assertIn('encode_component(account_id)', rust)
+        self.assertIn('pub fn create_action_request(', rust)
+        self.assertIn('body: &MailActionRequest', rust)
+
+    def test_ts_methods_take_path_query_and_body(self):
+        ts = openapi_gen.render_ts(SPEC)
+        self.assertIn('`/v1/accounts/${encodeURIComponent(opts.accountId)}/changes` + '
+                      "query([['cursor', opts.cursor], ['limit', opts.limit]])", ts)
+        self.assertIn('  body: MailActionRequest;', ts)
+        self.assertIn("call<Operation>(options, 'POST', `/v1/actions`, headers, true, opts.signal, opts.body)", ts)
+
 
 class Generation(unittest.TestCase):
     def test_committed_clients_match_fresh_generation(self):
@@ -157,7 +222,7 @@ class Generation(unittest.TestCase):
                                            ('createThing', '/v1/things', 'things:write', 'false')]:
             entry = (f'id: "{op_id}",', f'path: "{path}",', f'scope: "{scope}",', f'public: {public},')
             self.assertTrue(all(e in table for e in entry), f'{op_id} missing from OPERATIONS')
-        self.assertEqual(table.count('OperationSpec {'), 3)
+        self.assertEqual(table.count('OperationSpec {'), len(list(openapi_gen.operations(SPEC))) + 1)
 
     def test_outputs_carry_do_not_edit_header(self):
         for text in openapi_gen.generate(SPEC).values():

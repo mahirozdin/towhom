@@ -18,6 +18,7 @@ members = [
     "crates/agent-api",
     "crates/tenancy",
     "crates/billing",
+    "crates/service",
     "crates/server-api",
     "crates/storage",
     "crates/auth",

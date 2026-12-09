@@ -1,6 +1,6 @@
 # Sync and message operations
 
-> Last updated: 2026-12-09 — P5.11
+> Last updated: 2026-12-09 — P5.13
 > Source: blueprint §8.1–§8.6 · Owner of: the two sync planes, initial and delta sync, jobs/idempotency, offline commands and conflicts, sending/scheduled send/snooze, local cache/search/threading/attachments
 
 Related decisions: [ADR-0006 canonical IDs, threading, draft and sync protocol](../adr/0006-canonical-ids-threading-sync-protocol.md) ·
@@ -89,7 +89,12 @@ Implementation (P5.11): sequence allocation, dedupe and pages are [Change feed](
 - **Reconnect cursor:** the client subscribes with the cursor of the last page it applied. If the head is already ahead, `changed` comes at once, so a commit made while the client was offline is never missed. A position below the pruned floor or beyond the head gets `reset_required`.
 - **Access:** an active membership (`tenancy::authz::authorize`) plus a live grant on the account (member or team, not revoked, not expired), re-checked before every `changed`. A revoked grant ends the subscription with `not_found`.
 - **Wake-up:** `events::live::listen` forwards the commit-time `NOTIFY` to the process hub, keyed by organization and account. Per subscription the session remembers the highest invalidated position, so duplicate, stale or burst notifications produce one `changed`. Waits are cancellation-safe.
-- The HTTP framework's WebSocket upgrade implements `LiveTransport` and is mounted with the API core (TODO P5.13).
+- **Transport (P5.13):** the axum WebSocket upgrade in [`server-api::http`](../../backend/crates/server-api/src/http.rs) implements `LiveTransport`; the bearer token and organization are checked before the upgrade ([REST implementation](../api/rest.md#implementation-p513)).
+
+### Snapshot and actions (P5.13)
+
+- `GET /v1/accounts/{id}/snapshot` reads the change-feed head before the first page; every page returns that cursor, so the client continues with `/changes` from the watermark and misses nothing committed while it paged.
+- `POST /v1/actions` (set_read, set_flagged, archive, move, trash) records the desired state in `operation_dedupe` and enqueues a `mail.action` job in the interactive lane in the same transaction; `GET /v1/operations/{id}` reports `accepted`, `reconciled` or `failed`. The provider apply runs in the sync worker (P7/P8).
 
 ### Reconciliation
 

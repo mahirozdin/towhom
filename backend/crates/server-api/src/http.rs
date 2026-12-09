@@ -1,0 +1,597 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! The REST transport (P5.13; blueprint §13.2, ADR-0011, I-03, I-06, I-09, I-11, I-16).
+//!
+//! [`router`] maps every operation of `contracts/openapi.yaml` (and `WS /v1/live`) onto one call of the shared
+//! service layer ([`service::Service`]); handlers only translate HTTP ⇄ typed values (generated wire types, I-16)
+//! and hold no data, mail or authorization logic of their own (I-11, `arch:check` ARCH-FACADE).
+//!
+//! * **Request ID** — a valid `X-Request-Id` (`[A-Za-z0-9._-]{1,128}`) is echoed, otherwise one is generated; every
+//!   response carries it and every error body names it.
+//! * **Authentication** — `Authorization: Bearer <access token>` (401 `unauthorized` otherwise). The request's
+//!   organization is `X-Organization-Id` (absent = the caller's personal organization); a malformed one is 404
+//!   like an unknown one. A malformed path ID is 404 too: nothing distinguishes it from an unknown resource.
+//! * **Errors** — the typed JSON error `{"error": {code, message, retryable, request_id}}` with the status of its
+//!   code; 429 carries `Retry-After`. Messages are static and content-free. Unknown paths are a typed 404.
+//! * **`WS /v1/live`** — the bearer token comes in the `Authorization` header or, from browsers (which cannot set
+//!   headers on a WebSocket), as the subprotocol `towhom.bearer.<token>` next to `towhom.v1`; the organization in
+//!   `X-Organization-Id` or the query parameter `organization_id`. Authentication, organization and membership
+//!   are checked before the upgrade; the session protocol is `events::live`. Tokens are never put in a URL.
+//! * **Nothing is logged** here: no path, header, query or body (I-06, I-15).
+
+use std::sync::Arc;
+
+use axum::Json;
+use axum::Router;
+use axum::extract::rejection::{JsonRejection, QueryRejection};
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use domain::error::ApiErrorCode;
+use domain::id::{FolderId, MailboxAccountId, MessageId, OperationId, OrganizationId};
+use serde::Deserialize;
+use service::actions::{ActionKind, ActionRequest};
+use service::{Caller, Service, ServiceError};
+
+use crate::generated as wire;
+
+/// Largest request body accepted (bytes).
+pub const MAX_BODY: usize = 64 * 1024;
+/// Largest WebSocket message accepted (bytes; the session refuses frames above `events::live::MAX_FRAME`).
+pub const MAX_WS_MESSAGE: usize = 16 * 1024;
+/// WebSocket subprotocol of the live channel.
+pub const LIVE_PROTOCOL: &str = "towhom.v1";
+/// Prefix of the subprotocol that carries the bearer token from browsers.
+pub const BEARER_PROTOCOL_PREFIX: &str = "towhom.bearer.";
+
+/// What `GET /v1/capabilities` reports (instance configuration; never tenant data).
+#[derive(Clone, Debug, PartialEq)]
+pub struct InstanceConfig {
+    /// Display name shown during the handshake.
+    pub name: String,
+    /// True only for the official ToWhom cloud (I-12).
+    pub official: bool,
+    /// Feature flags offered.
+    pub features: Vec<String>,
+    /// The backend sends Web Push with its own VAPID key.
+    pub web_push: bool,
+    /// Mobile push path (ADR-0013).
+    pub mobile_push: wire::MobilePushMode,
+    /// Provider mode reported by `GET /health` (e.g. `fake`).
+    pub provider_mode: String,
+}
+
+impl Default for InstanceConfig {
+    /// A self-hosted instance without push paths configured: not official, no features, no push.
+    fn default() -> Self {
+        InstanceConfig {
+            name: "ToWhom".to_owned(),
+            official: false,
+            features: Vec::new(),
+            web_push: false,
+            mobile_push: wire::MobilePushMode::None,
+            provider_mode: "fake".to_owned(),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct AppState {
+    service: Service,
+    instance: Arc<InstanceConfig>,
+}
+
+/// The request ID of one request (echoed or generated).
+#[derive(Clone, Debug)]
+struct RequestId(String);
+
+fn valid_request_id(v: &str) -> bool {
+    (1..=128).contains(&v.len())
+        && v.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+fn generated_request_id() -> String {
+    let n = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let c = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("req_{n:x}_{c:x}")
+}
+
+async fn request_id(mut req: Request, next: Next) -> Response {
+    let id = req
+        .headers()
+        .get(wire::headers::REQUEST_ID)
+        .and_then(|v| v.to_str().ok())
+        .filter(|v| valid_request_id(v))
+        .map(str::to_owned)
+        .unwrap_or_else(generated_request_id);
+    req.extensions_mut().insert(RequestId(id.clone()));
+    let mut res = next.run(req).await;
+    if let Ok(v) = HeaderValue::from_str(&id) {
+        res.headers_mut()
+            .insert(HeaderName::from_static("x-request-id"), v);
+    }
+    res.headers_mut().insert(
+        axum::http::header::CACHE_CONTROL,
+        HeaderValue::from_static("no-store"),
+    );
+    res
+}
+
+/// A typed error response.
+struct ApiError {
+    error: ServiceError,
+    request_id: String,
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let code = self.error.code();
+        let status =
+            StatusCode::from_u16(code.http_status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+        let body = wire::Error {
+            error: wire::ErrorBody {
+                code: wire_code(code),
+                message: self.error.message().to_owned(),
+                retryable: self.error.retryable(),
+                request_id: self.request_id,
+            },
+        };
+        let mut res = (status, Json(body)).into_response();
+        if let ServiceError::RateLimited { retry_after_s } = self.error
+            && let Ok(v) = HeaderValue::from_str(&retry_after_s.to_string())
+        {
+            res.headers_mut().insert(axum::http::header::RETRY_AFTER, v);
+        }
+        res
+    }
+}
+
+fn wire_code(code: ApiErrorCode) -> wire::ErrorCode {
+    match code {
+        ApiErrorCode::BadRequest => wire::ErrorCode::BadRequest,
+        ApiErrorCode::Unauthorized => wire::ErrorCode::Unauthorized,
+        ApiErrorCode::ScopeRequired => wire::ErrorCode::ScopeRequired,
+        ApiErrorCode::NotFound => wire::ErrorCode::NotFound,
+        ApiErrorCode::Conflict => wire::ErrorCode::Conflict,
+        ApiErrorCode::CursorExpired => wire::ErrorCode::CursorExpired,
+        ApiErrorCode::InvalidPolicy => wire::ErrorCode::InvalidPolicy,
+        ApiErrorCode::RateLimited => wire::ErrorCode::RateLimited,
+        ApiErrorCode::Internal => wire::ErrorCode::Internal,
+        ApiErrorCode::ProviderUnavailable => wire::ErrorCode::ProviderUnavailable,
+    }
+}
+
+type Reply<T> = Result<T, ApiError>;
+
+fn fail(rid: &RequestId, error: ServiceError) -> ApiError {
+    ApiError {
+        error,
+        request_id: rid.0.clone(),
+    }
+}
+
+/// A database string as a generated wire enum (the stored CHECK sets equal the contract enums).
+fn wire_enum<T: serde::de::DeserializeOwned>(value: &str) -> Result<T, ServiceError> {
+    serde_json::from_value(serde_json::Value::String(value.to_owned()))
+        .map_err(|_| ServiceError::Internal("unmapped_enum"))
+}
+
+fn bearer(headers: &HeaderMap) -> Option<String> {
+    let v = headers
+        .get(axum::http::header::AUTHORIZATION)?
+        .to_str()
+        .ok()?;
+    let (scheme, token) = v.split_once(' ')?;
+    (scheme.eq_ignore_ascii_case("bearer") && !token.trim().is_empty())
+        .then(|| token.trim().to_owned())
+}
+
+/// Authenticates the request and resolves its organization.
+async fn caller(
+    state: &AppState,
+    headers: &HeaderMap,
+    token: Option<String>,
+    organization: Option<&str>,
+) -> Result<Caller, ServiceError> {
+    let token = token
+        .or_else(|| bearer(headers))
+        .ok_or(ServiceError::Unauthorized)?;
+    let user = state.service.authenticate(&token).await?;
+    let organization = organization
+        .map(str::to_owned)
+        .or_else(|| {
+            headers
+                .get(wire::headers::ORGANIZATION_ID)
+                .map(|v| v.to_str().unwrap_or("").to_owned())
+        })
+        .map(|o| {
+            o.parse::<OrganizationId>()
+                .map_err(|_| ServiceError::NotFound)
+        })
+        .transpose()?;
+    Ok(Caller { user, organization })
+}
+
+fn path_id<T: std::str::FromStr>(raw: &str) -> Result<T, ServiceError> {
+    raw.parse().map_err(|_| ServiceError::NotFound)
+}
+
+fn query_limit(raw: Option<&str>) -> Result<Option<i64>, ServiceError> {
+    raw.map(|v| {
+        v.parse::<i64>()
+            .map_err(|_| ServiceError::BadRequest("limit must be an integer"))
+    })
+    .transpose()
+}
+
+async fn health(State(state): State<AppState>) -> Json<wire::Health> {
+    Json(wire::Health {
+        status: wire::HealthStatus::Ok,
+        provider: state.instance.provider_mode.clone(),
+    })
+}
+
+async fn capabilities(State(state): State<AppState>) -> Json<wire::Capabilities> {
+    let i = &state.instance;
+    Json(wire::Capabilities {
+        instance: wire::InstanceIdentity {
+            name: i.name.clone(),
+            official: i.official,
+        },
+        api: wire::ApiVersions {
+            current: wire::API_VERSION.to_owned(),
+            supported: vec![
+                wire::API_VERSION
+                    .rsplit_once('.')
+                    .map_or(wire::API_VERSION, |(minor, _)| minor)
+                    .to_owned(),
+            ],
+        },
+        features: i.features.clone(),
+        push: wire::PushSupport {
+            web_push: i.web_push,
+            mobile: i.mobile_push,
+        },
+    })
+}
+
+async fn me(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+) -> Reply<Json<wire::Me>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let me = state.service.me(&c).await?;
+        Ok::<_, ServiceError>(wire::Me {
+            user_id: me.user.to_string(),
+            locale: me.locale,
+            organization_id: me.organization.to_string(),
+            organizations: me
+                .organizations
+                .into_iter()
+                .map(|m| {
+                    Ok(wire::OrganizationMembership {
+                        organization_id: m.organization.to_string(),
+                        kind: wire_enum(m.kind.as_str())?,
+                        name: m.name,
+                        role: wire_enum(m.role.as_str())?,
+                    })
+                })
+                .collect::<Result<_, ServiceError>>()?,
+        })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+#[derive(Deserialize)]
+struct SnapshotQuery {
+    page_token: Option<String>,
+    limit: Option<String>,
+}
+
+async fn snapshot(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path(account): Path<String>,
+    query: Result<Query<SnapshotQuery>, QueryRejection>,
+) -> Reply<Json<wire::Snapshot>> {
+    let run = async {
+        let Query(q) = query.map_err(|_| ServiceError::BadRequest("malformed query"))?;
+        let c = caller(&state, &headers, None, None).await?;
+        let account: MailboxAccountId = path_id(&account)?;
+        let limit = query_limit(q.limit.as_deref())?;
+        let s = state
+            .service
+            .snapshot(&c, account, q.page_token.as_deref(), limit)
+            .await?;
+        Ok::<_, ServiceError>(wire::Snapshot {
+            account: wire::AccountSummary {
+                account_id: s.account.account.to_string(),
+                kind: wire_enum(&s.account.kind)?,
+                protocol: wire_enum(&s.account.protocol)?,
+                provider_preset: s.account.provider_preset,
+                connection_state: wire_enum(&s.account.connection_state)?,
+                revision: s.account.revision,
+            },
+            folders: s
+                .folders
+                .into_iter()
+                .map(|f| {
+                    Ok(wire::FolderMeta {
+                        folder_id: f.folder.to_string(),
+                        name: f.name,
+                        role: f.role.as_deref().map(wire_enum).transpose()?,
+                        revision: f.revision,
+                    })
+                })
+                .collect::<Result<_, ServiceError>>()?,
+            messages: s
+                .messages
+                .into_iter()
+                .map(|m| wire::MessageMeta {
+                    message_id: m.message.to_string(),
+                    thread_id: m.thread.to_string(),
+                    received_at: m.received_at,
+                    flags: wire::MessageFlags {
+                        seen: m.flags.seen,
+                        flagged: m.flags.flagged,
+                        answered: m.flags.answered,
+                        draft: m.flags.draft,
+                    },
+                    size: m.size,
+                    revision: m.revision,
+                    folder_ids: m.folders.iter().map(ToString::to_string).collect(),
+                })
+                .collect(),
+            cursor: s.cursor,
+            next_page_token: s.next_page_token,
+        })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+#[derive(Deserialize)]
+struct ChangesQuery {
+    cursor: Option<String>,
+    limit: Option<String>,
+}
+
+async fn changes(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path(account): Path<String>,
+    query: Result<Query<ChangesQuery>, QueryRejection>,
+) -> Reply<Json<wire::ChangePage>> {
+    let run = async {
+        let Query(q) = query.map_err(|_| ServiceError::BadRequest("malformed query"))?;
+        let c = caller(&state, &headers, None, None).await?;
+        let account: MailboxAccountId = path_id(&account)?;
+        let cursor = q
+            .cursor
+            .filter(|c| !c.is_empty())
+            .ok_or(ServiceError::BadRequest("cursor is required"))?;
+        let limit = query_limit(q.limit.as_deref())?;
+        let page = state.service.changes(&c, account, &cursor, limit).await?;
+        Ok::<_, ServiceError>(wire::ChangePage {
+            changes: page
+                .changes
+                .into_iter()
+                .map(|ch| wire::Change {
+                    seq: ch.seq,
+                    event_id: ch.event_id.to_string(),
+                    kind: ch.kind,
+                    entity_id: ch.entity_id.to_string(),
+                    entity_revision: ch.entity_revision,
+                    fields: ch
+                        .fields
+                        .into_iter()
+                        .map(|f| wire::ChangeField {
+                            key: f.key,
+                            r#type: match f.value_type {
+                                service::sync::ValueType::Id => wire::ChangeValueType::Id,
+                                service::sync::ValueType::Count => wire::ChangeValueType::Count,
+                                service::sync::ValueType::Flag => wire::ChangeValueType::Flag,
+                                service::sync::ValueType::Code => wire::ChangeValueType::Code,
+                            },
+                            value: f.value,
+                        })
+                        .collect(),
+                })
+                .collect(),
+            next_cursor: page.next_cursor,
+            has_more: page.has_more,
+        })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+fn operation(op: service::actions::Operation, rid: &RequestId) -> wire::Operation {
+    wire::Operation {
+        operation_id: op.id.to_string(),
+        status: match op.status {
+            service::actions::OperationStatus::Accepted => wire::OperationStatus::Accepted,
+            service::actions::OperationStatus::Reconciled => wire::OperationStatus::Reconciled,
+            service::actions::OperationStatus::Failed => wire::OperationStatus::Failed,
+        },
+        provider_confirmed: op.provider_confirmed,
+        revision: op.revision,
+        request_id: rid.0.clone(),
+    }
+}
+
+fn action_request(body: wire::MailActionRequest) -> Result<ActionRequest, ServiceError> {
+    let bad = |what| ServiceError::BadRequest(what);
+    Ok(ActionRequest {
+        account: body
+            .account_id
+            .parse()
+            .map_err(|_| bad("account_id must be an ID"))?,
+        kind: match body.action {
+            wire::MailActionKind::SetRead => ActionKind::SetRead,
+            wire::MailActionKind::SetFlagged => ActionKind::SetFlagged,
+            wire::MailActionKind::Archive => ActionKind::Archive,
+            wire::MailActionKind::Move => ActionKind::Move,
+            wire::MailActionKind::Trash => ActionKind::Trash,
+        },
+        messages: body
+            .message_ids
+            .iter()
+            .map(|m| m.parse::<MessageId>())
+            .collect::<Result<_, _>>()
+            .map_err(|_| bad("message_ids must be IDs"))?,
+        value: body.value,
+        target_folder: body
+            .target_folder_id
+            .map(|f| f.parse::<FolderId>())
+            .transpose()
+            .map_err(|_| bad("target_folder_id must be an ID"))?,
+    })
+}
+
+async fn create_action(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    body: Result<Json<wire::MailActionRequest>, JsonRejection>,
+) -> Result<(StatusCode, Json<wire::Operation>), ApiError> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let key = headers
+            .get(wire::headers::IDEMPOTENCY_KEY)
+            .and_then(|v| v.to_str().ok())
+            .ok_or(ServiceError::BadRequest("Idempotency-Key is required"))?
+            .to_owned();
+        let Json(body) = body.map_err(|_| ServiceError::BadRequest("malformed JSON body"))?;
+        let req = action_request(body)?;
+        state.service.submit_action(&c, &key, &req).await
+    };
+    run.await
+        .map(|op| (StatusCode::ACCEPTED, Json(operation(op, &rid))))
+        .map_err(|e| fail(&rid, e))
+}
+
+async fn get_operation(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Reply<Json<wire::Operation>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let id: OperationId = path_id(&id)?;
+        state.service.operation(&c, id).await
+    };
+    run.await
+        .map(|op| Json(operation(op, &rid)))
+        .map_err(|e| fail(&rid, e))
+}
+
+#[derive(Deserialize)]
+struct LiveQuery {
+    organization_id: Option<String>,
+}
+
+/// The bearer token offered as a `towhom.bearer.<token>` subprotocol, if any.
+fn bearer_protocol(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get_all(axum::http::header::SEC_WEBSOCKET_PROTOCOL)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .map(str::trim)
+        .find_map(|p| p.strip_prefix(BEARER_PROTOCOL_PREFIX))
+        .filter(|t| !t.is_empty())
+        .map(str::to_owned)
+}
+
+async fn live(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    query: Result<Query<LiveQuery>, QueryRejection>,
+    upgrade: WebSocketUpgrade,
+) -> Response {
+    let run = async {
+        let Query(q) = query.map_err(|_| ServiceError::BadRequest("malformed query"))?;
+        let c = caller(
+            &state,
+            &headers,
+            bearer(&headers).or_else(|| bearer_protocol(&headers)),
+            q.organization_id.as_deref(),
+        )
+        .await?;
+        state.service.live_session(&c).await
+    };
+    match run.await {
+        Ok(session) => upgrade
+            .protocols([LIVE_PROTOCOL])
+            .max_message_size(MAX_WS_MESSAGE)
+            .on_upgrade(move |socket| events::live::serve(session, Socket(socket)))
+            .into_response(),
+        Err(e) => fail(&rid, e).into_response(),
+    }
+}
+
+/// The WebSocket as the live channel's text-frame transport.
+struct Socket(WebSocket);
+
+impl events::live::LiveTransport for Socket {
+    async fn recv(&mut self) -> Option<String> {
+        loop {
+            match self.0.recv().await? {
+                Ok(Message::Text(t)) => return Some(t.as_str().to_owned()),
+                // A binary frame is not a protocol frame: the session answers `bad_frame`.
+                Ok(Message::Binary(_)) => return Some(String::new()),
+                Ok(Message::Ping(_) | Message::Pong(_)) => continue,
+                Ok(Message::Close(_)) | Err(_) => return None,
+            }
+        }
+    }
+
+    async fn send(&mut self, text: String) -> Result<(), ()> {
+        self.0
+            .send(Message::Text(text.into()))
+            .await
+            .map_err(|_| ())
+    }
+}
+
+async fn not_found(axum::Extension(rid): axum::Extension<RequestId>) -> ApiError {
+    fail(&rid, ServiceError::NotFound)
+}
+
+/// The REST router of one API process over `service`.
+pub fn router(service: Service, instance: InstanceConfig) -> Router {
+    let state = AppState {
+        service,
+        instance: Arc::new(instance),
+    };
+    Router::new()
+        .route("/health", get(health))
+        .route("/v1/capabilities", get(capabilities))
+        .route("/v1/me", get(me))
+        .route("/v1/accounts/{account_id}/snapshot", get(snapshot))
+        .route("/v1/accounts/{account_id}/changes", get(changes))
+        .route("/v1/actions", post(create_action))
+        .route("/v1/operations/{operation_id}", get(get_operation))
+        .route("/v1/live", get(live))
+        .fallback(not_found)
+        .layer(DefaultBodyLimit::max(MAX_BODY))
+        .layer(middleware::from_fn(request_id))
+        .with_state(state)
+}
+
+/// Serves `router` on `listener` until the process ends.
+pub async fn serve(listener: tokio::net::TcpListener, router: Router) -> std::io::Result<()> {
+    axum::serve(listener, router).await
+}

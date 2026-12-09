@@ -1,11 +1,11 @@
 # REST API
 
-> Last updated: 2026-12-09 — P5.11
+> Last updated: 2026-12-09 — P5.13
 > Source: blueprint §13.1–13.2 · Owner of: agent-access decisions, REST API conventions (headers, status mapping, errors) and the `/v1` endpoint map
 
 Related: [MCP server](mcp.md) · [webhooks](webhooks.md) · [automation and send safety](../architecture/automation.md) · [AI Gateway](../architecture/ai-gateway.md) · [ADR-0011 API contracts, scopes, approvals](../adr/0011-api-contracts-scopes-approvals.md)
 
-**Source of truth.** [`contracts/openapi.yaml`](../../contracts/openapi.yaml) — not this document — is the machine source of truth for every path, type and schema; TypeScript and Rust clients are generated from it and never hand-edited (**I-16**): `npm run contracts:gen` writes `apps/client/src/generated/api.ts` and `backend/crates/server-api/src/generated.rs`, `npm run contracts:check` lints the contract against the conventions below and fails on drift ([commands](../development/commands.md)). This document explains the conventions and the endpoint map. The contract holds so far (P4.06 skeleton) `GET /v1/capabilities`, `GET /health`, the error shape, the headers and the status map; every other endpoint below is an implementation contract draft, added to the contract first by the task that builds it.
+**Source of truth.** [`contracts/openapi.yaml`](../../contracts/openapi.yaml) — not this document — is the machine source of truth for every path, type and schema; TypeScript and Rust clients are generated from it and never hand-edited (**I-16**): `npm run contracts:gen` writes `apps/client/src/generated/api.ts` and `backend/crates/server-api/src/generated.rs`, `npm run contracts:check` lints the contract against the conventions below and fails on drift ([commands](../development/commands.md)). This document explains the conventions and the endpoint map. The contract holds so far `GET /v1/capabilities`, `GET /health`, the error shape, the headers and the status map (P4.06) and `GET /v1/me`, `GET /v1/accounts/{account_id}/snapshot`, `GET /v1/accounts/{account_id}/changes`, `POST /v1/actions` and `GET /v1/operations/{operation_id}` (P5.13); every other endpoint below is an implementation contract draft, added to the contract first by the task that builds it.
 
 ## Decisions — [DECISION]
 
@@ -99,6 +99,18 @@ Where each area is specified:
 - Capabilities (instance identity, push support): [deployment](../self-hosting/deployment.md) for custom server addresses.
 
 <sub>Blueprint §13.2</sub>
+
+### Implementation (P5.13)
+
+- **Layering (I-11):** [`service`](../../backend/crates/service/src/lib.rs) is the shared application service layer (authentication, authorization, grant checks, quota, data access); [`server-api::http`](../../backend/crates/server-api/src/http.rs) is the axum façade and holds no SQL. Every operation's permission is declared in `routes::ROUTES` and checked through `tenancy::authz::authorize`.
+- **Organization:** `X-Organization-Id` selects the organization; without it the caller's personal organization is used. A malformed or foreign organization ID, a malformed path ID or an account without any grant answers `404`, so nothing tells whether another tenant's object exists.
+- **Grants:** any active grant scope on the account allows reads (snapshot, changes, live); `manage` is required to modify (`POST /v1/actions`). A member with only a read grant gets `403`, a member without a grant `404`.
+- **Quota:** `billing::quota` charges organization, user and mailbox subjects all-or-nothing in fixed windows, and only after authentication, authorization and the grant check, so an outsider cannot drain a tenant's quota. Limits are **[TBD]**; the default configuration is unlimited. Exceeded → `429 rate_limited` with `Retry-After`.
+- **Idempotency:** `POST /v1/actions` requires `Idempotency-Key`; the key plus a SHA-256 digest of the normalized payload is stored in `operation_dedupe`. The same key and payload replays the original operation; the same key with a different payload is `409 conflict`. The action and its `mail.action` job are written in one transaction (outbox).
+- **Snapshot:** the change-feed head is read before the first page and every page carries that same cursor (watermark), so changes committed while paging are replayed by `/changes`. Page tokens are opaque; folders come on the first page, messages newest first without tombstones (limit default 100, max 1000; changes default 500).
+- **Live:** `WS /v1/live` takes the token in `Authorization` or as the subprotocol `towhom.bearer.<token>` (the server selects `towhom.v1`) and the organization in `X-Organization-Id` or `?organization_id=`; authentication and organization access are checked before the upgrade.
+- **Transport:** every response carries `X-Request-Id` (echoed or generated) and `Cache-Control: no-store`; request bodies are limited to 64 KiB; unknown paths answer a typed `404`.
+- `bin/api` still serves only the `/health` stub; wiring the router with the database pool, cursor keyring and live listener is TODO P5.16.
 
 ## Operation response and error shape
 

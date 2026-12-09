@@ -12,12 +12,26 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+# HTTP framework (blueprint §5.4: Rust + Axum + Tokio). MIT; no default features (no tracing: nothing about a
+# request is logged by the framework, I-06/I-15); `ws` for `WS /v1/live`.
+axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio", "ws", "matched-path"] }
+domain = { path = "../domain" }
+# `WS /v1/live` session protocol (`events::live`): frames, `LiveTransport`, `serve`.
+events = { path = "../events" }
 # Wire types of the generated client (src/generated.rs, from contracts/openapi.yaml). MIT OR Apache-2.0; exact versions pinned by Cargo.lock.
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+# The shared service layer (I-11): every handler is one call into it; no data or mail access here.
+service = { path = "../service" }
 # The one authorization implementation shared by REST and MCP (I-11): role map, explicit check, coverage.
 tenancy = { path = "../tenancy" }
+tokio = { version = "1.54.1", features = ["net", "rt"] }
 
 [dev-dependencies]
+futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
+http-body-util = "0.1.3"
+service = { path = "../service", features = ["harness"] }
 tenancy = { path = "../tenancy", features = ["harness"] }
-tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "time"] }
+tokio-tungstenite = { version = "0.29.0", default-features = false, features = ["connect"] }
+tower = { version = "0.5.3", default-features = false, features = ["util"] }

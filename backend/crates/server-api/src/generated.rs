@@ -22,6 +22,8 @@ pub mod headers {
     pub const IF_MATCH: &str = "If-Match";
     /// `Retry-After`
     pub const RETRY_AFTER: &str = "Retry-After";
+    /// `X-Organization-Id`
+    pub const ORGANIZATION_ID: &str = "X-Organization-Id";
     /// `X-Request-Id`
     pub const REQUEST_ID: &str = "X-Request-Id";
 }
@@ -240,6 +242,403 @@ pub struct Capabilities {
     pub push: PushSupport,
 }
 
+/// personal (auto-created, exactly one member) or company.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum OrganizationKind {
+    /// `personal`
+    #[serde(rename = "personal")]
+    Personal,
+    /// `company`
+    #[serde(rename = "company")]
+    Company,
+}
+
+impl OrganizationKind {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            OrganizationKind::Personal => "personal",
+            OrganizationKind::Company => "company",
+        }
+    }
+}
+
+/// The caller's organization role (ADR-0010).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum OrganizationRole {
+    /// `owner`
+    #[serde(rename = "owner")]
+    Owner,
+    /// `admin`
+    #[serde(rename = "admin")]
+    Admin,
+    /// `member`
+    #[serde(rename = "member")]
+    Member,
+}
+
+impl OrganizationRole {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            OrganizationRole::Owner => "owner",
+            OrganizationRole::Admin => "admin",
+            OrganizationRole::Member => "member",
+        }
+    }
+}
+
+/// `OrganizationMembership` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OrganizationMembership {
+    /// `organization_id`
+    pub organization_id: String,
+    /// `kind`
+    pub kind: OrganizationKind,
+    /// Display name of the organization.
+    pub name: String,
+    /// `role`
+    pub role: OrganizationRole,
+}
+
+/// `Me` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Me {
+    /// `user_id`
+    pub user_id: String,
+    /// UI locale of the user.
+    pub locale: String,
+    /// The organization this request acted in.
+    pub organization_id: String,
+    /// Every organization the caller is an active member of.
+    pub organizations: Vec<OrganizationMembership>,
+}
+
+/// `AccountKind` enumeration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AccountKind {
+    /// `personal`
+    #[serde(rename = "personal")]
+    Personal,
+    /// `shared`
+    #[serde(rename = "shared")]
+    Shared,
+    /// `delegated`
+    #[serde(rename = "delegated")]
+    Delegated,
+}
+
+impl AccountKind {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            AccountKind::Personal => "personal",
+            AccountKind::Shared => "shared",
+            AccountKind::Delegated => "delegated",
+        }
+    }
+}
+
+/// `MailProtocol` enumeration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum MailProtocol {
+    /// `imap`
+    #[serde(rename = "imap")]
+    Imap,
+    /// `jmap`
+    #[serde(rename = "jmap")]
+    Jmap,
+}
+
+impl MailProtocol {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            MailProtocol::Imap => "imap",
+            MailProtocol::Jmap => "jmap",
+        }
+    }
+}
+
+/// `ConnectionState` enumeration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ConnectionState {
+    /// `pending`
+    #[serde(rename = "pending")]
+    Pending,
+    /// `connected`
+    #[serde(rename = "connected")]
+    Connected,
+    /// `degraded`
+    #[serde(rename = "degraded")]
+    Degraded,
+    /// `auth_required`
+    #[serde(rename = "auth_required")]
+    AuthRequired,
+    /// `disabled`
+    #[serde(rename = "disabled")]
+    Disabled,
+}
+
+impl ConnectionState {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            ConnectionState::Pending => "pending",
+            ConnectionState::Connected => "connected",
+            ConnectionState::Degraded => "degraded",
+            ConnectionState::AuthRequired => "auth_required",
+            ConnectionState::Disabled => "disabled",
+        }
+    }
+}
+
+/// `AccountSummary` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AccountSummary {
+    /// `account_id`
+    pub account_id: String,
+    /// `kind`
+    pub kind: AccountKind,
+    /// `protocol`
+    pub protocol: MailProtocol,
+    /// `provider_preset`
+    pub provider_preset: String,
+    /// `connection_state`
+    pub connection_state: ConnectionState,
+    /// `revision`
+    pub revision: i64,
+}
+
+/// `FolderRole` enumeration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum FolderRole {
+    /// `inbox`
+    #[serde(rename = "inbox")]
+    Inbox,
+    /// `sent`
+    #[serde(rename = "sent")]
+    Sent,
+    /// `drafts`
+    #[serde(rename = "drafts")]
+    Drafts,
+    /// `trash`
+    #[serde(rename = "trash")]
+    Trash,
+    /// `junk`
+    #[serde(rename = "junk")]
+    Junk,
+    /// `archive`
+    #[serde(rename = "archive")]
+    Archive,
+    /// `all`
+    #[serde(rename = "all")]
+    All,
+    /// `flagged`
+    #[serde(rename = "flagged")]
+    Flagged,
+    /// `important`
+    #[serde(rename = "important")]
+    Important,
+}
+
+impl FolderRole {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            FolderRole::Inbox => "inbox",
+            FolderRole::Sent => "sent",
+            FolderRole::Drafts => "drafts",
+            FolderRole::Trash => "trash",
+            FolderRole::Junk => "junk",
+            FolderRole::Archive => "archive",
+            FolderRole::All => "all",
+            FolderRole::Flagged => "flagged",
+            FolderRole::Important => "important",
+        }
+    }
+}
+
+/// `FolderMeta` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FolderMeta {
+    /// `folder_id`
+    pub folder_id: String,
+    /// Provider folder name.
+    pub name: String,
+    /// `role`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<FolderRole>,
+    /// `revision`
+    pub revision: i64,
+}
+
+/// `MessageFlags` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MessageFlags {
+    /// `seen`
+    pub seen: bool,
+    /// `flagged`
+    pub flagged: bool,
+    /// `answered`
+    pub answered: bool,
+    /// `draft`
+    pub draft: bool,
+}
+
+/// Metadata of one message: IDs, time, flags, size and locations. Never a body, snippet, subject or address (I-06).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MessageMeta {
+    /// `message_id`
+    pub message_id: String,
+    /// `thread_id`
+    pub thread_id: String,
+    /// RFC 3339 UTC.
+    pub received_at: String,
+    /// `flags`
+    pub flags: MessageFlags,
+    /// `size`
+    pub size: i64,
+    /// `revision`
+    pub revision: i64,
+    /// `folder_ids`
+    pub folder_ids: Vec<String>,
+}
+
+/// `Snapshot` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Snapshot {
+    /// `account`
+    pub account: AccountSummary,
+    /// Live folders of the account on the first page; empty on later pages.
+    pub folders: Vec<FolderMeta>,
+    /// Live messages, newest first.
+    pub messages: Vec<MessageMeta>,
+    /// Change-feed cursor taken before the first page; follow /changes from it after the last page.
+    pub cursor: String,
+    /// Token of the next page; absent on the last page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_page_token: Option<String>,
+}
+
+/// `ChangeValueType` enumeration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ChangeValueType {
+    /// `id`
+    #[serde(rename = "id")]
+    Id,
+    /// `count`
+    #[serde(rename = "count")]
+    Count,
+    /// `flag`
+    #[serde(rename = "flag")]
+    Flag,
+    /// `code`
+    #[serde(rename = "code")]
+    Code,
+}
+
+impl ChangeValueType {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            ChangeValueType::Id => "id",
+            ChangeValueType::Count => "count",
+            ChangeValueType::Flag => "flag",
+            ChangeValueType::Code => "code",
+        }
+    }
+}
+
+/// One allowlisted field of a change payload (IDs, counts, flags, static codes; never content).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChangeField {
+    /// `key`
+    pub key: String,
+    /// `type`
+    pub r#type: ChangeValueType,
+    /// The value as text (a UUID, a decimal count, true/false or a code).
+    pub value: String,
+}
+
+/// `Change` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Change {
+    /// Position in the account's feed; gaps are allowed.
+    pub seq: i64,
+    /// Stable event ID; clients ignore duplicates.
+    pub event_id: String,
+    /// Kind code, e.g. message.created, message.flags, folder.deleted.
+    pub kind: String,
+    /// `entity_id`
+    pub entity_id: String,
+    /// `entity_revision`
+    pub entity_revision: i64,
+    /// `fields`
+    pub fields: Vec<ChangeField>,
+}
+
+/// `ChangePage` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChangePage {
+    /// `changes`
+    pub changes: Vec<Change>,
+    /// Cursor to continue from (also for WS /v1/live subscribe).
+    pub next_cursor: String,
+    /// `has_more`
+    pub has_more: bool,
+}
+
+/// Desired-state action: set_read and set_flagged take `value`; move takes `target_folder_id`; archive and trash take neither.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum MailActionKind {
+    /// `set_read`
+    #[serde(rename = "set_read")]
+    SetRead,
+    /// `set_flagged`
+    #[serde(rename = "set_flagged")]
+    SetFlagged,
+    /// `archive`
+    #[serde(rename = "archive")]
+    Archive,
+    /// `move`
+    #[serde(rename = "move")]
+    Move,
+    /// `trash`
+    #[serde(rename = "trash")]
+    Trash,
+}
+
+impl MailActionKind {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            MailActionKind::SetRead => "set_read",
+            MailActionKind::SetFlagged => "set_flagged",
+            MailActionKind::Archive => "archive",
+            MailActionKind::Move => "move",
+            MailActionKind::Trash => "trash",
+        }
+    }
+}
+
+/// `MailActionRequest` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MailActionRequest {
+    /// `account_id`
+    pub account_id: String,
+    /// `action`
+    pub action: MailActionKind,
+    /// 1–100 distinct message IDs of the account.
+    pub message_ids: Vec<String>,
+    /// Desired flag state for set_read / set_flagged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<bool>,
+    /// Destination folder for move.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_folder_id: Option<String>,
+}
+
 /// `HealthStatus` enumeration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum HealthStatus {
@@ -282,8 +681,34 @@ pub struct Request {
     pub path: String,
     /// Headers to send (name, value).
     pub headers: Vec<(&'static str, String)>,
+    /// JSON request body (send with `Content-Type: application/json`), if the operation has one.
+    pub body: Option<String>,
     /// Whether the bearer product token must be attached.
     pub authenticated: bool,
+}
+
+/// Percent-encodes one path segment or query component (RFC 3986 unreserved characters stay).
+pub fn encode_component(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for b in value.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+fn query_string(params: &[(&'static str, String)]) -> String {
+    if params.is_empty() {
+        return String::new();
+    }
+    let parts: Vec<String> = params
+        .iter()
+        .map(|(k, v)| format!("{}={}", encode_component(k), encode_component(v)))
+        .collect();
+    format!("?{}", parts.join("&"))
 }
 
 impl Request {
@@ -388,6 +813,41 @@ pub const OPERATIONS: &[OperationSpec] = &[
         scope: "public",
         public: true,
     },
+    OperationSpec {
+        id: "getMe",
+        method: "GET",
+        path: "/v1/me",
+        scope: "profile:read",
+        public: false,
+    },
+    OperationSpec {
+        id: "getAccountSnapshot",
+        method: "GET",
+        path: "/v1/accounts/{account_id}/snapshot",
+        scope: "sync:read",
+        public: false,
+    },
+    OperationSpec {
+        id: "getAccountChanges",
+        method: "GET",
+        path: "/v1/accounts/{account_id}/changes",
+        scope: "sync:read",
+        public: false,
+    },
+    OperationSpec {
+        id: "createAction",
+        method: "POST",
+        path: "/v1/actions",
+        scope: "mail:modify",
+        public: false,
+    },
+    OperationSpec {
+        id: "getOperation",
+        method: "GET",
+        path: "/v1/operations/{operation_id}",
+        scope: "operation:read",
+        public: false,
+    },
 ];
 
 /// Process liveness. `GET /health` · scope `public`.
@@ -400,6 +860,7 @@ pub fn get_health_request(request_id: Option<&str>) -> Request {
         method: "GET",
         path: "/health".to_string(),
         headers: hdrs,
+        body: None,
         authenticated: false,
     }
 }
@@ -419,11 +880,168 @@ pub fn get_capabilities_request(request_id: Option<&str>) -> Request {
         method: "GET",
         path: "/v1/capabilities".to_string(),
         headers: hdrs,
+        body: None,
         authenticated: false,
     }
 }
 
 /// Decodes the response of [`get_capabilities_request`].
 pub fn get_capabilities_decode(response: &Response<'_>) -> Result<Capabilities, ClientError> {
+    decode(response)
+}
+
+/// The signed-in user and their organizations. `GET /v1/me` · scope `profile:read`.
+pub fn get_me_request(request_id: Option<&str>, organization_id: Option<&str>) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "GET",
+        path: "/v1/me".to_string(),
+        headers: hdrs,
+        body: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`get_me_request`].
+pub fn get_me_decode(response: &Response<'_>) -> Result<Me, ClientError> {
+    decode(response)
+}
+
+/// Initial or resync metadata of one mailbox account. `GET /v1/accounts/{account_id}/snapshot` · scope `sync:read`.
+pub fn get_account_snapshot_request(
+    account_id: &str,
+    page_token: Option<&str>,
+    limit: Option<i64>,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    let mut q: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = page_token {
+        q.push(("page_token", v.to_string()));
+    }
+    if let Some(v) = limit {
+        q.push(("limit", v.to_string()));
+    }
+    Request {
+        method: "GET",
+        path: format!(
+            "/v1/accounts/{}/snapshot{}",
+            encode_component(account_id),
+            query_string(&q)
+        ),
+        headers: hdrs,
+        body: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`get_account_snapshot_request`].
+pub fn get_account_snapshot_decode(response: &Response<'_>) -> Result<Snapshot, ClientError> {
+    decode(response)
+}
+
+/// Changes of one mailbox account after a cursor. `GET /v1/accounts/{account_id}/changes` · scope `sync:read`.
+pub fn get_account_changes_request(
+    account_id: &str,
+    cursor: &str,
+    limit: Option<i64>,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    let mut q: Vec<(&'static str, String)> = vec![("cursor", cursor.to_string())];
+    if let Some(v) = limit {
+        q.push(("limit", v.to_string()));
+    }
+    Request {
+        method: "GET",
+        path: format!(
+            "/v1/accounts/{}/changes{}",
+            encode_component(account_id),
+            query_string(&q)
+        ),
+        headers: hdrs,
+        body: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`get_account_changes_request`].
+pub fn get_account_changes_decode(response: &Response<'_>) -> Result<ChangePage, ClientError> {
+    decode(response)
+}
+
+/// Idempotent mailbox action (read, star, archive, move, trash). `POST /v1/actions` · scope `mail:modify`.
+pub fn create_action_request(
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+    body: &MailActionRequest,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "POST",
+        path: "/v1/actions".to_string(),
+        headers: hdrs,
+        body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`create_action_request`].
+pub fn create_action_decode(response: &Response<'_>) -> Result<Operation, ClientError> {
+    decode(response)
+}
+
+/// Status of an asynchronous mutation. `GET /v1/operations/{operation_id}` · scope `operation:read`.
+pub fn get_operation_request(
+    operation_id: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "GET",
+        path: format!("/v1/operations/{}", encode_component(operation_id)),
+        headers: hdrs,
+        body: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`get_operation_request`].
+pub fn get_operation_decode(response: &Response<'_>) -> Result<Operation, ClientError> {
     decode(response)
 }

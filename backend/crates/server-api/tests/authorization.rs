@@ -6,9 +6,9 @@
 //! route declaration fails here (shown red below).
 
 use server_api::generated::OPERATIONS;
-use server_api::routes::ROUTES;
-use tenancy::authz::{self, ContractOperation};
-use tenancy::harness::check_surface;
+use server_api::routes::{LIVE, ROUTES};
+use tenancy::authz::{self, ContractOperation, ExplicitCheck};
+use tenancy::harness::{TenantFixture, check_surface};
 
 fn contract() -> Vec<ContractOperation<'static>> {
     OPERATIONS
@@ -27,6 +27,35 @@ async fn every_rest_operation_is_authorized_and_cross_tenant_safe() {
         check_surface(&contract(), ROUTES).await,
         Vec::<String>::new()
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_live_channel_is_cross_tenant_safe() {
+    // P5.13: `WS /v1/live` is not an OpenAPI operation; its declaration runs through the same negatives.
+    let fixture = TenantFixture::start().await.expect("database");
+    assert_eq!(
+        fixture
+            .cross_tenant_negatives(&ExplicitCheck, LIVE.access)
+            .await,
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn every_p5_13_operation_needs_a_member() {
+    // docs/api/rest.md endpoint map: me, snapshot, changes, actions and operations all need a token.
+    for id in [
+        "getMe",
+        "getAccountSnapshot",
+        "getAccountChanges",
+        "createAction",
+        "getOperation",
+    ] {
+        let op = OPERATIONS.iter().find(|o| o.id == id).expect(id);
+        assert!(!op.public, "{id}");
+        let declared = ROUTES.iter().find(|d| d.id == id).expect(id);
+        assert!(matches!(declared.access, authz::Access::Member(_)), "{id}");
+    }
 }
 
 #[test]

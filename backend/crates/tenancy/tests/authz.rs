@@ -47,6 +47,9 @@ fn role_map_is_the_documented_table() {
         (P::OwnDevicesManage, true, true, true),
         (P::AuditReadOwn, true, true, true),
         (P::AuditReadOrganization, true, true, false),
+        // P5.13: mailbox access is decided per account by grants; every active member may try.
+        (P::MailboxRead, true, true, true),
+        (P::MailboxModify, true, true, true),
     ];
     assert_eq!(
         table.len(),

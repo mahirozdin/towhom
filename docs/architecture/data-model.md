@@ -1,6 +1,6 @@
 # Data model and retention
 
-> Last updated: 2026-12-09 — P5.11
+> Last updated: 2026-12-09 — P5.13
 > Source: blueprint §9.1–§9.5 · Owner of: what data lives where (provider/backend/client), retention defaults, the tenancy model, the PostgreSQL logical schema and the client SQLite schema
 
 Related decisions: [ADR-0005 server-side sync, no body persistence, credential vault](../adr/0005-server-side-sync-and-credential-vault.md) ·
@@ -107,6 +107,7 @@ Role → permission map (extensible: a new permission is one enum variant and on
 | Permission | owner | admin | member |
 |---|---|---|---|
 | `organization.read`, `members.read`, `policies.read`, `devices.own`, `audit.read_own` | ✓ | ✓ | ✓ |
+| `mailbox.read`, `mailbox.modify` (P5.13; each account also needs a live grant: any scope to read, `manage` to modify) | ✓ | ✓ | ✓ |
 | `organization.manage`, `members.manage`, `teams.manage`, `policies.manage`, `identity.manage`, `mailbox_grants.manage`, `audit.read_organization` | ✓ | ✓ | — |
 | `organization.delete` (incl. ownership transfer) | ✓ | — | — |
 
@@ -151,7 +152,7 @@ Migration draft. All tenant-owned tables carry `organization_id` (invariant **I-
 | change_feed_heads | mailbox_account_id, last_seq, floor_seq; one row per account, the `change_seq` allocator |
 | jobs | id, mailbox_account_id?, type, ref_id, status, priority (lane), attempts, max_attempts, lease (owner, expiry, token), next_run, coalesce_key, cursor_hint_enc, error_code; **no body** |
 | job_dead_letters | job_id, mailbox_account_id?, type, ref_id, attempts, error_code, dead_at; IDs and codes only |
-| operation_dedupe | mailbox_account_id, key, payload_digest, state, provider_ref?, result_code; unique (account, key) |
+| operation_dedupe | mailbox_account_id, key, payload_digest, state, provider_ref?, result_code; recorded action (P5.13): action, message_ids (IDs only, 1–100), target_folder_id?, desired_value?, requested_by_membership_id; unique (account, key) |
 | scheduled_actions | id, user_id, mailbox_account_id, provider_draft_ref, expected_revision, execute_at, state |
 | snoozes / followups | user_id, message_id or thread_id, due_at, state |
 | assignments / internal_comments | thread_id, assignee or author membership_id, state / body_enc, created_at (tables exist in MVP; no UI) |
