@@ -485,11 +485,12 @@ impl TextBuf {
 // Tokenizer pre-scan: depth bound and simplified text
 // ---------------------------------------------------------------------------------------------------------------
 
-/// Elements the tokenizer reads as raw text; their content is never visible text.
+/// Elements the tokenizer reads as raw text in HTML content; their content is never visible text. `noscript` is not
+/// one: the tree builder runs with scripting off, so its content is markup and counts toward depth (P7.03 fuzz).
 fn raw_kind(name: &str) -> Option<TokenSinkResult<()>> {
     Some(match name {
         "script" => TokenSinkResult::RawData(RawKind::ScriptData),
-        "style" | "xmp" | "iframe" | "noembed" | "noframes" | "noscript" => {
+        "style" | "xmp" | "iframe" | "noembed" | "noframes" => {
             TokenSinkResult::RawData(RawKind::Rawtext)
         }
         "title" | "textarea" => TokenSinkResult::RawData(RawKind::Rcdata),
@@ -507,6 +508,18 @@ const SCAN_FLAT: &[&str] = &[
 ];
 /// How far down the open-element stack an end tag looks for its start tag (keeps the scan linear).
 const SCAN_MATCH_WINDOW: usize = 8;
+/// HTML integration points (WHATWG tree construction): inside them HTML rules, raw-text elements included, apply again.
+const SCAN_INTEGRATION: &[&str] = &[
+    "foreignobject",
+    "desc",
+    "title",
+    "mi",
+    "mo",
+    "mn",
+    "ms",
+    "mtext",
+    "annotation-xml",
+];
 
 struct Prescan {
     max_depth: usize,
@@ -514,6 +527,27 @@ struct Prescan {
     too_deep: Cell<bool>,
     skip_until: RefCell<Option<LocalName>>,
     text: RefCell<TextBuf>,
+}
+
+impl Prescan {
+    /// The nearest open `svg`/`math` is not below an HTML integration point.
+    fn in_foreign_content(&self) -> bool {
+        self.stack
+            .borrow()
+            .iter()
+            .rev()
+            .find_map(|n| {
+                let n: &str = n;
+                if n == "svg" || n == "math" {
+                    Some(true)
+                } else if is(SCAN_INTEGRATION, n) {
+                    Some(false)
+                } else {
+                    None
+                }
+            })
+            .unwrap_or(false)
+    }
 }
 
 impl TokenSink for Prescan {
@@ -533,7 +567,10 @@ impl TokenSink for Prescan {
                 let mut text = self.text.borrow_mut();
                 match tag.kind {
                     TagKind::StartTag => {
-                        if let Some(result) = raw_kind(name) {
+                        // In SVG/MathML content `<style>`, `<script>` and `<title>` hold markup, as in the tree
+                        // builder; a stale `svg`/`math` left on the approximate stack only over-counts (safe side).
+                        if let Some(result) = raw_kind(name).filter(|_| !self.in_foreign_content())
+                        {
                             *skip = Some(tag.name.clone());
                             return result;
                         }
@@ -663,7 +700,9 @@ fn escape_attr(out: &mut String, value: &str) {
             '"' => out.push_str("&quot;"),
             '<' => out.push_str("&lt;"),
             '>' => out.push_str("&gt;"),
-            c if c.is_control() => {}
+            // A space, not nothing: the CSS scrubber and URL checks saw a token break here, and dropping the
+            // character would join `ur\nl(` / `expressi\u{1a}on(` back into a fetching function (P7.03 fuzz).
+            c if c.is_control() => out.push(' '),
             c => out.push(c),
         }
     }

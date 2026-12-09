@@ -253,6 +253,25 @@ fn css_is_kept_minus_everything_that_fetches() {
     assert_eq!(out.report.remote_blocked, 3);
 }
 
+/// P7.03 fuzz finding: a control character splits `url(` / `expression(` into two CSS tokens for the scrubber;
+/// dropping it on output must not join them back into a fetching or executing function.
+#[test]
+fn control_characters_never_join_css_tokens_into_a_function() {
+    for style in [
+        "background:ur\nl(https://e.example/a)",
+        "background:u\u{1a}rl(https://e.example/a)",
+        "background:u\u{85}rl(https://e.example/a)",
+        "width:expressi\u{1a}on(alert(1))",
+        "background:-webkit-image-se\u{7}t(\"https://e.example/a\" 1x)",
+    ] {
+        let out = run(&format!("<div style=\"{style}\">x</div>"));
+        let html = out.html.unwrap().to_lowercase();
+        for f in ["url(", "expression(", "image-set("] {
+            assert!(!html.contains(f), "{style:?} became {html}");
+        }
+    }
+}
+
 #[test]
 fn unknown_and_form_elements_unwrap_keeping_text() {
     let out = run(
@@ -330,6 +349,37 @@ fn deep_nesting_opens_in_simplified_text_mode() {
     // Unclosed paragraphs and cells do not count as nesting.
     let flat = "<p>a".repeat(5000);
     assert_eq!(run(&flat).simplified, None);
+}
+
+/// P7.03 fuzz finding: the depth pre-scan must read raw-text elements as the tree builder does (scripting off, so
+/// `<noscript>` holds markup; inside SVG/MathML `<style>`/`<script>`/`<title>` hold markup too). Otherwise nesting
+/// hidden behind them skips the bound and the tree builder goes superlinear (76 KB took > 4 s).
+#[test]
+fn nesting_hidden_behind_raw_text_tags_still_hits_the_depth_bound() {
+    for (open, child) in [
+        ("<noscript>", "<div>"),
+        ("<noscript><p title=\"</noscript>\">", "<div>"),
+        ("<svg><style>", "<g>"),
+        ("<svg><title>", "<g>"),
+        ("<math><mrow><script>", "<mrow>"),
+        ("<svg><foreignObject><svg><style>", "<g>"),
+    ] {
+        let html = format!("{open}{}x", child.repeat(4000));
+        let started = Instant::now();
+        let out = run(&html);
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "{open} took {:?}",
+            started.elapsed()
+        );
+        assert_eq!(out.simplified, Some(SimplifyReason::Depth), "{open}");
+    }
+    // An HTML <style> inside a foreignObject is raw text again: tags in it are CSS text, not nesting.
+    let ok = format!(
+        "<svg><foreignObject><style>{}</style></foreignObject></svg>x",
+        "<div>".repeat(400)
+    );
+    assert_eq!(run(&ok).simplified, None);
 }
 
 #[test]

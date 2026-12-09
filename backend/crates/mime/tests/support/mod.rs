@@ -89,14 +89,32 @@ const OK_ELEMENTS: &[&str] = &[
 
 fn css_ok(css: &str) -> bool {
     let lower = css.to_lowercase();
-    !lower.contains("@import")
+    !has_at_rule(&lower, "@import")
         && !lower.contains("expression(")
-        && !lower.contains("behavior")
-        && !lower.contains("-moz-binding")
+        && !has_property(&lower, "behavior")
+        && !has_property(&lower, "-moz-binding")
         && !lower.contains("image-set(")
         && lower
             .match_indices("url(")
             .all(|(i, _)| lower[i..].starts_with("url(\"data:image/"))
+}
+
+fn ident_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '-' || c == '_' || !c.is_ascii()
+}
+
+/// `@import` as an at-rule keyword (not the prefix of a longer, unknown at-rule such as `@imports`).
+fn has_at_rule(css: &str, rule: &str) -> bool {
+    css.match_indices(rule)
+        .any(|(i, _)| !css[i + rule.len()..].starts_with(ident_char))
+}
+
+/// An identifier ending in `name` (`-ms-behavior` included) used as a property: followed by optional whitespace and
+/// `:`. The same letters inside a longer identifier (a selector such as `-moz-bindinga{…}`) bind nothing (P7.03: the
+/// plain substring check was stricter than the policy and failed on a selector).
+fn has_property(css: &str, name: &str) -> bool {
+    css.match_indices(name)
+        .any(|(i, _)| css[i + name.len()..].trim_start().starts_with(':'))
 }
 
 fn resource_ok(url: &str) -> bool {

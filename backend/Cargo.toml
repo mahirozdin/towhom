@@ -25,6 +25,8 @@ members = [
     "bin/api",
     "bin/worker",
 ]
+# cargo-fuzz targets: their own workspace, never in the backend lockfile (P7.03).
+exclude = ["crates/mime/fuzz"]
 
 [workspace.package]
 version = "0.0.0"
@@ -40,3 +42,21 @@ missing_docs = "warn"
 [workspace.lints.clippy]
 dbg_macro = "warn"
 todo = "warn"
+
+# The parsers on the MIME/HTML path are optimized in dev/test builds as well (P7.03): the fuzz smoke and property
+# tests bound wall time per case, and an unoptimized language detector alone is ~40x slower than in release,
+# which would measure the build profile instead of the algorithm. `mime` itself stays unoptimized (debug asserts).
+[profile.dev.package.whatlang]
+opt-level = 3
+[profile.dev.package.mail-parser]
+opt-level = 3
+[profile.dev.package.html5ever]
+opt-level = 3
+[profile.dev.package.markup5ever]
+opt-level = 3
+[profile.dev.package.markup5ever_rcdom]
+opt-level = 3
+[profile.dev.package.tendril]
+opt-level = 3
+[profile.dev.package.encoding_rs]
+opt-level = 3

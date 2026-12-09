@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# cargo-fuzz targets for the `mime` crate (P7.03). A separate workspace (excluded from backend/Cargo.toml) so the
+# libFuzzer dependency never enters the backend lockfile or a product build. The oracle is shared with the short
+# run in `cargo test -p mime --test fuzz_smoke` (tests/fuzz_oracle). How to run: docs/architecture/providers.md.
+[package]
+name = "mime-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+# libFuzzer bindings (MIT OR Apache-2.0 OR NCSA; bundles LLVM libFuzzer, Apache-2.0 WITH LLVM-exception).
+libfuzzer-sys = "0.4.12"
+mime = { path = ".." }
+# The oracle re-parses sanitized HTML (tests/support), as the integration tests do.
+html5ever = "0.40.1"
+markup5ever_rcdom = "0.40.1"
+
+[workspace]
+
+[[bin]]
+name = "parse"
+path = "fuzz_targets/parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sanitize"
+path = "fuzz_targets/sanitize.rs"
+test = false
+doc = false
+bench = false
