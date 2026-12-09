@@ -14,7 +14,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use decision_engine::{
-    BackendError, ClassifyRequest, CustomLabel, DecisionBackend, MAX_CUSTOM_LABELS_PER_PASS,
+    BackendError, ClassifyRequest, CustomLabel, DecisionBackend, Lane, MAX_CUSTOM_LABELS_PER_PASS,
     ModelPool, PoolConfig, ServingError, TAXONOMY_VERSION, TaskRegistry, TaskScores,
 };
 
@@ -202,6 +202,7 @@ fn request(state: &str, revision: u64, labels: Vec<CustomLabel>) -> ClassifyRequ
         state: state.to_string(),
         message_revision: revision,
         custom_labels: labels,
+        lane: Lane::NewMail,
     }
 }
 

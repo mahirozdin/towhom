@@ -9,6 +9,14 @@
 //! Failures are explicit so the caller keeps the message `pending` and visible (P9.05): a full queue is
 //! [`ServingError::Overloaded`], no ready worker is [`ServingError::Unavailable`], a crashed backend fails its batch
 //! and is reloaded (and warmed) before the worker serves again. Scores are raw and uncalibrated (P9.04).
+//!
+//! Availability and overload (P9.05, E06; ADR-0007 priority lanes): every request names a [`Lane`]. Workers take
+//! new mail first, then catch-up, then background (history backfill, custom-box rescoring), FIFO inside a lane.
+//! When the queue is full a request sheds the newest queued request of a strictly lower lane (answered
+//! [`ServingError::Overloaded`], so that message stays `pending` and is retried by its job), so new mail is never
+//! refused while background work holds the queue. A caller that cannot wait longer gets [`ServingError::Delayed`]
+//! from [`Ticket::wait_for`] and shows `pending` until the late answer commits. [`ModelPool::backlog`] reports the
+//! per-lane depth, the oldest wait and how many requests were shed or refused: delay is measured, never hidden.
 //! States and label texts are transient and never logged (I-06): `Debug` redacts them.
 //!
 //! Threads, not async: inference is CPU-bound; async callers hand a [`Ticket`] to a blocking task.
@@ -16,7 +24,7 @@
 use std::collections::VecDeque;
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -94,6 +102,31 @@ impl Default for PoolConfig {
     }
 }
 
+/// Scheduling lane (ADR-0007): higher lanes are served first and may shed lower ones under overload.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Lane {
+    /// History backfill and custom-box rescoring.
+    Background,
+    /// Catch-up after a gap (reconnect, restored account).
+    CatchUp,
+    /// Newly arrived mail: always first.
+    #[default]
+    NewMail,
+}
+
+impl Lane {
+    /// All lanes, highest priority first.
+    pub const BY_PRIORITY: [Lane; 3] = [Lane::NewMail, Lane::CatchUp, Lane::Background];
+
+    fn index(self) -> usize {
+        match self {
+            Self::NewMail => 0,
+            Self::CatchUp => 1,
+            Self::Background => 2,
+        }
+    }
+}
+
 /// One message to classify.
 #[derive(Clone)]
 pub struct ClassifyRequest {
@@ -103,6 +136,8 @@ pub struct ClassifyRequest {
     pub message_revision: u64,
     /// This user's custom box labels to score.
     pub custom_labels: Vec<CustomLabel>,
+    /// Scheduling lane.
+    pub lane: Lane,
 }
 
 impl fmt::Debug for ClassifyRequest {
@@ -111,6 +146,7 @@ impl fmt::Debug for ClassifyRequest {
             .field("state", &format_args!("<{} bytes>", self.state.len()))
             .field("message_revision", &self.message_revision)
             .field("custom_labels", &self.custom_labels)
+            .field("lane", &self.lane)
             .finish()
     }
 }
@@ -135,8 +171,10 @@ pub struct Classification {
 pub enum ServingError {
     /// No ready worker (load/warm-up failed, or every backend died).
     Unavailable(String),
-    /// The queue is full.
+    /// The queue is full (or this request was shed for a higher lane).
     Overloaded,
+    /// No answer within the caller's wait budget yet: still queued or running; the ticket can be waited again.
+    Delayed,
     /// The backend failed or crashed on this message's batch.
     Backend(String),
     /// The backend returned output that does not match the task registry.
@@ -150,6 +188,7 @@ impl fmt::Display for ServingError {
         match self {
             Self::Unavailable(r) => write!(f, "decision model unavailable: {r}"),
             Self::Overloaded => f.write_str("decision model overloaded"),
+            Self::Delayed => f.write_str("decision model answer delayed"),
             Self::Backend(r) => write!(f, "decision model failed: {r}"),
             Self::InvalidOutput(r) => write!(f, "decision model output rejected: {r}"),
             Self::ShuttingDown => f.write_str("decision model pool shutting down"),
@@ -175,18 +214,76 @@ impl Ticket {
     pub fn wait_timeout(&self, timeout: Duration) -> Option<Reply> {
         self.0.recv_timeout(timeout).ok()
     }
+
+    /// Blocks at most `budget`: the answer, or [`ServingError::Delayed`] while the message is still waiting (it
+    /// stays `pending` and visible; wait again or let the late answer commit).
+    pub fn wait_for(&self, budget: Duration) -> Reply {
+        match self.0.recv_timeout(budget) {
+            Ok(reply) => reply,
+            Err(RecvTimeoutError::Timeout) => Err(ServingError::Delayed),
+            Err(RecvTimeoutError::Disconnected) => Err(ServingError::ShuttingDown),
+        }
+    }
+}
+
+/// Queue depth and delay, for monitoring and for showing a visible delay (never a silent drop).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Backlog {
+    /// Queued new mail.
+    pub new_mail: usize,
+    /// Queued catch-up.
+    pub catch_up: usize,
+    /// Queued background work.
+    pub background: usize,
+    /// How long the oldest queued request has waited.
+    pub oldest_wait: Option<Duration>,
+    /// Requests shed from the queue for a higher lane since start (each answered `Overloaded`).
+    pub shed: u64,
+    /// Requests refused at submission since start (`Overloaded`).
+    pub refused: u64,
 }
 
 struct Job {
     request: ClassifyRequest,
     reply: SyncSender<Reply>,
+    queued_at: Instant,
 }
 
 #[derive(Default)]
 struct QueueState {
-    jobs: VecDeque<Job>,
+    /// One FIFO per lane, indexed by [`Lane::index`].
+    lanes: [VecDeque<Job>; 3],
     ready: usize,
     shutdown: bool,
+    shed: u64,
+    refused: u64,
+}
+
+impl QueueState {
+    fn len(&self) -> usize {
+        self.lanes.iter().map(VecDeque::len).sum()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.lanes.iter().all(VecDeque::is_empty)
+    }
+
+    /// The oldest job of the highest non-empty lane.
+    fn pop_next(&mut self) -> Option<Job> {
+        self.lanes.iter_mut().find_map(VecDeque::pop_front)
+    }
+
+    /// The newest job of the lowest lane strictly below `lane`.
+    fn shed_below(&mut self, lane: Lane) -> Option<Job> {
+        self.lanes[lane.index() + 1..]
+            .iter_mut()
+            .rev()
+            .find_map(VecDeque::pop_back)
+    }
+
+    fn drain_all(&mut self) -> Vec<Job> {
+        self.lanes.iter_mut().flat_map(|l| l.drain(..)).collect()
+    }
 }
 
 struct Shared {
@@ -206,17 +303,17 @@ impl Shared {
     /// Up to `max_batch` jobs; `None` on shutdown with an empty queue.
     fn take_batch(&self) -> Option<Vec<Job>> {
         let mut q = self.lock();
-        while q.jobs.is_empty() {
+        while q.is_empty() {
             if q.shutdown {
                 return None;
             }
             q = self.cv.wait(q).unwrap_or_else(|p| p.into_inner());
         }
         let mut batch = Vec::with_capacity(self.config.max_batch);
-        batch.extend(q.jobs.pop_front());
+        batch.extend(q.pop_next());
         let deadline = Instant::now() + self.config.max_wait;
         while batch.len() < self.config.max_batch {
-            if let Some(job) = q.jobs.pop_front() {
+            if let Some(job) = q.pop_next() {
                 batch.push(job);
                 continue;
             }
@@ -381,7 +478,7 @@ fn run_worker(
                     if q.ready == 0 {
                         let reason =
                             ServingError::Unavailable("no ready decision-model worker".into());
-                        reply_all(q.jobs.drain(..).collect(), &reason);
+                        reply_all(q.drain_all(), &reason);
                     }
                     return;
                 }
@@ -467,8 +564,9 @@ impl ModelPool {
         Ok(Self { shared, workers })
     }
 
-    /// Queues one message. Refused with [`ServingError::Overloaded`] when the queue is full and
-    /// [`ServingError::Unavailable`] when no worker is ready.
+    /// Queues one message in its lane. When the queue is full the newest queued request of a strictly lower lane
+    /// is shed (answered [`ServingError::Overloaded`]) to make room; with nothing lower to shed the request is
+    /// refused with [`ServingError::Overloaded`]. [`ServingError::Unavailable`] when no worker is ready.
     pub fn submit(&self, request: ClassifyRequest) -> Result<Ticket, ServingError> {
         let (tx, rx) = sync_channel(1);
         let mut q = self.shared.lock();
@@ -480,10 +578,24 @@ impl ModelPool {
                 "no ready decision-model worker".into(),
             ));
         }
-        if q.jobs.len() >= self.shared.config.queue_capacity {
-            return Err(ServingError::Overloaded);
+        let lane = request.lane;
+        if q.len() >= self.shared.config.queue_capacity.max(1) {
+            match q.shed_below(lane) {
+                Some(shed) => {
+                    q.shed += 1;
+                    let _ = shed.reply.send(Err(ServingError::Overloaded));
+                }
+                None => {
+                    q.refused += 1;
+                    return Err(ServingError::Overloaded);
+                }
+            }
         }
-        q.jobs.push_back(Job { request, reply: tx });
+        q.lanes[lane.index()].push_back(Job {
+            request,
+            reply: tx,
+            queued_at: Instant::now(),
+        });
         drop(q);
         self.shared.cv.notify_one();
         Ok(Ticket(rx))
@@ -506,7 +618,26 @@ impl ModelPool {
 
     /// Messages waiting for a worker.
     pub fn queued(&self) -> usize {
-        self.shared.lock().jobs.len()
+        self.shared.lock().len()
+    }
+
+    /// Per-lane depth, oldest wait and shed/refused counts.
+    pub fn backlog(&self) -> Backlog {
+        let q = self.shared.lock();
+        let now = Instant::now();
+        Backlog {
+            new_mail: q.lanes[Lane::NewMail.index()].len(),
+            catch_up: q.lanes[Lane::CatchUp.index()].len(),
+            background: q.lanes[Lane::Background.index()].len(),
+            oldest_wait: q
+                .lanes
+                .iter()
+                .filter_map(VecDeque::front)
+                .map(|j| now.saturating_duration_since(j.queued_at))
+                .max(),
+            shed: q.shed,
+            refused: q.refused,
+        }
     }
 
     /// The task set this pool serves.

@@ -18,6 +18,10 @@
 //! P9.04 adds calibration ([`Calibrator`]: per-label Platt maps and importance cut-offs from a validated
 //! [`Calibration`] record, bounded per-user shift, `pending` for unclassified mail) and the versioned commit
 //! ([`commit_classification`]: written only while message revision, model and task set still match).
+//!
+//! P9.05 adds availability and overload (E06): priority [`Lane`]s (new mail first, lower lanes shed under
+//! overload), [`Ticket::wait_for`] with a visible [`ServingError::Delayed`], [`ModelPool::backlog`], and
+//! [`Calibrator::settle`], which turns every serving outcome into a committable result — calibrated, or `pending`.
 
 mod artifact;
 mod calibration;
@@ -50,8 +54,8 @@ pub use sender_context::{
     SenderContextFacts,
 };
 pub use serving::{
-    BackendError, Classification, ClassifyRequest, DecisionBackend, ModelPool, PoolConfig,
-    ServingError, Ticket,
+    BackendError, Backlog, Classification, ClassifyRequest, DecisionBackend, Lane, ModelPool,
+    PoolConfig, ServingError, Ticket,
 };
 pub use state::{
     AccountRole, AuthFacts, AuthResult, DecisionState, HeaderFacts, Precedence, Truncation,

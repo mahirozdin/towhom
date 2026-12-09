@@ -162,6 +162,23 @@ No `DecisionBackend` binding to a real model ships yet: the interim GLiNER2 sche
   places, labels and reason codes only (I-06). Not built yet: applying user overrides (pipeline step H), the
   change-feed event for a commit, and the semantic box score cache.
 
+### Availability and overload
+
+**As built (P9.05, E06; [`serving.rs`](../../backend/crates/decision-engine/src/serving.rs)):** every
+`ClassifyRequest` names a lane (ADR-0007): `NewMail` > `CatchUp` > `Background` (history backfill, custom-box
+rescoring). Workers take the highest non-empty lane first, FIFO inside a lane. When the queue is full a request
+sheds the **newest** queued request of a strictly lower lane (that ticket answers `Overloaded`; the job retries it
+later and the message stays `pending`); with nothing lower to shed it is refused `Overloaded`. New mail is
+therefore refused only when the queue already holds nothing but new mail. `Ticket::wait_for(budget)` returns
+`Delayed` when the caller's budget runs out: the message is committed `pending` and the late answer replaces it
+(the commit lets `classified` replace `pending`, never the reverse). `ModelPool::backlog()` reports per-lane depth,
+the oldest wait and how many requests were shed or refused, for queue-age monitoring and the visible delay.
+`Calibrator::settle` turns every serving outcome into a committable result — calibrated, or `pending` for any
+error (model failed to load, every worker died, overloaded, shed, delayed, failed, invalid output); there is no
+third outcome. Acceptance: [`tests/availability.rs`](../../backend/crates/decision-engine/tests/availability.rs)
+(flood of 400 while stalled: 64 classified, every new message among them, the rest `pending` and counted; a
+concurrent flood of 2,000: exactly one outcome each).
+
 ### Output
 
 **Output example (scores illustrative, not a benchmark):**

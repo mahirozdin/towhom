@@ -549,6 +549,27 @@ impl Calibrator {
         Some(cut.clamp(b.not_important_below, 1.0))
     }
 
+    /// Settles one serving outcome into a committable result: the calibrated classification, or the visible
+    /// `pending` result for any serving error (model down, overloaded, shed, delayed, failed, invalid output).
+    /// There is no third outcome: a message is never dropped or hidden because the model did not answer (E06).
+    pub fn settle(
+        &self,
+        outcome: &Result<Classification, ServingError>,
+        active_model_version: &str,
+        message_revision: u64,
+        input: CalibrationInput,
+    ) -> CalibratedResult {
+        match outcome {
+            Ok(raw) => self.calibrate(raw, input),
+            Err(why) => CalibratedResult::pending(
+                active_model_version,
+                &self.registry,
+                message_revision,
+                why,
+            ),
+        }
+    }
+
     /// Calibrates one raw result. A record measured for another model or task set is not applied: the result is
     /// treated as uncalibrated (`needs_review`), never mapped with the wrong curve.
     pub fn calibrate(&self, raw: &Classification, input: CalibrationInput) -> CalibratedResult {
