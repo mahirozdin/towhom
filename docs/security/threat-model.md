@@ -1,6 +1,6 @@
 # Threat model and credential security
 
-> Last updated: 2026-12-08 — P2.09
+> Last updated: 2026-12-09 — P5.07
 > Source: blueprint §14.1–14.3 · Owner of: threats and their controls, the credential vault design, product-account auth and operator access
 
 ToWhom's backend holds full-mailbox credentials for every user, which makes it the highest-value security
@@ -60,3 +60,28 @@ How credentials are collected (TLS only, never logged, explained before submissi
 - Operator access is least-privilege with audited support tooling and no default human view of raw mail.
 
 <sub>Blueprint §14.3</sub>
+
+### Product login implementation
+
+Crate [`auth`](../../backend/crates/auth/src/lib.rs) (P5.07), two legs:
+
+- **Backend → identity provider** (`auth::oidc`, sans-IO): authorization-code flow opened in the system browser
+  with PKCE S256, `state` (CSRF, checked first, constant time) and `nonce`, one exact HTTPS redirect URI, RFC 9207
+  `iss` (mix-up; required when the provider advertises it), a 10-minute single-use pending login. The ID token
+  must be RS256/ES256/EdDSA from the provider's JWKS (never `none`/HMAC, no `crit`, `kid` and key type must
+  match), with exact `iss`, `aud` containing the client (`azp` = client when several audiences), `exp`/`iat`/`nbf`
+  within 60 s skew and the login's own `nonce`. The HTTPS token-endpoint call and JWKS fetch belong to the API
+  transport.
+- **Client → backend** (`auth::session`, migration `20261209000004_auth_sessions`): the backend issues a 60 s
+  one-time code bound to the client's PKCE S256 challenge and exact registered redirect URI (loopback
+  `http://127.0.0.1/<path>` matches any port, RFC 8252). A wrong verifier or redirect URI burns the code; a
+  second redemption revokes the session the first created. Access tokens live 10 min; refresh tokens rotate on
+  every use (30 days, capped by the 90-day absolute session) and a rotated refresh token presented again revokes
+  the whole session — clients serialize refreshes (single-flight). Lifetimes are operator-configurable defaults.
+- **Step-up:** high-risk actions call `require_recent_auth` (last provider authentication ≤ 5 min); a step-up login
+  sends `prompt=login&max_age=0`, needs an `auth_time` after it started and the session's own issuer + subject.
+- **Revocation:** per session, per device (every session with that installation ID) and all-but-current; a
+  revoked session's tokens fail at once. Another user's session is never visible (404).
+- **Storage:** tokens and codes are 256-bit random secrets, redacted in `Debug`, zeroized on drop and stored only
+  as SHA-256 hashes; see [Auth sessions](../architecture/data-model.md#auth-sessions) for RLS and roles.
+

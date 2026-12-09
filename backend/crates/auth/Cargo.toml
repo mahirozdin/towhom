@@ -8,5 +8,21 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[dependencies]
+base64 = "0.22.1"
+domain = { path = "../domain" }
+getrandom = "0.4.4"
+# ID-token signature verification (RS256, ES256, EdDSA). License: Apache-2.0 AND ISC.
+ring = "0.17.14"
+serde_json = "1.0.157"
+sha2 = { version = "0.11.3", default-features = false }
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "postgres"] }
+tenancy = { path = "../tenancy" }
+zeroize = "1.9.2"
+
+[dev-dependencies]
+storage = { path = "../storage", features = ["harness"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "time"] }
+
 [lints]
 workspace = true

@@ -1,6 +1,6 @@
 # Testing strategy
 
-> Last updated: 2026-12-09 — P5.06
+> Last updated: 2026-12-09 — P5.07
 > Source: blueprint §17.1 · Owner of: the test pyramid, test suites and fixtures every part of ToWhom must have
 
 End-to-end acceptance scenarios E01…E20 live in the [acceptance matrix](acceptance-matrix.md). Shared suites
@@ -141,6 +141,19 @@ regression suite on every model or preprocessing change, calibration checks.
 
 SAST, dependency and secret scanning, tenant and agent scope tests, SSRF/rebinding, webhook replay,
 credential-vault access tests (I-10), log and backup leak scans (I-06), penetration test before GA.
+
+Product login (P5.07, `cargo test -p auth`): [`auth/tests/oidc.rs`](../../backend/crates/auth/tests/oidc.rs)
+(no database) — RFC 7636 PKCE vector; CSRF (missing, forged, another login's or stale `state`); RFC 9207 mix-up;
+ID-token substitution (issuer, audience, `azp`, nonce of another login, expiry, `nbf`/`iat`, subject) and forgery
+(attacker key under the provider's `kid`, `alg: none`, HS256, algorithm confusion, unknown `kid`, `crit`, edited
+claims, encryption key); step-up freshness and identity. [`auth/tests/sessions.rs`](../../backend/crates/auth/tests/sessions.rs)
+(PostgreSQL like the database tests) — exact redirect URIs; first sign-in provisions user + personal organization
+once; code bound to PKCE and redirect URI, burned on a wrong verifier, reuse revokes the session; 10-minute access
+tokens; refresh rotation kills the old pair, reuse (also a concurrent double refresh) revokes the session; session
+lifetime caps refresh; step-up required/completed, refused for another identity or issuer; revocation per
+session, device and all-but-current, never across users; suspended users lose access; no plaintext secret in any
+row; RLS shows only the acting user's rows and `towhom_app` cannot change codes/tokens directly. Shown red once
+with the `state`, `nonce` and audience checks removed and with refresh-reuse revocation removed.
 
 <sub>Blueprint §17.1</sub>
 
