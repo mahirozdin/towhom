@@ -1,6 +1,6 @@
 # Data model and retention
 
-> Last updated: 2026-12-09 — P5.10
+> Last updated: 2026-12-09 — P5.11
 > Source: blueprint §9.1–§9.5 · Owner of: what data lives where (provider/backend/client), retention defaults, the tenancy model, the PostgreSQL logical schema and the client SQLite schema
 
 Related decisions: [ADR-0005 server-side sync, no body persistence, credential vault](../adr/0005-server-side-sync-and-credential-vault.md) ·
@@ -148,6 +148,7 @@ Migration draft. All tenant-owned tables carry `organization_id` (invariant **I-
 | semantic_box_matches | box_id, box_version, message_id, message_revision, score, model_version |
 | sync_states | mailbox_account_id, folder_scope, cursor_enc, lease_epoch, generation, last_ok |
 | change_log | mailbox_account_id, seq, event_id, kind, entity_id, revision, safe_payload; index (account, seq) |
+| change_feed_heads | mailbox_account_id, last_seq, floor_seq; one row per account, the `change_seq` allocator |
 | jobs | id, mailbox_account_id?, type, ref_id, status, priority (lane), attempts, max_attempts, lease (owner, expiry, token), next_run, coalesce_key, cursor_hint_enc, error_code; **no body** |
 | job_dead_letters | job_id, mailbox_account_id?, type, ref_id, attempts, error_code, dead_at; IDs and codes only |
 | operation_dedupe | mailbox_account_id, key, payload_digest, state, provider_ref?, result_code; unique (account, key) |
@@ -210,7 +211,7 @@ Implemented by [`backend/migrations/20261209000003_remaining_schema.up.sql`](../
 - **Content-free (I-06):** no body, MIME, snippet, prompt, response or embedding column; `internal_comments.body_enc` is a member's own comment, field-encrypted. Sync cursors and webhook URLs are `*_enc`; senders and recipients appear only as keyed hashes (`sender_hash`, `allowed_recipient_hashes`, `recipients_hash`); webhook signing secrets are `secret_ref` references.
 - **Draft-only (I-08):** `automation_policies.allowed_actions` ⊆ {`draft`, `reply_with_template`}; an approval binds `exact_payload_hash`, account and `recipients_hash`, and a decided approval names its decider.
 - **Renamed columns:** a per-row counter is always `revision`, so the entity revision in `change_log` is `entity_revision`, the model's in `model_registry` is `model_revision`; the dedupe key is `dedupe_key`, sync `last_ok` is `last_ok_at`.
-- The cross-tenant job claim path is implemented in [Jobs and outbox](#jobs-and-outbox) (P5.10); the change-sequence allocator belongs to P5.11.
+- The cross-tenant job claim path is implemented in [Jobs and outbox](#jobs-and-outbox) (P5.10); the change-sequence allocator is [Change feed](#change-feed) (P5.11).
 
 ### Auth sessions
 
@@ -232,6 +233,17 @@ Implemented by [`backend/migrations/20261209000005_jobs.up.sql`](../../backend/m
 - **Coalescing:** `coalesce_key` = `type:account:ref` (IDs only). A new hint merges into the one pending job with that key: the higher lane and the earlier due time win, a `retry` job keeps its backoff, and the newer cursor hint replaces the older one. A running job never absorbs a hint, and the next job with its key waits until it ends.
 - **Retry:** `jobs::Backoff` uses equal-jitter exponential delays (default 1 s base, 15 min cap), never shorter than the provider's `Retry-After` (clamped to 24 h). Type and error codes match `[a-z0-9_.-]{1,64}` in Rust and in SQL checks, so a job row or dead letter cannot hold free text.
 - Not yet: pruning of `done`/`cancelled` rows (retention job) and requeueing dead letters from operator tooling.
+
+### Change feed
+
+Implemented by [`backend/migrations/20261209000006_change_feed.up.sql`](../../backend/migrations/20261209000006_change_feed.up.sql) and [`storage::changes`](../../backend/crates/storage/src/changes.rs) (P5.11, [cursor and commit rules](sync.md#cursor-and-commit-rules)).
+
+- **Allocator:** `change_feed_heads` holds one row per account (`last_seq`, `floor_seq`; tenant RLS, account cascade, backfilled from existing `change_log` rows on upgrade). `changes::append` runs in the caller's tenant transaction, locks the head row until commit and writes `last_seq + 1`, so per-account sequence numbers become visible in commit order and the head never moves back (also across pruning).
+- **Dedupe:** `event_id` is unique; appending an existing event changes nothing (`Appended::Duplicate`, its position only when the row is visible to the caller).
+- **Content-free (I-06):** `kind` and payload keys are codes, payload values are IDs, counts, flags or static codes (`SafePayload`); free text is refused before SQL.
+- **Reading and pruning:** `changes::changes_after` pages after a position up to the head read with the page; `prune_through` deletes up to a position and raises `floor_seq`. A position below the floor or beyond the head is `reset_required`.
+- **Wake-up:** each append runs `pg_notify('towhom_change_feed', '<organization>:<account>:<seq>')`, delivered on commit only.
+- `towhom_app` holds `SELECT, INSERT, UPDATE` on `change_feed_heads` (no `DELETE`: the account cascade removes it). Not yet: the tombstone-retention job that calls `prune_through`.
 
 ### Field encryption and keyed lookup
 

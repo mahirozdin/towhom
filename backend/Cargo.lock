@@ -311,6 +311,20 @@ dependencies = [
 [[package]]
 name = "events"
 version = "0.0.0"
+dependencies = [
+ "base64",
+ "domain",
+ "getrandom 0.4.4",
+ "hmac",
+ "serde",
+ "serde_json",
+ "sha2",
+ "sqlx",
+ "storage",
+ "tenancy",
+ "tokio",
+ "zeroize",
+]
 
 [[package]]
 name = "find-msvc-tools"

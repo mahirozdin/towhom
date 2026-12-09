@@ -24,10 +24,15 @@
 //! P5.10: [`jobs`] is the leased job queue and transactional outbox (ADR-0007): enqueue in the caller's tenant
 //! transaction with per-account coalescing, cross-tenant claiming through the [`JOB_SCHEDULER_ROLE`] functions with
 //! fencing tokens, priority lanes, jittered backoff with `Retry-After`, and ID-only dead letters.
+//!
+//! P5.11: [`changes`] is the per-account change feed: monotonic `change_seq` handed out in commit order under the
+//! account's `change_feed_heads` row lock, event-ID dedupe, content-free payloads, pages after a position with a
+//! pruned floor (`reset_required`), and a commit-time `NOTIFY` for the live channel.
 
 use sqlx::migrate::{MigrateError, Migrator};
 use sqlx::postgres::{PgPool, PgPoolOptions};
 
+pub mod changes;
 pub mod field;
 #[cfg(feature = "harness")]
 pub mod harness;

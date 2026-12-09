@@ -234,9 +234,9 @@ P5/P6 build inside this skeleton.
 - [x] **P5.08 — Credential vault (I-10).** Envelope encryption, KMS/file KEK, single writer, own DB role, decrypt only in connection-manager; prove other decrypts fail. Kritik yol.
 - [x] **P5.09 — Log and telemetry allowlist (I-10, I-15).** Allowlisted log schema; scan logs for secrets, body, subject, sender; deliberately logged secret fails. Kritik yol.
 - [x] **P5.10 — Jobs and outbox.** §8.3 leased job states, jittered backoff, Retry-After, coalescing, priority lanes, ID-only dead letters; crash-before-ack test. Kritik yol.
-- [ ] **P5.11 — Change feed and live channel.** Monotonic `change_seq`, signed tenant-bound cursors, event dedupe, `WS /v1/live` with reconnect cursor. Kritik yol.
+- [x] **P5.11 — Change feed and live channel.** Monotonic `change_seq`, signed tenant-bound cursors, event dedupe, `WS /v1/live` with reconnect cursor. Kritik yol.
 - [ ] **P5.12 — Provider trait and fake provider.** `ProviderAdapter`, capabilities, typed errors; deterministic fake provider with scripted failures (§15.2). Kritik yol.
-- [ ] **P5.13 — API core and sync endpoints.** Shared service layer + quota; capabilities, me, snapshot, changes, idempotent `POST /v1/actions` (409), operations, health. Kritik yol.
+- [ ] **P5.13 — API core and sync endpoints.** Shared service layer + quota; capabilities, me, snapshot, changes, idempotent `POST /v1/actions` (409), operations, health; mount `WS /v1/live` (P5.11 `events::live::LiveTransport`). Kritik yol.
 - [ ] **P5.14 — No-body gates (I-06, E08).** Schema scan (no body/MIME/prompt/embedding column or backend FTS) + canary leak scan of DB, jobs, logs, traces; red once. Kritik yol.
 - [ ] **P5.15 — Audit writer.** Immutable `audit_events` (§9.3 fields, never body/prompt), append-only test; audited least-privilege operator access.
 

@@ -1,6 +1,6 @@
 # Sync and message operations
 
-> Last updated: 2026-12-09 — P5.10
+> Last updated: 2026-12-09 — P5.11
 > Source: blueprint §8.1–§8.6 · Owner of: the two sync planes, initial and delta sync, jobs/idempotency, offline commands and conflicts, sending/scheduled send/snooze, local cache/search/threading/attachments
 
 Related decisions: [ADR-0006 canonical IDs, threading, draft and sync protocol](../adr/0006-canonical-ids-threading-sync-protocol.md) ·
@@ -78,6 +78,18 @@ The `jobs` table is defined in [data-model.md](data-model.md#postgresql-logical-
 - Per-account `change_seq` is monotonic. Gaps are allowed; the client applies each returned page atomically and follows `next_cursor` (never assumes +1).
 - Cursors are opaque, signed and bound to tenant and account.
 - Duplicate event IDs are ignored.
+
+Implementation (P5.11): sequence allocation, dedupe and pages are [Change feed](data-model.md#change-feed). Cursors are [`events::cursor`](../../backend/crates/events/src/cursor.rs): base64url of version, key ID, organization, account and `change_seq`, tagged with HMAC-SHA256 under a rotating keyring (the current key signs, previous keys still verify). A cursor that is altered, truncated, under a retired key, or issued for another organization or account is refused. Every refusal answers `cursor_expired` (410, take a snapshot), so the answer never tells whether another tenant's account exists.
+
+### Live channel
+
+`WS /v1/live` ([`events::live`](../../backend/crates/events/src/live.rs), P5.11) carries invalidations only, never a change or content; the client then reads `/changes` with its own cursor.
+
+- **Frames** (JSON text): client `subscribe {account_id, cursor}`, `unsubscribe {account_id}`, `ping`. Server `subscribed`, `changed`, `reset_required`, `unsubscribed`, `pong`, `error {code}` with codes `bad_frame`, `not_found`, `cursor_expired`, `too_many_subscriptions` (64 accounts per connection) and `internal`.
+- **Reconnect cursor:** the client subscribes with the cursor of the last page it applied. If the head is already ahead, `changed` comes at once, so a commit made while the client was offline is never missed. A position below the pruned floor or beyond the head gets `reset_required`.
+- **Access:** an active membership (`tenancy::authz::authorize`) plus a live grant on the account (member or team, not revoked, not expired), re-checked before every `changed`. A revoked grant ends the subscription with `not_found`.
+- **Wake-up:** `events::live::listen` forwards the commit-time `NOTIFY` to the process hub, keyed by organization and account. Per subscription the session remembers the highest invalidated position, so duplicate, stale or burst notifications produce one `changed`. Waits are cancellation-safe.
+- The HTTP framework's WebSocket upgrade implements `LiveTransport` and is mounted with the API core (TODO P5.13).
 
 ### Reconciliation
 

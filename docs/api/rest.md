@@ -1,6 +1,6 @@
 # REST API
 
-> Last updated: 2026-12-09 — P4.06
+> Last updated: 2026-12-09 — P5.11
 > Source: blueprint §13.1–13.2 · Owner of: agent-access decisions, REST API conventions (headers, status mapping, errors) and the `/v1` endpoint map
 
 Related: [MCP server](mcp.md) · [webhooks](webhooks.md) · [automation and send safety](../architecture/automation.md) · [AI Gateway](../architecture/ai-gateway.md) · [ADR-0011 API contracts, scopes, approvals](../adr/0011-api-contracts-scopes-approvals.md)
@@ -88,7 +88,7 @@ Where each area is specified:
 
 - Tenancy, organizations, teams, memberships, mailbox grants, policies, audit: [data model](../architecture/data-model.md) and [ADR-0010](../adr/0010-tenancy-roles-policy-audit.md). Enterprise tenancy is API-only in MVP (no UI).
 - Accounts, presets, credentials/OAuth start, folders: [providers](../architecture/providers.md); credentials go to the vault (**I-10**, [threat model](../security/threat-model.md)).
-- Snapshot, changes, actions, drafts, send, operations, `WS /v1/live`: [sync and message operations](../architecture/sync.md).
+- Snapshot, changes, actions, drafts, send, operations: [sync and message operations](../architecture/sync.md); `WS /v1/live` frames and reconnect cursor: [live channel](../architecture/sync.md#live-channel).
 - Message representations and `POST /v1/context`: [AI Gateway — token-optimized representations](../architecture/ai-gateway.md).
 - Smart boxes, classification overrides, VIP, Screener: [smart boxes](../product/smart-boxes.md) and [decision engine](../architecture/decision-engine.md).
 - Approvals (`decide` is first-party only): Approval queue UX-16 in [UX](../product/ux.md); send rules in [automation](../architecture/automation.md). MVP is draft-only (**I-08**): `POST /v1/drafts/{id}/send` by an agent needs the high-risk `mail:send` scope, policy **and** per-action approval.
