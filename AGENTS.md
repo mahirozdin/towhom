@@ -1,6 +1,6 @@
 # AGENTS.md — ToWhom binding working contract
 
-> Sistem: blueprint-system v3 · Last updated: 2026-12-03 — P0.09
+> Sistem: blueprint-system v3 · Last updated: 2026-12-09 — P4.11
 
 **Product in one sentence:** ToWhom is one fast, AI-native email client for all of your accounts — open source (AGPL-3.0-only), self-hostable, and an auditable gateway for AI agents (TypeScript/React client on six surfaces, Rust backend, IMAP/SMTP + JMAP).
 
@@ -20,13 +20,13 @@ Breaking one is never a local decision: stop and write an ADR proposal instead.
 | I-02 | No model inference on the client (no embeddings, classifiers, local LLM, WASM models) | `invariants:check` INV-CLIENT-AI | [0001](docs/adr/0001-single-client-codebase.md) |
 | I-03 | The client talks only to the backend; it never connects to a mail provider | client network-layer test | [0005](docs/adr/0005-server-side-sync-and-credential-vault.md) |
 | I-04 | Providers are IMAP/SMTP and JMAP only: no Gmail REST API, no Microsoft Graph, no provider-side MCP | `invariants:check` INV-PROVIDER | [0009](docs/adr/0009-provider-presets-and-auth.md) |
-| I-05 | Classification is one small open-weights decision model on the backend: no LLM call, no hand-written rule engine in that path | test E11 | [0008](docs/adr/0008-decision-model.md) |
+| I-05 | Classification is one small open-weights decision model on the backend: no LLM call, no hand-written rule engine in that path | `arch:check` ARCH-DECISION, test E11 | [0008](docs/adr/0008-decision-model.md) |
 | I-06 | The backend never persists bodies, raw MIME, attachments, AI prompts/responses or embeddings (DB, queues, logs, backups, traces) | test E08, INV-NO-BODY-COLS | [0005](docs/adr/0005-server-side-sync-and-credential-vault.md) |
 | I-07 | Classification, virtual boxes, Screener and snooze never change provider folders, labels or flags | test E09 | [0019](docs/adr/0019-virtual-boxes-never-mutate-provider.md) |
 | I-08 | MVP is draft-only: nothing is sent, deleted or moved without a human action; agent send needs a high-risk scope and per-action approval | test E15 | [0011](docs/adr/0011-api-contracts-scopes-approvals.md) |
 | I-09 | Every tenant-owned row has `organization_id`; RLS plus explicit authorization; personal org uses the team code path | cross-tenant negative tests (E17) | [0010](docs/adr/0010-tenancy-roles-policy-audit.md) |
 | I-10 | Provider credentials and BYOK keys live only in the encrypted vault: never logged, never on the client | vault access tests | [0005](docs/adr/0005-server-side-sync-and-credential-vault.md) |
-| I-11 | UI, REST and MCP share one service layer, one authorization and one quota system; agents reach mail only through ToWhom's own MCP/REST | arch test, E16 | [0011](docs/adr/0011-api-contracts-scopes-approvals.md) |
+| I-11 | UI, REST and MCP share one service layer, one authorization and one quota system; agents reach mail only through ToWhom's own MCP/REST | `arch:check` ARCH-FACADE/ARCH-FEATURE, E16 | [0011](docs/adr/0011-api-contracts-scopes-approvals.md) |
 | I-12 | A backend account is always required; with a custom server address nothing calls official endpoints | test E03 | [0013](docs/adr/0013-self-hosted-push-relay-custom-server.md) |
 | I-13 | Open source under AGPL-3.0-only (© BUBIAPPS): unmodified AGPL text in `LICENSE`, SPDX header in every source file; permissive/weak-copyleft dependencies only (no GPL/AGPL/SSPL) unless an ADR changes it; no external contribution merged before the CLA decision | `invariants:check` INV-LICENSE, license audit | [0014](docs/adr/0014-license-cla-dependency-policy.md) |
 | I-14 | Every user-facing string is localized in English and Turkish; no hard-coded UI strings | i18n parity check | [D-02](docs/reference/decisions.md) |

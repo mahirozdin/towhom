@@ -15,6 +15,7 @@
     "blueprint:check": "python3 infra/scripts/blueprint_check.py",
     "invariants:check": "python3 infra/scripts/invariants_check.py",
     "ci:guard": "python3 infra/scripts/ci_guard.py",
+    "arch:check": "python3 infra/scripts/arch_check.py",
     "contracts:gen": "python3 infra/scripts/openapi_gen.py gen",
     "contracts:check": "python3 infra/scripts/openapi_gen.py check",
     "i18n:check": "python3 infra/scripts/i18n_check.py",

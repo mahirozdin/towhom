@@ -1,6 +1,6 @@
 # Verification
 
-> Last updated: 2026-12-09 — P4.10
+> Last updated: 2026-12-09 — P4.11
 > Source: project system ([ADR-0016](../adr/0016-project-system.md), [ADR-0018](../adr/0018-ci-self-hosted-manual-local-merge-gate.md)) · Owner of: verification layers K1–K4, the merge gate, the run test and the status of every machine-enforced gate
 
 A rule that only a document states is a wish; a gate enforces it. Every invariant in [AGENTS.md](../../AGENTS.md)
@@ -14,9 +14,9 @@ Every task still closes with a real test; what changes is **when** the expensive
 
 | Layer | When | What runs | Who | Then |
 |---|---|---|---|---|
-| **K1 — task** | End of every atomic task | `npm run verify:task -- <path>`: the narrowest test that proves the acceptance criterion (one crate's `cargo test -p`, one client test file, a spike's `npm test` for `spikes/<gate>`, a repo tool's `npm test` for `tools/<tool>`) · the cheap gate whose input changed (`*.md` → `docs:check`, `docs/blueprint/**` → `blueprint:check`, `infra/scripts/**` → `gates:test`, `.github/**` → `ci:guard`) · `invariants:check` always · critical path → the area's extra gate from its `.claude/rules/` file | Implementing agent | Checkbox + `RUNLOG.md` row + **local** commit |
+| **K1 — task** | End of every atomic task | `npm run verify:task -- <path>`: the narrowest test that proves the acceptance criterion (one crate's `cargo test -p`, one client test file, a spike's `npm test` for `spikes/<gate>`, a repo tool's `npm test` for `tools/<tool>`) · the cheap gate whose input changed (`*.md` → `docs:check`, `docs/blueprint/**` → `blueprint:check`, `infra/scripts/**` → `gates:test`, `.github/**` → `ci:guard`) · `invariants:check` and `arch:check` always · critical path → the area's extra gate from its `.claude/rules/` file | Implementing agent | Checkbox + `RUNLOG.md` row + **local** commit |
 | **Per-task check** | After K1 | Only that task's diff + acceptance criterion + invariants | Short, cheap reviewer | Fix immediately on a violation |
-| **K2 — phase end** | Once, when all tasks of the phase are done | `npm run verify:batch` (all gates incl. `contracts:check` and `i18n:check`, Rust fmt/clippy/test, client lint/typecheck/test/build) + `npm run verify:smoke` (real run) | Test agent (does not fix code) | Review → bounded fix loop → decision layer ([workflow.md](workflow.md)) |
+| **K2 — phase end** | Once, when all tasks of the phase are done | `npm run verify:batch` (all gates incl. `arch:check`, `contracts:check` and `i18n:check`, Rust fmt/clippy/test, client lint/typecheck/test/build) + `npm run verify:smoke` (real run) | Test agent (does not fix code) | Review → bounded fix loop → decision layer ([workflow.md](workflow.md)) |
 | **K3 — CI** | Only on manual dispatch (`workflow_dispatch`) or when another workflow calls it (`workflow_call`) | `.github/workflows/ci.yml` → `npm run verify:batch` on `[self-hosted, linux, towhom-ci]` | Whoever wants a clean-environment run | **Not** a merge gate; no PR/push/schedule trigger |
 | **K4 — human** | When a human is available | Real devices and accounts, visual/aesthetic judgment, store and payment flows | Human | `TODO.md` → "Manuel doğrulama kuyruğu" |
 
@@ -116,6 +116,9 @@ fail is not a check until you have seen it fail (a test runner that finds no con
 | INV-LICENSE | I-13 open source under AGPL-3.0-only: L1 root `LICENSE` is the GNU AGPL v3 text · L2 manifests declare `AGPL-3.0-only` · L3 SPDX header in every hand-written source file (generated, vendored, `spikes/**` exempt) · L4 no stale license wording in public-facing files | `invariants:check` | `test_invariants_check.py` | wired |
 | INV-SECRETS | no secrets in the repository (blueprint §18.1) | `invariants:check` | `test_invariants_check.py` | wired |
 | INV-NO-BODY-COLS | I-06 schema part: no body/MIME/attachment/prompt/embedding columns in migrations | `invariants:check` | `test_invariants_check.py` | wired (passes trivially until migrations exist) |
+| ARCH-DECISION | I-05 crate-graph part of E11: `decision-engine` never depends on `ai-gateway` (direct, through another workspace crate, renamed, dev/build/target sections) and has no LLM client crate in its closure | `arch:check` | `test_arch_check.py` · manual on the real repo: `ai-gateway` path dependency added to `decision-engine` → exit 1 (P4.11) | wired |
+| ARCH-FACADE | I-11 crate-graph part: the REST/MCP façades `server-api` and `agent-api` depend on no `provider-*`, `connection-manager`, `provider-sync`, `mime` or `storage` crate and on no database driver or mail-protocol crate; they reach mail and data only through the shared service layer (`bin/*` are composition roots) | `arch:check` | `test_arch_check.py` · manual: `storage` added to `server-api` → exit 1 (P4.11) | wired |
+| ARCH-FEATURE | I-11 client part: `apps/client/src/features/**` (tests excluded) uses no `fetch`/XHR/WebSocket/EventSource/`sendBeacon`, no IndexedDB/Web Storage/Cache Storage/OPFS, no HTTP or local-database package and no value import of `src/sync` or `src/generated` (type-only allowed); data goes through the query/state layer (`src/store`) | `arch:check` | `test_arch_check.py` · manual: planted `fetch()` in `src/features/planted.ts` → exit 1 (P4.11) | wired (passes on 0 feature files until features exist) |
 | `ci:guard` E1–E4 (+ W1 warning) | I-18 self-hosted only, no hosted labels, no foreign reusable workflow, no mobile/Apple build | `ci:guard` | `test_ci_guard.py` | wired |
 | `verify:batch` orchestration | every K2 step present; any red step (e.g. a planted lint error) fails the batch; lanes run in parallel; budget overrun reported | `verify:batch` | `test_verify.py` (stub toolchains) + `apps/client/tests/lint-gate.test.ts` (real ESLint config rejects planted `any`, unused var, rules-of-hooks) · manual: planted `any` in `apps/client/src` → `pnpm -r run lint` exit 1 (P4.04) | wired |
 | `verify:smoke` fake-gate guard | run test cannot stay `SKIP` once an app exists | `verify:smoke` | `test_smoke.py` (no app → SKIP, app without `infra/smoke/run.sh` → exit 1) | wired |
@@ -132,10 +135,10 @@ fail is not a check until you have seen it fail (a test runner that finds no con
 | Vault access tests; log allowlist scan | I-10, I-15 | pending — wired in TODO P5 (Foundation, backend core) |
 | E17 cross-tenant negative tests | I-09 | pending — wired in TODO P5 (tenancy + RLS), extended per endpoint/tool |
 | E08 privacy: schema scan + log/queue/backup leak scan, export and delete | I-06 | pending — schema part already covered by INV-NO-BODY-COLS; leak scan wired in TODO P5, full E08 in TODO P17 |
-| E11 no-LLM, no-rule classification (arch test: `decision-engine` does not depend on `ai-gateway`) | I-05 | pending — wired in TODO P9 |
+| E11 no-LLM, no-rule classification | I-05 | crate-graph part wired (ARCH-DECISION, P4.11); runtime part (no LLM call, no rule engine in the classification path) pending — wired in TODO P9 |
 | E09 virtual boxes never mutate provider state | I-07 | pending — wired in TODO P10 |
 | E15 draft-only safety | I-08 | pending — wired in TODO P14 |
-| E16 API / MCP / webhooks + shared-service-layer arch test | I-11 | pending — wired in TODO P14 |
+| E16 API / MCP / webhooks, one authorization and one quota for UI/REST/MCP | I-11 | shared-service-layer arch test wired (ARCH-FACADE, ARCH-FEATURE, P4.11); E16 behaviour tests pending — wired in TODO P14 |
 | E03 custom server address (no call to official endpoints) | I-12 | pending — wired in TODO P16 |
 
 The full E01–E20 acceptance run is the Hardening + beta phase (TODO P17). A pending check that turns out to be

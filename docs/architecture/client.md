@@ -1,6 +1,6 @@
 # Client architecture — one codebase, six surfaces
 
-> Last updated: 2026-12-08 — P1.07
+> Last updated: 2026-12-09 — P4.11
 > Source: blueprint §6.1–§6.6 · Owner of: ToWhom's single TypeScript/React client, its shells, surface matrix, client rules, local storage/offline, HTML mail rendering and notifications.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model (client SQLite schema)](data-model.md) · [threat model](../security/threat-model.md) · [performance budget](../benchmarks/performance-budget.md)
@@ -56,6 +56,10 @@ The mobile shell choice (Capacitor) and the local store on mobile web views rema
 - **No inference on the client.** No embeddings, no classifiers, no local LLM, no WASM models. (Invariant **I-02**.)
 - **No provider connections from the client.** All provider traffic goes through the backend. (Invariant **I-03**.)
 - The UI thread never parses MIME, scans the database or decodes large JSON. Database access, sync application and search run in Workers; the UI receives paged DTOs and change streams.
+- Feature code (`src/features/**`) never touches the network or a database: no `fetch`/WebSocket/IndexedDB/Web
+  Storage, no HTTP or local-database package, no value import of the sync engine (`src/sync`) or the generated API
+  client (`src/generated`, types only). It reads and writes through the query/state layer (`src/store`).
+  Enforced by `npm run arch:check` ARCH-FEATURE (I-11, P4.11).
 - `LocalStore` and `PlatformAdapter` are the only places where surface differences may exist. Feature code may not branch on platform except through capability flags exposed by these interfaces. (Invariant **I-01**.)
 - Electron: `contextIsolation` on, `sandbox` on, `nodeIntegration` off, strict IPC allowlist, no remote code, navigation locked to the app origin.
 - Capacitor: the app bundle is shipped inside the binary (no remote loading); only maintained official/community plugins; WebView navigation locked.

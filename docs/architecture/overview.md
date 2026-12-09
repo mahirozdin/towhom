@@ -1,6 +1,6 @@
 # System architecture overview
 
-> Last updated: 2026-12-08 — P1.07
+> Last updated: 2026-12-09 — P4.11
 > Source: blueprint §5.1–§5.6 · Owner of: ToWhom's core system model, the server-side sync trade-off, the system diagram, technology selection, backend module boundaries and deployment topology.
 
 Related: [client architecture](client.md) · [provider integrations](providers.md) · [sync](sync.md) · [data model](data-model.md) · [decision engine](decision-engine.md) · [AI gateway](ai-gateway.md)
@@ -124,6 +124,12 @@ Each module is a crate under `backend/crates/`. Provider dependencies are restri
 - `tenancy`: organizations, teams, memberships, roles, grants, policy evaluation.
 - `billing`: ledger, purchase events, entitlements, quotas.
 - `server-api`: auth, validation, pagination, OpenAPI.
+
+Machine-checked layering (`npm run arch:check`, P4.11): `decision-engine` never depends on `ai-gateway` or an LLM
+client crate, directly or transitively (I-05); the façades `server-api` (REST) and `agent-api` (REST/MCP) never
+depend on `provider-*`, `connection-manager`, `provider-sync`, `mime`, `storage`, a database driver or a
+mail-protocol crate — they reach mail and data only through the shared service layer (I-11). `bin/api` and
+`bin/worker` are composition roots that wire the layers and hold no request handlers of their own.
 
 <sub>Blueprint §5.5</sub>
 

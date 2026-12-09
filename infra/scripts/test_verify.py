@@ -42,7 +42,7 @@ fi
 exit 0
 '''
 
-EXPECTED_STEPS = ['docs:check', 'blueprint:check', 'invariants:check', 'ci:guard', 'gates:test', 'contracts:check',
+EXPECTED_STEPS = ['docs:check', 'blueprint:check', 'invariants:check', 'arch:check', 'ci:guard', 'gates:test', 'contracts:check',
                   'i18n:check', 'lockfiles:check', 'vulns:check',
                   'license-audit test',
                   'cargo fmt --check', 'cargo clippy', 'cargo test', 'pnpm install', 'license:audit',
@@ -117,6 +117,7 @@ def test_planted_lint_error_fails_batch():
 
 def test_each_step_can_fail_the_batch():
     for needle, step in [('npm run -s invariants:check', 'invariants:check'),
+                         ('npm run -s arch:check', 'arch:check'),  # P4.11: I-05/I-11 architecture gates
                          ('npm run -s contracts:check', 'contracts:check'),  # P4.07: I-16 drift is a K2 gate
                          ('npm run -s i18n:check', 'i18n:check'),  # P4.08: I-14 EN/TR parity is a K2 gate
                          # P4.10: I-13 license and supply-chain gates
@@ -163,6 +164,7 @@ def test_task_mode_runs_the_bin_crate_tests():
                             'backend/bin/api/tests/health.rs'],
                            capture_output=True, text=True, env=env, cwd=d, timeout=60)
         assert r.returncode == 0 and 'PASS cargo test -p api (' in r.stdout, r.stdout + r.stderr
+        assert 'PASS arch:check (' in r.stdout, 'K1 always runs the architecture gates (P4.11): ' + r.stdout
         calls = open(os.path.join(d, 'calls.log')).read()
         assert 'cargo test --manifest-path backend/Cargo.toml -p api' in calls, calls
 

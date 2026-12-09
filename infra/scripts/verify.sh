@@ -80,6 +80,7 @@ case "$mode" in
     grep -qE '(^|/)(package-lock\.json|pnpm-lock\.yaml|Cargo\.lock)$|^tools/license-audit/' <<<"$all" &&
       run "license:audit" npm run -s license:audit
     run "invariants:check" npm run -s invariants:check
+    run "arch:check" npm run -s arch:check  # I-05/I-11 crate graph + client features (P4.11), cheap → always
     if [ $# -eq 0 ]; then
       skip "narrow test" "no paths given (npm run verify:task -- <path>)"
     fi
@@ -113,6 +114,7 @@ case "$mode" in
       run "docs:check" npm run -s docs:check
       run "blueprint:check" npm run -s blueprint:check
       run "invariants:check" npm run -s invariants:check
+      run "arch:check" npm run -s arch:check            # I-05/I-11: crate graph + client feature boundaries (P4.11)
       run "ci:guard" npm run -s ci:guard
       run "gates:test" npm run -s gates:test
       run "contracts:check" npm run -s contracts:check  # I-16: contract lint + regenerate-and-diff of both clients
