@@ -1463,6 +1463,14 @@ dependencies = [
 [[package]]
 name = "provider-presets"
 version = "0.0.0"
+dependencies = [
+ "domain",
+ "egress",
+ "provider-imap",
+ "provider-jmap",
+ "tokio",
+ "url",
+]
 
 [[package]]
 name = "provider-sync"

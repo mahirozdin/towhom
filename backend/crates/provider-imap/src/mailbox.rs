@@ -97,6 +97,16 @@ impl Mailbox {
         }
     }
 
+    /// Test-only: an entry as a `LIST` with these attributes and `/` as delimiter would give it.
+    #[cfg(feature = "test-support")]
+    pub fn new_for_test(name: MailboxName, attributes: &[&str]) -> Self {
+        Self::from_list(
+            attributes.iter().map(|a| (*a).to_owned()).collect(),
+            Some(b'/'),
+            name.0,
+        )
+    }
+
     /// The name to send in commands.
     pub fn name(&self) -> &MailboxName {
         &self.name

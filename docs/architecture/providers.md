@@ -1,6 +1,6 @@
 # Provider integrations (IMAP/SMTP and JMAP)
 
-> Last updated: 2026-12-09 — P8.01
+> Last updated: 2026-12-09 — P8.02
 > Source: blueprint §7.1–§7.6 · Owner of: the canonical `ProviderAdapter` contract, provider presets, provider authentication reality, the Google Workspace path, and the IMAP + SMTP and JMAP adapters, and MIME parse/canonicalization, the server HTML pass and text extraction.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model](data-model.md) · [threat model](../security/threat-model.md)
@@ -101,6 +101,33 @@ No Gmail REST API and no Microsoft Graph adapter exist in ToWhom.
 | Other | IMAP + SMTP or JMAP | Password / app password / provider OAuth where supported | Manual host, port and security settings with autodiscovery |
 
 Live validation of these presets (incl. connection-scale test) is Feasibility gate [G-05](../reference/implementation-plan.md); a preset that proves unusable is removed from launch.
+
+Code (P8.02): [`backend/crates/provider-presets`](../../backend/crates/provider-presets/src/lib.rs), data only, no I/O.
+
+- **Table** (`PresetId::preset()`): transports in preference order with TLS-only endpoints (Gmail/Workspace
+  `imap.gmail.com` 993 / `smtp.gmail.com` 465; Outlook.com and Microsoft 365 `outlook.office365.com` 993 with
+  `smtp-mail.outlook.com` / `smtp.office365.com` 587; iCloud `imap.mail.me.com` 993 / `smtp.mail.me.com` 587;
+  Yahoo `imap.mail.yahoo.com` 993 / `smtp.mail.yahoo.com` 465; Fastmail JMAP session
+  `https://api.fastmail.com/jmap/session`, then IMAP; Stalwart and Thundermail JMAP well-known per server; Other
+  none), MVP auth (`Fixed`: Gmail/Workspace/iCloud/Yahoo app password, Microsoft OAuth only with the delegated
+  scopes, Fastmail API token or app password; `PerServer` otherwise), archive map (Gmail label removal,
+  `\Archive` special use, JMAP role), sent copy where known (Gmail saves, Stalwart does not; unknown → reconcile
+  by Message-ID), launch status (Microsoft `Gated` on M05+M06, the others `PendingLiveSuite` on M06 → P8.12,
+  Stalwart reference server, Other manual) and quirk codes for the client's localized guidance (I-14).
+- **Limits** carry their source: Google's documented 15 IMAP connections and 25 MB per message; Stalwart's G-05
+  measurements (16 IMAP connections, 4 concurrent JMAP requests, 1000 requests/min); otherwise the engine
+  default of 4 IMAP connections and the server's own message bound. No provider number is invented; P8.12
+  records live values in ADR-0009.
+- **Capability overlay** (`Preset::refine`): only the auth methods, the sent-copy behaviour and a smaller
+  message bound change; no unsupported capability becomes supported.
+- **Autodiscovery** (`discover`, caller-supplied `DiscoveryLookup` for SRV, MX and the guarded well-known
+  probe): address domain (IDNA → ASCII; IP literals, single labels, reserved names refused) → preset domain →
+  MX of Google / Exchange Online (Workspace, Microsoft 365 on custom domains) → `_jmap._tcp` SRV → JMAP
+  well-known → `_imaps`/`_imap` and `_submissions`/`_submission` SRV (RFC 6186/8314; lowest priority, highest
+  weight; `.`, port 0/25 and non-DNS targets dropped) → a guess. SRV targets outside the address domain and
+  guesses need the user's confirmation; every host still passes the `egress` guard at connect.
+  `ManualSettings::validate` refuses missing servers, invalid hosts, port 0, SMTP port 25 and a non-`https`
+  or credential-bearing session URL. Tests: `tests/presets.rs`, `tests/discovery.rs`.
 
 <sub>Blueprint §7.2</sub>
 
