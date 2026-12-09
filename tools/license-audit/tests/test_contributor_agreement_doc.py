@@ -55,7 +55,8 @@ class ContributorAgreementOptions(unittest.TestCase):
         self.assertNotIn('[DECISION]', self.options)
         # the merge stop stays until the owner decides
         self.assertIn('no external contribution is merged', self.adr)
-        self.assertRegex(self.adr, r'\*\*Status:\*\*.*CLA decision pending')
+        # P3.08 (docs:check D7) rewrote the Status line to "contributor agreement pending M04"; same meaning.
+        self.assertRegex(self.adr, r'\*\*Status:\*\*.*(CLA decision|contributor agreement) pending')
 
     def test_licensing_doc_points_to_options(self) -> None:
         text = LICENSING.read_text(encoding='utf-8')

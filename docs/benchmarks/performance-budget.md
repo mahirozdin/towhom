@@ -1,6 +1,6 @@
 # Performance budget
 
-> Last updated: 2026-12-08 — P1.03
+> Last updated: 2026-12-09 — P4.10
 > Source: blueprint §16.1 · Owner of: client and backend latency/memory/stability targets, reference devices, benchmark recording rules, the mobile performance gate, the regression rule
 
 **Status: every value on this page is a [TARGET].** No target has been measured on a reference device yet.
@@ -35,6 +35,12 @@ These are engineering targets, not warranties.
 
 "Enforced in CI": in this project such checks run in the local K2 gate (`verify:batch`) and manually
 dispatched self-hosted CI — see [ADR-0018](../adr/0018-ci-self-hosted-manual-local-merge-gate.md) (I-18).
+
+**Entry bundle budget (P4.10).** `npm run bundle:check` (K2, after the client build) fails when the gzip size
+of what `apps/client/dist/index.html` loads up front (module script, modulepreload, stylesheet) exceeds
+`bundle.maxEntryGzipBytes` in `infra/supply-chain.json`: **[TARGET] 170000 bytes**, the commonly used critical-path
+budget for a mid-range phone. It is a ceiling, not a measurement; first value 67658 bytes (2026-12-09, empty
+start page with React).
 
 <sub>Blueprint §16.1</sub>
 

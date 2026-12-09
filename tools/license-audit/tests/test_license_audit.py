@@ -151,6 +151,121 @@ class NpmLockTest(unittest.TestCase):
             la.read_npm_lock(self.d / 'package-lock.json')
 
 
+PNPM_LOCK = """lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
+
+importers:
+
+  .: {}
+
+  apps/client:
+    dependencies:
+      react:
+        specifier: 19.3.1
+        version: 19.3.1
+    devDependencies:
+      '@scope/tool':
+        specifier: 2.0.0
+        version: 2.0.0(react@19.3.1)
+
+packages:
+
+  '@scope/tool@2.0.0':
+    resolution: {integrity: sha512-x}
+    peerDependencies:
+      react: '*'
+
+  react@19.3.1:
+    resolution: {integrity: sha512-y}
+    engines: {node: '>=0.10.0'}
+
+  gpl-dep@1.0.0:
+    resolution: {integrity: sha512-z}
+
+  fsevents@2.3.3:
+    resolution: {integrity: sha512-w}
+    os: [darwin]
+
+  local-thing@file:vendor/local-thing:
+    resolution: {directory: vendor/local-thing, type: directory}
+
+snapshots:
+
+  '@scope/tool@2.0.0(react@19.3.1)':
+    dependencies:
+      react: 19.3.1
+
+  react@19.3.1: {}
+"""
+
+
+class PnpmLockTest(unittest.TestCase):
+    """pnpm-lock.yaml v9 (P4.10): packages from the `packages:` section, licenses from the installed
+    package.json in node_modules/.pnpm, else the registry (a package for another OS is never installed here)."""
+
+    def setUp(self):
+        self.d = tmpdir()
+        self.addCleanup(shutil.rmtree, self.d, True)
+        write(self.d / 'pnpm-lock.yaml', PNPM_LOCK)
+        for dirname, name, version, lic in [
+                ('@scope+tool@2.0.0_react@19.3.1', '@scope/tool', '2.0.0', 'MIT'),
+                ('react@19.3.1', 'react', '19.3.1', 'MIT'),
+                ('gpl-dep@1.0.0', 'gpl-dep', '1.0.0', 'GPL-3.0-only')]:
+            write(self.d / 'node_modules/.pnpm' / dirname / 'node_modules' / name / 'package.json',
+                  json.dumps({'name': name, 'version': version, 'license': lic}))
+        write(self.d / 'vendor/local-thing/package.json', json.dumps({'name': 'local-thing', 'license': 'ISC'}))
+        self.asked: list[tuple[str, str]] = []
+
+    def fetch(self, name, version):
+        self.asked.append((name, version))
+        return {'fsevents': 'MIT'}.get(name)
+
+    def test_reads_every_locked_package_with_installed_or_registry_license(self):
+        pkgs = {(p.name, p.version): p for p in la.read_pnpm_lock(self.d / 'pnpm-lock.yaml', fetch=self.fetch)}
+        self.assertEqual(set(pkgs), {('@scope/tool', '2.0.0'), ('react', '19.3.1'), ('gpl-dep', '1.0.0'),
+                                     ('fsevents', '2.3.3'), ('local-thing', 'file:vendor/local-thing')})
+        self.assertEqual(pkgs[('@scope/tool', '2.0.0')].license, 'MIT')  # peer-suffixed store dir
+        self.assertEqual(pkgs[('gpl-dep', '1.0.0')].license, 'GPL-3.0-only')
+        self.assertEqual(pkgs[('fsevents', '2.3.3')].license, 'MIT')  # not installed: from the registry
+        self.assertEqual(pkgs[('local-thing', 'file:vendor/local-thing')].license, 'ISC')
+        self.assertEqual(self.asked, [('fsevents', '2.3.3')])  # only what is not installed is fetched
+        self.assertTrue(all(p.ecosystem == 'npm' for p in pkgs.values()))
+
+    def test_unknown_license_stays_unknown_without_registry(self):
+        pkgs = {p.name: p for p in la.read_pnpm_lock(self.d / 'pnpm-lock.yaml', fetch=None)}
+        self.assertIsNone(pkgs['fsevents'].license)
+        self.assertEqual(la.classify(pkgs['fsevents'].license, POLICY), 'unlisted')
+
+    def test_lockfile_without_packages_section_is_an_input_error(self):
+        write(self.d / 'pnpm-lock.yaml', "lockfileVersion: '9.0'\nimporters:\n  .: {}\n")
+        self.assertEqual(la.read_pnpm_lock(self.d / 'pnpm-lock.yaml', fetch=None), [])
+        write(self.d / 'pnpm-lock.yaml', 'not: [a lockfile\n')
+        with self.assertRaises(la.InputError):
+            la.read_pnpm_lock(self.d / 'pnpm-lock.yaml', fetch=None)
+
+    def test_old_lockfile_version_is_an_input_error(self):
+        write(self.d / 'pnpm-lock.yaml', "lockfileVersion: 5.4\npackages:\n  /react/18.0.0:\n    resolution: {}\n")
+        with self.assertRaises(la.InputError):
+            la.read_pnpm_lock(self.d / 'pnpm-lock.yaml', fetch=None)
+
+    def test_deliberate_gpl_dependency_fails_the_cli_and_is_named(self):
+        r = run_cli('--pnpm-lock', str(self.d / 'pnpm-lock.yaml'), '--no-registry')
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn('DENIED: npm gpl-dep 1.0.0 (GPL-3.0-only)', r.stdout)
+        self.assertIn('UNLISTED: npm fsevents 2.3.3 (no license)', r.stdout)
+
+    def test_discovery_reads_pnpm_lock_and_passes_once_relicensed(self):
+        write(self.d / 'node_modules/.pnpm/gpl-dep@1.0.0/node_modules/gpl-dep/package.json',
+              json.dumps({'name': 'gpl-dep', 'version': '1.0.0', 'license': 'Apache-2.0'}))
+        write(self.d / 'node_modules/.pnpm/fsevents@2.3.3/node_modules/fsevents/package.json',
+              json.dumps({'name': 'fsevents', 'version': '2.3.3', 'license': 'MIT'}))
+        r = run_cli('--root', str(self.d), '--no-registry')
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn('pnpm-lock.yaml', r.stdout)
+
+
 class CargoMetadataTest(unittest.TestCase):
     def test_reads_packages_and_skips_workspace_members_only(self):
         meta = {
@@ -306,10 +421,10 @@ class CliTest(unittest.TestCase):
     def test_unsupported_lockfile_is_an_error(self):
         d = tmpdir()
         self.addCleanup(shutil.rmtree, d, True)
-        write(d / 'pnpm-lock.yaml', "lockfileVersion: '9.0'\n")
+        write(d / 'yarn.lock', '# yarn lockfile v1\n')
         r = run_cli('--root', str(d))
         self.assertEqual(r.returncode, 2)
-        self.assertIn('pnpm-lock.yaml', r.stderr)
+        self.assertIn('yarn.lock', r.stderr)
 
     def test_missing_input_file_is_an_error(self):
         r = run_cli('--npm-lock', '/nonexistent/package-lock.json')
@@ -323,7 +438,9 @@ class CliTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout[-2000:] + r.stderr)
         report = json.loads(r.stdout)
         self.assertTrue(report['ok'])
-        self.assertGreaterEqual(len(report['sources']), 4)
+        self.assertGreaterEqual(len(report['sources']), 5)
+        self.assertTrue(any(s.endswith('pnpm-lock.yaml') for s in report['sources']), report['sources'])
+        self.assertIn(('npm', 'react'), {(p['ecosystem'], p['name']) for p in report['packages']})
         self.assertEqual([p for p in report['packages'] if p['verdict'] in ('denied', 'unlisted')], [])
 
 

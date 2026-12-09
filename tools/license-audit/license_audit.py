@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """ToWhom dependency license audit (gate G-10, P3.05; policy: ADR-0014, blueprint §15.1).
 
-Reads every resolved dependency from npm lockfiles (package-lock.json, v1–v3) and Cargo projects
-(`cargo metadata --locked`, all targets) and classifies each package's SPDX expression with policy.json:
+Reads every resolved dependency from npm lockfiles (package-lock.json, v1–v3), pnpm lockfiles (pnpm-lock.yaml
+v9, P4.10: license from the installed package.json, else the npm registry for packages built for another OS) and
+Cargo projects (`cargo metadata --locked`, all targets) and classifies each package's SPDX expression with policy.json:
 
   allowed     the families the policy names (MIT, Apache-2.0, BSD-2/3-Clause, ISC, Zlib, MPL-2.0)
   permissive  other permissive licenses the policy accepts (listed in the report for NOTICE attribution)
@@ -17,14 +18,15 @@ audited too and marked `dev`.
 
 Usage:
   license_audit.py [--root DIR]                    discover lockfiles (git-tracked/unignored, else a walk)
-  license_audit.py --npm-lock FILE --cargo-manifest Cargo.toml [--cargo-metadata JSON] ...
-  options: --policy FILE  --offline (cargo)  --json
+  license_audit.py --npm-lock FILE --pnpm-lock FILE --cargo-manifest Cargo.toml [--cargo-metadata JSON] ...
+  options: --policy FILE  --offline (cargo)  --no-registry (pnpm: never ask the registry)  --json
 Exit: 0 pass · 1 a denied or unlisted dependency · 2 input/tool error (no lockfile, unsupported lockfile,
-unreadable file, cargo failure).
+unreadable file, cargo failure, registry unreachable).
 """
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import fnmatch
 import json
 import os
@@ -32,13 +34,16 @@ import re
 import shutil
 import subprocess
 import sys
+import urllib.error
+import urllib.parse
+import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
 TIERS = ('allowed', 'permissive', 'unlisted', 'denied')
 RANK = {t: i for i, t in enumerate(TIERS)}
 FAILING = {'unlisted', 'denied'}
-UNSUPPORTED_LOCKS = ('pnpm-lock.yaml', 'yarn.lock', 'bun.lockb', 'bun.lock', 'npm-shrinkwrap.json')
+UNSUPPORTED_LOCKS = ('yarn.lock', 'bun.lockb', 'bun.lock', 'npm-shrinkwrap.json')
 SKIP_DIRS = {'node_modules', 'target', '.git', '.faz'}
 DEFAULT_POLICY = Path(__file__).resolve().parent / 'policy.json'
 
@@ -219,6 +224,106 @@ def read_npm_lock(path: Path) -> list[Package]:
     return out
 
 
+# ── pnpm ─────────────────────────────────────────────────────────────────────────────────────────
+
+REGISTRY = 'https://registry.npmjs.org'
+
+
+def registry_license(name: str, version: str) -> str | None:
+    """License of one published npm version (None when the registry does not know it)."""
+    url = f'{REGISTRY}/{urllib.parse.quote(name, safe="@")}/{urllib.parse.quote(version)}'
+    req = urllib.request.Request(url, headers={'Accept': 'application/json', 'User-Agent': 'license-audit'})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return license_from_manifest(json.loads(r.read().decode('utf-8')))
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return None
+        raise InputError(f'npm registry {url}: HTTP {e.code}') from e
+    except (OSError, ValueError) as e:
+        raise InputError(f'npm registry {url}: {e} (use --no-registry to audit offline)') from e
+
+
+def split_pnpm_key(key: str) -> tuple[str, str]:
+    """'@scope/name@1.0.0' → ('@scope/name', '1.0.0'); 'x@file:dir' → ('x', 'file:dir')."""
+    at = key.find('@', 1)
+    if at < 0:
+        raise ValueError(key)
+    return key[:at], key[at + 1:]
+
+
+def installed_pnpm_licenses(base: Path) -> dict[tuple[str, str], str | None]:
+    """(name, version) → license of every package in the pnpm virtual store node_modules/.pnpm."""
+    out: dict[tuple[str, str], str | None] = {}
+    store = base / 'node_modules' / '.pnpm'
+    if not store.is_dir():
+        return out
+    for entry in store.iterdir():
+        nm = entry / 'node_modules'
+        if not nm.is_dir():
+            continue
+        for d in nm.iterdir():
+            for pkg in (sorted(d.iterdir()) if d.name.startswith('@') and d.is_dir() else [d]):
+                try:
+                    m = json.loads((pkg / 'package.json').read_text(encoding='utf-8'))
+                except (OSError, ValueError):
+                    continue
+                if isinstance(m, dict) and isinstance(m.get('name'), str):
+                    out.setdefault((m['name'], str(m.get('version', '?'))), license_from_manifest(m))
+    return out
+
+
+def read_pnpm_lock(path: Path, fetch=registry_license) -> list[Package]:
+    """Packages of a pnpm-lock.yaml v9 (`packages:` section; own workspace importers are not listed there).
+    fetch(name, version) → license is asked only for registry packages that are not installed (another OS/CPU);
+    fetch=None leaves them unknown, which the policy fails as unlisted."""
+    path = Path(path)
+    try:
+        lines = path.read_text(encoding='utf-8').splitlines()
+    except OSError as e:
+        raise InputError(f'{path}: {e}') from e
+    ver = next((ln.split(':', 1)[1].strip().strip('\'"') for ln in lines if ln.startswith('lockfileVersion:')), None)
+    try:
+        major = int(float(ver)) if ver else None
+    except ValueError:
+        major = None
+    if major is None:
+        raise InputError(f'{path}: not a pnpm lockfile (no lockfileVersion)')
+    if major < 9:
+        raise InputError(f'{path}: pnpm lockfileVersion {ver} is not supported (9.x expected)')
+    keys: list[str] = []
+    in_packages = False
+    for ln in lines:
+        if ln and not ln.startswith(' '):
+            in_packages = ln.rstrip() == 'packages:'
+            continue
+        if in_packages and re.match(r'^  \S', ln) and ln.rstrip().endswith(':'):
+            keys.append(ln.strip()[:-1].strip('\'"'))
+    base, src = path.parent, str(path)
+    installed = installed_pnpm_licenses(base)
+    rows: list[tuple[str, str, str | None]] = []
+    todo: list[int] = []
+    for key in keys:
+        try:
+            name, version = split_pnpm_key(key)
+        except ValueError as e:
+            raise InputError(f'{path}: unreadable package key {key!r}') from e
+        lic: str | None = None
+        if (name, version) in installed:
+            lic = installed[(name, version)]
+        elif version.startswith(('file:', 'link:')):
+            lic = installed_license(base, version.split(':', 1)[1])
+        elif fetch is not None and re.match(r'^\d', version):
+            todo.append(len(rows))
+        rows.append((name, version, lic))
+    if todo:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+            found = list(pool.map(lambda i: fetch(rows[i][0], rows[i][1]), todo))
+        for i, lic in zip(todo, found):
+            rows[i] = (rows[i][0], rows[i][1], lic)
+    return [Package('npm', n, v, lic, src) for n, v, lic in rows]
+
+
 # ── Cargo ────────────────────────────────────────────────────────────────────────────────────────
 
 def find_cargo() -> str:
@@ -249,8 +354,8 @@ def packages_from_cargo_metadata(meta: dict, source: str) -> list[Package]:
 
 # ── discovery and audit ──────────────────────────────────────────────────────────────────────────
 
-def discover(root: Path) -> tuple[list[Path], list[Path], list[Path]]:
-    """(npm lockfiles, Cargo manifests with a Cargo.lock, unsupported lockfiles) under root."""
+def discover(root: Path) -> tuple[list[Path], list[Path], list[Path], list[Path]]:
+    """(npm lockfiles, pnpm lockfiles, Cargo manifests with a Cargo.lock, unsupported lockfiles) under root."""
     root = root.resolve()
     files: list[Path] = []
     r = subprocess.run(['git', '-C', str(root), 'ls-files', '-co', '--exclude-standard'], capture_output=True,
@@ -264,9 +369,10 @@ def discover(root: Path) -> tuple[list[Path], list[Path], list[Path]]:
             files.extend(Path(dirpath) / f for f in filenames)
     files = [f for f in files if not SKIP_DIRS.intersection(f.relative_to(root).parts[:-1])]
     npm = sorted(f for f in files if f.name == 'package-lock.json')
+    pnpm = sorted(f for f in files if f.name == 'pnpm-lock.yaml')
     cargo = sorted(f.with_name('Cargo.toml') for f in files if f.name == 'Cargo.lock')
     unsupported = sorted(f for f in files if f.name in UNSUPPORTED_LOCKS)
-    return npm, cargo, unsupported
+    return npm, pnpm, cargo, unsupported
 
 
 def audit(packages: list[Package], policy: dict) -> dict:
@@ -326,27 +432,33 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description='ToWhom dependency license audit (ADR-0014)')
     ap.add_argument('--root', type=Path, help='discover lockfiles under this directory (default: the repository)')
     ap.add_argument('--npm-lock', type=Path, action='append', default=[])
+    ap.add_argument('--pnpm-lock', type=Path, action='append', default=[])
     ap.add_argument('--cargo-manifest', type=Path, action='append', default=[])
     ap.add_argument('--cargo-metadata', type=Path, action='append', default=[],
                     help='saved `cargo metadata --format-version 1` output')
     ap.add_argument('--policy', type=Path, default=DEFAULT_POLICY)
     ap.add_argument('--offline', action='store_true', help='pass --offline to cargo metadata')
+    ap.add_argument('--no-registry', action='store_true',
+                    help='pnpm: never ask the npm registry; a package not installed here stays unlisted')
     ap.add_argument('--json', action='store_true')
     args = ap.parse_args(argv)
     try:
         policy = load_policy(args.policy)
-        npm, cargo, metas = list(args.npm_lock), list(args.cargo_manifest), list(args.cargo_metadata)
-        if not (npm or cargo or metas):
+        npm, pnpm, cargo = list(args.npm_lock), list(args.pnpm_lock), list(args.cargo_manifest)
+        metas = list(args.cargo_metadata)
+        if not (npm or pnpm or cargo or metas):
             root = args.root or Path(__file__).resolve().parent.parent.parent
-            npm, cargo, unsupported = discover(root)
+            npm, pnpm, cargo, unsupported = discover(root)
             if unsupported:
                 raise InputError('unsupported lockfile(s), extend tools/license-audit first: '
                                  + ', '.join(str(u) for u in unsupported))
-            if not (npm or cargo):
-                raise InputError(f'no lockfile found under {root} (package-lock.json or Cargo.lock)')
+            if not (npm or pnpm or cargo):
+                raise InputError(f'no lockfile found under {root} (package-lock.json, pnpm-lock.yaml or Cargo.lock)')
         packages: list[Package] = []
         for f in npm:
             packages += read_npm_lock(f)
+        for f in pnpm:
+            packages += read_pnpm_lock(f, fetch=None if args.no_registry else registry_license)
         for m in cargo:
             if not m.is_file():
                 raise InputError(f'{m}: Cargo.toml not found')
@@ -361,7 +473,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f'license audit: ERROR — {e}', file=sys.stderr)
         return 2
     report = audit(packages, policy)
-    report['sources'] = [str(s) for s in (*npm, *cargo, *metas)]
+    report['sources'] = [str(s) for s in (*npm, *pnpm, *cargo, *metas)]
     print(json.dumps(report, indent=2, ensure_ascii=False) if args.json else render(report))
     return 0 if report['ok'] else 1
 

@@ -43,9 +43,10 @@ exit 0
 '''
 
 EXPECTED_STEPS = ['docs:check', 'blueprint:check', 'invariants:check', 'ci:guard', 'gates:test', 'contracts:check',
-                  'i18n:check',
-                  'cargo fmt --check', 'cargo clippy', 'cargo test', 'pnpm install',
-                  'pnpm lint', 'pnpm typecheck', 'pnpm test', 'pnpm build']
+                  'i18n:check', 'lockfiles:check', 'vulns:check',
+                  'license-audit test',
+                  'cargo fmt --check', 'cargo clippy', 'cargo test', 'pnpm install', 'license:audit',
+                  'pnpm lint', 'pnpm typecheck', 'pnpm test', 'pnpm build', 'bundle:check']
 
 
 def make_repo(root, tools=('npm', 'cargo', 'pnpm')):
@@ -92,7 +93,14 @@ def test_all_green():
         assert any(ln.startswith('TOTAL ') for ln in r.stdout.splitlines()), r.stdout
         calls = open(os.path.join(d, 'calls.log')).read()
         assert 'pnpm install --frozen-lockfile' in calls, calls
-        assert 'cargo clippy --manifest-path backend/Cargo.toml --workspace --all-targets -- -D warnings' in calls, calls
+        # P4.10: frozen lockfiles — cargo refuses a stale Cargo.lock in every K2 (I-13 supply chain).
+        assert 'cargo clippy --manifest-path backend/Cargo.toml --locked --workspace --all-targets -- -D warnings' in calls, calls
+        assert 'cargo test --manifest-path backend/Cargo.toml --locked --workspace' in calls, calls
+        # The license audit reads node_modules, so it runs after the install; the bundle budget after the build.
+        order = [ln for ln in calls.splitlines() if ln.startswith(('pnpm install', 'npm run -s license:audit',
+                                                                    'pnpm -r run build', 'npm run -s bundle:check'))]
+        assert order == ['pnpm install --frozen-lockfile --prefer-offline', 'npm run -s license:audit',
+                         'pnpm -r run build', 'npm run -s bundle:check'], order
 
 
 def test_planted_lint_error_fails_batch():
@@ -111,6 +119,11 @@ def test_each_step_can_fail_the_batch():
     for needle, step in [('npm run -s invariants:check', 'invariants:check'),
                          ('npm run -s contracts:check', 'contracts:check'),  # P4.07: I-16 drift is a K2 gate
                          ('npm run -s i18n:check', 'i18n:check'),  # P4.08: I-14 EN/TR parity is a K2 gate
+                         # P4.10: I-13 license and supply-chain gates
+                         ('npm run -s license:audit', 'license:audit'),
+                         ('npm run -s lockfiles:check', 'lockfiles:check'),
+                         ('npm run -s vulns:check', 'vulns:check'),
+                         ('npm run -s bundle:check', 'bundle:check'),
                          ('cargo clippy', 'cargo clippy'), ('cargo test', 'cargo test'),
                          ('pnpm -r run typecheck', 'pnpm typecheck'), ('pnpm -r run build', 'pnpm build')]:
         with tempfile.TemporaryDirectory() as d:

@@ -1,0 +1,12 @@
+{
+  "_comment": "Supply-chain gates (I-13, P4.10): infra/scripts/supply_chain.py; contract in docs/development/verification.md. cargoWorkspaces: Cargo.lock must exist, be tracked and pass `cargo metadata --locked`. vulnerabilities.ignore: reviewed OSV advisory ids only, each with a reason and an expiry date (until, YYYY-MM-DD). bundle.maxEntryGzipBytes: [TARGET] ceiling for the code-split entry bundle (blueprint §16.1, web first load ≤ 2.5 s); a budget, not a measurement.",
+  "cargoWorkspaces": ["backend"],
+  "vulnerabilities": {
+    "lockfiles": ["pnpm-lock.yaml", "backend/Cargo.lock"],
+    "ignore": []
+  },
+  "bundle": {
+    "dist": "apps/client/dist",
+    "maxEntryGzipBytes": 170000
+  }
+}

@@ -1,6 +1,6 @@
 # Licensing
 
-> Last updated: 2026-12-09 — P3.06
+> Last updated: 2026-12-09 — P4.10
 > Source: blueprint §15.1, superseded in part by owner decision 2026-12-03 ([ADR-0014](../adr/0014-license-cla-dependency-policy.md)) · Owner of: the project license (AGPL-3.0-only), copyright holder, what users may do, trademark, service contract vs license gating, LICENSE/NOTICE/SPDX, dependency license policy, contributor agreement status
 
 Enforced by invariant **I-13**. Decision record: [ADR-0014](../adr/0014-license-cla-dependency-policy.md)
@@ -62,8 +62,10 @@ Unchanged from the blueprint for now:
 
 ### Dependency license audit
 
-`python3 tools/license-audit/license_audit.py` (P3.05) audits every resolved dependency of every tracked
-`package-lock.json` and every Cargo project with a `Cargo.lock` (`cargo metadata --locked`, all targets, dev
+`python3 tools/license-audit/license_audit.py` (P3.05; `npm run license:audit`, in every K2 since P4.10) audits
+every resolved dependency of every tracked `package-lock.json`, `pnpm-lock.yaml` (P4.10: license from the
+installed `package.json` in `node_modules/.pnpm`, else the npm registry for a package built for another OS;
+`--no-registry` leaves those unlisted) and every Cargo project with a `Cargo.lock` (`cargo metadata --locked`, all targets, dev
 dependencies included) against `tools/license-audit/policy.json`:
 
 | Verdict | Licenses | Result |
@@ -78,8 +80,13 @@ dependencies included) against `tools/license-audit/policy.json`:
 means `OR`, and `X WITH exception` is judged by `X`. Own code (npm root and workspace packages, Cargo workspace
 members) is skipped. The permissive tier reads the policy's "permissive" class literally; the named families
 stay the default. Exit codes: 0 pass, 1 violation, 2 input error (no lockfile, an unsupported lockfile such as
-`pnpm-lock.yaml`, a `cargo metadata` failure). First run (2026-12-09): 551 packages from the four spike
-lockfiles, 514 allowed, 37 permissive, 0 unlisted, 0 denied. Wiring into `verify:batch`: P4.10.
+`yarn.lock`, a `cargo metadata` failure, the registry unreachable). First run (2026-12-09): 551 packages from the
+four spike lockfiles, 514 allowed, 37 permissive, 0 unlisted, 0 denied. With the product lockfiles (P4.10,
+2026-12-09): 699 packages from six sources, 661 allowed, 37 permissive, 1 exception, 0 unlisted, 0 denied.
+
+Reviewed exceptions (`policy.json`): `caniuse-lite` 1.0.30001832 (`CC-BY-4.0`): browser-support data read at
+build time by browserslist (through `@babel/core` in `@vitejs/plugin-react`), a dev dependency that is never in
+the client bundle; CC-BY-4.0 is a permissive attribution licence for data. A new version is reviewed again.
 
 ## Contributor agreement
 

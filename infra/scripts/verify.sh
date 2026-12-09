@@ -75,6 +75,10 @@ case "$mode" in
       run "contracts:check" npm run -s contracts:check
     grep -qE '^(apps/client/src/i18n/locales/|infra/scripts/i18n_check\.py$)' <<<"$all" &&
       run "i18n:check" npm run -s i18n:check
+    grep -qE '(^|/)(package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|Cargo\.toml|Cargo\.lock)$|^infra/supply-chain\.json$|^infra/scripts/supply_chain\.py$' <<<"$all" &&
+      run "lockfiles:check" npm run -s lockfiles:check
+    grep -qE '(^|/)(package-lock\.json|pnpm-lock\.yaml|Cargo\.lock)$|^tools/license-audit/' <<<"$all" &&
+      run "license:audit" npm run -s license:audit
     run "invariants:check" npm run -s invariants:check
     if [ $# -eq 0 ]; then
       skip "narrow test" "no paths given (npm run verify:task -- <path>)"
@@ -113,17 +117,23 @@ case "$mode" in
       run "gates:test" npm run -s gates:test
       run "contracts:check" npm run -s contracts:check  # I-16: contract lint + regenerate-and-diff of both clients
       run "i18n:check" npm run -s i18n:check            # I-14: EN/TR key parity, non-empty values, placeholders
+      run "lockfiles:check" npm run -s lockfiles:check  # I-13: lockfiles present, tracked and in sync (P4.10)
+      run "vulns:check" npm run -s vulns:check          # I-13: no known advisory (OSV) in a locked package (P4.10)
+      run "license-audit test" npm --prefix tools/license-audit run -s test  # I-13: the audit's own red proofs
     }
     lane_rust() {  # clippy and test share target/, so they stay sequential; cargo test runs tests in parallel threads
       CARGO_TAIL=(--all -- --check);                         cargo_step "cargo fmt --check" fmt
-      CARGO_TAIL=(--workspace --all-targets -- -D warnings); cargo_step "cargo clippy" clippy
-      CARGO_TAIL=(--workspace);                              cargo_step "cargo test" test
+      # --locked: a Cargo.lock that does not match the manifests fails instead of being rewritten (P4.10)
+      CARGO_TAIL=(--locked --workspace --all-targets -- -D warnings); cargo_step "cargo clippy" clippy
+      CARGO_TAIL=(--locked --workspace);                              cargo_step "cargo test" test
     }
     lane_client() {  # fresh checkout → frozen install first; vitest runs files in worker threads (vite.config.ts)
       if ! ts_present; then skip "pnpm install" "client not present yet (TODO P4)"
       elif ! have pnpm; then broken "pnpm install" "pnpm-workspace.yaml exists but pnpm is not installed"
       else run "pnpm install" pnpm install --frozen-lockfile --prefer-offline; fi
+      run "license:audit" npm run -s license:audit  # I-13: needs node_modules for pnpm licenses (P4.10)
       for s in lint typecheck test build; do pnpm_step "$s"; done
+      if ts_present; then run "bundle:check" npm run -s bundle:check; fi  # §16.1 entry bundle budget (P4.10)
     }
     lanes=(gates rust client)
     pids=()

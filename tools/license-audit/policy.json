@@ -27,5 +27,13 @@
     "LGPL-",
     "SSPL-"
   ],
-  "exceptions": []
+  "exceptions": [
+    {
+      "ecosystem": "npm",
+      "name": "caniuse-lite",
+      "version": "1.0.30001832",
+      "license": "CC-BY-4.0",
+      "reason": "Reviewed P4.10: browser-support data table read at build time by browserslist (via @babel/core in @vitejs/plugin-react); dev dependency only, never shipped in the client bundle; CC-BY-4.0 is a permissive attribution licence for data, not copyleft. A new version is reviewed again."
+    }
+  ]
 }
