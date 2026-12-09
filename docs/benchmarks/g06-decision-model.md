@@ -1,6 +1,6 @@
 # G-06 decision model: benchmark, license audit, zero-shot bake-off and serving runtime
 
-> Last updated: 2026-12-08 — P2.07
+> Last updated: 2026-12-09 — P9.01
 > Source: [ADR-0008](../adr/0008-decision-model.md) (pending evidence G-06), [decision engine — training and evaluation plan](../architecture/decision-engine.md#training-and-evaluation-plan), blueprint §10.2, §10.6, TODO P2.05–P2.07 · Owner of: the G-06 benchmark corpus as built, its split and hold-out policy, the evaluator's metric definitions, the sample-size limits of the synthetic set, the license/provenance audit of the §10.2 candidates and their zero-shot results, the serving-runtime benchmark (ONNX parity, latency, cold start, RSS, cost) (licensed set and final verdict: P2.08)
 
 **Question (G-06, P2.05 part):** is there a reproducible English + Turkish benchmark over the §10.6 strata, with
@@ -246,6 +246,13 @@ Observations:
   not measured here) and be re-benchmarked with this harness on the reference server and on GPU (M12).
 - Preprocessing (state serialization) is far below 5 ms (p95 0.06 ms), but it excludes MIME decoding and
   tokenization; the backend's Rust preprocessing is measured when it exists (P9).
+- **Backend Rust preprocessing (P9.01, 2026-12-09):** end to end per message (MIME parse, HTML pass, quote/signature
+  segmentation, language tag, header facts, clean text, head + tail truncation, state serialization), tokenization
+  excluded. Corpus: the four P9.01 golden fixtures (EN receipt, TR reply with quote and signature, HTML-only, prompt
+  injection) plus one 11 kB plain-text message, n = 275 warm samples; dev machine (20 cores, shared, load ~24).
+  Release build: p50 0.28 ms, p95 1.38 ms; debug build: p50 0.42 ms, p95 3.42 ms — both under the [TARGET]
+  p95 < 5 ms on this small corpus. Command: `cargo test --release -p decision-engine --test preprocess p95 --
+  --nocapture` (the debug run is the K1 assertion). Reference server: pending M12.
 
 ## Observations (P2.05)
 

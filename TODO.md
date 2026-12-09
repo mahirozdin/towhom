@@ -22,7 +22,7 @@
 | P6 | IN_PROGRESS | Foundation: client core | P6.11, P6.12 |
 | P7 | IN_PROGRESS | Providers: MIME, IMAP/SMTP | P7.09, P7.10 |
 | P8 | IN_PROGRESS | Providers: JMAP, sync, send | P8.12 (⏸M05,M06), P8.13 |
-| P9 | NOT_STARTED | Smart mail: decision engine | P9.01 |
+| P9 | IN_PROGRESS | Smart mail: decision engine | P9.02 |
 | P10 | NOT_STARTED | Smart mail: boxes, push | P10.01 |
 | P11 | NOT_STARTED | Product UX: inbox, reader, search | P11.01 |
 | P12 | NOT_STARTED | Product UX: compose, settings | P12.01 |
@@ -389,13 +389,13 @@ P9 consumes new-message events.
 ## P9 — Smart mail: decision engine
 
 - **ID:** P9
-- **Durum:** NOT_STARTED
+- **Durum:** IN_PROGRESS
 - **Bağımlılık:** P8, P2
 - **Amaç:** One calibrated open-weights model classifies every message, with no LLM and no rules.
 - **Blueprint:** P3 Smart mail · docs: [decision engine](docs/architecture/decision-engine.md), [ADR-0008](docs/adr/0008-decision-model.md)
 
 ### Alt işler
-- [ ] **P9.01 — Preprocessing, state, sender context.** Deterministic clean text, truncation, trusted header facts, decayed `sender_context`; golden tests; p95 < 5 ms. Kritik yol.
+- [x] **P9.01 — Preprocessing, state, sender context.** Deterministic clean text, truncation, trusted header facts, decayed `sender_context`; golden tests; p95 < 5 ms. Kritik yol.
 - [ ] **P9.02 — Model artifact.** Checksum-pinned ADR-0008 weights + card, license, datasheet in `models/registry`; image; load fails on mismatch. Kritik yol.
 - [ ] **P9.03 — Serving and task registry.** Warm pool, one batched pass for taxonomy v1 + bounded custom labels; p95 latency bench recorded. Kritik yol.
 - [ ] **P9.04 — Calibration and commit.** Scores → important/not_important/needs_review/pending, bounded per-user shift; commit only on matching revision + model. Kritik yol.

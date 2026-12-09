@@ -1,0 +1,8 @@
+[HEADERS] list_unsubscribe: no | list_id: no | auto_submitted: yes | precedence: none | from_domain: bank.example | reply_to_differs: yes | sender_differs: no | to_me_direct: no | cc_me: yes | recipients: 2 | is_reply: no | attachments: 0
+[AUTH] spf: fail | dkim: none | dmarc: fail
+[USER CONTEXT] sender_is_vip: no | replied_to_sender_before: no | replies_total: 0 | recent_replies: none | recent_received: none | last_contact: never | thread_started_by_user: no | account_role: unknown
+[TEXT] language: en | truncated: no | omitted: none
+[SUBJECT] Your monthly statement
+[BODY] Your statement is ready.
+
+Sign in to view the balance and the payment due date for this month.

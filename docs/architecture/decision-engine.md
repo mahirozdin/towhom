@@ -1,6 +1,6 @@
 # Decision Model Engine (classification)
 
-> Last updated: 2026-12-03 — P0.02
+> Last updated: 2026-12-09 — P9.01
 > Source: blueprint §10.1–§10.6 · Owner of: how messages are classified — decisions and constraints, candidate models, the pipeline, personalization, user overrides, and the training/evaluation plan
 
 Related decisions: [ADR-0008 decision model](../adr/0008-decision-model.md) (constraints accepted; model choice pending gate G-06).
@@ -79,6 +79,29 @@ The body is fetched transiently and never persisted (invariant **I-06**); the co
 [SUBJECT] Your order has shipped
 [BODY] Hello, your order 1234 left our warehouse today ...
 ```
+
+**As built (P9.01, [`decision-engine` preprocessing](../../backend/crates/decision-engine/src/preprocess.rs)):** the
+state has six sections in fixed order — `[HEADERS]`, `[AUTH]`, `[USER CONTEXT]`, `[TEXT]`, `[SUBJECT]`, `[BODY]`;
+the format and golden examples are in [`state.rs`](../../backend/crates/decision-engine/src/state.rs) and
+`backend/crates/decision-engine/tests/golden/`. Preprocessing is deterministic (no clock, randomness, network or
+model) and decides nothing:
+
+- *Text:* the top-level parts of one kind (plain when it has text, else HTML through the `mime` sanitizer pass);
+  author's text and forwarded content kept, quoted history and signatures left out and listed in `omitted`;
+  invisible/bidi characters dropped, whitespace collapsed, at most one blank line; head 1,100 + tail 400 characters
+  of a body over 1,600 with ` [...] ` between and `truncated: yes (N chars omitted)` in the state, so calibration
+  can raise uncertainty (never certainty). Email text spelling a section marker is rewritten `[X]` → `(X)`; the
+  model treats everything after `[SUBJECT]`/`[BODY]` as data.
+- *Header facts:* `List-Unsubscribe`, `List-Id`, `Auto-Submitted`, `Precedence`, `From` domain, Reply-To/Sender
+  differing from From, the account's own address in To/Cc, recipient count, reply, top-level attachments —
+  features written by the sender. `[AUTH]` SPF/DKIM/DMARC is filled only by the caller from the provider's trusted
+  context, else `unknown`; an `Authentication-Results` header inside the message is never read.
+- *`sender_context`:* lifetime reply count, last time the user wrote to the sender (received mail is not contact),
+  and decayed reply/received counters (half-life 30 days, an engineering default; stored as the row's
+  `decayed_counters` object). They enter the state only as buckets (`replies_total` 0/1/2-5/6-20/21+, decayed level
+  none/low/medium/high, `last_contact` day/week/month/quarter/year/older), next to `sender_is_vip`,
+  `thread_started_by_user` and `account_role` — facts, never boosts.
+- Latency (end to end incl. MIME parse) is recorded in [G-06 benchmark](../benchmarks/g06-decision-model.md#serving-runtime-p207).
 
 ### Fixed task set (taxonomy v1)
 

@@ -1,0 +1,10 @@
+From: Bank Alerts <alerts@bank.example>
+Reply-To: billing@pay-elsewhere.net
+To: team@example.org
+Cc: user@example.org
+Subject: Your monthly statement
+Auto-Submitted: auto-generated
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+
+<html lang="en"><head><style>p{color:red}</style><script>alert(1)</script></head><body><p>Your statement is ready.</p><p>Sign in to view the balance and the payment due date for this month.</p><img src="https://track.example/p.gif" width="1" height="1"></body></html>

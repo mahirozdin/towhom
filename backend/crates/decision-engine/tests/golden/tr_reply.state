@@ -1,0 +1,8 @@
+[HEADERS] list_unsubscribe: no | list_id: no | auto_submitted: no | precedence: none | from_domain: ornek.com.tr | reply_to_differs: no | sender_differs: no | to_me_direct: yes | cc_me: no | recipients: 2 | is_reply: yes | attachments: 0
+[AUTH] spf: pass | dkim: pass | dmarc: pass
+[USER CONTEXT] sender_is_vip: yes | replied_to_sender_before: yes | replies_total: 2-5 | recent_replies: medium | recent_received: low | last_contact: week | thread_started_by_user: yes | account_role: personal
+[TEXT] language: tr | truncated: no | omitted: signature, quoted_history
+[SUBJECT] Re: Sözleşme
+[BODY] Merhaba Mahir,
+
+Sözleşmenin imzalı kopyasını cuma gününe kadar göndermen gerekiyor. Ödeme bu belge gelmeden yapılamayacak.

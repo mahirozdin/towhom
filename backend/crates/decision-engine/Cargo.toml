@@ -8,5 +8,13 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[dependencies]
+# Deterministic preprocessing (P9.01): canonical MIME, HTML pass, segmentation and language tag.
+mime = { path = "../mime" }
+# Top-level header block only, for the bulk/automation header facts `mime::Headers` does not carry.
+mail-parser = "1.0.2"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0.157"
+
 [lints]
 workspace = true

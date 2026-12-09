@@ -1,0 +1,10 @@
+[HEADERS] list_unsubscribe: yes | list_id: yes | auto_submitted: no | precedence: bulk | from_domain: example-shop.com | reply_to_differs: no | sender_differs: no | to_me_direct: yes | cc_me: no | recipients: 1 | is_reply: no | attachments: 0
+[AUTH] spf: unknown | dkim: unknown | dmarc: unknown
+[USER CONTEXT] sender_is_vip: no | replied_to_sender_before: no | replies_total: 0 | recent_replies: none | recent_received: none | last_contact: never | thread_started_by_user: no | account_role: business
+[TEXT] language: en | truncated: no | omitted: none
+[SUBJECT] Your order has shipped
+[BODY] Hello,
+
+your order 1234 left our warehouse today and is on its way to you.
+
+You can track the delivery in your account at any time.
