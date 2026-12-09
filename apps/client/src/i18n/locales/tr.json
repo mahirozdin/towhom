@@ -2,5 +2,22 @@
   "app.name": "ToWhom",
   "app.backend.checking": "Sunucu bağlantısı kontrol ediliyor…",
   "app.backend.ok": "Sunucuya bağlanıldı",
-  "app.backend.down": "Sunucuya ulaşılamıyor"
+  "app.backend.down": "Sunucuya ulaşılamıyor",
+  "signin.title": "ToWhom'a giriş yap",
+  "signin.server.label": "Sunucu adresi",
+  "signin.server.placeholder": "Resmî ToWhom bulutu",
+  "signin.server.hint": "Resmî bulut için boş bırakın ya da kendi sunucunuzu (HTTPS) girin.",
+  "signin.server.check": "Bağlan",
+  "signin.server.checking": "Sunucu kontrol ediliyor…",
+  "signin.server.official": "Resmî ToWhom bulutu",
+  "signin.server.custom": "Kendi sunucunuz: {name}",
+  "signin.server.version": "API sürümü {version}",
+  "signin.continue": "Tarayıcıda devam et",
+  "signin.browserNote": "Girişi tarayıcınızda sunucunuzun sayfasında yaparsınız; ToWhom parolanızı burada hiçbir zaman istemez.",
+  "signin.error.not_https": "Adres HTTPS kullanmalı.",
+  "signin.error.invalid": "Bu geçerli bir sunucu adresi değil.",
+  "signin.error.has_credentials_or_query": "Kullanıcı adı, sorgu ya da parça olmadan yalnız sunucu adresini girin.",
+  "signin.error.unreachable": "Bu sunucuya güvenli bağlantı kurulamıyor. Adresi ve sertifikasını kontrol edin.",
+  "signin.error.not_towhom": "Bu adres bir ToWhom sunucusu gibi yanıt vermiyor.",
+  "signin.error.incompatible": "Bu sunucu, uygulamanın desteklemediği bir API sürümü çalıştırıyor. Uygulamayı ya da sunucuyu güncelleyin."
 }

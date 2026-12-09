@@ -2,5 +2,22 @@
   "app.name": "ToWhom",
   "app.backend.checking": "Checking the connection to the server…",
   "app.backend.ok": "Connected to the server",
-  "app.backend.down": "Cannot reach the server"
+  "app.backend.down": "Cannot reach the server",
+  "signin.title": "Sign in to ToWhom",
+  "signin.server.label": "Server address",
+  "signin.server.placeholder": "Official ToWhom cloud",
+  "signin.server.hint": "Leave empty for the official cloud, or enter your own server (HTTPS).",
+  "signin.server.check": "Connect",
+  "signin.server.checking": "Checking the server…",
+  "signin.server.official": "Official ToWhom cloud",
+  "signin.server.custom": "Self-hosted server: {name}",
+  "signin.server.version": "API version {version}",
+  "signin.continue": "Continue in your browser",
+  "signin.browserNote": "You sign in on your server's page in your browser; ToWhom never asks for your password here.",
+  "signin.error.not_https": "The address must use HTTPS.",
+  "signin.error.invalid": "This is not a valid server address.",
+  "signin.error.has_credentials_or_query": "Enter only the server address, without a user name, query or fragment.",
+  "signin.error.unreachable": "Cannot connect securely to this server. Check the address and its certificate.",
+  "signin.error.not_towhom": "This address does not answer like a ToWhom server.",
+  "signin.error.incompatible": "This server runs an API version this app does not support. Update the app or the server."
 }

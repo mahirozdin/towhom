@@ -275,11 +275,12 @@ P6 uses sync endpoints; P7 implements `ProviderAdapter`.
 - [x] **P6.03 — Backend-only network layer (I-03).** Generated client over HTTPS + WSS, CSP `connect-src` = backend; prove a deliberate provider-host call is refused. Kritik yol.
 - [x] **P6.04 — Sync engine.** §8.3 page application in a Worker (atomic, `next_cursor`, dedupe, `reset_required` → snapshot); property tests. Kritik yol.
 - [x] **P6.05 — Outbox and optimistic projection.** §8.4 `local_action` states, per-account order, desired state, two-device merge rules; property tests. Kritik yol.
-- [ ] **P6.06 — Sign-in and server address.** OIDC in system browser; address control (empty = official): HTTPS, cert, capability handshake, identity, cached, own profile.
+- [x] **P6.06 — Sign-in and server address.** OIDC in system browser; address control (empty = official): HTTPS, cert, capability handshake, identity, cached, own profile.
 - [ ] **P6.07 — Basic inbox, reader, compose.** Virtualized cursor-paged list from Worker DTOs, sandboxed reader with skeleton fetch, plain compose with offline pending send.
 - [ ] **P6.08 — Electron shell.** contextIsolation, sandbox, no nodeIntegration, IPC allowlist, locked navigation, bundled app, `safeStorage`; INV-SHELL green. Kritik yol.
 - [ ] **P6.09 — Capacitor shell.** Bundled app, locked navigation, Keychain/Keystore + push plugins; Android debug build, iOS project generated; INV-SHELL green. Kritik yol.
 - [ ] ⛓P6.07 **P6.10 — Offline round-trip e2e (E04).** Offline archive + compose → restart → reconciled exactly once (fake provider, web + Electron) in `verify:smoke`. Kritik yol.
+- [ ] **P6.11 — Backend sign-in endpoints.** `GET /v1/auth/authorize` (→ IdP, PKCE/state/nonce) + IdP callback (token endpoint, JWKS over HTTPS) + token endpoint (code redemption, refresh rotation) in the contract and `server-api` over `auth`; client `TokenEndpoint` on the generated client, mock-IdP e2e. Kritik yol.
 
 ### Kabul kriterleri
 - Blueprint P1 exit gate: offline round-trip with fake provider in `verify:smoke`; boundary (I-03, CSP) and cross-tenant tests green; I-01/I-02 gates green.

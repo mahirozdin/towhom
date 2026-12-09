@@ -1,6 +1,6 @@
 # Client architecture — one codebase, six surfaces
 
-> Last updated: 2026-12-09 — P6.02
+> Last updated: 2026-12-09 — P6.06
 > Source: blueprint §6.1–§6.6 · Owner of: ToWhom's single TypeScript/React client, its shells, surface matrix, client rules, local storage/offline, HTML mail rendering and notifications.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model (client SQLite schema)](data-model.md) · [threat model](../security/threat-model.md) · [performance budget](../benchmarks/performance-budget.md)
@@ -77,6 +77,19 @@ The mobile shell choice (Capacitor) and the local store on mobile web views rema
   link and open via a file input. The client lint (`eslint.config.js`) rejects, outside `src/platform` and
   `src/store`, user-agent/platform sniffing, shell globals (`Capacitor`, `electron`) and packages, `in` probes on
   `navigator`/`window`, and direct Service Worker/Push/Notification/File System Access use.
+- **Sign-in and server address (P6.06):** `apps/client/src/session/` — `serverAddress.ts` parses the address
+  control (empty = the build's official backend; a bare host means HTTPS; plain HTTP only on loopback; no
+  credentials, query or fragment) and remembers a custom address in local storage (blocked or tampered storage reads
+  as official); `connect.ts` binds the network layer to it and runs `handshake.ts` (`GET /v1/capabilities`: a TLS or
+  network failure = unreachable, a non-capabilities answer = not ToWhom, no shared API minor = incompatible; a custom
+  server is never shown as official), and only a verified address is remembered. `signIn.ts` is the client OIDC leg:
+  PKCE S256 + 256-bit `state`, `PlatformAdapter.openSystemBrowser` to the backend's `/v1/auth/authorize` (web: the
+  page navigates, redirect URI `<origin>/auth/callback` from `authRedirectUri()`), a single-use 10-minute pending
+  login in per-tab storage, callback checked for exact redirect URI and constant-time `state` before the code is
+  redeemed with the verifier; `SessionTokens` keeps tokens in memory and refreshes single-flight 30 s before expiry, a
+  refused refresh signs out. The screen is `src/features/signin/SignInScreen.tsx` (no password field; EN/TR).
+  The backend authorize/token HTTP endpoints and the production `TokenEndpoint` are TODO P6.11; the screen is
+  mounted by the app shell with the inbox (P6.07).
 - Electron: `contextIsolation` on, `sandbox` on, `nodeIntegration` off, strict IPC allowlist, no remote code, navigation locked to the app origin.
 - Capacitor: the app bundle is shipped inside the binary (no remote loading); only maintained official/community plugins; WebView navigation locked.
 - Web: strict Content Security Policy (P6.03: `apps/client/src/sync/csp.ts`, injected as the first `<head>` element by `vite.config.ts`; `connect-src` = `'self'` plus `TOWHOM_BACKEND_ORIGIN` over HTTPS + WSS when the build targets another origin; the dev server alone adds `'unsafe-inline'` scripts for React Refresh). `connect-src` must allow the configured backend origin; when a custom server address is used, the official web app connects cross-origin (backend CORS allowlist, see [official apps with a custom server address](../self-hosting/deployment.md)) or the user opens the web client served by their own backend.
@@ -92,6 +105,9 @@ ADR: [ADR-0002 Local store: SQLite WASM/OPFS, FTS tokenizer, encryption per surf
 - **Offline cache scope** is user-controlled: 7 / 30 / 90 / 365 days or full, per mailbox. Default is conservative on web and mobile **[PROPOSED: 30 days web/mobile, 90 days desktop]** (tracked in [open items](../reference/open-items.md)). Narrowing the scope purges local data only.
 - Bodies and attachments are encrypted at rest with a key held in the surface's secret storage. On web this protects against casual disk access, not against a compromised browser profile; the UI says so. The FTS index holds only keyed hashes of tokens and the Turkish/CJK tokenizer runs in TypeScript on every surface (decided from gate G-02 in ADR-0002).
 - Changing the server address creates a separate encrypted local profile namespaced by backend instance ID. Data from one instance is never sent to another.
+  **Implementation (P6.06):** the instance ID of a profile is the canonical absolute REST base of the verified server
+  (`apps/client/src/session/handshake.ts` `ServerIdentity.instanceId`, e.g. `https://mail.example.org`), so every
+  distinct server address opens its own store and key pair.
 - Sign-out default: delete the local cache. "Keep locked offline archive" is a separate explicit option.
 - **Implementation (P6.01):** `apps/client/src/store/` — `LocalStore` (`localStore.ts`) runs in the store Worker (`worker.ts`, opfs-sahpool VFS) behind a request/response protocol (`host.ts` ↔ `client.ts`); one database file and one key pair per profile (`profile.ts`: opaque `p-<hash>` of instance + organization; a database bound to another profile is refused); migrations in `PRAGMA user_version`, one transaction per step, a newer database is refused and rebuilt (`migrations.ts`). Purge = one transaction, then crypto-erase by key rotation; lost or mismatched keys wipe the cache on open. "Public computer" = in-memory database + memory keys. The Electron/mobile key wraps plug in behind `KeyStore` (`keyStore.ts`) in P6.08/P6.09.
 

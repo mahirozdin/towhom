@@ -57,7 +57,11 @@ export interface WebScope {
   showOpenFilePicker?(o: { multiple?: boolean } & PickerTypes): Promise<{ getFile(): Promise<File> }[]>;
   document?: { createElement(tag: string): HTMLElement } | undefined;
   URL?: { createObjectURL(b: Blob): string; revokeObjectURL(u: string): void } | undefined;
+  location?: { origin: string; assign(url: string): void } | undefined;
 }
+
+/** Path of the web sign-in redirect URI (registered exactly on the backend). */
+export const WEB_AUTH_CALLBACK_PATH = '/auth/callback';
 
 const isAbort = (e: unknown) => e instanceof Error && e.name === 'AbortError';
 
@@ -193,6 +197,18 @@ export function createWebAdapter(scope: WebScope = globalThis as unknown as WebS
         ...(est?.quota !== undefined && { quota: est.quota }),
         ...(est?.usage !== undefined && { usage: est.usage }),
       };
+    },
+
+    async openSystemBrowser(url) {
+      const parsed = new URL(url);
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') throw new Error('system browser takes http(s) URLs only');
+      if (!scope.location) throw new Error('no browser location on this surface');
+      scope.location.assign(parsed.href);
+    },
+
+    authRedirectUri() {
+      if (!scope.location) throw new Error('no browser location on this surface');
+      return `${scope.location.origin}${WEB_AUTH_CALLBACK_PATH}`;
     },
   };
 }

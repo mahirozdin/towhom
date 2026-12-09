@@ -1,6 +1,6 @@
 # Threat model and credential security
 
-> Last updated: 2026-12-09 — P5.15
+> Last updated: 2026-12-09 — P6.06
 > Source: blueprint §14.1–14.3 · Owner of: threats and their controls, the credential vault design, product-account auth and operator access
 
 ToWhom's backend holds full-mailbox credentials for every user, which makes it the highest-value security
@@ -103,6 +103,10 @@ Crate [`auth`](../../backend/crates/auth/src/lib.rs) (P5.07), two legs:
   second redemption revokes the session the first created. Access tokens live 10 min; refresh tokens rotate on
   every use (30 days, capped by the 90-day absolute session) and a rotated refresh token presented again revokes
   the whole session — clients serialize refreshes (single-flight). Lifetimes are operator-configurable defaults.
+- **Client leg (P6.06):** the client opens the backend authorization URL in the system browser with its own PKCE S256
+  verifier and a 256-bit `state`, accepts the callback once (pending login consumed first, 10-minute expiry, exact
+  redirect URI, constant-time `state`), keeps tokens in memory and serializes refreshes; a custom server is never
+  shown as official ([client → sign-in](../architecture/client.md#client-rules)). HTTP endpoints: TODO P6.11.
 - **Step-up:** high-risk actions call `require_recent_auth` (last provider authentication ≤ 5 min); a step-up login
   sends `prompt=login&max_age=0`, needs an `auth_time` after it started and the session's own issuer + subject.
 - **Revocation:** per session, per device (every session with that installation ID) and all-but-current; a

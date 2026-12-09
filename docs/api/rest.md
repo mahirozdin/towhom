@@ -1,6 +1,6 @@
 # REST API
 
-> Last updated: 2026-12-09 — P5.13
+> Last updated: 2026-12-09 — P6.06
 > Source: blueprint §13.1–13.2 · Owner of: agent-access decisions, REST API conventions (headers, status mapping, errors) and the `/v1` endpoint map
 
 Related: [MCP server](mcp.md) · [webhooks](webhooks.md) · [automation and send safety](../architecture/automation.md) · [AI Gateway](../architecture/ai-gateway.md) · [ADR-0011 API contracts, scopes, approvals](../adr/0011-api-contracts-scopes-approvals.md)
@@ -97,6 +97,7 @@ Where each area is specified:
 - Webhooks and events: [webhooks](webhooks.md).
 - Privacy export/deletion: [privacy and compliance](../security/privacy-compliance.md).
 - Capabilities (instance identity, push support): [deployment](../self-hosting/deployment.md) for custom server addresses.
+- Product sign-in endpoints (`GET /v1/auth/authorize` opened in the system browser, the token endpoint for code redemption and refresh) are not in the contract yet: TODO P6.11. The client leg (P6.06) already sends `response_type=code`, `redirect_uri`, `code_challenge` (S256), `state`, `device_id` and `platform` ([client → sign-in](../architecture/client.md#client-rules)).
 
 <sub>Blueprint §13.2</sub>
 

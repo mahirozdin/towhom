@@ -75,4 +75,11 @@ export interface PlatformAdapter {
   /** Files the user picked; empty when cancelled or unsupported. */
   openFiles(options?: OpenFileOptions): Promise<File[]>;
   requestPersistentStorage(): Promise<StorageStatus>;
+  /**
+   * Opens a URL in the system browser (product sign-in, P6.06): never an embedded credential view. On the web the
+   * browser itself is the system browser, so the page navigates there and returns on the redirect URI.
+   */
+  openSystemBrowser(url: string): Promise<void>;
+  /** Exact redirect URI this surface receives the sign-in code on (web: the page origin's /auth/callback). */
+  authRedirectUri(): string;
 }
