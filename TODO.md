@@ -274,7 +274,7 @@ P6 uses sync endpoints; P7 implements `ProviderAdapter`.
 - [x] **P6.02 — PlatformAdapter + web adapter.** Capability flags; Service Worker, Web Push, WebCrypto, File System Access; lint: features never branch on platform.
 - [x] **P6.03 — Backend-only network layer (I-03).** Generated client over HTTPS + WSS, CSP `connect-src` = backend; prove a deliberate provider-host call is refused. Kritik yol.
 - [x] **P6.04 — Sync engine.** §8.3 page application in a Worker (atomic, `next_cursor`, dedupe, `reset_required` → snapshot); property tests. Kritik yol.
-- [ ] **P6.05 — Outbox and optimistic projection.** §8.4 `local_action` states, per-account order, desired state, two-device merge rules; property tests. Kritik yol.
+- [x] **P6.05 — Outbox and optimistic projection.** §8.4 `local_action` states, per-account order, desired state, two-device merge rules; property tests. Kritik yol.
 - [ ] **P6.06 — Sign-in and server address.** OIDC in system browser; address control (empty = official): HTTPS, cert, capability handshake, identity, cached, own profile.
 - [ ] **P6.07 — Basic inbox, reader, compose.** Virtualized cursor-paged list from Worker DTOs, sandboxed reader with skeleton fetch, plain compose with offline pending send.
 - [ ] **P6.08 — Electron shell.** contextIsolation, sandbox, no nodeIntegration, IPC allowlist, locked navigation, bundled app, `safeStorage`; INV-SHELL green. Kritik yol.

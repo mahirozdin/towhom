@@ -151,12 +151,50 @@ CREATE TABLE sync_events (
 ) WITHOUT ROWID;
 CREATE INDEX sync_events_seq_idx ON sync_events (account_id, seq);`,
   },
+  {
+    version: 3,
+    name: 'outbox and optimistic projection (P6.05)',
+    // pending_actions becomes the §8.4 outbox: `state` holds the local_action state, `seq` the per-account send
+    // order, plus the desired value / move target (plain: flags and IDs), the idempotency key, retry bookkeeping and
+    // the backend operation. pending_action_messages holds the message refs with their base revision.
+    // message_overlay / overlay_locations hold the optimistic projection over the provider base (outboxApply.ts).
+    sql: `
+ALTER TABLE pending_actions ADD COLUMN value INTEGER;
+ALTER TABLE pending_actions ADD COLUMN target_folder_id TEXT;
+ALTER TABLE pending_actions ADD COLUMN idempotency_key TEXT NOT NULL DEFAULT '';
+ALTER TABLE pending_actions ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE pending_actions ADD COLUMN not_before TEXT;
+ALTER TABLE pending_actions ADD COLUMN operation_id TEXT;
+ALTER TABLE pending_actions ADD COLUMN error_code TEXT;
+ALTER TABLE pending_actions ADD COLUMN updated_at TEXT NOT NULL DEFAULT '';
+CREATE INDEX pending_actions_state_idx ON pending_actions (account_id, state, seq);
+CREATE TABLE pending_action_messages (
+  action_id TEXT NOT NULL REFERENCES pending_actions (action_id) ON DELETE CASCADE,
+  ord INTEGER NOT NULL,
+  message_id TEXT NOT NULL,
+  base_revision INTEGER NOT NULL,
+  PRIMARY KEY (action_id, message_id)
+) WITHOUT ROWID;
+CREATE INDEX pending_action_messages_message_idx ON pending_action_messages (message_id);
+CREATE TABLE message_overlay (
+  message INTEGER PRIMARY KEY REFERENCES messages (id) ON DELETE CASCADE,
+  seen INTEGER NOT NULL,
+  flagged INTEGER NOT NULL,
+  has_locations INTEGER NOT NULL
+);
+CREATE TABLE overlay_locations (
+  message INTEGER NOT NULL REFERENCES messages (id) ON DELETE CASCADE,
+  folder_id TEXT NOT NULL,
+  PRIMARY KEY (folder_id, message)
+) WITHOUT ROWID;
+CREATE INDEX overlay_locations_message_idx ON overlay_locations (message);`,
+  },
 ];
 
 /** Every table of the client schema, in an order that deletes children before parents. */
 export const DATA_TABLES = [
   'fts_messages', 'body_cache', 'attachment_cache', 'classifications', 'user_overrides', 'participants',
-  'message_locations', 'messages', 'threads', 'pending_actions', 'local_drafts', 'sync_events', 'sync_cursors', 'smart_boxes',
+  'overlay_locations', 'message_overlay', 'message_locations', 'messages', 'threads', 'pending_action_messages', 'pending_actions', 'local_drafts', 'sync_events', 'sync_cursors', 'smart_boxes',
   'folders', 'accounts', 'settings',
 ] as const;
 

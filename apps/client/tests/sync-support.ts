@@ -4,8 +4,9 @@
 // pruning (cursor_expired), and delivery faults (duplicated and re-delivered events). Plus a seeded PRNG for the
 // property tests (no extra dependency).
 import { ApiError, type AccountSummary, type Change, type ChangeField, type ChangePage, type FolderMeta, type MessageMeta, type Snapshot } from '../src/generated/api';
-import type { GetAccountChangesOptions, GetAccountSnapshotOptions } from '../src/generated/api';
+import type { CreateActionOptions, GetAccountChangesOptions, GetAccountSnapshotOptions, GetOperationOptions, MailActionRequest, Operation } from '../src/generated/api';
 import type { SyncApi } from '../src/sync/engine';
+import type { OutboxApi } from '../src/sync/outbox';
 
 export function rng(seed: number): () => number {
   let s = seed >>> 0 || 1;
@@ -37,7 +38,20 @@ export interface Faults {
   lag?: number;
 }
 
-export class FakeBackend implements SyncApi {
+export interface ActionFaults {
+  /** Probability that the request never arrives (transport error before the backend). */
+  dropBefore?: number;
+  /** Probability that the backend applies the action but the response is lost. */
+  dropAfter?: number;
+  /** Probability of a retryable 503. */
+  unavailable?: number;
+}
+
+const apiError = (status: number, code: string, retryable: boolean) => new ApiError({
+  status, code: code as ApiError['code'], message: code, retryable, requestId: undefined, retryAfterSeconds: undefined,
+});
+
+export class FakeBackend implements SyncApi, OutboxApi {
   account: AccountSummary;
   folders = new Map<string, FolderMeta>();
   messages = new Map<string, MessageMeta>();
@@ -46,6 +60,19 @@ export class FakeBackend implements SyncApi {
   floor = 0;
   calls = { snapshot: 0, changes: 0 };
   faults: Faults = {};
+  /** POST /v1/actions side: idempotency records (key → payload digest + operation), applied actions in order. */
+  actionFaults: ActionFaults = {};
+  idempotency = new Map<string, { digest: string; op: Operation }>();
+  applied: { key: string; body: MailActionRequest }[] = [];
+  received: { key: string; body: MailActionRequest }[] = [];
+  keyMismatches = 0;
+  /** Accept now, apply at the provider later (applyDeferred). */
+  deferApply = false;
+  deferred: { op: Operation; body: MailActionRequest; key: string }[] = [];
+  /** Called with every request that reaches the backend, before it is handled. */
+  onAction: ((key: string, body: MailActionRequest) => Promise<void> | void) | null = null;
+  /** Tag inside generated IDs, so two fake accounts never share an ID in one local store. */
+  idTag = '';
   private n = 0;
 
   constructor(readonly accountId: string, private readonly r: () => number = rng(1)) {
@@ -54,7 +81,7 @@ export class FakeBackend implements SyncApi {
 
   private id(prefix: string) {
     this.n++;
-    return `${prefix}-${this.n.toString().padStart(5, '0')}`;
+    return `${prefix}${this.idTag}-${this.n.toString().padStart(5, '0')}`;
   }
 
   /** Appends an event; change_seq jumps by 1–3 (gaps are normal). */
@@ -125,6 +152,74 @@ export class FakeBackend implements SyncApi {
     this.folders.delete(id);
     for (const m of this.messages.values()) m.folder_ids = m.folder_ids.filter((x) => x !== id);
     this.emit('folder.deleted', id, f.revision + 1, []);
+  }
+
+  /** Applies a desired-state action at the provider (only fields that change emit an event). */
+  applyAction(body: MailActionRequest): void {
+    const roleOf = (role: string) => [...this.folders.values()].filter((f) => f.role === role).map((f) => f.folder_id);
+    for (const id of body.message_ids) {
+      const m = this.messages.get(id);
+      if (!m) continue;
+      if (body.action === 'set_read' && m.flags.seen !== body.value) this.setFlags(id, { seen: body.value === true });
+      if (body.action === 'set_flagged' && m.flags.flagged !== body.value) this.setFlags(id, { flagged: body.value === true });
+      let target: string[] | null = null;
+      if (body.action === 'move' && body.target_folder_id !== undefined) target = [body.target_folder_id];
+      if (body.action === 'trash') target = roleOf('trash').slice(0, 1);
+      if (body.action === 'archive') {
+        const inbox = new Set(roleOf('inbox'));
+        const trash = new Set(roleOf('trash'));
+        target = m.folder_ids.filter((f) => !inbox.has(f) && !trash.has(f));
+        const arch = roleOf('archive')[0];
+        if (arch !== undefined && !target.includes(arch)) target.push(arch);
+      }
+      if (target !== null && [...target].sort().join() !== [...m.folder_ids].sort().join()) this.move(id, target);
+    }
+  }
+
+  applyDeferred(): void {
+    for (const d of this.deferred.splice(0)) {
+      this.applyAction(d.body);
+      this.applied.push({ key: d.key, body: d.body });
+      d.op.status = 'reconciled';
+      d.op.provider_confirmed = true;
+    }
+  }
+
+  async createAction(o: CreateActionOptions): Promise<Operation> {
+    if (this.r() < (this.actionFaults.dropBefore ?? 0)) throw new TypeError('network down');
+    this.received.push({ key: o.idempotencyKey, body: structuredClone(o.body) });
+    await this.onAction?.(o.idempotencyKey, o.body);
+    if (this.r() < (this.actionFaults.unavailable ?? 0)) throw apiError(503, 'provider_unavailable', true);
+    const digest = JSON.stringify(o.body);
+    const prior = this.idempotency.get(o.idempotencyKey);
+    if (prior) {
+      if (prior.digest !== digest) { this.keyMismatches++; throw apiError(409, 'conflict', false); }
+      return structuredClone(prior.op);
+    }
+    if (o.body.account_id !== this.accountId) throw apiError(404, 'not_found', false);
+    if (o.body.message_ids.some((id) => !this.messages.has(id))
+      || (o.body.target_folder_id !== undefined && !this.folders.has(o.body.target_folder_id))) throw apiError(404, 'not_found', false);
+    const op: Operation = { operation_id: crypto.randomUUID(), status: 'accepted', provider_confirmed: false, revision: 0, request_id: 'req_fake' };
+    this.idempotency.set(o.idempotencyKey, { digest, op });
+    if (this.deferApply) {
+      this.deferred.push({ op, body: structuredClone(o.body), key: o.idempotencyKey });
+    } else {
+      this.applyAction(o.body);
+      this.applied.push({ key: o.idempotencyKey, body: structuredClone(o.body) });
+      // the response says accepted; the operation reads reconciled from now on
+      const res = structuredClone(op);
+      op.status = 'reconciled';
+      op.provider_confirmed = true;
+      if (this.r() < (this.actionFaults.dropAfter ?? 0)) throw new TypeError('connection reset');
+      return res;
+    }
+    if (this.r() < (this.actionFaults.dropAfter ?? 0)) throw new TypeError('connection reset');
+    return structuredClone(op);
+  }
+
+  getOperation(o: GetOperationOptions): Promise<Operation> {
+    for (const { op } of this.idempotency.values()) if (op.operation_id === o.operationId) return Promise.resolve(structuredClone(op));
+    return Promise.reject(apiError(404, 'not_found', false));
   }
 
   /** A kind this client does not know yet (kinds are additive). */

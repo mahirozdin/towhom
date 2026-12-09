@@ -1,0 +1,159 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Outbox dispatcher (P6.05, blueprint §8.4, docs/architecture/sync.md#offline-commands-optimistic-state-and-conflicts).
+// The UI never waits for it: LocalStore.enqueueAction commits the action and its optimistic projection locally; this
+// dispatcher later sends the outbox through the generated client (POST /v1/actions, network.ts, I-03). Rules:
+//   - per-account order: an account sends its oldest unsent action and nothing after it until that one is accepted
+//     or rolled back (a waiting retry holds the account back); accounts do not hold each other back;
+//   - every send of an action carries the same Idempotency-Key and the same payload, so a resend after a lost
+//     response or a crash replays the first result instead of applying twice;
+//   - 2xx → ACCEPTED (API acceptance is not provider confirmation: the action stays projected until the provider
+//     base shows it or its operation reports reconciled); 409 / 404 → CONFLICT; a transport error, a 5xx or a
+//     retryable error → RETRY_WAIT with jittered exponential backoff (Retry-After respected); after `maxAttempts`
+//     → FAILED; any other error → FAILED. Rolled-back actions leave the projection and wait for the user's retry.
+import { ApiError, type ApiClient } from '../generated/api';
+import type { ClaimedAction } from '../store/localStore';
+import type { ActionOutcome, LocalAction } from '../store/outboxApply';
+
+/** The store side the dispatcher needs: the LocalStore itself or the Worker client. */
+export interface OutboxStore {
+  claimNextActions(now: string): Promise<ClaimedAction[]>;
+  settleAction(actionId: string, outcome: ActionOutcome, now: string): Promise<LocalAction | null>;
+  listActions(accountId?: string): Promise<LocalAction[]>;
+}
+
+export type OutboxApi = Pick<ApiClient, 'createAction' | 'getOperation'>;
+
+export interface OutboxOptions {
+  api: OutboxApi;
+  store: OutboxStore;
+  organizationId?: string;
+  now?: () => Date;
+  random?: () => number;
+  /** First retry delay (default 1 s); doubles per attempt up to `maxDelayMs` (default 5 min), with full jitter. */
+  baseDelayMs?: number;
+  maxDelayMs?: number;
+  /** Sends before an action gives up as FAILED (default 8). */
+  maxAttempts?: number;
+}
+
+export interface FlushReport {
+  sent: number;
+  accepted: number;
+  retrying: number;
+  rolledBack: number;
+}
+
+/** Maps a send failure to an outcome (exported for the property tests' oracle). */
+export function outcomeOfError(e: unknown, attempts: number, o: Required<Pick<OutboxOptions, 'baseDelayMs' | 'maxDelayMs' | 'maxAttempts'>>,
+  now: Date, random: () => number): ActionOutcome {
+  if (e instanceof ApiError) {
+    if (e.status === 409) return { type: 'conflict', code: e.code };
+    if (e.status === 404) return { type: 'conflict', code: e.code };
+    const transient = e.retryable || e.status === 0 || e.status >= 500 || e.status === 429 || e.code === 'unexpected_response';
+    if (!transient) return { type: 'failed', code: e.code };
+    if (attempts >= o.maxAttempts) return { type: 'failed', code: 'retries_exhausted' };
+    const backoff = Math.min(o.maxDelayMs, o.baseDelayMs * 2 ** Math.max(0, attempts - 1));
+    const wait = Math.max(e.retryAfterSeconds === undefined ? 0 : e.retryAfterSeconds * 1000, Math.ceil(backoff / 2 + random() * backoff / 2));
+    return { type: 'retry', notBefore: new Date(now.getTime() + wait).toISOString(), code: e.code };
+  }
+  // No response at all (offline, reset connection, timeout): the request may or may not have arrived. Resending
+  // with the same idempotency key is safe.
+  if (attempts >= o.maxAttempts) return { type: 'failed', code: 'retries_exhausted' };
+  const backoff = Math.min(o.maxDelayMs, o.baseDelayMs * 2 ** Math.max(0, attempts - 1));
+  return { type: 'retry', notBefore: new Date(now.getTime() + Math.ceil(backoff / 2 + random() * backoff / 2)).toISOString(), code: 'network' };
+}
+
+export class OutboxDispatcher {
+  private flushing: Promise<FlushReport> | null = null;
+  private again = false;
+
+  constructor(private readonly opts: OutboxOptions) {}
+
+  private get cfg() {
+    return { baseDelayMs: this.opts.baseDelayMs ?? 1000, maxDelayMs: this.opts.maxDelayMs ?? 300_000, maxAttempts: this.opts.maxAttempts ?? 8 };
+  }
+
+  private now(): Date {
+    return this.opts.now?.() ?? new Date();
+  }
+
+  /**
+   * Sends every action that is due, account by account in order, until nothing more is sendable now. Calls during a
+   * flush coalesce into one follow-up flush.
+   */
+  flush(): Promise<FlushReport> {
+    if (this.flushing) {
+      this.again = true;
+      return this.flushing;
+    }
+    const run = (async () => {
+      const total: FlushReport = { sent: 0, accepted: 0, retrying: 0, rolledBack: 0 };
+      try {
+        do {
+          this.again = false;
+          for (;;) {
+            const claims = await this.opts.store.claimNextActions(this.now().toISOString());
+            if (claims.length === 0) break;
+            await Promise.all(claims.map((c) => this.send(c, total)));
+          }
+        } while (this.again);
+      } finally {
+        this.flushing = null;
+      }
+      return total;
+    })();
+    this.flushing = run;
+    return run;
+  }
+
+  private async send({ action, request }: ClaimedAction, total: FlushReport): Promise<void> {
+    const org = this.opts.organizationId === undefined ? {} : { organizationId: this.opts.organizationId };
+    let outcome: ActionOutcome;
+    try {
+      const operation = await this.opts.api.createAction({ idempotencyKey: action.idempotencyKey, body: request, ...org });
+      outcome = { type: 'operation', operation };
+    } catch (e) {
+      outcome = outcomeOfError(e, action.attempts, this.cfg, this.now(), this.opts.random ?? Math.random);
+    }
+    total.sent++;
+    const after = await this.opts.store.settleAction(action.actionId, outcome, this.now().toISOString());
+    if (outcome.type === 'retry') total.retrying++;
+    else if (outcome.type === 'operation' && (after === null || after.state === 'ACCEPTED')) total.accepted++;
+    else total.rolledBack++;
+  }
+
+  /** Asks the backend for the operation of every ACCEPTED action (reconciled / conflict / failed / unknown). */
+  async poll(): Promise<number> {
+    const org = this.opts.organizationId === undefined ? {} : { organizationId: this.opts.organizationId };
+    const accepted = (await this.opts.store.listActions()).filter((a) => a.state === 'ACCEPTED' && a.operationId !== null);
+    let settled = 0;
+    for (const a of accepted) {
+      let operation;
+      try {
+        operation = await this.opts.api.getOperation({ operationId: a.operationId as string, ...org });
+      } catch {
+        continue; // a poll is a hint; the change feed reconciles too
+      }
+      if (operation.status === 'accepted') continue;
+      await this.opts.store.settleAction(a.actionId, { type: 'operation', operation }, this.now().toISOString());
+      settled++;
+    }
+    return settled;
+  }
+}
+
+/** Minimal shape of the Worker client (store/client.ts LocalStoreClient.call). */
+export interface OutboxStoreCaller {
+  call(method: 'claimNextActions', now: string): Promise<ClaimedAction[]>;
+  call(method: 'settleAction', actionId: string, outcome: ActionOutcome, now: string): Promise<LocalAction | null>;
+  call(method: 'listActions', accountId?: string): Promise<LocalAction[]>;
+}
+
+/** The dispatcher's store over the store Worker protocol. */
+export function storeClientOutboxStore(client: OutboxStoreCaller): OutboxStore {
+  return {
+    claimNextActions: (now) => client.call('claimNextActions', now),
+    settleAction: (id, o, now) => client.call('settleAction', id, o, now),
+    listActions: (a) => (a === undefined ? client.call('listActions') : client.call('listActions', a)),
+  };
+}

@@ -22,6 +22,11 @@ import {
   applyChangePageTx, applySnapshotPageTx, markResync, readSyncState, writeAccount, writeFolder, writeMessage,
   type ChangePageResult, type SnapshotPageResult, type SyncState,
 } from './syncApply';
+import {
+  claimNextTx, dismissActionTx, enqueueActionTx, listActionsTx, reconcileTx, recoverInFlightTx, retryActionTx, settleActionTx,
+  requestOf, validateNewAction, type ActionOutcome, type LocalAction, type NewAction,
+} from './outboxApply';
+import type { MailActionRequest } from '../generated/api';
 
 export interface MessageEnvelope {
   sender: string;
@@ -44,6 +49,14 @@ export interface StoredMessage {
   revision: number;
   folderIds: string[];
   envelope: MessageEnvelope | null;
+  /** Flags and folders include an optimistic overlay of pending outbox actions (P6.05). */
+  pending: boolean;
+}
+
+/** An action claimed for sending with its request body (unsealed from the outbox row). */
+export interface ClaimedAction {
+  action: LocalAction;
+  request: MailActionRequest;
 }
 
 export interface StoredFolder {
@@ -137,6 +150,8 @@ export class LocalStore {
       await keyStore.save(key, keys);
     }
     if (outcome !== 'reused') writeSetting(db, CANARY_KEY, await seal(keys, `settings:${CANARY_KEY}`, CANARY));
+    // A previous session that died mid-send left IN_FLIGHT actions: resend them with the same idempotency key.
+    transaction(db, () => recoverInFlightTx(db, new Date().toISOString()));
     return new LocalStore(db, key, keyStore, keys, outcome);
   }
 
@@ -185,6 +200,7 @@ export class LocalStore {
     return this.serial(() => {
       transaction(this.db, () => {
         for (const m of messages) writeMessage(this.db, accountId, m, null);
+        reconcileTx(this.db, accountId, new Date().toISOString());
       });
     });
   }
@@ -259,14 +275,16 @@ export class LocalStore {
       const where = ['m.account_id = ?'];
       const bind: SqlValue[] = [q.accountId];
       if (q.folderId !== undefined) {
-        where.push('EXISTS (SELECT 1 FROM message_locations l WHERE l.message = m.id AND l.folder_id = ?)');
-        bind.push(q.folderId);
+        where.push(`(CASE WHEN o.has_locations = 1
+          THEN EXISTS (SELECT 1 FROM overlay_locations l WHERE l.message = m.id AND l.folder_id = ?)
+          ELSE EXISTS (SELECT 1 FROM message_locations l WHERE l.message = m.id AND l.folder_id = ?) END)`);
+        bind.push(q.folderId, q.folderId);
       }
       if (q.before) {
         where.push('(m.received_at < ? OR (m.received_at = ? AND m.message_id < ?))');
         bind.push(q.before.receivedAt, q.before.receivedAt, q.before.messageId);
       }
-      const rows = this.db.selectArrays(`SELECT ${MSG_COLS} FROM messages m WHERE ${where.join(' AND ')}
+      const rows = this.db.selectArrays(`SELECT ${MSG_COLS} FROM ${MSG_FROM} WHERE ${where.join(' AND ')}
         ORDER BY m.received_at DESC, m.message_id DESC LIMIT ?`, [...bind, limit]);
       return Promise.all(rows.map((r) => this.toMessage(r)));
     });
@@ -274,7 +292,7 @@ export class LocalStore {
 
   getMessage(messageId: string): Promise<StoredMessage | null> {
     return this.serial(async () => {
-      const r = this.db.selectArrays(`SELECT ${MSG_COLS} FROM messages m WHERE m.message_id = ?`, [messageId])[0];
+      const r = this.db.selectArrays(`SELECT ${MSG_COLS} FROM ${MSG_FROM} WHERE m.message_id = ?`, [messageId])[0];
       return r ? this.toMessage(r) : null;
     });
   }
@@ -289,7 +307,7 @@ export class LocalStore {
       const limit = Math.min(Math.max(1, Math.floor(opts.limit ?? DEFAULT_PAGE)), MAX_PAGE);
       const acct = opts.accountId === undefined ? '' : 'AND m.account_id = ?';
       const bind: SqlValue[] = opts.accountId === undefined ? [match, limit] : [match, opts.accountId, limit];
-      const rows = this.db.selectArrays(`SELECT ${MSG_COLS} FROM fts_messages f JOIN messages m ON m.id = f.rowid
+      const rows = this.db.selectArrays(`SELECT ${MSG_COLS} FROM fts_messages f JOIN messages m ON m.id = f.rowid LEFT JOIN message_overlay o ON o.message = m.id
         WHERE fts_messages MATCH ? ${acct} ORDER BY f.rank LIMIT ?`, bind);
       return Promise.all(rows.map((r) => this.toMessage(r)));
     });
@@ -323,13 +341,69 @@ export class LocalStore {
   applySnapshotPage(accountId: string, page: Snapshot, first: boolean): Promise<SnapshotPageResult> {
     return this.serial(async () => {
       const sealed = await this.sealFolders(page.folders);
-      return transaction(this.db, () => applySnapshotPageTx(this.db, accountId, page, first, sealed, new Date().toISOString()));
+      return transaction(this.db, () => {
+        const now = new Date().toISOString();
+        const res = applySnapshotPageTx(this.db, accountId, page, first, sealed, now);
+        reconcileTx(this.db, accountId, now);
+        return res;
+      });
     });
   }
 
   /** Applies one change page and advances the cursor in one transaction (syncApply.ts). */
   applyChangePage(accountId: string, page: ChangePage): Promise<ChangePageResult> {
-    return this.serial(() => transaction(this.db, () => applyChangePageTx(this.db, accountId, page, new Date().toISOString())));
+    return this.serial(() => transaction(this.db, () => {
+      const now = new Date().toISOString();
+      const res = applyChangePageTx(this.db, accountId, page, now);
+      reconcileTx(this.db, accountId, now);
+      return res;
+    }));
+  }
+
+  /**
+   * Records a desired-state action (P6.05, blueprint §8.4): the outbox row and the optimistic projection commit in
+   * one transaction; nothing waits for the network. A repeat of the same action ID with the same payload returns
+   * the first action.
+   */
+  enqueueAction(n: NewAction, now: string = new Date().toISOString()): Promise<LocalAction> {
+    return this.serial(async () => {
+      const actionId = n.actionId ?? crypto.randomUUID();
+      const valid = validateNewAction(this.db, n, actionId);
+      const sealed = await sealJson(this.keys, `pending_actions:${actionId}`, requestOf(valid));
+      return transaction(this.db, () => enqueueActionTx(this.db, actionId, valid, sealed, now));
+    });
+  }
+
+  /** The outbox, oldest first per account (rolled-back actions included until retried or dismissed). */
+  listActions(accountId?: string): Promise<LocalAction[]> {
+    return this.serial(() => listActionsTx(this.db, accountId));
+  }
+
+  /** Claims the next sendable action of every account (per-account order) and returns it with its request body. */
+  claimNextActions(now: string = new Date().toISOString()): Promise<ClaimedAction[]> {
+    return this.serial(async () => {
+      const claimed = transaction(this.db, () => claimNextTx(this.db, now));
+      return Promise.all(claimed.map(async (action) => {
+        const blob = asBytes(this.db.selectValue('SELECT payload FROM pending_actions WHERE action_id = ?', [action.actionId]));
+        const request = await unsealJson<MailActionRequest>(this.keys, `pending_actions:${action.actionId}`, blob ?? new Uint8Array());
+        return { action, request };
+      }));
+    });
+  }
+
+  /** Applies what the backend answered (or an operation poll) to an action; a stale outcome is ignored (null). */
+  settleAction(actionId: string, outcome: ActionOutcome, now: string = new Date().toISOString()): Promise<LocalAction | null> {
+    return this.serial(() => transaction(this.db, () => settleActionTx(this.db, actionId, outcome, now)));
+  }
+
+  /** The user's retry of a rolled-back action (FAILED / CONFLICT / UNKNOWN_OUTCOME). */
+  retryAction(actionId: string, now: string = new Date().toISOString()): Promise<LocalAction> {
+    return this.serial(() => transaction(this.db, () => retryActionTx(this.db, actionId, now)));
+  }
+
+  /** Removes a rolled-back action the user dismissed. */
+  dismissAction(actionId: string): Promise<void> {
+    return this.serial(() => transaction(this.db, () => dismissActionTx(this.db, actionId)));
   }
 
   /** User setting (sealed: settings can name accounts or folders). Keys starting with "_" are reserved. */
@@ -440,10 +514,11 @@ export class LocalStore {
   }
 
   private async toMessage(r: unknown[]): Promise<StoredMessage> {
-    const [id, mid, account, thread, received, seen, flagged, answered, draft, size, revision, env] = r;
+    const [id, mid, account, thread, received, seen, flagged, answered, draft, size, revision, env, overlay, moved] = r;
     const messageId = String(mid);
     const blob = asBytes(env);
-    const folders = this.db.selectArrays('SELECT folder_id FROM message_locations WHERE message = ? ORDER BY folder_id', [Number(id)]);
+    const locations = moved === 1 ? 'overlay_locations' : 'message_locations';
+    const folders = this.db.selectArrays(`SELECT folder_id FROM ${locations} WHERE message = ? ORDER BY folder_id`, [Number(id)]);
     return {
       messageId,
       accountId: String(account),
@@ -454,11 +529,15 @@ export class LocalStore {
       revision: Number(revision),
       folderIds: folders.map((f) => String(f[0])),
       envelope: blob ? await unsealJson<MessageEnvelope>(this.keys, `messages:${messageId}`, blob) : null,
+      pending: overlay !== null,
     };
   }
 }
 
-const MSG_COLS = 'm.id, m.message_id, m.account_id, m.thread_id, m.received_at, m.seen, m.flagged, m.answered, m.draft, m.size, m.revision, m.envelope';
+// Reads show the optimistic projection: overlay flags and, when the overlay moved the message, overlay locations.
+const MSG_COLS = `m.id, m.message_id, m.account_id, m.thread_id, m.received_at, coalesce(o.seen, m.seen), coalesce(o.flagged, m.flagged),
+  m.answered, m.draft, m.size, m.revision, m.envelope, o.message, o.has_locations`;
+const MSG_FROM = 'messages m LEFT JOIN message_overlay o ON o.message = m.id';
 
 function readSetting(db: SqlDb, k: string): Uint8Array | null {
   return asBytes(db.selectValue('SELECT v FROM settings WHERE k = ?', [k]));

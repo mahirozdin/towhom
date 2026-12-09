@@ -12,6 +12,7 @@ export const STORE_METHODS = [
   'upsertAccount', 'upsertFolders', 'listFolders', 'upsertMessages', 'removeMessages', 'putEnvelope', 'putBody',
   'getBody', 'getParticipants', 'listMessages', 'getMessage', 'search', 'setCursor', 'getCursor', 'setSetting',
   'getSetting', 'purgeAccount', 'purgeAll', 'getSyncState', 'requestResync', 'applySnapshotPage', 'applyChangePage',
+  'enqueueAction', 'listActions', 'claimNextActions', 'settleAction', 'retryAction', 'dismissAction',
 ] as const;
 export type StoreMethod = (typeof STORE_METHODS)[number];
 export type StoreApi = Pick<LocalStore, StoreMethod>;
