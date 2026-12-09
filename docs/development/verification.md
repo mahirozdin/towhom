@@ -1,6 +1,6 @@
 # Verification
 
-> Last updated: 2026-12-09 — P6.08
+> Last updated: 2026-12-09 — P6.10
 > Source: project system ([ADR-0016](../adr/0016-project-system.md), [ADR-0018](../adr/0018-ci-self-hosted-manual-local-merge-gate.md)) · Owner of: verification layers K1–K4, the merge gate, the run test and the status of every machine-enforced gate
 
 A rule that only a document states is a wish; a gate enforces it. Every invariant in [AGENTS.md](../../AGENTS.md)
@@ -61,7 +61,11 @@ fake-provider stub (`--fake-provider`, `GET /health` only) on a free loopback po
 second free port, proxying the same-origin `/api` prefix to that backend (I-03) → Playwright (headless Chromium,
 [e2e/start-page.spec.ts](../../apps/client/e2e/start-page.spec.ts)) opens the start page and waits for
 `data-backend="ok"` → stop the backend → the same spec must now **fail**, and passes only when told to expect
-`down`; a smoke that passes without a backend is itself a FAIL. Servers run through the machine's resource manager
+`down`; a smoke that passes without a backend is itself a FAIL (that negative run is the start-page spec only). The
+backend-up run executes every spec in `apps/client/e2e/`: since P6.10 also
+[e2e/offline.spec.ts](../../apps/client/e2e/offline.spec.ts), E04's offline round trip on the web page and in the
+Electron shell (its own `app://` test build, a virtual X display on Linux; the fake provider answers `/v1/*` through
+Playwright request routing until the backend serves sync and actions). Servers run through the machine's resource manager
 (`t3-resource start --kind server`), or as child processes on the CI runner / with `SMOKE_NO_RESOURCE_MANAGER=1`;
 never `nohup`/`setsid`; the exit trap stops them. Chromium: `CHROME_PATH`, else the build pinned by
 `@playwright/test` (1.64.1 → Chromium 1248 in `~/.cache/ms-playwright`).
@@ -131,7 +135,7 @@ fail is not a check until you have seen it fail (a test runner that finds no con
 | CI jobs | `ci.yml` has the `gates`/`rust`/`client`/`smoke` jobs, manual dispatch only, self-hosted label on each | `ci:guard` | `test_ci_guard.py` (`test_project_ci_jobs`) | wired |
 | `verify:batch` orchestration | every K2 step present; any red step (e.g. a planted lint error) fails the batch; lanes run in parallel; named lanes only (`batch rust`); budget overrun reported | `verify:batch` | `test_verify.py` (stub toolchains) + `apps/client/tests/lint-gate.test.ts` (real ESLint config rejects planted `any`, unused var, rules-of-hooks) · manual: planted `any` in `apps/client/src` → `pnpm -r run lint` exit 1 (P4.04) | wired |
 | `verify:smoke` fake-gate guard | run test cannot stay `SKIP` once an app exists | `verify:smoke` | `test_smoke.py` (no app → SKIP, app without `infra/smoke/run.sh` → exit 1) | wired |
-| `verify:smoke` run test | the real backend + web client start and the start page reaches the backend in a browser; with the backend stopped the run fails | `verify:smoke` | in-flow negative check (backend stopped → spec must fail) + `test_smoke.py` (a failing flow fails the gate; servers stopped by `stop_server` and the exit trap) · `backend/bin/api/tests/health.rs` · `apps/client/tests/backend-status.test.tsx` (P4.05) | wired |
+| `verify:smoke` run test | the real backend + web client start and the start page reaches the backend in a browser; with the backend stopped the run fails | `verify:smoke` | in-flow negative check (backend stopped → spec must fail) + `test_smoke.py` (a failing flow fails the gate; servers stopped by `stop_server` and the exit trap) · `backend/bin/api/tests/health.rs` · `apps/client/tests/backend-status.test.tsx` (P4.05) · E04 offline round trip, web + Electron (`apps/client/e2e/offline.spec.ts`, P6.10) | wired |
 
 ### Pending
 

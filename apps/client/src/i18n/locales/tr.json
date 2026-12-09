@@ -34,6 +34,7 @@
   "mail.reader.unavailable": "Bu ileti bu cihazda kayıtlı değil ve sunucu şu anda sağlayamıyor.",
   "mail.reader.failed": "İleti yüklenemedi.",
   "mail.reader.retry": "Yeniden dene",
+  "mail.reader.archive": "Arşivle",
   "mail.compose.new": "Yeni ileti",
   "mail.compose.title": "Yeni ileti",
   "mail.compose.to": "Kime",

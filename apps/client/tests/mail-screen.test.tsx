@@ -198,6 +198,14 @@ describe('reader: cache first, else skeleton then backend fetch', () => {
     expect(view({ step: 'error', reason: 'unavailable' }, 'tr')).toContain('Bu ileti bu cihazda kayıtlı değil');
     expect(view({ step: 'error', reason: 'failed' })).toContain('Try again');
   });
+
+  it('P6.10: Archive shows only when the screen can archive, localized EN + TR', () => {
+    expect(view({ step: 'skeleton' })).not.toContain('data-action="archive"');
+    const withArchive = (locale: Locale) => renderToStaticMarkup(
+      <I18nProvider locale={locale}><MessageReaderView message={msg} state={{ step: 'skeleton' }} onArchive={() => undefined} /></I18nProvider>);
+    expect(withArchive('en')).toMatch(/<button type="button" data-action="archive">Archive<\/button>/);
+    expect(withArchive('tr')).toMatch(/<button type="button" data-action="archive">Arşivle<\/button>/);
+  });
 });
 
 describe('compose: local draft and offline pending send', () => {

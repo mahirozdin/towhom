@@ -5,8 +5,10 @@
 #
 #   1. build towhom-api; start it with the fake-provider stub on a free loopback port
 #   2. start the web client (Vite) on a free port, proxying /api to that backend
-#   3. Playwright (headless Chromium) opens the start page → data-backend="ok"
-#   4. stop the backend → the same spec must FAIL, and passes only when told to expect "down"
+#   3. Playwright (headless Chromium) runs every e2e spec: the start page → data-backend="ok", the CSP boundary,
+#      and the offline round trip E04 on the web and in the Electron shell (e2e/offline.spec.ts, P6.10; its fake
+#      provider answers /v1/* through request routing and it builds its own Electron test build)
+#   4. stop the backend → the start-page spec must FAIL, and passes only when told to expect "down"
 # Every step is bounded; the first failure prints the logs and exits 1. Contract:
 # docs/development/verification.md ("Run test").
 
@@ -75,18 +77,20 @@ wait_http "$WEB_URL/api/health" 15 '"status":"ok"' || smoke_fail "the web client
 echo "smoke: web client at $WEB_URL"
 
 # 3. browser, backend up
-playwright_run() {  # LABEL EXPECT
-  (cd "$CLIENT" && SMOKE_WEB_URL="$WEB_URL" SMOKE_EXPECT_BACKEND="$2" SMOKE_OUTPUT_DIR="$SMOKE_TMP/pw-$1" \
-    node_modules/.bin/playwright test) >"$SMOKE_TMP/playwright-$1.log" 2>&1
+playwright_run() {  # LABEL EXPECT [SPEC…]
+  local label=$1 expect=$2
+  shift 2
+  (cd "$CLIENT" && SMOKE_WEB_URL="$WEB_URL" SMOKE_EXPECT_BACKEND="$expect" SMOKE_OUTPUT_DIR="$SMOKE_TMP/pw-$label" \
+    node_modules/.bin/playwright test "$@") >"$SMOKE_TMP/playwright-$label.log" 2>&1
 }
-playwright_run up ok || smoke_fail "Playwright: start page did not reach the backend" "$SMOKE_TMP/playwright-up.log"
-echo "smoke: PASS start page reaches the backend (Playwright, Chromium)"
+playwright_run up ok || smoke_fail "Playwright: an e2e spec failed with the backend up" "$SMOKE_TMP/playwright-up.log"
+echo "smoke: PASS start page reaches the backend, CSP boundary, offline round trip E04 web + Electron (Playwright)"
 
 # 4. backend down: the same run must fail
 stop_server towhom-smoke-api
 wait_http "$API_URL/health" 2 && smoke_fail "towhom-api still answers after it was stopped"
-if playwright_run down-ok ok; then
+if playwright_run down-ok ok e2e/start-page.spec.ts; then
   smoke_fail "Playwright passed with the backend stopped — the smoke would not catch a dead backend"
 fi
-playwright_run down down || smoke_fail "Playwright: start page did not report the backend as down" "$SMOKE_TMP/playwright-down.log"
+playwright_run down down e2e/start-page.spec.ts || smoke_fail "Playwright: start page did not report the backend as down" "$SMOKE_TMP/playwright-down.log"
 echo "smoke: PASS with the backend stopped the run fails (start page reports data-backend=down)"

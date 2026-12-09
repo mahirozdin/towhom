@@ -18,14 +18,21 @@ export interface MessageReaderViewProps {
   state: ReaderState;
   sanitizer?: MailSanitizer;
   onRetry?(): void;
+  /** P6.10: archive this message (shown only when given). */
+  onArchive?(): void;
 }
 
-export function MessageReaderView({ message, state, sanitizer, onRetry }: MessageReaderViewProps) {
+export function MessageReaderView({ message, state, sanitizer, onRetry, onArchive }: MessageReaderViewProps) {
   const t = useT();
   const subject = message.envelope?.subject || t('mail.message.noSubject');
   return (
     <article className="reader" aria-labelledby="reader-subject" data-reader={state.step}>
       <h2 id="reader-subject">{subject}</h2>
+      {onArchive ? (
+        <div className="reader-actions">
+          <button type="button" data-action="archive" onClick={onArchive}>{t('mail.reader.archive')}</button>
+        </div>
+      ) : null}
       <p className="reader-from">{t('mail.reader.from', { sender: message.envelope?.sender || t('mail.message.noSender') })}</p>
       {state.step === 'skeleton' && (
         <div className="reader-skeleton" role="status" aria-label={t('mail.reader.loading')}>
@@ -50,9 +57,10 @@ export interface MessageReaderProps {
   store: MailStoreCaller;
   bodySource: BodySource;
   sanitizer?: MailSanitizer;
+  onArchive?(): void;
 }
 
-export function MessageReader({ message, store, bodySource, sanitizer }: MessageReaderProps) {
+export function MessageReader({ message, store, bodySource, sanitizer, onArchive }: MessageReaderProps) {
   const [state, setState] = useState<ReaderState>({ step: 'skeleton' });
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
@@ -70,5 +78,5 @@ export function MessageReader({ message, store, bodySource, sanitizer }: Message
   return <MessageReaderView message={message} state={state} onRetry={() => {
     setState({ step: 'skeleton' });
     setAttempt((n) => n + 1);
-  }} {...(sanitizer ? { sanitizer } : {})} />;
+  }} {...(sanitizer ? { sanitizer } : {})} {...(onArchive ? { onArchive } : {})} />;
 }

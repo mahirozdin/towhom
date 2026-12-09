@@ -34,6 +34,7 @@
   "mail.reader.unavailable": "This message is not stored on this device and the server cannot provide it right now.",
   "mail.reader.failed": "The message could not be loaded.",
   "mail.reader.retry": "Try again",
+  "mail.reader.archive": "Archive",
   "mail.compose.new": "New message",
   "mail.compose.title": "New message",
   "mail.compose.to": "To",

@@ -1,6 +1,6 @@
 # shell-electron — ToWhom desktop shell
 
-> Last updated: 2026-12-09 — P6.08
+> Last updated: 2026-12-09 — P6.10
 > Source: [ADR-0001](../../docs/adr/0001-single-client-codebase.md), [ADR-0002](../../docs/adr/0002-local-store.md), [shell rules](../../.claude/rules/shells.md) · Owner of: the Electron shell's files, hardening contract and how to run and test it
 
 The desktop surface (macOS / Windows / Linux) packages the **one client build** of [`apps/client`](../client/README.md)
@@ -16,6 +16,7 @@ What the hardening rules are and why: [client architecture → client rules](../
 | `src/preload.cjs` | `window.towhomShell` for the sandboxed page; mirrors the allowlist as named functions. |
 | `src/keyVault.cjs` | `safeStorage` key wrap of the local store's profile keys (ADR-0002). |
 | `tests/*.test.cjs` | Unit tests of the four modules and the live probe (`tests/fixtures/probe-main.cjs`) of the running shell. |
+| `tests/fixtures/e2e-main.cjs` | Entry of the client's offline e2e (`apps/client/e2e/offline.spec.ts`, P6.10): the real shell on a test build and a profile directory that survives a relaunch. |
 
 ## Run and test
 

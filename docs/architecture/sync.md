@@ -1,6 +1,6 @@
 # Sync and message operations
 
-> Last updated: 2026-12-09 — P6.07
+> Last updated: 2026-12-09 — P6.10
 > Source: blueprint §8.1–§8.6 · Owner of: the two sync planes, initial and delta sync, jobs/idempotency, offline commands and conflicts, sending/scheduled send/snooze, local cache/search/threading/attachments
 
 Related decisions: [ADR-0006 canonical IDs, threading, draft and sync protocol](../adr/0006-canonical-ids-threading-sync-protocol.md) ·
@@ -139,10 +139,11 @@ local_action CREATED → QUEUED → IN_FLIGHT → ACCEPTED → RECONCILED
 - **Order and dedupe:** `claimNextActions` gives each account only its oldest action in `QUEUED` / due `RETRY_WAIT`; while that one is `IN_FLIGHT` or waiting, later actions of the account wait; `ACCEPTED` ones do not hold back. Every send of an action carries the same key and payload; a crash leaves `IN_FLIGHT`, which the next `LocalStore.open` turns into `RETRY_WAIT` for a resend under the same key.
 - **Outcomes:** 2xx → `ACCEPTED` (the overlay stays); 409 or 404 → `CONFLICT`; a transport error, 5xx, 429 or retryable error → `RETRY_WAIT` (jittered exponential backoff from 1 s up to 5 min, at least `Retry-After`), `FAILED` after 8 sends; other errors → `FAILED`. Rolled-back actions leave the projection at once; `retryAction` re-queues one at the end of its account's queue with a new key (`<uuid>.r<n>`), `dismissAction` removes it.
 - **Reconcile:** an `ACCEPTED` action becomes `RECONCILED` (and is deleted) when the synced base shows its desired state for every message still there (none left = provider truth), unless an earlier active action of the account touches one of its messages; or when `poll()` reads its operation as `reconciled` (also the case the base cannot decide: another device's later intent already in the base). Operation `conflict` / `failed` / `unknown_outcome` roll it back. A move to a folder deleted at the provider shows provider truth until the backend refuses it.
-- **Not here:** draft conflicts (keep both and ask) belong to the drafts/send chain, P8.09 / P12.01; the dispatcher is driven by its caller (no timer or reconnect trigger yet).
+- **Not here:** draft conflicts (keep both and ask) belong to the drafts/send chain, P8.09 / P12.01.
+- **Runtime (P6.10):** [`sync/runtime.ts`](../../apps/client/src/sync/runtime.ts) (`MailRuntime`) drives one account: a run flushes the outbox, then syncs the change feed, then polls the operations of `ACCEPTED` actions; runs are single-flight and start on `start()`, every `intervalMs` (default 30 s), on the browser's `online` hint and after a local action (`archive`). A run never throws: without a connection it reports `offline` and everything stays in the local store, so a restart resumes with the same actions and keys. The UI re-reads the list on its `onChange`.
 - **Tests:** `apps/client/tests/outbox.test.ts`, with 30 property seeds (random actions, delivery faults, deferred provider apply, other-device changes, syncs with pruning, crash injection, restarts) checking projection = base + active intents in order, per-account order at the backend, at most one apply per key, one payload per key, and convergence to the backend.
 
-Acceptance: E04 (offline + reconnect) in [acceptance-matrix.md](../quality/acceptance-matrix.md).
+Acceptance: E04 (offline + reconnect) in [acceptance-matrix.md](../quality/acceptance-matrix.md). P6.10 covers its "pending action survives restart, reconciles exactly once" part on web and Electron in `verify:smoke` (`apps/client/e2e/offline.spec.ts`: offline archive + queued send → restart → reconnect with a lost first response → one apply at the provider, one resend under the same key; unit layer `apps/client/tests/sync-runtime.test.ts`). The queued send is checked to survive once with its key; its server leg is the send chain (P8.09). The cached-body part needs the body stream (P8.08).
 
 <sub>Blueprint §8.4</sub>
 
