@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-09 — P11.01
+> Last updated: 2026-12-09 — P11.02
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -66,6 +66,20 @@ account filter narrows to one mailbox; "Needs review" holds `needs_review`, `pen
 each marked; the Important tab counts unread Important mail and the review tab its size; every row has "Why important?"
 (reason codes in plain EN/TR words, unknown codes as "another signal", always with the caveat that they are signals,
 not certainties). Results reach the client store through the sync contract of TODO P10.10.
+
+**UX-02 and the layouts in code (P11.02):** `apps/client/src/features/mail/MailWorkspace.tsx` with the sidebar
+`MailboxTree.tsx` ([client](../architecture/client.md#client-rules)). The tree keeps **Views** (Important, Needs review,
+All Inbox: computed by ToWhom, each marked "View", with the note that they never change mail at the provider) apart
+from **Mailboxes**: one section per active mailbox under its label and connection state, listing the provider's folders
+with the provider's own names (system roles first: inbox, starred, important, drafts, sent, archive, all mail, spam,
+trash; then the rest by name), each a "Provider folder" — a Gmail folder called "Important" stays a folder. All Inbox =
+every provider-inbox message of the active mailboxes, any decision; a folder lists what the provider holds there, and
+folder unread/total counts follow pending (optimistic) actions. The list header names the kind of list and, for a folder,
+its mailbox. Layout by width: ≥ 1024 px three panes with a collapsible sidebar, 640–1023 px two adaptive panes (sidebar +
+list while choosing, list + reader otherwise), < 640 px a one-pane stack with Back buttons and focus moved to the
+incoming pane. Styles (`src/design/layout.ts`) use only tokens and logical properties, so dark, compact and RTL need no
+extra rules; Chromium visual baselines cover light, dark, compact, RTL, two and one pane (`apps/client/e2e/workspace.spec.ts`).
+Pane resizing by drag is not built yet.
 
 Invariants behind specific rows: UX-10 never mutates the provider (I-07, [ADR-0019](../adr/0019-virtual-boxes-never-mutate-provider.md)); UX-11 keeps no attachment copies on the server (I-06); UX-16 is the human approval point of the draft-only MVP (I-08, [automation](../architecture/automation.md)). Box semantics behind UX-01, UX-02, UX-07, UX-08: [smart boxes](smart-boxes.md).
 

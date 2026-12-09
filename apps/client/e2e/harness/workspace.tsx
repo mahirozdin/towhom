@@ -1,0 +1,117 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// E2E harness of the mail workspace (P11.02, UX-02). It mounts the real MailWorkspace over the real store Worker (an
+// in-memory "public computer" profile), seeded through the Worker protocol with what sync would have put there: three
+// mailboxes (one disabled), the providers' folders (one Gmail folder literally called "Important"), message metadata,
+// envelopes and the decision model's results. Query parameters: `locale=tr`, `theme=light|dark`,
+// `density=compact|comfortable`, `dir=rtl` (layout mirroring; the strings stay EN/TR).
+import { StrictMode, useEffect, useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import { MailWorkspace } from '../../src/features/mail/MailWorkspace';
+import { I18nProvider } from '../../src/i18n/I18nProvider';
+import type { Locale } from '../../src/i18n';
+import { applyAppearance, buildLayoutStylesheet, buildStylesheet } from '../../src/design';
+import type { AccountSummary, FolderMeta, MessageMeta } from '../../src/generated/api';
+import { startLocalStoreWorker } from '../../src/store/client';
+import type { ClassificationInput, ImportanceDecision } from '../../src/store/importance';
+import { unavailableBodySource } from '../../src/store/mailbox';
+
+const store = startLocalStoreWorker();
+const T0 = Date.parse('2026-12-01T08:00:00Z');
+const at = (min: number) => new Date(T0 + min * 60_000).toISOString();
+const acct = (id: string, preset: string, state: AccountSummary['connection_state'] = 'connected'): AccountSummary =>
+  ({ account_id: id, kind: 'personal', protocol: 'imap', provider_preset: preset, connection_state: state, revision: 1 });
+const fold = (id: string, name: string, role?: NonNullable<FolderMeta['role']>): FolderMeta =>
+  role === undefined ? { folder_id: id, name, revision: 1 } : { folder_id: id, name, role, revision: 1 };
+const msg = (id: string, min: number, folders: string[], seen = false): MessageMeta => ({
+  message_id: id, thread_id: `t-${id}`, received_at: at(min), size: 2048, revision: 1, folder_ids: folders,
+  flags: { seen, flagged: false, answered: false, draft: false },
+});
+const res = (id: string, decision: ImportanceDecision, reasons: string[] = []): ClassificationInput =>
+  ({ messageId: id, decision, reasons, score: decision === 'pending' ? null : 0.9, modelVersion: 'dm-e2e', revision: 1 });
+
+// [id, sender, subject, snippet]
+const ENVELOPES: [string, string, string, string][] = [
+  ['a1', 'Ayşe Yılmaz <ayse@örnek.com.tr>', 'Fatura: son ödeme çarşamba', 'Ekte bu ayın faturası var.'],
+  ['a2', 'Mehmet Öztürk <mehmet@example.com.tr>', 'Toplantı notları', 'Dünkü toplantının özeti.'],
+  ['a3', 'Can Demir <can@example.org>', 'Bir sorum var', 'Müsait olduğunda bakabilir misin?'],
+  ['a4', 'Sistem <noreply@service.example>', 'Yeni giriş', 'Hesabınıza yeni bir cihazdan girildi.'],
+  ['a5', 'Arşivlenmiş <old@example.org>', 'Geçen yılın raporu', 'Rapor ekte.'],
+  ['a6', 'Spam <spam@example.biz>', 'You won', 'Claim now'],
+  ['a7', 'Proje Ekibi <ekip@example.org>', 'Sprint planı', 'Bu haftanın işleri.'],
+  ['a8', 'Ayşe Yılmaz <ayse@örnek.com.tr>', 'Re: Fatura', 'Gönderildi.'],
+  ['b1', 'Tanaka 田中 <tanaka@example.jp>', '東京オフィスの件', '来週の予定について'],
+  ['b2', 'Newsletter <news@example.com>', 'Weekly digest', 'Top stories of the week'],
+  ['c1', 'Disabled <x@example.net>', 'From a disabled mailbox', ''],
+];
+
+async function seed(): Promise<void> {
+  await store.open({ instanceId: globalThis.location.origin, organizationId: 'org-e2e-workspace' }, { persistent: false });
+  await store.call('upsertAccount', acct('acc-a', 'gmail'));
+  await store.call('upsertAccount', acct('acc-b', 'fastmail', 'auth_required'));
+  await store.call('upsertAccount', acct('acc-c', 'gmail', 'disabled'));
+  await store.call('upsertFolders', 'acc-a', [
+    fold('a-in', 'Gelen Kutusu', 'inbox'), fold('a-imp', 'Important', 'important'), fold('a-sent', 'Gönderilmiş', 'sent'),
+    fold('a-ar', 'Arşiv', 'archive'), fold('a-junk', 'Spam', 'junk'), fold('a-tr', 'Çöp Kutusu', 'trash'), fold('a-user', 'Projeler/2026'),
+  ]);
+  await store.call('upsertFolders', 'acc-b', [fold('b-in', 'INBOX', 'inbox')]);
+  await store.call('upsertFolders', 'acc-c', [fold('c-in', 'INBOX', 'inbox')]);
+  await store.call('upsertMessages', 'acc-a', [
+    msg('a1', 50, ['a-in', 'a-imp']), msg('a2', 40, ['a-in'], true), msg('a3', 30, ['a-in']), msg('a4', 20, ['a-in']),
+    msg('a5', 15, ['a-ar'], true), msg('a6', 10, ['a-junk']), msg('a7', 8, ['a-user']), msg('a8', 6, ['a-sent'], true),
+  ]);
+  await store.call('upsertMessages', 'acc-b', [msg('b1', 60, ['b-in']), msg('b2', 5, ['b-in'], true)]);
+  await store.call('upsertMessages', 'acc-c', [msg('c1', 70, ['c-in'])]);
+  for (const [id, sender, subject, snippet] of ENVELOPES) await store.call('putEnvelope', id, { sender, subject, snippet });
+  await store.call('applyClassifications', 'acc-a', [
+    res('a1', 'important', ['deadline']), res('a2', 'not_important'), res('a3', 'needs_review'), res('a6', 'important'),
+  ]);
+  await store.call('applyClassifications', 'acc-b', [res('b1', 'important', ['reply_expected']), res('b2', 'not_important')]);
+}
+
+const seeded = seed();
+Object.assign(globalThis, {
+  __towhomE2E: {
+    seeded,
+    actions: () => store.call('listActions'),
+  },
+});
+
+const params = new URLSearchParams(globalThis.location.search);
+const locale: Locale = params.get('locale') === 'tr' ? 'tr' : 'en';
+applyAppearance(document.documentElement, {
+  theme: params.get('theme') === 'dark' ? 'dark' : 'light',
+  contrast: 'standard',
+  density: params.get('density') === 'compact' ? 'compact' : 'comfortable',
+  motion: 'reduced',
+});
+document.documentElement.dir = params.get('dir') === 'rtl' ? 'rtl' : 'ltr';
+document.documentElement.lang = locale;
+
+function Harness() {
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    let live = true;
+    void seeded.then(() => live && setReady(true));
+    return () => {
+      live = false;
+    };
+  }, []);
+  return (
+    <main id="app-root" data-seeded={ready}>
+      <I18nProvider locale={locale}>
+        {ready ? <MailWorkspace store={store} bodySource={unavailableBodySource} /> : null}
+      </I18nProvider>
+    </main>
+  );
+}
+
+const style = document.createElement('style');
+style.textContent = buildStylesheet() + buildLayoutStylesheet();
+document.head.append(style);
+const container = document.getElementById('root');
+if (!container) throw new Error('#root element missing');
+createRoot(container).render(
+  <StrictMode>
+    <Harness />
+  </StrictMode>,
+);

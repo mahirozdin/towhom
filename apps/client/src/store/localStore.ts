@@ -32,6 +32,7 @@ import {
   checkClassification, importanceOf, inboxWhere, type ClassificationInput, type Importance, type InboxCounts, type InboxQuery,
   type MailboxAccount,
 } from './importance';
+import { IN_FOLDER, type MailboxFolder, sortFolders } from './mailboxes';
 
 export interface MessageEnvelope {
   sender: string;
@@ -327,7 +328,34 @@ export class LocalStore {
   }
 
   /**
-   * A page of the Important view or the review surface (P11.01, UX-01) across every active mailbox or one account,
+   * The provider folders of every active mailbox (P11.02, UX-02) with unread and total counts on the optimistic
+   * projection; mailboxes in a stable order, folders in `sortFolders` order. Read-only (I-07).
+   */
+  listMailboxFolders(): Promise<MailboxFolder[]> {
+    return this.serial(async () => {
+      const rows = this.db.selectArrays(`SELECT f.account_id, f.folder_id, f.role, f.name,
+          (SELECT count(*) FROM messages m LEFT JOIN message_overlay o ON o.message = m.id
+            WHERE m.account_id = f.account_id AND coalesce(o.seen, m.seen) = 0 AND ${IN_FOLDER}),
+          (SELECT count(*) FROM messages m LEFT JOIN message_overlay o ON o.message = m.id
+            WHERE m.account_id = f.account_id AND ${IN_FOLDER})
+        FROM folders f JOIN accounts a ON a.account_id = f.account_id
+        WHERE a.connection_state <> 'disabled' ORDER BY f.account_id`);
+      const folders = await Promise.all(rows.map(async ([account, id, role, name, unread, total]): Promise<MailboxFolder> => ({
+        accountId: String(account),
+        folderId: String(id),
+        name: await unseal(this.keys, `folders:${String(id)}`, asBytes(name) ?? new Uint8Array()),
+        role: role === null || role === undefined ? null : String(role) as MailboxFolder['role'],
+        unread: Number(unread),
+        total: Number(total),
+      })));
+      const byAccount = new Map<string, MailboxFolder[]>();
+      for (const f of folders) byAccount.set(f.accountId, [...(byAccount.get(f.accountId) ?? []), f]);
+      return [...byAccount.values()].flatMap(sortFolders);
+    });
+  }
+
+  /**
+   * A page of the Important view, the review surface (P11.01, UX-01) or All Inbox (P11.02, UX-02) across every active mailbox or one account,
    * newest first, keyset-paged like `listMessages`. Read-only: views never touch provider state (I-07).
    */
   listInbox(q: InboxQuery): Promise<StoredMessage[]> {

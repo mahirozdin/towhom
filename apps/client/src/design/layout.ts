@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Layout stylesheet of the mail workspace (P11.02): three / two / one pane grids (src/features/mail/layout.ts picks
+// the layout), the mailbox tree and the list header. Only design tokens (colours, density, spacing, type) and logical
+// properties are used, so dark mode, more contrast, compact/comfortable density and right-to-left scripts need no
+// extra rules: the grid and inline-start/end follow the document direction.
+const rules: [string, string[]][] = [
+  ['.workspace', [
+    'display: grid;', 'box-sizing: border-box;', 'block-size: 100vh;', 'gap: var(--density-pane-gap);',
+    'padding: var(--density-pane-gap);', 'background: var(--color-bg);', 'color: var(--color-text);',
+  ]],
+  ['.workspace[data-layout="three"]', ['grid-template-columns: minmax(12rem, 16rem) minmax(18rem, 28rem) minmax(0, 1fr);']],
+  ['.workspace[data-layout="three"][data-sidebar="closed"]', ['grid-template-columns: minmax(18rem, 28rem) minmax(0, 1fr);']],
+  ['.workspace[data-layout="two"]', ['grid-template-columns: minmax(15rem, 22rem) minmax(0, 1fr);']],
+  ['.workspace[data-layout="one"]', ['grid-template-columns: minmax(0, 1fr);']],
+  ['.workspace-pane', [
+    'display: flex;', 'flex-direction: column;', 'min-inline-size: 0;', 'min-block-size: 0;', 'overflow: auto;',
+    'background: var(--color-surface);', 'border: 1px solid var(--color-border);', 'border-radius: var(--radius-md);',
+  ]],
+  ['.workspace-pane > .inbox', ['flex: 1 1 auto;', 'min-block-size: 0;']],
+  ['.workspace-pane button', ['font: inherit;', 'color: inherit;', 'min-block-size: var(--density-control);']],
+  ['.workspace-pane button:not(.tree-item):not(.inbox-row)', [
+    'padding-block: 0;', 'padding-inline: var(--space-2);', 'border: 1px solid var(--color-border);',
+    'border-radius: var(--radius-sm);', 'background: var(--color-surface-raised);', 'white-space: nowrap;', 'cursor: pointer;',
+  ]],
+  ['.inbox-why', ['font-size: var(--font-size-sm);', 'margin-inline: var(--space-2);']],
+  ['.pane-header', [
+    'display: flex;', 'flex-wrap: wrap;', 'align-items: center;', 'gap: var(--space-2);',
+    'padding-block: var(--space-2);', 'padding-inline: var(--density-row-padding-x);', 'border-block-end: 1px solid var(--color-border);',
+  ]],
+  ['.pane-title', ['margin: 0;', 'font-size: var(--font-size-lg);', 'font-weight: var(--font-weight-semibold);']],
+  ['.pane-kind', ['font-size: var(--font-size-xs);', 'color: var(--color-text-muted);']],
+  ['.pane-kind[data-kind="view"]', ['color: var(--color-accent-text);']],
+  ['.pane-spacer', ['flex: 1 1 auto;']],
+  ['.unified-filter', ['display: inline-flex;', 'align-items: center;', 'gap: var(--space-1);']],
+  ['.mailbox-tree', ['padding-block: var(--space-2);']],
+  ['.tree-heading', [
+    'margin: 0;', 'padding-block: var(--space-2) 0;', 'padding-inline: var(--density-row-padding-x);',
+    'font-size: var(--font-size-xs);', 'font-weight: var(--font-weight-semibold);', 'text-transform: uppercase;',
+    'letter-spacing: 0.04em;', 'color: var(--color-text-muted);',
+  ]],
+  ['.tree-group', ['margin-block-start: var(--space-3);', 'border-block-start: 1px solid var(--color-border);', 'padding-block-start: var(--space-3);']],
+  ['.tree-hint', [
+    'margin: 0;', 'padding-inline: var(--density-row-padding-x);', 'padding-block-end: var(--space-1);',
+    'font-size: var(--font-size-xs);', 'color: var(--color-text-muted);',
+  ]],
+  ['.tree-mailbox', [
+    'display: flex;', 'gap: var(--space-2);', 'align-items: baseline;', 'margin: 0;', 'padding-block: var(--space-2) var(--space-1);',
+    'padding-inline: var(--density-row-padding-x);', 'font-size: var(--font-size-sm);', 'font-weight: var(--font-weight-semibold);',
+  ]],
+  ['.tree-state', ['font-weight: var(--font-weight-regular);', 'color: var(--color-warning);']],
+  ['.tree-items', ['list-style: none;', 'margin: 0;', 'padding: 0;']],
+  ['.tree-item', [
+    'display: flex;', 'align-items: center;', 'gap: var(--space-2);', 'inline-size: 100%;', 'box-sizing: border-box;',
+    'padding-block: 0;', 'padding-inline: var(--density-row-padding-x);', 'border: 0;',
+    'border-inline-start: 3px solid transparent;', 'border-radius: var(--radius-sm);',
+    'background: transparent;', 'text-align: start;', 'cursor: pointer;',
+  ]],
+  ['.tree-item[aria-current="page"]', ['background: var(--color-surface-raised);', 'border-inline-start-color: var(--color-accent);']],
+  ['.tree-item[data-kind="view"] .tree-name', ['font-style: italic;']],
+  ['.tree-name', ['flex: 1 1 auto;', 'min-inline-size: 0;', 'overflow: hidden;', 'text-overflow: ellipsis;', 'white-space: nowrap;']],
+  ['.tree-badge[data-badge="view"]', [
+    'font-size: var(--font-size-xs);', 'padding-inline: var(--space-1);', 'border: 1px dashed var(--color-accent-text);',
+    'border-radius: var(--radius-sm);', 'color: var(--color-accent-text);',
+  ]],
+  ['.tree-badge[data-badge="folder"], .visually-hidden', [
+    'position: absolute;', 'inline-size: 1px;', 'block-size: 1px;', 'overflow: hidden;', 'clip-path: inset(50%);', 'white-space: nowrap;',
+  ]],
+  ['.tree-count, .inbox-count', [
+    'font-size: var(--font-size-xs);', 'font-weight: var(--font-weight-semibold);', 'padding-inline: var(--space-1);',
+    'border-radius: var(--radius-sm);', 'background: var(--color-accent);', 'color: var(--color-on-accent);',
+  ]],
+  ['.inbox-row', [
+    'display: grid;', 'grid-template-columns: auto minmax(0, 1fr) auto;', 'align-content: center;', 'column-gap: var(--space-2);',
+    'inline-size: 100%;', 'block-size: 100%;', 'font-size: var(--font-size-sm);', 'line-height: var(--line-height-tight);',
+    'box-sizing: border-box;', 'padding-inline: var(--density-row-padding-x);', 'border: 0;',
+    'border-block-end: 1px solid var(--color-border);', 'background: transparent;', 'text-align: start;', 'cursor: pointer;',
+  ]],
+  ['.inbox-account', ['grid-column: 1;', 'grid-row: 1;']],
+  ['.inbox-sender', ['grid-column: 2;', 'grid-row: 1;']],
+  ['.inbox-importance, .inbox-pending', ['grid-column: 3;', 'grid-row: 1;']],
+  ['.inbox-subject', ['grid-column: 1 / -1;', 'grid-row: 2;']],
+  ['.inbox-snippet', ['grid-column: 1 / -1;', 'grid-row: 3;', 'color: var(--color-text-muted);']],
+  ['.inbox-row[aria-current="true"]', ['background: var(--color-surface-raised);']],
+  ['.inbox-row[data-unread="true"] .inbox-sender', ['font-weight: var(--font-weight-semibold);']],
+  ['.inbox-account, .inbox-importance, .inbox-pending', ['font-size: var(--font-size-xs);', 'color: var(--color-text-muted);']],
+  ['.inbox-sender, .inbox-subject, .inbox-snippet', ['overflow: hidden;', 'text-overflow: ellipsis;', 'white-space: nowrap;']],
+  ['.inbox-empty, .pane-empty', ['padding-inline: var(--density-row-padding-x);', 'color: var(--color-text-muted);']],
+  ['.workspace-reader', ['padding-inline: var(--density-row-padding-x);']],
+];
+
+export function buildLayoutStylesheet(): string {
+  return rules.map(([selector, decls]) => `${selector} {\n${decls.map((d) => `  ${d}`).join('\n')}\n}`).join('\n\n') + '\n';
+}

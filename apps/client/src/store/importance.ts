@@ -83,7 +83,8 @@ export function isKnownReason(code: string): code is KnownReason {
   return (KNOWN_REASONS as readonly string[]).includes(code);
 }
 
-export type InboxView = 'important' | 'review';
+/** Important and the review surface (UX-01); All Inbox = every provider-inbox message, any decision (UX-02). */
+export type InboxView = 'important' | 'review' | 'all';
 
 export interface InboxQuery {
   view: InboxView;
