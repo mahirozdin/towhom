@@ -473,7 +473,7 @@ P11 surfaces Important and boxes.
 - [x] **P11.05 — Reader corpus gate.** Golden-corpus visual regression on three engines + Electron and sandbox-escape tests (`tests/html-corpus`) in K2. Kritik yol.
 - [x] **P11.06 — Optimistic actions.** Archive/delete/move/star/read ≤50 ms feedback, undo, batch partial success, mark-read preference, cache-first open; e2e.
 - [x] **P11.07 — Search (UX-05).** Local FTS5 + filters, local-first + coverage indicator, `POST /v1/search` fallback; Turkish casing/diacritics + CJK tests (E12).
-- [ ] **P11.08 — Attachments and contacts (UX-11).** Attachment explorer + correspondent history from metadata; sandboxed preview, no executable auto-open.
+- [x] **P11.08 — Attachments and contacts (UX-11).** Attachment explorer + correspondent history from metadata; sandboxed preview, no executable auto-open.
 - [ ] **P11.09 — Offline scope and sync health (UX-13).** Per-mailbox scope (§6.4 defaults), quota/eviction notice; offline, last sync, pending, outage, retry.
 - [ ] **P11.10 — Client perf benches.** List ≤50 ms (100k), open ≤100 ms, search ≤100/300 ms, frame ≤16.7 ms with recorded setup; regression gate after baseline.
 

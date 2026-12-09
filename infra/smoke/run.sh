@@ -10,9 +10,10 @@
 #      provider answers /v1/* through request routing and it builds its own Electron test build)
 #   4. the reader corpus gate (P11.05): golden-corpus visual regression and sandbox-escape probes of tests/html-corpus/
 #      in Chromium, Firefox, WebKit and the Electron shell (playwright.corpus.config.ts)
-#   4b. UX e2e on four surfaces (P11.06, P11.07): the optimistic mail actions (≤ 50 ms feedback, undo, batch partial
-#      success, mark-read preference) and mail search (Turkish/CJK, local first, coverage, server completion, filters)
-#      in Chromium, Firefox, WebKit and the Electron shell (playwright.surfaces.config.ts)
+#   4b. UX e2e on four surfaces (P11.06–P11.08): the optimistic mail actions (≤ 50 ms feedback, undo, batch partial
+#      success, mark-read preference), mail search (Turkish/CJK, local first, coverage, server completion, filters) and
+#      the attachment explorer and contacts (sandboxed preview, sniff check, executables never opened, correspondent
+#      history) in Chromium, Firefox, WebKit and the Electron shell (playwright.surfaces.config.ts)
 #   5. stop the backend → the start-page spec must FAIL, and passes only when told to expect "down"
 # Every step is bounded; the first failure prints the logs and exits 1. Contract:
 # docs/development/verification.md ("Run test").
@@ -105,7 +106,7 @@ echo "smoke: PASS reader corpus gate — golden corpus as expected + visual regr
 (cd "$CLIENT" && SMOKE_WEB_URL="$WEB_URL" SMOKE_OUTPUT_DIR="$SMOKE_TMP/pw-surfaces" \
   node_modules/.bin/playwright test -c playwright.surfaces.config.ts) >"$SMOKE_TMP/playwright-surfaces.log" 2>&1 ||
   smoke_fail "Playwright: the UX e2e on four surfaces failed" "$SMOKE_TMP/playwright-surfaces.log"
-echo "smoke: PASS optimistic mail actions — ≤ 50 ms feedback, undo, batch partial success, mark-read preference; search — Turkish/CJK, local first, coverage, server completion, filters (Chromium, Firefox, WebKit, Electron)"
+echo "smoke: PASS optimistic mail actions — ≤ 50 ms feedback, undo, batch partial success, mark-read preference; search — Turkish/CJK, local first, coverage, server completion, filters; attachments and contacts — sandboxed preview, sniff check, executables never opened, correspondent history (Chromium, Firefox, WebKit, Electron)"
 
 # 5. backend down: the same run must fail
 stop_server towhom-smoke-api

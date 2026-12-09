@@ -31,6 +31,7 @@ import { SearchCoverageBar, SearchForm } from './MailSearch';
 import { type SearchView, type ServerSearchSource, runSearch, unavailableServerSearch } from './mailSearch';
 import type { SearchQuery } from '../../store/search';
 import { MessageReader } from './MessageReader';
+import type { AttachmentServices } from './attachmentFiles';
 import { type PaneStage, paneLayout, visiblePanes } from './layout';
 
 export interface MailWorkspaceProps {
@@ -46,6 +47,8 @@ export interface MailWorkspaceProps {
   actions?: WorkspaceActions;
   /** P11.07: search on (form, local-first results, coverage, server completion); omitted = no search form. */
   search?: WorkspaceSearch;
+  /** P11.08: attachment bytes for the reader's preview/save; default: unavailable source, browser download. */
+  attachmentFiles?: AttachmentServices;
 }
 
 export interface WorkspaceSearch {
@@ -95,7 +98,7 @@ function useWidth(fixed: number | undefined): number {
   return fixed ?? width;
 }
 
-export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width: fixedWidth, actions, search }: MailWorkspaceProps) {
+export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width: fixedWidth, actions, search, attachmentFiles }: MailWorkspaceProps) {
   const t = useT();
   const layout = paneLayout(useWidth(fixedWidth));
   const [selection, setSelection] = useState<MailboxSelection>(IMPORTANT);
@@ -433,7 +436,7 @@ export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width:
             <>
               {actions ? <ActionBar targets={[open]} folders={folders} onAction={(r) => act(r, [open])} /> : null}
               <MessageReader key={open.messageId} message={open} store={store} bodySource={bodySource}
-                {...(archive && !actions ? { onArchive: archive } : {})} />
+                {...(attachmentFiles ? { attachmentFiles } : {})} {...(archive && !actions ? { onArchive: archive } : {})} />
             </>
           ) : (
             <p className="pane-empty">{t('mail.reader.none')}</p>

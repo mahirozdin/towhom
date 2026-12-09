@@ -12,7 +12,9 @@ const SCHEMA_TABLES = ['accounts', 'folders', 'messages', 'message_locations', '
   // P6.04 sync engine state
   'sync_events',
   // P6.05 outbox message refs and optimistic projection
-  'pending_action_messages', 'message_overlay', 'overlay_locations'];
+  'pending_action_messages', 'message_overlay', 'overlay_locations',
+  // P11.08 attachment explorer and correspondents
+  'attachments', 'correspondents', 'message_correspondents'];
 
 const tables = (db: Awaited<ReturnType<typeof memDb>>) =>
   db.selectArrays("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'fts_messages_%'").map((r) => String(r[0]));

@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-09 — P11.07
+> Last updated: 2026-12-09 — P11.08
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -88,8 +88,8 @@ address always shows next to the display name; a display name showing another ad
 shows whenever replies would not go to the sender. **Quoted history** (`src/reader/quotes.ts`, same markers as the
 server segmentation) is collapsed behind "Show quoted text" and opens in its own sandboxed frame. **Headers** show as
 bounded text and the **source** escaped in the sandboxed frame; both report when this copy has none (the local cache
-keeps body text only). Body, headers and source arrive with the backend body stream (TODO P8.15); attachments are
-UX-11 (P11.08).
+keeps body text only). Body, headers and source arrive with the backend body stream (TODO P8.15); the message's
+attachments are listed from its metadata as in UX-11 (P11.08), inline parts excluded.
 
 **Mail actions in code (P11.06):** the workspace action bar acts on the open message or a selection: Archive, Delete
 (moves to the provider's Trash), Star / Remove star, Mark as read / unread, Move to a folder of the same mailbox. The
@@ -114,6 +114,27 @@ server search is unavailable / failed and the results are this device's only. Fi
 attachment) never need the server. A search with no term and no narrowing filter, an end date before the start date
 or an invalid date is explained and not run. The backend endpoint is not built yet (TODO P8.21): until then the line
 says server search is not available.
+
+**Attachments and contacts in code (P11.08, UX-11):** `AttachmentExplorer.tsx`, `ContactsExplorer.tsx` and the
+reader's attachment list (`Attachments.tsx`) ([client](../architecture/client.md#client-rules)). The **attachment
+explorer** lists every file of the mail on this device (never inline parts, never a disabled mailbox), newest message
+first, each with its kind and size and the message it came with (sender, subject, date, mailbox), with **Open
+message**; it searches words of the file name with the search folding (Kasım = KASIM = kasim, CJK inside names), and
+narrows by kind (image, PDF, document, spreadsheet, presentation, text, archive, audio, video, calendar, program,
+other) and mailbox; a note says files are listed from the mail on this device and are not copied to the server. File
+names are cleaned before they are shown or saved (no directories, control, bidi-override or zero-width characters).
+**Preview** exists only for raster images (PNG, JPEG, GIF, WebP) and plain text, only on click; the bytes come through
+the backend and must really be what the name and type claim (a program named "photo.jpg" is refused with a reason) and
+stay within 10 MiB (image) / 1 MiB (text); they are shown in a sandboxed frame under the reader CSP, text as text.
+PDF, SVG, HTML, documents and archives cannot be previewed, only saved. **Programs** (executables, installers,
+scripts, macro-enabled Office files — by name or declared type, whatever else the name claims) are marked "Program"
+with a warning, have no preview and are saved only after a confirmation; **Save** hands the file to the platform as a
+download and the app never opens any file. **Contacts** lists everyone who sent or received mail on this device (one
+entry per address, case-insensitive; the last display name seen), most recent contact first with the message count,
+searchable by words of the name or address; a contact shows their messages newest first with the role they had (from
+them / to them / Cc / Bcc; "Show older" pages back) and the files they sent. Everything is read from the local
+store; the attachment bytes come with the backend stream (TODO P8.15): until then preview and save say the file is not
+available from the server. Search matches whole words, not prefixes. Not mounted in the app shell yet (P6.11).
 
 **Remote content, links, unsubscribe in code (P11.04):** remote images stay blocked behind a notice until the user
 chooses **Load images**; each server placeholder is then fetched by index through the backend image proxy

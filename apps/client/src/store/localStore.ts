@@ -38,6 +38,11 @@ import {
   type MailboxAccount,
 } from './importance';
 import { IN_FOLDER, type MailboxFolder, sortFolders } from './mailboxes';
+import {
+  CORRESPONDENT_ROLES, attachmentKind, checkAttachments, explorerLimit, normalizeAddress, type AttachmentEntry, type AttachmentKind,
+  type AttachmentList, type AttachmentMeta, type AttachmentQuery, type ContactList, type ContactQuery, type CorrespondentRole,
+} from './attachments';
+import { parseMailbox } from '../reader/sender';
 
 export interface MessageEnvelope {
   sender: string;
@@ -45,6 +50,17 @@ export interface MessageEnvelope {
   snippet: string;
   /** The message has attachments (P11.07 "has attachment" filter); omitted = not known yet. */
   hasAttachments?: boolean;
+  /**
+   * Attachment metadata (P11.08 explorer; no bytes). When given, `hasAttachments` follows it (true when a part is not
+   * inline) unless set explicitly.
+   */
+  attachments?: AttachmentMeta[];
+}
+
+/** One message a correspondent appears in (P11.08 history), with the roles they had in it. */
+export interface ContactHistoryItem {
+  message: StoredMessage;
+  roles: CorrespondentRole[];
 }
 
 export interface Participant {
@@ -175,17 +191,22 @@ export class LocalStore {
     return this.serial(async () => {
       const rows = this.db.selectArrays('SELECT id, message_id FROM messages ORDER BY id');
       const cols: [number, [string, string, string, string]][] = [];
+      const derived: [number, Derived][] = [];
       for (const [rid, mid] of rows) {
         const id = Number(rid);
         const messageId = String(mid);
         const env = await this.readEnvelope(id, messageId);
         const body = await this.readBody(id, messageId);
         if (env === null && body === null) continue;
-        cols.push([id, await this.ftsColumns(env, await this.readParticipants(id, messageId), body)]);
+        const parts = await this.readParticipants(id, messageId);
+        cols.push([id, await this.ftsColumns(env, parts, body)]);
+        if (env !== null) derived.push([id, await this.derive(messageId, env, parts)]);
       }
       transaction(this.db, () => {
         run(this.db, "INSERT INTO fts_messages (fts_messages) VALUES ('delete-all')");
+        for (const t of ['attachments', 'message_correspondents', 'correspondents']) run(this.db, `DELETE FROM ${t}`);
         for (const [id, c] of cols) this.writeFts(id, c);
+        for (const [id, d] of derived) this.writeDerived(id, d);
         run(this.db, 'DELETE FROM settings WHERE k = ?', [FTS_REINDEX_KEY]);
       });
     });
@@ -250,25 +271,33 @@ export class LocalStore {
           run(this.db, 'DELETE FROM fts_messages WHERE rowid = ?', [id]);
           run(this.db, 'DELETE FROM messages WHERE id = ?', [id]);
         }
+        pruneCorrespondents(this.db);
       });
     });
   }
 
-  /** Stores the decrypted-on-read envelope and participants of a cached message and indexes them for search. */
-  putEnvelope(messageId: string, envelope: MessageEnvelope, participants: Participant[] = []): Promise<void> {
+  /**
+   * Stores the decrypted-on-read envelope and participants of a cached message and indexes them for search, the
+   * attachment explorer and the correspondents (P11.08). Attachment metadata is validated (attachments.ts).
+   */
+  putEnvelope(messageId: string, input: MessageEnvelope, participants: Participant[] = []): Promise<void> {
     return this.serial(async () => {
       const id = this.requireRow(messageId);
+      const envelope = normalizeEnvelope(input);
       const env = await sealJson(this.keys, `messages:${messageId}`, envelope);
       const parts = await Promise.all(participants.map((p, i) =>
         sealJson(this.keys, `participants:${messageId}:${i}`, p).then((blob) => [p.role, blob] as const)));
       const body = await this.readBody(id, messageId);
       const fts = await this.ftsColumns(envelope, participants, body);
+      const derived = await this.derive(messageId, envelope, participants);
       const attachments = envelope.hasAttachments === undefined ? null : envelope.hasAttachments ? 1 : 0;
       transaction(this.db, () => {
         run(this.db, 'UPDATE messages SET envelope = ?, has_attachments = ? WHERE id = ?', [env, attachments, id]);
         run(this.db, 'DELETE FROM participants WHERE message = ?', [id]);
         parts.forEach(([role, blob]) => run(this.db, 'INSERT INTO participants (message, role, address) VALUES (?, ?, ?)', [id, role, blob]));
         this.writeFts(id, fts);
+        this.writeDerived(id, derived);
+        pruneCorrespondents(this.db);
       });
     });
   }
@@ -408,6 +437,121 @@ export class LocalStore {
     }));
   }
 
+  /**
+   * Attachment explorer (P11.08, UX-11): the attachments (not inline parts) of locally known messages in every active
+   * mailbox or one, newest message first, metadata only. `text` matches words of the file name through keyed hashes
+   * (same folding as search), `kind` the explorer kind, `contactId` attachments that correspondent sent.
+   */
+  listAttachments(q: AttachmentQuery = {}): Promise<AttachmentList> {
+    return this.serial(async () => {
+      const limit = explorerLimit(q.limit);
+      const where = ["ac.connection_state <> 'disabled'", 'a.inline = 0'];
+      const bind: SqlValue[] = [];
+      if (q.accountId !== undefined) {
+        where.push('m.account_id = ?');
+        bind.push(q.accountId);
+      }
+      if (q.kind !== undefined) {
+        where.push('a.kind = ?');
+        bind.push(q.kind);
+      }
+      if (q.contactId !== undefined) {
+        where.push(`EXISTS (SELECT 1 FROM message_correspondents mc JOIN correspondents c ON c.id = mc.correspondent
+          WHERE mc.message = m.id AND mc.role = 'from' AND c.addr_key = ?)`);
+        bind.push(q.contactId);
+      }
+      for (const pattern of await this.termPatterns(q.text)) {
+        where.push("(' ' || a.terms || ' ') LIKE ?");
+        bind.push(pattern);
+      }
+      const rows = this.db.selectArrays(`SELECT m.message_id, m.account_id, m.thread_id, m.received_at, m.envelope, a.ord, a.kind, a.size, a.meta
+        FROM attachments a JOIN messages m ON m.id = a.message JOIN accounts ac ON ac.account_id = m.account_id
+        WHERE ${where.join(' AND ')} ORDER BY m.received_at DESC, m.message_id DESC, a.ord LIMIT ?`, [...bind, limit + 1]);
+      const envelopes = new Map<string, MessageEnvelope | null>();
+      const items: AttachmentEntry[] = [];
+      for (const [mid, account, thread, received, envBlob, ord, kind, size, meta] of rows.slice(0, limit)) {
+        const messageId = String(mid);
+        if (!envelopes.has(messageId)) {
+          const blob = asBytes(envBlob);
+          envelopes.set(messageId, blob ? await unsealJson<MessageEnvelope>(this.keys, `messages:${messageId}`, blob) : null);
+        }
+        const env = envelopes.get(messageId) ?? null;
+        const m = await unsealJson<SealedAttachment>(this.keys, `attachments:${messageId}:${Number(ord)}`, asBytes(meta) ?? new Uint8Array());
+        items.push({
+          messageId, accountId: String(account), threadId: String(thread), receivedAt: String(received),
+          sender: env?.sender ?? '', subject: env?.subject ?? '',
+          attachment: { partId: m.partId, filename: m.filename, mimeType: m.mimeType, size: Number(size), kind: String(kind) as AttachmentKind },
+        });
+      }
+      return { items, truncated: rows.length > limit };
+    });
+  }
+
+  /**
+   * Correspondents (P11.08, UX-11): everyone who appears as sender or recipient (To, Cc, Bcc) of a locally known
+   * message in an active mailbox, most recent contact first, with message counts. `text` matches words of the name
+   * or address through keyed hashes.
+   */
+  listContacts(q: ContactQuery = {}): Promise<ContactList> {
+    return this.serial(async () => {
+      const limit = explorerLimit(q.limit);
+      const where = ["ac.connection_state <> 'disabled'"];
+      const bind: SqlValue[] = [];
+      if (q.accountId !== undefined) {
+        where.push('m.account_id = ?');
+        bind.push(q.accountId);
+      }
+      for (const pattern of await this.termPatterns(q.text)) {
+        where.push("(' ' || c.terms || ' ') LIKE ?");
+        bind.push(pattern);
+      }
+      const rows = this.db.selectArrays(`SELECT c.addr_key, c.info, count(DISTINCT m.id),
+          count(DISTINCT CASE WHEN mc.role = 'from' THEN m.id END), count(DISTINCT CASE WHEN mc.role <> 'from' THEN m.id END),
+          min(m.received_at), max(m.received_at), group_concat(DISTINCT m.account_id)
+        FROM correspondents c JOIN message_correspondents mc ON mc.correspondent = c.id JOIN messages m ON m.id = mc.message
+          JOIN accounts ac ON ac.account_id = m.account_id
+        WHERE ${where.join(' AND ')} GROUP BY c.id ORDER BY max(m.received_at) DESC, c.addr_key LIMIT ?`, [...bind, limit + 1]);
+      const contacts = await Promise.all(rows.slice(0, limit).map(async ([key, info, messages, sent, received, first, last, accounts]) => {
+        const i = await unsealJson<{ address: string; name: string }>(this.keys, `correspondents:${String(key)}`, asBytes(info) ?? new Uint8Array());
+        return {
+          contactId: String(key), address: i.address, name: i.name, messages: Number(messages), sent: Number(sent),
+          received: Number(received), firstAt: String(first), lastAt: String(last),
+          accountIds: String(accounts ?? '').split(',').filter((a) => a !== '').sort(),
+        };
+      }));
+      return { contacts, truncated: rows.length > limit };
+    });
+  }
+
+  /**
+   * A correspondent's history (P11.08): the locally known messages they sent or received in active mailboxes, newest
+   * first, keyset-paged like `listMessages`, each with the roles they had. Metadata only; read-only (I-07).
+   */
+  contactHistory(contactId: string, opts: { limit?: number; before?: ListQuery['before'] } = {}): Promise<ContactHistoryItem[]> {
+    return this.serial(async () => {
+      const limit = explorerLimit(opts.limit);
+      const where = ["ac.connection_state <> 'disabled'",
+        'm.id IN (SELECT mc.message FROM message_correspondents mc JOIN correspondents c ON c.id = mc.correspondent WHERE c.addr_key = ?)'];
+      const bind: SqlValue[] = [contactId, contactId];
+      if (opts.before) {
+        where.push('(m.received_at < ? OR (m.received_at = ? AND m.message_id < ?))');
+        bind.push(opts.before.receivedAt, opts.before.receivedAt, opts.before.messageId);
+      }
+      const rows = this.db.selectArrays(`SELECT ${MSG_COLS},
+          (SELECT group_concat(mc2.role) FROM message_correspondents mc2 JOIN correspondents c2 ON c2.id = mc2.correspondent
+            WHERE mc2.message = m.id AND c2.addr_key = ?)
+        FROM ${MSG_FROM} JOIN accounts ac ON ac.account_id = m.account_id
+        WHERE ${where.join(' AND ')} ORDER BY m.received_at DESC, m.message_id DESC LIMIT ?`, [...bind, limit]);
+      return Promise.all(rows.map(async (r) => {
+        const roles = String(r[r.length - 1] ?? '').split(',');
+        return {
+          message: await this.toMessage(r.slice(0, -1)),
+          roles: CORRESPONDENT_ROLES.filter((x) => roles.includes(x)),
+        };
+      }));
+    });
+  }
+
   /** The mailboxes the Unified Inbox spans (every account except disabled ones), in a stable order. */
   listAccounts(): Promise<MailboxAccount[]> {
     return this.serial(() => this.db.selectArrays(
@@ -529,6 +673,7 @@ export class LocalStore {
         const now = new Date().toISOString();
         const res = applySnapshotPageTx(this.db, accountId, page, first, sealed, now);
         reconcileTx(this.db, accountId, now);
+        if (res.done) pruneCorrespondents(this.db);
         return res;
       });
     });
@@ -540,6 +685,7 @@ export class LocalStore {
       const now = new Date().toISOString();
       const res = applyChangePageTx(this.db, accountId, page, now);
       reconcileTx(this.db, accountId, now);
+      pruneCorrespondents(this.db);
       return res;
     }));
   }
@@ -701,6 +847,7 @@ export class LocalStore {
         run(this.db, 'DELETE FROM fts_messages WHERE rowid IN (SELECT id FROM messages WHERE account_id = ?)', [accountId]);
         run(this.db, 'DELETE FROM messages WHERE account_id = ?', [accountId]);
         run(this.db, 'DELETE FROM accounts WHERE account_id = ?', [accountId]);
+        pruneCorrespondents(this.db);
       });
     });
   }
@@ -807,6 +954,65 @@ export class LocalStore {
       [id, sender, recipients, subject, body]);
   }
 
+  /** LIKE patterns over a `terms` column (space-separated hex hashes): one per query word, its tokens as a phrase. */
+  private async termPatterns(text: string | undefined): Promise<string[]> {
+    const groups = queryTokenGroups((text ?? '').slice(0, 500));
+    return Promise.all(groups.map(async (g) => `% ${(await this.hasher.many(g)).join(' ')} %`));
+  }
+
+  /** Sealed attachment rows and correspondent links of one message (P11.08), computed before the write transaction. */
+  private async derive(messageId: string, env: MessageEnvelope, parts: readonly Participant[]): Promise<Derived> {
+    const attachments = await Promise.all((env.attachments ?? []).map(async (a, ord) => ({
+      ord, kind: attachmentKind(a), size: a.size, inline: a.inline === true ? 1 : 0,
+      meta: await sealJson(this.keys, `attachments:${messageId}:${ord}`, { partId: a.partId, filename: a.filename, mimeType: a.mimeType }),
+      terms: await this.hasher.column(a.filename),
+    })));
+    const sender = parseMailbox(env.sender);
+    const byAddress = new Map<string, { address: string; name: string; roles: Set<CorrespondentRole> }>();
+    const add = (raw: string, role: CorrespondentRole, fallbackName = '') => {
+      const mb = parseMailbox(raw);
+      const address = normalizeAddress(mb.address);
+      if (address === '') return;
+      const entry = byAddress.get(address) ?? { address, name: '', roles: new Set<CorrespondentRole>() };
+      entry.name ||= mb.name || fallbackName;
+      entry.roles.add(role);
+      byAddress.set(address, entry);
+    };
+    // The envelope's sender names the From address (when it carries no address of its own, or the same one).
+    const senderNames = (raw: string) =>
+      sender.address === '' || normalizeAddress(sender.address) === normalizeAddress(parseMailbox(raw).address);
+    if (!parts.some((p) => p.role === 'from') && sender.address !== '') add(env.sender, 'from');
+    for (const p of parts) {
+      if (p.role === 'reply_to') continue;
+      add(p.address, p.role, p.role === 'from' && senderNames(p.address) ? sender.name : '');
+    }
+    const correspondents = await Promise.all([...byAddress.values()].map(async (c) => {
+      const [key = ''] = await this.hasher.many([`\u0000addr\u0000${c.address}`]);
+      return {
+        key, named: c.name !== '', roles: [...c.roles],
+        info: await sealJson(this.keys, `correspondents:${key}`, { address: c.address, name: c.name }),
+        terms: await this.hasher.column(`${c.name}\n${c.address}`),
+      };
+    }));
+    return { attachments, correspondents };
+  }
+
+  private writeDerived(id: number, d: Derived): void {
+    run(this.db, 'DELETE FROM attachments WHERE message = ?', [id]);
+    run(this.db, 'DELETE FROM message_correspondents WHERE message = ?', [id]);
+    for (const a of d.attachments) {
+      run(this.db, 'INSERT INTO attachments (message, ord, kind, size, inline, meta, terms) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        [id, a.ord, a.kind, a.size, a.inline, a.meta, a.terms]);
+    }
+    for (const c of d.correspondents) {
+      // a newer name replaces the stored one; an address seen without a name keeps the name it has
+      run(this.db, `INSERT INTO correspondents (addr_key, info, terms) VALUES (?, ?, ?)
+        ON CONFLICT (addr_key) DO ${c.named ? 'UPDATE SET info = excluded.info, terms = excluded.terms' : 'NOTHING'}`, [c.key, c.info, c.terms]);
+      const cid = Number(this.db.selectValue('SELECT id FROM correspondents WHERE addr_key = ?', [c.key]));
+      for (const role of c.roles) run(this.db, 'INSERT OR IGNORE INTO message_correspondents (correspondent, message, role) VALUES (?, ?, ?)', [cid, id, role]);
+    }
+  }
+
   private async toMessage(r: unknown[]): Promise<StoredMessage> {
     const [id, mid, account, thread, received, seen, flagged, answered, draft, size, revision, env, overlay, moved, decision, reasons] = r;
     const messageId = String(mid);
@@ -836,6 +1042,29 @@ export const MAX_THREAD = 200;
 const MSG_COLS = `m.id, m.message_id, m.account_id, m.thread_id, m.received_at, coalesce(o.seen, m.seen), coalesce(o.flagged, m.flagged),
   m.answered, m.draft, m.size, m.revision, m.envelope, o.message, o.has_locations, c.decision, c.reasons`;
 const MSG_FROM = 'messages m LEFT JOIN message_overlay o ON o.message = m.id LEFT JOIN classifications c ON c.message = m.id';
+
+interface SealedAttachment {
+  partId: string;
+  filename: string;
+  mimeType: string;
+}
+
+interface Derived {
+  attachments: { ord: number; kind: AttachmentKind; size: number; inline: number; meta: Uint8Array; terms: string }[];
+  correspondents: { key: string; named: boolean; roles: CorrespondentRole[]; info: Uint8Array; terms: string }[];
+}
+
+/** Validated envelope: attachment metadata checked; `hasAttachments` follows it unless given. */
+function normalizeEnvelope(e: MessageEnvelope): MessageEnvelope {
+  if (e.attachments === undefined) return e;
+  const attachments = checkAttachments(e.attachments);
+  return { ...e, attachments, hasAttachments: e.hasAttachments ?? attachments.some((a) => a.inline !== true) };
+}
+
+/** Drops correspondents no locally known message refers to any more (their sealed address goes with the mail). */
+function pruneCorrespondents(db: SqlDb): void {
+  run(db, 'DELETE FROM correspondents WHERE NOT EXISTS (SELECT 1 FROM message_correspondents mc WHERE mc.correspondent = correspondents.id)');
+}
 
 function readSetting(db: SqlDb, k: string): Uint8Array | null {
   return asBytes(db.selectValue('SELECT v FROM settings WHERE k = ?', [k]));

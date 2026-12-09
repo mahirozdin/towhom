@@ -149,6 +149,32 @@ const rules: [string, string[]][] = [
   ]],
   ['.mail-search-coverage p', ['margin: 0;']],
   ['.inbox-source', ['grid-column: 3;', 'grid-row: 1;', 'font-size: var(--font-size-xs);', 'color: var(--color-accent-text);']],
+  // P11.08 attachments (reader list, explorer, a contact's files) and contacts.
+  ['.attachments, .explorer, .contact-history', ['display: grid;', 'row-gap: var(--space-2);', 'padding-block: var(--space-2);', 'padding-inline: var(--density-row-padding-x);']],
+  ['.attachments-title, .contact-history h4', ['margin: 0;', 'font-size: var(--font-size-sm);', 'font-weight: var(--font-weight-semibold);']],
+  ['.attachment-list, .contact-list, .contact-messages', ['display: grid;', 'row-gap: var(--space-2);', 'margin: 0;', 'padding: 0;', 'list-style: none;']],
+  ['.attachment', [
+    'display: grid;', 'row-gap: var(--space-1);', 'padding: var(--space-2);', 'border: 1px solid var(--color-border);',
+    'border-radius: var(--radius-sm);', 'background: var(--color-surface);', 'min-inline-size: 0;',
+  ]],
+  ['.attachment-head', ['display: flex;', 'flex-wrap: wrap;', 'align-items: baseline;', 'gap: var(--space-2);', 'min-inline-size: 0;']],
+  ['.attachment-name', ['font-weight: var(--font-weight-semibold);', 'overflow-wrap: anywhere;', 'min-inline-size: 0;']],
+  ['.attachment-meta, .attachment-context, .explorer-note, .contact-summary, .contact-address', ['font-size: var(--font-size-xs);', 'color: var(--color-text-muted);', 'margin: 0;', 'overflow-wrap: anywhere;']],
+  ['.attachment-warning', ['margin: 0;', 'font-size: var(--font-size-sm);', 'color: var(--color-danger);']],
+  ['.attachment-actions, .attachment-confirm, .explorer-form', ['display: flex;', 'flex-wrap: wrap;', 'align-items: center;', 'gap: var(--space-2);']],
+  ['.attachment-confirm p, .attachment-status', ['margin: 0;', 'font-size: var(--font-size-sm);']],
+  ['.attachment-preview', [
+    'inline-size: 100%;', 'block-size: 20rem;', 'border: 1px solid var(--color-border);', 'border-radius: var(--radius-sm);',
+    'background: var(--color-surface-raised);',
+  ]],
+  ['.explorer-form input[type="search"]', ['flex: 1 1 12rem;', 'min-inline-size: 0;', 'min-block-size: var(--density-control);', 'font: inherit;']],
+  ['.explorer-form label', ['display: flex;', 'align-items: center;', 'gap: var(--space-1);', 'font-size: var(--font-size-sm);']],
+  ['.contact-list button, .contact-messages button', [
+    'display: grid;', 'inline-size: 100%;', 'text-align: start;', 'row-gap: var(--space-1);', 'padding: var(--space-2);', 'font: inherit;',
+    'color: inherit;', 'border: 1px solid var(--color-border);', 'border-radius: var(--radius-sm);', 'background: var(--color-surface);', 'cursor: pointer;',
+  ]],
+  ['.contact-name, .contact-subject', ['font-weight: var(--font-weight-semibold);', 'overflow-wrap: anywhere;']],
+  ['.contact-roles, .contact-mailbox', ['font-size: var(--font-size-xs);', 'color: var(--color-accent-text);']],
 ];
 
 export function buildLayoutStylesheet(): string {

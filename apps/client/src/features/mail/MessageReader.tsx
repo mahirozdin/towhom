@@ -7,7 +7,8 @@
 // header values, addresses and snippets are React text, never markup. P11.04 adds remote images on action (blocked by
 // default; "Load images" fetches each placeholder through the backend image proxy, reader/remote.ts) and RFC 8058
 // one-click unsubscribe (offered only for the full header pair, never for suspected spam/phishing, after a confirm
-// step; reader/unsubscribe.ts). Links already open only on click, in the system browser (ReaderFrame).
+// step; reader/unsubscribe.ts). Links already open only on click, in the system browser (ReaderFrame). P11.08 lists the
+// message's attachments from its metadata (Attachments.tsx): sandboxed preview and save on click, never auto-open.
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocale, useT } from '../../i18n/I18nProvider';
 import { ReaderFrame } from '../../reader/ReaderFrame';
@@ -24,6 +25,8 @@ import type { Participant, StoredMessage } from '../../store/localStore';
 import {
   BodyUnavailableError, type BodySource, type MailStoreCaller, type MessageBody, type MessageHeader, cachedBody, fetchBody,
 } from '../../store/mailbox';
+import { AttachmentList } from './Attachments';
+import type { AttachmentServices } from './attachmentFiles';
 
 export type ReaderState =
   | { readonly step: 'skeleton' }
@@ -89,6 +92,8 @@ export interface MessageCardProps {
   inJunk?: boolean;
   /** False while the account's folders are still loading: nothing is offered before junk is known. */
   riskKnown?: boolean;
+  /** Attachment bytes and saving (P11.08); default: unavailable source, browser download. */
+  attachmentFiles?: AttachmentServices;
 }
 
 /** One expanded message: who sent it, where replies go, its body, quoted history, headers and source. */
@@ -131,7 +136,7 @@ function useUnsubscribe(message: StoredMessage, source: UnsubscribeSource) {
 
 export function MessageCard({
   message, state, participants = [], sanitizer, onRetry, quotedOpen = false, onToggleQuoted, panel = 'none', onPanel, parser,
-  remoteContent = unavailableRemoteContent, inJunk = false, riskKnown = true,
+  remoteContent = unavailableRemoteContent, inJunk = false, riskKnown = true, attachmentFiles,
 }: MessageCardProps) {
   const t = useT();
   const when = useDateText(message.receivedAt);
@@ -163,6 +168,10 @@ export function MessageCard({
           <p className="reader-warning" role="note" data-warning="reply-to">{t('mail.reader.replyTo', { addresses: facts.replyTo.join(', ') })}</p>
         ) : null}
       </header>
+      {message.envelope?.attachments?.length ? (
+        <AttachmentList attachments={message.envelope.attachments} at={{ accountId: message.accountId, messageId: message.messageId }}
+          {...(attachmentFiles ? { services: attachmentFiles } : {})} />
+      ) : null}
       {state.step === 'skeleton' && (
         <div className="reader-skeleton" role="status" aria-label={t('mail.reader.loading')}>
           <span className="skeleton-line" />
@@ -355,6 +364,8 @@ interface LoadedProps {
   remoteContent?: RemoteContentSources;
   /** Junk/spam folder IDs of the message's account (loaded by MessageReader); null while loading. */
   junkFolders?: ReadonlySet<string> | null;
+  /** Attachment bytes and saving (P11.08); default: unavailable source, browser download. */
+  attachmentFiles?: AttachmentServices;
 }
 
 /** Junk facts of a message for its card: unknown (nothing offered) until the folders loaded. */
@@ -362,20 +373,20 @@ const junkProps = (m: StoredMessage, junk: ReadonlySet<string> | null | undefine
   junk ? { inJunk: m.folderIds.some((f) => junk.has(f)), riskKnown: true } : { inJunk: false, riskKnown: false };
 
 /** An expanded thread message other than the opened one. */
-function ThreadMessage({ message, store, bodySource, sanitizer, remoteContent, junkFolders }: LoadedProps) {
+function ThreadMessage({ message, store, bodySource, sanitizer, remoteContent, junkFolders, attachmentFiles }: LoadedProps) {
   const { state, participants, retry } = useMessage(message, store, bodySource);
   const [quotedOpen, setQuotedOpen] = useState(false);
   const [panel, setPanel] = useState<ReaderPanel>('none');
   return <MessageCard message={message} state={state} participants={participants} onRetry={retry} quotedOpen={quotedOpen}
     onToggleQuoted={() => setQuotedOpen((o) => !o)} panel={panel} onPanel={setPanel} {...(sanitizer ? { sanitizer } : {})}
-    {...(remoteContent ? { remoteContent } : {})} {...junkProps(message, junkFolders)} />;
+    {...(remoteContent ? { remoteContent } : {})} {...junkProps(message, junkFolders)} {...(attachmentFiles ? { attachmentFiles } : {})} />;
 }
 
 export interface MessageReaderProps extends LoadedProps {
   onArchive?(): void;
 }
 
-export function MessageReader({ message, store, bodySource, sanitizer, remoteContent, onArchive }: MessageReaderProps) {
+export function MessageReader({ message, store, bodySource, sanitizer, remoteContent, attachmentFiles, onArchive }: MessageReaderProps) {
   const { state, participants, retry } = useMessage(message, store, bodySource);
   const [quotedOpen, setQuotedOpen] = useState(false);
   const [panel, setPanel] = useState<ReaderPanel>('none');
@@ -403,7 +414,7 @@ export function MessageReader({ message, store, bodySource, sanitizer, remoteCon
     };
   }, [store, message]);
   const san = sanitizer ? { sanitizer } : {};
-  const rc = remoteContent ? { remoteContent } : {};
+  const rc = { ...(remoteContent ? { remoteContent } : {}), ...(attachmentFiles ? { attachmentFiles } : {}) };
   const junk = junkFolders?.account === message.accountId ? junkFolders.ids : null;
   return (
     <MessageReaderView message={message} state={state} participants={participants} onRetry={retry}

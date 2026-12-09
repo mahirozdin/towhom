@@ -215,11 +215,49 @@ CREATE VIRTUAL TABLE fts_messages USING fts5(
 ALTER TABLE messages ADD COLUMN has_attachments INTEGER;
 INSERT INTO settings (k, v) VALUES ('_fts_reindex', X'01') ON CONFLICT (k) DO UPDATE SET v = excluded.v;`,
   },
+  {
+    version: 6,
+    name: 'attachment explorer and correspondents (P11.08)',
+    // UX-11: `attachments` lists each message's attachment metadata (no bytes): plain kind, size and inline flag for
+    // filtering, the part ID / name / declared type sealed in `meta`, and `terms` = keyed hashes of the file name's
+    // tokens (searched like fts_messages, never plain words). `correspondents` holds one row per address (`addr_key` =
+    // keyed hash of the normalized address, name and address sealed in `info`, `terms` = hashed name/address tokens);
+    // `message_correspondents` links them to messages by role. Rows of a removed message go with it (ON DELETE
+    // CASCADE). `_fts_reindex` re-derives both from the sealed envelopes and participants on the next open.
+    sql: `
+CREATE TABLE attachments (
+  id INTEGER PRIMARY KEY,
+  message INTEGER NOT NULL REFERENCES messages (id) ON DELETE CASCADE,
+  ord INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  size INTEGER NOT NULL,
+  inline INTEGER NOT NULL,
+  meta BLOB NOT NULL,
+  terms TEXT NOT NULL,
+  UNIQUE (message, ord)
+);
+CREATE INDEX attachments_kind_idx ON attachments (kind);
+CREATE TABLE correspondents (
+  id INTEGER PRIMARY KEY,
+  addr_key TEXT NOT NULL UNIQUE,
+  info BLOB NOT NULL,
+  terms TEXT NOT NULL
+);
+CREATE TABLE message_correspondents (
+  correspondent INTEGER NOT NULL REFERENCES correspondents (id) ON DELETE CASCADE,
+  message INTEGER NOT NULL REFERENCES messages (id) ON DELETE CASCADE,
+  role TEXT NOT NULL,
+  PRIMARY KEY (correspondent, message, role)
+) WITHOUT ROWID;
+CREATE INDEX message_correspondents_message_idx ON message_correspondents (message);
+INSERT INTO settings (k, v) VALUES ('_fts_reindex', X'01') ON CONFLICT (k) DO UPDATE SET v = excluded.v;`,
+  },
 ];
 
 /** Every table of the client schema, in an order that deletes children before parents. */
 export const DATA_TABLES = [
-  'fts_messages', 'body_cache', 'attachment_cache', 'classifications', 'user_overrides', 'participants',
+  'fts_messages', 'body_cache', 'attachment_cache', 'attachments', 'message_correspondents', 'correspondents',
+  'classifications', 'user_overrides', 'participants',
   'overlay_locations', 'message_overlay', 'message_locations', 'messages', 'threads', 'pending_action_messages', 'pending_actions', 'local_drafts', 'sync_events', 'sync_cursors', 'smart_boxes',
   'folders', 'accounts', 'settings',
 ] as const;

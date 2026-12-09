@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Playwright for UX end-to-end tests that must hold on every surface (phase P11 acceptance: three engines + Electron;
-// verify:smoke): the optimistic mail actions (P11.06) and mail search (P11.07) in Chromium, Firefox and WebKit
-// (e2e/{actions,search}.spec.ts) and in the Electron shell (e2e/{actions,search}-electron.spec.ts).
+// verify:smoke): the optimistic mail actions (P11.06), mail search (P11.07) and the attachment explorer and contacts
+// (P11.08) in Chromium, Firefox and WebKit (e2e/{actions,search,explorer}.spec.ts) and in the Electron shell
+// (e2e/{actions,search,explorer}-electron.spec.ts).
 // infra/smoke/run.sh starts the Vite server and passes SMOKE_WEB_URL; nothing here starts servers. Browsers: e2e/browsers.ts.
 import { defineConfig } from '@playwright/test';
 import { chromePath, webkitExecutable } from './e2e/browsers';
 
 const webkitPath = webkitExecutable();
-const BROWSER_SPECS = /(actions|search)\.spec\.ts$/;
-const ELECTRON_SPECS = /(actions|search)-electron\.spec\.ts$/;
+const BROWSER_SPECS = /(actions|search|explorer)\.spec\.ts$/;
+const ELECTRON_SPECS = /(actions|search|explorer)-electron\.spec\.ts$/;
 
 export default defineConfig({
   testDir: 'e2e',
