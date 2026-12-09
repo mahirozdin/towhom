@@ -17,7 +17,7 @@
 | P1 | DONE | Feasibility: client | — |
 | P2 | BLOCKED | Feasibility: backend, model, push | P2.08 (⏸M15), P2.10 (⏸M07,M08) |
 | P3 | BLOCKED | Feasibility: external gates, exit | P3.01 (⏸M05), P3.04 (⏸M07,M08,M09), P3.07 (⏸M04), P3.09 |
-| P4 | IN_PROGRESS | Foundation: monorepo, gates | P4.04 |
+| P4 | IN_PROGRESS | Foundation: monorepo, gates | P4.13 |
 | P5 | NOT_STARTED | Foundation: backend core | P5.01 |
 | P6 | NOT_STARTED | Foundation: client core | P6.01 |
 | P7 | NOT_STARTED | Providers: MIME, IMAP/SMTP | P7.01 |
@@ -175,7 +175,7 @@ Foundation starts on the decided stack.
 ## P4 — Foundation: monorepo, contracts, gates
 
 - **ID:** P4
-- **Durum:** NOT_STARTED
+- **Durum:** IN_PROGRESS
 - **Bağımlılık:** P1, P2
 - **Amaç:** A pinned monorepo whose K1/K2 entry points run real lint, type, test, build and gates.
 - **Blueprint:** P1 Foundation · docs: [conventions](docs/development/conventions.md), [verification](docs/development/verification.md)
@@ -193,6 +193,9 @@ Foundation starts on the decided stack.
 - [x] **P4.10 — License and supply-chain gates (I-13).** License audit, INV-LICENSE, frozen lockfiles, secret/vuln scans, bundle budget (§16.1); each proven red once.
 - [x] **P4.11 — Architecture gates (I-05, I-11).** `decision-engine` ↛ `ai-gateway`; REST/MCP only via service layer; features ↛ network/DB; each proven red once.
 - [x] **P4.12 — Bootstrap and CI jobs.** extend `infra/scripts/bootstrap.sh` (deps, Postgres + Stalwart, `.env` template, idempotent) + real `ci.yml` jobs; `ci:guard` green.
+- [ ] **P4.13 — Make bootstrap.sh `tool()` fail on a missing tool.** `tool()` in `infra/scripts/bootstrap.sh:34` takes `head`'s exit status and captures the shell's own `command not found` text, so a missing cargo or pnpm prints `✓ cargo: bash: ... command not found` and the required=1 branch is unreachable; the `have` guards then skip `cargo fetch` and `pnpm install`. Check the tool's own exit status (or `command -v`) and add a test in `test_bootstrap.py` that plants a missing tool. Kaynak: P4 faz review (P4-R0-1, minor).
+- [ ] **P4.14 — Rust client: keep the error envelope on an unknown ErrorCode.** `decode()` in the generated Rust client (`infra/scripts/openapi_gen.py:709`) deserializes into the closed `ErrorCode` enum, so an additive code such as `quota_exceeded` drops message, retryable and request_id and returns `ClientError::Unexpected`. Follow the TS client rule (keep the envelope, map the code to unexpected) and add a test for an unknown code in `generated_client.rs`. Kaynak: P4 faz review (P4-R0-2, minor).
+- [ ] **P4.15 — towhom-api stub: P4.06 error envelope and X-Request-Id.** `backend/bin/api/src/lib.rs:82` still answers 404/405/400 with flat `{"error":"not_found"}` style bodies and never sends `X-Request-Id`, against `contracts/openapi.yaml` (`{"error":{code,message,retryable,request_id}}`, header echoed on every response incl. `GET /health`). Align the stub, update the `health.rs` test `unknown_path_is_404_with_the_error_shape`, and add a test tying the process to the contract. Kaynak: P4 faz review (P4-R0-3, minor).
 
 ### Kabul kriterleri
 - Fresh checkout → bootstrap → green K2; I-05/I-11/I-13/I-14/I-16 gates each shown red once.
