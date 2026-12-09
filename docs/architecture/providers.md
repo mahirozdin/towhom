@@ -1,7 +1,7 @@
 # Provider integrations (IMAP/SMTP and JMAP)
 
-> Last updated: 2026-12-09 — P5.12
-> Source: blueprint §7.1–§7.6 · Owner of: the canonical `ProviderAdapter` contract, provider presets, provider authentication reality, the Google Workspace path, and the IMAP + SMTP and JMAP adapters.
+> Last updated: 2026-12-09 — P7.01
+> Source: blueprint §7.1–§7.6 · Owner of: the canonical `ProviderAdapter` contract, provider presets, provider authentication reality, the Google Workspace path, and the IMAP + SMTP and JMAP adapters, and MIME parse/canonicalization.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model](data-model.md) · [threat model](../security/threat-model.md)
 
@@ -156,3 +156,17 @@ Crate: `provider-jmap` · ADR: [ADR-0006](../adr/0006-canonical-ids-threading-sy
 - If submission is not offered, the user is asked for SMTP settings or sending is reported as unavailable.
 
 <sub>Blueprint §7.6</sub>
+
+## MIME canonicalization
+
+Crate: `mime` ([`backend/crates/mime`](../../backend/crates/mime/src/lib.rs)) · rule file: [mime-reader](../../.claude/rules/mime-reader.md) · P7.01
+
+Both adapters hand raw RFC 5322 bytes to `mime::parse`, which runs in RAM only and returns a canonical message; nothing of it is persisted or logged (**I-06**), and its `Debug` output redacts every content-bearing value.
+
+- **Parser:** `mail-parser` 1.0.2 (Apache-2.0 OR MIT, G-05 audit) with `full_encoding` (multi-byte charsets through `encoding_rs`). Pinned two weeks behind the newest release.
+- **Body:** each text/HTML part of the body lists (RFC 8621 rules), nested messages included with their depth, decoded to UTF-8 and canonicalized: CRLF/CR → LF, control characters other than LF/TAB and U+FEFF removed, nothing else changed (context spans refer to this text, [ai-gateway](ai-gateway.md#token-optimized-representations)). HTML gets `<meta>` charsets rewritten to UTF-8; sanitizing is P7.02. Decoding problems (malformed base64/QP, unknown charset, invalid bytes) are reported per part, not hidden.
+- **Part ids** are IMAP section numbers (RFC 3501 §6.4.5): `1` for a single-part message, `1.2` inside a multipart, `3.1` for the body of a forwarded single-part message.
+- **Attachments:** descriptors only (part id, sanitized filename, declared lower-case MIME type, decoded size, inline/attachment, Content-ID, nested depth); bytes stream from the provider. Filenames keep only the last path component, lose control and bidi characters, get `_` for `<>:"|?*` and a `_` prefix for Windows device names, and are cut to 255 bytes keeping a short extension. Declared-vs-sniffed type checks belong to attachment streaming.
+- **Headers:** RFC 2047/2231 decoded, one line, control-free and bounded; address domains lower-cased; message ids without angle brackets; `References` de-duplicated and bounded to the first plus the most recent ids.
+- **Bounds (`mime::Limits`, engineering defaults, callers may tighten):** raw message 64 MiB (rejected before parsing), depth 16, 1000 parts, 2 levels of transfer-encoded nested messages, 2 MiB text per part, 8 MiB text per message, 2000 characters per header value, 1000 addresses per field, 100 reference ids. A limit hit, an unterminated multipart or a missing delimiter is an anomaly in the output, never a panic or a silent drop.
+- **Tests:** `cargo test -p mime`: RFC/charset examples (Turkish ISO-8859-9/windows-1254, Shift_JIS, ISO-2022-JP, UTF-16LE), limits, Debug redaction, and property tests (arbitrary and MIME-shaped bytes stay bounded and never panic; generated multipart/nested trees round-trip text, sizes and section numbers; encodings are transparent; canonicalizers are idempotent). cargo-fuzz with time/memory bounds is P7.03.

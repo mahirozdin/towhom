@@ -47,5 +47,10 @@ Compiled into the backend (backend/, full list in backend/Cargo.lock):
                      MIT, Copyright (c) Sean McArthur; tower: Copyright (c) 2019 Tower Contributors
   tokio-tungstenite 0.29.0, tungstenite 0.29.0
                      MIT OR Apache-2.0, Copyright (c) Daniel Abramov, Alexey Galakhov
+  mail-parser 1.0.2, encodify 1.0.3, hashify 0.3.2
+                     Apache-2.0 OR MIT, Copyright (c) 2020 Stalwart Labs LLC
+  encoding_rs 0.8.44 (Apache-2.0 OR MIT) AND BSD-3-Clause, Copyright Mozilla Foundation;
+                     WHATWG Encoding Standard index data under BSD-3-Clause
+  simdutf8 0.1.5     MIT OR Apache-2.0, Copyright Hans Kratz
 Build and test tools (not distributed) are listed in apps/client/package.json and
 pnpm-lock.yaml; licensing policy: docs/self-hosting/licensing.md.
