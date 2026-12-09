@@ -22,6 +22,12 @@
 //!   chosen folder, an old UIDVALIDITY refused, and `UID SEARCH` (flags, subject with `CHARSET UTF-8`, a
 //!   value carrying `" OR ALL` that cannot widen the query).
 //!
+//! * P7.08 (`stalwart_smtp_submission`): submission over 587 STARTTLS and 465 implicit TLS (extensions
+//!   re-read over TLS, `SMTPUTF8`/`8BITMIME`/`SIZE` advertised); a wrong password is `unauthorized`; a
+//!   message with a UTF-8 subject, a dot-stuffed line and a `Bcc` field reaches the `To` and the blind
+//!   recipient exactly once, found by the stable Message-ID with a header fetch; Stalwart keeps no Sent copy,
+//!   so the exactly-once append runs (a second call finds it and does nothing) and reconcile then finds it.
+//!
 //! Needs Docker (like the PostgreSQL tests): without it the test fails, it never passes silently.
 
 mod support;
@@ -30,6 +36,7 @@ use std::num::NonZeroU32;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+use domain::capability::SentCopy;
 use domain::capability::{DeltaSupport, MailboxModel, PushSupport};
 use domain::id::{FolderId, MailboxAccountId};
 use egress::{AddressClass, EgressError, EgressGuard, EgressPolicy};
@@ -42,6 +49,10 @@ use provider_imap::{
     ImapError, ImapServer, ImapSession, KnownMessage, KnownMessages, Limits, Mailbox, MailboxName,
     PendingAction, RemapCandidate, Security, SpecialUse, TlsTrust, UidRange, plan_remap,
 };
+use provider_imap::{
+    Envelope, OutgoingMessage, SentCopyOutcome, SmtpConfig, SmtpError, SmtpServer, SmtpSession,
+    SmtpStage, SubmissionResolution, stable_message_id,
+};
 use serde_json::{Value, json};
 use support::{TestCert, b64, loopback_guard, test_cert};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -49,6 +60,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 const IMAGE: &str = "stalwartlabs/stalwart:v1.2.4";
 const HOST: &str = "imap.towhom.test";
 const USER: &str = "alice@towhom.test";
+const BOB: &str = "bob@towhom.test";
 
 fn random_hex(n: usize) -> String {
     let mut buf = vec![0u8; n];
@@ -180,6 +192,10 @@ impl Stalwart {
             "127.0.0.1::993",
             "-p",
             "127.0.0.1::143",
+            "-p",
+            "127.0.0.1::587",
+            "-p",
+            "127.0.0.1::465",
             IMAGE,
         ]);
         let server = Self {
@@ -218,7 +234,16 @@ impl Stalwart {
                     "roles": {"@type": "User"}}}}, "1"],
                 ["x:NetworkListener/set", {"accountId": "x", "create": {"l1": {
                     "name": "imap", "bind": {"[::]:143": true}, "protocol": "imap",
-                    "useTls": true, "implicitTls": false}}}, "2"]
+                    "useTls": true, "implicitTls": false}}}, "2"],
+                // P7.08: submission with STARTTLS on 587 (465 implicit TLS is a default listener) and a
+                // second synthetic account as the blind-copy recipient.
+                ["x:NetworkListener/set", {"accountId": "x", "create": {"l2": {
+                    "name": "submission", "bind": {"[::]:587": true}, "protocol": "smtp",
+                    "useTls": true, "implicitTls": false}}}, "3"],
+                ["x:Account/set", {"accountId": "x", "create": {"u2": {
+                    "@type": "User", "name": "bob", "domainId": domain_id,
+                    "credentials": {"0": {"@type": "Password", "secret": server.user_password}},
+                    "roles": {"@type": "User"}}}}, "4"]
             ]))
             .await;
         server.restart().await;
@@ -243,6 +268,26 @@ impl Stalwart {
 
     fn creds(&self) -> Credentials {
         Credentials::password(USER, self.user_password.clone())
+    }
+
+    fn bob(&self) -> Credentials {
+        Credentials::password(BOB, self.user_password.clone())
+    }
+
+    fn submission(&self) -> SmtpServer {
+        SmtpServer {
+            host: HOST.into(),
+            port: self.port(587),
+            security: Security::StartTls,
+        }
+    }
+
+    fn submissions(&self) -> SmtpServer {
+        SmtpServer {
+            host: HOST.into(),
+            port: self.port(465),
+            security: Security::ImplicitTls,
+        }
     }
 }
 
@@ -917,4 +962,163 @@ async fn stalwart_mutations_search() {
     }
     other.logout().await;
     s.logout().await;
+}
+
+/// Connects to submission, retrying while the listener starts and pacing under Stalwart's 5 connections/s.
+async fn smtp(server: &SmtpServer, trust: &TlsTrust) -> SmtpSession {
+    let start = Instant::now();
+    loop {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        match SmtpSession::connect(&loopback_guard(), server, trust, SmtpConfig::default()).await {
+            Ok(s) => return s,
+            Err(e) if start.elapsed() > Duration::from_secs(60) => panic!("SMTP session: {e}"),
+            Err(_) => {}
+        }
+    }
+}
+
+/// UIDs carrying `message_id` in `mailbox`, polled until `want` are seen (delivery is asynchronous).
+async fn wait_for(
+    s: &mut ImapSession,
+    mailbox: &MailboxName,
+    message_id: &str,
+    want: usize,
+) -> Vec<NonZeroU32> {
+    let start = Instant::now();
+    loop {
+        let found = s
+            .find_by_message_id(mailbox, message_id, None)
+            .await
+            .expect("Message-ID lookup");
+        if found.len() >= want || start.elapsed() > Duration::from_secs(20) {
+            return found;
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+}
+
+fn submission_message(op: &str, subject: &str) -> (String, Vec<u8>) {
+    let id = stable_message_id(op.parse().unwrap(), "towhom.test").unwrap();
+    let raw = format!(
+        "From: Alice <{USER}>\r\nTo: Alice <{USER}>\r\nBcc: Bob <{BOB}>\r\nSubject: {subject}\r\n\
+         Message-ID: {id}\r\nDate: Wed, 09 Dec 2026 10:00:00 +0000\r\nMIME-Version: 1.0\r\n\
+         Content-Type: text/plain; charset=utf-8\r\n\r\nSynthetic submission.\r\n.a line that needs dot-stuffing\r\n"
+    );
+    (id, raw.into_bytes())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stalwart_smtp_submission() {
+    let cert = test_cert(&[HOST]);
+    let stalwart = Stalwart::start(&cert).await;
+    let trust = cert.trust();
+    let inbox = MailboxName::new("INBOX");
+
+    // 587 STARTTLS: extensions re-read over TLS.
+    let mut s = smtp(&stalwart.submission(), &trust).await;
+    let ext = s.extensions().clone();
+    assert!(!ext.has("STARTTLS"), "extensions were re-read over TLS");
+    assert!(ext.smtputf8() && ext.eight_bit_mime() && ext.auth("PLAIN"));
+    assert!(ext.size_limit().is_some());
+    let err = s
+        .login(&Credentials::password(USER, "definitely-not-the-password"))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err,
+        SmtpError::Rejected {
+            stage: SmtpStage::Auth,
+            code: 535
+        }
+    );
+    assert_eq!(err.kind(), ProviderErrorKind::Unauthorized);
+    s.quit().await;
+
+    let mut s = smtp(&stalwart.submission(), &trust).await;
+    s.login(&stalwart.creds()).await.expect("login");
+    let (id, raw) = submission_message("01900000-0000-7000-8000-0000000000d1", "Grüße — P7.08");
+    let m = OutgoingMessage::prepare(&raw).unwrap();
+    let envelope = Envelope::new(USER, [USER, BOB]).unwrap();
+    let sent = s.submit(&envelope, &m).await.expect("accepted");
+    assert_eq!(sent.message_id, id);
+    s.quit().await;
+
+    let mut alice = session(&stalwart.imaps(), &trust, &stalwart.creds()).await;
+    assert_eq!(
+        wait_for(&mut alice, &inbox, &id, 1).await.len(),
+        1,
+        "delivered once to To"
+    );
+    let mut bob = session(&stalwart.imaps(), &trust, &stalwart.bob()).await;
+    assert_eq!(
+        wait_for(&mut bob, &inbox, &id, 1).await.len(),
+        1,
+        "delivered once to the envelope-only blind recipient"
+    );
+
+    // Stalwart keeps no Sent copy of a submission (G-05): reconcile finds nothing, the append runs once.
+    let boxes = alice.list_mailboxes().await.expect("list");
+    let sent_box = find(&boxes, SpecialUse::Sent).expect("Sent").name().clone();
+    assert!(
+        alice
+            .find_by_message_id(&sent_box, &id, None)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        alice
+            .reconcile_submission(&sent_box, &id, SentCopy::ProviderSaves, None)
+            .await
+            .unwrap(),
+        SubmissionResolution::UnknownOutcome
+    );
+    let first = alice
+        .append_sent_copy(&sent_box, &raw, &id, None)
+        .await
+        .expect("append");
+    assert!(
+        matches!(first, SentCopyOutcome::Appended(Some(_))),
+        "{first:?}"
+    );
+    assert_eq!(
+        alice
+            .append_sent_copy(&sent_box, &raw, &id, None)
+            .await
+            .expect("second append"),
+        SentCopyOutcome::AlreadyPresent
+    );
+    let in_sent = alice
+        .find_by_message_id(&sent_box, &id, None)
+        .await
+        .unwrap();
+    assert_eq!(in_sent.len(), 1, "exactly one Sent copy");
+    assert_eq!(
+        alice
+            .reconcile_submission(&sent_box, &id, SentCopy::ProviderSaves, None)
+            .await
+            .unwrap(),
+        SubmissionResolution::SentReconciled { uids: in_sent }
+    );
+    assert_eq!(
+        alice
+            .reconcile_submission(&sent_box, &id, SentCopy::ClientAppends, None)
+            .await
+            .unwrap(),
+        SubmissionResolution::UnknownOutcome,
+        "without provider Sent copies an ambiguous send stays unknown"
+    );
+
+    // 465 implicit TLS.
+    let mut s = smtp(&stalwart.submissions(), &trust).await;
+    s.login(&stalwart.creds()).await.expect("login");
+    let (id2, raw2) = submission_message("01900000-0000-7000-8000-0000000000d2", "implicit TLS");
+    let m2 = OutgoingMessage::prepare(&raw2).unwrap();
+    s.submit(&Envelope::new(USER, [USER]).unwrap(), &m2)
+        .await
+        .expect("accepted");
+    s.quit().await;
+    assert_eq!(wait_for(&mut alice, &inbox, &id2, 1).await.len(), 1);
+    alice.logout().await;
+    bob.logout().await;
 }

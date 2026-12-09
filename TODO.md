@@ -317,7 +317,7 @@ P11/P12 build only on these interfaces.
 - [x] **P7.05 — IMAP connect and IDs.** TLS only, CAPABILITY, special-use LIST, `(account, mailbox, uidvalidity, uid)` + `X-GM-MSGID`; legacy IMAP4rev1 test. Kritik yol.
 - [x] **P7.06 — IMAP delta and IDLE.** CONDSTORE/QRESYNC, expunge tombstones, UIDVALIDITY re-map + pending review, bounded IDLE + backoff, polling; IDLE-drop test. Kritik yol.
 - [x] **P7.07 — IMAP mutations and search.** Flags, MOVE/UIDPLUS, safe copy+delete (no global EXPUNGE), archive map, APPEND, `SEARCH`/`X-GM-RAW`. Kritik yol.
-- [ ] **P7.08 — SMTP submission.** 587/465 TLS, SMTPUTF8/SIZE, stable Message-ID, BCC envelope-only; lost `DATA` reply → reconcile via Sent, never retry. Kritik yol.
+- [x] **P7.08 — SMTP submission.** 587/465 TLS, SMTPUTF8/SIZE, stable Message-ID, BCC envelope-only; lost `DATA` reply → reconcile via Sent, never retry. Kritik yol.
 
 ### Kabul kriterleri
 - Stalwart IMAP/SMTP contract suite + fuzz smoke green; no plaintext fallback; I-04 and leak scan green.

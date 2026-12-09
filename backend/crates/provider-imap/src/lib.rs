@@ -32,7 +32,7 @@
 //!   reconnects with jittered [`Backoff`] and runs a delta first; [`plan_watch`] / [`PollScheduler`] poll
 //!   the folders without IDLE.
 //!
-//! P7.07 adds mutations and search (SMTP follows in P7.08):
+//! P7.07 adds mutations and search:
 //!
 //! * **Mutations** ([`ImapSession::select`] read-write, then [`ImapSession::set_flag`],
 //!   [`ImapSession::move_messages`], [`ImapSession::copy`], [`ImapSession::archive`],
@@ -43,6 +43,16 @@
 //! * **APPEND** ([`ImapSession::append`]) with `APPENDUID`; **search** ([`ImapSession::search`]): structured
 //!   `UID SEARCH` (values always IMAP strings, `CHARSET UTF-8` when needed, `SEARCH`/`ESEARCH`) or Gmail
 //!   `X-GM-RAW`.
+//!
+//! P7.08 adds SMTP submission ([`smtp`]) and its IMAP side ([`sent`]):
+//!
+//! * **Submit** ([`SmtpSession::connect`], [`SmtpSession::login`], [`SmtpSession::submit`]): 587 STARTTLS
+//!   or 465 implicit TLS through the SSRF guard, port 25 refused, `SIZE`/`8BITMIME`/`SMTPUTF8` checked
+//!   before anything is sent; [`OutgoingMessage`] carries the stable [`stable_message_id`] and no `Bcc`
+//!   field (blind recipients only in the [`Envelope`]); a lost reply after the end-of-data marker is
+//!   [`SmtpError::Ambiguous`], never retried.
+//! * **Reconcile** ([`ImapSession::reconcile_submission`]) by `Message-ID` header fetch, and the
+//!   exactly-once Sent copy ([`ImapSession::append_sent_copy`]) for providers that keep none.
 
 pub mod capability;
 pub mod delta;
@@ -55,7 +65,9 @@ pub mod mutate;
 mod parse;
 pub mod remap;
 pub mod search;
+pub mod sent;
 pub mod session;
+pub mod smtp;
 pub mod tls;
 mod uidset;
 pub mod watch;
@@ -75,7 +87,12 @@ pub use mutate::{
 pub use parse::decode_mutf7;
 pub use remap::{PendingAction, RemapCandidate, RemapPlan, plan_remap};
 pub use search::{SearchDate, SearchQuery, SearchResult};
+pub use sent::{SentCopyOutcome, SubmissionResolution};
 pub use session::{Credentials, ImapServer, ImapSession, Security, UidRange};
+pub use smtp::{
+    Envelope, OutgoingMessage, SmtpConfig, SmtpError, SmtpExtensions, SmtpServer, SmtpSession,
+    SmtpStage, Submitted, stable_message_id,
+};
 pub use tls::TlsTrust;
 pub use watch::{
     FolderSink, PollScheduler, SessionFactory, WatchConfig, WatchError, WatchPlan, WatchReport,

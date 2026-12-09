@@ -458,9 +458,19 @@ impl ImapSession {
     /// Lists the whole folder in UID windows (the last one open-ended, so mail that arrived after
     /// `EXAMINE` is included). The `n:*` rule is honoured by filtering each window.
     async fn list_all(&mut self, items: &str, uidnext: Option<u32>) -> Result<Vec<FetchData>> {
+        self.list_from(items, NonZeroU32::MIN, uidnext).await
+    }
+
+    /// [`Self::list_all`] from UID `first` on.
+    pub(crate) async fn list_from(
+        &mut self,
+        items: &str,
+        first: NonZeroU32,
+        uidnext: Option<u32>,
+    ) -> Result<Vec<FetchData>> {
         let mut out = Vec::new();
         let end = uidnext.unwrap_or(1).max(1);
-        let mut start = 1u32;
+        let mut start = first.get();
         loop {
             let last = start.saturating_add(LIST_WINDOW - 1);
             let (set, window) = if last >= end.saturating_sub(1) {

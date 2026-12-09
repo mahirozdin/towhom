@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Shared test support: a resolver that pins every name to loopback, a self-hosted egress policy that opens
 //! only 127.0.0.0/8, test certificates, and a scripted IMAP server (implicit TLS, STARTTLS or plaintext) that
-//! records every command it receives and whether it arrived over TLS.
+//! records every command it receives and whether it arrived over TLS. `smtp` holds the scripted SMTP
+//! submission server (P7.08).
 
 #![allow(dead_code)]
+
+pub mod smtp;
 
 use std::io;
 use std::net::SocketAddr;
@@ -63,7 +66,7 @@ impl TestCert {
         TlsTrust::only(vec![self.cert.clone()])
     }
 
-    fn acceptor(&self) -> TlsAcceptor {
+    pub fn acceptor(&self) -> TlsAcceptor {
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let config = ServerConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()

@@ -1,6 +1,6 @@
 # Testing strategy
 
-> Last updated: 2026-12-09 — P7.07
+> Last updated: 2026-12-09 — P7.08
 > Source: blueprint §17.1 · Owner of: the test pyramid, test suites and fixtures every part of ToWhom must have
 
 End-to-end acceptance scenarios E01…E20 live in the [acceptance matrix](acceptance-matrix.md). Shared suites
@@ -114,6 +114,15 @@ never passes silently. Every test gets its own new database.
   bounded `highest`) and the `COPYUID` expansion (never more UIDs than the command named); plus the command
   side (any user string reads back byte-for-byte and never ends the command line early). It found and now
   guards an oversized line accepted when its CRLF arrived in the same read.
+- **SMTP submission (P7.08):** the fourth Stalwart case (`stalwart_smtp_submission`, listeners 587 STARTTLS and
+  465 implicit TLS, a second synthetic account) checks extensions re-read over TLS, a wrong password →
+  `unauthorized`, one submission with a UTF-8 subject, a dot-stuffed line and a `Bcc` field delivered once to
+  the `To` and once to the envelope-only blind recipient (found by the stable Message-ID with a header fetch),
+  no Sent copy from Stalwart → exactly-once `append_sent_copy` (the second call does nothing) → reconcile finds
+  it. The lost final reply cannot be injected inside TLS on Stalwart; it is covered by the scripted
+  `tests/smtp_submission.rs` (connection closed or silent after the marker → `ambiguous_submission`, the server
+  holds the whole message, the session sends nothing more) and the failing-stream unit test of the DATA
+  boundary; the real-server behaviour behind it is the G-05 spike finding.
 
 <sub>Blueprint §17.1</sub>
 

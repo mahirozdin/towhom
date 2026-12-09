@@ -1,6 +1,6 @@
 # Provider integrations (IMAP/SMTP and JMAP)
 
-> Last updated: 2026-12-09 — P7.07
+> Last updated: 2026-12-09 — P7.08
 > Source: blueprint §7.1–§7.6 · Owner of: the canonical `ProviderAdapter` contract, provider presets, provider authentication reality, the Google Workspace path, and the IMAP + SMTP and JMAP adapters, and MIME parse/canonicalization, the server HTML pass and text extraction.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model](data-model.md) · [threat model](../security/threat-model.md)
@@ -175,7 +175,7 @@ Crate: `provider-imap` · ADR: [ADR-0006](../adr/0006-canonical-ids-threading-sy
 - **Tests:** `cargo test -p provider-imap` — unit tests (grammar, mUTF-7, framing, encoding), scripted TLS
   servers (`tests/scripted.rs`: legacy IMAP4rev1, Gmail, every STARTTLS/TLS refusal, egress denial, failure
   mapping, bounds) and the Stalwart contract suite ([provider contract tests](../quality/testing.md#provider-contract-tests)).
-  `APPEND` exists for the contract suite and drafts; mutations and search are P7.07, SMTP P7.08.
+  `APPEND` exists for the contract suite and drafts; mutations and search are P7.07, SMTP P7.08 (below).
 
 **Delta, IDLE and polling (P7.06, [`delta.rs`](../../backend/crates/provider-imap/src/delta.rs),
 [`remap.rs`](../../backend/crates/provider-imap/src/remap.rs), [`idle.rs`](../../backend/crates/provider-imap/src/idle.rs),
@@ -250,6 +250,39 @@ Crate: `provider-imap` · ADR: [ADR-0006](../adr/0006-canonical-ids-threading-sy
   archive map + Gmail label archive, search encoding/injection/UTF-8/limit, `X-GM-RAW` + `ESEARCH`) and
   `stalwart_mutations_search` (flags, search incl. UTF-8 subject and a `" OR ALL` value, MOVE mapping = the
   destination's keys with flags kept, permanent delete leaves another client's `\Deleted` message, archive).
+
+**SMTP submission (P7.08, [`smtp.rs`](../../backend/crates/provider-imap/src/smtp.rs),
+[`sent.rs`](../../backend/crates/provider-imap/src/sent.rs)):**
+
+- **Transport:** `SmtpServer::submission` (587, STARTTLS) or `submissions` (465, implicit TLS); port 25 is
+  refused before any lookup (`smtp_relay_port_refused`). Same `egress` guard and rustls trust as IMAP; STARTTLS
+  is refused before any credential when not offered, answered with anything but `220`, or followed by injected
+  bytes; `EHLO` is re-read over TLS. Login `AUTH PLAIN` (initial response) or `AUTH LOGIN`, TLS only. Bounds
+  (`SmtpConfig`, engineering defaults): 4 KiB per reply line, 256 lines, 30 s connect, 5 min per command,
+  10 min for the payload and the final reply (RFC 5321 §4.5.3.2).
+- **Message:** `OutgoingMessage::prepare` refuses a bare CR/LF (SMTP smuggling), NUL, lines over 998 octets,
+  malformed fields and a missing or repeated `Message-ID`; it drops every `Bcc`/`Resent-Bcc` field (blind
+  recipients are only in the `Envelope`, which validates and de-duplicates addresses, ≤ 1,000).
+  `stable_message_id(operation, domain)` = `<operation-uuid@domain>`: every rebuild and retry of one send
+  carries the same id.
+- **Extensions:** `SIZE` is checked before `MAIL` (`SIZE=` sent when advertised), an 8-bit body needs
+  `8BITMIME` (`BODY=8BITMIME`), UTF-8 headers or addresses need `SMTPUTF8`; a missing one is `unsupported`
+  before anything is sent (no down-conversion).
+- **Transaction:** `MAIL` → every `RCPT` (one refusal → `RSET`, nobody gets a partial send) → `DATA` → the
+  dot-stuffed payload → the marker. A write failure before the marker is a definite "not sent" (transient);
+  from the marker on, a missing, cut, late or unreadable final reply is `ambiguous_submission` and the session
+  refuses further commands; `4xx`/`5xx` after the marker is a definite rejection. Errors carry the reply code,
+  never the server's text.
+- **Reconcile and Sent copy:** `find_by_message_id` reads `BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)]` on a read-only
+  `EXAMINE` (not `SEARCH HEADER`, which Stalwart does not answer) and returns every match.
+  `reconcile_submission` → `SentReconciled` or `UnknownOutcome` (there is no resend outcome); a provider with
+  `SentCopy::ClientAppends` is `UnknownOutcome` without a lookup. `append_sent_copy` appends `\Seen` to Sent only
+  when no message with that id is there yet (exactly once across job retries); called only after a definite
+  `250` and only for `ClientAppends` (Stalwart).
+- **Tests:** `src/smtp.rs` unit tests (Bcc removal, Message-ID rules, smuggling refusals, dot-stuffing, the DATA
+  boundary on a failing stream, reply bounds, a deterministic fuzz smoke), `tests/smtp_submission.rs`
+  (scripted: 587/465, every TLS refusal, port 25, egress, pre-send checks, `RCPT` refusal, lost or missing
+  final reply, final `4xx`/`5xx`) and `stalwart_smtp_submission`.
 
 <sub>Blueprint §7.5</sub>
 
