@@ -8,8 +8,9 @@ const executablePath = process.env.CHROME_PATH;
 
 export default defineConfig({
   testDir: 'e2e',
-  // the reader corpus gate runs on four surfaces with its own config (playwright.corpus.config.ts, P11.05)
-  testIgnore: /html-corpus/,
+  // these run on four surfaces with their own configs: the reader corpus gate (playwright.corpus.config.ts, P11.05)
+  // and the optimistic actions (playwright.surfaces.config.ts, P11.06)
+  testIgnore: [/html-corpus/, /actions(-electron)?\.spec\.ts$/],
   forbidOnly: true,
   retries: 0,
   workers: 1,

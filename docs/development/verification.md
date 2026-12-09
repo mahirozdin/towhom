@@ -69,7 +69,9 @@ Playwright request routing until the backend serves sync and actions). Since P11
 gate (`apps/client/playwright.corpus.config.ts`, [tests/html-corpus/](../../tests/html-corpus/README.md)): golden-corpus
 structure + visual regression and the escape probes with their controls in Chromium, Firefox, WebKit and the Electron
 shell (Firefox/WebKit are installed into the shared Playwright cache when missing; WebKit's missing host libraries come
-from `infra/scripts/webkit_host.sh`, no root). Servers run through the machine's resource manager
+from `infra/scripts/webkit_host.sh`, no root). Since P11.06 it runs the UX e2e that must hold on every surface
+(`apps/client/playwright.surfaces.config.ts`): the optimistic mail actions in Chromium, Firefox, WebKit and the Electron
+shell, each action's ≤ 50 ms feedback asserted on its first and only attempt. Servers run through the machine's resource manager
 (`t3-resource start --kind server`), or as child processes on the CI runner / with `SMOKE_NO_RESOURCE_MANAGER=1`;
 never `nohup`/`setsid`; the exit trap stops them. Chromium: `CHROME_PATH`, else the build pinned by
 `@playwright/test` (1.64.1 → Chromium 1248 in `~/.cache/ms-playwright`).
@@ -139,7 +141,7 @@ fail is not a check until you have seen it fail (a test runner that finds no con
 | CI jobs | `ci.yml` has the `gates`/`rust`/`client`/`smoke` jobs, manual dispatch only, self-hosted label on each | `ci:guard` | `test_ci_guard.py` (`test_project_ci_jobs`) | wired |
 | `verify:batch` orchestration | every K2 step present; any red step (e.g. a planted lint error) fails the batch; lanes run in parallel; named lanes only (`batch rust`); budget overrun reported | `verify:batch` | `test_verify.py` (stub toolchains) + `apps/client/tests/lint-gate.test.ts` (real ESLint config rejects planted `any`, unused var, rules-of-hooks) · manual: planted `any` in `apps/client/src` → `pnpm -r run lint` exit 1 (P4.04) | wired |
 | `verify:smoke` fake-gate guard | run test cannot stay `SKIP` once an app exists | `verify:smoke` | `test_smoke.py` (no app → SKIP, app without `infra/smoke/run.sh` → exit 1) | wired |
-| `verify:smoke` run test | the real backend + web client start and the start page reaches the backend in a browser; with the backend stopped the run fails | `verify:smoke` | in-flow negative check (backend stopped → spec must fail) + `test_smoke.py` (a failing flow fails the gate; servers stopped by `stop_server` and the exit trap) · `backend/bin/api/tests/health.rs` · `apps/client/tests/backend-status.test.tsx` (P4.05) · E04 offline round trip, web + Electron (`apps/client/e2e/offline.spec.ts`, P6.10) · reader corpus gate on four surfaces (`apps/client/e2e/html-corpus*.spec.ts`, P11.05) | wired |
+| `verify:smoke` run test | the real backend + web client start and the start page reaches the backend in a browser; with the backend stopped the run fails | `verify:smoke` | in-flow negative check (backend stopped → spec must fail) + `test_smoke.py` (a failing flow fails the gate; servers stopped by `stop_server` and the exit trap) · `backend/bin/api/tests/health.rs` · `apps/client/tests/backend-status.test.tsx` (P4.05) · E04 offline round trip, web + Electron (`apps/client/e2e/offline.spec.ts`, P6.10) · reader corpus gate on four surfaces (`apps/client/e2e/html-corpus*.spec.ts`, P11.05) · optimistic actions on four surfaces (`apps/client/e2e/actions*.spec.ts`, P11.06) | wired |
 
 ### Pending
 

@@ -11,22 +11,24 @@ import type { SqlDb } from './sql';
 
 const POOL = 'towhom-local';
 
-const ready = (async () => {
-  const sqlite3 = await sqlite3InitModule();
-  const pool = await sqlite3.installOpfsSAHPoolVfs({ name: POOL });
-  return { sqlite3, pool };
-})();
+const sqlite = sqlite3InitModule();
+type Sqlite3 = Awaited<typeof sqlite>;
+let opfsPool: ReturnType<Sqlite3['installOpfsSAHPoolVfs']> | null = null;
+/**
+ * The OPFS pool, installed on the first persistent use only: an in-memory ("public computer") profile must open where
+ * OPFS sync access handles are unavailable (some WebKit builds, private windows) — P11.06.
+ */
+const opfs = (): ReturnType<Sqlite3['installOpfsSAHPoolVfs']> =>
+  (opfsPool ??= sqlite.then((sqlite3) => sqlite3.installOpfsSAHPoolVfs({ name: POOL })));
 
 const handle = createStoreHost({
   async openDb(file, persistent) {
-    const { sqlite3, pool } = await ready;
-    const db = persistent ? new pool.OpfsSAHPoolDb(file) : new sqlite3.oo1.DB(':memory:');
+    const db = persistent ? new (await opfs()).OpfsSAHPoolDb(file) : new (await sqlite).oo1.DB(':memory:');
     db.exec('PRAGMA journal_mode = DELETE; PRAGMA synchronous = NORMAL;');
     return db as unknown as SqlDb;
   },
   async deleteDb(file) {
-    const { pool } = await ready;
-    pool.unlink(file);
+    (await opfs()).unlink(file);
   },
   keyStore: new RemoteKeyStore(self as unknown as KeyPort),
   memoryKeyStore: () => new MemoryKeyStore(),

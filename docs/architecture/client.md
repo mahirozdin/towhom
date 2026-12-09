@@ -125,8 +125,9 @@ The mobile shell choice (Capacitor) and the local store on mobile web views rema
   the pager re-read the store's projection. Undo goes through `undoAction` ([sync](sync.md#client-outbox-p605)). The
   mark-read preference (`mail.markRead` setting: at once — default, after 3 s, never) applies on open; bodies open
   cache-first (P6.07). `onQueued` lets the mail runtime flush. Proof: `apps/client/tests/mail-actions.test.ts`,
-  `apps/client/e2e/actions.spec.ts` (≤ 50 ms from click to DOM change measured in the page; best of at most three
-  attempts, an over-budget attempt is undone first, so a stalled runner thread does not fail the gate).
+  `apps/client/e2e/actions-support.ts` in Chromium, Firefox, WebKit (`actions.spec.ts`) and the Electron shell
+  (`actions-electron.spec.ts`), in `verify:smoke` (≤ 50 ms from click to DOM change measured in the page, each action on
+  its first and only attempt).
 - Electron: `contextIsolation` on, `sandbox` on, `nodeIntegration` off, strict IPC allowlist, no remote code, navigation locked to the app origin.
   **Implementation (P6.08):** [`apps/shell-electron`](../../apps/shell-electron/README.md) — `policy.cjs` (window
   flags incl. no Node in workers/subframes and no `<webview>`; the client build served from its directory through the
@@ -173,7 +174,7 @@ ADR: [ADR-0002 Local store: SQLite WASM/OPFS, FTS tokenizer, encryption per surf
   (`apps/client/src/session/handshake.ts` `ServerIdentity.instanceId`, e.g. `https://mail.example.org`), so every
   distinct server address opens its own store and key pair.
 - Sign-out default: delete the local cache. "Keep locked offline archive" is a separate explicit option.
-- **Implementation (P6.01):** `apps/client/src/store/` — `LocalStore` (`localStore.ts`) runs in the store Worker (`worker.ts`, opfs-sahpool VFS) behind a request/response protocol (`host.ts` ↔ `client.ts`); one database file and one key pair per profile (`profile.ts`: opaque `p-<hash>` of instance + organization; a database bound to another profile is refused); migrations in `PRAGMA user_version`, one transaction per step, a newer database is refused and rebuilt (`migrations.ts`). Purge = one transaction, then crypto-erase by key rotation; lost or mismatched keys wipe the cache on open. "Public computer" = in-memory database + memory keys. Since P6.08 the Worker's persistent key store is the surface's `PlatformAdapter.keyStore()` on the page, reached over the Worker channel (`keyChannel.ts`; keys travel as non-extractable `CryptoKey`s), and a key store whose material is made outside the page implements `KeyStore.create` (Electron `safeStorage`; mobile Keychain/Keystore since P6.09).
+- **Implementation (P6.01):** `apps/client/src/store/` — `LocalStore` (`localStore.ts`) runs in the store Worker (`worker.ts`, opfs-sahpool VFS) behind a request/response protocol (`host.ts` ↔ `client.ts`); one database file and one key pair per profile (`profile.ts`: opaque `p-<hash>` of instance + organization; a database bound to another profile is refused); migrations in `PRAGMA user_version`, one transaction per step, a newer database is refused and rebuilt (`migrations.ts`). Purge = one transaction, then crypto-erase by key rotation; lost or mismatched keys wipe the cache on open. "Public computer" = in-memory database + memory keys; the OPFS pool is installed on the first persistent open only, so this mode also opens where OPFS sync access handles are unavailable (Playwright WebKit on Linux; P11.06). Since P6.08 the Worker's persistent key store is the surface's `PlatformAdapter.keyStore()` on the page, reached over the Worker channel (`keyChannel.ts`; keys travel as non-extractable `CryptoKey`s), and a key store whose material is made outside the page implements `KeyStore.create` (Electron `safeStorage`; mobile Keychain/Keystore since P6.09).
 
 <sub>Blueprint §6.4</sub>
 

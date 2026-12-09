@@ -1,0 +1,32 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Playwright for UX end-to-end tests that must hold on every surface (phase P11 acceptance: three engines + Electron;
+// verify:smoke): the optimistic mail actions (P11.06) in Chromium, Firefox and WebKit (e2e/actions.spec.ts) and in the
+// Electron shell (e2e/actions-electron.spec.ts). infra/smoke/run.sh starts the Vite server and passes SMOKE_WEB_URL;
+// nothing here starts servers. Browsers: e2e/browsers.ts.
+import { defineConfig } from '@playwright/test';
+import { chromePath, webkitExecutable } from './e2e/browsers';
+
+const webkitPath = webkitExecutable();
+const BROWSER_SPECS = /actions\.spec\.ts$/;
+const ELECTRON_SPECS = /actions-electron\.spec\.ts$/;
+
+export default defineConfig({
+  testDir: 'e2e',
+  forbidOnly: true,
+  retries: 0,
+  workers: 1,
+  timeout: 60_000,
+  reporter: 'line',
+  outputDir: process.env.SMOKE_OUTPUT_DIR ?? 'test-results',
+  use: {
+    baseURL: process.env.SMOKE_WEB_URL ?? 'http://127.0.0.1:5173',
+    headless: true,
+    trace: 'off',
+  },
+  projects: [
+    { name: 'chromium', testMatch: BROWSER_SPECS, use: { browserName: 'chromium', launchOptions: chromePath ? { executablePath: chromePath } : {} } },
+    { name: 'firefox', testMatch: BROWSER_SPECS, use: { browserName: 'firefox' } },
+    { name: 'webkit', testMatch: BROWSER_SPECS, use: { browserName: 'webkit', launchOptions: webkitPath ? { executablePath: webkitPath } : {} } },
+    { name: 'electron', testMatch: ELECTRON_SPECS },
+  ],
+});

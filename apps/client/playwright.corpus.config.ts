@@ -6,23 +6,9 @@
 // reviewed rendering change with `--update-snapshots`). Browsers: the builds pinned by @playwright/test
 // (`playwright install chromium firefox webkit`; Chromium may be CHROME_PATH). WebKit runs through
 // infra/scripts/webkit_host.sh, which supplies the host libraries it lacks without root.
-import { execFileSync } from 'node:child_process';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { defineConfig } from '@playwright/test';
+import { chromePath, webkitExecutable } from './e2e/browsers';
 
-const here = dirname(fileURLToPath(import.meta.url));
-const chromePath = process.env.CHROME_PATH;
-
-function webkitExecutable(): string | undefined {
-  if (process.env.TOWHOM_WEBKIT_EXECUTABLE) return process.env.TOWHOM_WEBKIT_EXECUTABLE;
-  if (process.platform !== 'linux') return undefined;
-  try {
-    return execFileSync('bash', [join(here, '..', '..', 'infra', 'scripts', 'webkit_host.sh')], { encoding: 'utf8' }).trim() || undefined;
-  } catch {
-    return undefined; // Playwright then reports the missing host dependencies itself
-  }
-}
 const webkitPath = webkitExecutable();
 
 export default defineConfig({
