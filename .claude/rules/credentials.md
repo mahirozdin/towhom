@@ -7,7 +7,7 @@ paths:
 # Credentials & auth — critical path
 
 - **K1 extra gate:** `npm run verify:task -- <touched crate>` plus the credential-vault access tests and the
-  log/backup leak scan (security suite under `tests/security/`, wired in TODO P5).
+  log leak scan (`cargo test -p domain -p storage`: `tests/log.rs`, `tests/log_scan.rs`; backup part TODO P17).
 - **Invariants:** I-10 (credentials only in encrypted vault), I-06 (no bodies persisted, ever).
 - **Must:**
   - Vault writes go through one service; ciphertext, nonce and key version live in `provider_secrets`, reachable

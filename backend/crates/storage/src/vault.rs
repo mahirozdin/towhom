@@ -45,6 +45,7 @@ use std::path::Path;
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use domain::id::{MailboxAccountId, OrganizationId, Uuid};
+use domain::log::{Event, Field, Level};
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
 use sqlx::Transaction;
@@ -120,6 +121,47 @@ impl fmt::Display for VaultError {
 }
 
 impl std::error::Error for VaultError {}
+
+impl VaultError {
+    /// The allowlisted log code of this error (P5.09): never the message, never a database text.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Malformed => "malformed",
+            Self::UnknownKeyVersion(_) => "unknown_key_version",
+            Self::Authentication => "authentication",
+            Self::InvalidKeys => "invalid_keys",
+            Self::Randomness => "randomness",
+            Self::InvalidSecret => "invalid_secret",
+            Self::NotFound => "not_found",
+            Self::UnknownAccount => "unknown_account",
+            Self::PermissionDenied => "permission_denied",
+            Self::Database(_) => "database",
+        }
+    }
+}
+
+/// Logs one vault operation through the allowlisted schema (`domain::log`): IDs, key version, method and an
+/// outcome or error code only — never the credential, a key or a database message (I-10).
+fn log_op<T>(
+    name: &'static str,
+    organization: OrganizationId,
+    account: MailboxAccountId,
+    result: &Result<T, VaultError>,
+    extra: impl FnOnce(&T, Event) -> Event,
+) {
+    let base = Event::new(Level::Info, name)
+        .with(Field::OrganizationId, organization.uuid())
+        .with(Field::MailboxAccountId, account.uuid());
+    let event = match result {
+        Ok(v) => extra(v, base.with(Field::Outcome, "ok")),
+        Err(e) => Event::new(Level::Warn, name)
+            .with(Field::OrganizationId, organization.uuid())
+            .with(Field::MailboxAccountId, account.uuid())
+            .with(Field::Outcome, "error")
+            .with(Field::ErrorCode, e.code()),
+    };
+    domain::log::emit(&event);
+}
 
 impl From<sqlx::Error> for VaultError {
     fn from(e: sqlx::Error) -> Self {
@@ -686,6 +728,24 @@ impl<K: KeyEncryptionKey> VaultWriter<K> {
         method: AuthMethod,
         secret: &SecretBytes,
     ) -> Result<Uuid, VaultError> {
+        let result = self
+            .store_inner(organization, account, method, secret)
+            .await;
+        log_op("vault.store", organization, account, &result, |id, e| {
+            e.with(Field::SecretId, *id)
+                .with(Field::AuthMethod, method.as_str())
+                .with(Field::KeyVersion, self.kek.current_version())
+        });
+        result
+    }
+
+    async fn store_inner(
+        &self,
+        organization: OrganizationId,
+        account: MailboxAccountId,
+        method: AuthMethod,
+        secret: &SecretBytes,
+    ) -> Result<Uuid, VaultError> {
         let ctx = SecretContext {
             organization,
             account,
@@ -735,6 +795,22 @@ impl<K: KeyEncryptionKey> VaultWriter<K> {
         organization: OrganizationId,
         account: MailboxAccountId,
     ) -> Result<bool, VaultError> {
+        let result = self.delete_inner(organization, account).await;
+        log_op(
+            "vault.delete",
+            organization,
+            account,
+            &result,
+            |changed, e| e.with(Field::Changed, *changed),
+        );
+        result
+    }
+
+    async fn delete_inner(
+        &self,
+        organization: OrganizationId,
+        account: MailboxAccountId,
+    ) -> Result<bool, VaultError> {
         let mut tx = vault_tx(&self.pool, organization).await?;
         let n = sqlx::query("DELETE FROM provider_secrets WHERE mailbox_account_id = $1::uuid")
             .bind(account.to_string())
@@ -749,6 +825,26 @@ impl<K: KeyEncryptionKey> VaultWriter<K> {
     /// unchanged. `Ok(false)` when it already uses the current version. Connection-manager only (it unwraps).
     #[cfg(feature = "vault-open")]
     pub async fn rotate(
+        &self,
+        organization: OrganizationId,
+        account: MailboxAccountId,
+    ) -> Result<bool, VaultError> {
+        let result = self.rotate_inner(organization, account).await;
+        log_op(
+            "vault.rotate",
+            organization,
+            account,
+            &result,
+            |changed, e| {
+                e.with(Field::Changed, *changed)
+                    .with(Field::KeyVersion, self.kek.current_version())
+            },
+        );
+        result
+    }
+
+    #[cfg(feature = "vault-open")]
+    async fn rotate_inner(
         &self,
         organization: OrganizationId,
         account: MailboxAccountId,
@@ -886,6 +982,18 @@ impl<K: KeyEncryptionKey> VaultOpener<K> {
 
     /// Decrypts the credential of `account` in `organization`, in memory only.
     pub async fn open(
+        &self,
+        organization: OrganizationId,
+        account: MailboxAccountId,
+    ) -> Result<Credential, VaultError> {
+        let result = self.open_inner(organization, account).await;
+        log_op("vault.open", organization, account, &result, |c, e| {
+            e.with(Field::AuthMethod, c.method.as_str())
+        });
+        result
+    }
+
+    async fn open_inner(
         &self,
         organization: OrganizationId,
         account: MailboxAccountId,

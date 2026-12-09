@@ -11,6 +11,7 @@
 //!   machines.
 //! * [`capability`] — the provider capability model.
 //! * [`error`] — the §7.1 provider error taxonomy, recovery policies and the §13.2 API mapping.
+//! * [`log`] — the allowlisted log and telemetry schema and its leak scanner (P5.09; I-10, I-15).
 //!
 //! The crate is std-only and pure: clocks and randomness are inputs. Property tests: `tests/properties.rs`.
 
@@ -18,5 +19,6 @@ pub mod capability;
 pub mod command;
 pub mod error;
 pub mod id;
+pub mod log;
 pub mod mail;
 pub mod provider;
