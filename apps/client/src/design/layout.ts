@@ -129,6 +129,26 @@ const rules: [string, string[]][] = [
   ]],
   ['.mail-notice-text', ['margin: 0;', 'font-size: var(--font-size-sm);']],
   ['.mail-notice button', ['font: inherit;', 'color: inherit;', 'min-block-size: var(--density-control);', 'cursor: pointer;']],
+  // P11.07 search: form and filters over the list, coverage line, server-added rows.
+  ['.mail-search', [
+    'display: grid;', 'row-gap: var(--space-2);', 'padding-block: var(--space-2);', 'padding-inline: var(--density-row-padding-x);',
+    'border-block-end: 1px solid var(--color-border);',
+  ]],
+  ['.mail-search-row', ['display: flex;', 'flex-wrap: wrap;', 'align-items: center;', 'gap: var(--space-2);']],
+  ['.mail-search-row input[type="search"]', ['flex: 1 1 12rem;', 'min-inline-size: 0;', 'min-block-size: var(--density-control);', 'font: inherit;']],
+  ['.mail-search-filters', [
+    'display: grid;', 'grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr));', 'gap: var(--space-2);', 'margin: 0;',
+    'padding: var(--space-2);', 'border: 1px solid var(--color-border);', 'border-radius: var(--radius-sm);', 'font-size: var(--font-size-sm);',
+  ]],
+  ['.mail-search-filters label', ['display: grid;', 'row-gap: var(--space-1);']],
+  ['.mail-search-filters label.mail-search-check', ['display: flex;', 'align-items: center;', 'gap: var(--space-1);']],
+  ['.mail-search-error', ['margin: 0;', 'font-size: var(--font-size-sm);', 'color: var(--color-danger);']],
+  ['.mail-search-coverage', [
+    'padding-block: var(--space-1);', 'padding-inline: var(--density-row-padding-x);', 'font-size: var(--font-size-xs);',
+    'color: var(--color-text-muted);', 'border-block-end: 1px solid var(--color-border);',
+  ]],
+  ['.mail-search-coverage p', ['margin: 0;']],
+  ['.inbox-source', ['grid-column: 3;', 'grid-row: 1;', 'font-size: var(--font-size-xs);', 'color: var(--color-accent-text);']],
 ];
 
 export function buildLayoutStylesheet(): string {

@@ -17,6 +17,10 @@ import { createKeys, type KeyStore } from './keyStore';
 import { DATA_TABLES, migrate } from './migrations';
 import { profileKey, type LocalProfile } from './profile';
 import { queryTokenGroups, phraseMatch } from './searchText';
+import {
+  FTS_FIELDS, buildCoverage, checkSearchQuery, fieldMatch, searchWhere, type LocalSearchResult, type MailboxCoverage,
+  type SearchQuery,
+} from './search';
 import { asBytes, run, transaction, type SqlDb, type SqlValue } from './sql';
 import {
   applyChangePageTx, applySnapshotPageTx, markResync, readSyncState, writeAccount, writeFolder, writeMessage,
@@ -39,6 +43,8 @@ export interface MessageEnvelope {
   sender: string;
   subject: string;
   snippet: string;
+  /** The message has attachments (P11.07 "has attachment" filter); omitted = not known yet. */
+  hasAttachments?: boolean;
 }
 
 export interface Participant {
@@ -110,6 +116,7 @@ export interface OpenOptions {
 export type OpenOutcome = 'fresh' | 'reused' | 'wiped_keys_missing' | 'wiped_keys_mismatch';
 
 const PROFILE_KEY = '_profile';
+const FTS_REINDEX_KEY = '_fts_reindex';
 const CANARY_KEY = '_canary';
 const CANARY = 'towhom-local-canary-v1';
 export const DEFAULT_PAGE = 50;
@@ -158,7 +165,30 @@ export class LocalStore {
     if (outcome !== 'reused') writeSetting(db, CANARY_KEY, await seal(keys, `settings:${CANARY_KEY}`, CANARY));
     // A previous session that died mid-send left IN_FLIGHT actions: resend them with the same idempotency key.
     transaction(db, () => recoverInFlightTx(db, new Date().toISOString()));
-    return new LocalStore(db, key, keyStore, keys, outcome);
+    const store = new LocalStore(db, key, keyStore, keys, outcome);
+    if (readSetting(db, FTS_REINDEX_KEY) !== null) await store.reindexSearch();
+    return store;
+  }
+
+  /** Rebuilds the whole search index from the sealed rows (after a schema change of the index, P11.07). */
+  private reindexSearch(): Promise<void> {
+    return this.serial(async () => {
+      const rows = this.db.selectArrays('SELECT id, message_id FROM messages ORDER BY id');
+      const cols: [number, [string, string, string, string]][] = [];
+      for (const [rid, mid] of rows) {
+        const id = Number(rid);
+        const messageId = String(mid);
+        const env = await this.readEnvelope(id, messageId);
+        const body = await this.readBody(id, messageId);
+        if (env === null && body === null) continue;
+        cols.push([id, await this.ftsColumns(env, await this.readParticipants(id, messageId), body)]);
+      }
+      transaction(this.db, () => {
+        run(this.db, "INSERT INTO fts_messages (fts_messages) VALUES ('delete-all')");
+        for (const [id, c] of cols) this.writeFts(id, c);
+        run(this.db, 'DELETE FROM settings WHERE k = ?', [FTS_REINDEX_KEY]);
+      });
+    });
   }
 
   /** Operations run one at a time: each async step (crypto) and its synchronous write never interleave. */
@@ -232,9 +262,10 @@ export class LocalStore {
       const parts = await Promise.all(participants.map((p, i) =>
         sealJson(this.keys, `participants:${messageId}:${i}`, p).then((blob) => [p.role, blob] as const)));
       const body = await this.readBody(id, messageId);
-      const fts = await this.ftsColumns(envelope, body);
+      const fts = await this.ftsColumns(envelope, participants, body);
+      const attachments = envelope.hasAttachments === undefined ? null : envelope.hasAttachments ? 1 : 0;
       transaction(this.db, () => {
-        run(this.db, 'UPDATE messages SET envelope = ? WHERE id = ?', [env, id]);
+        run(this.db, 'UPDATE messages SET envelope = ?, has_attachments = ? WHERE id = ?', [env, attachments, id]);
         run(this.db, 'DELETE FROM participants WHERE message = ?', [id]);
         parts.forEach(([role, blob]) => run(this.db, 'INSERT INTO participants (message, role, address) VALUES (?, ?, ?)', [id, role, blob]));
         this.writeFts(id, fts);
@@ -247,7 +278,7 @@ export class LocalStore {
     return this.serial(async () => {
       const id = this.requireRow(messageId);
       const blob = await seal(this.keys, `body_cache:${messageId}`, text);
-      const fts = await this.ftsColumns(await this.readEnvelope(id, messageId), text);
+      const fts = await this.ftsColumns(await this.readEnvelope(id, messageId), await this.readParticipants(id, messageId), text);
       transaction(this.db, () => {
         run(this.db, `INSERT INTO body_cache (message, body, bytes, fetched_at) VALUES (?, ?, ?, ?)
           ON CONFLICT (message) DO UPDATE SET body = excluded.body, bytes = excluded.bytes, fetched_at = excluded.fetched_at`,
@@ -267,10 +298,7 @@ export class LocalStore {
   getParticipants(messageId: string): Promise<Participant[]> {
     return this.serial(async () => {
       const id = this.rowId(messageId);
-      if (id === null) return [];
-      const rows = this.db.selectArrays('SELECT address FROM participants WHERE message = ? ORDER BY id', [id]);
-      return Promise.all(rows.map(([blob], i) =>
-        unsealJson<Participant>(this.keys, `participants:${messageId}:${i}`, asBytes(blob) ?? new Uint8Array())));
+      return id === null ? [] : this.readParticipants(id, messageId);
     });
   }
 
@@ -329,6 +357,55 @@ export class LocalStore {
         LEFT JOIN classifications c ON c.message = m.id WHERE fts_messages MATCH ? ${acct} ORDER BY f.rank LIMIT ?`, bind);
       return Promise.all(rows.map((r) => this.toMessage(r)));
     });
+  }
+
+  /**
+   * UX-05 search (P11.07): free text and the from / to / subject filters through the hashed FTS index, date range,
+   * unread, has-attachment, mailbox and folder on the metadata; every active mailbox unless one is chosen. Newest
+   * first, on the optimistic projection, decrypted. The result states its coverage (search.ts): what this device
+   * could see per mailbox, so missing mailboxes and bodies are completed by the server-side provider search.
+   * Throws SearchQueryInvalid for an empty or inconsistent query.
+   */
+  searchMail(query: SearchQuery): Promise<LocalSearchResult<StoredMessage>> {
+    return this.serial(async () => {
+      const q = checkSearchQuery(query);
+      const limit = q.limit ?? DEFAULT_PAGE;
+      const parts = await Promise.all((Object.keys(FTS_FIELDS) as (keyof typeof FTS_FIELDS)[])
+        .filter((k) => q[k] !== undefined)
+        .map(async (k) => ({
+          column: FTS_FIELDS[k],
+          groups: await Promise.all(queryTokenGroups(q[k] ?? '').map((g) => this.hasher.many(g))),
+        })));
+      const match = fieldMatch(parts);
+      const { where, bind } = searchWhere(q);
+      if (match !== null) {
+        where.unshift('m.id IN (SELECT rowid FROM fts_messages WHERE fts_messages MATCH ?)');
+        bind.unshift(match);
+      }
+      const rows = this.db.selectArrays(`SELECT ${MSG_COLS} FROM ${MSG_FROM} JOIN accounts a ON a.account_id = m.account_id
+        WHERE ${where.join(' AND ')} ORDER BY m.received_at DESC, m.message_id DESC LIMIT ?`, [...bind, limit + 1]);
+      const messages = await Promise.all(rows.slice(0, limit).map((r) => this.toMessage(r)));
+      return { messages, truncated: rows.length > limit, coverage: buildCoverage(this.mailboxCoverage(q.accountId), q) };
+    });
+  }
+
+  private mailboxCoverage(accountId: string | undefined): MailboxCoverage[] {
+    const rows = this.db.selectArrays(`SELECT a.account_id, s.phase,
+        (SELECT count(*) FROM messages m WHERE m.account_id = a.account_id),
+        (SELECT count(*) FROM messages m WHERE m.account_id = a.account_id AND m.envelope IS NOT NULL),
+        (SELECT count(*) FROM messages m JOIN body_cache b ON b.message = m.id WHERE m.account_id = a.account_id),
+        (SELECT min(m.received_at) FROM messages m WHERE m.account_id = a.account_id)
+      FROM accounts a LEFT JOIN sync_cursors s ON s.account_id = a.account_id
+      WHERE a.connection_state <> 'disabled' ${accountId === undefined ? '' : 'AND a.account_id = ?'} ORDER BY a.account_id`,
+    accountId === undefined ? [] : [accountId]);
+    return rows.map(([id, phase, messages, indexed, bodies, oldest]) => ({
+      accountId: String(id),
+      sync: phase === null || phase === undefined ? 'not_synced' : phase === 'live' ? 'live' : 'syncing',
+      messages: Number(messages),
+      indexed: Number(indexed),
+      bodies: Number(bodies),
+      oldest: oldest === null || oldest === undefined ? null : String(oldest),
+    }));
   }
 
   /** The mailboxes the Unified Inbox spans (every account except disabled ones), in a stable order. */
@@ -707,17 +784,27 @@ export class LocalStore {
     return blob ? unsealJson<MessageEnvelope>(this.keys, `messages:${messageId}`, blob) : null;
   }
 
-  private async ftsColumns(env: MessageEnvelope | null, body: string | null): Promise<[string, string, string]> {
+  private async readParticipants(id: number, messageId: string): Promise<Participant[]> {
+    const rows = this.db.selectArrays('SELECT address FROM participants WHERE message = ? ORDER BY id', [id]);
+    return Promise.all(rows.map(([blob], i) =>
+      unsealJson<Participant>(this.keys, `participants:${messageId}:${i}`, asBytes(blob) ?? new Uint8Array())));
+  }
+
+  /** Index columns: sender (name + From address), recipients (To/Cc/Bcc), subject, body (snippet + cached text). */
+  private async ftsColumns(env: MessageEnvelope | null, parts: readonly Participant[], body: string | null): Promise<[string, string, string, string]> {
+    const of = (roles: Participant['role'][]) => parts.filter((p) => roles.includes(p.role)).map((p) => p.address);
     return [
-      await this.hasher.column(env?.sender ?? ''),
+      await this.hasher.column([env?.sender ?? '', ...of(['from'])].join('\n')),
+      await this.hasher.column(of(['to', 'cc', 'bcc']).join('\n')),
       await this.hasher.column(env?.subject ?? ''),
       await this.hasher.column([env?.snippet ?? '', body ?? ''].join('\n')),
     ];
   }
 
-  private writeFts(id: number, [sender, subject, body]: [string, string, string]): void {
+  private writeFts(id: number, [sender, recipients, subject, body]: [string, string, string, string]): void {
     run(this.db, 'DELETE FROM fts_messages WHERE rowid = ?', [id]);
-    run(this.db, 'INSERT INTO fts_messages (rowid, sender, subject, body) VALUES (?, ?, ?, ?)', [id, sender, subject, body]);
+    run(this.db, 'INSERT INTO fts_messages (rowid, sender, recipients, subject, body) VALUES (?, ?, ?, ?, ?)',
+      [id, sender, recipients, subject, body]);
   }
 
   private async toMessage(r: unknown[]): Promise<StoredMessage> {

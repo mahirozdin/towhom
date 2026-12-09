@@ -10,6 +10,8 @@
 // P11.06 (`actions`): optimistic archive / delete / move / star / read on the open message or a selection, shown at
 // once from an optimistic layer over the pager, committed through the outbox (mailActions.ts), with a result notice
 // (partial success) and Undo; the mark-read preference decides whether opening an unread message marks it read.
+// P11.07 (`search`): a search form over the list (UX-05); while a search is active the list shows local results first,
+// then what the server-side provider search added, under a coverage indicator (mailSearch.ts, MailSearch.tsx).
 import { startTransition, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useT } from '../../i18n/I18nProvider';
 import type { InboxCounts, MailboxAccount } from '../../store/importance';
@@ -25,6 +27,9 @@ import {
 import { WhyImportant, mailboxLabels } from './ImportantInbox';
 import { InboxList } from './InboxList';
 import { MailboxTree, type MailboxSelection, VIEW_TITLE, buildMailboxTree } from './MailboxTree';
+import { SearchCoverageBar, SearchForm } from './MailSearch';
+import { type SearchView, type ServerSearchSource, runSearch, unavailableServerSearch } from './mailSearch';
+import type { SearchQuery } from '../../store/search';
 import { MessageReader } from './MessageReader';
 import { type PaneStage, paneLayout, visiblePanes } from './layout';
 
@@ -39,6 +44,13 @@ export interface MailWorkspaceProps {
   width?: number;
   /** P11.06: mail actions on (action bar, selection, undo, mark-read on open); omitted = read-only views. */
   actions?: WorkspaceActions;
+  /** P11.07: search on (form, local-first results, coverage, server completion); omitted = no search form. */
+  search?: WorkspaceSearch;
+}
+
+export interface WorkspaceSearch {
+  /** Server-side provider search (`POST /v1/search`); default: unavailable until the backend serves it. */
+  server?: ServerSearchSource;
 }
 
 export interface WorkspaceActions {
@@ -83,7 +95,7 @@ function useWidth(fixed: number | undefined): number {
   return fixed ?? width;
 }
 
-export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width: fixedWidth, actions }: MailWorkspaceProps) {
+export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width: fixedWidth, actions, search }: MailWorkspaceProps) {
   const t = useT();
   const layout = paneLayout(useWidth(fixedWidth));
   const [selection, setSelection] = useState<MailboxSelection>(IMPORTANT);
@@ -103,6 +115,9 @@ export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width:
   const [notice, setNotice] = useState<ActionNotice | null>(null);
   const [markRead, setMarkRead] = useState<MarkReadPreference>(DEFAULT_MARK_READ);
   const tokens = useRef(0);
+  const [query, setQuery] = useState<SearchQuery | null>(null);
+  const [found, setFound] = useState<SearchView | null>(null);
+  const [searchFailed, setSearchFailed] = useState(false);
 
   // A selection or filter whose mailbox is no longer active (disabled, removed) falls back.
   const known = (id: string) => accounts === null || accounts.some((a) => a.accountId === id);
@@ -115,7 +130,26 @@ export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width:
   // `current` is the selection state or the IMPORTANT constant: its identity changes only on a new selection.
   [store, current, active]);
   const pagerState = useSyncExternalStore(pager.subscribe, pager.snapshot);
-  const state = useMemo(() => withOptimistic(pagerState, layer), [pagerState, layer]);
+  const searching = search !== undefined && query !== null;
+  const listState = useMemo<PagerState>(() => (searching
+    ? { items: found ? [...found.local, ...found.server] : [], hasMore: false, loading: found === null && !searchFailed, error: searchFailed }
+    : pagerState), [searching, found, searchFailed, pagerState]);
+  const state = useMemo(() => withOptimistic(listState, layer), [listState, layer]);
+  const serverSearch = search?.server ?? unavailableServerSearch;
+
+  // A search runs on submit and again when the store changed (an action, a sync); a newer run aborts the older one.
+  useEffect(() => {
+    if (!search || query === null) return undefined;
+    const ctl = new AbortController();
+    runSearch(store, serverSearch, query, (v) => {
+      if (ctl.signal.aborted) return;
+      setSearchFailed(false);
+      setFound(v);
+    }, ctl.signal).catch(() => {
+      if (!ctl.signal.aborted) setSearchFailed(true);
+    });
+    return () => ctl.abort();
+  }, [store, search, serverSearch, query, refreshKey, metaKey]);
   const loadMore = useCallback(() => void pager.loadMore(), [pager]);
 
   useEffect(() => {
@@ -273,9 +307,9 @@ export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width:
   }
 
   const folder = current.kind === 'folder' ? folders.find((f) => f.accountId === current.accountId && f.folderId === current.folderId) : undefined;
-  const title = current.kind === 'view' ? t(VIEW_TITLE[current.view]) : folder?.name ?? '';
+  const title = searching ? t('mail.search.results') : current.kind === 'view' ? t(VIEW_TITLE[current.view]) : folder?.name ?? '';
   const explains = current.kind === 'view' && current.view !== 'all';
-  const emptyText = current.kind === 'folder' ? t('mail.workspace.folderEmpty')
+  const emptyText = searching ? t('mail.search.empty') : current.kind === 'folder' ? t('mail.workspace.folderEmpty')
     : current.view === 'important' ? t('mail.unified.importantEmpty')
       : current.view === 'review' ? t('mail.unified.reviewEmpty') : t('mail.workspace.allEmpty');
   const sidebarShown = layout === 'three' ? !collapsed : drawer;
@@ -283,7 +317,8 @@ export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width:
   return (
     <div className="workspace mail" data-mail="ready" data-layout={layout} data-stage={stage}
       data-sidebar={panes.sidebar ? 'open' : 'closed'}
-      data-selection={current.kind === 'view' ? `view:${current.view}` : `folder:${current.folderId}`} data-filter={active ?? 'all'}>
+      data-selection={current.kind === 'view' ? `view:${current.view}` : `folder:${current.folderId}`} data-filter={active ?? 'all'}
+      data-search={searching ? 'active' : 'off'}>
       {panes.sidebar ? (
         <aside className="workspace-pane workspace-sidebar" ref={treePane}>
           <MailboxTree tree={tree} selected={current} onSelect={select} />
@@ -305,11 +340,13 @@ export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width:
               </button>
             )}
             <h2 id="workspace-list-title" className="pane-title" tabIndex={-1} ref={listHeading} dir="auto">{title}</h2>
-            <span className="pane-kind" data-kind={current.kind}>
-              {current.kind === 'view' ? t('mail.workspace.viewKind') : t('mail.workspace.folderKind', { mailbox: labels.get(current.accountId) ?? '' })}
-            </span>
+            {searching ? null : (
+              <span className="pane-kind" data-kind={current.kind}>
+                {current.kind === 'view' ? t('mail.workspace.viewKind') : t('mail.workspace.folderKind', { mailbox: labels.get(current.accountId) ?? '' })}
+              </span>
+            )}
             <span className="pane-spacer" />
-            {current.kind === 'view' && (accounts?.length ?? 0) > 1 ? (
+            {!searching && current.kind === 'view' && (accounts?.length ?? 0) > 1 ? (
               <label className="unified-filter">
                 <span>{t('mail.unified.accountFilter')}</span>
                 <select id="workspace-account-filter" value={active ?? ''} onChange={(e) => {
@@ -328,19 +365,38 @@ export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width:
               }}>{t('mail.compose.new')}</button>
             ) : null}
           </header>
+          {search ? (
+            <SearchForm accounts={accounts ?? []} labels={labels} folders={folders} active={searching}
+              onSearch={(q) => {
+                setFound(null);
+                setSearchFailed(false);
+                setSelected(new Set());
+                setWhy(null);
+                setQuery(q);
+              }}
+              onClear={() => {
+                setQuery(null);
+                setFound(null);
+                setSelected(new Set());
+              }} />
+          ) : null}
+          {searching && found ? <SearchCoverageBar view={found} labels={labels} /> : null}
           {actions && selected.size > 0 ? (
             <ActionBar targets={state.items.filter((m) => selected.has(m.messageId))} folders={folders}
               selection={{ onClear: () => setSelected(new Set()) }} onAction={(r) => act(r, state.items.filter((m) => selected.has(m.messageId)))} />
           ) : null}
-          {why && explains && current.kind === 'view' ? <WhyImportant message={why} view={current.view} onClose={() => setWhy(null)} /> : null}
+          {why && explains && !searching && current.kind === 'view' ? <WhyImportant message={why} view={current.view} onClose={() => setWhy(null)} /> : null}
           <InboxList state={state} selectedId={open?.messageId ?? null} onLoadMore={loadMore}
             onOpen={(m) => {
               setOpen(m);
               setComposing(false);
               go('reader');
             }}
-            {...(current.kind === 'view' && active === null && (accounts?.length ?? 0) > 1 ? { accountLabel: (id: string) => labels.get(id) ?? '' } : {})}
-            showImportance={current.kind === 'view' && current.view !== 'important'}
+            {...((searching || (current.kind === 'view' && active === null)) && (accounts?.length ?? 0) > 1 ? { accountLabel: (id: string) => labels.get(id) ?? '' } : {})}
+            showImportance={!searching && current.kind === 'view' && current.view !== 'important'}
+            {...(searching && found && found.server.length > 0 ? {
+              rowBadge: (m: StoredMessage) => (found.server.some((s) => s.messageId === m.messageId) ? t('mail.search.fromServer') : null),
+            } : {})}
             {...(actions ? {
               selection: {
                 selected,
@@ -353,7 +409,7 @@ export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width:
               },
             } : {})}
             emptyText={emptyText}
-            {...(explains && current.kind === 'view' ? {
+            {...(explains && !searching && current.kind === 'view' ? {
               rowAside: (m: StoredMessage) => (
                 <button type="button" className="inbox-why" data-action="why" data-message-id={m.messageId}
                   aria-expanded={why?.messageId === m.messageId} onClick={() => setWhy(why?.messageId === m.messageId ? null : m)}>

@@ -198,6 +198,23 @@ CREATE INDEX overlay_locations_message_idx ON overlay_locations (message);`,
 ALTER TABLE classifications ADD COLUMN reasons TEXT NOT NULL DEFAULT '[]';
 CREATE INDEX classifications_decision_idx ON classifications (decision);`,
   },
+  {
+    version: 5,
+    name: 'search filters (P11.07)',
+    // UX-05 filters: the FTS index gains a `recipients` column (To/Cc/Bcc addresses, keyed hashes like the rest) so
+    // "to:" can be searched; messages gain a plain has_attachments flag (NULL = not known yet). A contentless FTS5
+    // table cannot add a column, so it is rebuilt; `_fts_reindex` tells LocalStore.open to re-index every message
+    // from its sealed rows (hashing needs the profile keys, which SQL does not have).
+    sql: `
+DROP TABLE fts_messages;
+CREATE VIRTUAL TABLE fts_messages USING fts5(
+  sender, recipients, subject, body,
+  content='', contentless_delete=1,
+  tokenize='unicode61 remove_diacritics 0'
+);
+ALTER TABLE messages ADD COLUMN has_attachments INTEGER;
+INSERT INTO settings (k, v) VALUES ('_fts_reindex', X'01') ON CONFLICT (k) DO UPDATE SET v = excluded.v;`,
+  },
 ];
 
 /** Every table of the client schema, in an order that deletes children before parents. */

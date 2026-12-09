@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-09 — P11.03
+> Last updated: 2026-12-09 — P11.07
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -100,6 +100,20 @@ action per mailbox and at most 100 messages per action; messages that cannot cha
 folder of another mailbox) are counted in the notice ("Archived: 2 of 3 messages. 1 could not be changed: …").
 **Mark-read preference** "When I open a message": mark it as read (default), after 3 seconds, or leave it unread.
 Rolled-back actions after the backend answered surface with the pending-operations view of UX-13 (P11.09).
+
+**Search in code (P11.07, UX-05):** a search form over the list (free text plus Filters: From, To, Subject, From date /
+Until date as whole local days with the end day included, Has attachment, Unread only, Mailbox, Folder of that mailbox).
+Results are newest first; every term must match; Turkish casing and diacritics fold (ışık = IŞIK = isik, çağrı = cagri)
+and CJK words are found inside unsegmented runs (ADR-0002 tokenizer). Disabled mailboxes are never searched. **Local
+first:** the device's results show at once under a **coverage line** ("2 found on this device, in 2 mailboxes with 5
+messages. Full text is on this device for 2 of 5 messages."; mailboxes still syncing are named; a capped result says
+so). Only for mailboxes the device cannot answer in full (syncing, envelopes missing for a text filter, bodies missing
+for free text) the server-side provider search is asked; what it adds is listed after the local results and marked
+"From the server", never twice; the line then says how many it added and whether the search is complete, or that the
+server search is unavailable / failed and the results are this device's only. Filters on metadata alone (dates, unread,
+attachment) never need the server. A search with no term and no narrowing filter, an end date before the start date
+or an invalid date is explained and not run. The backend endpoint is not built yet (TODO P8.21): until then the line
+says server search is not available.
 
 **Remote content, links, unsubscribe in code (P11.04):** remote images stay blocked behind a notice until the user
 chooses **Load images**; each server placeholder is then fetched by index through the backend image proxy

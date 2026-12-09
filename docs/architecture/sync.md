@@ -77,6 +77,10 @@ All in [`provider-sync`](../../backend/crates/provider-sync/src/lib.rs).
 - **Per-mailbox batch** ([`batch.rs`](../../backend/crates/provider-sync/src/batch.rs), blueprint §3.4): `split_per_mailbox` chunks within the provider limit, keeping per-account order; `run_batch` reports one outcome per item — `rate_limited` / `transient` / `unauthorized` defer the rest of that account (with `Retry-After`), item errors fail that item only.
 - **Tests:** `backend/crates/provider-sync/tests/pg_store.rs` (PostgreSQL: folder map, initial + delta + idempotent re-run, encrypted checkpoint, no body, conflict, reconciliation keeps pending actions, tenant isolation, backfill, lease takeover fences the old worker) and `tests/delta_backfill_batch.rs` (hints, policy, budget, reconcile/resync convergence, backfill order/pause/failures, batch partial success, key text).
 
+#### Sync worker wiring (TODO P8.14)
+
+- Scope (moved from TODO.md): `bin/worker` runs the P8.07 pieces per claimed lease: IMAP/JMAP adapters behind `ProviderAdapter` with the folder map from `PgSyncStore::sync_folders`, IDLE/EventSource/poll hints through `HintGate`, `sync_until_caught_up` in the interactive lane, `ReconcilePolicy` on schedule/reconnect, backfill steps in the backfill lane with `BackfillState` kept in the job record, `run_batch` for `mail.action` jobs; field keys from the secret store; send hooks: `submit_due`/`recover`, `pause_changed_drafts` with vanished draft keys (notify the user), `cancel_scheduled` on revocation/disconnect (P8.10).
+
 <sub>Blueprint §8.2</sub>
 
 ## Real-time, reconciliation and idempotency
@@ -232,6 +236,7 @@ Same engine and stores ([`send.rs`](../../backend/crates/provider-sync/src/send.
 
 - Local full-text search over normalized subject, body text and participants with FTS5; Turkish casing and diacritics (ı/İ, ş, ğ, ç, ö, ü) and CJK tokenization are release-tested; tokenizer choice is an ADR ([ADR-0002 local store](../adr/0002-local-store.md), gate G-02 in [implementation-plan.md](../reference/implementation-plan.md)).
 - Local results first. Missing date ranges or mailboxes are completed by server-side provider search. Every result set states its coverage.
+- **Client implementation (P11.07):** `LocalStore.searchMail` ([`store/search.ts`](../../apps/client/src/store/search.ts)) — index columns `sender` (name + From address), `recipients` (To/Cc/Bcc), `subject`, `body` (snippet + cached body text), all keyed token hashes; free text matches any column, From/To/Subject one column; date range (half-open), unread (optimistic projection), has attachment (`messages.has_attachments`, set from the envelope), mailbox and folder are metadata filters; disabled mailboxes excluded; newest first, capped (default 50, at most 500). Coverage per mailbox: sync state (`live` / `syncing` / `not_synced` from `sync_cursors`), messages, indexed envelopes, cached bodies, oldest local message. A mailbox is answered in full locally when live and every message carries what the query reads (envelopes for text filters, bodies for free text); the others go to `POST /v1/search` ([`mailSearch.ts`](../../apps/client/src/features/mail/mailSearch.ts); backend TODO P8.21).
 
 ### AI search
 

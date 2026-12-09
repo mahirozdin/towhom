@@ -29,10 +29,12 @@ export interface InboxListProps {
   emptyText?: string;
   /** P11.06: a checkbox before each row selects it for a batch action (omitted = no selection). */
   selection?: { selected: ReadonlySet<string>; onToggle(message: StoredMessage): void };
+  /** P11.07: a short marker of where a row came from (search results the server added); null = none. */
+  rowBadge?(message: StoredMessage): string | null;
 }
 
 export function InboxList({
-  state, selectedId, onOpen, onLoadMore, viewportHeight = 640, accountLabel, showImportance = false, rowAside, emptyText, selection,
+  state, selectedId, onOpen, onLoadMore, viewportHeight = 640, accountLabel, showImportance = false, rowAside, emptyText, selection, rowBadge,
 }: InboxListProps) {
   const t = useT();
   const [scrollTop, setScrollTop] = useState(0);
@@ -57,6 +59,7 @@ export function InboxList({
           const index = range.start + i;
           const sender = m.envelope?.sender || t('mail.message.noSender');
           const subject = m.envelope?.subject || t('mail.message.noSubject');
+          const badge = rowBadge ? rowBadge(m) : null;
           return (
             <li key={m.messageId} aria-setsize={state.hasMore ? -1 : state.items.length} aria-posinset={index + 1}
               style={{ position: 'absolute', top: index * ROW_HEIGHT, height: ROW_HEIGHT, left: 0, right: 0, display: 'flex', alignItems: 'center' }}>
@@ -68,6 +71,7 @@ export function InboxList({
                 data-pending={m.pending} data-flagged={m.flags.flagged} data-account={m.accountId} data-importance={m.importance.decision}
                 aria-current={m.messageId === selectedId} onClick={() => onOpen(m)}>
                 {accountLabel ? <span className="inbox-account">{accountLabel(m.accountId)}</span> : null}
+                {badge ? <span className="inbox-source" data-source="server">{badge}</span> : null}
                 <span className="inbox-sender">{sender}</span>
                 <span className="inbox-subject">{subject}</span>
                 {m.envelope?.snippet ? <span className="inbox-snippet">{m.envelope.snippet}</span> : null}

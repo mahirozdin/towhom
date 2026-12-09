@@ -1,6 +1,6 @@
 # Client architecture — one codebase, six surfaces
 
-> Last updated: 2026-12-09 — P11.03
+> Last updated: 2026-12-09 — P11.07
 > Source: blueprint §6.1–§6.6 · Owner of: ToWhom's single TypeScript/React client, its shells, surface matrix, client rules, local storage/offline, HTML mail rendering and notifications.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model (client SQLite schema)](data-model.md) · [threat model](../security/threat-model.md) · [performance budget](../benchmarks/performance-budget.md)
@@ -115,6 +115,13 @@ The mobile shell choice (Capacitor) and the local store on mobile web views rema
   counts on the optimistic projection, `sortFolders`) and the `all` view of `listInbox` (every provider-inbox message).
   Read-only: selecting a view or folder never writes provider state (I-07). The app shell does not mount the workspace
   yet (it still shows the per-account `MailScreen` until a session exists, P6.11).
+- **Search (P11.07, UX-05):** `MailWorkspace` with `search` on: `MailSearch.tsx` (form, filters, coverage line),
+  `mailSearch.ts` (`runSearch`: `LocalStore.searchMail` first, then a `ServerSearchSource` — `POST /v1/search`, default
+  `unavailableServerSearch` until TODO P8.21 — only for the mailboxes `mailboxComplete` says the device cannot answer;
+  server hits are untrusted: only asked mailboxes, deduplicated against local hits, capped, newest first). Store side:
+  `store/search.ts` (`checkSearchQuery`, hashed-token FTS5 MATCH per column, metadata WHERE, coverage per mailbox) and
+  `LocalStore.searchMail` (in the Worker). A newer search aborts the older one; the search re-runs after an action or
+  a store refresh. `InboxList` `rowBadge` marks server rows.
 - **Optimistic actions (P11.06):** `MailWorkspace` with `actions` on (`src/features/mail/mailActions.ts` logic,
   `MailActions.tsx` action bar, notice and mark-read setting): a selection checkbox per row (`InboxList` `selection`)
   and an action bar on the selection or the open message — Archive, Delete (to the provider Trash), Star, Read/Unread,
