@@ -15,3 +15,9 @@ workspace = true
 # Wire types of the generated client (src/generated.rs, from contracts/openapi.yaml). MIT OR Apache-2.0; exact versions pinned by Cargo.lock.
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+# The one authorization implementation shared by REST and MCP (I-11): role map, explicit check, coverage.
+tenancy = { path = "../tenancy" }
+
+[dev-dependencies]
+tenancy = { path = "../tenancy", features = ["harness"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros"] }

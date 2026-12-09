@@ -3,6 +3,8 @@
 //!
 //! Module boundary from blueprint §5.5 / §18.1 (docs/architecture/overview.md). P4.06: the wire types and
 //! the sans-IO Rust client generated from `contracts/openapi.yaml` live in [`generated`] (never hand-edited;
-//! `npm run contracts:gen`). Handlers arrive with the HTTP framework.
+//! `npm run contracts:gen`). Handlers arrive with the HTTP framework. P5.04: [`routes`] declares the
+//! authorization of every contract operation (cross-tenant harness, I-09).
 
 pub mod generated;
+pub mod routes;

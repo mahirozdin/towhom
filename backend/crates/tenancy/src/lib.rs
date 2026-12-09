@@ -8,6 +8,14 @@
 //! tenant-owned table has forced PostgreSQL row-level security keyed on the request's organization, which
 //! [`scoped`] sets for one transaction. RLS is the second line of defence; the explicit authorization check in
 //! the service layer is still required on every request (P5.04).
+//!
+//! P5.04: [`authz`] holds that explicit check ([`authz::authorize`]), the role → permission map, personal
+//! organization provisioning and the route coverage rule; [`harness`] (feature `harness`, test-only) runs the
+//! cross-tenant negatives over every declared route and tool.
+
+pub mod authz;
+#[cfg(feature = "harness")]
+pub mod harness;
 
 use domain::id::{OrganizationId, UserId};
 use sqlx::Transaction;

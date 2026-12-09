@@ -598,6 +598,15 @@ def render_rust(spec):
     for name, s in inline:
         out += rs_enum(name, s)
     out += RUST_RUNTIME.splitlines()
+    # The operation table: the server's route table must declare an authorization for exactly these (I-09).
+    out += ['', '/// Every operation of the contract. The server route table must declare an authorization for each',
+            '/// (cross-tenant harness, I-09); an operation without one fails the harness.',
+            'pub const OPERATIONS: &[OperationSpec] = &[']
+    for op in operations(spec):
+        out += ['    OperationSpec {', f'        id: "{op["id"]}",', f'        method: "{op["method"]}",',
+                f'        path: "{op["path"]}",', f'        scope: "{op["scope"]}",',
+                f'        public: {"true" if op["public"] else "false"},', '    },']
+    out.append('];')
     for op in operations(spec):
         fn = snake(op['id'])
         args = []
@@ -623,7 +632,23 @@ def render_rust(spec):
     return rustfmt('\n'.join(out))
 
 
-RUST_RUNTIME = r"""/// An HTTP request to send with the caller's transport.
+RUST_RUNTIME = r"""/// One operation of the contract: `operationId`, method, path template, scope (`x-scope`) and whether it
+/// is public (`security: []`, no token).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OperationSpec {
+    /// `operationId`.
+    pub id: &'static str,
+    /// HTTP method.
+    pub method: &'static str,
+    /// Path template.
+    pub path: &'static str,
+    /// Scope named by `x-scope`.
+    pub scope: &'static str,
+    /// `true` when the operation needs no token.
+    pub public: bool,
+}
+
+/// An HTTP request to send with the caller's transport.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Request {
     /// HTTP method.

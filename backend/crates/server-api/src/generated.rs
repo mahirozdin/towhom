@@ -257,6 +257,22 @@ impl HealthStatus {
     }
 }
 
+/// One operation of the contract: `operationId`, method, path template, scope (`x-scope`) and whether it
+/// is public (`security: []`, no token).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OperationSpec {
+    /// `operationId`.
+    pub id: &'static str,
+    /// HTTP method.
+    pub method: &'static str,
+    /// Path template.
+    pub path: &'static str,
+    /// Scope named by `x-scope`.
+    pub scope: &'static str,
+    /// `true` when the operation needs no token.
+    pub public: bool,
+}
+
 /// An HTTP request to send with the caller's transport.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Request {
@@ -354,6 +370,25 @@ fn decode<T: DeserializeOwned>(response: &Response<'_>) -> Result<T, ClientError
         }),
     }
 }
+
+/// Every operation of the contract. The server route table must declare an authorization for each
+/// (cross-tenant harness, I-09); an operation without one fails the harness.
+pub const OPERATIONS: &[OperationSpec] = &[
+    OperationSpec {
+        id: "getHealth",
+        method: "GET",
+        path: "/health",
+        scope: "public",
+        public: true,
+    },
+    OperationSpec {
+        id: "getCapabilities",
+        method: "GET",
+        path: "/v1/capabilities",
+        scope: "public",
+        public: true,
+    },
+];
 
 /// Process liveness. `GET /health` · scope `public`.
 pub fn get_health_request(request_id: Option<&str>) -> Request {

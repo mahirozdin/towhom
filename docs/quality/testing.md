@@ -40,6 +40,16 @@ updates, deletes, moves into or creates no row of the other tenant in any tenanc
 members in `users`; no scope sees nothing; the check is shown red by disabling RLS on one table. Composite foreign
 keys refuse cross-tenant references even as superuser; a personal organization takes exactly one member (owner).
 
+Authorization harness (P5.04, I-09, `tenancy` feature `harness`, [`harness.rs`](../../backend/crates/tenancy/src/harness.rs);
+tests [`tenancy/tests/authz.rs`](../../backend/crates/tenancy/tests/authz.rs), `server-api/tests/authorization.rs`,
+`agent-api/tests/authorization.rs`): a seeded fixture (two companies, a personal organization; owner, admin, member,
+a member of both, invited, removed, outsider, unknown user) behind a pool without `BYPASSRLS`. For every permission
+and every declared member route/tool the production check must allow exactly the roles of the
+[role map](../architecture/data-model.md#authorization), refuse other active members with 403 and everyone else,
+in every other or unknown organization, with the same 404, and the allowed transaction must see only its own
+tenant. Shown red with an authorizer that skips the membership check, one that ignores the role map, one that
+drops the tenant scope, and a contract operation or MCP tool without a declared authorization.
+
 Each check is shown red on a deliberately broken synthetic migration set in the same test. PostgreSQL comes from
 `TOWHOM_TEST_DATABASE_URL` (a role allowed to `CREATE DATABASE`) or else a throwaway loopback `postgres:18.6`
 container (`docker run --rm`, label `t3.project=towhom`, removed when the test ends); with neither the test fails,

@@ -5,6 +5,10 @@ version = 4
 [[package]]
 name = "agent-api"
 version = "0.0.0"
+dependencies = [
+ "tenancy",
+ "tokio",
+]
 
 [[package]]
 name = "ai-gateway"
@@ -856,6 +860,8 @@ version = "0.0.0"
 dependencies = [
  "serde",
  "serde_json",
+ "tenancy",
+ "tokio",
 ]
 
 [[package]]
@@ -1149,6 +1155,7 @@ dependencies = [
  "domain",
  "sqlx",
  "storage",
+ "tenancy",
  "tokio",
 ]
 

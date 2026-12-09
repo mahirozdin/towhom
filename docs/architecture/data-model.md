@@ -91,6 +91,33 @@ erDiagram
 
 <sub>Blueprint §9.3</sub>
 
+### Authorization
+
+Implementation (P5.04): [`tenancy::authz`](../../backend/crates/tenancy/src/authz.rs). Every request and MCP tool
+call runs `authorize(organization, user, permission)`: the user must be active, hold an `active`, undeleted
+membership in the undeleted organization, and that membership's role must allow the permission. The check runs
+inside the `tenancy::scoped` transaction it hands to the handler, so RLS filters the lookup and all later work
+(both lines, never one). A personal organization takes the same path; `create_personal_organization` creates the
+user, the organization and the owner membership in one tenant-scoped transaction. Denials do not reveal existence:
+a foreign, unknown or deleted organization, a non-member and an invited/suspended/removed member all get `404
+not_found`; only an active member whose role lacks the permission gets `403 scope_required`.
+
+Role → permission map (extensible: a new permission is one enum variant and one row):
+
+| Permission | owner | admin | member |
+|---|---|---|---|
+| `organization.read`, `members.read`, `policies.read`, `devices.own`, `audit.read_own` | ✓ | ✓ | ✓ |
+| `organization.manage`, `members.manage`, `teams.manage`, `policies.manage`, `identity.manage`, `mailbox_grants.manage`, `audit.read_organization` | ✓ | ✓ | — |
+| `organization.delete` (incl. ownership transfer) | ✓ | — | — |
+
+A role held in one organization never carries into another. Team roles (`lead`, `member`) carry no organization
+permission yet; team- and mailbox-scoped grants are checked with the mailbox schema (P5.05).
+
+Route coverage: every REST operation (`generated::OPERATIONS`, from the contract) and every MCP tool
+(`contracts/mcp/`) declares its authorization in `server-api` `routes::ROUTES` / `agent-api` `tools::TOOLS`,
+`Public` (contract-public only, no tenant data) or `Member(permission)`; there is no unchecked variant, and an
+operation without a declaration fails the harness ([testing](../quality/testing.md#database-tests)).
+
 ## PostgreSQL logical schema
 
 Migration draft. All tenant-owned tables carry `organization_id` (invariant **I-09**). IDs are UUID/ULID — ToWhom uses time-ordered UUIDv7 (RFC 9562), typed per entity in [`backend/crates/domain/src/id.rs`](../../backend/crates/domain/src/id.rs), generated monotonically from an injected clock and entropy source; timestamps are UTC `timestamptz`; soft delete/tombstones with configurable retention; optimistic `revision BIGINT`. Tables marked **no body** / **no bytes** enforce invariant **I-06**.

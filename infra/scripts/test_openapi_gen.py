@@ -144,6 +144,21 @@ class Generation(unittest.TestCase):
     def test_generation_is_deterministic(self):
         self.assertEqual(openapi_gen.generate(SPEC), openapi_gen.generate(copy.deepcopy(SPEC)))
 
+    def test_rust_operation_table_lists_every_operation(self):
+        # P5.04: the cross-tenant harness reads OPERATIONS; an operation missing from it would escape the
+        # "unchecked route fails" rule.
+        spec = copy.deepcopy(SPEC)
+        spec['paths']['/v1/things'] = {'post': mutation_op([
+            {'$ref': '#/components/parameters/XRequestId'}, {'$ref': '#/components/parameters/IdempotencyKey'}])}
+        rust = openapi_gen.render_rust(spec)
+        table = rust.split('pub const OPERATIONS: &[OperationSpec] = &[', 1)[1].split('];', 1)[0]
+        for op_id, path, scope, public in [('getHealth', '/health', 'public', 'true'),
+                                           ('getCapabilities', '/v1/capabilities', 'public', 'true'),
+                                           ('createThing', '/v1/things', 'things:write', 'false')]:
+            entry = (f'id: "{op_id}",', f'path: "{path}",', f'scope: "{scope}",', f'public: {public},')
+            self.assertTrue(all(e in table for e in entry), f'{op_id} missing from OPERATIONS')
+        self.assertEqual(table.count('OperationSpec {'), 3)
+
     def test_outputs_carry_do_not_edit_header(self):
         for text in openapi_gen.generate(SPEC).values():
             self.assertIn('generated from contracts/openapi.yaml', text.splitlines()[1])
