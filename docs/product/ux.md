@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-03 — P0.02
+> Last updated: 2026-12-09 — P4.09
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -15,6 +15,15 @@ How the single component tree is built and shipped to six surfaces: [client arch
 - Platform-appropriate shortcuts (Cmd on macOS, Ctrl elsewhere), user-remappable, with collision detection against browser and OS shortcuts on web.
 
 Every user-facing string is localized in English and Turkish (I-14; [market and language](vision-and-scope.md#market-and-language)).
+
+**Tokens in code (P4.09):** [`apps/client/src/design/`](../../apps/client/src/design/tokens.ts) is the single source: four palettes
+(light/dark × standard/more contrast; text roles reach WCAG AA 4.5:1, AAA 7:1 in more contrast, focus ring and accent 3:1),
+one accent hue (informational state reuses it), success/warning/danger, a rem type scale multiplied by a user text scale
+(0.85–2), compact/comfortable density, 8-point spacing, a 48 px coarse-pointer touch target, 100/150/200 ms motion
+collapsing to 0 under reduced motion, and opaque surfaces without blur under reduced transparency. `buildStylesheet()`
+emits CSS custom properties where OS preferences apply until `applyAppearance()` writes an explicit `data-*` override;
+`resolveAppearance()` gives the same values to code that cannot read CSS. The contrast rules and the stylesheet are
+locked by `apps/client/tests/design-tokens.test.ts` (with snapshots).
 
 <sub>Blueprint §3.1</sub>
 

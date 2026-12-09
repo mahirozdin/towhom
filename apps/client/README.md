@@ -5,7 +5,7 @@ ToWhom's single client codebase (TypeScript/React, Vite, strict TS; I-01). Layou
 | Folder | Holds |
 |---|---|
 | `src/app/` | Application root, routing, composition |
-| `src/design/` | Design system and tokens |
+| `src/design/` | Design tokens (§3.1): `tokens.ts` (palettes, scales, motion), `stylesheet.ts` (CSS custom properties, injected by `main.tsx`), `appearance.ts` (user prefs → `data-*` attributes / resolved values), `contrast.ts` (WCAG ratio). Summary: [ux.md](../../docs/product/ux.md#design-system--decision-premium-minimal-keyboard-first) |
 | `src/features/` | Feature modules (depend on the application layer only) |
 | `src/sync/` | Sync engine (critical path: `.claude/rules/sync-send.md`) |
 | `src/store/` | `LocalStore` and the query/state layer |
