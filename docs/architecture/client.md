@@ -1,6 +1,6 @@
 # Client architecture — one codebase, six surfaces
 
-> Last updated: 2026-12-09 — P11.02
+> Last updated: 2026-12-09 — P11.03
 > Source: blueprint §6.1–§6.6 · Owner of: ToWhom's single TypeScript/React client, its shells, surface matrix, client rules, local storage/offline, HTML mail rendering and notifications.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model (client SQLite schema)](data-model.md) · [threat model](../security/threat-model.md) · [performance budget](../benchmarks/performance-budget.md)
@@ -186,6 +186,11 @@ on a frame link opens only http(s)/mailto through `PlatformAdapter.openExternalL
 **Server pass (P7.02):** `mime::sanitize_html` runs the same URL/CSS policy and bounds on the backend before the
 client sees the HTML; a remote image arrives as `<img data-towhom-remote="n">` (no `src`) indexing the remote URL list
 the image proxy will use, and tracking pixels are already gone. Detail: [providers](providers.md#server-html-pass-and-text-extraction).
+
+**Reader UX (P11.03):** quoted history is split before the sanitizer (`reader/quotes.ts`: an inert `DOMParser` parse,
+skipped over 2 MiB) and each part goes through the full client pass into its own sandboxed frame; the source view is
+a `text` body in the same frame. Header values, addresses and snippets render only as React text. `listThread`
+(local store) bounds a thread view to its newest 200 messages of one account.
 
 <sub>Blueprint §6.5</sub>
 

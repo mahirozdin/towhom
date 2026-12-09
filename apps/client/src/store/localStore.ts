@@ -302,6 +302,18 @@ export class LocalStore {
     });
   }
 
+  /**
+   * The messages of one thread in one account, oldest first (P11.03 thread view). Threads never span accounts
+   * (ADR-0006): the account is part of the query. At most `MAX_THREAD` messages, the newest ones.
+   */
+  listThread(accountId: string, threadId: string): Promise<StoredMessage[]> {
+    return this.serial(async () => {
+      const rows = this.db.selectArrays(`SELECT ${MSG_COLS} FROM ${MSG_FROM} WHERE m.account_id = ? AND m.thread_id = ?
+        ORDER BY m.received_at DESC, m.message_id DESC LIMIT ?`, [accountId, threadId, MAX_THREAD]);
+      return (await Promise.all(rows.map((r) => this.toMessage(r)))).reverse();
+    });
+  }
+
   /** Local full-text search (ADR-0002 tokenizer, hashed index): best matches first, decrypted. */
   search(query: string, opts: { accountId?: string; limit?: number } = {}): Promise<StoredMessage[]> {
     return this.serial(async () => {
@@ -700,6 +712,9 @@ export class LocalStore {
     };
   }
 }
+
+/** Most messages one thread view loads (P11.03). */
+export const MAX_THREAD = 200;
 
 // Reads show the optimistic projection: overlay flags and, when the overlay moved the message, overlay locations.
 const MSG_COLS = `m.id, m.message_id, m.account_id, m.thread_id, m.received_at, coalesce(o.seen, m.seen), coalesce(o.flagged, m.flagged),

@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-09 — P11.02
+> Last updated: 2026-12-09 — P11.03
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -80,6 +80,16 @@ list while choosing, list + reader otherwise), < 640 px a one-pane stack with Ba
 incoming pane. Styles (`src/design/layout.ts`) use only tokens and logical properties, so dark, compact and RTL need no
 extra rules; Chromium visual baselines cover light, dark, compact, RTL, two and one pane (`apps/client/e2e/workspace.spec.ts`).
 Pane resizing by drag is not built yet.
+
+**UX-03 in code (P11.03):** `apps/client/src/features/mail/MessageReader.tsx`. **Thread view:** the messages of the
+opened message's thread in the same account (never across accounts), oldest first; the opened one expanded, the others
+collapsed (sender, time, snippet) until clicked. **Real sender and Reply-To** (`src/reader/sender.ts`): the actual
+address always shows next to the display name; a display name showing another address gets a notice, and Reply-To
+shows whenever replies would not go to the sender. **Quoted history** (`src/reader/quotes.ts`, same markers as the
+server segmentation) is collapsed behind "Show quoted text" and opens in its own sandboxed frame. **Headers** show as
+bounded text and the **source** escaped in the sandboxed frame; both report when this copy has none (the local cache
+keeps body text only). Body, headers and source arrive with the backend body stream (TODO P8.15); attachments are
+UX-11 (P11.08), remote images on action P11.04.
 
 Invariants behind specific rows: UX-10 never mutates the provider (I-07, [ADR-0019](../adr/0019-virtual-boxes-never-mutate-provider.md)); UX-11 keeps no attachment copies on the server (I-06); UX-16 is the human approval point of the draft-only MVP (I-08, [automation](../architecture/automation.md)). Box semantics behind UX-01, UX-02, UX-07, UX-08: [smart boxes](smart-boxes.md).
 

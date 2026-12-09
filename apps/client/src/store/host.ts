@@ -10,7 +10,7 @@ import type { SqlDb } from './sql';
 /** LocalStore methods callable over the protocol. */
 export const STORE_METHODS = [
   'upsertAccount', 'upsertFolders', 'listFolders', 'upsertMessages', 'removeMessages', 'putEnvelope', 'putBody',
-  'getBody', 'getParticipants', 'listMessages', 'getMessage', 'search', 'setCursor', 'getCursor', 'setSetting',
+  'getBody', 'getParticipants', 'listMessages', 'getMessage', 'listThread', 'search', 'setCursor', 'getCursor', 'setSetting',
   'getSetting', 'purgeAccount', 'purgeAll', 'getSyncState', 'requestResync', 'applySnapshotPage', 'applyChangePage',
   'enqueueAction', 'listActions', 'claimNextActions', 'settleAction', 'retryAction', 'dismissAction',
   'saveDraft', 'queueSend', 'cancelSend', 'getDraft', 'listDrafts', 'deleteDraft',

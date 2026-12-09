@@ -1,39 +1,89 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Message reader (P6.07, UX-03 basics): opens from the local cache; when the body is not cached a skeleton shows at
-// once and the body is fetched through the backend. The body renders only in the sandboxed ReaderFrame (ADR-0003).
-import { useEffect, useState } from 'react';
-import { useT } from '../../i18n/I18nProvider';
+// Message reader (P6.07 basics, P11.03 UX-03): opens from the local cache; when the body is not cached a skeleton shows
+// at once and the body is fetched through the backend. P11.03 adds the thread view (the messages of the same thread in
+// the same account, oldest first; the opened one expanded, the others collapsed until clicked), the real sender address
+// and Reply-To with spoofing notices (reader/sender.ts), a headers view and a source view, and the quoted history
+// collapsed in its own frame (reader/quotes.ts). Mail content renders only in the sandboxed ReaderFrame (ADR-0003);
+// header values, addresses and snippets are React text, never markup.
+import { type ReactNode, useEffect, useMemo, useState } from 'react';
+import { useLocale, useT } from '../../i18n/I18nProvider';
 import { ReaderFrame } from '../../reader/ReaderFrame';
+import { splitQuoted } from '../../reader/quotes';
 import type { MailSanitizer } from '../../reader/sanitize';
-import type { StoredMessage } from '../../store/localStore';
-import { BodyUnavailableError, type BodySource, type MailStoreCaller, type MessageBody, cachedBody, fetchBody } from '../../store/mailbox';
+import { senderFacts } from '../../reader/sender';
+import type { Participant, StoredMessage } from '../../store/localStore';
+import {
+  BodyUnavailableError, type BodySource, type MailStoreCaller, type MessageBody, type MessageHeader, cachedBody, fetchBody,
+} from '../../store/mailbox';
 
 export type ReaderState =
   | { readonly step: 'skeleton' }
   | { readonly step: 'ready'; readonly body: MessageBody }
   | { readonly step: 'error'; readonly reason: 'unavailable' | 'failed' };
 
-export interface MessageReaderViewProps {
-  message: StoredMessage;
-  state: ReaderState;
-  sanitizer?: MailSanitizer;
-  onRetry?(): void;
-  /** P6.10: archive this message (shown only when given). */
-  onArchive?(): void;
+export type ReaderPanel = 'none' | 'headers' | 'source';
+
+/** Bounds of the headers view: header values are untrusted and may be huge. */
+export const MAX_SHOWN_HEADERS = 200;
+export const MAX_HEADER_VALUE = 8 * 1024;
+
+/** Header fields as shown: unfolded, control characters made visible as spaces, bounded in count and length. */
+export function shownHeaders(headers: readonly MessageHeader[]): MessageHeader[] {
+  return headers.slice(0, MAX_SHOWN_HEADERS).map((h) => ({
+    name: h.name.replace(/[\p{Cc}]/gu, ' ').slice(0, 256),
+    value: h.value.replace(/\r?\n[ \t]+/g, ' ').replace(/[\p{Cc}]/gu, ' ').slice(0, MAX_HEADER_VALUE),
+  }));
 }
 
-export function MessageReaderView({ message, state, sanitizer, onRetry, onArchive }: MessageReaderViewProps) {
+function useDateText(iso: string): string {
+  const locale = useLocale();
+  return useMemo(() => {
+    const d = new Date(iso);
+    return Number.isNaN(d.getTime()) ? '' : new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }).format(d);
+  }, [iso, locale]);
+}
+
+export interface MessageCardProps {
+  message: StoredMessage;
+  state: ReaderState;
+  participants?: readonly Participant[];
+  sanitizer?: MailSanitizer;
+  onRetry?(): void;
+  quotedOpen?: boolean;
+  onToggleQuoted?(): void;
+  panel?: ReaderPanel;
+  onPanel?(panel: ReaderPanel): void;
+  /** Parser for the quote split (tests pass a jsdom one); defaults to the window's. */
+  parser?: DOMParser;
+}
+
+/** One expanded message: who sent it, where replies go, its body, quoted history, headers and source. */
+export function MessageCard({
+  message, state, participants = [], sanitizer, onRetry, quotedOpen = false, onToggleQuoted, panel = 'none', onPanel, parser,
+}: MessageCardProps) {
   const t = useT();
-  const subject = message.envelope?.subject || t('mail.message.noSubject');
+  const when = useDateText(message.receivedAt);
+  const facts = senderFacts(message.envelope?.sender ?? '', participants);
+  const shownName = facts.name || facts.address || t('mail.message.noSender');
+  const body = state.step === 'ready' ? state.body : null;
+  const split = useMemo(() => (body ? splitQuoted(body, parser ?? new DOMParser()) : null), [body, parser]);
+  const san = sanitizer ? { sanitizer } : {};
+  const toggle = (p: ReaderPanel) => onPanel?.(panel === p ? 'none' : p);
   return (
-    <article className="reader" aria-labelledby="reader-subject" data-reader={state.step}>
-      <h2 id="reader-subject">{subject}</h2>
-      {onArchive ? (
-        <div className="reader-actions">
-          <button type="button" data-action="archive" onClick={onArchive}>{t('mail.reader.archive')}</button>
-        </div>
-      ) : null}
-      <p className="reader-from">{t('mail.reader.from', { sender: message.envelope?.sender || t('mail.message.noSender') })}</p>
+    <section className="reader-message" data-message-id={message.messageId} data-reader={state.step}>
+      <header className="reader-head">
+        <p className="reader-from">
+          {t('mail.reader.from', { sender: shownName })}
+          {facts.name && facts.address ? <> <span className="reader-address" data-sender-address={facts.address}>{facts.address}</span></> : null}
+        </p>
+        {when ? <time className="reader-date" dateTime={message.receivedAt}>{when}</time> : null}
+        {facts.nameLooksLikeOtherAddress ? (
+          <p className="reader-warning" role="note" data-warning="name-address">{t('mail.reader.nameMismatch', { address: facts.address })}</p>
+        ) : null}
+        {facts.replyTo.length > 0 ? (
+          <p className="reader-warning" role="note" data-warning="reply-to">{t('mail.reader.replyTo', { addresses: facts.replyTo.join(', ') })}</p>
+        ) : null}
+      </header>
       {state.step === 'skeleton' && (
         <div className="reader-skeleton" role="status" aria-label={t('mail.reader.loading')}>
           <span className="skeleton-line" />
@@ -41,27 +91,113 @@ export function MessageReaderView({ message, state, sanitizer, onRetry, onArchiv
           <span className="skeleton-line" />
         </div>
       )}
-      {state.step === 'ready' && <ReaderFrame body={state.body} title={t('mail.reader.frameTitle')} {...(sanitizer ? { sanitizer } : {})} />}
+      {body && split ? (
+        <>
+          <div className="reader-tools">
+            <button type="button" data-action="headers" aria-pressed={panel === 'headers'} onClick={() => toggle('headers')}>{t('mail.reader.headers')}</button>
+            <button type="button" data-action="source" aria-pressed={panel === 'source'} onClick={() => toggle('source')}>{t('mail.reader.source')}</button>
+          </div>
+          {panel === 'headers' ? (
+            body.headers?.length ? (
+              <dl className="reader-headers" aria-label={t('mail.reader.headers')}>
+                {shownHeaders(body.headers).map((h, i) => (
+                  <div key={i} className="reader-header">
+                    <dt>{h.name}</dt>
+                    <dd>{h.value}</dd>
+                  </div>
+                ))}
+              </dl>
+            ) : <p className="reader-panel-empty" data-panel-empty="headers">{t('mail.reader.headersUnavailable')}</p>
+          ) : null}
+          {panel === 'source' ? (
+            body.source !== undefined
+              ? <div className="reader-source"><ReaderFrame body={{ kind: 'text', content: body.source }} title={t('mail.reader.sourceTitle')} {...san} /></div>
+              : <p className="reader-panel-empty" data-panel-empty="source">{t('mail.reader.sourceUnavailable')}</p>
+          ) : null}
+          <ReaderFrame body={split.main} title={t('mail.reader.frameTitle')} {...san} />
+          {split.quoted ? (
+            <div className="reader-quoted" data-quoted={quotedOpen ? 'open' : 'collapsed'}>
+              <button type="button" data-action="quoted" aria-expanded={quotedOpen} onClick={onToggleQuoted}>
+                {t(quotedOpen ? 'mail.reader.hideQuoted' : 'mail.reader.showQuoted')}
+              </button>
+              {quotedOpen ? <ReaderFrame body={split.quoted} title={t('mail.reader.quotedTitle')} {...san} /> : null}
+            </div>
+          ) : null}
+        </>
+      ) : null}
       {state.step === 'error' && (
         <div role="alert">
           <p>{t(state.reason === 'unavailable' ? 'mail.reader.unavailable' : 'mail.reader.failed')}</p>
           {onRetry ? <button type="button" onClick={onRetry}>{t('mail.reader.retry')}</button> : null}
         </div>
       )}
+    </section>
+  );
+}
+
+function CollapsedMessage({ message, onExpand }: { message: StoredMessage; onExpand?(): void }) {
+  const t = useT();
+  const when = useDateText(message.receivedAt);
+  const facts = senderFacts(message.envelope?.sender ?? '');
+  const name = facts.name || facts.address || t('mail.message.noSender');
+  return (
+    <button type="button" className="reader-collapsed" data-action="expand" data-message-id={message.messageId} aria-expanded={false}
+      aria-label={t('mail.reader.expand', { sender: name })} onClick={onExpand}>
+      <span className="reader-collapsed-sender">{name}</span>
+      {when ? <time dateTime={message.receivedAt}>{when}</time> : null}
+      <span className="reader-collapsed-snippet">{message.envelope?.snippet ?? ''}</span>
+    </button>
+  );
+}
+
+export interface MessageReaderViewProps extends Omit<MessageCardProps, 'message'> {
+  message: StoredMessage;
+  /** P6.10: archive this message (shown only when given). */
+  onArchive?(): void;
+  /** P11.03: the thread's messages, oldest first (the opened message among them); one message shows no thread list. */
+  thread?: readonly StoredMessage[];
+  /** Other thread messages the user expanded. */
+  expanded?: ReadonlySet<string>;
+  onExpand?(messageId: string): void;
+  /** Renders an expanded thread message other than the opened one (it loads its own body). */
+  renderExpanded?(message: StoredMessage): ReactNode;
+}
+
+export function MessageReaderView({ message, onArchive, thread, expanded, onExpand, renderExpanded, ...card }: MessageReaderViewProps) {
+  const t = useT();
+  const subject = message.envelope?.subject || t('mail.message.noSubject');
+  const opened = <MessageCard message={message} {...card} />;
+  const list = thread && thread.length > 1 ? thread : null;
+  return (
+    <article className="reader" aria-labelledby="reader-subject" data-reader={card.state.step}>
+      <h2 id="reader-subject">{subject}</h2>
+      {onArchive ? (
+        <div className="reader-actions">
+          <button type="button" data-action="archive" onClick={onArchive}>{t('mail.reader.archive')}</button>
+        </div>
+      ) : null}
+      {list ? (
+        <ol className="reader-thread" aria-label={t('mail.reader.thread', { count: String(list.length) })} data-thread-size={list.length}>
+          {list.map((m) => (
+            <li key={m.messageId} data-message-id={m.messageId}
+              data-expanded={m.messageId === message.messageId || expanded?.has(m.messageId) ? 'true' : 'false'}>
+              {m.messageId === message.messageId
+                ? opened
+                : expanded?.has(m.messageId) && renderExpanded
+                  ? renderExpanded(m)
+                  : <CollapsedMessage message={m} {...(onExpand ? { onExpand: () => onExpand(m.messageId) } : {})} />}
+            </li>
+          ))}
+        </ol>
+      ) : opened}
     </article>
   );
 }
 
-export interface MessageReaderProps {
-  message: StoredMessage;
-  store: MailStoreCaller;
-  bodySource: BodySource;
-  sanitizer?: MailSanitizer;
-  onArchive?(): void;
-}
-
-export function MessageReader({ message, store, bodySource, sanitizer, onArchive }: MessageReaderProps) {
+/** Loads one message's body (cache first, else skeleton + backend fetch) and its participants. */
+function useMessage(message: StoredMessage, store: MailStoreCaller, bodySource: BodySource) {
   const [state, setState] = useState<ReaderState>({ step: 'skeleton' });
+  const [participants, setParticipants] = useState<readonly Participant[]>([]);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     const ctrl = new AbortController();
@@ -75,8 +211,62 @@ export function MessageReader({ message, store, bodySource, sanitizer, onArchive
     })();
     return () => ctrl.abort();
   }, [store, bodySource, message, attempt]);
-  return <MessageReaderView message={message} state={state} onRetry={() => {
+  useEffect(() => {
+    let live = true;
+    store.call('getParticipants', message.messageId).then((p) => live && setParticipants(p), () => undefined);
+    return () => {
+      live = false;
+    };
+  }, [store, message.messageId]);
+  const retry = () => {
     setState({ step: 'skeleton' });
     setAttempt((n) => n + 1);
-  }} {...(sanitizer ? { sanitizer } : {})} {...(onArchive ? { onArchive } : {})} />;
+  };
+  return { state, participants, retry };
+}
+
+interface LoadedProps {
+  message: StoredMessage;
+  store: MailStoreCaller;
+  bodySource: BodySource;
+  sanitizer?: MailSanitizer;
+}
+
+/** An expanded thread message other than the opened one. */
+function ThreadMessage({ message, store, bodySource, sanitizer }: LoadedProps) {
+  const { state, participants, retry } = useMessage(message, store, bodySource);
+  const [quotedOpen, setQuotedOpen] = useState(false);
+  const [panel, setPanel] = useState<ReaderPanel>('none');
+  return <MessageCard message={message} state={state} participants={participants} onRetry={retry} quotedOpen={quotedOpen}
+    onToggleQuoted={() => setQuotedOpen((o) => !o)} panel={panel} onPanel={setPanel} {...(sanitizer ? { sanitizer } : {})} />;
+}
+
+export interface MessageReaderProps extends LoadedProps {
+  onArchive?(): void;
+}
+
+export function MessageReader({ message, store, bodySource, sanitizer, onArchive }: MessageReaderProps) {
+  const { state, participants, retry } = useMessage(message, store, bodySource);
+  const [quotedOpen, setQuotedOpen] = useState(false);
+  const [panel, setPanel] = useState<ReaderPanel>('none');
+  const [thread, setThread] = useState<readonly StoredMessage[]>([message]);
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
+  useEffect(() => {
+    let live = true;
+    store.call('listThread', message.accountId, message.threadId).then(
+      (rows) => live && setThread(rows.some((r) => r.messageId === message.messageId) ? rows : [message]),
+      () => undefined,
+    );
+    return () => {
+      live = false;
+    };
+  }, [store, message]);
+  const san = sanitizer ? { sanitizer } : {};
+  return (
+    <MessageReaderView message={message} state={state} participants={participants} onRetry={retry}
+      quotedOpen={quotedOpen} onToggleQuoted={() => setQuotedOpen((o) => !o)} panel={panel} onPanel={setPanel}
+      thread={thread} expanded={expanded} onExpand={(id) => setExpanded((s) => new Set(s).add(id))}
+      renderExpanded={(m) => <ThreadMessage message={m} store={store} bodySource={bodySource} {...san} />}
+      {...san} {...(onArchive ? { onArchive } : {})} />
+  );
 }

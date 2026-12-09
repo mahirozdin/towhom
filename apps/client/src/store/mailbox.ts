@@ -21,6 +21,18 @@ export interface MessageBody {
   content: string;
   /** Inline parts by Content-ID, as data: URLs. */
   inline?: Readonly<Record<string, string>>;
+  /**
+   * The message's header fields in order (P11.03 headers view), when the backend stream delivered them. Shown as text
+   * only, never cached: the local cache keeps the body text alone.
+   */
+  headers?: readonly MessageHeader[];
+  /** The raw message source (P11.03 source view), when delivered; shown escaped in the sandboxed frame, never cached. */
+  source?: string;
+}
+
+export interface MessageHeader {
+  name: string;
+  value: string;
 }
 
 /** Fetches one message body through the backend (I-03). Production: the scoped body stream of P8.08. */

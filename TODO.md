@@ -24,7 +24,7 @@
 | P8 | IN_PROGRESS | Providers: JMAP, sync, send | P8.12 (⏸M05,M06), P8.13 |
 | P9 | IN_PROGRESS | Smart mail: decision engine | P9.08 (⏸M15), P9.10 (⏸M12,M15), P9.11–14 |
 | P10 | NOT_STARTED | Smart mail: boxes, push | P10.01 |
-| P11 | IN_PROGRESS | Product UX: inbox, reader, search | P11.03 |
+| P11 | IN_PROGRESS | Product UX: inbox, reader, search | P11.04 |
 | P12 | NOT_STARTED | Product UX: compose, settings | P12.01 |
 | P13 | NOT_STARTED | AI | P13.01 |
 | P14 | NOT_STARTED | Agents | P14.01 |
@@ -466,7 +466,7 @@ P11 surfaces Important and boxes.
 ### Alt işler
 - [x] **P11.01 — Important + Unified Inbox (UX-01).** All active mailboxes, account filter, pending/needs-review surface, unread counter, "Why important?"; component + e2e.
 - [x] **P11.02 — Folders and layouts (UX-02).** Provider folders + virtual map, mailbox identity; three/two/one-pane responsive tree; visual regression light/dark/RTL/density.
-- [ ] **P11.03 — Reader (UX-03).** UX-03 criteria: thread, real sender + Reply-To, DOMPurify in sandboxed iframe + CSP, headers/source, collapsed quotes. Kritik yol.
+- [x] **P11.03 — Reader (UX-03).** UX-03 criteria: thread, real sender + Reply-To, DOMPurify in sandboxed iframe + CSP, headers/source, collapsed quotes. Kritik yol.
 - [ ] **P11.04 — Remote content, links, unsubscribe.** Images on action via backend proxy; links in system browser; RFC 8058 one-click only, never for suspected spam. Kritik yol.
 - [ ] **P11.05 — Reader corpus gate.** Golden-corpus visual regression on three engines + Electron and sandbox-escape tests (`tests/html-corpus`) in K2. Kritik yol.
 - [ ] **P11.06 — Optimistic actions.** Archive/delete/move/star/read ≤50 ms feedback, undo, batch partial success, mark-read preference, cache-first open; e2e.

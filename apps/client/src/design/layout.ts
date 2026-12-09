@@ -86,6 +86,24 @@ const rules: [string, string[]][] = [
   ['.inbox-sender, .inbox-subject, .inbox-snippet', ['overflow: hidden;', 'text-overflow: ellipsis;', 'white-space: nowrap;']],
   ['.inbox-empty, .pane-empty', ['padding-inline: var(--density-row-padding-x);', 'color: var(--color-text-muted);']],
   ['.workspace-reader', ['padding-inline: var(--density-row-padding-x);']],
+  // P11.03 reader: thread list, sender facts, notices, tools, headers, quoted history.
+  ['.reader-thread', ['list-style: none;', 'margin: 0;', 'padding: 0;', 'display: grid;', 'row-gap: var(--space-2);']],
+  ['.reader-message, .reader-collapsed', ['border-block-end: 1px solid var(--color-border);', 'padding-block: var(--space-2);']],
+  ['.reader-collapsed', [
+    'display: grid;', 'grid-template-columns: minmax(0, 1fr) auto;', 'column-gap: var(--space-2);', 'inline-size: 100%;',
+    'border-inline: 0;', 'border-block-start: 0;', 'background: transparent;', 'text-align: start;', 'cursor: pointer;',
+  ]],
+  ['.reader-collapsed-snippet', ['grid-column: 1 / -1;', 'color: var(--color-text-muted);', 'overflow: hidden;', 'text-overflow: ellipsis;', 'white-space: nowrap;']],
+  ['.reader-address, .reader-date', ['font-size: var(--font-size-xs);', 'color: var(--color-text-muted);', 'overflow-wrap: anywhere;']],
+  ['.reader-warning', [
+    'font-size: var(--font-size-sm);', 'padding: var(--space-1) var(--space-2);', 'border-radius: var(--radius-sm);',
+    'border: 1px solid var(--color-accent-text);', 'color: var(--color-accent-text);',
+  ]],
+  ['.reader-tools, .reader-quoted', ['display: flex;', 'flex-wrap: wrap;', 'gap: var(--space-2);', 'margin-block: var(--space-2);']],
+  ['.reader-frame', ['inline-size: 100%;', 'border: 0;']],
+  ['.reader-headers', ['font-size: var(--font-size-xs);', 'max-block-size: 40vh;', 'overflow: auto;', 'overflow-wrap: anywhere;']],
+  ['.reader-header', ['display: grid;', 'grid-template-columns: minmax(6rem, max-content) minmax(0, 1fr);', 'column-gap: var(--space-2);']],
+  ['.reader-header dd', ['margin: 0;']],
 ];
 
 export function buildLayoutStylesheet(): string {
