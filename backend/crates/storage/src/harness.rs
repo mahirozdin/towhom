@@ -1,0 +1,535 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! Migration test harness (P5.02; docs/quality/testing.md#database-tests). Test-only (feature `harness`).
+//!
+//! [`check_migrations`] runs three proofs against throwaway databases on a [`TestServer`] and returns every
+//! failure as a readable line (empty = pass):
+//!
+//! * **fresh** — all migrations on an empty database; the result must satisfy the row conventions
+//!   ([`convention_violations`]);
+//! * **upgrade** — one version at a time, running that version's seed SQL after it ([`Seeds`]); every table
+//!   must hold seeded rows, no later migration may lose rows, and the end schema must equal the fresh one;
+//! * **down** — every migration has a down migration; undoing one version at a time must restore exactly the
+//!   schema of the previous version (down to an empty schema), and re-applying must give the fresh schema again.
+//!
+//! Schemas are compared through [`snapshot`]: a sorted, textual catalog dump of the `public` schema (relations,
+//! columns, constraints, indexes, functions, triggers, RLS policies, types, sequences, views, extensions).
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::path::Path;
+use std::process::Command;
+use std::str::FromStr;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
+
+use sqlx::migrate::Migrator;
+use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions};
+use sqlx::{AssertSqlSafe, Executor, Row};
+
+/// Table SQLx keeps its migration bookkeeping in; never part of a snapshot or a lint.
+const BOOKKEEPING: &str = "_sqlx_migrations";
+
+/// Environment variable naming an existing server for the database tests (`postgres://…`, a role allowed to
+/// `CREATE DATABASE`). Unset → [`TestServer::start`] runs a throwaway `postgres:18.6` container.
+pub const TEST_DATABASE_URL_ENV: &str = "TOWHOM_TEST_DATABASE_URL";
+
+/// Image of the throwaway server: the same pin as the development stack (`infra/dev/compose.yaml`).
+pub const TEST_IMAGE: &str = "postgres:18.6";
+
+/// A harness setup error (no server, a query that could not run). Distinct from a failed proof, which is a line
+/// in the result of [`check_migrations`].
+#[derive(Debug)]
+pub struct HarnessError(pub String);
+
+impl fmt::Display for HarnessError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for HarnessError {}
+
+impl From<sqlx::Error> for HarnessError {
+    fn from(e: sqlx::Error) -> Self {
+        HarnessError(format!("database: {e}"))
+    }
+}
+
+/// A PostgreSQL server that hands out empty, uniquely named databases. Removes its container on drop.
+pub struct TestServer {
+    admin: PgConnectOptions,
+    container: Option<String>,
+    next: AtomicU32,
+}
+
+impl TestServer {
+    /// Uses [`TEST_DATABASE_URL_ENV`] when set, otherwise starts a loopback-only `postgres:18.6` container
+    /// (`docker run --rm`, label `t3.project=towhom`). No server reachable → error, never a silent pass.
+    pub async fn start() -> Result<Self, HarnessError> {
+        if let Ok(url) = std::env::var(TEST_DATABASE_URL_ENV) {
+            let admin = PgConnectOptions::from_str(&url)
+                .map_err(|e| HarnessError(format!("{TEST_DATABASE_URL_ENV}: {e}")))?;
+            let server = TestServer {
+                admin,
+                container: None,
+                next: AtomicU32::new(0),
+            };
+            server.wait_ready(Duration::from_secs(10)).await?;
+            return Ok(server);
+        }
+        let password = random_hex(16)?;
+        let out = Command::new("docker")
+            .args([
+                "run",
+                "--rm",
+                "-d",
+                "--label",
+                "t3.project=towhom",
+                "--label",
+                "towhom.purpose=db-tests",
+            ])
+            .args(["-e", "POSTGRES_USER=towhom_test", "-e"])
+            .arg(format!("POSTGRES_PASSWORD={password}"))
+            .args(["-p", "127.0.0.1::5432", TEST_IMAGE])
+            .output()
+            .map_err(|e| {
+                HarnessError(format!(
+                    "no test database: {TEST_DATABASE_URL_ENV} is unset and docker cannot run ({e})"
+                ))
+            })?;
+        if !out.status.success() {
+            return Err(HarnessError(format!(
+                "docker run {TEST_IMAGE} failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            )));
+        }
+        let id = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        // From here on `Drop` removes the container, also when a later step fails.
+        let mut server = TestServer {
+            admin: PgConnectOptions::new(),
+            container: Some(id.clone()),
+            next: AtomicU32::new(0),
+        };
+        let port = Command::new("docker")
+            .args(["port", &id, "5432/tcp"])
+            .output()
+            .map_err(|e| HarnessError(format!("docker port: {e}")))?;
+        let mapped = String::from_utf8_lossy(&port.stdout);
+        let port: u16 = mapped
+            .lines()
+            .find_map(|l| l.strip_prefix("127.0.0.1:"))
+            .and_then(|p| p.trim().parse().ok())
+            .ok_or_else(|| {
+                HarnessError(format!("docker port gave no loopback port: {mapped:?}"))
+            })?;
+        server.admin = PgConnectOptions::new()
+            .host("127.0.0.1")
+            .port(port)
+            .username("towhom_test")
+            .password(&password)
+            .database("postgres");
+        server.wait_ready(Duration::from_secs(90)).await?;
+        Ok(server)
+    }
+
+    async fn wait_ready(&self, limit: Duration) -> Result<(), HarnessError> {
+        let start = Instant::now();
+        loop {
+            // The image restarts the server once after initdb; a query on a fresh connection is the real signal.
+            let attempt = async {
+                let pool = PgPoolOptions::new()
+                    .max_connections(1)
+                    .connect_with(self.admin.clone())
+                    .await?;
+                sqlx::query("SELECT 1").execute(&pool).await?;
+                pool.close().await;
+                Ok::<_, sqlx::Error>(())
+            };
+            match attempt.await {
+                Ok(()) => return Ok(()),
+                Err(e) if start.elapsed() > limit => {
+                    return Err(HarnessError(format!(
+                        "test database not ready after {limit:?}: {e}"
+                    )));
+                }
+                Err(_) => tokio::time::sleep(Duration::from_millis(300)).await,
+            }
+        }
+    }
+
+    /// Creates a new empty database and returns a pool to it.
+    pub async fn fresh_db(&self) -> Result<PgPool, HarnessError> {
+        let n = self.next.fetch_add(1, Ordering::Relaxed);
+        let name = format!("towhom_t{}_{n}", std::process::id());
+        let admin = PgPoolOptions::new()
+            .max_connections(1)
+            .connect_with(self.admin.clone())
+            .await?;
+        admin
+            .execute(AssertSqlSafe(format!("CREATE DATABASE \"{name}\"")))
+            .await?;
+        admin.close().await;
+        Ok(PgPoolOptions::new()
+            .max_connections(4)
+            .connect_with(self.admin.clone().database(&name))
+            .await?)
+    }
+}
+
+impl Drop for TestServer {
+    fn drop(&mut self) {
+        if let Some(id) = self.container.take() {
+            let _ = Command::new("docker").args(["rm", "-f", &id]).output();
+        }
+    }
+}
+
+fn random_hex(bytes: usize) -> Result<String, HarnessError> {
+    use std::io::Read;
+    let mut buf = vec![0u8; bytes];
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut buf))
+        .map_err(|e| HarnessError(format!("/dev/urandom: {e}")))?;
+    Ok(buf.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Seed SQL per migration version, run during the upgrade proof right after that version is applied. It only
+/// inserts synthetic rows (never schema changes); every table must receive rows from some seed.
+#[derive(Debug, Default, Clone)]
+pub struct Seeds(pub BTreeMap<i64, String>);
+
+impl Seeds {
+    /// Reads `<version>_<name>.sql` files from `dir` (a missing directory means no seeds).
+    pub fn from_dir(dir: &Path) -> Result<Self, HarnessError> {
+        let mut seeds = BTreeMap::new();
+        let entries = match std::fs::read_dir(dir) {
+            Ok(e) => e,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Seeds(seeds)),
+            Err(e) => return Err(HarnessError(format!("{}: {e}", dir.display()))),
+        };
+        for entry in entries {
+            let path = entry.map_err(|e| HarnessError(e.to_string()))?.path();
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default()
+                .to_owned();
+            if !name.ends_with(".sql") {
+                continue;
+            }
+            let version: i64 = name
+                .split('_')
+                .next()
+                .and_then(|v| v.parse().ok())
+                .ok_or_else(|| {
+                    HarnessError(format!("seed {name}: name must start with <version>_"))
+                })?;
+            let sql =
+                std::fs::read_to_string(&path).map_err(|e| HarnessError(format!("{name}: {e}")))?;
+            if seeds.insert(version, sql).is_some() {
+                return Err(HarnessError(format!("two seeds for version {version}")));
+            }
+        }
+        Ok(Seeds(seeds))
+    }
+}
+
+/// Sorted textual dump of the `public` schema (SQLx bookkeeping excluded). Equal snapshots = equal schemas.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Snapshot(pub Vec<String>);
+
+impl Snapshot {
+    /// Lines only in `self` (`- …`) and only in `other` (`+ …`).
+    pub fn diff(&self, other: &Snapshot) -> Vec<String> {
+        let mut out: Vec<String> = self
+            .0
+            .iter()
+            .filter(|l| !other.0.contains(l))
+            .map(|l| format!("- {l}"))
+            .collect();
+        out.extend(
+            other
+                .0
+                .iter()
+                .filter(|l| !self.0.contains(l))
+                .map(|l| format!("+ {l}")),
+        );
+        out
+    }
+}
+
+const SNAPSHOT_QUERIES: &[&str] = &[
+    // relations (tables, partitioned tables, views, materialized views, sequences) with RLS flags
+    "SELECT format('relation %s kind=%s rls=%s force_rls=%s', c.relname, c.relkind, c.relrowsecurity,
+            c.relforcerowsecurity)
+       FROM pg_class c
+      WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r','p','v','m','S')
+        AND c.relname <> '_sqlx_migrations'",
+    "SELECT format('column %s.%s %s not_null=%s default=%s', c.relname, a.attname,
+            format_type(a.atttypid, a.atttypmod), a.attnotnull, coalesce(pg_get_expr(d.adbin, d.adrelid), '-'))
+       FROM pg_attribute a
+       JOIN pg_class c ON c.oid = a.attrelid
+       LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+      WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r','p','v','m')
+        AND c.relname <> '_sqlx_migrations' AND a.attnum > 0 AND NOT a.attisdropped",
+    "SELECT format('constraint %s %s %s', conrelid::regclass, conname, pg_get_constraintdef(oid))
+       FROM pg_constraint
+      WHERE connamespace = 'public'::regnamespace AND conrelid <> 0
+        AND conrelid::regclass::text <> '_sqlx_migrations'",
+    "SELECT format('index %s', indexdef) FROM pg_indexes
+      WHERE schemaname = 'public' AND tablename <> '_sqlx_migrations'",
+    "SELECT format('function %s %s', p.oid::regprocedure, md5(pg_get_functiondef(p.oid)))
+       FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.prokind IN ('f','p')",
+    "SELECT format('trigger %s', pg_get_triggerdef(t.oid))
+       FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+      WHERE c.relnamespace = 'public'::regnamespace AND NOT t.tgisinternal",
+    "SELECT format('policy %s.%s %s %s %s using=%s check=%s', tablename, policyname, permissive, cmd, roles,
+            coalesce(qual, '-'), coalesce(with_check, '-'))
+       FROM pg_policies WHERE schemaname = 'public'",
+    "SELECT format('type %s %s %s', t.typname, t.typtype,
+            coalesce((SELECT string_agg(e.enumlabel, ',' ORDER BY e.enumsortorder) FROM pg_enum e
+                       WHERE e.enumtypid = t.oid), ''))
+       FROM pg_type t
+      WHERE t.typnamespace = 'public'::regnamespace AND t.typtype IN ('e','d','c')
+        AND (t.typtype <> 'c' OR (SELECT relkind FROM pg_class WHERE oid = t.typrelid) = 'c')",
+    "SELECT format('view %s %s', viewname, md5(definition)) FROM pg_views WHERE schemaname = 'public'",
+    "SELECT format('extension %s %s', extname, extversion) FROM pg_extension WHERE extname <> 'plpgsql'",
+];
+
+/// Takes a [`Snapshot`] of the database behind `pool`.
+pub async fn snapshot(pool: &PgPool) -> Result<Snapshot, HarnessError> {
+    let mut lines = Vec::new();
+    for q in SNAPSHOT_QUERIES {
+        for row in sqlx::query(*q).fetch_all(pool).await? {
+            lines.push(row.try_get::<String, _>(0)?);
+        }
+    }
+    lines.sort();
+    Ok(Snapshot(lines))
+}
+
+/// Row-convention lint over the `public` schema (docs/architecture/data-model.md#row-conventions):
+/// `id` is `uuid`; `organization_id` is `uuid NOT NULL`; no `timestamp without time zone`, and every `*_at`
+/// column is `timestamptz`; `revision` is `bigint NOT NULL`; a `deleted_at` table has `revision`; a `revision`
+/// table carries the `towhom_row_conventions` trigger with flags matching its `updated_at` / `deleted_at`.
+pub async fn convention_violations(pool: &PgPool) -> Result<Vec<String>, HarnessError> {
+    let rows = sqlx::query(
+        "SELECT c.relname, a.attname, format_type(a.atttypid, a.atttypmod), a.attnotnull
+           FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid
+          WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r','p')
+            AND c.relname <> $1 AND a.attnum > 0 AND NOT a.attisdropped
+          ORDER BY c.relname, a.attnum",
+    )
+    .bind(BOOKKEEPING)
+    .fetch_all(pool)
+    .await?;
+    let mut tables: BTreeMap<String, BTreeMap<String, (String, bool)>> = BTreeMap::new();
+    let mut out = Vec::new();
+    for row in rows {
+        let (table, col, ty, not_null): (String, String, String, bool) = (
+            row.try_get(0)?,
+            row.try_get(1)?,
+            row.try_get(2)?,
+            row.try_get(3)?,
+        );
+        let at = format!("{table}.{col}");
+        if ty.starts_with("timestamp") && ty.contains("without time zone") {
+            out.push(format!("{at} is {ty}: timestamps are UTC timestamptz"));
+        } else if col.ends_with("_at") && ty != "timestamp with time zone" {
+            out.push(format!("{at} is {ty}: a *_at column is timestamptz"));
+        }
+        match col.as_str() {
+            "id" if ty != "uuid" => out.push(format!("{at} is {ty}: IDs are uuid (UUIDv7)")),
+            "organization_id" if ty != "uuid" || !not_null => out.push(format!(
+                "{at} is {ty} (not_null={not_null}): tenant key is uuid NOT NULL (I-09)"
+            )),
+            "revision" if ty != "bigint" || !not_null => out.push(format!(
+                "{at} is {ty} (not_null={not_null}): revision is bigint NOT NULL"
+            )),
+            _ => {}
+        }
+        tables.entry(table).or_default().insert(col, (ty, not_null));
+    }
+    let triggers = sqlx::query(
+        "SELECT c.relname, pg_get_triggerdef(t.oid)
+           FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+          WHERE c.relnamespace = 'public'::regnamespace AND NOT t.tgisinternal
+            AND t.tgname = 'towhom_row_conventions'",
+    )
+    .fetch_all(pool)
+    .await?;
+    let mut trig: BTreeMap<String, String> = BTreeMap::new();
+    for row in triggers {
+        trig.insert(row.try_get(0)?, row.try_get(1)?);
+    }
+    for (table, cols) in &tables {
+        let flag = |c: &str| if cols.contains_key(c) { 't' } else { 'f' };
+        if cols.contains_key("deleted_at") && !cols.contains_key("revision") {
+            out.push(format!(
+                "{table} has deleted_at but no revision: tombstones follow the row conventions"
+            ));
+        }
+        if !cols.contains_key("revision") {
+            continue;
+        }
+        let want = format!(
+            "BEFORE UPDATE ON public.{table} FOR EACH ROW EXECUTE FUNCTION towhom_row_conventions('{}', '{}')",
+            flag("updated_at"),
+            flag("deleted_at")
+        );
+        match trig.get(table) {
+            None => out.push(format!(
+                "{table} has revision but no towhom_row_conventions trigger: SELECT towhom_attach_row_conventions('{table}')"
+            )),
+            Some(def) if !def.contains(&want) => out.push(format!(
+                "{table}: towhom_row_conventions flags are stale ({def}); re-run towhom_attach_row_conventions('{table}')"
+            )),
+            Some(_) => {}
+        }
+    }
+    Ok(out)
+}
+
+async fn row_counts(pool: &PgPool) -> Result<BTreeMap<String, i64>, HarnessError> {
+    let tables: Vec<String> = sqlx::query_scalar(
+        "SELECT relname::text FROM pg_class
+          WHERE relnamespace = 'public'::regnamespace AND relkind IN ('r','p') AND relname <> $1",
+    )
+    .bind(BOOKKEEPING)
+    .fetch_all(pool)
+    .await?;
+    let mut counts = BTreeMap::new();
+    for t in tables {
+        let n: i64 = sqlx::query_scalar(AssertSqlSafe(format!(
+            "SELECT count(*) FROM public.\"{t}\""
+        )))
+        .fetch_one(pool)
+        .await?;
+        counts.insert(t, n);
+    }
+    Ok(counts)
+}
+
+fn push_diff(failures: &mut Vec<String>, what: String, diff: Vec<String>) {
+    if !diff.is_empty() {
+        failures.push(format!("{what}:\n    {}", diff.join("\n    ")));
+    }
+}
+
+/// Runs the fresh, upgrade and down proofs (module docs) for `migrator` and returns every failure.
+pub async fn check_migrations(
+    server: &TestServer,
+    migrator: &Migrator,
+    seeds: &Seeds,
+) -> Result<Vec<String>, HarnessError> {
+    let mut failures = Vec::new();
+    let ups: Vec<i64> = migrator
+        .iter()
+        .filter(|m| m.migration_type.is_up_migration())
+        .map(|m| m.version)
+        .collect();
+    for v in &ups {
+        if !migrator
+            .iter()
+            .any(|m| m.version == *v && m.migration_type.is_down_migration())
+        {
+            failures.push(format!(
+                "down: migration {v} has no down migration (<version>_<name>.down.sql)"
+            ));
+        }
+    }
+    for v in seeds.0.keys() {
+        if !ups.contains(v) {
+            failures.push(format!(
+                "upgrade: seed for version {v} matches no migration"
+            ));
+        }
+    }
+
+    // fresh
+    let fresh_db = server.fresh_db().await?;
+    let empty = snapshot(&fresh_db).await?;
+    if let Err(e) = migrator.run(&fresh_db).await {
+        failures.push(format!("fresh: migrations fail on an empty database: {e}"));
+        return Ok(failures);
+    }
+    let fresh = snapshot(&fresh_db).await?;
+    for v in convention_violations(&fresh_db).await? {
+        failures.push(format!("fresh: convention: {v}"));
+    }
+
+    // upgrade, one version at a time, with seed data
+    let up_db = server.fresh_db().await?;
+    let mut per_version: Vec<(i64, Snapshot)> = Vec::new();
+    let mut counts: BTreeMap<String, i64> = BTreeMap::new();
+    for v in &ups {
+        if let Err(e) = migrator.run_to(*v, &up_db).await {
+            failures.push(format!(
+                "upgrade: migration {v} fails on a seeded database at the previous version: {e}"
+            ));
+            return Ok(failures);
+        }
+        per_version.push((*v, snapshot(&up_db).await?));
+        let after_migration = row_counts(&up_db).await?;
+        for (table, before) in &counts {
+            match after_migration.get(table) {
+                None => {}
+                Some(now) if now < before => failures.push(format!(
+                    "upgrade: migration {v} lost rows in {table} ({before} → {now})"
+                )),
+                Some(_) => {}
+            }
+        }
+        if let Some(sql) = seeds.0.get(v)
+            && let Err(e) = up_db.execute(AssertSqlSafe(sql.clone())).await
+        {
+            failures.push(format!("upgrade: seed for version {v} fails: {e}"));
+        }
+        counts = row_counts(&up_db).await?;
+        for (table, n) in &counts {
+            if *n == 0 {
+                failures.push(format!(
+                    "upgrade: table {table} has no seed rows at version {v} (add a seed <version>_<name>.sql)"
+                ));
+            }
+        }
+    }
+    push_diff(
+        &mut failures,
+        "upgrade: schema after a stepwise upgrade differs from fresh".into(),
+        per_version
+            .last()
+            .map(|(_, s)| s.diff(&fresh))
+            .unwrap_or_default(),
+    );
+
+    // down, one version at a time, then up again
+    for (i, (v, _)) in per_version.iter().enumerate().rev() {
+        let (target, expected) = match i {
+            0 => (0, &empty),
+            _ => (per_version[i - 1].0, &per_version[i - 1].1),
+        };
+        if let Err(e) = migrator.undo(&fresh_db, target).await {
+            failures.push(format!("down: undoing migration {v} fails: {e}"));
+            return Ok(failures);
+        }
+        let got = snapshot(&fresh_db).await?;
+        push_diff(
+            &mut failures,
+            format!("down: undoing migration {v} does not restore the previous schema"),
+            expected.diff(&got),
+        );
+    }
+    if let Err(e) = migrator.run(&fresh_db).await {
+        failures.push(format!("down: re-applying after a full undo fails: {e}"));
+    } else {
+        push_diff(
+            &mut failures,
+            "down: re-applying after a full undo differs from fresh".into(),
+            fresh.diff(&snapshot(&fresh_db).await?),
+        );
+    }
+    fresh_db.close().await;
+    up_db.close().await;
+    Ok(failures)
+}

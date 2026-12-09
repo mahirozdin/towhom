@@ -1,6 +1,6 @@
 # Verification
 
-> Last updated: 2026-12-09 — P4.12
+> Last updated: 2026-12-09 — P5.02
 > Source: project system ([ADR-0016](../adr/0016-project-system.md), [ADR-0018](../adr/0018-ci-self-hosted-manual-local-merge-gate.md)) · Owner of: verification layers K1–K4, the merge gate, the run test and the status of every machine-enforced gate
 
 A rule that only a document states is a wish; a gate enforces it. Every invariant in [AGENTS.md](../../AGENTS.md)
@@ -120,6 +120,7 @@ fail is not a check until you have seen it fail (a test runner that finds no con
 | INV-LICENSE | I-13 open source under AGPL-3.0-only: L1 root `LICENSE` is the GNU AGPL v3 text · L2 manifests declare `AGPL-3.0-only` · L3 SPDX header in every hand-written source file (generated, vendored, `spikes/**` exempt) · L4 no stale license wording in public-facing files | `invariants:check` | `test_invariants_check.py` | wired |
 | INV-SECRETS | no secrets in the repository (blueprint §18.1) | `invariants:check` | `test_invariants_check.py` | wired |
 | INV-NO-BODY-COLS | I-06 schema part: no body/MIME/attachment/prompt/embedding columns in migrations | `invariants:check` | `test_invariants_check.py` | wired (passes trivially until migrations exist) |
+| Migration harness | fresh + stepwise upgrade with seed data + down per version for `backend/migrations/`; row conventions (`uuid` IDs, `timestamptz`, server-owned `revision BIGINT`, final tombstones) | `cargo test -p storage` (K1 for `backend/crates/storage`, K2 `cargo test`) | `backend/crates/storage/tests/migrations.rs` (synthetic sets: leaky down, missing down, data loss, unseeded table, `timestamp` column, broken SQL, orphan seed; lint: 9 planted violations) | wired (needs PostgreSQL: `TOWHOM_TEST_DATABASE_URL` or Docker) |
 | ARCH-DECISION | I-05 crate-graph part of E11: `decision-engine` never depends on `ai-gateway` (direct, through another workspace crate, renamed, dev/build/target sections) and has no LLM client crate in its closure | `arch:check` | `test_arch_check.py` · manual on the real repo: `ai-gateway` path dependency added to `decision-engine` → exit 1 (P4.11) | wired |
 | ARCH-FACADE | I-11 crate-graph part: the REST/MCP façades `server-api` and `agent-api` depend on no `provider-*`, `connection-manager`, `provider-sync`, `mime` or `storage` crate and on no database driver or mail-protocol crate; they reach mail and data only through the shared service layer (`bin/*` are composition roots) | `arch:check` | `test_arch_check.py` · manual: `storage` added to `server-api` → exit 1 (P4.11) | wired |
 | ARCH-FEATURE | I-11 client part: `apps/client/src/features/**` (tests excluded) uses no `fetch`/XHR/WebSocket/EventSource/`sendBeacon`, no IndexedDB/Web Storage/Cache Storage/OPFS, no HTTP or local-database package and no value import of `src/sync` or `src/generated` (type-only allowed); data goes through the query/state layer (`src/store`) | `arch:check` | `test_arch_check.py` · manual: planted `fetch()` in `src/features/planted.ts` → exit 1 (P4.11) | wired (passes on 0 feature files until features exist) |

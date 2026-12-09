@@ -1,6 +1,6 @@
 # Data model and retention
 
-> Last updated: 2026-12-09 — P5.01
+> Last updated: 2026-12-09 — P5.02
 > Source: blueprint §9.1–§9.5 · Owner of: what data lives where (provider/backend/client), retention defaults, the tenancy model, the PostgreSQL logical schema and the client SQLite schema
 
 Related decisions: [ADR-0005 server-side sync, no body persistence, credential vault](../adr/0005-server-side-sync-and-credential-vault.md) ·
@@ -137,6 +137,16 @@ Migration draft. All tenant-owned tables carry `organization_id` (invariant **I-
 | consent_records / deletion_jobs | user_id, policy_version, purpose, status, at / erase workflow state |
 
 Where these tables are used: sync cursors, `change_log`, `jobs`, `operation_dedupe`, `scheduled_actions`, `snoozes` → [sync.md](sync.md); `classifications`, `priorities`, `user_overrides`, `sender_context`, `semantic_box_matches` → [decision-engine.md](decision-engine.md); `automation_*`, `approvals` → [automation.md](automation.md); `agent_grants`, `webhook_*` → [../api/mcp.md](../api/mcp.md), [../api/webhooks.md](../api/webhooks.md); `subscriptions`, `entitlements`, `credit_ledger`, `model_registry` → [ai-gateway.md](ai-gateway.md), [../product/commercial-model.md](../product/commercial-model.md).
+
+### Row conventions
+
+Implemented by the first migration ([`backend/migrations/20261209000000_row_conventions.up.sql`](../../backend/migrations/20261209000000_row_conventions.up.sql), P5.02) and enforced on every migrated schema by the harness lint ([`backend/crates/storage/src/harness.rs`](../../backend/crates/storage/src/harness.rs) `convention_violations`):
+
+- `id` is `uuid` (UUIDv7); `organization_id` is `uuid NOT NULL`; every timestamp is `timestamptz` (no `timestamp without time zone`; every `*_at` column is `timestamptz`).
+- `revision BIGINT NOT NULL` is server-owned: writers update with `WHERE id = $1 AND revision = $expected` (0 rows = conflict) and the `towhom_row_conventions` BEFORE UPDATE trigger bumps it by exactly one and refreshes `updated_at`; a write that sets `revision` itself is rejected.
+- Soft delete sets `deleted_at`; the row stays as a tombstone until retention purges it (`DELETE`), and the trigger rejects reviving or re-dating it, so a restore that re-applies tombstones cannot be undone by a stale writer ([ADR-0015](../adr/0015-retention-deletion-backup-region.md)). A table with `deleted_at` must also have `revision`.
+- A table with `revision` opts in with `SELECT towhom_attach_row_conventions('<table>')` after creating its columns, and again after adding `updated_at` or `deleted_at` (the trigger flags are fixed at attach time; stale flags fail the lint).
+- Migrations are reversible `<version>_<name>.up.sql` / `.down.sql` pairs run by SQLx (`storage::migrate`, advisory-locked, checksum-verified); each ships the fresh + upgrade + down proofs and an upgrade seed for every new table ([testing.md](../quality/testing.md#database-tests)).
 
 ### Encrypted PII lookup and index plan
 

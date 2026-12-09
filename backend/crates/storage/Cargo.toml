@@ -8,5 +8,19 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# Migration test harness (fresh + upgrade + down, schema snapshot, row-convention lint) and a throwaway
+# PostgreSQL server for database tests. Test-only: enabled by this crate's own dev-dependency and by other
+# crates' dev-dependencies, never by a production build.
+harness = ["dep:tokio"]
+
+[dependencies]
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "postgres", "migrate", "macros"] }
+tokio = { version = "1.54.1", features = ["time"], optional = true }
+
+[dev-dependencies]
+storage = { path = ".", features = ["harness"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "time"] }
+
 [lints]
 workspace = true

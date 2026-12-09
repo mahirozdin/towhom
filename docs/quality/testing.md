@@ -1,6 +1,6 @@
 # Testing strategy
 
-> Last updated: 2026-12-03 — P0.02
+> Last updated: 2026-12-09 — P5.02
 > Source: blueprint §17.1 · Owner of: the test pyramid, test suites and fixtures every part of ToWhom must have
 
 End-to-end acceptance scenarios E01…E20 live in the [acceptance matrix](acceptance-matrix.md). Shared suites
@@ -20,6 +20,21 @@ live under `tests/` (`fixtures/`, `provider-contracts/`, `e2e/`, `security/`, `l
 
 Fresh and upgrade migrations, transactional outbox consistency, concurrent credit reservations, RLS
 cross-tenant negative tests (I-09), restore with purge of deleted users.
+
+Migration harness (P5.02, `storage` feature `harness`, [`harness.rs`](../../backend/crates/storage/src/harness.rs);
+test [`tests/migrations.rs`](../../backend/crates/storage/tests/migrations.rs), part of `cargo test`):
+
+- **fresh** — all of `backend/migrations/` on an empty database, then the [row-convention lint](../architecture/data-model.md#row-conventions);
+- **upgrade** — one version at a time with the seed `backend/crates/storage/tests/seeds/<version>_<name>.sql`
+  (synthetic inserts only) after each; every table must hold seeded rows, no migration may lose rows, and the end
+  schema must equal the fresh one;
+- **down** — every migration has a down file; undoing one version restores exactly the previous schema
+  (catalog snapshot of the `public` schema), down to empty, and re-applying gives the fresh schema again.
+
+Each check is shown red on a deliberately broken synthetic migration set in the same test. PostgreSQL comes from
+`TOWHOM_TEST_DATABASE_URL` (a role allowed to `CREATE DATABASE`) or else a throwaway loopback `postgres:18.6`
+container (`docker run --rm`, label `t3.project=towhom`, removed when the test ends); with neither the test fails,
+never passes silently. Every test gets its own new database.
 
 <sub>Blueprint §17.1</sub>
 
