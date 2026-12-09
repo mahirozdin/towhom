@@ -42,7 +42,7 @@ fi
 exit 0
 '''
 
-EXPECTED_STEPS = ['docs:check', 'blueprint:check', 'invariants:check', 'ci:guard', 'gates:test',
+EXPECTED_STEPS = ['docs:check', 'blueprint:check', 'invariants:check', 'ci:guard', 'gates:test', 'contracts:check',
                   'cargo fmt --check', 'cargo clippy', 'cargo test', 'pnpm install',
                   'pnpm lint', 'pnpm typecheck', 'pnpm test', 'pnpm build']
 
@@ -108,6 +108,7 @@ def test_planted_lint_error_fails_batch():
 
 def test_each_step_can_fail_the_batch():
     for needle, step in [('npm run -s invariants:check', 'invariants:check'),
+                         ('npm run -s contracts:check', 'contracts:check'),  # P4.07: I-16 drift is a K2 gate
                          ('cargo clippy', 'cargo clippy'), ('cargo test', 'cargo test'),
                          ('pnpm -r run typecheck', 'pnpm typecheck'), ('pnpm -r run build', 'pnpm build')]:
         with tempfile.TemporaryDirectory() as d:

@@ -4,7 +4,8 @@ paths:
 ---
 # Contracts — critical path
 
-- **K1 extra gate:** `npm run verify:task -- contracts` plus the generated-code drift check (I-16, wired in TODO P4)
+- **K1 extra gate:** `npm run verify:task -- contracts` plus the generated-code drift check `npm run contracts:check` (I-16;
+  runs in K1 and every K2 since P4.07)
   and `npm run docs:check` (the matching `docs/api/*` page changes in the same commit).
 - **Invariants:** I-16 (OpenAPI is the source of truth).
 - **Must:**

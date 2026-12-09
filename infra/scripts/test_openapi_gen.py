@@ -10,6 +10,8 @@ are rejected instead of silently dropped. Expected values come from blueprint §
 """
 import copy
 import os
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -159,6 +161,64 @@ class Generation(unittest.TestCase):
             with open(ts, 'a', encoding='utf-8') as f:
                 f.write('// hand edit\n')
             self.assertEqual(openapi_gen.drift(SPEC, tmp), [openapi_gen.OUTPUTS['ts']])
+
+
+class DriftGateCli(unittest.TestCase):
+    """P4.07: the real `openapi_gen.py check` entry point (what contracts:check and K2 run) on a copy of the
+    repository turns red when either committed generated client is hand-edited, and green again after gen."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory(dir=os.environ.get('TMPDIR'))
+        self.root = self._tmp.name
+        for rel in ['infra/scripts/openapi_gen.py', openapi_gen.CONTRACT, 'rust-toolchain.toml',
+                    *openapi_gen.OUTPUTS.values()]:
+            dst = os.path.join(self.root, rel)
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            shutil.copy(os.path.join(ROOT, rel), dst)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def cli(self, mode):
+        return subprocess.run([sys.executable, os.path.join(self.root, 'infra/scripts/openapi_gen.py'), mode],
+                              capture_output=True, text=True, cwd=self.root, timeout=120)
+
+    def hand_edit(self, rel, old, new):
+        path = os.path.join(self.root, rel)
+        with open(path, encoding='utf-8') as f:
+            text = f.read()
+        self.assertIn(old, text)
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write(text.replace(old, new, 1))
+
+    def test_clean_copy_is_green(self):
+        r = self.cli('check')
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_hand_edit_of_rust_client_is_red(self):
+        rel = openapi_gen.OUTPUTS['rust']
+        self.hand_edit(rel, 'pub ', 'pub(crate) ')
+        r = self.cli('check')
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn(f'FAIL {rel}', r.stdout)
+        self.assertNotIn(openapi_gen.OUTPUTS['ts'], r.stdout)
+
+    def test_hand_edit_of_ts_client_is_red_until_regenerated(self):
+        rel = openapi_gen.OUTPUTS['ts']
+        self.hand_edit(rel, 'export ', 'export /* tweak */ ')
+        r = self.cli('check')
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn(f'FAIL {rel}', r.stdout)
+        self.assertEqual(self.cli('gen').returncode, 0)
+        r = self.cli('check')
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_contract_change_without_regeneration_is_red(self):
+        self.hand_edit(openapi_gen.CONTRACT, 'getCapabilities', 'getServerCapabilities')
+        r = self.cli('check')
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        for rel in openapi_gen.OUTPUTS.values():
+            self.assertIn(f'FAIL {rel}', r.stdout)
 
 
 if __name__ == '__main__':

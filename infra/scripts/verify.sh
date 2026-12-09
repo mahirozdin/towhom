@@ -109,6 +109,7 @@ case "$mode" in
       run "invariants:check" npm run -s invariants:check
       run "ci:guard" npm run -s ci:guard
       run "gates:test" npm run -s gates:test
+      run "contracts:check" npm run -s contracts:check  # I-16: contract lint + regenerate-and-diff of both clients
     }
     lane_rust() {  # clippy and test share target/, so they stay sequential; cargo test runs tests in parallel threads
       CARGO_TAIL=(--all -- --check);                         cargo_step "cargo fmt --check" fmt
