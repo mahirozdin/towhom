@@ -73,6 +73,8 @@ case "$mode" in
     grep -q '^\.github/' <<<"$all" && run "ci:guard" npm run -s ci:guard
     grep -qE '^(contracts/|apps/client/src/generated/|backend/crates/server-api/src/generated\.rs$|infra/scripts/openapi_gen\.py$)' <<<"$all" &&
       run "contracts:check" npm run -s contracts:check
+    grep -qE '^(apps/client/src/i18n/locales/|infra/scripts/i18n_check\.py$)' <<<"$all" &&
+      run "i18n:check" npm run -s i18n:check
     run "invariants:check" npm run -s invariants:check
     if [ $# -eq 0 ]; then
       skip "narrow test" "no paths given (npm run verify:task -- <path>)"
@@ -110,6 +112,7 @@ case "$mode" in
       run "ci:guard" npm run -s ci:guard
       run "gates:test" npm run -s gates:test
       run "contracts:check" npm run -s contracts:check  # I-16: contract lint + regenerate-and-diff of both clients
+      run "i18n:check" npm run -s i18n:check            # I-14: EN/TR key parity, non-empty values, placeholders
     }
     lane_rust() {  # clippy and test share target/, so they stay sequential; cargo test runs tests in parallel threads
       CARGO_TAIL=(--all -- --check);                         cargo_step "cargo fmt --check" fmt

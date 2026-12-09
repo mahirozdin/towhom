@@ -1,6 +1,6 @@
 # Verification
 
-> Last updated: 2026-12-09 — P4.06
+> Last updated: 2026-12-09 — P4.08
 > Source: project system ([ADR-0016](../adr/0016-project-system.md), [ADR-0018](../adr/0018-ci-self-hosted-manual-local-merge-gate.md)) · Owner of: verification layers K1–K4, the merge gate, the run test and the status of every machine-enforced gate
 
 A rule that only a document states is a wish; a gate enforces it. Every invariant in [AGENTS.md](../../AGENTS.md)
@@ -16,7 +16,7 @@ Every task still closes with a real test; what changes is **when** the expensive
 |---|---|---|---|---|
 | **K1 — task** | End of every atomic task | `npm run verify:task -- <path>`: the narrowest test that proves the acceptance criterion (one crate's `cargo test -p`, one client test file, a spike's `npm test` for `spikes/<gate>`, a repo tool's `npm test` for `tools/<tool>`) · the cheap gate whose input changed (`*.md` → `docs:check`, `docs/blueprint/**` → `blueprint:check`, `infra/scripts/**` → `gates:test`, `.github/**` → `ci:guard`) · `invariants:check` always · critical path → the area's extra gate from its `.claude/rules/` file | Implementing agent | Checkbox + `RUNLOG.md` row + **local** commit |
 | **Per-task check** | After K1 | Only that task's diff + acceptance criterion + invariants | Short, cheap reviewer | Fix immediately on a violation |
-| **K2 — phase end** | Once, when all tasks of the phase are done | `npm run verify:batch` (all gates incl. `contracts:check`, Rust fmt/clippy/test, client lint/typecheck/test/build) + `npm run verify:smoke` (real run) | Test agent (does not fix code) | Review → bounded fix loop → decision layer ([workflow.md](workflow.md)) |
+| **K2 — phase end** | Once, when all tasks of the phase are done | `npm run verify:batch` (all gates incl. `contracts:check` and `i18n:check`, Rust fmt/clippy/test, client lint/typecheck/test/build) + `npm run verify:smoke` (real run) | Test agent (does not fix code) | Review → bounded fix loop → decision layer ([workflow.md](workflow.md)) |
 | **K3 — CI** | Only on manual dispatch (`workflow_dispatch`) or when another workflow calls it (`workflow_call`) | `.github/workflows/ci.yml` → `npm run verify:batch` on `[self-hosted, linux, towhom-ci]` | Whoever wants a clean-environment run | **Not** a merge gate; no PR/push/schedule trigger |
 | **K4 — human** | When a human is available | Real devices and accounts, visual/aesthetic judgment, store and payment flows | Human | `TODO.md` → "Manuel doğrulama kuyruğu" |
 
@@ -126,7 +126,7 @@ fail is not a check until you have seen it fail (a test runner that finds no con
 | Check | Enforces | Status |
 |---|---|---|
 | Client network-layer test (client opens connections only to the configured backend) | I-03 | pending — wired in TODO P6 (Foundation, client core) |
-| i18n key-parity check (English == Turkish keys, no hard-coded UI strings) | I-14 | pending — wired in TODO P4 (Foundation, i18n scaffolding) |
+| i18n key-parity check (English == Turkish keys, no hard-coded UI strings) | I-14 | wired: `npm run i18n:check` (EN/TR key parity, non-empty values, same `{placeholder}` names) runs in K1 when a catalogue or `i18n_check.py` changes and in every K2 (`verify:batch` gates lane); `tr.json` is also typed against the English keys, so a missing TR key fails `tsc`; the client lint (`no-restricted-syntax` on `src/**/*.tsx`) rejects literal JSX text, string/template expressions and literal `alt`/`title`/`placeholder`/`label`/`aria-*` text attributes. Proof `test_i18n_check.py` (missing/extra key, empty, non-string, placeholder mismatch; CLI exit 1 on a repo copy) + `apps/client/tests/i18n.test.tsx` (planted literals rejected, translated text passes) + `test_verify.py` (red `i18n:check` fails the batch) · manual: TR key removed → `i18n:check` exit 1 and `tsc` exit 2; `Inbox` literal in `App.tsx` → lint exit 1 (P4.08). Literals assigned to a variable outside JSX are not caught (review) |
 | OpenAPI generated-code drift check | I-16 | wired: `npm run contracts:check` (contract lint + regenerate-and-diff of both clients) runs in K1 when `contracts/**`, a generated client or `openapi_gen.py` changes, and in every K2 (`verify:batch` gates lane, P4.07); proof `test_openapi_gen.py` (P4.06 lint; P4.07 CLI on a repo copy: hand edit of `generated.rs` or `api.ts` and a contract change without regeneration exit 1) + `test_verify.py` (red `contracts:check` fails the batch) · manual: hand edit of the real `generated.rs` → exit 1 (P4.07) |
 | License audit gate (I-13: open source under AGPL-3.0-only; SPDX headers; permissive-only dependencies; contributor-agreement decision pending) | I-13 | tool ready: `tools/license-audit` (P3.05; npm + Cargo lockfiles, proven red on a deliberate GPL dependency) · wiring into `verify:batch` pending (TODO P4.10) |
 | Vault access tests; log allowlist scan | I-10, I-15 | pending — wired in TODO P5 (Foundation, backend core) |

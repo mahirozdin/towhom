@@ -12,6 +12,7 @@ ToWhom's single client codebase (TypeScript/React, Vite, strict TS; I-01). Layou
 | `src/reader/` | HTML reader (critical path: `.claude/rules/mime-reader.md`) |
 | `src/composer/` | Composer |
 | `src/platform/` | `PlatformAdapter` per surface |
+| `src/i18n/` | Localization (I-14): `locales/en.json` + `locales/tr.json` (flat `"dotted.key": "text"`, English is reference and fallback), `translate`/`resolveLocale`, `I18nProvider` + `useT()`. Components never render literal text (client lint); `npm run i18n:check` gates key parity |
 | `src/generated/` | `api.ts`: types + fetch client generated from `contracts/openapi.yaml` by `npm run contracts:gen`; never hand-edited (I-16) |
 | `tests/` | Vitest unit/component tests |
 | `e2e/` | Playwright end-to-end specs, driven by `npm run verify:smoke` (`playwright.config.ts`; servers are started by `infra/smoke/run.sh`) |

@@ -1,0 +1,6 @@
+{
+  "app.name": "ToWhom",
+  "app.backend.checking": "Checking the connection to the server…",
+  "app.backend.ok": "Connected to the server",
+  "app.backend.down": "Cannot reach the server"
+}

@@ -1,0 +1,6 @@
+{
+  "app.name": "ToWhom",
+  "app.backend.checking": "Sunucu bağlantısı kontrol ediliyor…",
+  "app.backend.ok": "Sunucuya bağlanıldı",
+  "app.backend.down": "Sunucuya ulaşılamıyor"
+}
