@@ -1,0 +1,118 @@
+{
+  "chromium": {
+    "calibrationMs": 61.2,
+    "metrics": {
+      "list": {
+        "median": 65.6,
+        "p95": 210
+      },
+      "openCached": {
+        "median": 111.2,
+        "p95": 184
+      },
+      "openHtml": {
+        "median": 135.4,
+        "p95": 285.9
+      },
+      "searchSimple": {
+        "median": 175.9,
+        "p95": 263.2
+      },
+      "searchComplex": {
+        "median": 133.8,
+        "p95": 332.6
+      },
+      "frame": {
+        "median": 10.5,
+        "p95": 61.7
+      }
+    }
+  },
+  "firefox": {
+    "calibrationMs": 54,
+    "metrics": {
+      "list": {
+        "median": 45,
+        "p95": 183
+      },
+      "openCached": {
+        "median": 133,
+        "p95": 408
+      },
+      "openHtml": {
+        "median": 181,
+        "p95": 1560
+      },
+      "searchSimple": {
+        "median": 117,
+        "p95": 263
+      },
+      "searchComplex": {
+        "median": 151,
+        "p95": 406
+      },
+      "frame": {
+        "median": 10,
+        "p95": 35
+      }
+    }
+  },
+  "webkit": {
+    "calibrationMs": 49,
+    "metrics": {
+      "list": {
+        "median": 24,
+        "p95": 161
+      },
+      "openCached": {
+        "median": 51,
+        "p95": 105
+      },
+      "openHtml": {
+        "median": 83,
+        "p95": 140
+      },
+      "searchSimple": {
+        "median": 159,
+        "p95": 367
+      },
+      "searchComplex": {
+        "median": 85,
+        "p95": 154
+      },
+      "frame": {
+        "median": 10,
+        "p95": 43
+      }
+    }
+  },
+  "electron": {
+    "calibrationMs": 74,
+    "metrics": {
+      "list": {
+        "median": 40.9,
+        "p95": 236.1
+      },
+      "openCached": {
+        "median": 83.4,
+        "p95": 167.2
+      },
+      "openHtml": {
+        "median": 120.6,
+        "p95": 204.3
+      },
+      "searchSimple": {
+        "median": 177.6,
+        "p95": 511.3
+      },
+      "searchComplex": {
+        "median": 128.4,
+        "p95": 866.9
+      },
+      "frame": {
+        "median": 5.7,
+        "p95": 14.6
+      }
+    }
+  }
+}

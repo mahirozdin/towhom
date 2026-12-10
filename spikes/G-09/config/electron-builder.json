@@ -1,0 +1,16 @@
+{
+  "appId": "app.towhom.client",
+  "productName": "ToWhom",
+  "artifactName": "ToWhom-${version}-${os}-${arch}.${ext}",
+  "files": ["dist/**", "electron/**", "package.json"],
+  "asar": true,
+  "mac": {
+    "category": "public.app-category.productivity",
+    "hardenedRuntime": true,
+    "gatekeeperAssess": false,
+    "notarize": false
+  },
+  "win": { "target": ["nsis"] },
+  "nsis": { "oneClick": false, "perMachine": false },
+  "linux": { "target": ["AppImage", "deb"], "category": "Network;Email;", "maintainer": "BUBIAPPS" }
+}

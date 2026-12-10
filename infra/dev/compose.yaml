@@ -1,0 +1,51 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Local development stack (P4.12): PostgreSQL (metadata DB) + Stalwart (IMAP + JMAP reference server).
+# Started by `bash infra/scripts/bootstrap.sh` with `--env-file .env` (rendered from .env.example; no default
+# passwords here). Loopback-only, project-specific ports (docs/development/setup.md#ports), fixed image tags,
+# label t3.project=towhom. Named volumes keep development data across runs; wipe with
+#   docker compose -f infra/dev/compose.yaml --env-file .env down -v
+name: towhom-dev
+services:
+  postgres:
+    image: postgres:18.6
+    labels:
+      t3.project: towhom
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?run bash infra/scripts/bootstrap.sh to create .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run bash infra/scripts/bootstrap.sh to create .env}
+      POSTGRES_DB: ${POSTGRES_DB:?run bash infra/scripts/bootstrap.sh to create .env}
+    ports:
+      - "127.0.0.1:${TOWHOM_PG_PORT:?run bash infra/scripts/bootstrap.sh to create .env}:5432"
+    volumes:
+      # PostgreSQL 18 images keep PGDATA in a major-version subdirectory of /var/lib/postgresql.
+      - pg_data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  stalwart:
+    image: stalwartlabs/stalwart:v1.2.4
+    hostname: mail.towhom.test
+    labels:
+      t3.project: towhom
+    ulimits:  # Docker's default 1024 open files caps Stalwart at ≈ 1000 connections (G-05 finding)
+      nofile:
+        soft: 65536
+        hard: 65536
+    environment:
+      STALWART_HOSTNAME: mail.towhom.test
+      STALWART_PUBLIC_URL: "http://127.0.0.1:${TOWHOM_STALWART_HTTP_PORT:?run bash infra/scripts/bootstrap.sh to create .env}"
+      STALWART_RECOVERY_ADMIN: "admin:${TOWHOM_STALWART_ADMIN_PASSWORD:?run bash infra/scripts/bootstrap.sh to create .env}"
+    ports:
+      - "127.0.0.1:${TOWHOM_STALWART_IMAP_PORT:?run bash infra/scripts/bootstrap.sh to create .env}:143"
+      - "127.0.0.1:${TOWHOM_STALWART_HTTP_PORT:?run bash infra/scripts/bootstrap.sh to create .env}:8080"
+    volumes:
+      - stalwart_data:/opt/stalwart
+volumes:
+  pg_data:
+    labels:
+      t3.project: towhom
+  stalwart_data:
+    labels:
+      t3.project: towhom

@@ -1,0 +1,110 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The Worker side of the local store protocol: one open profile at a time, every LocalStore method reachable by
+// name, errors returned as { name, message } (never a stack or row content). worker.ts wires it to SQLite WASM on
+// OPFS and the IndexedDB key store; the unit tests wire it to an in-memory database.
+import type { KeyStore } from './keyStore';
+import { LocalStore, type OpenOutcome, type SignOutMode } from './localStore';
+import { profileDbFile, profileKey, type LocalProfile } from './profile';
+import type { SqlDb } from './sql';
+
+/** LocalStore methods callable over the protocol. */
+export const STORE_METHODS = [
+  'upsertAccount', 'upsertFolders', 'listFolders', 'upsertMessages', 'removeMessages', 'putEnvelope', 'putBody',
+  'getBody', 'getParticipants', 'listMessages', 'getMessage', 'listThread', 'search', 'setCursor', 'getCursor', 'setSetting',
+  'getSetting', 'purgeAccount', 'purgeAll', 'getSyncState', 'requestResync', 'applySnapshotPage', 'applyChangePage',
+  'enqueueAction', 'listActions', 'claimNextActions', 'settleAction', 'retryAction', 'dismissAction', 'undoAction',
+  'saveDraft', 'queueSend', 'cancelSend', 'getDraft', 'listDrafts', 'deleteDraft',
+  'listAccounts', 'listInbox', 'inboxCounts', 'applyClassifications', 'listMailboxFolders', 'searchMail',
+  'listAttachments', 'listContacts', 'contactHistory',
+  'setOfflineScopeDefault', 'listOfflineScopes', 'previewOfflineScope', 'setOfflineScope', 'enforceOfflineScopes',
+  'recordSyncResult', 'listSyncHealth',
+] as const;
+export type StoreMethod = (typeof STORE_METHODS)[number];
+export type StoreApi = Pick<LocalStore, StoreMethod>;
+
+export type StoreRequest =
+  | { id: number; op: 'open'; profile: LocalProfile; persistent: boolean }
+  | { id: number; op: 'call'; method: StoreMethod; args: unknown[] }
+  | { id: number; op: 'signOut'; mode: SignOutMode }
+  | { id: number; op: 'close' };
+
+export type StoreResponse =
+  | { id: number; ok: true; value: unknown }
+  | { id: number; ok: false; error: { name: string; message: string } };
+
+export interface OpenResult {
+  profile: string;
+  outcome: OpenOutcome;
+  persistent: boolean;
+}
+
+export interface HostDeps {
+  /** Opens a database: the OPFS file when `persistent`, an in-memory database otherwise ("public computer"). */
+  openDb(file: string, persistent: boolean): Promise<SqlDb>;
+  /** Removes a persistent database file (sign-out delete). */
+  deleteDb(file: string): Promise<void>;
+  /** Key store for persistent profiles; ephemeral profiles always get a fresh memory store. */
+  keyStore: KeyStore;
+  memoryKeyStore(): KeyStore;
+}
+
+export function createStoreHost(deps: HostDeps): (req: StoreRequest) => Promise<StoreResponse> {
+  let current: { store: LocalStore; file: string; persistent: boolean } | null = null;
+
+  const closeCurrent = async () => {
+    if (current) await current.store.close();
+    current = null;
+  };
+
+  const handle = async (req: StoreRequest): Promise<unknown> => {
+    switch (req.op) {
+      case 'open': {
+        await closeCurrent();
+        const key = await profileKey(req.profile);
+        const file = profileDbFile(key);
+        const db = await deps.openDb(file, req.persistent);
+        const keyStore = req.persistent ? deps.keyStore : deps.memoryKeyStore();
+        try {
+          const store = await LocalStore.open({ db, profile: req.profile, keyStore });
+          current = { store, file, persistent: req.persistent };
+          return { profile: key, outcome: store.outcome, persistent: req.persistent } satisfies OpenResult;
+        } catch (err) {
+          db.close();
+          throw err;
+        }
+      }
+      case 'call': {
+        if (!current) throw new Error('local store: no profile is open');
+        if (!(STORE_METHODS as readonly string[]).includes(req.method)) throw new Error('local store: unknown method');
+        const fn = current.store[req.method] as (...a: unknown[]) => Promise<unknown>;
+        return fn.apply(current.store, req.args);
+      }
+      case 'signOut': {
+        if (!current) return null;
+        const { store, file, persistent } = current;
+        current = null;
+        await store.signOut(req.mode);
+        if (persistent && req.mode === 'delete') await deps.deleteDb(file);
+        return null;
+      }
+      case 'close':
+        await closeCurrent();
+        return null;
+    }
+  };
+
+  // Requests are handled in arrival order, so an `open` or `signOut` never overtakes a call sent before it.
+  let queue: Promise<unknown> = Promise.resolve();
+  return (req) => {
+    const res = queue.then(async (): Promise<StoreResponse> => {
+      try {
+        return { id: req.id, ok: true, value: await handle(req) };
+      } catch (err) {
+        const e = err instanceof Error ? err : new Error(String(err));
+        return { id: req.id, ok: false, error: { name: e.name, message: e.message } };
+      }
+    });
+    queue = res;
+    return res;
+  };
+}

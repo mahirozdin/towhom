@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+[package]
+name = "provider-core"
+description = "ToWhom backend: The `ProviderAdapter` trait, typed provider errors and the capability model"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+domain = { path = "../domain" }

@@ -1,6 +1,6 @@
 # ADR-0001: Single client codebase: React/TypeScript, Electron and Capacitor shells
 
-- **Status:** Accepted (decision); evidence pending G-01
+- **Status:** Accepted (decision) — G-01 pass on browser, Electron, Capacitor Android, macOS; iOS pending MV-01, device scroll budget pending MV-07; G-09 signing dry run pass, signed builds pending M07–M09
 - **Date:** 2026-12-03
 - **Sources:** blueprint §6, §1.1, §1.3, §5.4, §0.3, §19.1, §20.2, §20.3; owner decisions D-06, D-07, D-09, D-10
 - **Invariants:** I-01, I-02
@@ -71,6 +71,11 @@ Detail: [client architecture](../architecture/client.md#principle), [technology 
   navigation start ~3.4 s through `simctl --console-pty` — a simulator/tool number, not a device verdict
   (summary: warm p95 3,562 ms vs 800 ms). Fallback if MV-01 fails: performance work in the single codebase, ADR +
   owner decision before any native code. Setup and numbers: [G-01/G-02 Apple run kit](../benchmarks/g01-apple-run-kit.md).
+- **Result (2026-12-09, P3.03): G-09 dry run — pass.** Local signing scripts for macOS, Windows, Linux, iOS and
+  Android (unsigned by default, refused under any CI marker, credentials only from outside the repository) and a
+  store-policy checklist. Preflight of the G-01 spike: Electron hardening passes; the Capacitor config is still
+  debuggable (2 blockers, fixed in the release config, P16.09). Store acceptance and signed builds: **pending
+  P3.04** (M07–M09). Detail: [G-09 store review and signing dry run](../benchmarks/g09-store-signing.md).
 
 ## Alternatives
 

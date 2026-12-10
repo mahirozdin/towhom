@@ -1,0 +1,239 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// P6.03 acceptance (I-03, ADR-0005, ADR-0013): the client talks only to its backend. The generated client goes over
+// HTTPS (plain HTTP only on loopback) and the live channel over WSS; a deliberate call to a mail provider host is
+// refused before it reaches fetch/WebSocket; the page CSP's connect-src names only the backend; and the client lint
+// keeps raw network APIs inside the network layer (src/sync). Expected values come from docs/architecture/client.md
+// ("No provider connections from the client", "connect-src must allow the configured backend origin").
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { ESLint } from 'eslint';
+import { describe, expect, it } from 'vitest';
+import {
+  NetworkBoundaryError,
+  backendFetch,
+  createBackendClient,
+  openBackendSocket,
+  resolveBackend,
+  type WebSocketCtor,
+} from '../src/sync/network';
+import { connectSources, contentSecurityPolicy, cspBackendFromOrigin } from '../src/sync/csp';
+import { backendCsp } from '../vite.config';
+
+const clientRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
+
+function recordingFetch() {
+  const urls: string[] = [];
+  const fetchFn = ((input: RequestInfo | URL) => {
+    urls.push(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
+    return Promise.resolve(new Response('{"status":"ok","provider":"fake"}', { status: 200 }));
+  }) as typeof fetch;
+  return { urls, fetchFn };
+}
+
+const PROVIDER_HOSTS = [
+  'https://imap.gmail.com/',
+  'https://smtp.gmail.com:465/',
+  'https://imap-mail.outlook.com/',
+  'https://outlook.office365.com/EWS/Exchange.asmx',
+  'https://api.fastmail.com/jmap/session',
+  'https://imap.mail.me.com:993/',
+];
+
+describe('resolveBackend (P6.03)', () => {
+  it('binds the default same-origin /api prefix to the page origin', () => {
+    const e = resolveBackend('/api', 'https://app.towhom.example');
+    expect(e).toEqual({
+      origin: 'https://app.towhom.example',
+      httpBase: 'https://app.towhom.example/api',
+      wsBase: 'wss://app.towhom.example/api',
+    });
+  });
+
+  it('takes an HTTPS custom server address and derives WSS', () => {
+    const e = resolveBackend('https://mail.example.org/', 'https://app.towhom.example');
+    expect(e.httpBase).toBe('https://mail.example.org');
+    expect(e.wsBase).toBe('wss://mail.example.org');
+  });
+
+  it('allows plain http/ws only on loopback (development, verify:smoke)', () => {
+    expect(resolveBackend('/api', 'http://127.0.0.1:5173').wsBase).toBe('ws://127.0.0.1:5173/api');
+    expect(resolveBackend('http://localhost:8080', 'http://localhost:5173').httpBase).toBe('http://localhost:8080');
+  });
+
+  it.each([
+    ['plain http to a public host', 'http://mail.example.org'],
+    ['a same-origin path on a plain-http public page', '/api'],
+    ['credentials in the address', 'https://user:pw@mail.example.org'],
+    ['a query', 'https://mail.example.org/?x=1'],
+    ['a fragment', 'https://mail.example.org/#x'],
+    ['a non-http scheme', 'imaps://imap.gmail.com:993'],
+    ['a bare host name', 'mail.example.org'],
+  ])('refuses %s', (_label, address) => {
+    const page = address === '/api' ? 'http://app.example.org' : 'https://app.towhom.example';
+    expect(() => resolveBackend(address, page)).toThrow(NetworkBoundaryError);
+  });
+});
+
+describe('backend-bound fetch (P6.03)', () => {
+  const endpoint = resolveBackend('https://mail.example.org', 'https://app.towhom.example');
+
+  it.each(PROVIDER_HOSTS)('refuses a deliberate provider call to %s without reaching fetch', async (url) => {
+    const { urls, fetchFn } = recordingFetch();
+    const guarded = backendFetch(endpoint, fetchFn);
+    await expect(guarded(url)).rejects.toBeInstanceOf(NetworkBoundaryError);
+    await expect(guarded(new URL(url))).rejects.toBeInstanceOf(NetworkBoundaryError);
+    await expect(guarded(new Request(url))).rejects.toBeInstanceOf(NetworkBoundaryError);
+    expect(urls).toEqual([]);
+  });
+
+  it.each([
+    ['a look-alike host', 'https://mail.example.org.evil.test/v1/me'],
+    ['another port', 'https://mail.example.org:8443/v1/me'],
+    ['plain http on the backend host', 'http://mail.example.org/v1/me'],
+    ['a protocol-relative URL', '//imap.gmail.com/'],
+  ])('refuses %s', async (_label, url) => {
+    const { urls, fetchFn } = recordingFetch();
+    await expect(backendFetch(endpoint, fetchFn)(url)).rejects.toBeInstanceOf(NetworkBoundaryError);
+    expect(urls).toEqual([]);
+  });
+
+  it('refuses a path outside the backend prefix', async () => {
+    const proxied = resolveBackend('/api', 'https://app.towhom.example');
+    const { urls, fetchFn } = recordingFetch();
+    const guarded = backendFetch(proxied, fetchFn);
+    await expect(guarded('https://app.towhom.example/other')).rejects.toBeInstanceOf(NetworkBoundaryError);
+    await expect(guarded('https://app.towhom.example/apix/health')).rejects.toBeInstanceOf(NetworkBoundaryError);
+    await expect(guarded('https://app.towhom.example/api/../other')).rejects.toBeInstanceOf(NetworkBoundaryError);
+    expect(urls).toEqual([]);
+    await guarded('https://app.towhom.example/api/health');
+    expect(urls).toEqual(['https://app.towhom.example/api/health']);
+  });
+
+  it('the generated client goes to the backend over HTTPS', async () => {
+    const { urls, fetchFn } = recordingFetch();
+    const client = createBackendClient(endpoint, { fetch: fetchFn });
+    expect(await client.getHealth()).toEqual({ status: 'ok', provider: 'fake' });
+    await client.getCapabilities().catch(() => undefined);
+    expect(urls).toEqual(['https://mail.example.org/health', 'https://mail.example.org/v1/capabilities']);
+    expect(urls.every((u) => u.startsWith('https://mail.example.org/'))).toBe(true);
+  });
+});
+
+describe('live channel socket (P6.03)', () => {
+  function recordingSocket() {
+    const opened: { url: string; protocols: unknown }[] = [];
+    const Ctor = function (url: string, protocols?: string | string[]) {
+      opened.push({ url, protocols });
+    } as unknown as WebSocketCtor;
+    return { opened, Ctor };
+  }
+
+  it('opens WSS to the backend live path', () => {
+    const { opened, Ctor } = recordingSocket();
+    const endpoint = resolveBackend('https://mail.example.org', 'https://app.towhom.example');
+    openBackendSocket(endpoint, '/v1/live', ['towhom.v1'], Ctor);
+    expect(opened).toEqual([{ url: 'wss://mail.example.org/v1/live', protocols: ['towhom.v1'] }]);
+  });
+
+  it.each([
+    'wss://imap.gmail.com/',
+    '//imap-mail.outlook.com/',
+    'v1/live',
+    '/../../other',
+    '\\\\evil.test/',
+  ])('refuses %s', (path) => {
+    const { opened, Ctor } = recordingSocket();
+    const endpoint = resolveBackend('/api', 'https://app.towhom.example');
+    expect(() => openBackendSocket(endpoint, path, undefined, Ctor)).toThrow(NetworkBoundaryError);
+    expect(opened).toEqual([]);
+  });
+});
+
+describe('CSP connect-src = backend (P6.03)', () => {
+  function directive(policy: string, name: string): string[] {
+    const d = policy.split(';').map((s) => s.trim()).find((s) => s.startsWith(`${name} `));
+    return d ? d.split(/\s+/).slice(1) : [];
+  }
+
+  it('same-origin build: connect-src is only self', () => {
+    const csp = contentSecurityPolicy();
+    expect(directive(csp, 'connect-src')).toEqual(["'self'"]);
+    expect(directive(csp, 'default-src')).toEqual(["'self'"]);
+    expect(directive(csp, 'object-src')).toEqual(["'none'"]);
+    expect(directive(csp, 'script-src')).not.toContain("'unsafe-inline'");
+  });
+
+  it('cross-origin backend: connect-src is self plus that origin over HTTPS and WSS, nothing else', () => {
+    const backend = cspBackendFromOrigin('https://mail.example.org');
+    expect(connectSources(backend)).toEqual(["'self'", 'https://mail.example.org', 'wss://mail.example.org']);
+    const sources = directive(contentSecurityPolicy({ backend }), 'connect-src');
+    for (const host of PROVIDER_HOSTS) expect(sources).not.toContain(new URL(host).origin);
+    expect(sources.some((s) => s === '*' || s === 'https:' || s === 'wss:' || s.includes('*'))).toBe(false);
+  });
+
+  it.each([
+    'http://mail.example.org',
+    'https://mail.example.org/api',
+    'https://u:p@mail.example.org',
+    'ftp://mail.example.org',
+    'not a url',
+  ])('refuses the build origin %s', (origin) => {
+    expect(() => cspBackendFromOrigin(origin)).toThrow();
+  });
+
+  it('the Vite plugin injects the policy as the first head element; dev only adds the refresh preamble', () => {
+    const plugin = backendCsp('https://mail.example.org');
+    const run = (command: 'build' | 'serve', isProduction: boolean) => {
+      (plugin.configResolved as unknown as (c: unknown) => void)({ command, isProduction });
+      const tags = (plugin.transformIndexHtml as unknown as () => { attrs: Record<string, string>; injectTo: string }[])();
+      expect(tags).toHaveLength(1);
+      expect(tags[0]?.injectTo).toBe('head-prepend');
+      expect(tags[0]?.attrs['http-equiv']).toBe('Content-Security-Policy');
+      return tags[0]?.attrs['content'] ?? '';
+    };
+    const built = run('build', true);
+    expect(directive(built, 'connect-src')).toEqual(["'self'", 'https://mail.example.org', 'wss://mail.example.org']);
+    expect(directive(built, 'script-src')).not.toContain("'unsafe-inline'");
+    expect(directive(run('serve', false), 'script-src')).toContain("'unsafe-inline'");
+    expect(() => backendCsp('http://mail.example.org')).toThrow();
+  });
+
+  it('vite.config.ts installs the plugin', () => {
+    expect(readFileSync(join(clientRoot, 'vite.config.ts'), 'utf8')).toMatch(/plugins:\s*\[backendCsp\(\)/);
+  });
+});
+
+describe('lint: only the network layer opens connections (P6.03)', { timeout: 30_000 }, () => {
+  const eslint = new ESLint({ cwd: clientRoot });
+  async function errors(code: string, file: string) {
+    const [result] = await eslint.lintText(code, { filePath: join(clientRoot, file) });
+    if (!result) throw new Error('eslint returned no result');
+    return result.messages.filter((m) => m.severity === 2);
+  }
+
+  const PLANTED: [string, string][] = [
+    ['fetch to a provider', "export const r = () => fetch('https://imap.gmail.com/');\n"],
+    ['window.fetch', "export const r = () => window.fetch('/api/health');\n"],
+    ['globalThis.fetch', "export const r = () => globalThis.fetch('/api/health');\n"],
+    ['WebSocket', "export const s = () => new WebSocket('wss://imap.gmail.com/');\n"],
+    ['EventSource', "export const s = () => new EventSource('https://imap-mail.outlook.com/');\n"],
+    ['XMLHttpRequest', 'export const x = () => new XMLHttpRequest();\n'],
+    ['sendBeacon', "export const b = () => navigator.sendBeacon('https://evil.test/', '');\n"],
+  ];
+
+  for (const [name, code] of PLANTED) {
+    for (const file of ['src/features/inbox/planted.ts', 'src/app/planted.ts', 'src/store/planted.ts', 'src/platform/planted.ts']) {
+      it(`rejects ${name} in ${file}`, async () => {
+        const ms = await errors(code, file);
+        expect(ms.some((m) => /I-03/.test(m.message)), JSON.stringify(ms)).toBe(true);
+      });
+    }
+  }
+
+  it('accepts raw network APIs inside src/sync, still without platform branching there', async () => {
+    expect(await errors("export const r = () => fetch('/api/health');\n", 'src/sync/planted.ts')).toEqual([]);
+    const ms = await errors('export const n = () => new Notification("x");\n', 'src/sync/planted.ts');
+    expect(ms.some((m) => /PlatformAdapter/.test(m.message))).toBe(true);
+  });
+});

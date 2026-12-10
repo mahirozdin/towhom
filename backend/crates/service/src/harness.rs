@@ -1,0 +1,408 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! API test fixture (P5.13). Test-only (feature `harness`).
+//!
+//! [`ApiFixture::start`] runs a throwaway PostgreSQL (`storage::harness`), applies every migration and seeds two
+//! company organizations and a personal one, their members, mailbox accounts, grants (member and team, read and
+//! manage), folders, threads, messages with locations, and one live bearer access token per user. The service runs
+//! on a pool that logs in like production: a `NOINHERIT` login role that is a member of `towhom_app` only and acts
+//! as it (no superuser, no `BYPASSRLS`), so the explicit check and row-level security are both live.
+//!
+//! P8.04: the service is built with an accounts configuration: a [`VaultWriter`] on its own login role that is a
+//! member of `towhom_vault` only, a file KEK and the fixture's field-key root, so connect and disconnect run the
+//! production vault path.
+
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use domain::id::{MailboxAccountId, OrganizationId, Uuid};
+use events::cursor::{CursorKey, CursorKeyring};
+use sqlx::postgres::{PgPool, PgPoolOptions};
+use sqlx::{AssertSqlSafe, Executor};
+use storage::changes::{self, Appended, NewChange, SafePayload};
+use storage::field::{FieldContext, FieldKeyring};
+use storage::harness::{self, TestServer};
+use storage::jobs::{self, Backoff, FailOutcome, Failure, JobQueue, Lane};
+use storage::vault::{FileKek, VaultWriter};
+use storage::{APP_ROLE, VAULT_ROLE};
+
+use crate::accounts::{AccountsConfig, DEFAULT_STEP_UP_MAX_AGE_S};
+use crate::{Service, ServiceConfig};
+
+/// Company organization A.
+pub const ORG_A: &str = "01900000-0000-7000-8000-00000000a0a0";
+/// Company organization B.
+pub const ORG_B: &str = "01900000-0000-7000-8000-00000000b0b0";
+/// The personal organization of [`U_PERSONAL`].
+pub const ORG_P: &str = "01900000-0000-7000-8000-00000000c0c0";
+/// An organization that does not exist.
+pub const ORG_UNKNOWN: &str = "01900000-0000-7000-8000-00000000d0d0";
+
+/// Owner of A: `manage` grants on [`ACCT_A`] and [`ACCT_A2`].
+pub const U_OWNER_A: &str = "01900000-0000-7000-8000-0000000a0001";
+/// Member of A: a `read` grant on [`ACCT_A`] only.
+pub const U_READER_A: &str = "01900000-0000-7000-8000-0000000a0002";
+/// Member of A: a `manage` grant on [`ACCT_A`] through the Support team.
+pub const U_TEAM_A: &str = "01900000-0000-7000-8000-0000000a0003";
+/// Member of A without any grant.
+pub const U_NOGRANT_A: &str = "01900000-0000-7000-8000-0000000a0004";
+/// Owner of B: `manage` on [`ACCT_B`].
+pub const U_OWNER_B: &str = "01900000-0000-7000-8000-0000000b0001";
+/// Owner of the personal organization: `manage` on [`ACCT_P`].
+pub const U_PERSONAL: &str = "01900000-0000-7000-8000-0000000c0001";
+/// A user without any membership.
+pub const U_OUTSIDER: &str = "01900000-0000-7000-8000-0000000e0001";
+
+/// Account of A.
+pub const ACCT_A: &str = "01900000-0000-7000-8000-00000001a001";
+/// Second account of A (only the owner holds a grant).
+pub const ACCT_A2: &str = "01900000-0000-7000-8000-00000001a002";
+/// Account of B.
+pub const ACCT_B: &str = "01900000-0000-7000-8000-00000001b001";
+/// Account of the personal organization.
+pub const ACCT_P: &str = "01900000-0000-7000-8000-00000001c001";
+/// An account ID that does not exist.
+pub const ACCT_UNKNOWN: &str = "01900000-0000-7000-8000-00000001d001";
+
+/// Inbox of [`ACCT_A`].
+pub const FOLDER_A_INBOX: &str = "01900000-0000-7000-8000-00000002a001";
+/// Archive of [`ACCT_A`].
+pub const FOLDER_A_ARCHIVE: &str = "01900000-0000-7000-8000-00000002a002";
+/// Inbox of [`ACCT_B`].
+pub const FOLDER_B_INBOX: &str = "01900000-0000-7000-8000-00000002b001";
+/// Messages of [`ACCT_A`], oldest first (received 08:00, 09:00, 10:00 UTC on 2026-12-09).
+pub const MSG_A: [&str; 3] = [
+    "01900000-0000-7000-8000-00000004a001",
+    "01900000-0000-7000-8000-00000004a002",
+    "01900000-0000-7000-8000-00000004a003",
+];
+/// A deleted (tombstoned) message of [`ACCT_A`].
+pub const MSG_A_DELETED: &str = "01900000-0000-7000-8000-00000004a0ff";
+/// Message of [`ACCT_B`].
+pub const MSG_B: &str = "01900000-0000-7000-8000-00000004b001";
+
+/// Every seeded user (label, ID); the bearer token of each is [`token`].
+pub const USERS: &[(&str, &str)] = &[
+    ("owner_a", U_OWNER_A),
+    ("reader_a", U_READER_A),
+    ("team_a", U_TEAM_A),
+    ("nogrant_a", U_NOGRANT_A),
+    ("owner_b", U_OWNER_B),
+    ("personal", U_PERSONAL),
+    ("outsider", U_OUTSIDER),
+];
+
+/// The live bearer access token of a seeded user.
+pub fn token(user: &str) -> String {
+    let label = USERS
+        .iter()
+        .find(|(_, id)| *id == user)
+        .map(|(l, _)| *l)
+        .unwrap_or_else(|| panic!("unknown fixture user {user}"));
+    format!("{}fixture_{label}", auth::session::ACCESS_PREFIX)
+}
+
+fn seed() -> String {
+    let mut sql = String::new();
+    for (i, (label, u)) in USERS.iter().enumerate() {
+        sql += &format!(
+            "INSERT INTO users (id, identity_issuer, identity_subject, locale)
+             VALUES ('{u}', 'https://id.example.test', '{label}', '{locale}');",
+            locale = if i % 2 == 0 { "en" } else { "tr" }
+        );
+    }
+    sql += &format!(
+        "INSERT INTO organizations (id, kind, name, data_region) VALUES
+            ('{ORG_A}', 'company', 'Alpha', 'eu'), ('{ORG_B}', 'company', 'Beta', 'eu'),
+            ('{ORG_P}', 'personal', 'Personal', 'eu');
+         INSERT INTO memberships (id, organization_id, user_id, role, status) VALUES
+            ('01900000-0000-7000-8000-00000003a001', '{ORG_A}', '{U_OWNER_A}', 'owner', 'active'),
+            ('01900000-0000-7000-8000-00000003a002', '{ORG_A}', '{U_READER_A}', 'member', 'active'),
+            ('01900000-0000-7000-8000-00000003a003', '{ORG_A}', '{U_TEAM_A}', 'member', 'active'),
+            ('01900000-0000-7000-8000-00000003a004', '{ORG_A}', '{U_NOGRANT_A}', 'member', 'active'),
+            ('01900000-0000-7000-8000-00000003b001', '{ORG_B}', '{U_OWNER_B}', 'owner', 'active'),
+            ('01900000-0000-7000-8000-00000003b004', '{ORG_B}', '{U_READER_A}', 'admin', 'active'),
+            ('01900000-0000-7000-8000-00000003c001', '{ORG_P}', '{U_PERSONAL}', 'owner', 'active');
+         INSERT INTO teams (id, organization_id, name) VALUES
+            ('01900000-0000-7000-8000-00000005a001', '{ORG_A}', 'Support');
+         INSERT INTO team_members (id, organization_id, team_id, membership_id, role) VALUES
+            ('01900000-0000-7000-8000-00000005a101', '{ORG_A}', '01900000-0000-7000-8000-00000005a001',
+             '01900000-0000-7000-8000-00000003a003', 'member');"
+    );
+    for (i, (o, a)) in [
+        (ORG_A, ACCT_A),
+        (ORG_A, ACCT_A2),
+        (ORG_B, ACCT_B),
+        (ORG_P, ACCT_P),
+    ]
+    .iter()
+    .enumerate()
+    {
+        sql += &format!(
+            "INSERT INTO mailbox_accounts (id, organization_id, kind, provider_preset, protocol,
+                 external_identity_hash, identity_key_version, email_enc, connection_state)
+             VALUES ('{a}', '{o}', 'shared', 'fastmail', 'jmap', decode(repeat('{i}{i}', 32), 'hex'), 1,
+                     decode('01' || repeat('ab', 48), 'hex'), 'connected');"
+        );
+    }
+    sql += &format!(
+        "INSERT INTO mailbox_grants (id, organization_id, mailbox_account_id, grantee_type, grantee_membership_id,
+                                     grantee_team_id, scope, granted_by_membership_id) VALUES
+            ('01900000-0000-7000-8000-00000006a001', '{ORG_A}', '{ACCT_A}', 'member',
+             '01900000-0000-7000-8000-00000003a001', NULL, 'manage', '01900000-0000-7000-8000-00000003a001'),
+            ('01900000-0000-7000-8000-00000006a002', '{ORG_A}', '{ACCT_A2}', 'member',
+             '01900000-0000-7000-8000-00000003a001', NULL, 'manage', '01900000-0000-7000-8000-00000003a001'),
+            ('01900000-0000-7000-8000-00000006a003', '{ORG_A}', '{ACCT_A}', 'member',
+             '01900000-0000-7000-8000-00000003a002', NULL, 'read', '01900000-0000-7000-8000-00000003a001'),
+            ('01900000-0000-7000-8000-00000006a004', '{ORG_A}', '{ACCT_A}', 'team', NULL,
+             '01900000-0000-7000-8000-00000005a001', 'manage', '01900000-0000-7000-8000-00000003a001'),
+            ('01900000-0000-7000-8000-00000006b001', '{ORG_B}', '{ACCT_B}', 'member',
+             '01900000-0000-7000-8000-00000003b001', NULL, 'manage', '01900000-0000-7000-8000-00000003b001'),
+            ('01900000-0000-7000-8000-00000006c001', '{ORG_P}', '{ACCT_P}', 'member',
+             '01900000-0000-7000-8000-00000003c001', NULL, 'manage', '01900000-0000-7000-8000-00000003c001');
+         INSERT INTO folders (id, organization_id, mailbox_account_id, provider_id, name, role) VALUES
+            ('{FOLDER_A_INBOX}', '{ORG_A}', '{ACCT_A}', 'mb-inbox', 'Inbox', 'inbox'),
+            ('{FOLDER_A_ARCHIVE}', '{ORG_A}', '{ACCT_A}', 'mb-archive', 'Archive', 'archive'),
+            ('{FOLDER_B_INBOX}', '{ORG_B}', '{ACCT_B}', 'mb-inbox', 'Inbox', 'inbox');
+         INSERT INTO threads (id, organization_id, mailbox_account_id, last_activity_at, confidence) VALUES
+            ('01900000-0000-7000-8000-00000007a001', '{ORG_A}', '{ACCT_A}', '2026-12-09T10:00:00Z', 'high'),
+            ('01900000-0000-7000-8000-00000007b001', '{ORG_B}', '{ACCT_B}', '2026-12-09T10:00:00Z', 'high');"
+    );
+    for (i, m) in MSG_A.iter().enumerate() {
+        sql += &format!(
+            "INSERT INTO messages (id, organization_id, mailbox_account_id, provider_key, thread_id, received_at,
+                                   flags, size)
+             VALUES ('{m}', '{ORG_A}', '{ACCT_A}', 'jmap:M{i}', '01900000-0000-7000-8000-00000007a001',
+                     '2026-12-09T0{h}:00:00Z', {flags}, {size});
+             INSERT INTO message_locations (id, organization_id, mailbox_account_id, message_id, folder_id)
+             VALUES ('01900000-0000-7000-8000-00000008a00{i}', '{ORG_A}', '{ACCT_A}', '{m}', '{FOLDER_A_INBOX}');",
+            h = 8 + i,
+            flags = if i == 0 { 1 } else { 0 },
+            size = 1000 * (i + 1),
+        );
+    }
+    sql += &format!(
+        "INSERT INTO messages (id, organization_id, mailbox_account_id, provider_key, thread_id, received_at, size,
+                               deleted_at)
+         VALUES ('{MSG_A_DELETED}', '{ORG_A}', '{ACCT_A}', 'jmap:MX', '01900000-0000-7000-8000-00000007a001',
+                 '2026-12-09T11:00:00Z', 10, now());
+         INSERT INTO messages (id, organization_id, mailbox_account_id, provider_key, thread_id, received_at, size)
+         VALUES ('{MSG_B}', '{ORG_B}', '{ACCT_B}', 'jmap:B1', '01900000-0000-7000-8000-00000007b001',
+                 '2026-12-09T10:00:00Z', 500);"
+    );
+    for (n, (label, u)) in USERS.iter().enumerate() {
+        let session = format!("01900000-0000-7000-8000-000000090{n:03x}");
+        sql += &format!(
+            "INSERT INTO auth_sessions (id, user_id, device_id, platform, authenticated_at, expires_at)
+             VALUES ('{session}', '{u}', 'device-{label}', 'web', now(), now() + interval '1 day');
+             INSERT INTO auth_tokens (id, session_id, user_id, access_hash, access_expires_at, refresh_hash,
+                                      refresh_expires_at)
+             VALUES ('01900000-0000-7000-8000-000000091{n:03x}', '{session}', '{u}',
+                     sha256(convert_to('{access}', 'UTF8')), now() + interval '1 day',
+                     sha256(convert_to('twr_fixture_{label}', 'UTF8')), now() + interval '1 day');",
+            access = token(u),
+        );
+    }
+    sql
+}
+
+/// The keyring the fixture's service signs cursors with.
+pub fn keyring() -> CursorKeyring {
+    CursorKeyring::new(CursorKey::new(1, [7u8; 32]))
+}
+
+/// A migrated, seeded database and a service on a production-shaped pool.
+pub struct ApiFixture {
+    _server: TestServer,
+    admin: PgPool,
+    app: PgPool,
+    /// The service under test (unlimited quota unless built with [`ApiFixture::start_with`]).
+    pub service: Service,
+}
+
+impl ApiFixture {
+    /// Starts with [`ServiceConfig::default`].
+    pub async fn start() -> Result<Self, String> {
+        Self::start_with(ServiceConfig::default()).await
+    }
+
+    /// Starts PostgreSQL (`TOWHOM_TEST_DATABASE_URL` or Docker), migrates, seeds and builds the service with
+    /// `config`. Fails without a database; never passes silently.
+    pub async fn start_with(config: ServiceConfig) -> Result<Self, String> {
+        let server = TestServer::start()
+            .await
+            .map_err(|e| format!("API tests need PostgreSQL: {e}"))?;
+        let admin = server.fresh_db().await.map_err(|e| e.to_string())?;
+        storage::migrate(&admin).await.map_err(|e| e.to_string())?;
+        admin
+            .execute(AssertSqlSafe(seed()))
+            .await
+            .map_err(|e| format!("seed: {e}"))?;
+        let login = harness::login_pool(&admin, APP_ROLE)
+            .await
+            .map_err(|e| e.to_string())?;
+        let app = PgPoolOptions::new()
+            .max_connections(8)
+            .after_connect(|conn, _| {
+                Box::pin(async move {
+                    conn.execute(AssertSqlSafe(format!("SET ROLE {APP_ROLE}")))
+                        .await
+                        .map(|_| ())
+                })
+            })
+            .connect_with(login.connect_options().as_ref().clone())
+            .await
+            .map_err(|e| e.to_string())?;
+        login.close().await;
+        let vault = harness::login_pool(&admin, VAULT_ROLE)
+            .await
+            .map_err(|e| e.to_string())?;
+        let kek = FileKek::from_roots(&[(1, VAULT_ROOT)], 1).map_err(|e| e.to_string())?;
+        let service = Service::new(app.clone(), keyring(), config).with_accounts(AccountsConfig {
+            vault: Box::new(VaultWriter::new(vault, kek)),
+            field_roots: vec![(1, zeroize::Zeroizing::new(FIELD_ROOT.to_vec()))],
+            field_current: 1,
+            step_up_max_age_s: DEFAULT_STEP_UP_MAX_AGE_S,
+        });
+        Ok(ApiFixture {
+            _server: server,
+            admin,
+            app,
+            service,
+        })
+    }
+
+    /// The owner pool (superuser of the throwaway database; RLS does not apply). Setup and inspection only.
+    pub fn admin_pool(&self) -> &PgPool {
+        &self.admin
+    }
+
+    /// The application pool the service runs on.
+    pub fn app_pool(&self) -> &PgPool {
+        &self.app
+    }
+
+    /// Runs `sql` as the owner (setup only).
+    pub async fn exec(&self, sql: &str) {
+        self.admin
+            .execute(AssertSqlSafe(sql.to_owned()))
+            .await
+            .unwrap_or_else(|e| panic!("fixture sql failed: {e}"));
+    }
+
+    /// Appends one `message.flags` change for `entity` to `account`'s feed in `organization` (committed) and
+    /// returns its sequence number.
+    pub async fn append_change(&self, organization: &str, account: &str, entity: &str) -> i64 {
+        static NEXT: AtomicU32 = AtomicU32::new(1);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let mut tx = tenancy::scoped(
+            &self.app,
+            organization.parse::<OrganizationId>().expect("org"),
+            None,
+        )
+        .await
+        .expect("scope");
+        let change = NewChange {
+            organization: organization.parse().expect("org"),
+            account: account.parse::<MailboxAccountId>().expect("account"),
+            event_id: format!("01900000-0000-7000-8000-0000ee{n:06x}")
+                .parse::<Uuid>()
+                .expect("event"),
+            kind: "message.flags",
+            entity_id: entity.parse().expect("entity"),
+            entity_revision: 2,
+            payload: SafePayload::new().with("flags", 1u64).with("seen", true),
+        };
+        let seq = match changes::append(&mut tx, &change).await.expect("append") {
+            Appended::New { seq } => seq,
+            other => panic!("unexpected {other:?}"),
+        };
+        tx.commit().await.expect("commit");
+        seq
+    }
+
+    /// Stores `subject` as the field-encrypted `messages.subject_enc` of `message` in `organization`, through the
+    /// application pool and the tenant transaction, the way sync writes content-derived metadata (P5.14).
+    pub async fn store_subject(&self, organization: &str, message: &str, subject: &str) {
+        let org: OrganizationId = organization.parse().expect("org");
+        let row: Uuid = message.parse().expect("message");
+        let keys = FieldKeyring::derive(org, &[(1, FIELD_ROOT)], 1).expect("keyring");
+        let enc = keys
+            .encrypt(
+                &FieldContext::new("messages.subject_enc", row),
+                subject.as_bytes(),
+            )
+            .expect("encrypt");
+        let mut tx = tenancy::scoped(&self.app, org, None).await.expect("scope");
+        let n = sqlx::query("UPDATE messages SET subject_enc = $1 WHERE id = $2::uuid")
+            .bind(enc)
+            .bind(message)
+            .execute(&mut *tx)
+            .await
+            .expect("update")
+            .rows_affected();
+        assert_eq!(n, 1, "message {message} not found in {organization}");
+        tx.commit().await.expect("commit");
+    }
+
+    /// Runs one worker pass on the application pool: claims every due job of every lane and fails each with the
+    /// permanent `code`, so it becomes a dead letter (P5.14). Returns how many jobs died.
+    pub async fn dead_letter_all(&self, code: &'static str) -> usize {
+        let queue =
+            JobQueue::new(self.app.clone(), "nobody-worker", Backoff::default()).expect("queue");
+        let now = jobs::now_ms();
+        let leased = queue
+            .claim(&Lane::ALL, 100, 30_000, now)
+            .await
+            .expect("claim");
+        let mut dead = 0;
+        for job in &leased {
+            if queue
+                .fail(job, Failure::Permanent { code }, now)
+                .await
+                .expect("fail")
+                == FailOutcome::Dead
+            {
+                dead += 1;
+            }
+        }
+        dead
+    }
+
+    /// Sets the last identity-provider authentication of every session of `user` to `seconds_ago` before now
+    /// (step-up tests).
+    pub async fn set_authenticated_ago(&self, user: &str, seconds_ago: i64) {
+        self.exec(&format!(
+            "UPDATE auth_sessions SET authenticated_at = now() - make_interval(secs => {seconds_ago})
+              WHERE user_id = '{user}'"
+        ))
+        .await;
+    }
+
+    /// Runs `sql` as the owner and returns the single `bigint` it selects (inspection only).
+    pub async fn count(&self, sql: &str) -> i64 {
+        sqlx::query_scalar(AssertSqlSafe(sql.to_owned()))
+            .fetch_one(&self.admin)
+            .await
+            .unwrap_or_else(|e| panic!("fixture count failed: {e}"))
+    }
+
+    /// `messages.subject_enc` of `message`, read as the owner (inspection only).
+    pub async fn subject_enc(&self, message: &str) -> Option<Vec<u8>> {
+        sqlx::query_scalar("SELECT subject_enc FROM messages WHERE id = $1::uuid")
+            .bind(message)
+            .fetch_one(&self.admin)
+            .await
+            .expect("read subject_enc")
+    }
+
+    /// Canary leak scan of the whole database as the owner (`storage::harness::canary_hits`; P5.14, E08).
+    pub async fn canary_hits(&self, canaries: &[&str]) -> Vec<String> {
+        harness::canary_hits(&self.admin, canaries)
+            .await
+            .expect("canary scan")
+    }
+}
+
+/// Deployment root of the fixture's field-encryption keys (test-only).
+pub const FIELD_ROOT: &[u8] = b"fixture-field-root-0123456789abcdef";
+/// Deployment root of the fixture's vault KEK (test-only).
+pub const VAULT_ROOT: &[u8] = b"fixture-vault-root-0123456789abcdef";

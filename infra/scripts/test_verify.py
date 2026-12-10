@@ -1,0 +1,220 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
+"""verify.sh batch regression test (P4.04): `python3 test_verify.py` (exit 0 = passed).
+
+Runs the real verify.sh against a throwaway repository whose `npm`, `cargo` and `pnpm` are stubs,
+so the orchestration (every step present, a failing step fails the batch, lanes run in parallel,
+time budget reported) is proven without running the real, slow toolchains. The real lint config
+is proven to reject a planted error by apps/client/tests/lint-gate.test.ts.
+"""
+import os
+import shutil
+import subprocess
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REAL_TOOLS = ['bash', 'python3', 'mktemp', 'tail', 'sed', 'sort', 'cat', 'grep', 'rm', 'mkdir',
+              'sleep', 'touch', 'env', 'dirname', 'head', 'wc', 'tr', 'date', 'ls', 'test', 'true', 'false']
+
+# One stub serves npm, cargo and pnpm: it logs "<tool> <args>" and exits 1 when that line matches
+# STUB_FAIL. With STUB_RENDEZVOUS=<dir>, the first Rust step and the first client step each wait for
+# the other to start: if verify.sh ran them one after the other, both would time out and FAIL.
+STUB = r'''#!/usr/bin/env bash
+tool=$(basename "$0")
+line="$tool $*"
+printf '%s\n' "$line" >> "$STUB_LOG"
+if [ -n "${STUB_RENDEZVOUS:-}" ]; then
+  me=""; other=""
+  case "$line" in
+    "cargo fmt"*) me=rust; other=client ;;
+    "pnpm install"*) me=client; other=rust ;;
+  esac
+  if [ -n "$me" ]; then
+    touch "$STUB_RENDEZVOUS/$me"
+    for _ in $(seq 1 100); do [ -e "$STUB_RENDEZVOUS/$other" ] && break; sleep 0.1; done
+    [ -e "$STUB_RENDEZVOUS/$other" ] || { echo "rendezvous timeout: $other never started"; exit 1; }
+  fi
+fi
+if [ -n "${STUB_FAIL:-}" ] && [[ "$line" == *"$STUB_FAIL"* ]]; then
+  echo "src/planted.ts  1:10  error  Unexpected any  @typescript-eslint/no-explicit-any"
+  exit 1
+fi
+exit 0
+'''
+
+EXPECTED_STEPS = ['docs:check', 'blueprint:check', 'invariants:check', 'arch:check', 'ci:guard', 'gates:test', 'contracts:check',
+                  'i18n:check', 'lockfiles:check', 'vulns:check',
+                  'license-audit test',
+                  'cargo fmt --check', 'cargo clippy', 'cargo test', 'pnpm install', 'license:audit',
+                  'pnpm lint', 'pnpm typecheck', 'pnpm test', 'pnpm build', 'bundle:check']
+
+
+def make_repo(root, tools=('npm', 'cargo', 'pnpm')):
+    os.makedirs(os.path.join(root, 'infra', 'scripts'))
+    shutil.copy(os.path.join(HERE, 'verify.sh'), os.path.join(root, 'infra', 'scripts', 'verify.sh'))
+    os.makedirs(os.path.join(root, 'backend'))
+    open(os.path.join(root, 'backend', 'Cargo.toml'), 'w').write('[workspace]\n')
+    os.makedirs(os.path.join(root, 'apps', 'client'))
+    open(os.path.join(root, 'pnpm-workspace.yaml'), 'w').write('packages:\n  - apps/*\n')
+    open(os.path.join(root, 'apps', 'client', 'package.json'), 'w').write(
+        '{"scripts": {"lint": "x", "typecheck": "x", "test": "x", "build": "x"}}')
+    bindir = os.path.join(root, 'bin')
+    os.makedirs(bindir)
+    for t in REAL_TOOLS + ['seq', 'basename']:
+        p = shutil.which(t)
+        if p:
+            os.symlink(p, os.path.join(bindir, t))
+    for t in tools:
+        p = os.path.join(bindir, t)
+        open(p, 'w').write(STUB)
+        os.chmod(p, 0o755)
+    return bindir
+
+
+def run(root, bindir, *lanes, **env_extra):
+    env = {'PATH': bindir, 'HOME': root, 'TMPDIR': root, 'STUB_LOG': os.path.join(root, 'calls.log')}
+    env.update(env_extra)
+    return subprocess.run(['bash', os.path.join(root, 'infra', 'scripts', 'verify.sh'), 'batch', *lanes],
+                          capture_output=True, text=True, env=env, cwd=root, timeout=120)
+
+
+def lines_for(out, status):
+    return [ln for ln in out.splitlines() if ln.startswith(status + ' ')]
+
+
+def test_all_green():
+    with tempfile.TemporaryDirectory() as d:
+        r = run(d, make_repo(d))
+        assert r.returncode == 0, r.stdout + r.stderr
+        passed = ' | '.join(lines_for(r.stdout, 'PASS'))
+        for step in EXPECTED_STEPS:
+            assert f'PASS {step} (' in passed, (step, r.stdout)
+        assert not lines_for(r.stdout, 'FAIL') and not lines_for(r.stdout, 'SKIP'), r.stdout
+        assert any(ln.startswith('TOTAL ') for ln in r.stdout.splitlines()), r.stdout
+        calls = open(os.path.join(d, 'calls.log')).read()
+        assert 'pnpm install --frozen-lockfile' in calls, calls
+        # P4.10: frozen lockfiles — cargo refuses a stale Cargo.lock in every K2 (I-13 supply chain).
+        assert 'cargo clippy --manifest-path backend/Cargo.toml --locked --workspace --all-targets -- -D warnings' in calls, calls
+        assert 'cargo test --manifest-path backend/Cargo.toml --locked --workspace' in calls, calls
+        # The license audit reads node_modules, so it runs after the install; the bundle budget after the build.
+        order = [ln for ln in calls.splitlines() if ln.startswith(('pnpm install', 'npm run -s license:audit',
+                                                                    'pnpm -r run build', 'npm run -s bundle:check'))]
+        assert order == ['pnpm install --frozen-lockfile --prefer-offline', 'npm run -s license:audit',
+                         'pnpm -r run build', 'npm run -s bundle:check'], order
+
+
+def test_planted_lint_error_fails_batch():
+    with tempfile.TemporaryDirectory() as d:
+        r = run(d, make_repo(d), STUB_FAIL='pnpm -r run lint')
+        assert r.returncode == 1, r.stdout
+        assert any(ln.startswith('FAIL pnpm lint') for ln in r.stdout.splitlines()), r.stdout
+        assert 'no-explicit-any' in r.stdout, 'the failing step tail is shown: ' + r.stdout
+        # The other steps still ran and were reported (one red step does not hide the rest).
+        for step in ['cargo test', 'pnpm test', 'gates:test']:
+            assert f'PASS {step} (' in r.stdout, (step, r.stdout)
+        assert 'logs: ' in r.stdout, r.stdout
+
+
+def test_each_step_can_fail_the_batch():
+    for needle, step in [('npm run -s invariants:check', 'invariants:check'),
+                         ('npm run -s arch:check', 'arch:check'),  # P4.11: I-05/I-11 architecture gates
+                         ('npm run -s contracts:check', 'contracts:check'),  # P4.07: I-16 drift is a K2 gate
+                         ('npm run -s i18n:check', 'i18n:check'),  # P4.08: I-14 EN/TR parity is a K2 gate
+                         # P4.10: I-13 license and supply-chain gates
+                         ('npm run -s license:audit', 'license:audit'),
+                         ('npm run -s lockfiles:check', 'lockfiles:check'),
+                         ('npm run -s vulns:check', 'vulns:check'),
+                         ('npm run -s bundle:check', 'bundle:check'),
+                         ('cargo clippy', 'cargo clippy'), ('cargo test', 'cargo test'),
+                         ('pnpm -r run typecheck', 'pnpm typecheck'), ('pnpm -r run build', 'pnpm build')]:
+        with tempfile.TemporaryDirectory() as d:
+            r = run(d, make_repo(d), STUB_FAIL=needle)
+            assert r.returncode == 1 and f'FAIL {step}' in r.stdout, (needle, r.stdout)
+
+
+def test_rust_and_client_lanes_run_in_parallel():
+    with tempfile.TemporaryDirectory() as d:
+        rv = os.path.join(d, 'rv')
+        os.makedirs(rv)
+        r = run(d, make_repo(d), STUB_RENDEZVOUS=rv)
+        assert r.returncode == 0, 'lanes ran sequentially: ' + r.stdout
+
+
+def test_time_budget_overrun_is_reported():
+    with tempfile.TemporaryDirectory() as d:
+        bindir = make_repo(d)
+        r = run(d, bindir, VERIFY_BUDGET_S='-1')
+        assert any(ln.startswith('OVER BUDGET') for ln in r.stdout.splitlines()), r.stdout
+        r = run(d, bindir)
+        assert not any(ln.startswith('OVER BUDGET') for ln in r.stdout.splitlines()), r.stdout
+
+
+def test_missing_tool_is_fail_not_skip():
+    with tempfile.TemporaryDirectory() as d:
+        r = run(d, make_repo(d, tools=('npm', 'cargo')))
+        assert r.returncode == 1 and 'FAIL pnpm lint — pnpm-workspace.yaml exists but pnpm is not installed' in r.stdout, r.stdout
+
+
+def test_batch_runs_only_the_named_lanes():
+    # P4.12: CI splits K2 into one job per lane (`verify.sh batch rust`); no name = all three lanes.
+    with tempfile.TemporaryDirectory() as d:
+        bindir = make_repo(d)
+        r = run(d, bindir, 'rust')
+        assert r.returncode == 0, r.stdout + r.stderr
+        steps = [ln.split(' (')[0] for ln in lines_for(r.stdout, 'PASS')]
+        assert steps == ['PASS cargo fmt --check', 'PASS cargo clippy', 'PASS cargo test'], r.stdout
+        r = run(d, bindir, '--', 'gates', 'client')
+        assert r.returncode == 0 and 'PASS ci:guard (' in r.stdout and 'PASS pnpm build (' in r.stdout, r.stdout
+        assert 'cargo' not in r.stdout, r.stdout
+        r = run(d, bindir, 'rust', STUB_FAIL='cargo test')
+        assert r.returncode == 1 and 'FAIL cargo test' in r.stdout, r.stdout
+        r = run(d, bindir, 'lint')
+        assert r.returncode == 2 and 'unknown lane: lint' in r.stderr, r.stdout + r.stderr
+
+
+def test_task_mode_runs_the_bin_crate_tests():
+    # P4.05: K1 for a backend process binary (backend/bin/<name>/…) runs that package's tests.
+    with tempfile.TemporaryDirectory() as d:
+        bindir = make_repo(d)
+        env = {'PATH': bindir, 'HOME': d, 'TMPDIR': d, 'STUB_LOG': os.path.join(d, 'calls.log')}
+        r = subprocess.run(['bash', os.path.join(d, 'infra', 'scripts', 'verify.sh'), 'task', '--',
+                            'backend/bin/api/tests/health.rs'],
+                           capture_output=True, text=True, env=env, cwd=d, timeout=60)
+        assert r.returncode == 0 and 'PASS cargo test -p api (' in r.stdout, r.stdout + r.stderr
+        assert 'PASS arch:check (' in r.stdout, 'K1 always runs the architecture gates (P4.11): ' + r.stdout
+        calls = open(os.path.join(d, 'calls.log')).read()
+        assert 'cargo test --manifest-path backend/Cargo.toml -p api' in calls, calls
+
+
+def test_task_mode_runs_the_shell_package_tests():
+    # P6.08: K1 for a shell path (apps/shell-electron/…) runs that package's own test script, not the client's.
+    with tempfile.TemporaryDirectory() as d:
+        bindir = make_repo(d)
+        os.makedirs(os.path.join(d, 'apps', 'shell-electron'))
+        open(os.path.join(d, 'apps', 'shell-electron', 'package.json'), 'w').write('{"scripts": {"test": "x"}}')
+        env = {'PATH': bindir, 'HOME': d, 'TMPDIR': d, 'STUB_LOG': os.path.join(d, 'calls.log')}
+        cmd = ['bash', os.path.join(d, 'infra', 'scripts', 'verify.sh'), 'task', '--']
+        r = subprocess.run(cmd + ['apps/shell-electron/tests/ipc.test.cjs'],
+                           capture_output=True, text=True, env=env, cwd=d, timeout=60)
+        assert r.returncode == 0 and 'PASS shell test shell-electron (' in r.stdout, r.stdout + r.stderr
+        calls = open(os.path.join(d, 'calls.log')).read()
+        assert 'pnpm --filter shell-electron run test' in calls and 'pnpm --filter client' not in calls, calls
+        r = subprocess.run(cmd + ['apps/shell-capacitor/x.ts'], capture_output=True, text=True, env=env, cwd=d, timeout=60)
+        assert r.returncode == 1 and 'FAIL shell test shell-capacitor' in r.stdout, r.stdout
+
+
+def main():
+    test_all_green()
+    test_task_mode_runs_the_bin_crate_tests()
+    test_task_mode_runs_the_shell_package_tests()
+    test_planted_lint_error_fails_batch()
+    test_each_step_can_fail_the_batch()
+    test_rust_and_client_lanes_run_in_parallel()
+    test_time_budget_overrun_is_reported()
+    test_batch_runs_only_the_named_lanes()
+    test_missing_tool_is_fail_not_skip()
+    print('verify.sh batch testleri geçti')
+
+
+if __name__ == '__main__':
+    main()

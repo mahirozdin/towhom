@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! The REST route table (P5.04, I-09): every operation of `contracts/openapi.yaml` declares its
+//! authorization here. There is no "unchecked" entry — an operation is either public (no token, no tenant
+//! data) or names the permission [`tenancy::authz::authorize`] checks before the handler runs. The
+//! cross-tenant harness (`tests/authorization.rs`) fails when a contract operation is missing from this table.
+//!
+//! P5.13: the declared permission is the one the handler's service method passes to `authorize`
+//! (`service::Service`); mailbox endpoints additionally check a live grant on the account. `WS /v1/live` is not
+//! an OpenAPI operation, so its declaration is [`LIVE`], run through the same harness.
+//!
+//! P8.04: connecting an account needs `MailboxModify` (the caller gets a `manage` grant on what they connect);
+//! disconnecting additionally needs a live `manage` grant on the account and a recent authentication (step-up).
+
+use tenancy::authz::{Access, Declared, Permission};
+
+/// Declared authorization of every REST operation, by `operationId`.
+pub const ROUTES: &[Declared] = &[
+    Declared {
+        id: "getHealth",
+        access: Access::Public,
+    },
+    Declared {
+        id: "getCapabilities",
+        access: Access::Public,
+    },
+    Declared {
+        id: "getMe",
+        access: Access::Member(Permission::OrganizationRead),
+    },
+    Declared {
+        id: "connectAccount",
+        access: Access::Member(Permission::MailboxModify),
+    },
+    Declared {
+        id: "disconnectAccount",
+        access: Access::Member(Permission::MailboxModify),
+    },
+    Declared {
+        id: "getAccountSnapshot",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "getAccountChanges",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "createAction",
+        access: Access::Member(Permission::MailboxModify),
+    },
+    Declared {
+        id: "getOperation",
+        access: Access::Member(Permission::MailboxRead),
+    },
+];
+
+/// `WS /v1/live` (invalidations with reconnect cursor; frames in docs/architecture/sync.md#live-channel).
+pub const LIVE: Declared = Declared {
+    id: "liveChannel",
+    access: Access::Member(Permission::MailboxRead),
+};

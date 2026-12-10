@@ -1,0 +1,23 @@
+{
+  "schema": "towhom-model-artifact/1",
+  "id": "gliner25-multi-decide",
+  "model_version": "gliner25-multi-decide@36e46e4c94b7",
+  "status": "interim_candidate",
+  "status_note": "Not selected. ADR-0008 primary candidate, pinned so the serving path (P9.03-P9.05) is built and measured against a real artifact; selection waits for the G-06 verdict (P2.08, pending M15). Zero-shot quality is below every [TARGET] (P2.06).",
+  "source": {
+    "kind": "huggingface",
+    "repo": "fastino/GLiNER2.5-multi-Decide",
+    "revision": "36e46e4c94b7307e8bd59b23b6dfa36519a23269"
+  },
+  "license": { "spdx": "Apache-2.0", "record": "LICENSE.md" },
+  "card": "MODEL_CARD.md",
+  "datasheet": "DATASHEET.md",
+  "tokenizer": { "file": "tokenizer.json", "class": "DebertaV2Tokenizer" },
+  "files": [
+    { "path": "model.safetensors", "role": "weights", "size": 1149461028, "sha256": "9efe0f88c99f2aa794452e9559dc60e98d60d9fa2bf1b60cf2710411b6da5b4e" },
+    { "path": "tokenizer.json", "role": "tokenizer", "size": 16035853, "sha256": "c62446df87ae18ec98b133f8f84fc449a07cc89bbf8ef192a4cb5f9c53777a7a" },
+    { "path": "tokenizer_config.json", "role": "tokenizer_config", "size": 646, "sha256": "fd4a31dc2f1f17e31638c5f0e783b81cdb2fbe6bddd116a8d9e5d50d78148cf1" },
+    { "path": "config.json", "role": "config", "size": 4106, "sha256": "aa29cd584316b61b0bfed94d03ee1cfdaf28b46a37686293742929c49b8bd2f7" },
+    { "path": "encoder_config/config.json", "role": "config", "size": 858, "sha256": "d0ebbcb8b458e285a39e12cc315cbaf3d1c6f631e7281e6b22dd5b4071183f83" }
+  ]
+}

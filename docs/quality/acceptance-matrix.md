@@ -1,7 +1,12 @@
 # End-to-end acceptance matrix
 
-> Last updated: 2026-12-03 — P0.02
+> Last updated: 2026-12-10 — P11.10
 > Source: blueprint §17.2 · Owner of: the E01…E20 end-to-end acceptance scenarios and their pass conditions
+
+Early coverage so far: E04's restart-and-reconcile part runs in `verify:smoke` on web and Electron since P6.10
+([sync.md](../architecture/sync.md#client-outbox-p605)). E19's client part (100k-message list, open, search, scroll
+frame on Chromium, Firefox, WebKit and Electron, with a regression gate) runs in `verify:smoke` since P11.10 on the
+development host, not yet on reference devices ([client performance benches](../benchmarks/client-perf.md)).
 
 Passing E01–E20, or explicitly approved exceptions, is the exit gate of the Hardening + beta phase
 (blueprint P7); see the [implementation plan](../reference/implementation-plan.md). Test layers:

@@ -1,6 +1,6 @@
 # Testing strategy
 
-> Last updated: 2026-12-03 — P0.02
+> Last updated: 2026-12-09 — P11.05
 > Source: blueprint §17.1 · Owner of: the test pyramid, test suites and fixtures every part of ToWhom must have
 
 End-to-end acceptance scenarios E01…E20 live in the [acceptance matrix](acceptance-matrix.md). Shared suites
@@ -21,6 +21,62 @@ live under `tests/` (`fixtures/`, `provider-contracts/`, `e2e/`, `security/`, `l
 Fresh and upgrade migrations, transactional outbox consistency, concurrent credit reservations, RLS
 cross-tenant negative tests (I-09), restore with purge of deleted users.
 
+Migration harness (P5.02, `storage` feature `harness`, [`harness.rs`](../../backend/crates/storage/src/harness.rs);
+test [`tests/migrations.rs`](../../backend/crates/storage/tests/migrations.rs), part of `cargo test`):
+
+- **fresh** — all of `backend/migrations/` on an empty database, then the [row-convention lint](../architecture/data-model.md#row-conventions);
+- **upgrade** — one version at a time with the seed `backend/crates/storage/tests/seeds/<version>_<name>.sql`
+  (synthetic inserts only) after each; every table must hold seeded rows, no migration may lose rows, and the end
+  schema must equal the fresh one;
+- **down** — every migration has a down file; undoing one version restores exactly the previous schema
+  (catalog snapshot of the `public` schema), down to empty, and re-applying gives the fresh schema again.
+
+- **tenant lint** (P5.03) — a table with `organization_id` has forced RLS with a policy, and foreign keys between
+  tenant-owned tables include `organization_id`.
+- **role lint** (P5.05) — only `towhom_vault` reaches `provider_secrets`, the vault role nothing else, neither role
+  bypasses RLS; `*_enc` / `*_hash` columns are `bytea`. The snapshot includes non-owner grants.
+- **append-only lint** (P5.06) — `audit_events`, `credit_ledger`, `consent_records` carry the `towhom_append_only`
+  trigger and `towhom_app` holds no UPDATE/DELETE/TRUNCATE on them.
+
+RLS cross-tenant negatives (P5.03, I-09, [`tenancy/tests/rls.rs`](../../backend/crates/tenancy/tests/rls.rs)): two
+tenants and a personal organization; through `tenancy::scoped` as a role without `BYPASSRLS`, a tenant reads,
+updates, deletes, moves into or creates no row of the other tenant in any tenancy table and sees only its own
+members in `users`; no scope sees nothing; the check is shown red by disabling RLS on one table. Composite foreign
+keys refuse cross-tenant references even as superuser; a personal organization takes exactly one member (owner).
+
+Authorization harness (P5.04, I-09, `tenancy` feature `harness`, [`harness.rs`](../../backend/crates/tenancy/src/harness.rs);
+tests [`tenancy/tests/authz.rs`](../../backend/crates/tenancy/tests/authz.rs), `server-api/tests/authorization.rs`,
+`agent-api/tests/authorization.rs`): a seeded fixture (two companies, a personal organization; owner, admin, member,
+a member of both, invited, removed, outsider, unknown user) behind a pool without `BYPASSRLS`. For every permission
+and every declared member route/tool the production check must allow exactly the roles of the
+[role map](../architecture/data-model.md#authorization), refuse other active members with 403 and everyone else,
+in every other or unknown organization, with the same 404, and the allowed transaction must see only its own
+tenant. Shown red with an authorizer that skips the membership check, one that ignores the role map, one that
+drops the tenant scope, and a contract operation or MCP tool without a declared authorization.
+
+Mailbox metadata (P5.05, I-06/I-09/I-10, [`tenancy/tests/mailbox.rs`](../../backend/crates/tenancy/tests/mailbox.rs)):
+two tenants with a full mailbox fixture written through real field encryption. Through the production roles
+`towhom_app` / `towhom_vault` and `tenancy::scoped`, no tenant reaches the other's rows in any mailbox table; the
+application role is denied `provider_secrets` and the vault role every other table (red once with cross grants,
+caught by the probe and the role lint); composite keys refuse rows that cross an account or tenant; plaintext in an
+`*_enc` column and short hashes are refused; stored PII decrypts only with the owning tenant's keys and is found by
+keyed hash across a rotation; no body-like column exists (red once with planted columns); deleting an account
+removes its secret and every metadata row. Field-encryption unit tests: `storage/tests/field.rs` (context binding,
+tampering, truncation, unknown version, rotation, tenant-scoped normalized hashes, redacted `Debug`).
+
+Remaining schema (P5.06, I-06/I-08/I-09, [`tenancy/tests/schema.rs`](../../backend/crates/tenancy/tests/schema.rs)):
+two tenants with a row in every `tenancy::SCHEMA_TABLES` table; as `towhom_app` no tenant reads, updates, deletes,
+moves or inserts (a copy of) the other's rows, no scope sees nothing (red once with RLS disabled on one table, also
+caught by the tenant lint); composite keys refuse cross-tenant and cross-account rows and checks refuse inconsistent
+ones; the append-only tables reject updates even by the owner and the application cannot update or delete them (red
+once through the append-only lint); the §9.4 index plan exists and there is no `tsvector`; no body-like column (red
+once); disconnecting an account removes every account-scoped row and nothing of the other tenant.
+
+Each check is shown red on a deliberately broken synthetic migration set in the same test. PostgreSQL comes from
+`TOWHOM_TEST_DATABASE_URL` (a role allowed to `CREATE DATABASE`) or else a throwaway loopback `postgres:18.6`
+container (`docker run --rm`, label `t3.project=towhom`, removed when the test ends); with neither the test fails,
+never passes silently. Every test gets its own new database.
+
 <sub>Blueprint §17.1</sub>
 
 ## Provider contract tests
@@ -32,6 +88,52 @@ cross-tenant negative tests (I-09), restore with purge of deleted users.
 - Cases: UIDVALIDITY change, QRESYNC and legacy servers, IDLE disconnects, Gmail labels and All Mail,
   `cannotCalculateChanges`, ambiguous SMTP `DATA`, throttling, admin-disabled IMAP/SMTP.
 - Tests never send unsolicited mail.
+- **IMAP part (P7.05):** [`backend/crates/provider-imap/tests/stalwart_contract.rs`](../../backend/crates/provider-imap/tests/stalwart_contract.rs)
+  starts a throwaway `stalwartlabs/stalwart:v1.2.4` container on loopback (random host ports, label
+  `t3.project=towhom`, removed on drop), provisions it through Stalwart's registry API with a synthetic account,
+  a STARTTLS listener and a certificate generated for the run, and checks IMAPS + STARTTLS, CAPABILITY,
+  special-use LIST, `APPENDUID` = fetched keys and the UIDVALIDITY epoch after DELETE + CREATE, wrong password,
+  untrusted certificate, no plaintext fallback and egress denial (≈ 10 s). Cargo integration tests live in their
+  crate, so this suite runs with `cargo test -p provider-imap` (K1 for the crate, K2 workspace) instead of a
+  root `tests/provider-contracts/` runner. It needs Docker and fails without it — never a silent pass.
+- **Delta and IDLE (P7.06):** the second Stalwart case (`stalwart_delta_idle_remap`) checks that QRESYNC,
+  CONDSTORE and the full compare report the same tombstone and changes after another session's flag change,
+  expunge and append, that a bounded IDLE wakes on another session's APPEND, and the UIDVALIDITY re-map after
+  DELETE + CREATE. IDLE disconnects are covered by the scripted `tests/delta_idle.rs` (drop, `BYE`, reconnect
+  with backoff, resync from the committed cursor).
+- **Mutations and search (P7.07):** the third Stalwart case (`stalwart_mutations_search`) checks desired-state
+  flags, `UID SEARCH` (flags, an RFC 2047 UTF-8 subject via `CHARSET UTF-8`, a value carrying `" OR ALL` that
+  matches nothing), `UID MOVE` whose `COPYUID` mapping equals the destination's keys, a permanent delete that
+  leaves another client's `\Deleted` message in place (no global `EXPUNGE`) and archive to the chosen folder.
+  Text criteria are polled: Stalwart indexes new mail asynchronously. Paths Stalwart cannot show (no MOVE, no
+  UIDPLUS, Gmail) are in the scripted `tests/mutations.rs`.
+- **IMAP fuzz smoke (P7.07):** `cargo test -p provider-imap --lib fuzz_smoke` runs a deterministic mutation
+  run (fixed xorshift seeds, 2,000 cases per target, 1 s per-case bound) over the server-input path: framing
+  (`Wire::read_response`, frame never over `max_response`), the response grammar (literals, `COPYUID`,
+  `APPENDUID`, `SEARCH`/`ESEARCH`, `VANISHED`, `LIST`, `FETCH`, 5,000-deep lists), UID sets (round-trip,
+  bounded `highest`) and the `COPYUID` expansion (never more UIDs than the command named); plus the command
+  side (any user string reads back byte-for-byte and never ends the command line early). It found and now
+  guards an oversized line accepted when its CRLF arrived in the same read.
+- **SMTP submission (P7.08):** the fourth Stalwart case (`stalwart_smtp_submission`, listeners 587 STARTTLS and
+  465 implicit TLS, a second synthetic account) checks extensions re-read over TLS, a wrong password →
+  `unauthorized`, one submission with a UTF-8 subject, a dot-stuffed line and a `Bcc` field delivered once to
+  the `To` and once to the envelope-only blind recipient (found by the stable Message-ID with a header fetch),
+  no Sent copy from Stalwart → exactly-once `append_sent_copy` (the second call does nothing) → reconcile finds
+  it. The lost final reply cannot be injected inside TLS on Stalwart; it is covered by the scripted
+  `tests/smtp_submission.rs` (connection closed or silent after the marker → `ambiguous_submission`, the server
+  holds the whole message, the session sends nothing more) and the failing-stream unit test of the DATA
+  boundary; the real-server behaviour behind it is the G-05 spike finding.
+- **JMAP part (P8.01):** [`backend/crates/provider-jmap/tests/stalwart_contract.rs`](../../backend/crates/provider-jmap/tests/stalwart_contract.rs)
+  runs the same image with its HTTPS listener published on port 443 of a random `127.x.y.z` address, so the
+  session's own URLs resolve there through the test resolver and the SSRF guard. It checks well-known discovery
+  (same-origin `307`), core limits and capability mapping, mailbox roles, upload + `Email/import`,
+  `Email/query` newest first, metadata `Email/get`, `Email/changes` paged with `maxChanges: 1`, a streamed blob
+  download equal to the upload (and its byte bound), `ifInState` (current applies, stale → `stateMismatch` with
+  nothing applied), snapshot on a never-issued and a malformed state for Email/Mailbox/Thread, an EventSource
+  `StateChange` after a write whose state is a valid `sinceState`, a wrong password and egress denial (≈ 25 s).
+  The scripted `tests/scripted.rs` covers what Stalwart cannot show: cross-origin/downgrade/endless redirects,
+  `http` and metadata/private discovered URLs, batching by `maxObjectsInGet`/`maxCallsInRequest`, the `limit`
+  error, `429` + `Retry-After`, deadlines, `maxConcurrentRequests`, size bounds and split/CRLF EventSource frames.
 
 <sub>Blueprint §17.1</sub>
 
@@ -41,6 +143,20 @@ Random operation sequences must converge (provider state = backend metadata = cl
 out-of-order and lost events; network loss after a side effect; worker crash between commit and ack; stale
 cursor; expired lease; two-device conflicts; revoke and downgrade. Assert no silent loss and no automatic
 duplicate send.
+
+Wired (P8.11): `backend/crates/provider-sync/tests/chaos.rs` (`cargo test -p provider-sync --test chaos`, PostgreSQL)
+runs seeded random histories (6 seeds by default, `TOWHOM_CHAOS_SEEDS=<n>` for more) against `PgSyncStore`,
+`PgSendStore`, the lease functions and the `change_log` feed: new mail, expunges, flag/trash actions with a lost
+reply after the side effect and a second device disagreeing, provider cursor invalidation, scripted provider
+failures, push hints lost/duplicated (`HintGate`), sync runs and submissions cancelled at random points, stalled
+workers whose lease expires and is taken over (the zombie must be fenced), credential revocation and reconnect,
+two clients that lose wake-ups, crash before their local commit and get old pages again. Once quiet it asserts
+provider = backend = both client projections, forward-only revisions, no content in the feed, and for sends: no
+second submission of a possibly delivered send, `accepted` ⇒ delivered, cancelled ⇒ not delivered, revoked
+scheduled sends cancelled. Red once each (mutations, reverted): fence ignored → zombie commit; ambiguous submission
+retried → duplicate send; snapshot sweep off → backend ≠ provider. The client projection follows the documented
+client rules; the TypeScript implementation of them is tested in `apps/client/tests/sync-engine.test.ts`.
+Downgrade/disconnect, two-device draft conflicts and load variants stay with TODO P17.
 
 <sub>Blueprint §17.1</sub>
 
@@ -62,6 +178,28 @@ duplicate send.
 
 Golden corpus of real newsletters and transactional mail with visual regression; sanitizer fuzzing; sandbox
 escape tests.
+
+Client pass today (P6.07, `apps/client/tests/reader.test.tsx`, jsdom): the 31 G-03 escape probes through the client
+sanitizer (no script, handler, forbidden tag, fetching CSS or remote resource left), the remote/`cid:`/link policy,
+size and depth bounds, text/plain escaping, the frame's sandbox/CSP/referrer attributes, link opening, and a seeded
+500-case fuzz smoke with a 2 s per-case bound. The fuzz "size" family (64–320 KB nested input) is not run under
+jsdom (its parser takes minutes there); it ran in the engines in G-03.
+
+Reader corpus gate (P11.05, in `verify:smoke`, [tests/html-corpus/](../../tests/html-corpus/README.md)): the real
+`ReaderFrame` in Chromium, Firefox and WebKit (`apps/client/e2e/html-corpus.spec.ts`) and in the Electron shell
+(`html-corpus-electron.spec.ts`, its `app://` test build). Per surface: 13 golden-corpus messages render as counted by
+hand (mode, blocked remote references incl. server placeholders, `cid:` images, links, tags, RTL, text), request nothing
+from the run's beacon server, run nothing, and match their golden screenshot for that surface (zero differing pixels);
+the 31 escape probes through the reader run no script, reach no beacon and navigate nothing (a clicked web link may only
+reach the host's system-browser path); the same probes unprotected on a plain page of the same engine fire the
+control-required set. Red once each: sandbox with `allow-scripts` → 14/15 failed; frame font 14 → 15 px → every
+screenshot failed; remote resources kept unblocked → the newsletter count failed. WebKit still runs no host click
+handler inside the script-less frame (G-03 finding), so clicked links open nothing there; the probe check allows it
+and the open path stays with MV-01.
+
+Server pass today (P7.02, `cargo test -p mime`): escape probes, placeholder/pixel/link/CSS policy, text extraction,
+bounds and time-bounded pathological inputs, plus property tests whose output is re-parsed with html5ever and
+checked against the policy ([providers](../architecture/providers.md#server-html-pass-and-text-extraction)).
 
 <sub>Blueprint §17.1</sub>
 
@@ -85,6 +223,19 @@ regression suite on every model or preprocessing change, calibration checks.
 
 SAST, dependency and secret scanning, tenant and agent scope tests, SSRF/rebinding, webhook replay,
 credential-vault access tests (I-10), log and backup leak scans (I-06), penetration test before GA.
+
+Product login (P5.07, `cargo test -p auth`): [`auth/tests/oidc.rs`](../../backend/crates/auth/tests/oidc.rs)
+(no database) — RFC 7636 PKCE vector; CSRF (missing, forged, another login's or stale `state`); RFC 9207 mix-up;
+ID-token substitution (issuer, audience, `azp`, nonce of another login, expiry, `nbf`/`iat`, subject) and forgery
+(attacker key under the provider's `kid`, `alg: none`, HS256, algorithm confusion, unknown `kid`, `crit`, edited
+claims, encryption key); step-up freshness and identity. [`auth/tests/sessions.rs`](../../backend/crates/auth/tests/sessions.rs)
+(PostgreSQL like the database tests) — exact redirect URIs; first sign-in provisions user + personal organization
+once; code bound to PKCE and redirect URI, burned on a wrong verifier, reuse revokes the session; 10-minute access
+tokens; refresh rotation kills the old pair, reuse (also a concurrent double refresh) revokes the session; session
+lifetime caps refresh; step-up required/completed, refused for another identity or issuer; revocation per
+session, device and all-but-current, never across users; suspended users lose access; no plaintext secret in any
+row; RLS shows only the acting user's rows and `towhom_app` cannot change codes/tokens directly. Shown red once
+with the `state`, `nonce` and audience checks removed and with refresh-reuse revocation removed.
 
 <sub>Blueprint §17.1</sub>
 

@@ -1,0 +1,82 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Local drafts and the offline pending send (P6.07, blueprint §8.4/§8.5, docs/architecture/sync.md). A plain-text
+// draft lives sealed in `local_drafts`; pressing Send (a human action, I-08) marks it `pending_send` with one stable
+// send key (the idempotency key of the later send request), whether or not the device is online. Nothing here talks
+// to the network: the dispatch to `/v1/drafts` + send is P8.09 (send state machine, operation_dedupe).
+
+export type DraftStatus = 'draft' | 'pending_send';
+
+export interface DraftInput {
+  /** Stable draft ID (UUID); the composer keeps it across saves. */
+  draftId: string;
+  accountId: string;
+  to: string[];
+  cc: string[];
+  subject: string;
+  /** Plain text body. */
+  body: string;
+}
+
+export interface LocalDraft extends DraftInput {
+  status: DraftStatus;
+  /** Idempotency key of the send; set once when the draft is queued and never changed by a repeat. */
+  sendKey: string | null;
+  queuedAt: string | null;
+  updatedAt: string;
+}
+
+export type DraftProblem = 'no_recipient' | 'bad_address' | 'too_many_recipients' | 'too_large' | 'not_editable' | 'unknown_draft';
+
+export class DraftError extends Error {
+  constructor(readonly problem: DraftProblem, readonly detail?: string) {
+    super(`draft: ${problem}`);
+    this.name = 'DraftError';
+  }
+}
+
+export const MAX_RECIPIENTS = 100;
+/** Plain-text body limit for a local draft (UTF-8 bytes); attachments are P12.01. */
+export const MAX_DRAFT_BYTES = 1024 * 1024;
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+// One address, no display name: local part and domain, no whitespace, angle brackets, commas or control characters.
+// Internationalized local parts and domains (ş, ı, 東京) are allowed; the provider enforces its own limits.
+// eslint-disable-next-line no-control-regex
+const ADDRESS = /^[^\s<>()[\]\\,;:"@\u0000-\u001f\u007f]+@[^\s<>()[\]\\,;:"@\u0000-\u001f\u007f.]+(\.[^\s<>()[\]\\,;:"@\u0000-\u001f\u007f.]+)+$/u;
+
+/** Splits a recipients field ("a@x.org, b@y.org; c@z.org") into trimmed, de-duplicated addresses (case-insensitive). */
+export function parseRecipients(field: string): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of field.split(/[,;\n]/)) {
+    const a = raw.trim();
+    if (!a) continue;
+    const key = a.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(a);
+  }
+  return out;
+}
+
+export function isAddress(a: string): boolean {
+  return a.length <= 320 && ADDRESS.test(a);
+}
+
+/** Normalizes and checks a draft for saving: addresses well-formed, bounded size. Recipients may still be empty. */
+export function checkDraft(d: DraftInput): DraftInput {
+  if (!UUID.test(d.draftId)) throw new DraftError('unknown_draft', 'draftId must be a UUID');
+  const to = parseRecipients(d.to.join(','));
+  const cc = parseRecipients(d.cc.join(',')).filter((a) => !to.some((t) => t.toLowerCase() === a.toLowerCase()));
+  if (to.length + cc.length > MAX_RECIPIENTS) throw new DraftError('too_many_recipients');
+  const bad = [...to, ...cc].find((a) => !isAddress(a));
+  if (bad !== undefined) throw new DraftError('bad_address', bad);
+  const subject = d.subject.replace(/[\r\n]+/g, ' ');
+  if (new TextEncoder().encode(subject + d.body).length > MAX_DRAFT_BYTES) throw new DraftError('too_large');
+  return { draftId: d.draftId, accountId: d.accountId, to, cc, subject, body: d.body };
+}
+
+/** A draft can be queued only with at least one recipient. */
+export function checkSendable(d: DraftInput): void {
+  if (d.to.length + d.cc.length === 0) throw new DraftError('no_recipient');
+}

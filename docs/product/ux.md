@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-03 — P0.02
+> Last updated: 2026-12-09 — P11.09
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -16,11 +16,20 @@ How the single component tree is built and shipped to six surfaces: [client arch
 
 Every user-facing string is localized in English and Turkish (I-14; [market and language](vision-and-scope.md#market-and-language)).
 
+**Tokens in code (P4.09):** [`apps/client/src/design/`](../../apps/client/src/design/tokens.ts) is the single source: four palettes
+(light/dark × standard/more contrast; text roles reach WCAG AA 4.5:1, AAA 7:1 in more contrast, focus ring and accent 3:1),
+one accent hue (informational state reuses it), success/warning/danger, a rem type scale multiplied by a user text scale
+(0.85–2), compact/comfortable density, 8-point spacing, a 48 px coarse-pointer touch target, 100/150/200 ms motion
+collapsing to 0 under reduced motion, and opaque surfaces without blur under reduced transparency. `buildStylesheet()`
+emits CSS custom properties where OS preferences apply until `applyAppearance()` writes an explicit `data-*` override;
+`resolveAppearance()` gives the same values to code that cannot read CSS. The contrast rules and the stylesheet are
+locked by `apps/client/tests/design-tokens.test.ts` (with snapshots).
+
 <sub>Blueprint §3.1</sub>
 
 ## Onboarding flow
 
-1. **Sign-in screen with server address (top right).** Empty = official cloud. If the user enters an address: HTTPS required, certificate validated, capability/version handshake (`GET /v1/capabilities`), instance identity shown. The address is cached locally and reused until changed. ([custom server address](../self-hosting/deployment.md); [REST](../api/rest.md))
+1. **Sign-in screen with server address (top right).** Empty = official cloud. If the user enters an address: HTTPS required, certificate validated, capability/version handshake (`GET /v1/capabilities`), instance identity shown. The address is cached locally and reused until changed. ([custom server address](../self-hosting/deployment.md); [REST](../api/rest.md)) Implemented in P6.06 (no password field; refusals: not HTTPS, invalid, credentials/query in the address, unreachable or bad certificate, not a ToWhom server, incompatible API version) — [client → sign-in](../architecture/client.md#client-rules).
 2. **Create account / sign in** on that backend (OIDC or the backend's built-in auth; passkeys evaluated). There is no accountless or serverless mode. (I-12)
 3. **Connect a mailbox:** pick a provider preset or "Other (IMAP/JMAP)". Guided credential flow per preset ([provider authentication](../architecture/providers.md)), plain-language explanation of what the backend stores and what it does not. (I-06, I-10)
 4. **First usable inbox:** newest page loads without blocking; metadata and classification results stream in; progress of history coverage visible; offline cache scope and notification permission asked in context.
@@ -50,6 +59,117 @@ Every user-facing string is localized in English and Turkish (I-14; [market and 
 | UX-15 | Developer settings | Tokens and scopes, MCP connection instructions, webhook secret rotation, delivery log, revoke |
 | UX-16 | Approval queue | Pending agent or automation actions that need the user's confirmation (send, new recipient, destructive change) with exact content preview |
 
+**UX-01 in code (P11.01):** `apps/client/src/features/mail/ImportantInbox.tsx` over the local-store views in
+`apps/client/src/store/importance.ts` ([client](../architecture/client.md#client-rules)). Important lists `important` mail
+of every active mailbox (all but `disabled`) found in a provider inbox, newest first, each row with its mailbox; the
+account filter narrows to one mailbox; "Needs review" holds `needs_review`, `pending` and not-yet-classified inbox mail,
+each marked; the Important tab counts unread Important mail and the review tab its size; every row has "Why important?"
+(reason codes in plain EN/TR words, unknown codes as "another signal", always with the caveat that they are signals,
+not certainties). Results reach the client store through the sync contract of TODO P10.10.
+
+**UX-02 and the layouts in code (P11.02):** `apps/client/src/features/mail/MailWorkspace.tsx` with the sidebar
+`MailboxTree.tsx` ([client](../architecture/client.md#client-rules)). The tree keeps **Views** (Important, Needs review,
+All Inbox: computed by ToWhom, each marked "View", with the note that they never change mail at the provider) apart
+from **Mailboxes**: one section per active mailbox under its label and connection state, listing the provider's folders
+with the provider's own names (system roles first: inbox, starred, important, drafts, sent, archive, all mail, spam,
+trash; then the rest by name), each a "Provider folder" — a Gmail folder called "Important" stays a folder. All Inbox =
+every provider-inbox message of the active mailboxes, any decision; a folder lists what the provider holds there, and
+folder unread/total counts follow pending (optimistic) actions. The list header names the kind of list and, for a folder,
+its mailbox. Layout by width: ≥ 1024 px three panes with a collapsible sidebar, 640–1023 px two adaptive panes (sidebar +
+list while choosing, list + reader otherwise), < 640 px a one-pane stack with Back buttons and focus moved to the
+incoming pane. Styles (`src/design/layout.ts`) use only tokens and logical properties, so dark, compact and RTL need no
+extra rules; Chromium visual baselines cover light, dark, compact, RTL, two and one pane (`apps/client/e2e/workspace.spec.ts`).
+Pane resizing by drag is not built yet.
+
+**UX-03 in code (P11.03):** `apps/client/src/features/mail/MessageReader.tsx`. **Thread view:** the messages of the
+opened message's thread in the same account (never across accounts), oldest first; the opened one expanded, the others
+collapsed (sender, time, snippet) until clicked. **Real sender and Reply-To** (`src/reader/sender.ts`): the actual
+address always shows next to the display name; a display name showing another address gets a notice, and Reply-To
+shows whenever replies would not go to the sender. **Quoted history** (`src/reader/quotes.ts`, same markers as the
+server segmentation) is collapsed behind "Show quoted text" and opens in its own sandboxed frame. **Headers** show as
+bounded text and the **source** escaped in the sandboxed frame; both report when this copy has none (the local cache
+keeps body text only). Body, headers and source arrive with the backend body stream (TODO P8.15); the message's
+attachments are listed from its metadata as in UX-11 (P11.08), inline parts excluded.
+
+**Mail actions in code (P11.06):** the workspace action bar acts on the open message or a selection: Archive, Delete
+(moves to the provider's Trash), Star / Remove star, Mark as read / unread, Move to a folder of the same mailbox. The
+list shows the result at once (≤ 50 ms in the e2e gate), the store commits it as desired-state outbox actions and a
+notice says what changed, with **Undo**: an action not yet sent is cancelled; one already sent is reversed by new
+actions back to the previous state (read/star value, previous inbox folder). A selection across mailboxes becomes one
+action per mailbox and at most 100 messages per action; messages that cannot change (removed by sync meanwhile, a
+folder of another mailbox) are counted in the notice ("Archived: 2 of 3 messages. 1 could not be changed: …").
+**Mark-read preference** "When I open a message": mark it as read (default), after 3 seconds, or leave it unread.
+Rolled-back actions after the backend answered surface with the pending-operations view of UX-13 (P11.09).
+
+**Search in code (P11.07, UX-05):** a search form over the list (free text plus Filters: From, To, Subject, From date /
+Until date as whole local days with the end day included, Has attachment, Unread only, Mailbox, Folder of that mailbox).
+Results are newest first; every term must match; Turkish casing and diacritics fold (ışık = IŞIK = isik, çağrı = cagri)
+and CJK words are found inside unsegmented runs (ADR-0002 tokenizer). Disabled mailboxes are never searched. **Local
+first:** the device's results show at once under a **coverage line** ("2 found on this device, in 2 mailboxes with 5
+messages. Full text is on this device for 2 of 5 messages."; mailboxes still syncing are named; a capped result says
+so). Only for mailboxes the device cannot answer in full (syncing, envelopes missing for a text filter, bodies missing
+for free text) the server-side provider search is asked; what it adds is listed after the local results and marked
+"From the server", never twice; the line then says how many it added and whether the search is complete, or that the
+server search is unavailable / failed and the results are this device's only. Filters on metadata alone (dates, unread,
+attachment) never need the server. A search with no term and no narrowing filter, an end date before the start date
+or an invalid date is explained and not run. The backend endpoint is not built yet (TODO P8.21): until then the line
+says server search is not available.
+
+**Attachments and contacts in code (P11.08, UX-11):** `AttachmentExplorer.tsx`, `ContactsExplorer.tsx` and the
+reader's attachment list (`Attachments.tsx`) ([client](../architecture/client.md#client-rules)). The **attachment
+explorer** lists every file of the mail on this device (never inline parts, never a disabled mailbox), newest message
+first, each with its kind and size and the message it came with (sender, subject, date, mailbox), with **Open
+message**; it searches words of the file name with the search folding (Kasım = KASIM = kasim, CJK inside names), and
+narrows by kind (image, PDF, document, spreadsheet, presentation, text, archive, audio, video, calendar, program,
+other) and mailbox; a note says files are listed from the mail on this device and are not copied to the server. File
+names are cleaned before they are shown or saved (no directories, control, bidi-override or zero-width characters).
+**Preview** exists only for raster images (PNG, JPEG, GIF, WebP) and plain text, only on click; the bytes come through
+the backend and must really be what the name and type claim (a program named "photo.jpg" is refused with a reason) and
+stay within 10 MiB (image) / 1 MiB (text); they are shown in a sandboxed frame under the reader CSP, text as text.
+PDF, SVG, HTML, documents and archives cannot be previewed, only saved. **Programs** (executables, installers,
+scripts, macro-enabled Office files — by name or declared type, whatever else the name claims) are marked "Program"
+with a warning, have no preview and are saved only after a confirmation; **Save** hands the file to the platform as a
+download and the app never opens any file. **Contacts** lists everyone who sent or received mail on this device (one
+entry per address, case-insensitive; the last display name seen), most recent contact first with the message count,
+searchable by words of the name or address; a contact shows their messages newest first with the role they had (from
+them / to them / Cc / Bcc; "Show older" pages back) and the files they sent. Everything is read from the local
+store; the attachment bytes come with the backend stream (TODO P8.15): until then preview and save say the file is not
+available from the server. Search matches whole words, not prefixes. Not mounted in the app shell yet (P6.11).
+
+**Connection and sync health in code (P11.09, UX-13):** `SyncHealth.tsx` over the model in `syncHealth.ts`
+([client](../architecture/client.md#local-storage-and-offline)), shown over the mail list when the workspace gets
+`health`. A **status line** says, most urgent first: Offline (no response at all), The ToWhom server is not available
+(the backend answered 5xx / 429), Sign in again (401/403), A mail provider is having problems (the backend reports a
+mailbox `degraded`), Some changes need your attention (a rolled-back change, a mailbox that needs sign-in), Syncing…, or
+Up to date — with **Last synced** (the stalest active mailbox; "never on this device" until one run succeeded; kept in
+the store across restarts) and how many changes wait to be sent; a plain-words explanation says what still works and
+that nothing is lost. **Retry now** runs every mailbox's sync at once (a change still in its retry back-off goes with
+the next run). **Sync details:** each mailbox with its state and last sync; pending changes (waiting, will be retried,
+sent and waiting for the provider to confirm, messages waiting to be sent); each change that was **not made** with its
+reason (changed on the server meanwhile, not accepted after several tries, outcome unknown, refused), **Try again**
+(back in the queue with a new idempotency key) and **Dismiss**; **storage** (what offline mail uses, the quota the
+surface reports and, unless storage is persistent, "This device may clear the offline copy … downloads again"); and
+**Offline mail** per mailbox (Last 7 / 30 / 90 days, Last year, All mail). Narrowing first says how many messages
+(and how much) leave this device and that nothing changes on the server or at the provider; Cancel keeps everything.
+Older mail stays listed and searchable by its metadata and opens online; its body is not kept.
+
+**Remote content, links, unsubscribe in code (P11.04):** remote images stay blocked behind a notice until the user
+chooses **Load images**; each server placeholder is then fetched by index through the backend image proxy
+(`src/reader/remote.ts`; the client never sends or opens the remote URL), and only sniffed PNG/GIF/JPEG/WebP bytes
+up to 1 MiB enter the sandboxed frame as `data:` URLs (the frame CSP is unchanged). Links open only on click and only
+http(s)/mailto, through the platform's system-browser path. **One-click unsubscribe** (`src/reader/unsubscribe.ts`)
+is offered only for exactly one `List-Unsubscribe` with a safe HTTPS URI, exactly one
+`List-Unsubscribe-Post: List-Unsubscribe=One-Click` and a DKIM signature covering both; never for mail in a junk
+folder, flagged `phishing_suspected` or with a spoofed display name (a notice says why), and never before the
+account's folders are known. A confirm step names the target host; the backend makes the POST from the message ID
+alone. No mailto unsubscribe (it would send mail, I-08). The proxy and unsubscribe endpoints are TODO P8.20; until
+then both report "not available yet". P8.20 scope: contract + backend; the proxy fetches by message + placeholder index
+from the server pass's `remote_images` list (never a client URL) through the P7.04 egress guard, forwards no cookies,
+referrer, client IP or user agent, enforces size/time/type limits with sniffing and keeps no cache (I-06); the
+unsubscribe POST (`List-Unsubscribe=One-Click`) re-reads and re-checks the headers from the provider (DKIM through the
+provider's trusted `Authentication-Results`, never for junk/phishing-flagged mail), goes through the egress guard and
+is rate-limited and audited; SSRF and cross-tenant negative tests.
+
 Invariants behind specific rows: UX-10 never mutates the provider (I-07, [ADR-0019](../adr/0019-virtual-boxes-never-mutate-provider.md)); UX-11 keeps no attachment copies on the server (I-06); UX-16 is the human approval point of the draft-only MVP (I-08, [automation](../architecture/automation.md)). Box semantics behind UX-01, UX-02, UX-07, UX-08: [smart boxes](smart-boxes.md).
 
 <sub>Blueprint §3.3</sub>
@@ -59,6 +179,9 @@ Invariants behind specific rows: UX-10 never mutates the provider (I-07, [ADR-00
 ### Opening messages
 
 - Opening a message renders from local cache; mark-read follows user preference. If the body is not cached: skeleton, then fetch through the backend. Opening never waits for a full sync. (I-03)
+  Basic inbox, reader and plain composer: P6.07 ([client](../architecture/client.md#client-rules)); a body the
+  server cannot provide shows "not available" with a retry; a queued send says it stays on the device and is sent
+  once when the connection allows.
 
 ### Mail actions and undo
 
@@ -86,3 +209,8 @@ Invariants behind specific rows: UX-10 never mutates the provider (I-07, [ADR-00
 - Screener: allow/deny is a per-user sender decision stored as a user override ([user overrides](../architecture/decision-engine.md)); it never deletes mail and never changes provider folders (I-07, [ADR-0019](../adr/0019-virtual-boxes-never-mutate-provider.md)).
 
 <sub>Blueprint §3.4</sub>
+
+## Known gaps (P11 phase review)
+
+- Automatic mark-read on open (`MailWorkspace.tsx:269`, P11.12): the quiet `act(set_read, [open], quiet=true)` still runs `startTransition(() => setSelected(new Set()))`, so ticking 3 rows and then opening a fourth unread row clears the selection and hides the ActionBar. A quiet automatic action must not touch user-owned state; regression test required.
+- Search coverage (`apps/client/src/store/search.ts:167`, P11.13): a has-attachment-only or unread-only search has no text term, so `mailboxComplete` returns true for a live mailbox whose envelopes have not arrived (`indexed = 0`, `has_attachments` NULL); the UI reports a complete empty result and no server completion runs. The has-attachment filter needs `indexed === messages` like the text filters.

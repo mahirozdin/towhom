@@ -1,0 +1,28 @@
+{
+  "name": "shell-capacitor",
+  "version": "0.0.0",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "description": "ToWhom mobile shell (Capacitor, iOS + Android): configuration, packaging scripts and plugin wiring around the one client build (I-01).",
+  "engines": {
+    "node": "24.21.0"
+  },
+  "scripts": {
+    "native:android": "node scripts/native.cjs android",
+    "native:ios": "node scripts/native.cjs ios",
+    "build:android": "node scripts/native.cjs android --build",
+    "test": "node --test --test-concurrency=1 \"tests/*.test.cjs\""
+  },
+  "dependencies": {
+    "@capacitor/android": "9.1.1",
+    "@capacitor/app": "9.0.2",
+    "@capacitor/browser": "9.0.2",
+    "@capacitor/core": "9.1.1",
+    "@capacitor/ios": "9.1.1",
+    "@capacitor/push-notifications": "9.0.2",
+    "capacitor-secure-storage-plugin": "0.15.0"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "9.1.1"
+  }
+}

@@ -1,0 +1,1080 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# ToWhom REST API contract: the machine source of truth for paths, types and errors (I-16, ADR-0011).
+# Conventions: docs/api/rest.md (blueprint §13.2) · rules: .claude/rules/contracts.md.
+# Generated from this file (never hand-edit): apps/client/src/generated/api.ts and
+# backend/crates/server-api/src/generated.rs — regenerate with `npm run contracts:gen`,
+# check with `npm run contracts:check`.
+# Skeleton (P4.06): capabilities, health, the error shape, §13.2 headers and status map. P5.13: me, the sync
+# endpoints (account snapshot and changes), idempotent actions and operations. P8.04: connect and disconnect a
+# mailbox account (credential → vault, OAuth start; disconnect cascade behind step-up). Further endpoints of the map in
+# docs/api/rest.md are added here first, additively, by the task that builds them. `WS /v1/live` is not an
+# OpenAPI operation; its frames are specified in docs/architecture/sync.md#live-channel.
+# Generator subset (infra/scripts/openapi_gen.py): GET/POST/PUT/PATCH/DELETE operations with header, path and
+# query parameters by $ref, a required JSON request body by $ref and JSON responses by $ref; schemas of
+# object/string/integer/boolean/array/enum/$ref.
+openapi: 3.1.1
+info:
+  title: ToWhom API
+  version: 1.0.0
+  summary: One AI-native email client for all of your accounts; also the auditable gateway for AI agents.
+  license:
+    name: AGPL-3.0-only
+    identifier: AGPL-3.0-only
+servers:
+  - url: /
+    description: The ToWhom backend the client is signed in to (official cloud or a custom server address, I-12).
+security:
+  - bearer: []
+tags:
+  - name: meta
+    description: Instance identity, versions and liveness.
+  - name: profile
+    description: The signed-in user and their organizations.
+  - name: sync
+    description: Backend → client metadata sync (snapshot, change feed) and mailbox actions.
+  - name: accounts
+    description: Connecting and disconnecting mailbox accounts.
+paths:
+  /health:
+    get:
+      operationId: getHealth
+      summary: Process liveness.
+      description: Liveness of the API process; carries no tenant data. Used by verify:smoke and load balancers.
+      tags: [meta]
+      security: []
+      x-scope: public
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+      responses:
+        '200':
+          description: The process is up.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/capabilities:
+    get:
+      operationId: getCapabilities
+      summary: Capability and version handshake.
+      description: >-
+        Instance identity, API versions, features and push support. The client calls it when a server address
+        is entered (HTTPS, valid certificate) before sign-in, so it needs no token and reveals no tenant data
+        (ADR-0013, docs/self-hosting/deployment.md).
+      tags: [meta]
+      security: []
+      x-scope: public
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+      responses:
+        '200':
+          description: Capabilities of this instance.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Capabilities'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/me:
+    get:
+      operationId: getMe
+      summary: The signed-in user and their organizations.
+      description: >-
+        Profile of the caller and every organization they are an active member of, with their role. The
+        request's organization is X-Organization-Id or, when absent, the caller's personal organization.
+      tags: [profile]
+      x-scope: profile:read
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+      responses:
+        '200':
+          description: The caller's profile.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Me'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/accounts:
+    post:
+      operationId: connectAccount
+      summary: Connect a mailbox account (credential to the vault, or OAuth start).
+      description: >-
+        Creates a mailbox account of the request's organization for a provider preset and gives the caller a
+        manage grant on it. With `password` or `app_password` the credential goes straight to the encrypted
+        vault (I-10) and is never returned, logged or echoed; the account starts `pending` until the connection
+        manager signs in. With `oauth2` (presets that sign in with OAuth only) no credential is accepted: the
+        account starts `auth_required` and `next` is `oauth_authorization` (the authorization flow is
+        P8.05). The same Idempotency-Key with the same payload replays the first result (the credential is not
+        part of the compared payload and is not stored again); another payload is 409 conflict. An address
+        already connected in the organization for the protocol is 409 conflict.
+      tags: [accounts]
+      x-scope: accounts:write
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ConnectAccountRequest'
+      responses:
+        '201':
+          description: The account is created (or the first result is replayed).
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConnectedAccount'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/accounts/{account_id}:
+    delete:
+      operationId: disconnectAccount
+      summary: Disconnect a mailbox account and revoke everything tied to it (step-up).
+      description: >-
+        High-risk: needs a manage grant on the account and a recent authentication (step-up; otherwise 401
+        step_up_required). Runs the blueprint §9.2 disconnect cascade: the vault credential is deleted at once,
+        queued and running jobs and scheduled sends are cancelled, the account's metadata, classification and
+        change feed are deleted, and agent grants and webhook endpoints scoped to the account lose it (a grant
+        or endpoint left with no account is revoked or disabled). Provider data is never touched. A read-only
+        grantee is 403; an ungranted, foreign or already disconnected account is not_found, so a repeat answers
+        not_found.
+      tags: [accounts]
+      x-scope: accounts:manage
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/AccountId'
+      responses:
+        '200':
+          description: The account is disconnected; counts of what the cascade removed.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccountDisconnected'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/accounts/{account_id}/snapshot:
+    get:
+      operationId: getAccountSnapshot
+      summary: Initial or resync metadata of one mailbox account.
+      description: >-
+        One page of the account's metadata (folders on the first page, messages newest first; never a body,
+        subject or address). Every page carries the same change-feed `cursor`, taken before the first page was
+        read: after the last page the client follows the change feed from it, so nothing committed during the
+        snapshot is missed. An ungranted or foreign account is not_found.
+      tags: [sync]
+      x-scope: sync:read
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/AccountId'
+        - $ref: '#/components/parameters/PageToken'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: One snapshot page.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Snapshot'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '410':
+          $ref: '#/components/responses/CursorExpired'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/accounts/{account_id}/changes:
+    get:
+      operationId: getAccountChanges
+      summary: Changes of one mailbox account after a cursor.
+      description: >-
+        Up to `limit` changes after `cursor`, in ascending `seq`. Sequence numbers have gaps: the client applies
+        the page atomically and continues from `next_cursor`, never assuming +1. A cursor that is altered, of
+        another organization or account, or below the pruned floor is 410 cursor_expired: take a fresh snapshot.
+      tags: [sync]
+      x-scope: sync:read
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/AccountId'
+        - $ref: '#/components/parameters/ChangeCursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: One change page.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChangePage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '410':
+          $ref: '#/components/responses/CursorExpired'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/actions:
+    post:
+      operationId: createAction
+      summary: Idempotent mailbox action (read, star, archive, move, trash).
+      description: >-
+        Records a desired-state action on messages of one account and returns its operation. The same
+        Idempotency-Key with the same payload replays the first operation; with a different payload it is 409
+        conflict. `accepted` never means applied at the provider (`provider_confirmed` stays false until
+        reconciled). Needs a manage grant on the account; an ungranted or foreign account is not_found.
+      tags: [sync]
+      x-scope: mail:modify
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MailActionRequest'
+      responses:
+        '202':
+          description: The action is accepted (or replayed).
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Operation'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/operations/{operation_id}:
+    get:
+      operationId: getOperation
+      summary: Status of an asynchronous mutation.
+      description: >-
+        Server-side state of an operation returned by a mutation. An operation of an ungranted or foreign
+        account is not_found.
+      tags: [sync]
+      x-scope: operation:read
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/OperationIdPath'
+      responses:
+        '200':
+          description: The operation.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Operation'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+      description: Audience-bound ToWhom product token. Provider credentials are never exposed to any client (I-10).
+  parameters:
+    XRequestId:
+      name: X-Request-Id
+      in: header
+      required: false
+      description: Request correlation ID; the server generates one when absent and echoes it on every response.
+      schema:
+        $ref: '#/components/schemas/RequestId'
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: >-
+        Required on every mutation. The same key with the same payload replays the first result; the same key with
+        a different payload is 409 conflict.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 255
+    XOrganizationId:
+      name: X-Organization-Id
+      in: header
+      required: false
+      description: >-
+        Organization the request acts in (UUID); absent = the caller's personal organization. A foreign,
+        unknown or malformed organization is not_found.
+      schema:
+        type: string
+        maxLength: 64
+    AccountId:
+      name: account_id
+      in: path
+      required: true
+      description: Mailbox account ID (UUID). An ungranted or foreign account is not_found.
+      schema:
+        type: string
+        maxLength: 64
+    OperationIdPath:
+      name: operation_id
+      in: path
+      required: true
+      description: Operation ID (UUID) returned by a mutation.
+      schema:
+        type: string
+        maxLength: 64
+    ChangeCursor:
+      name: cursor
+      in: query
+      required: true
+      description: Opaque change-feed cursor (a snapshot's `cursor` or a previous page's `next_cursor`).
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 512
+    PageToken:
+      name: page_token
+      in: query
+      required: false
+      description: Opaque token of the next snapshot page (`next_page_token`); absent = the first page.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 1024
+    Limit:
+      name: limit
+      in: query
+      required: false
+      description: Page size (1–1000; default 100 for a snapshot, 500 for changes).
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 1000
+    IfMatch:
+      name: If-Match
+      in: header
+      required: false
+      description: Conditional revision (ETag) of a revisioned resource; a stale value is 409 conflict.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 255
+  headers:
+    XRequestId:
+      x-name: X-Request-Id
+      description: The request's correlation ID (echoed or server-generated).
+      schema:
+        $ref: '#/components/schemas/RequestId'
+    ETag:
+      x-name: ETag
+      description: Revision of a revisioned resource, for If-Match.
+      schema:
+        type: string
+    RetryAfter:
+      x-name: Retry-After
+      description: Seconds to wait before retrying.
+      required: true
+      schema:
+        type: integer
+        minimum: 0
+  responses:
+    BadRequest:
+      description: A malformed parameter or body.
+      x-error-code: bad_request
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Unauthorized:
+      description: No valid bearer product token.
+      x-error-code: unauthorized
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    NotFound:
+      description: >-
+        Not visible to the caller. An ungranted or foreign account, organization or operation answers exactly
+        like an unknown one (I-09).
+      x-error-code: not_found
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    ScopeRequired:
+      description: The token lacks the endpoint's scope.
+      x-error-code: scope_required
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Conflict:
+      description: Idempotency key reused with a different payload, or a stale conditional revision.
+      x-error-code: conflict
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    CursorExpired:
+      description: The opaque cursor is no longer valid; resync from a snapshot.
+      x-error-code: cursor_expired
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    StepUpRequired:
+      description: >-
+        The high-risk operation needs a recent authentication: re-authenticate with the identity provider
+        (step-up) and retry. The session itself stays valid.
+      x-error-code: step_up_required
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    InvalidPolicy:
+      description: A policy, box filter or automation failed validation.
+      x-error-code: invalid_policy
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    RateLimited:
+      description: A limit (organization, user, agent or mailbox) was reached.
+      x-error-code: rate_limited
+      headers:
+        Retry-After:
+          $ref: '#/components/headers/RetryAfter'
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    ProviderUnavailable:
+      description: The mail provider (or a backend dependency) is unavailable; retryable.
+      x-error-code: provider_unavailable
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Error:
+      description: >-
+        Any other typed error (see ErrorCode). An ungranted or foreign account is not_found, never forbidden, so
+        responses never reveal its existence (I-09).
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+  schemas:
+    RequestId:
+      type: string
+      minLength: 1
+      maxLength: 128
+      pattern: '^[A-Za-z0-9._-]+$'
+      description: Opaque correlation ID, e.g. req_123.
+    ErrorCode:
+      type: string
+      description: >-
+        Machine-readable error code. Status mapping (§13.2): 403 scope_required, 409 conflict, 410 cursor_expired,
+        422 invalid_policy, 429 rate_limited (with Retry-After), 503 provider_unavailable; plus 400 bad_request,
+        401 unauthorized, 401 step_up_required (re-authenticate, the session stays valid), 404 not_found and 500
+        internal. New codes are additive; clients treat an unknown code by
+        its status.
+      enum:
+        - bad_request
+        - unauthorized
+        - scope_required
+        - not_found
+        - conflict
+        - cursor_expired
+        - invalid_policy
+        - rate_limited
+        - internal
+        - provider_unavailable
+        - step_up_required
+      x-status:
+        bad_request: 400
+        unauthorized: 401
+        scope_required: 403
+        not_found: 404
+        conflict: 409
+        cursor_expired: 410
+        invalid_policy: 422
+        rate_limited: 429
+        internal: 500
+        provider_unavailable: 503
+        step_up_required: 401
+    ErrorBody:
+      type: object
+      required: [code, message, retryable, request_id]
+      properties:
+        code:
+          $ref: '#/components/schemas/ErrorCode'
+        message:
+          type: string
+          description: Human-readable, never contains mail content or credentials.
+        retryable:
+          type: boolean
+        request_id:
+          $ref: '#/components/schemas/RequestId'
+    Error:
+      type: object
+      description: 'Typed JSON error: {"error": {"code", "message", "retryable", "request_id"}}.'
+      required: [error]
+      properties:
+        error:
+          $ref: '#/components/schemas/ErrorBody'
+    OperationStatus:
+      type: string
+      description: >-
+        Server-side state of an asynchronous mutation. accepted never means delivered (provider_confirmed stays
+        false until reconciled).
+      enum:
+        - accepted
+        - reconciled
+        - conflict
+        - failed
+        - unknown_outcome
+    Operation:
+      type: object
+      description: Returned by asynchronous mutations and GET /v1/operations/{id}.
+      required: [operation_id, status, provider_confirmed, revision, request_id]
+      properties:
+        operation_id:
+          type: string
+          format: uuid
+        status:
+          $ref: '#/components/schemas/OperationStatus'
+        provider_confirmed:
+          type: boolean
+        revision:
+          type: integer
+          format: int64
+          minimum: 0
+        request_id:
+          $ref: '#/components/schemas/RequestId'
+    Health:
+      type: object
+      required: [status, provider]
+      properties:
+        status:
+          type: string
+          enum: [ok]
+        provider:
+          type: string
+          description: Provider mode of the process, e.g. fake for the development stub.
+    InstanceIdentity:
+      type: object
+      required: [name, official]
+      properties:
+        name:
+          type: string
+          description: Display name of the instance shown during the handshake.
+        official:
+          type: boolean
+          description: True only for the official ToWhom cloud.
+    ApiVersions:
+      type: object
+      required: [current, supported]
+      properties:
+        current:
+          type: string
+          description: API version this server implements (semver, /v1 namespace).
+        supported:
+          type: array
+          description: API minor versions this server still serves (current and previous).
+          items:
+            type: string
+    MobilePushMode:
+      type: string
+      description: >-
+        Mobile push path (ADR-0013): official_relay (path A), operator_push (path B, self-built apps), none
+        (path C, degraded background notifications).
+      enum:
+        - official_relay
+        - operator_push
+        - none
+    PushSupport:
+      type: object
+      required: [web_push, mobile]
+      properties:
+        web_push:
+          type: boolean
+          description: The backend sends Web Push with its own VAPID key.
+        mobile:
+          $ref: '#/components/schemas/MobilePushMode'
+    Capabilities:
+      type: object
+      required: [instance, api, features, push]
+      properties:
+        instance:
+          $ref: '#/components/schemas/InstanceIdentity'
+        api:
+          $ref: '#/components/schemas/ApiVersions'
+        features:
+          type: array
+          description: Feature flags this instance offers; additive, unknown values are ignored by clients.
+          items:
+            type: string
+        push:
+          $ref: '#/components/schemas/PushSupport'
+    OrganizationKind:
+      type: string
+      description: personal (auto-created, exactly one member) or company.
+      enum:
+        - personal
+        - company
+    OrganizationRole:
+      type: string
+      description: The caller's organization role (ADR-0010).
+      enum:
+        - owner
+        - admin
+        - member
+    OrganizationMembership:
+      type: object
+      required: [organization_id, kind, name, role]
+      properties:
+        organization_id:
+          type: string
+          format: uuid
+        kind:
+          $ref: '#/components/schemas/OrganizationKind'
+        name:
+          type: string
+          description: Display name of the organization.
+        role:
+          $ref: '#/components/schemas/OrganizationRole'
+    Me:
+      type: object
+      required: [user_id, locale, organization_id, organizations]
+      properties:
+        user_id:
+          type: string
+          format: uuid
+        locale:
+          type: string
+          description: UI locale of the user.
+        organization_id:
+          type: string
+          format: uuid
+          description: The organization this request acted in.
+        organizations:
+          type: array
+          description: Every organization the caller is an active member of.
+          items:
+            $ref: '#/components/schemas/OrganizationMembership'
+    AccountKind:
+      type: string
+      enum:
+        - personal
+        - shared
+        - delegated
+    MailProtocol:
+      type: string
+      enum:
+        - imap
+        - jmap
+    ConnectionState:
+      type: string
+      enum:
+        - pending
+        - connected
+        - degraded
+        - auth_required
+        - disabled
+    AccountSummary:
+      type: object
+      required: [account_id, kind, protocol, provider_preset, connection_state, revision]
+      properties:
+        account_id:
+          type: string
+          format: uuid
+        kind:
+          $ref: '#/components/schemas/AccountKind'
+        protocol:
+          $ref: '#/components/schemas/MailProtocol'
+        provider_preset:
+          type: string
+        connection_state:
+          $ref: '#/components/schemas/ConnectionState'
+        revision:
+          type: integer
+          format: int64
+          minimum: 1
+    FolderRole:
+      type: string
+      enum:
+        - inbox
+        - sent
+        - drafts
+        - trash
+        - junk
+        - archive
+        - all
+        - flagged
+        - important
+    FolderMeta:
+      type: object
+      required: [folder_id, name, revision]
+      properties:
+        folder_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+          description: Provider folder name.
+        role:
+          $ref: '#/components/schemas/FolderRole'
+        revision:
+          type: integer
+          format: int64
+          minimum: 1
+    MessageFlags:
+      type: object
+      required: [seen, flagged, answered, draft]
+      properties:
+        seen:
+          type: boolean
+        flagged:
+          type: boolean
+        answered:
+          type: boolean
+        draft:
+          type: boolean
+    MessageMeta:
+      type: object
+      description: >-
+        Metadata of one message: IDs, time, flags, size and locations. Never a body, snippet, subject or
+        address (I-06).
+      required: [message_id, thread_id, received_at, flags, size, revision, folder_ids]
+      properties:
+        message_id:
+          type: string
+          format: uuid
+        thread_id:
+          type: string
+          format: uuid
+        received_at:
+          type: string
+          format: date-time
+          description: RFC 3339 UTC.
+        flags:
+          $ref: '#/components/schemas/MessageFlags'
+        size:
+          type: integer
+          format: int64
+          minimum: 0
+        revision:
+          type: integer
+          format: int64
+          minimum: 1
+        folder_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+    Snapshot:
+      type: object
+      required: [account, folders, messages, cursor]
+      properties:
+        account:
+          $ref: '#/components/schemas/AccountSummary'
+        folders:
+          type: array
+          description: Live folders of the account on the first page; empty on later pages.
+          items:
+            $ref: '#/components/schemas/FolderMeta'
+        messages:
+          type: array
+          description: Live messages, newest first.
+          items:
+            $ref: '#/components/schemas/MessageMeta'
+        cursor:
+          type: string
+          description: Change-feed cursor taken before the first page; follow /changes from it after the last page.
+        next_page_token:
+          type: string
+          description: Token of the next page; absent on the last page.
+    ChangeValueType:
+      type: string
+      enum:
+        - id
+        - count
+        - flag
+        - code
+    ChangeField:
+      type: object
+      description: One allowlisted field of a change payload (IDs, counts, flags, static codes; never content).
+      required: [key, type, value]
+      properties:
+        key:
+          type: string
+        type:
+          $ref: '#/components/schemas/ChangeValueType'
+        value:
+          type: string
+          description: The value as text (a UUID, a decimal count, true/false or a code).
+    Change:
+      type: object
+      required: [seq, event_id, kind, entity_id, entity_revision, fields]
+      properties:
+        seq:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Position in the account's feed; gaps are allowed.
+        event_id:
+          type: string
+          format: uuid
+          description: Stable event ID; clients ignore duplicates.
+        kind:
+          type: string
+          description: Kind code, e.g. message.created, message.flags, folder.deleted.
+        entity_id:
+          type: string
+          format: uuid
+        entity_revision:
+          type: integer
+          format: int64
+          minimum: 1
+        fields:
+          type: array
+          items:
+            $ref: '#/components/schemas/ChangeField'
+    ChangePage:
+      type: object
+      required: [changes, next_cursor, has_more]
+      properties:
+        changes:
+          type: array
+          items:
+            $ref: '#/components/schemas/Change'
+        next_cursor:
+          type: string
+          description: Cursor to continue from (also for WS /v1/live subscribe).
+        has_more:
+          type: boolean
+    MailActionKind:
+      type: string
+      description: >-
+        Desired-state action: set_read and set_flagged take `value`; move takes `target_folder_id`; archive and
+        trash take neither.
+      enum:
+        - set_read
+        - set_flagged
+        - archive
+        - move
+        - trash
+    MailActionRequest:
+      type: object
+      required: [account_id, action, message_ids]
+      properties:
+        account_id:
+          type: string
+          format: uuid
+        action:
+          $ref: '#/components/schemas/MailActionKind'
+        message_ids:
+          type: array
+          description: 1–100 distinct message IDs of the account.
+          items:
+            type: string
+            format: uuid
+        value:
+          type: boolean
+          description: Desired flag state for set_read / set_flagged.
+        target_folder_id:
+          type: string
+          format: uuid
+          description: Destination folder for move.
+    CredentialMethod:
+      type: string
+      description: >-
+        How the mailbox signs in: password or app_password send the credential with the request (vault, I-10);
+        oauth2 starts the provider's OAuth flow instead.
+      enum:
+        - password
+        - app_password
+        - oauth2
+    ConnectAccountRequest:
+      type: object
+      required: [provider_preset, protocol, email, auth_method]
+      properties:
+        provider_preset:
+          type: string
+          minLength: 1
+          maxLength: 64
+          description: Preset key (docs/architecture/providers.md#provider-presets), e.g. icloud, outlook_com, other.
+        protocol:
+          $ref: '#/components/schemas/MailProtocol'
+        kind:
+          $ref: '#/components/schemas/AccountKind'
+        email:
+          type: string
+          minLength: 3
+          maxLength: 254
+          description: Login address; stored only field-encrypted with a keyed lookup hash, never returned.
+        auth_method:
+          $ref: '#/components/schemas/CredentialMethod'
+        secret:
+          type: string
+          minLength: 1
+          maxLength: 4096
+          description: >-
+            Password or app password; required for those methods, refused for oauth2. Write-only: stored only in
+            the encrypted vault, never returned, logged or echoed.
+    ConnectNextStep:
+      type: string
+      description: What the client does next; none = wait for the connection state, oauth_authorization = run OAuth.
+      enum:
+        - none
+        - oauth_authorization
+    ConnectedAccount:
+      type: object
+      required: [account, next]
+      properties:
+        account:
+          $ref: '#/components/schemas/AccountSummary'
+        next:
+          $ref: '#/components/schemas/ConnectNextStep'
+    AccountDisconnected:
+      type: object
+      description: What the disconnect cascade removed (counts only).
+      required: [account_id, credential_deleted, jobs_cancelled, agent_grants_changed, webhook_endpoints_changed]
+      properties:
+        account_id:
+          type: string
+          format: uuid
+        credential_deleted:
+          type: boolean
+          description: A vault credential existed and was deleted.
+        jobs_cancelled:
+          type: integer
+          minimum: 0
+          description: Queued or running jobs and scheduled sends of the account that were cancelled.
+        agent_grants_changed:
+          type: integer
+          minimum: 0
+          description: Agent grants that lost the account (revoked when it was their only account).
+        webhook_endpoints_changed:
+          type: integer
+          minimum: 0
+          description: Webhook endpoints that lost the account (disabled when it was their only account).

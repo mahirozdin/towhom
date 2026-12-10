@@ -1,0 +1,63 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# ToWhom backend Cargo workspace (P4.03). Module boundaries: blueprint §5.5 / docs/architecture/overview.md;
+# layout: blueprint §18.1. Toolchain pin: root rust-toolchain.toml (Rust 1.100.1).
+[workspace]
+resolver = "3"
+members = [
+    "crates/domain",
+    "crates/mime",
+    "crates/provider-core",
+    "crates/provider-imap",
+    "crates/provider-jmap",
+    "crates/provider-presets",
+    "crates/connection-manager",
+    "crates/provider-sync",
+    "crates/decision-engine",
+    "crates/events",
+    "crates/ai-gateway",
+    "crates/agent-api",
+    "crates/tenancy",
+    "crates/billing",
+    "crates/service",
+    "crates/server-api",
+    "crates/storage",
+    "crates/auth",
+    "crates/egress",
+    "bin/api",
+    "bin/worker",
+]
+# cargo-fuzz targets: their own workspace, never in the backend lockfile (P7.03).
+exclude = ["crates/mime/fuzz"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100"
+license = "AGPL-3.0-only"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+
+# The parsers on the MIME/HTML path are optimized in dev/test builds as well (P7.03): the fuzz smoke and property
+# tests bound wall time per case, and an unoptimized language detector alone is ~40x slower than in release,
+# which would measure the build profile instead of the algorithm. `mime` itself stays unoptimized (debug asserts).
+[profile.dev.package.whatlang]
+opt-level = 3
+[profile.dev.package.mail-parser]
+opt-level = 3
+[profile.dev.package.html5ever]
+opt-level = 3
+[profile.dev.package.markup5ever]
+opt-level = 3
+[profile.dev.package.markup5ever_rcdom]
+opt-level = 3
+[profile.dev.package.tendril]
+opt-level = 3
+[profile.dev.package.encoding_rs]
+opt-level = 3

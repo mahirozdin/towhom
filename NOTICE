@@ -17,5 +17,63 @@ not licensed under the GNU Affero General Public License.
 
 Third-party software
 --------------------
-None is bundled yet. Attributions for third-party dependencies are added here
-when the first dependency is introduced (see docs/self-hosting/licensing.md).
+Bundled into the client build (apps/client):
+  react 19.3.1       MIT License, Copyright (c) Meta Platforms, Inc. and affiliates
+  react-dom 19.3.1   MIT License, Copyright (c) Meta Platforms, Inc. and affiliates
+  scheduler 0.28.0   MIT License, Copyright (c) Meta Platforms, Inc. and affiliates
+  dompurify 3.5.0     MPL-2.0 OR Apache-2.0 (used under Apache-2.0), (c) Cure53 and other contributors
+  @sqlite.org/sqlite-wasm 3.54.1-build1
+                     Apache-2.0 (npm packaging, Copyright the SQLite project); SQLite itself is in the
+                     public domain (https://sqlite.org/copyright.html)
+  @capacitor/core 9.1.1
+                     MIT, Copyright (c) 2017-present Drifty Co. (loaded only inside the mobile shell)
+Shipped in the mobile binaries (apps/shell-capacitor, native code from these packages):
+  @capacitor/android 9.1.1, @capacitor/ios 9.1.1
+                     MIT, Copyright (c) 2017-present Drifty Co.
+  @capacitor/app 9.0.2, @capacitor/browser 9.0.2, @capacitor/push-notifications 9.0.2
+                     MIT, Copyright 2020-present Ionic (Android push pulls Firebase Messaging, Apache-2.0)
+  capacitor-secure-storage-plugin 0.15.0
+                     MIT, Copyright (c) 2019 martinkasa
+Model weights in the decision-model image (models/registry, not in this repository; fetched by checksum):
+  fastino/GLiNER2.5-multi-Decide @ 36e46e4c94b7 (interim candidate)
+                     Apache-2.0 (publisher's model card), Copyright Fastino; base gliner2.5-multi-v1
+                     Apache-2.0, mDeBERTa-v3-base MIT, Copyright Microsoft Corporation
+Compiled into the backend (backend/, full list in backend/Cargo.lock):
+  sqlx 0.9.1         MIT OR Apache-2.0, Copyright (C) SQLx Contributors; portions (C) LaunchBadge, LLC
+  chacha20poly1305 0.11.0, hmac 0.13.0, sha2 0.11.3, zeroize 1.9.2
+                     MIT OR Apache-2.0 (zeroize: Apache-2.0 OR MIT), Copyright (c) RustCrypto Developers
+  ring 0.17.14       Apache-2.0 AND ISC, Copyright Brian Smith and the ring contributors; portions
+                     (c) The OpenSSL Project and Google Inc. (BoringSSL)
+  axum 0.8.9, axum-core 0.5.6, matchit 0.8.4
+                     MIT, Copyright (c) 2019 Axum Contributors; matchit: MIT AND BSD-3-Clause,
+                     Copyright (c) 2022 Ibraheem Ahmed, portions (c) 2013 Julien Schmidt (httprouter)
+  hyper 1.13.1, hyper-util 0.1.21, tower 0.5.3
+                     MIT, Copyright (c) Sean McArthur; tower: Copyright (c) 2019 Tower Contributors
+  tokio-tungstenite 0.29.0, tungstenite 0.29.0
+                     MIT OR Apache-2.0, Copyright (c) Daniel Abramov, Alexey Galakhov
+  mail-parser 1.0.2, encodify 1.0.3, hashify 0.3.2
+                     Apache-2.0 OR MIT, Copyright (c) 2020 Stalwart Labs LLC
+  encoding_rs 0.8.44 (Apache-2.0 OR MIT) AND BSD-3-Clause, Copyright Mozilla Foundation;
+                     WHATWG Encoding Standard index data under BSD-3-Clause
+  simdutf8 0.1.5     MIT OR Apache-2.0, Copyright Hans Kratz
+  html5ever 0.40.1, markup5ever 0.40.0, markup5ever_rcdom 0.40.1, xml5ever 0.40.0, web_atoms 0.3.0
+                     MIT OR Apache-2.0, Copyright The html5ever Project Developers
+  string_cache 0.11.0 MIT OR Apache-2.0, Copyright The Servo Project Developers
+  tendril 0.5.1      MIT OR Apache-2.0, Copyright Keegan McAllister and contributors
+  phf 0.14.0, phf_shared 0.14.0
+                     MIT, Copyright (c) 2014 Steven Fackler
+  siphasher 1.0.4    MIT OR Apache-2.0, Copyright Frank Denis
+  precomputed-hash 0.1.1 MIT, Copyright Emilio Cobos Álvarez
+  new_debug_unreachable 1.0.6 MIT, Copyright Matt Brubeck, Jonathan Reem
+  hashbrown 0.15.5   MIT OR Apache-2.0, Copyright Amanieu d'Antras
+  foldhash 0.1.5     Zlib, Copyright (c) 2024 Orson Peters
+  whatlang 0.18.0    MIT, Copyright (c) Serhii Potapov
+  rustls 0.23.46     Apache-2.0 OR ISC OR MIT, Copyright (c) Joseph Birr-Pixton and rustls contributors
+  rustls-webpki 0.103.17 ISC, Copyright 2015 Brian Smith; Copyright rustls contributors
+  rustls-pki-types 1.16.0, tokio-rustls 0.26.6
+                     MIT OR Apache-2.0, Copyright the rustls and tokio-rustls contributors
+  webpki-roots 1.0.12 CDLA-Permissive-2.0 (Mozilla root store data via the CCADB), Copyright rustls contributors
+  untrusted 0.9.0    ISC, Copyright 2015-2016 Brian Smith
+  subtle 2.6.1       BSD-3-Clause, Copyright (c) 2016-2017 Isis Agora Lovecruft, Henry de Valence
+Build and test tools (not distributed) are listed in apps/client/package.json and
+pnpm-lock.yaml; licensing policy: docs/self-hosting/licensing.md.

@@ -1,0 +1,143 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The client's only network layer (P6.03, I-03, ADR-0005). Every request leaves through here and goes to the one
+// configured ToWhom backend: the generated REST client (I-16) over HTTPS, and the live channel over WSS. A request
+// to any other host — a mail provider included — is refused before it reaches fetch/WebSocket, and the page CSP
+// (`connect-src`, csp.ts) refuses it again in the browser. Plain http/ws is accepted only on a loopback host
+// (development, verify:smoke). The client lint keeps fetch/WebSocket/EventSource/XMLHttpRequest inside src/sync.
+import { type ApiClient, createApiClient } from '../generated/api';
+import { isLoopbackHost } from './csp';
+
+/** A request to a host other than the configured backend was refused (I-03). */
+export class NetworkBoundaryError extends Error {
+  readonly url: string;
+  readonly backendOrigin: string;
+  constructor(url: string, backendOrigin: string, reason: string) {
+    super(`refused ${url}: ${reason} (the client talks only to its backend ${backendOrigin}, I-03)`);
+    this.name = 'NetworkBoundaryError';
+    this.url = url;
+    this.backendOrigin = backendOrigin;
+  }
+}
+
+/** The one backend this client is bound to. */
+export interface BackendEndpoint {
+  /** Origin of the backend, e.g. https://mail.example.org. */
+  readonly origin: string;
+  /** REST base: origin + path prefix, no trailing slash, e.g. https://mail.example.org or http://127.0.0.1:5173/api. */
+  readonly httpBase: string;
+  /** Live-channel base: the same with wss:// (ws:// only on loopback). */
+  readonly wsBase: string;
+}
+
+function secureEnough(url: URL): boolean {
+  return url.protocol === 'https:' || (url.protocol === 'http:' && isLoopbackHost(url.hostname));
+}
+
+/**
+ * Resolves the configured backend address. Relative (`/api`, the default; empty = the page origin) means the
+ * backend is served behind the page's own origin. An absolute address must be HTTPS (plain HTTP only on loopback)
+ * with no credentials, query or fragment.
+ */
+export function resolveBackend(address: string, pageOrigin: string): BackendEndpoint {
+  const raw = address.trim();
+  if (raw !== '' && !raw.startsWith('/') && !/^https?:\/\//i.test(raw)) {
+    throw new NetworkBoundaryError(raw, pageOrigin, 'backend address must be https:// or a same-origin path');
+  }
+  const url = new URL(raw === '' ? '/' : raw, pageOrigin);
+  if (!secureEnough(url)) {
+    throw new NetworkBoundaryError(url.href, url.origin, 'backend must be HTTPS (plain HTTP only on loopback)');
+  }
+  if (url.username || url.password || url.search || url.hash) {
+    throw new NetworkBoundaryError(url.href, url.origin, 'backend address carries credentials, a query or a fragment');
+  }
+  const path = url.pathname.replace(/\/+$/, '');
+  const ws = url.protocol === 'https:' ? 'wss:' : 'ws:';
+  return Object.freeze({ origin: url.origin, httpBase: url.origin + path, wsBase: `${ws}//${url.host}${path}` });
+}
+
+function requestUrl(input: RequestInfo | URL): string {
+  if (typeof input === 'string') return input;
+  if (input instanceof URL) return input.href;
+  return input.url;
+}
+
+function underBase(url: URL, base: string): boolean {
+  const b = new URL(base);
+  if (url.origin !== b.origin) return false;
+  const prefix = b.pathname.replace(/\/+$/, '');
+  return prefix === '' || url.pathname === prefix || url.pathname.startsWith(`${prefix}/`);
+}
+
+/**
+ * A fetch bound to the backend: a request whose URL (resolved against the backend) leaves the backend origin or
+ * its path prefix rejects with NetworkBoundaryError and the underlying fetch is never called.
+ */
+export function backendFetch(endpoint: BackendEndpoint, fetchFn?: typeof fetch): typeof fetch {
+  const inner = fetchFn ?? globalThis.fetch.bind(globalThis);
+  return (input, init) => {
+    const raw = requestUrl(input);
+    let url: URL;
+    try {
+      url = new URL(raw, `${endpoint.httpBase}/`);
+    } catch {
+      return Promise.reject(new NetworkBoundaryError(raw, endpoint.origin, 'not a URL'));
+    }
+    if (!underBase(url, endpoint.httpBase)) {
+      return Promise.reject(new NetworkBoundaryError(url.href, endpoint.origin, 'not the backend'));
+    }
+    return inner(input, init);
+  };
+}
+
+export interface BackendClientOptions {
+  fetch?: typeof fetch;
+  token?: () => string | undefined;
+}
+
+/** The generated API client (I-16) wired through the guarded fetch. */
+export function createBackendClient(endpoint: BackendEndpoint, options: BackendClientOptions = {}): ApiClient {
+  return createApiClient({
+    baseUrl: endpoint.httpBase,
+    fetch: backendFetch(endpoint, options.fetch),
+    ...(options.token ? { token: options.token } : {}),
+  });
+}
+
+/** Minimal WebSocket constructor shape (the global one, or a test double). */
+export type WebSocketCtor = new (url: string, protocols?: string | string[]) => WebSocket;
+
+/**
+ * Opens a live-channel socket to a backend path (e.g. `/v1/live`). Only a relative path is accepted; the URL is
+ * always the backend's wsBase, so the socket cannot reach another host.
+ */
+export function openBackendSocket(
+  endpoint: BackendEndpoint,
+  path: string,
+  protocols?: string | string[],
+  ctor?: WebSocketCtor,
+): WebSocket {
+  if (!path.startsWith('/') || path.startsWith('//') || path.includes('\\')) {
+    throw new NetworkBoundaryError(path, endpoint.origin, 'live channel takes a backend path, not a URL');
+  }
+  const url = new URL(endpoint.wsBase + path);
+  if (!`${url.protocol}//${url.host}${url.pathname}`.startsWith(`${endpoint.wsBase}/`)) {
+    throw new NetworkBoundaryError(url.href, endpoint.origin, 'not the backend');
+  }
+  const Ctor = ctor ?? globalThis.WebSocket;
+  return protocols === undefined ? new Ctor(url.href) : new Ctor(url.href, protocols);
+}
+
+/** Build-time backend address (VITE_TOWHOM_BACKEND); default the same-origin /api prefix. */
+export const DEFAULT_BACKEND_ADDRESS = '/api';
+
+let current: { endpoint: BackendEndpoint; client: ApiClient } | undefined;
+
+/** The app's backend client, resolved once from the build configuration and the page origin. */
+export function backend(): { endpoint: BackendEndpoint; client: ApiClient } {
+  if (!current) {
+    const address = (import.meta.env['VITE_TOWHOM_BACKEND'] as string | undefined) ?? DEFAULT_BACKEND_ADDRESS;
+    const endpoint = resolveBackend(address, globalThis.location.origin);
+    current = { endpoint, client: createBackendClient(endpoint) };
+  }
+  return current;
+}

@@ -1,0 +1,12 @@
+{
+  "name": "towhom-spike-g09",
+  "version": "0.0.0",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "description": "G-09 feasibility spike: local signing/packaging plans for the five packaged targets (unsigned mode, never CI) and a store-review preflight.",
+  "type": "module",
+  "scripts": {
+    "test": "bash scripts/test.sh",
+    "plan": "node scripts/sign.mjs"
+  }
+}

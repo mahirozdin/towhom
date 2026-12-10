@@ -1,0 +1,120 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// P6.01 acceptance: the store Worker protocol (host.ts ↔ client.ts) over a real MessageChannel — open, typed calls,
+// errors without stacks, sign-out delete removes keys and file, "keep locked offline archive" keeps both, the
+// "public computer" mode keeps nothing, a profile switch opens a separate store.
+import { afterEach, describe, expect, it } from 'vitest';
+import { LocalStoreClient, LocalStoreError, type StorePort } from '../src/store/client';
+import { createStoreHost, type StoreRequest } from '../src/store/host';
+import { MemoryKeyStore } from '../src/store/keyStore';
+import { profileDbFile, profileKey, type LocalProfile } from '../src/store/profile';
+import type { SqlDb } from '../src/store/sql';
+import { account, memDb, message, wrapDb, type MemDb } from './store-support';
+
+const A: LocalProfile = { instanceId: 'https://mail.example.org', organizationId: 'org-1' };
+const B: LocalProfile = { instanceId: 'https://self-hosted.example.net', organizationId: 'org-1' };
+
+const channels: MessageChannel[] = [];
+afterEach(() => channels.splice(0).forEach((c) => { c.port1.close(); c.port2.close(); }));
+
+/** A fake OPFS: persistent files survive close until deleted; memory databases are fresh every time. */
+function setup() {
+  const files = new Map<string, MemDb>();
+  const opened: { file: string; persistent: boolean }[] = [];
+  const deleted: string[] = [];
+  const keyStore = new MemoryKeyStore();
+  const handle = createStoreHost({
+    async openDb(file, persistent): Promise<SqlDb> {
+      opened.push({ file, persistent });
+      if (!persistent) return memDb();
+      let real = files.get(file);
+      if (!real) files.set(file, (real = await memDb()));
+      return wrapDb(real, { close: () => undefined });
+    },
+    async deleteDb(file) {
+      files.get(file)?.close();
+      files.delete(file);
+      deleted.push(file);
+    },
+    keyStore,
+    memoryKeyStore: () => new MemoryKeyStore(),
+  });
+  const ch = new MessageChannel();
+  channels.push(ch);
+  ch.port2.onmessage = async (e: MessageEvent<StoreRequest>) => ch.port2.postMessage(await handle(e.data));
+  ch.port1.start();
+  const client = new LocalStoreClient(ch.port1 as unknown as StorePort);
+  return { client, files, opened, deleted, keyStore };
+}
+
+async function fill(client: LocalStoreClient) {
+  await client.call('upsertAccount', account('acc-1'));
+  await client.call('upsertMessages', 'acc-1', [message('m1', '2026-12-01T10:00:00Z', [])]);
+  await client.call('putEnvelope', 'm1', { sender: 'Ayşe', subject: 'Kırmızı fatura', snippet: '' });
+}
+
+describe('local store Worker protocol (P6.01)', () => {
+  it('opens a profile in its own file and answers typed calls', async () => {
+    const { client, opened } = await setup();
+    const res = await client.open(A, { persistent: true });
+    expect(res).toEqual({ profile: await profileKey(A), outcome: 'fresh', persistent: true });
+    expect(opened).toEqual([{ file: profileDbFile(await profileKey(A)), persistent: true }]);
+    await fill(client);
+    const hits = await client.call('search', 'KIRMIZI');
+    expect(hits.map((h) => h.messageId)).toEqual(['m1']);
+  });
+
+  it('returns errors as name + message, and refuses calls without an open profile or to unknown methods', async () => {
+    const { client } = await setup();
+    await expect(client.call('getCursor', 'acc-1')).rejects.toThrow(/no profile is open/);
+    await client.open(A, { persistent: true });
+    const err = await client.call('putBody', 'missing', 'x', '2026-12-09T00:00:00Z').catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(LocalStoreError);
+    expect((err as Error).message).toBe('local store: unknown message');
+    await expect((client.call as (m: string) => Promise<unknown>)('close')).rejects.toThrow(/unknown method/);
+  });
+
+  it('sign-out (default delete) drops the keys and deletes the database file', async () => {
+    const { client, files, deleted, keyStore } = await setup();
+    await client.open(A, { persistent: true });
+    await fill(client);
+    await client.signOut();
+    const file = profileDbFile(await profileKey(A));
+    expect(deleted).toEqual([file]);
+    expect(files.has(file)).toBe(false);
+    expect(await keyStore.load(await profileKey(A))).toBeNull();
+    await expect(client.call('getCursor', 'acc-1')).rejects.toThrow(/no profile is open/);
+    expect((await client.open(A, { persistent: true })).outcome).toBe('fresh');
+  });
+
+  it('"keep locked offline archive" keeps file and keys for the next sign-in', async () => {
+    const { client, deleted } = await setup();
+    await client.open(A, { persistent: true });
+    await fill(client);
+    await client.signOut('keep_locked_archive');
+    expect(deleted).toEqual([]);
+    expect((await client.open(A, { persistent: true })).outcome).toBe('reused');
+    expect((await client.call('search', 'kirmizi')).map((h) => h.messageId)).toEqual(['m1']);
+  });
+
+  it('"public computer" mode keeps nothing: memory database, memory keys, empty on the next open', async () => {
+    const { client, files, keyStore } = await setup();
+    await client.open(A, { persistent: false });
+    await fill(client);
+    await client.close();
+    expect(files.size).toBe(0);
+    expect(await keyStore.load(await profileKey(A))).toBeNull();
+    expect((await client.open(A, { persistent: false })).outcome).toBe('fresh');
+    expect(await client.call('search', 'kirmizi')).toEqual([]);
+  });
+
+  it('switching the server address opens a separate store; the first one is untouched (E03)', async () => {
+    const { client, files } = await setup();
+    await client.open(A, { persistent: true });
+    await fill(client);
+    await client.open(B, { persistent: true });
+    expect(await client.call('search', 'kirmizi')).toEqual([]);
+    expect(files.size).toBe(2);
+    expect((await client.open(A, { persistent: true })).outcome).toBe('reused');
+    expect((await client.call('search', 'kirmizi')).map((h) => h.messageId)).toEqual(['m1']);
+  });
+});

@@ -1,0 +1,8 @@
+# Docker build context (models/image/Dockerfile, P9.02): source only, never build outputs or local scratch.
+**/target
+**/node_modules
+.faz
+.setup
+.git
+**/.hf-cache
+**/__pycache__

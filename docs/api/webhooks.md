@@ -1,6 +1,6 @@
 # Webhook Events
 
-> Last updated: 2026-12-03 — P0.02
+> Last updated: 2026-12-09 — P8.04
 > Source: blueprint §13.4 · Owner of: webhook event types, event payload envelope, delivery guarantees, signatures, endpoint SSRF protection and retries
 
 Related: [REST API](rest.md) (`/v1/webhooks`, `/v1/events`) · [MCP server](mcp.md) (`mail.events.list`, `mail.webhooks.create`) · [automation](../architecture/automation.md) · [ADR-0011 API contracts, scopes, approvals](../adr/0011-api-contracts-scopes-approvals.md)
@@ -54,6 +54,7 @@ Webhooks are available on every plan, free, with plan-based rate limits ([REST A
 - At-least-once delivery, stable event ID, best-effort per-account ordering, consumer dedupe and replay (replay via `GET /v1/events` / `mail.events.list`).
 - Timeouts, jittered retries, dead letter, delivery log, manual replay.
 - Scopes are re-checked before each delivery.
+- An endpoint limited to accounts names them in `filters.account_ids` (array of account IDs). Disconnecting an account removes it from every endpoint's list; an endpoint left with an empty list is disabled, never widened to all accounts (P8.04, [connect and disconnect](rest.md#connect-and-disconnect)).
 
 ## Signature and endpoint validation
 

@@ -1,6 +1,6 @@
 # Decision Model Engine (classification)
 
-> Last updated: 2026-12-03 — P0.02
+> Last updated: 2026-12-09 — P9.09
 > Source: blueprint §10.1–§10.6 · Owner of: how messages are classified — decisions and constraints, candidate models, the pipeline, personalization, user overrides, and the training/evaluation plan
 
 Related decisions: [ADR-0008 decision model](../adr/0008-decision-model.md) (constraints accepted; model choice pending gate G-06).
@@ -11,7 +11,7 @@ Invariants: I-05, I-06, I-15, I-02 (see `AGENTS.md`). What the model's outputs m
 **[DECISION]**
 
 - Classification is done by **one small, open-weights decision model running on the backend** ("System 1" style: it reads a state and chooses among labels; it does not generate text).
-- **No LLM** is called for classification, on any plan, ever. **No hand-written rule engine** routes or decides categories or importance. (Invariant **I-05**; verified by acceptance test E11 in [acceptance-matrix.md](../quality/acceptance-matrix.md): `decision-engine` must not depend on `ai-gateway`.)
+- **No LLM** is called for classification, on any plan, ever. **No hand-written rule engine** routes or decides categories or importance. (Invariant **I-05**; verified by acceptance test E11 in [acceptance-matrix.md](../quality/acceptance-matrix.md): `decision-engine` must not depend on `ai-gateway` (`arch:check`), and [`tests/no_llm_no_rule.rs`](../../backend/crates/decision-engine/tests/no_llm_no_rule.rs) runs the classification path under a seccomp egress spy and checks that, with the model's answer fixed, rule-bait mails all get the same decision.)
 - **No inference on client devices.** (Invariant I-02.)
 - The model must understand multiple languages or be trainable to do so. English and Turkish quality are release gates (gate G-06 in [implementation-plan.md](../reference/implementation-plan.md); acceptance test E12).
 - Free on every plan with the same model and quality. Self-hosted instances run the same model image.
@@ -80,11 +80,104 @@ The body is fetched transiently and never persisted (invariant **I-06**); the co
 [BODY] Hello, your order 1234 left our warehouse today ...
 ```
 
+**As built (P9.01, [`decision-engine` preprocessing](../../backend/crates/decision-engine/src/preprocess.rs)):** the
+state has six sections in fixed order — `[HEADERS]`, `[AUTH]`, `[USER CONTEXT]`, `[TEXT]`, `[SUBJECT]`, `[BODY]`;
+the format and golden examples are in [`state.rs`](../../backend/crates/decision-engine/src/state.rs) and
+`backend/crates/decision-engine/tests/golden/`. Preprocessing is deterministic (no clock, randomness, network or
+model) and decides nothing:
+
+- *Text:* the top-level parts of one kind (plain when it has text, else HTML through the `mime` sanitizer pass);
+  author's text and forwarded content kept, quoted history and signatures left out and listed in `omitted`;
+  invisible/bidi characters dropped, whitespace collapsed, at most one blank line; head 1,100 + tail 400 characters
+  of a body over 1,600 with ` [...] ` between and `truncated: yes (N chars omitted)` in the state, so calibration
+  can raise uncertainty (never certainty). Email text spelling a section marker is rewritten `[X]` → `(X)`; the
+  model treats everything after `[SUBJECT]`/`[BODY]` as data.
+- *Header facts:* `List-Unsubscribe`, `List-Id`, `Auto-Submitted`, `Precedence`, `From` domain, Reply-To/Sender
+  differing from From, the account's own address in To/Cc, recipient count, reply, top-level attachments —
+  features written by the sender. `[AUTH]` SPF/DKIM/DMARC is filled only by the caller from the provider's trusted
+  context, else `unknown`; an `Authentication-Results` header inside the message is never read.
+- *`sender_context`:* lifetime reply count, last time the user wrote to the sender (received mail is not contact),
+  and decayed reply/received counters (half-life 30 days, an engineering default; stored as the row's
+  `decayed_counters` object). They enter the state only as buckets (`replies_total` 0/1/2-5/6-20/21+, decayed level
+  none/low/medium/high, `last_contact` day/week/month/quarter/year/older), next to `sender_is_vip`,
+  `thread_started_by_user` and `account_role` — facts, never boosts.
+- Latency (end to end incl. MIME parse) is recorded in [G-06 benchmark](../benchmarks/g06-decision-model.md#serving-runtime-p207).
+
 ### Fixed task set (taxonomy v1)
 
 `category` (multi-label), `sender_type`, `importance`, `action_required`, `reply_expected`, `urgency`, `deadline_present`, `marketing`, `transactional`, `security_event`, `phishing_suspected`.
 
 The user-facing taxonomy and importance policy built on these tasks are in [smart-boxes.md](../product/smart-boxes.md).
+
+**As built (P9.03, [`tasks.rs`](../../backend/crates/decision-engine/src/tasks.rs)):** `TaskRegistry::taxonomy_v1()`
+(`taxonomy_version` 1) names the eleven tasks above in that order with the label sets of
+[smart-boxes.md](../product/smart-boxes.md) (category 11 labels multi-label; `sender_type`, `importance`, `urgency`
+single-label; seven binary tasks scored as `yes`), using the neutral G-06 question set `g06-questions-1`. A custom
+box label (`box_id`, `box_version`, text) is user data: invisible characters dropped, one line, section markers
+neutralized, at most 300 characters, never printed by `Debug`.
+
+### Serving
+
+**As built (P9.03, [`serving.rs`](../../backend/crates/decision-engine/src/serving.rs)):** `ModelPool` starts
+`workers` threads, each owning one in-process `DecisionBackend` (the model runtime over a verified `ModelArtifact`).
+Every backend is loaded and warmed with a built-in synthetic state (one fixed pass + one custom pass, outputs
+checked) in parallel before the pool reports ready; workers that disagree on `model_version` fail the start. A
+worker takes up to `max_batch` queued messages (waiting at most `max_wait` to fill the batch), runs **one**
+fixed-set forward pass over the whole batch, then each message's custom labels in passes of at most 16
+(`MAX_CUSTOM_LABELS_PER_PASS`), and replies with raw, uncalibrated scores plus `model_version`,
+`taxonomy_version` and the echoed `message_revision`. Output is checked against the registry: a missing task or
+label, a wrong count or a score outside [0, 1] is `InvalidOutput`, never a zero. A full queue is `Overloaded`, no
+ready worker is `Unavailable`; a backend panic fails its batch with `Backend` and the worker reloads and re-warms
+it (or leaves the pool; the last one out answers the queue `Unavailable`). Defaults (engineering, not
+entitlements): 2 workers, batch 8, wait 5 ms, queue 1,024. Serving-layer latency: [G-06 benchmark](../benchmarks/g06-decision-model.md#serving-pool-p903).
+No `DecisionBackend` binding to a real model ships yet: the interim GLiNER2 schema pass is not viable on CPU
+(P2.07), so the ONNX Runtime binding is written for the selected fine-tuned model (P2.08, pending M15).
+
+### Calibration and commit
+
+**As built (P9.04, [`calibration.rs`](../../backend/crates/decision-engine/src/calibration.rs),
+[`commit.rs`](../../backend/crates/decision-engine/src/commit.rs)):**
+
+- *Record:* a `towhom.calibration/1` JSON record per `model_version` + `taxonomy_version` names its held-out set
+  and sample size, one Platt map (`p = sigmoid(a·logit(s) + b)`, `a > 0`) for every fixed label plus `custom`, and
+  the importance band (`important_at`, `not_important_below`, `max_user_shift` ≤ 0.25, `truncation_margin` ≤ 0.5,
+  `reason_at`). `Platt::fit` (Newton with backtracking) and ECE/Brier helpers produce and check it. **No record
+  ships yet**: band values come from calibrating the selected model on its held-out set (G-06, M15), never guessed.
+- *Decision* on the calibrated `important` probability: at or above the user's cut-off → `important`; below
+  `not_important_below` **and** the model's own top answer is `not_important` → `not_important`; else
+  `needs_review`. Not run (any serving error) → `pending`, written and visible. Without a record, or with a record
+  for another model or task set, scores stay raw (`calibrated: false`) and every message is `needs_review`.
+- *Uncertainty only grows:* a truncated state lowers the `not_important` floor by `truncation_margin`.
+- *Per-user shift* (from importance `message_correction` overrides only, never opens):
+  `max · (not − important) / (not + important + 10)`, applied to the Important cut-off alone, clamped to
+  `[not_important_below, 1]`. It starts at 0 and never reaches the bound; it can move mail between Important and
+  review, never into `not_important`.
+- *Reason codes* (`security_alert`, `phishing_suspected`, `action_required`, `reply_expected`, `deadline`,
+  `urgent`) only for probabilities ≥ `reason_at`, never on `not_important`.
+- *Commit* ([sync rule](sync.md#cursor-and-commit-rules)) inside the caller's `tenancy::scoped` transaction: model and
+  task set must equal the active ones (else discarded without a query), the live message row is share-locked and
+  its `revision` must equal the result's `message_revision` (else `MessageRevision`; deleted or other tenant →
+  `MessageGone`), then `classifications` is upserted (newer revision wins; `pending` never replaces a classified
+  row of the same revision → `Superseded`) and the user's `priorities` row written. Probabilities rounded to 4
+  places, labels and reason codes only (I-06). Not built yet: applying user overrides (pipeline step H), the
+  change-feed event for a commit, and the semantic box score cache.
+
+### Availability and overload
+
+**As built (P9.05, E06; [`serving.rs`](../../backend/crates/decision-engine/src/serving.rs)):** every
+`ClassifyRequest` names a lane (ADR-0007): `NewMail` > `CatchUp` > `Background` (history backfill, custom-box
+rescoring). Workers take the highest non-empty lane first, FIFO inside a lane. When the queue is full a request
+sheds the **newest** queued request of a strictly lower lane (that ticket answers `Overloaded`; the job retries it
+later and the message stays `pending`); with nothing lower to shed it is refused `Overloaded`. New mail is
+therefore refused only when the queue already holds nothing but new mail. `Ticket::wait_for(budget)` returns
+`Delayed` when the caller's budget runs out: the message is committed `pending` and the late answer replaces it
+(the commit lets `classified` replace `pending`, never the reverse). `ModelPool::backlog()` reports per-lane depth,
+the oldest wait and how many requests were shed or refused, for queue-age monitoring and the visible delay.
+`Calibrator::settle` turns every serving outcome into a committable result — calibrated, or `pending` for any
+error (model failed to load, every worker died, overloaded, shed, delayed, failed, invalid output); there is no
+third outcome. Acceptance: [`tests/availability.rs`](../../backend/crates/decision-engine/tests/availability.rs)
+(flood of 400 while stalled: 64 classified, every new message among them, the rest `pending` and counted; a
+concurrent flood of 2,000: exactly one outcome each).
 
 ### Output
 
@@ -158,6 +251,16 @@ How overrides surface to the user (importance policy, Screener) is in [smart-box
 - Public email corpora are not used before usage rights and PII risks are checked.
 - Every artifact stores hash, revision, tokenizer, model card and dataset datasheet.
 
+**As built (P9.02, [model registry](../../models/registry/README.md)):** each artifact is a `models/registry/<id>/`
+entry — `manifest.json` (source repository + full commit revision, `model_version`, status, tokenizer, weights
+license, size + SHA-256 of every loaded file) plus `MODEL_CARD.md`, `LICENSE.md` and `DATASHEET.md`; weights are
+never in git. `tools/model-fetch` downloads at the pinned revision and deletes any file that differs;
+[`ModelArtifact::load`](../../backend/crates/decision-engine/src/artifact.rs) re-checks records and every pin at
+load and fails on a missing file, size or digest difference, unsafe path, non-commit revision or non-permissive
+license. The `towhom-decision-model` image ([models/image/Dockerfile](../../models/image/Dockerfile)) runs both
+checks at build time. The only entry, `gliner25-multi-decide@36e46e4c94b7`, is an **interim candidate, not
+selected** (ADR-0008: G-06 verdict pending M15); it exists so serving (P9.03+) is built against a real artifact.
+
 ### Labeling
 
 - Multi-label guideline.
@@ -195,11 +298,63 @@ Macro/micro F1, per-label precision/recall, confusion matrix, Important false-ne
 
 Throughput, cold start, RSS and cost per million messages measured for CPU INT8, CPU FP32 and GPU (capacity and cost: [capacity-and-cost.md](../benchmarks/capacity-and-cost.md)).
 
+### Regression gate
+
+**As built (P9.07, [regression.rs](../../backend/crates/decision-engine/src/regression.rs), records in
+[models/eval](../../models/eval/README.md)):** every model or preprocessing change is measured on the locked
+hold-out and compared with the record of the model it replaces.
+
+- **Metrics:** the §10.6 importance metrics of the G-06 evaluator per language cohort — critical and important
+  actionable recall, Important false-negative rate, routine promotion exclusion precision/recall, promotion
+  contamination, abstain coverage, selective accuracy, override burden, category micro/macro-F1, ECE/Brier of
+  P(important). Each proportion carries its sample size and a 95 % Wilson interval; latency per language and
+  stage (`preprocess`, `fixed_set`, …) carries n, p50, p95 and max.
+- **Record** `towhom.model-eval/1` (`models/eval/records/<model_version>.json`): model, previous model, taxonomy,
+  preprocessing fingerprint, hold-out id + SHA-256 + size, environment, cohorts, latency. Valid only on split
+  `holdout`, with non-empty English and Turkish cohorts and latency for both.
+- **Gate:** a record is stale when the active model, taxonomy, preprocessing fingerprint or hold-out pin differs.
+  Against the previous model's record on the same hold-out (same n per language) a safety metric (critical
+  recall, important actionable recall, Important false negatives) may not get worse by a single message; the
+  other gated metrics allow 0.01 absolute (engineering default). Latency is recorded, not gated (only comparable
+  on one machine). The gate reports aggregates only; nothing is tuned on the hold-out.
+- **Fast subset in K2** (`cargo test -p decision-engine --test regression_gate`): metric and gate tests, the
+  preprocessing fingerprint (SHA-256 of the serialized states of seven EN/TR probe messages) against the pin in
+  `models/eval/gate.json` — any preprocessing or state-format change fails until the hold-out is re-run and the
+  pin moved — and every `selected` registry model must have a current, unregressed record.
+- **Not yet run:** no model is selected (ADR-0008, G-06 waits for M15), so no hold-out is pinned and no
+  per-language quality/latency record exists; the full hold-out run starts with the first selected model.
+
 ### Rollout
 
 - Versioned models.
 - Shadow/canary on transient traffic with safe aggregate metrics only.
 - Instant rollback.
 - No forced full reprocessing on every deploy; current inbox first, history at low priority.
+
+**As built (P9.09, [rollout.rs](../../backend/crates/decision-engine/src/rollout.rs),
+[capacity.rs](../../backend/crates/decision-engine/src/capacity.rs), tests
+`backend/crates/decision-engine/tests/rollout.rs`):**
+
+- **Plan** `towhom.rollout/1`: `active`, `previous` (rollback target) and at most one `candidate` with stage
+  `shadow` or `canary` (`per_mille` 1–999; 1000 is a promotion). Every id is a registry `model_version`
+  (`<id>@<≥12 hex>`); roles must differ; unknown fields are refused. All planned models stay loaded.
+- **Routing** per mailbox account: `serve` is the model whose result commits; the versioned commit accepts only
+  that model (`Route::active_model` → `check_current`). Shadow: the candidate scores the same transient state in
+  the background lane and never commits. Canary: membership is `SHA-256(candidate ‖ 0 ‖ account) mod 1000 <
+  per_mille` — stable per account, independent per candidate, and a growing share never moves an account back.
+- **Promotion and rollback** are single plan swaps (no model load): promote needs a canary; rollback drops the
+  candidate, or returns to `previous` once. A result of a model that no longer serves its account is discarded
+  as stale (`Stale::ModelVersion`).
+- **No forced reprocessing:** a deploy enqueues nothing. A touched message whose result came from another model
+  is re-scored in catch-up (current inbox) or background (history), never in the new-mail lane; its old result
+  stays visible until then (`reprocess_lane`).
+- **Aggregates only** (`RolloutMetrics`): shadow agreement per language (decision and per-task top label, n and
+  Wilson 95 %), lost/gained Important, pending pairs skipped; served decision counts per model and language.
+  Language tags outside a 2–3 letter code become `other`; no account, message, revision or content.
+- **Throughput, RSS, cost per 1M:** `measure_capacity` (pool cold start, back-pressured run, process `VmHWM`) →
+  `towhom.capacity/1` record in [models/capacity](../../models/capacity/README.md). Cost per 1M =
+  hourly price ÷ (per-worker throughput × 3600) × 10⁶, only from an owner-given price with source and currency;
+  validation recomputes it. Every `selected` model needs a record (K2). **Not yet measured:** no model is selected
+  (G-06 waits for M15) and the reference server and prices wait for M12.
 
 <sub>Blueprint §10.6</sub>

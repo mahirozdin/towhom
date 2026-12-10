@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+[package]
+name = "provider-sync"
+description = "ToWhom backend: Sync cursors, leases, reconciliation and backfill"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+domain = { path = "../domain" }
+provider-core = { path = "../provider-core" }
+# Threading headers and transient body/attachment extraction for streams (P8.08); nothing is persisted (I-06).
+mime = { path = "../mime" }
+# Stream grants (P8.08): HMAC-SHA256 tags, base64url tokens, zeroized keys — the change-cursor scheme of `events`.
+base64 = "0.22.1"
+hmac = "0.13.0"
+sha2 = { version = "0.11.3", default-features = false }
+zeroize = "1.9.2"
+# PostgreSQL `SyncStore` (P8.07): metadata, change feed and checkpoint in one tenant transaction; the
+# checkpoint is field-encrypted. No `vault-open`: this crate never sees a credential (I-10).
+storage = { path = "../storage" }
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "postgres"] }
+
+[dev-dependencies]
+storage = { path = "../storage", features = ["harness"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "time"] }
+# Chaos suite (P8.11): the client projection reads the change payload JSON like a client does.
+serde_json = "1.0.157"

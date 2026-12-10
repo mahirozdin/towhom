@@ -1,6 +1,6 @@
 # ADR-0009: Provider presets and authentication methods
 
-- **Status:** Accepted; live evidence pending G-05, G-08
+- **Status:** Accepted — G-05 pass on Stalwart, live presets pending M05, M06; G-08 Gmail flow pass, usability pending MV-02, Microsoft pending M05
 - **Date:** 2026-12-03
 - **Sources:** blueprint §7.2–7.4, §7.5, §7.6, §9.3, §14.4, §19.1, §20.2, §20.3; owner decisions D-12, D-13, D-14, D-15, D-24
 - **Invariants:** I-04, I-10
@@ -51,6 +51,15 @@ Forces ([providers](../architecture/providers.md)):
   from launch if unusable.
 - **G-08 question:** Microsoft Entra registration live; Gmail app-password guided flow usability tested. **Fallback:**
   Microsoft presets postponed; improved guidance.
+- **G-08 result, Gmail part (P3.02): flow built, usability pending MV-02.** A clickable EN/TR guided flow
+  ([spikes/G-08](../../spikes/G-08/README.md)) covers the address check (personal vs Workspace), Advanced Protection
+  (dead end), 2-Step Verification (turn on / Workspace admin block with a message for the admin), creating the app
+  password, a storage note that must be accepted before the password field appears, and 16-letter input hints; a
+  headless Chromium click-through of every branch passes with no request leaving loopback (2026-12-09). Usability
+  with a real person is the MV-02 script in [G-08 Gmail app password](../benchmarks/g08-gmail-app-password.md):
+  **pending MV-02**. Verdict: no hidden blocker in the flow itself; Advanced Protection accounts and Workspace
+  tenants that block app passwords cannot connect Gmail in MVP (already **[RISK-ACCEPTED]** below); if MV-02
+  shows friction the fallback is improved guidance in the client connect screen. Microsoft part: P3.01 (M05).
 - **Evidence required:** live contract-suite results per preset and the connection-scale measurement, in `docs/benchmarks/` and this ADR.
 - **Result:** Partial. Setup (P2.01): pinned Rust 1.100.1 and Stalwart v1.2.4 in Docker log in over IMAP and
   JMAP from `cargo test` ([spikes/G-05](../../spikes/G-05/README.md)). IMAP/SMTP against Stalwart (P2.02,

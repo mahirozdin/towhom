@@ -48,3 +48,6 @@ desktop.ini
 *.swp
 *.swo
 *~
+
+# Repo-local toolchain shims (Corepack pnpm; infra/scripts/toolchain.py install)
+.tools/

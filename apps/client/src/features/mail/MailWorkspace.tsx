@@ -1,0 +1,465 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Mail workspace (P11.02, UX-02; docs/product/ux.md design system): one component tree for every surface.
+//   - sidebar: the mailbox tree (virtual views vs provider folders, each mailbox under its identity);
+//   - list: the selected view (Important, Needs review, All Inbox; account filter) or provider folder, with the kind of
+//     list and, for a folder, its mailbox in the header;
+//   - reader / composer.
+// Width decides the layout (layout.ts): three panes with a collapsible sidebar, two adaptive panes, or a one-pane
+// navigation stack with Back buttons (no gesture needed). Everything here reads the local store; the only writes are
+// the reader's explicit Archive and the composer, as in the basic mail screen (I-07, I-08).
+// P11.06 (`actions`): optimistic archive / delete / move / star / read on the open message or a selection, shown at
+// once from an optimistic layer over the pager, committed through the outbox (mailActions.ts), with a result notice
+// (partial success) and Undo; the mark-read preference decides whether opening an unread message marks it read.
+// P11.07 (`search`): a search form over the list (UX-05); while a search is active the list shows local results first,
+// then what the server-side provider search added, under a coverage indicator (mailSearch.ts, MailSearch.tsx).
+// P11.09 (`health`): the connection / sync health line over the list, with details, pending operations, storage and
+// the per-mailbox offline scope (SyncHealth.tsx).
+import { memo, startTransition, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useT } from '../../i18n/I18nProvider';
+import type { InboxCounts, MailboxAccount } from '../../store/importance';
+import type { StoredMessage } from '../../store/localStore';
+import type { MailboxFolder } from '../../store/mailboxes';
+import { type BodySource, type MailStoreCaller, MessagePager, type PagerState } from '../../store/mailbox';
+import { Composer } from './Composer';
+import { ActionBar, type ActionNotice, ActionNoticeBar, MarkReadSetting } from './MailActions';
+import {
+  type ActionRequest, DEFAULT_MARK_READ, MARK_READ_SETTING, type MarkReadPreference, leavesList, markReadDelay,
+  markReadPreference, optimisticFlags, runBatch, undoBatch,
+} from './mailActions';
+import { WhyImportant, mailboxLabels } from './ImportantInbox';
+import { InboxList } from './InboxList';
+import { MailboxTree, type MailboxSelection, VIEW_TITLE, buildMailboxTree } from './MailboxTree';
+import { SearchCoverageBar, SearchForm } from './MailSearch';
+import { type SearchView, type ServerSearchSource, runSearch, unavailableServerSearch } from './mailSearch';
+import type { SearchQuery } from '../../store/search';
+import { MessageReader } from './MessageReader';
+import type { AttachmentServices } from './attachmentFiles';
+import { type PaneStage, paneLayout, visiblePanes } from './layout';
+import { SyncHealthPanel, type SyncHealthPanelProps } from './SyncHealth';
+
+export interface MailWorkspaceProps {
+  store: MailStoreCaller;
+  bodySource: BodySource;
+  /** Archives one message (the mail runtime's archive); without it the reader shows no Archive button. */
+  onArchive?(message: StoredMessage): Promise<void>;
+  /** A new value reloads lists, counts and folders (the store changed underneath). */
+  refreshKey?: number;
+  /** Fixed width in px (tests, embedding); omitted = the window width, following resizes. */
+  width?: number;
+  /** P11.06: mail actions on (action bar, selection, undo, mark-read on open); omitted = read-only views. */
+  actions?: WorkspaceActions;
+  /** P11.07: search on (form, local-first results, coverage, server completion); omitted = no search form. */
+  search?: WorkspaceSearch;
+  /** P11.08: attachment bytes for the reader's preview/save; default: unavailable source, browser download. */
+  attachmentFiles?: AttachmentServices;
+  /** P11.09: connection / sync health over the list (the mail runtimes, storage status); omitted = not shown. */
+  health?: Omit<SyncHealthPanelProps, 'store' | 'labels' | 'refreshKey'>;
+}
+
+export interface WorkspaceSearch {
+  /** Server-side provider search (`POST /v1/search`); default: unavailable until the backend serves it. */
+  server?: ServerSearchSource;
+}
+
+export interface WorkspaceActions {
+  /** Called once actions were committed locally: the mail runtime then sends the outbox. */
+  onQueued?(): void;
+  /** Delay of the "mark as read after a moment" preference (default MARK_READ_DELAY_MS). */
+  markReadDelayMs?: number;
+  /** How long a settled notice stays (default 10 s; 0 = until dismissed). */
+  noticeMs?: number;
+}
+
+/** Optimistic layer entry: what the UI already shows for a message before the store's projection arrives. */
+interface Optimistic {
+  token: number;
+  hide: boolean;
+  seen?: boolean;
+  flagged?: boolean;
+}
+
+function withOptimistic(state: PagerState, layer: ReadonlyMap<string, Optimistic>): PagerState {
+  if (layer.size === 0) return state;
+  const items = state.items.filter((m) => !layer.get(m.messageId)?.hide).map((m) => {
+    const o = layer.get(m.messageId);
+    if (!o || (o.seen === undefined && o.flagged === undefined)) return m;
+    return { ...m, pending: true, flags: { ...m.flags, ...(o.seen === undefined ? {} : { seen: o.seen }), ...(o.flagged === undefined ? {} : { flagged: o.flagged }) } };
+  });
+  return { ...state, items };
+}
+
+// An action's urgent update (the optimistic layer: rows leave, flags flip) must stay within the ≤ 50 ms feedback
+// budget, so the panes it does not change skip that render: the mailbox tree, the mark-read setting and the open
+// message's reader re-render only when their own props change (their callbacks are stable).
+const Tree = memo(MailboxTree);
+const MarkRead = memo(MarkReadSetting);
+const Reader = memo(MessageReader);
+
+const NO_COUNTS: InboxCounts = { importantUnread: 0, review: 0 };
+const IMPORTANT: MailboxSelection = { kind: 'view', view: 'important' };
+
+function useWidth(fixed: number | undefined): number {
+  const [width, setWidth] = useState(() => fixed ?? (typeof window === 'undefined' ? 1280 : window.innerWidth));
+  useEffect(() => {
+    if (fixed !== undefined) return undefined;
+    const update = () => setWidth(window.innerWidth);
+    update();
+    window.addEventListener('resize', update);
+    return () => window.removeEventListener('resize', update);
+  }, [fixed]);
+  return fixed ?? width;
+}
+
+export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width: fixedWidth, actions, search, attachmentFiles, health }: MailWorkspaceProps) {
+  const t = useT();
+  const layout = paneLayout(useWidth(fixedWidth));
+  const [selection, setSelection] = useState<MailboxSelection>(IMPORTANT);
+  const [filter, setFilter] = useState<string | null>(null);
+  const [accounts, setAccounts] = useState<MailboxAccount[] | null>(null);
+  const [folders, setFolders] = useState<MailboxFolder[]>([]);
+  const [counts, setCounts] = useState<InboxCounts>(NO_COUNTS);
+  const [open, setOpen] = useState<StoredMessage | null>(null);
+  const [why, setWhy] = useState<StoredMessage | null>(null);
+  const [composing, setComposing] = useState(false);
+  const [stage, setStage] = useState<PaneStage>('list');
+  const [collapsed, setCollapsed] = useState(false);
+  const [drawer, setDrawer] = useState(false);
+  const [metaKey, setMetaKey] = useState(0);
+  const [layer, setLayer] = useState<ReadonlyMap<string, Optimistic>>(new Map());
+  const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
+  const [notice, setNotice] = useState<ActionNotice | null>(null);
+  const [markRead, setMarkRead] = useState<MarkReadPreference>(DEFAULT_MARK_READ);
+  const tokens = useRef(0);
+  const [query, setQuery] = useState<SearchQuery | null>(null);
+  const [found, setFound] = useState<SearchView | null>(null);
+  const [searchFailed, setSearchFailed] = useState(false);
+
+  // A selection or filter whose mailbox is no longer active (disabled, removed) falls back.
+  const known = (id: string) => accounts === null || accounts.some((a) => a.accountId === id);
+  const current: MailboxSelection = selection.kind === 'folder' && !known(selection.accountId) ? IMPORTANT : selection;
+  const active = filter !== null && !known(filter) ? null : filter;
+
+  const pager = useMemo(() => current.kind === 'view'
+    ? new MessagePager(store, { inbox: active === null ? { view: current.view } : { view: current.view, accountId: active } })
+    : new MessagePager(store, { accountId: current.accountId, folderId: current.folderId }),
+  // `current` is the selection state or the IMPORTANT constant: its identity changes only on a new selection.
+  [store, current, active]);
+  const pagerState = useSyncExternalStore(pager.subscribe, pager.snapshot);
+  const searching = search !== undefined && query !== null;
+  const listState = useMemo<PagerState>(() => (searching
+    ? { items: found ? [...found.local, ...found.server] : [], hasMore: false, loading: found === null && !searchFailed, error: searchFailed }
+    : pagerState), [searching, found, searchFailed, pagerState]);
+  const state = useMemo(() => withOptimistic(listState, layer), [listState, layer]);
+  const serverSearch = search?.server ?? unavailableServerSearch;
+
+  // A search runs on submit and again when the store changed (an action, a sync); a newer run aborts the older one.
+  useEffect(() => {
+    if (!search || query === null) return undefined;
+    const ctl = new AbortController();
+    runSearch(store, serverSearch, query, (v) => {
+      if (ctl.signal.aborted) return;
+      setSearchFailed(false);
+      setFound(v);
+    }, ctl.signal).catch(() => {
+      if (!ctl.signal.aborted) setSearchFailed(true);
+    });
+    return () => ctl.abort();
+  }, [store, search, serverSearch, query, refreshKey, metaKey]);
+  const loadMore = useCallback(() => void pager.loadMore(), [pager]);
+
+  useEffect(() => {
+    let live = true;
+    Promise.all([store.call('listAccounts'), store.call('listMailboxFolders'), store.call('inboxCounts')]).then(([a, f, c]) => {
+      if (!live) return;
+      setAccounts(a);
+      setFolders(f);
+      setCounts(c);
+    }, () => undefined);
+    return () => {
+      live = false;
+    };
+  }, [store, refreshKey, metaKey]);
+
+  useEffect(() => {
+    if (!actions) return undefined;
+    let live = true;
+    store.call('getSetting', MARK_READ_SETTING).then((v) => live && setMarkRead(markReadPreference(v)), () => undefined);
+    return () => {
+      live = false;
+    };
+  }, [store, actions]);
+
+  const shownKey = useRef(refreshKey);
+  useEffect(() => {
+    if (shownKey.current === refreshKey) return;
+    shownKey.current = refreshKey;
+    void pager.refresh();
+  }, [pager, refreshKey]);
+
+  // One-pane stack: after a navigation, focus moves to the heading of the pane that came in.
+  const [navigated, setNavigated] = useState(false);
+  const listHeading = useRef<HTMLHeadingElement>(null);
+  const readerHeading = useRef<HTMLHeadingElement>(null);
+  const treePane = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (!navigated || layout !== 'one') return;
+    if (stage === 'list') listHeading.current?.focus();
+    else if (stage === 'reader') readerHeading.current?.focus();
+    else treePane.current?.querySelector<HTMLElement>('.tree-item[aria-current="page"]')?.focus();
+  }, [stage, layout, navigated]);
+  // only state setters inside: stable, so the memoized panes keep their props across an action
+  const go = useCallback((next: PaneStage) => {
+    setNavigated(true);
+    setStage(next);
+  }, []);
+
+  const labels = useMemo(() => mailboxLabels(accounts ?? [], t), [accounts, t]);
+  const tree = useMemo(() => buildMailboxTree(accounts ?? [], folders, counts, labels), [accounts, folders, counts, labels]);
+  const panes = visiblePanes(layout, stage, layout === 'three' ? !collapsed : drawer);
+  const sendFrom = (current.kind === 'folder' ? current.accountId : active) ?? accounts?.[0]?.accountId ?? null;
+
+  const select = useCallback((s: MailboxSelection) => {
+    setSelection(s);
+    setSelected(new Set());
+    setOpen(null);
+    setWhy(null);
+    setComposing(false);
+    setDrawer(false);
+    go('list');
+  }, [go]);
+  const changeMarkRead = useCallback((v: MarkReadPreference) => {
+    setMarkRead(v);
+    void store.call('setSetting', MARK_READ_SETTING, v).catch(() => undefined);
+  }, [store]);
+  // the list rows are memoized (InboxRow.tsx): their callbacks change only when what they render changes
+  const openMessage = useCallback((m: StoredMessage) => {
+    setOpen(m);
+    setComposing(false);
+    go('reader');
+  }, [go]);
+  const accountLabel = useCallback((id: string) => labels.get(id) ?? '', [labels]);
+  const fromServer = useCallback((m: StoredMessage) => (found?.server.some((s) => s.messageId === m.messageId) ? t('mail.search.fromServer') : null), [found, t]);
+  const toggleSelected = useCallback((m: StoredMessage) => setSelected((prev) => {
+    const next = new Set(prev);
+    if (next.has(m.messageId)) next.delete(m.messageId);
+    else next.add(m.messageId);
+    return next;
+  }), []);
+  const whyView = current.kind === 'view' ? current.view : null;
+  const whyButton = useCallback((m: StoredMessage) => (
+    <button type="button" className="inbox-why" data-action="why" data-message-id={m.messageId}
+      aria-expanded={why?.messageId === m.messageId} onClick={() => setWhy(why?.messageId === m.messageId ? null : m)}>
+      {whyView === 'important' ? t('mail.why.open') : t('mail.why.openReview')}
+    </button>
+  ), [why, whyView, t]);
+  const archive = onArchive && open ? () => {
+    const m = open;
+    setOpen(null);
+    setWhy(null);
+    go('list');
+    void onArchive(m).then(() => {
+      setMetaKey((n) => n + 1);
+      return pager.refresh();
+    });
+  } : undefined;
+
+  /**
+   * One action on `targets`: the optimistic layer shows the result in the same event (rows leave, flags flip), then
+   * the batch commits through the store; once the pager re-read the store's projection the layer entries go, and a
+   * chunk the store refused comes back (the notice says which part did not change).
+   */
+  const act = (request: ActionRequest, targets: readonly StoredMessage[], quiet = false) => {
+    if (targets.length === 0) return;
+    const token = ++tokens.current;
+    const ids = targets.map((m) => m.messageId);
+    const hide = leavesList(request, current.kind === 'folder' ? current.folderId : null);
+    setLayer((prev) => {
+      const next = new Map(prev);
+      for (const id of ids) {
+        const was = next.get(id);
+        next.set(id, {
+          ...was, token, hide: hide || (was?.hide ?? false),
+          ...(request.kind === 'set_read' ? { seen: request.value === true } : {}),
+          ...(request.kind === 'set_flagged' ? { flagged: request.value === true } : {}),
+        });
+      }
+      return next;
+    });
+    if (open && ids.includes(open.messageId)) {
+      if (hide) {
+        // the row leaves in this event; closing the reader (unmounting its frame) may follow a frame later
+        startTransition(() => {
+          setOpen(null);
+          setWhy(null);
+          go('list');
+        });
+      } else {
+        setOpen(optimisticFlags(open, request));
+      }
+    }
+    // only the rows are urgent; the selection bar and the notice follow in the next render
+    startTransition(() => {
+      setSelected(new Set());
+      if (!quiet) setNotice({ phase: 'saving', request, total: new Set(ids).size });
+    });
+    const settle = (after: () => void) => {
+      actions?.onQueued?.();
+      setMetaKey((n) => n + 1);
+      void pager.refresh().then(() => {
+        setLayer((prev) => {
+          const next = new Map(prev);
+          for (const id of ids) if (next.get(id)?.token === token) next.delete(id);
+          return next;
+        });
+        after();
+      });
+    };
+    void runBatch(store, request, targets).then((result) => settle(() => {
+      if (!quiet) setNotice((n) => (n?.phase === 'saving' && n.request === request ? { phase: 'done', result } : n));
+    }), () => settle(() => undefined));
+  };
+  const undo = () => {
+    if (notice?.phase !== 'done') return;
+    const result = notice.result;
+    setNotice({ phase: 'undoing', result });
+    void undoBatch(store, result).then(() => {
+      actions?.onQueued?.();
+      setMetaKey((n) => n + 1);
+      return pager.refresh();
+    }).then(() => setNotice((n) => (n?.phase === 'undoing' && n.result === result ? { phase: 'undone', result } : n)),
+      () => setNotice((n) => (n?.phase === 'undoing' && n.result === result ? { phase: 'done', result } : n)));
+  };
+
+  // Mark-read preference: opening an unread message marks it read at once, after a moment, or never.
+  const actRef = useRef(act);
+  useEffect(() => {
+    actRef.current = act;
+  });
+  useEffect(() => {
+    if (!actions || open === null || open.flags.seen) return undefined;
+    const delay = markReadDelay(markRead, actions.markReadDelayMs);
+    if (delay === null) return undefined;
+    const h = setTimeout(() => actRef.current({ kind: 'set_read', value: true }, [open], true), delay);
+    return () => clearTimeout(h);
+  }, [actions, open, markRead]);
+
+  if (accounts !== null && accounts.length === 0) {
+    return <p className="unified-empty" data-unified="no-accounts">{t('mail.unified.noAccounts')}</p>;
+  }
+
+  const folder = current.kind === 'folder' ? folders.find((f) => f.accountId === current.accountId && f.folderId === current.folderId) : undefined;
+  const title = searching ? t('mail.search.results') : current.kind === 'view' ? t(VIEW_TITLE[current.view]) : folder?.name ?? '';
+  const explains = current.kind === 'view' && current.view !== 'all';
+  const emptyText = searching ? t('mail.search.empty') : current.kind === 'folder' ? t('mail.workspace.folderEmpty')
+    : current.view === 'important' ? t('mail.unified.importantEmpty')
+      : current.view === 'review' ? t('mail.unified.reviewEmpty') : t('mail.workspace.allEmpty');
+  const sidebarShown = layout === 'three' ? !collapsed : drawer;
+
+  return (
+    <div className="workspace mail" data-mail="ready" data-layout={layout} data-stage={stage}
+      data-sidebar={panes.sidebar ? 'open' : 'closed'}
+      data-selection={current.kind === 'view' ? `view:${current.view}` : `folder:${current.folderId}`} data-filter={active ?? 'all'}
+      data-search={searching ? 'active' : 'off'}>
+      {panes.sidebar ? (
+        <aside className="workspace-pane workspace-sidebar" ref={treePane}>
+          <Tree tree={tree} selected={current} onSelect={select} />
+          {actions ? <MarkRead value={markRead} onChange={changeMarkRead} /> : null}
+        </aside>
+      ) : null}
+      {panes.list ? (
+        <section className="workspace-pane mail-list" aria-labelledby="workspace-list-title">
+          <header className="pane-header">
+            {layout === 'one' ? (
+              <button type="button" data-action="back" onClick={() => go('nav')}>{t('mail.workspace.back')}</button>
+            ) : (
+              <button type="button" data-action="toggle-sidebar" aria-expanded={sidebarShown}
+                onClick={() => (layout === 'three' ? setCollapsed((c) => !c) : setDrawer((d) => !d))}>
+                {sidebarShown ? t('mail.workspace.hideSidebar') : t('mail.workspace.showSidebar')}
+              </button>
+            )}
+            <h2 id="workspace-list-title" className="pane-title" tabIndex={-1} ref={listHeading} dir="auto">{title}</h2>
+            {searching ? null : (
+              <span className="pane-kind" data-kind={current.kind}>
+                {current.kind === 'view' ? t('mail.workspace.viewKind') : t('mail.workspace.folderKind', { mailbox: labels.get(current.accountId) ?? '' })}
+              </span>
+            )}
+            <span className="pane-spacer" />
+            {!searching && current.kind === 'view' && (accounts?.length ?? 0) > 1 ? (
+              <label className="unified-filter">
+                <span>{t('mail.unified.accountFilter')}</span>
+                <select id="workspace-account-filter" value={active ?? ''} onChange={(e) => {
+                  setFilter(e.currentTarget.value === '' ? null : e.currentTarget.value);
+                  setWhy(null);
+                }}>
+                  <option value="">{t('mail.unified.allAccounts')}</option>
+                  {(accounts ?? []).map((a) => <option key={a.accountId} value={a.accountId}>{labels.get(a.accountId) ?? a.providerPreset}</option>)}
+                </select>
+              </label>
+            ) : null}
+            {sendFrom ? (
+              <button type="button" data-action="compose" onClick={() => {
+                setComposing(true);
+                go('reader');
+              }}>{t('mail.compose.new')}</button>
+            ) : null}
+          </header>
+          {health ? <SyncHealthPanel {...health} store={store} labels={labels} {...(refreshKey === undefined ? {} : { refreshKey })} /> : null}
+          {search ? (
+            <SearchForm accounts={accounts ?? []} labels={labels} folders={folders} active={searching}
+              onSearch={(q) => {
+                setFound(null);
+                setSearchFailed(false);
+                setSelected(new Set());
+                setWhy(null);
+                setQuery(q);
+              }}
+              onClear={() => {
+                setQuery(null);
+                setFound(null);
+                setSelected(new Set());
+              }} />
+          ) : null}
+          {searching && found ? <SearchCoverageBar view={found} labels={labels} /> : null}
+          {actions && selected.size > 0 ? (
+            <ActionBar targets={state.items.filter((m) => selected.has(m.messageId))} folders={folders}
+              selection={{ onClear: () => setSelected(new Set()) }} onAction={(r) => act(r, state.items.filter((m) => selected.has(m.messageId)))} />
+          ) : null}
+          {why && explains && !searching && current.kind === 'view' ? <WhyImportant message={why} view={current.view} onClose={() => setWhy(null)} /> : null}
+          <InboxList state={state} selectedId={open?.messageId ?? null} onLoadMore={loadMore}
+            onOpen={openMessage}
+            {...((searching || (current.kind === 'view' && active === null)) && (accounts?.length ?? 0) > 1 ? { accountLabel } : {})}
+            showImportance={!searching && current.kind === 'view' && current.view !== 'important'}
+            {...(searching && found && found.server.length > 0 ? { rowBadge: fromServer } : {})}
+            {...(actions ? { selection: { selected, onToggle: toggleSelected } } : {})}
+            emptyText={emptyText}
+            {...(explains && !searching && current.kind === 'view' ? { rowAside: whyButton } : {})} />
+        </section>
+      ) : null}
+      {panes.reader ? (
+        <section className="workspace-pane mail-detail workspace-reader" aria-labelledby={layout === 'one' ? 'workspace-reader-back' : undefined}>
+          {layout === 'one' ? (
+            <header className="pane-header">
+              <button type="button" data-action="back" onClick={() => go('list')}>{t('mail.workspace.back')}</button>
+              <h2 id="workspace-reader-back" className="pane-title" tabIndex={-1} ref={readerHeading} dir="auto">{title}</h2>
+            </header>
+          ) : null}
+          {composing && sendFrom ? (
+            <Composer store={store} accountId={sendFrom} />
+          ) : open ? (
+            <>
+              {actions ? <ActionBar targets={[open]} folders={folders} onAction={(r) => act(r, [open])} /> : null}
+              <Reader key={open.messageId} message={open} store={store} bodySource={bodySource}
+                {...(attachmentFiles ? { attachmentFiles } : {})} {...(archive && !actions ? { onArchive: archive } : {})} />
+            </>
+          ) : (
+            <p className="pane-empty">{t('mail.reader.none')}</p>
+          )}
+        </section>
+      ) : null}
+      {actions && notice ? (
+        <ActionNoticeBar notice={notice} onUndo={undo} onDismiss={() => setNotice(null)}
+          {...(actions.noticeMs === undefined ? {} : { closeAfterMs: actions.noticeMs })} />
+      ) : null}
+    </div>
+  );
+}

@@ -1,13 +1,16 @@
 ---
 paths:
   - "backend/crates/provider-*/**"
+  - "backend/crates/egress/**"
   - "apps/client/src/sync/**"
 ---
 # Sync & send — critical path
 
-- **K1 extra gate:** `npm run verify:task -- <path>` plus the provider contract suite against Stalwart IMAP +
-  JMAP (`tests/provider-contracts/`) and the sync chaos/property tests (`tests/chaos/`), wired in TODO P7/P8;
-  for `apps/client/src/sync/` also the client network-layer test (I-03, wired in TODO P6).
+- **K1 extra gate:** `npm run verify:task -- <path>` plus the provider contract suite against Stalwart IMAP
+  (`backend/crates/provider-imap/tests/stalwart_contract.rs`, needs Docker) + JMAP
+  (`backend/crates/provider-jmap/tests/stalwart_contract.rs`, P8.01) and the sync chaos suite
+  (`backend/crates/provider-sync/tests/chaos.rs`, P8.11);
+  for `apps/client/src/sync/` also the client network-layer test (I-03): `apps/client/tests/network-boundary.test.ts`.
 - **Invariants:** I-03 (client talks only to backend), I-04 (IMAP/SMTP and JMAP only), I-07 (virtual state never mutates provider).
 - **Must:**
   - TLS only: IMAPS 993 or STARTTLS; SMTP submission 587 STARTTLS or 465 implicit TLS; no plaintext fallback.
@@ -21,7 +24,8 @@ paths:
   - Send chain `local_draft → provider_draft → scheduled / pending_undo → submitting → accepted → sent_reconciled`;
     scheduled send only after the provider draft exists (`waiting_for_sync`); cancel is an atomic claim.
   - `MOVE`/`UIDPLUS` when present, else copy + safe delete with correct UID mapping; JMAP writes use `ifInState`.
-  - Every user-supplied host and every discovered JMAP URL passes the SSRF guard.
+  - Every user-supplied host and every discovered JMAP URL passes the SSRF guard (`egress`: resolve, check,
+    connect only to the pinned addresses; never open a socket by name).
 - **Never:**
   - Use IMAP sequence numbers or an email address as a persistent ID; assume RFC Message-ID is unique.
   - Issue a global `EXPUNGE`; use port 25 relay; add a Gmail REST, Microsoft Graph or client-side provider connection.

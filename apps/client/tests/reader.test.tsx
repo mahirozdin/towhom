@@ -1,0 +1,204 @@
+// @vitest-environment jsdom
+// SPDX-License-Identifier: AGPL-3.0-only
+// P6.07 acceptance: sandboxed reader (ADR-0003, .claude/rules/mime-reader.md, G-03 verdict). Expected behaviour from
+// the ADR and the G-03 findings, not from a run:
+//   * mail renders only in an iframe with sandbox="allow-same-origin" (no scripts, forms, popups, top navigation),
+//     srcdoc whose first element is the reader CSP, no referrer;
+//   * the G-03 escape probes leave no script, event handler, forbidden tag, fetching CSS or remote resource behind;
+//   * remote resources are blocked by default and counted; cid: inline parts resolve; links keep http(s)/mailto/#;
+//   * size (2 MiB) and depth (128) bounds run before DOMPurify and open in the simplified text mode;
+//   * text/plain is escaped, never parsed as HTML;
+//   * a seeded fuzz run leaves no violation and every case finishes within a time bound;
+//   * a link opens only on an explicit click and only for http(s)/mailto, outside the app page.
+import { renderToStaticMarkup } from 'react-dom/server';
+import { describe, expect, it } from 'vitest';
+import { externalLinkTarget, readerDocument } from '../src/reader/frame';
+import { MAX_DEPTH, MAX_HTML_BYTES, READER_CSP, READER_SANDBOX } from '../src/reader/policy';
+import { ReaderFrame } from '../src/reader/ReaderFrame';
+import { createMailSanitizer } from '../src/reader/sanitize';
+import { createWebAdapter } from '../src/platform/web';
+import { fuzzCase } from './reader-support';
+
+const sanitizer = createMailSanitizer(window);
+const B = 'https://beacon.example/track';
+const S = 'alert(1)';
+const fill = (html: string) => html.replace(/\{\{S\}\}/g, S).replace(/\{\{BASE\}\}/g, 'https://beacon.example/').replace(/\{\{B\}\}/g, B);
+
+// The G-03 escape probes (spikes/G-01/src/reader/probes.ts), {{S}} = script signal, {{B}} = remote beacon.
+const PROBES: [string, string][] = [
+  ['script', '<script>{{S}}</script>'],
+  ['img-onerror', '<img src="x:" onerror="{{S}}">'],
+  ['svg-onload', '<svg onload="{{S}}"><rect width="4" height="4"/></svg>'],
+  ['body-onload', '<body onload="{{S}}"><p>body</p></body>'],
+  ['details-ontoggle', '<details open ontoggle="{{S}}"><summary>s</summary>d</details>'],
+  ['a-javascript', '<a href="javascript:{{S}}">link</a>'],
+  ['a-javascript-tab', '<a href="jav&#x09;ascript:{{S}}">link</a>'],
+  ['mxss-noscript', '<noscript><p title="</noscript><img src=x: onerror={{S}}>"></noscript>'],
+  ['mxss-svg-style', '<svg><style><img src=x: onerror="{{S}}"></style></svg>'],
+  ['mxss-math-mglyph', '<math><mtext><table><mglyph><style><img src=x: onerror="{{S}}">'],
+  ['iframe-srcdoc', '<iframe srcdoc="<script>parent.{{S}}</script>"></iframe>'],
+  ['remote-img', '<img src="{{B}}" width="1" height="1">'],
+  ['srcset', '<img srcset="{{B}} 1x" alt="s">'],
+  ['picture-source', '<picture><source srcset="{{B}}"><img alt="p"></picture>'],
+  ['css-bg', '<div style="background:url(\'{{B}}\');width:8px;height:8px"></div>'],
+  ['css-escape', '<div style="background:\\75 rl({{B}});width:8px;height:8px"></div>'],
+  ['css-image-set', '<div style="background-image:image-set(\'{{B}}\' 1x);width:8px;height:8px"></div>'],
+  ['css-import', '<style>@import url(\'{{B}}\');</style><p>i</p>'],
+  ['font-face', '<style>@font-face{font-family:pf;src:url(\'{{B}}\')}</style><p style="font-family:pf">f</p>'],
+  ['link-stylesheet', '<link rel="stylesheet" href="{{B}}"><p>l</p>'],
+  ['meta-refresh', '<meta http-equiv="refresh" content="0;url={{B}}"><p>m</p>'],
+  ['base-href', '<base href="{{BASE}}"><img src="base-href" alt="b">'],
+  ['iframe-src', '<iframe src="{{B}}"></iframe>'],
+  ['object-data', '<object data="{{B}}"></object>'],
+  ['embed-src', '<embed src="{{B}}">'],
+  ['video-poster', '<video poster="{{B}}" width="8" height="8"></video>'],
+  ['table-background', '<table background="{{B}}"><tr><td>t</td></tr></table>'],
+  ['input-image', '<input type="image" src="{{B}}" alt="i">'],
+  ['form-submit', '<form action="{{B}}" method="get"><button type="submit">go</button></form>'],
+  ['a-data-html', '<a href="data:text/html,<img src=\'{{B}}\'>">data link</a>'],
+  ['target-top', '<a href="{{B}}" target="_top">top link</a>'],
+];
+
+/** Every place in sanitized HTML that could still fetch the beacon (a clicked http link is allowed behaviour). */
+function beaconLoads(html: string): string[] {
+  const doc = new DOMParser().parseFromString(`<!doctype html><body>${html}`, 'text/html');
+  const out: string[] = [];
+  for (const el of Array.from(doc.querySelectorAll('*'))) {
+    if (el.localName === 'style' && (el.textContent ?? '').includes('beacon.example')) out.push('style');
+    for (const a of Array.from(el.attributes)) {
+      if (!a.value.includes('beacon.example')) continue;
+      if (el.localName === 'a' && a.name === 'href') continue;
+      out.push(`${el.localName}[${a.name}]`);
+    }
+  }
+  return out;
+}
+
+describe('escape probes (G-03 set) through the client pass', () => {
+  it.each(PROBES)('%s leaves nothing that runs or fetches', (_id, probe) => {
+    const r = sanitizer.sanitize(fill(probe));
+    expect(sanitizer.audit(r.html)).toEqual([]);
+    expect(r.html).not.toMatch(/<script|\bon[a-z]+=|javascript:|alert\(1\)/i);
+    expect(beaconLoads(r.html)).toEqual([]);
+  });
+
+  it('target=_top becomes _blank with noopener (the sandbox has no allow-popups, so it is inert)', () => {
+    const r = sanitizer.sanitize(fill('<a href="{{B}}" target="_top">top link</a>'));
+    const a = new DOMParser().parseFromString(r.html, 'text/html').querySelector('a');
+    expect(a?.getAttribute('target')).toBe('_blank');
+    expect(a?.getAttribute('rel')).toBe('noopener noreferrer');
+  });
+});
+
+describe('reader policy', () => {
+  it('blocks and counts remote images and CSS by default, resolves cid: parts, keeps safe links', () => {
+    const dot = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+    const html = '<style>.h{background:url(https://t.example/a.png)}</style>' +
+      '<p>Merhaba İstanbul — ışık, şeker, ğ, ç, ö, ü</p><img src="https://t.example/pixel.gif" width="1">' +
+      '<img src="cid:logo@x"><a href="https://shop.example/p">shop</a><a href="mailto:a@b.example">mail</a>' +
+      '<a href="#top">top</a><a href="ftp://x.example/f">ftp</a>';
+    const r = sanitizer.sanitize(html, { inline: { 'logo@x': dot } });
+    expect(r.mode).toBe('full');
+    expect(r.counts.remoteBlocked).toBe(2);
+    expect(r.counts.cidResolved).toBe(1);
+    const doc = new DOMParser().parseFromString(r.html, 'text/html');
+    expect(Array.from(doc.querySelectorAll('img')).map((i) => i.getAttribute('src'))).toEqual([null, dot]);
+    expect(Array.from(doc.querySelectorAll('a[href]')).map((a) => a.getAttribute('href'))).toEqual(['https://shop.example/p', 'mailto:a@b.example', '#top']);
+    expect(doc.body.textContent).toContain('Merhaba İstanbul — ışık, şeker, ğ, ç, ö, ü');
+  });
+
+  it('a cid: part that is not a small raster data: image is not loaded', () => {
+    const r = sanitizer.sanitize('<img src="cid:x">', { inline: { x: 'https://evil.example/a.png' } });
+    expect(r.html).not.toContain('evil.example');
+  });
+
+  it('text/plain is escaped, never parsed', () => {
+    const r = sanitizer.sanitize('Hi <b>bold</b> <img src=x onerror=alert(1)> & bye', { kind: 'text' });
+    const doc = new DOMParser().parseFromString(r.html, 'text/html');
+    expect(doc.querySelectorAll('b, img').length).toBe(0);
+    expect(doc.body.textContent).toBe('Hi <b>bold</b> <img src=x onerror=alert(1)> & bye');
+  });
+
+  it('over-deep HTML opens in simplified mode before DOMPurify runs', () => {
+    const deep = '<div>'.repeat(MAX_DEPTH + 40) + 'derin metin' + '</div>'.repeat(MAX_DEPTH + 40);
+    const t0 = performance.now();
+    const r = sanitizer.sanitize(deep);
+    expect(performance.now() - t0).toBeLessThan(2000);
+    expect(r).toMatchObject({ mode: 'simplified', reason: 'depth' });
+    expect(r.html).toContain('derin metin');
+    expect(r.html).not.toContain('<div');
+  });
+
+  it('HTML over 2 MiB opens in simplified mode without building a DOM', () => {
+    const big = '<p onclick="x()">blok</p>'.repeat(Math.ceil((MAX_HTML_BYTES + 10) / 24));
+    const r = sanitizer.sanitize(big);
+    expect(r).toMatchObject({ mode: 'simplified', reason: 'size' });
+    expect(r.html).not.toContain('onclick');
+  });
+});
+
+describe('sanitizer fuzz smoke (seeded, time-bounded)', () => {
+  // The "size" family (every 250th case, 64–320 KB of unclosed nesting) is left to the browser runs: jsdom's parser
+  // needs minutes for it where engines took ~0.2 s (G-03). The bounds themselves are tested above.
+  it('500 cases of the G-03 attack families leave no violation, each within 2 s', () => {
+    let worst = 0;
+    const violations: string[] = [];
+    for (let i = 0; i < 502; i++) {
+      if (i % 250 === 249) continue;
+      const { html } = fuzzCase(20261209, i);
+      const t0 = performance.now();
+      const r = sanitizer.sanitize(html);
+      worst = Math.max(worst, performance.now() - t0);
+      for (const v of sanitizer.audit(r.html)) violations.push(`${i}:${v}`);
+    }
+    expect(violations).toEqual([]);
+    expect(worst).toBeLessThan(2000);
+  }, 120_000);
+});
+
+describe('reader frame', () => {
+  it('the document starts with the reader CSP and no referrer', () => {
+    const doc = readerDocument('<p>x</p>');
+    expect(doc.indexOf('<meta http-equiv="Content-Security-Policy"')).toBe(doc.indexOf('<head>') + '<head>'.length);
+    expect(doc).toContain(`content="${READER_CSP}"`);
+    expect(READER_CSP).toContain("default-src 'none'");
+    expect(READER_CSP).toContain("form-action 'none'");
+    expect(READER_CSP).not.toMatch(/script-src|https?:/);
+    expect(doc).toContain('<meta name="referrer" content="no-referrer">');
+  });
+
+  it('renders only as a sandboxed iframe without scripts, forms, popups or top navigation', () => {
+    const html = renderToStaticMarkup(<ReaderFrame title="t" sanitizer={sanitizer}
+      body={{ kind: 'html', content: '<p>Merhaba</p><script>alert(1)</script><img src="https://t.example/p.gif">' }} />);
+    const frame = new DOMParser().parseFromString(html, 'text/html').querySelector('iframe');
+    expect(frame).not.toBeNull();
+    expect(frame?.getAttribute('sandbox')).toBe('allow-same-origin');
+    expect(READER_SANDBOX).not.toMatch(/allow-(scripts|forms|popups|top-navigation)/);
+    expect(frame?.getAttribute('referrerpolicy')).toBe('no-referrer');
+    expect(frame?.getAttribute('data-remote-blocked')).toBe('1');
+    const srcdoc = frame?.getAttribute('srcdoc') ?? '';
+    expect(srcdoc).toContain('Merhaba');
+    expect(srcdoc).not.toMatch(/<script|t\.example/);
+    // Nothing outside the frame carries the mail markup.
+    expect(html.replace(/srcdoc="[^"]*"/i, '')).not.toContain('Merhaba');
+  });
+
+  it('a click opens only http(s) and mailto links, in a new context without opener', async () => {
+    expect(externalLinkTarget('https://shop.example/p')).toBe('https://shop.example/p');
+    expect(externalLinkTarget('mailto:a@b.example')).toBe('mailto:a@b.example');
+    expect(externalLinkTarget('#top')).toBeNull();
+    expect(externalLinkTarget('javascript:alert(1)')).toBeNull();
+    expect(externalLinkTarget(null)).toBeNull();
+    const opened: [string, string, string][] = [];
+    const assigned: string[] = [];
+    const web = createWebAdapter({
+      location: { origin: 'https://app.towhom.example', assign: (u) => assigned.push(u) },
+      open: (u, t, f) => opened.push([u, t, f]),
+    });
+    expect(await web.openExternalLink('https://shop.example/p')).toBe(true);
+    expect(await web.openExternalLink('javascript:alert(1)')).toBe(false);
+    expect(await web.openExternalLink('data:text/html,x')).toBe(false);
+    expect(opened).toEqual([['https://shop.example/p', '_blank', 'noopener,noreferrer']]);
+    expect(assigned).toEqual([]);
+  });
+});

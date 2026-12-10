@@ -1,6 +1,6 @@
 # Capacity and cost
 
-> Last updated: 2026-12-08 — P2.07
+> Last updated: 2026-12-09 — P9.09
 > Source: blueprint §16.2–16.3 · Owner of: the backend capacity model, scaling and fairness rules, free-tier unit economics, go/no-go and kill switches
 
 **Status: only the bytes per idle long-lived connection (G-05, P2.03) and dev-machine throughput of the G-06
@@ -44,6 +44,11 @@ plus ≈ 4–5 KB kernel per socket; ≈ 13.7 KB heap without TLS. Stalwart itse
 **Measured decision-model throughput, dev machine only** (G-06 candidates, not the selected model; [G-06 serving
 runtime](g06-decision-model.md#serving-runtime-p207)): 0.09–0.40 messages/s per 4-thread CPU worker for the
 GLiNER2.5 candidates, far from the `r` = 50/s of the illustrative example. Reference-server and GPU `r`: pending M12.
+
+**Recording `r`, RSS and cost per 1M** (P9.09): one `towhom.capacity/1` record per model and runtime class
+(CPU INT8, CPU FP32, GPU) in [models/capacity/records](../../models/capacity/README.md), measured by
+`decision_engine::measure_capacity`; cost per 1M messages = hourly price ÷ (per-worker `r` × 3600) × 10⁶, derived
+only from an owner-given price with its source (M12). No record exists yet: no model is selected (M15); the first records are task P9.10 (⏸M12, M15).
 
 <sub>Blueprint §16.2</sub>
 

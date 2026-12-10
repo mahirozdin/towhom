@@ -25,7 +25,7 @@ real Chromium and Firefox subscriptions; P2.10 adds APNs and FCM (pending M07/M0
 
 | File | What it proves | Network |
 |---|---|---|
-| [tests/ece_vapid.rs](tests/ece_vapid.rs) | RFC 8291 Appendix A vector byte for byte (encrypt and decrypt), fresh key/salt per send, tamper and wrong-secret rejection, the 3,993-byte plaintext limit, malformed subscriptions, VAPID checks a push service makes (signature, `aud` = endpoint origin, `exp` ≤ 24 h, `sub` URI), strict wake-up payload | none |
+| [tests/ece_vapid.rs](tests/ece_vapid.rs) | RFC 8291 Appendix A vector byte for byte (encrypt and decrypt), fresh key/salt per send, tamper and wrong-secret rejection, the 3,993-byte plaintext limit, malformed subscriptions (plain `http` only to an exact loopback host: `http://127.0.0.1.attacker.example/…` is `Invalid`), VAPID checks a push service makes (signature, `aud` = endpoint origin, `exp` ≤ 24 h, `sub` URI), strict wake-up payload | none |
 | [tests/mock_push_service.rs](tests/mock_push_service.rs) | `send()` against a loopback push service that enforces headers and the subscription's key and decrypts as the browser; 410/404 → `Gone`, 429 + `Retry-After` → `RateLimited`, 413, 403, 503, invalid `Topic`, unreachable service → `Transport` | loopback |
 | [tests/live_browsers.rs](tests/live_browsers.rs) | Headless Chromium (FCM Web Push) and Firefox (Mozilla autopush) subscribe on the loopback page; a foreign VAPID key is refused by the real service; the wake-up is accepted (201) and the service worker receives exactly the sent payload. Prints `G07 …` metric lines | Internet |
 

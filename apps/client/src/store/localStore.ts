@@ -1,0 +1,1262 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// LocalStore (ADR-0002, blueprint §6.4/§9.5): the client's encrypted, rebuildable cache of one local profile
+// (backend instance + organization). It runs inside the store Worker (worker.ts) on SQLite WASM + OPFS; the
+// "public computer" mode and the unit tests run the same class on an in-memory database. Feature code never sees
+// SQL: it reaches this class through the query/state layer and the Worker protocol (client.ts).
+//
+// Rules this class owns:
+//   - mail text (envelope, participants, body, attachments, folder names, drafts, action payloads) is sealed per
+//     row (crypto.ts); search goes through keyed token hashes in the contentless `fts_messages`;
+//   - one database + one key pair per profile; a database bound to another profile is refused;
+//   - purge is one transaction, followed by crypto-erase (the key pair is dropped and, unless the profile is being
+//     signed out, replaced); a store whose keys are gone or do not match is wiped on open, never half-read;
+//   - sign-out deletes the cache by default; "keep locked offline archive" keeps file and keys.
+import type { AccountSummary, ChangePage, FolderMeta, MessageFlags, MessageMeta, Snapshot } from '../generated/api';
+import { seal, sealJson, TokenHasher, unseal, unsealJson, type LocalKeys } from './crypto';
+import { createKeys, type KeyStore } from './keyStore';
+import { DATA_TABLES, migrate } from './migrations';
+import { profileKey, type LocalProfile } from './profile';
+import { queryTokenGroups, phraseMatch } from './searchText';
+import {
+  FTS_FIELDS, buildCoverage, checkSearchQuery, fieldMatch, searchWhere, type LocalSearchResult, type MailboxCoverage,
+  type SearchQuery,
+} from './search';
+import { asBytes, run, transaction, type SqlDb, type SqlValue } from './sql';
+import {
+  applyChangePageTx, applySnapshotPageTx, markResync, readSyncState, writeAccount, writeFolder, writeMessage,
+  type ChangePageResult, type SnapshotPageResult, type SyncState,
+} from './syncApply';
+import {
+  CANCELLABLE_STATES, ROLLED_BACK_STATES, cancelActionTx, claimNextTx, compensationFor, dismissActionTx, enqueueActionTx,
+  listActionsTx, readAction, reconcileTx, recoverInFlightTx, retryActionTx, settleActionTx, requestOf, validateNewAction,
+  type ActionOutcome, type LocalAction, type NewAction, type UndoOutcome, type UndoRequest,
+} from './outboxApply';
+import type { MailActionRequest } from '../generated/api';
+import { checkDraft, checkSendable, DraftError, type DraftInput, type LocalDraft } from './drafts';
+import {
+  checkClassification, importanceOf, inboxWhere, type ClassificationInput, type Importance, type InboxCounts, type InboxQuery,
+  type MailboxAccount,
+} from './importance';
+import { IN_FOLDER, type MailboxFolder, sortFolders } from './mailboxes';
+import {
+  CORRESPONDENT_ROLES, attachmentKind, checkAttachments, explorerLimit, normalizeAddress, type AttachmentEntry, type AttachmentKind,
+  type AttachmentList, type AttachmentMeta, type AttachmentQuery, type ContactList, type ContactQuery, type CorrespondentRole,
+} from './attachments';
+import { parseMailbox } from '../reader/sender';
+import {
+  FALLBACK_SCOPE, SYNC_PROBLEMS, isOfflineScope, scopeCutoff, scopeFromDays, scopeToDays, type MailboxScope, type OfflineScope,
+  type ScopeChange, type SyncHealthRecord, type SyncProblem, type SyncResult,
+} from './offlineScope';
+
+export interface MessageEnvelope {
+  sender: string;
+  subject: string;
+  snippet: string;
+  /** The message has attachments (P11.07 "has attachment" filter); omitted = not known yet. */
+  hasAttachments?: boolean;
+  /**
+   * Attachment metadata (P11.08 explorer; no bytes). When given, `hasAttachments` follows it (true when a part is not
+   * inline) unless set explicitly.
+   */
+  attachments?: AttachmentMeta[];
+}
+
+/** One message a correspondent appears in (P11.08 history), with the roles they had in it. */
+export interface ContactHistoryItem {
+  message: StoredMessage;
+  roles: CorrespondentRole[];
+}
+
+export interface Participant {
+  role: 'from' | 'to' | 'cc' | 'bcc' | 'reply_to';
+  address: string;
+}
+
+export interface StoredMessage {
+  messageId: string;
+  accountId: string;
+  threadId: string;
+  receivedAt: string;
+  flags: MessageFlags;
+  size: number;
+  revision: number;
+  folderIds: string[];
+  envelope: MessageEnvelope | null;
+  /** Flags and folders include an optimistic overlay of pending outbox actions (P6.05). */
+  pending: boolean;
+  /** The backend decision model's result for this message (P11.01); `pending` until one arrived. */
+  importance: Importance;
+}
+
+/** An action claimed for sending with its request body (unsealed from the outbox row). */
+export interface ClaimedAction {
+  action: LocalAction;
+  request: MailActionRequest;
+}
+
+export interface StoredFolder {
+  folderId: string;
+  accountId: string;
+  name: string;
+  role: string | null;
+  revision: number;
+}
+
+export interface ListQuery {
+  accountId: string;
+  folderId?: string;
+  limit?: number;
+  /** Keyset cursor: return messages strictly older than this one (newest first). */
+  before?: { receivedAt: string; messageId: string };
+}
+
+export type SignOutMode = 'delete' | 'keep_locked_archive';
+
+export class ProfileMismatchError extends Error {
+  constructor() {
+    super('local store: this database belongs to another local profile');
+    this.name = 'ProfileMismatchError';
+  }
+}
+
+export class StoreClosedError extends Error {
+  constructor() {
+    super('local store: closed');
+    this.name = 'StoreClosedError';
+  }
+}
+
+export interface OpenOptions {
+  db: SqlDb;
+  profile: LocalProfile;
+  keyStore: KeyStore;
+}
+
+/** What `open` had to do with the existing cache (surfaced to the UI as "rebuilding from the server"). */
+export type OpenOutcome = 'fresh' | 'reused' | 'wiped_keys_missing' | 'wiped_keys_mismatch';
+
+const PROFILE_KEY = '_profile';
+const FTS_REINDEX_KEY = '_fts_reindex';
+const CANARY_KEY = '_canary';
+/** The surface's default offline scope (P11.09), set by the app when it opens the store. */
+const SCOPE_DEFAULT_KEY = '_offline_default';
+const CANARY = 'towhom-local-canary-v1';
+export const DEFAULT_PAGE = 50;
+const MAX_PAGE = 500;
+
+const te = new TextEncoder();
+const td = new TextDecoder();
+
+export class LocalStore {
+  private keys: LocalKeys;
+  private hasher: TokenHasher;
+  private closed = false;
+  private queue: Promise<unknown> = Promise.resolve();
+
+  private constructor(
+    private readonly db: SqlDb,
+    readonly profile: string,
+    private readonly keyStore: KeyStore,
+    keys: LocalKeys,
+    readonly outcome: OpenOutcome,
+  ) {
+    this.keys = keys;
+    this.hasher = new TokenHasher(keys.mac);
+  }
+
+  /** Opens (migrating, binding and unlocking) the store of `profile` on `db`. */
+  static async open({ db, profile, keyStore }: OpenOptions): Promise<LocalStore> {
+    const key = await profileKey(profile);
+    db.exec('PRAGMA secure_delete = ON');
+    migrate(db);
+    const bound = readSetting(db, PROFILE_KEY);
+    if (bound !== null && td.decode(bound) !== key) throw new ProfileMismatchError();
+    if (bound === null) writeSetting(db, PROFILE_KEY, te.encode(key));
+
+    const canary = readSetting(db, CANARY_KEY);
+    let keys = await keyStore.load(key);
+    let outcome: OpenOutcome = canary ? 'reused' : 'fresh';
+    if (canary && !keys) outcome = 'wiped_keys_missing';
+    if (canary && keys && !(await canaryOk(keys, canary))) outcome = 'wiped_keys_mismatch';
+    if (outcome === 'wiped_keys_missing' || outcome === 'wiped_keys_mismatch') {
+      wipeRows(db, key);
+      if (keys) await keyStore.drop(key);
+      keys = null;
+    }
+    if (!keys) keys = await createKeys(keyStore, key);
+    if (outcome !== 'reused') writeSetting(db, CANARY_KEY, await seal(keys, `settings:${CANARY_KEY}`, CANARY));
+    // A previous session that died mid-send left IN_FLIGHT actions: resend them with the same idempotency key.
+    transaction(db, () => recoverInFlightTx(db, new Date().toISOString()));
+    const store = new LocalStore(db, key, keyStore, keys, outcome);
+    if (readSetting(db, FTS_REINDEX_KEY) !== null) await store.reindexSearch();
+    return store;
+  }
+
+  /** Rebuilds the whole search index from the sealed rows (after a schema change of the index, P11.07). */
+  private reindexSearch(): Promise<void> {
+    return this.serial(async () => {
+      const rows = this.db.selectArrays('SELECT id, message_id FROM messages ORDER BY id');
+      const cols: [number, [string, string, string, string]][] = [];
+      const derived: [number, Derived][] = [];
+      for (const [rid, mid] of rows) {
+        const id = Number(rid);
+        const messageId = String(mid);
+        const env = await this.readEnvelope(id, messageId);
+        const body = await this.readBody(id, messageId);
+        if (env === null && body === null) continue;
+        const parts = await this.readParticipants(id, messageId);
+        cols.push([id, await this.ftsColumns(env, parts, body)]);
+        if (env !== null) derived.push([id, await this.derive(messageId, env, parts)]);
+      }
+      transaction(this.db, () => {
+        run(this.db, "INSERT INTO fts_messages (fts_messages) VALUES ('delete-all')");
+        for (const t of ['attachments', 'message_correspondents', 'correspondents']) run(this.db, `DELETE FROM ${t}`);
+        for (const [id, c] of cols) this.writeFts(id, c);
+        for (const [id, d] of derived) this.writeDerived(id, d);
+        run(this.db, 'DELETE FROM settings WHERE k = ?', [FTS_REINDEX_KEY]);
+      });
+    });
+  }
+
+  /** Operations run one at a time: each async step (crypto) and its synchronous write never interleave. */
+  private serial<T>(fn: () => Promise<T> | T): Promise<T> {
+    const next = this.queue.then(() => {
+      if (this.closed) throw new StoreClosedError();
+      return fn();
+    });
+    this.queue = next.catch(() => undefined);
+    return next;
+  }
+
+  upsertAccount(a: AccountSummary): Promise<void> {
+    return this.serial(() => writeAccount(this.db, a));
+  }
+
+  upsertFolders(accountId: string, folders: FolderMeta[]): Promise<void> {
+    return this.serial(async () => {
+      const sealed = await this.sealFolders(folders);
+      transaction(this.db, () => {
+        for (const [f, name] of sealed) writeFolder(this.db, accountId, f, name, null);
+      });
+    });
+  }
+
+  listFolders(accountId: string): Promise<StoredFolder[]> {
+    return this.serial(async () => {
+      const rows = this.db.selectArrays(
+        'SELECT folder_id, role, name, revision FROM folders WHERE account_id = ? ORDER BY folder_id', [accountId]);
+      return Promise.all(rows.map(async ([id, role, name, revision]) => ({
+        folderId: String(id),
+        accountId,
+        role: role === null ? null : String(role),
+        name: await unseal(this.keys, `folders:${String(id)}`, asBytes(name) ?? new Uint8Array()),
+        revision: Number(revision),
+      })));
+    });
+  }
+
+  /**
+   * Applies message metadata. A row with a lower revision than the stored one is ignored; the stored envelope and
+   * body stay. Folder locations are replaced with the given set.
+   */
+  upsertMessages(accountId: string, messages: MessageMeta[]): Promise<void> {
+    return this.serial(() => {
+      transaction(this.db, () => {
+        for (const m of messages) writeMessage(this.db, accountId, m, null);
+        reconcileTx(this.db, accountId, new Date().toISOString());
+      });
+    });
+  }
+
+  removeMessages(messageIds: string[]): Promise<void> {
+    return this.serial(() => {
+      transaction(this.db, () => {
+        for (const mid of messageIds) {
+          const id = this.rowId(mid);
+          if (id === null) continue;
+          run(this.db, 'DELETE FROM fts_messages WHERE rowid = ?', [id]);
+          run(this.db, 'DELETE FROM messages WHERE id = ?', [id]);
+        }
+        pruneCorrespondents(this.db);
+      });
+    });
+  }
+
+  /**
+   * Stores the decrypted-on-read envelope and participants of a cached message and indexes them for search, the
+   * attachment explorer and the correspondents (P11.08). Attachment metadata is validated (attachments.ts).
+   */
+  putEnvelope(messageId: string, input: MessageEnvelope, participants: Participant[] = []): Promise<void> {
+    return this.serial(async () => {
+      const id = this.requireRow(messageId);
+      const envelope = normalizeEnvelope(input);
+      const env = await sealJson(this.keys, `messages:${messageId}`, envelope);
+      const parts = await Promise.all(participants.map((p, i) =>
+        sealJson(this.keys, `participants:${messageId}:${i}`, p).then((blob) => [p.role, blob] as const)));
+      const body = await this.readBody(id, messageId);
+      const fts = await this.ftsColumns(envelope, participants, body);
+      const derived = await this.derive(messageId, envelope, participants);
+      const attachments = envelope.hasAttachments === undefined ? null : envelope.hasAttachments ? 1 : 0;
+      transaction(this.db, () => {
+        run(this.db, 'UPDATE messages SET envelope = ?, has_attachments = ? WHERE id = ?', [env, attachments, id]);
+        run(this.db, 'DELETE FROM participants WHERE message = ?', [id]);
+        parts.forEach(([role, blob]) => run(this.db, 'INSERT INTO participants (message, role, address) VALUES (?, ?, ?)', [id, role, blob]));
+        this.writeFts(id, fts);
+        this.writeDerived(id, derived);
+        pruneCorrespondents(this.db);
+      });
+    });
+  }
+
+  /**
+   * Caches a message body (plain text for search and offline reading); re-indexes the message. A message outside its
+   * mailbox's offline scope (P11.09) is not kept: the body was shown, but this device does not hold it (returns false).
+   */
+  putBody(messageId: string, text: string, fetchedAt: string): Promise<boolean> {
+    return this.serial(async () => {
+      const id = this.requireRow(messageId);
+      if (!this.inScope(id, new Date())) return false;
+      const blob = await seal(this.keys, `body_cache:${messageId}`, text);
+      const fts = await this.ftsColumns(await this.readEnvelope(id, messageId), await this.readParticipants(id, messageId), text);
+      transaction(this.db, () => {
+        run(this.db, `INSERT INTO body_cache (message, body, bytes, fetched_at) VALUES (?, ?, ?, ?)
+          ON CONFLICT (message) DO UPDATE SET body = excluded.body, bytes = excluded.bytes, fetched_at = excluded.fetched_at`,
+        [id, blob, te.encode(text).length, fetchedAt]);
+        this.writeFts(id, fts);
+      });
+      return true;
+    });
+  }
+
+  getBody(messageId: string): Promise<string | null> {
+    return this.serial(async () => {
+      const id = this.rowId(messageId);
+      return id === null ? null : this.readBody(id, messageId);
+    });
+  }
+
+  getParticipants(messageId: string): Promise<Participant[]> {
+    return this.serial(async () => {
+      const id = this.rowId(messageId);
+      return id === null ? [] : this.readParticipants(id, messageId);
+    });
+  }
+
+  /** A page of an account (optionally one folder), newest first, decrypted. */
+  listMessages(q: ListQuery): Promise<StoredMessage[]> {
+    return this.serial(async () => {
+      const limit = Math.min(Math.max(1, Math.floor(q.limit ?? DEFAULT_PAGE)), MAX_PAGE);
+      const where = ['m.account_id = ?'];
+      const bind: SqlValue[] = [q.accountId];
+      if (q.folderId !== undefined) {
+        where.push(`(CASE WHEN o.has_locations = 1
+          THEN EXISTS (SELECT 1 FROM overlay_locations l WHERE l.message = m.id AND l.folder_id = ?)
+          ELSE EXISTS (SELECT 1 FROM message_locations l WHERE l.message = m.id AND l.folder_id = ?) END)`);
+        bind.push(q.folderId, q.folderId);
+      }
+      if (q.before) {
+        where.push('(m.received_at < ? OR (m.received_at = ? AND m.message_id < ?))');
+        bind.push(q.before.receivedAt, q.before.receivedAt, q.before.messageId);
+      }
+      const rows = this.db.selectArrays(`SELECT ${MSG_COLS} FROM ${MSG_FROM} WHERE ${where.join(' AND ')}
+        ORDER BY m.received_at DESC, m.message_id DESC LIMIT ?`, [...bind, limit]);
+      return Promise.all(rows.map((r) => this.toMessage(r)));
+    });
+  }
+
+  getMessage(messageId: string): Promise<StoredMessage | null> {
+    return this.serial(async () => {
+      const r = this.db.selectArrays(`SELECT ${MSG_COLS} FROM ${MSG_FROM} WHERE m.message_id = ?`, [messageId])[0];
+      return r ? this.toMessage(r) : null;
+    });
+  }
+
+  /**
+   * The messages of one thread in one account, oldest first (P11.03 thread view). Threads never span accounts
+   * (ADR-0006): the account is part of the query. At most `MAX_THREAD` messages, the newest ones.
+   */
+  listThread(accountId: string, threadId: string): Promise<StoredMessage[]> {
+    return this.serial(async () => {
+      const rows = this.db.selectArrays(`SELECT ${MSG_COLS} FROM ${MSG_FROM} WHERE m.account_id = ? AND m.thread_id = ?
+        ORDER BY m.received_at DESC, m.message_id DESC LIMIT ?`, [accountId, threadId, MAX_THREAD]);
+      return (await Promise.all(rows.map((r) => this.toMessage(r)))).reverse();
+    });
+  }
+
+  /** Local full-text search (ADR-0002 tokenizer, hashed index): best matches first, decrypted. */
+  search(query: string, opts: { accountId?: string; limit?: number } = {}): Promise<StoredMessage[]> {
+    return this.serial(async () => {
+      const groups = queryTokenGroups(query);
+      if (groups.length === 0) return [];
+      const match = phraseMatch(await Promise.all(groups.map((g) => this.hasher.many(g))));
+      if (match === null) return [];
+      const limit = Math.min(Math.max(1, Math.floor(opts.limit ?? DEFAULT_PAGE)), MAX_PAGE);
+      const acct = opts.accountId === undefined ? '' : 'AND m.account_id = ?';
+      const bind: SqlValue[] = opts.accountId === undefined ? [match, limit] : [match, opts.accountId, limit];
+      const rows = this.db.selectArrays(`SELECT ${MSG_COLS} FROM fts_messages f JOIN messages m ON m.id = f.rowid LEFT JOIN message_overlay o ON o.message = m.id
+        LEFT JOIN classifications c ON c.message = m.id WHERE fts_messages MATCH ? ${acct} ORDER BY f.rank LIMIT ?`, bind);
+      return Promise.all(rows.map((r) => this.toMessage(r)));
+    });
+  }
+
+  /**
+   * UX-05 search (P11.07): free text and the from / to / subject filters through the hashed FTS index, date range,
+   * unread, has-attachment, mailbox and folder on the metadata; every active mailbox unless one is chosen. Newest
+   * first, on the optimistic projection, decrypted. The result states its coverage (search.ts): what this device
+   * could see per mailbox, so missing mailboxes and bodies are completed by the server-side provider search.
+   * Throws SearchQueryInvalid for an empty or inconsistent query.
+   */
+  searchMail(query: SearchQuery): Promise<LocalSearchResult<StoredMessage>> {
+    return this.serial(async () => {
+      const q = checkSearchQuery(query);
+      const limit = q.limit ?? DEFAULT_PAGE;
+      const parts = await Promise.all((Object.keys(FTS_FIELDS) as (keyof typeof FTS_FIELDS)[])
+        .filter((k) => q[k] !== undefined)
+        .map(async (k) => ({
+          column: FTS_FIELDS[k],
+          groups: await Promise.all(queryTokenGroups(q[k] ?? '').map((g) => this.hasher.many(g))),
+        })));
+      const match = fieldMatch(parts);
+      const { where, bind } = searchWhere(q);
+      if (match !== null) {
+        where.unshift('m.id IN (SELECT rowid FROM fts_messages WHERE fts_messages MATCH ?)');
+        bind.unshift(match);
+      }
+      const rows = this.db.selectArrays(`SELECT ${MSG_COLS} FROM ${MSG_FROM} JOIN accounts a ON a.account_id = m.account_id
+        WHERE ${where.join(' AND ')} ORDER BY m.received_at DESC, m.message_id DESC LIMIT ?`, [...bind, limit + 1]);
+      const messages = await Promise.all(rows.slice(0, limit).map((r) => this.toMessage(r)));
+      return { messages, truncated: rows.length > limit, coverage: buildCoverage(this.mailboxCoverage(q.accountId), q) };
+    });
+  }
+
+  private mailboxCoverage(accountId: string | undefined): MailboxCoverage[] {
+    const rows = this.db.selectArrays(`SELECT a.account_id, s.phase,
+        (SELECT count(*) FROM messages m WHERE m.account_id = a.account_id),
+        (SELECT count(*) FROM messages m WHERE m.account_id = a.account_id AND m.envelope IS NOT NULL),
+        (SELECT count(*) FROM messages m JOIN body_cache b ON b.message = m.id WHERE m.account_id = a.account_id),
+        (SELECT min(m.received_at) FROM messages m WHERE m.account_id = a.account_id)
+      FROM accounts a LEFT JOIN sync_cursors s ON s.account_id = a.account_id
+      WHERE a.connection_state <> 'disabled' ${accountId === undefined ? '' : 'AND a.account_id = ?'} ORDER BY a.account_id`,
+    accountId === undefined ? [] : [accountId]);
+    return rows.map(([id, phase, messages, indexed, bodies, oldest]) => ({
+      accountId: String(id),
+      sync: phase === null || phase === undefined ? 'not_synced' : phase === 'live' ? 'live' : 'syncing',
+      messages: Number(messages),
+      indexed: Number(indexed),
+      bodies: Number(bodies),
+      oldest: oldest === null || oldest === undefined ? null : String(oldest),
+    }));
+  }
+
+  /**
+   * Attachment explorer (P11.08, UX-11): the attachments (not inline parts) of locally known messages in every active
+   * mailbox or one, newest message first, metadata only. `text` matches words of the file name through keyed hashes
+   * (same folding as search), `kind` the explorer kind, `contactId` attachments that correspondent sent.
+   */
+  listAttachments(q: AttachmentQuery = {}): Promise<AttachmentList> {
+    return this.serial(async () => {
+      const limit = explorerLimit(q.limit);
+      const where = ["ac.connection_state <> 'disabled'", 'a.inline = 0'];
+      const bind: SqlValue[] = [];
+      if (q.accountId !== undefined) {
+        where.push('m.account_id = ?');
+        bind.push(q.accountId);
+      }
+      if (q.kind !== undefined) {
+        where.push('a.kind = ?');
+        bind.push(q.kind);
+      }
+      if (q.contactId !== undefined) {
+        where.push(`EXISTS (SELECT 1 FROM message_correspondents mc JOIN correspondents c ON c.id = mc.correspondent
+          WHERE mc.message = m.id AND mc.role = 'from' AND c.addr_key = ?)`);
+        bind.push(q.contactId);
+      }
+      for (const pattern of await this.termPatterns(q.text)) {
+        where.push("(' ' || a.terms || ' ') LIKE ?");
+        bind.push(pattern);
+      }
+      const rows = this.db.selectArrays(`SELECT m.message_id, m.account_id, m.thread_id, m.received_at, m.envelope, a.ord, a.kind, a.size, a.meta
+        FROM attachments a JOIN messages m ON m.id = a.message JOIN accounts ac ON ac.account_id = m.account_id
+        WHERE ${where.join(' AND ')} ORDER BY m.received_at DESC, m.message_id DESC, a.ord LIMIT ?`, [...bind, limit + 1]);
+      const envelopes = new Map<string, MessageEnvelope | null>();
+      const items: AttachmentEntry[] = [];
+      for (const [mid, account, thread, received, envBlob, ord, kind, size, meta] of rows.slice(0, limit)) {
+        const messageId = String(mid);
+        if (!envelopes.has(messageId)) {
+          const blob = asBytes(envBlob);
+          envelopes.set(messageId, blob ? await unsealJson<MessageEnvelope>(this.keys, `messages:${messageId}`, blob) : null);
+        }
+        const env = envelopes.get(messageId) ?? null;
+        const m = await unsealJson<SealedAttachment>(this.keys, `attachments:${messageId}:${Number(ord)}`, asBytes(meta) ?? new Uint8Array());
+        items.push({
+          messageId, accountId: String(account), threadId: String(thread), receivedAt: String(received),
+          sender: env?.sender ?? '', subject: env?.subject ?? '',
+          attachment: { partId: m.partId, filename: m.filename, mimeType: m.mimeType, size: Number(size), kind: String(kind) as AttachmentKind },
+        });
+      }
+      return { items, truncated: rows.length > limit };
+    });
+  }
+
+  /**
+   * Correspondents (P11.08, UX-11): everyone who appears as sender or recipient (To, Cc, Bcc) of a locally known
+   * message in an active mailbox, most recent contact first, with message counts. `text` matches words of the name
+   * or address through keyed hashes.
+   */
+  listContacts(q: ContactQuery = {}): Promise<ContactList> {
+    return this.serial(async () => {
+      const limit = explorerLimit(q.limit);
+      const where = ["ac.connection_state <> 'disabled'"];
+      const bind: SqlValue[] = [];
+      if (q.accountId !== undefined) {
+        where.push('m.account_id = ?');
+        bind.push(q.accountId);
+      }
+      for (const pattern of await this.termPatterns(q.text)) {
+        where.push("(' ' || c.terms || ' ') LIKE ?");
+        bind.push(pattern);
+      }
+      const rows = this.db.selectArrays(`SELECT c.addr_key, c.info, count(DISTINCT m.id),
+          count(DISTINCT CASE WHEN mc.role = 'from' THEN m.id END), count(DISTINCT CASE WHEN mc.role <> 'from' THEN m.id END),
+          min(m.received_at), max(m.received_at), group_concat(DISTINCT m.account_id)
+        FROM correspondents c JOIN message_correspondents mc ON mc.correspondent = c.id JOIN messages m ON m.id = mc.message
+          JOIN accounts ac ON ac.account_id = m.account_id
+        WHERE ${where.join(' AND ')} GROUP BY c.id ORDER BY max(m.received_at) DESC, c.addr_key LIMIT ?`, [...bind, limit + 1]);
+      const contacts = await Promise.all(rows.slice(0, limit).map(async ([key, info, messages, sent, received, first, last, accounts]) => {
+        const i = await unsealJson<{ address: string; name: string }>(this.keys, `correspondents:${String(key)}`, asBytes(info) ?? new Uint8Array());
+        return {
+          contactId: String(key), address: i.address, name: i.name, messages: Number(messages), sent: Number(sent),
+          received: Number(received), firstAt: String(first), lastAt: String(last),
+          accountIds: String(accounts ?? '').split(',').filter((a) => a !== '').sort(),
+        };
+      }));
+      return { contacts, truncated: rows.length > limit };
+    });
+  }
+
+  /**
+   * A correspondent's history (P11.08): the locally known messages they sent or received in active mailboxes, newest
+   * first, keyset-paged like `listMessages`, each with the roles they had. Metadata only; read-only (I-07).
+   */
+  contactHistory(contactId: string, opts: { limit?: number; before?: ListQuery['before'] } = {}): Promise<ContactHistoryItem[]> {
+    return this.serial(async () => {
+      const limit = explorerLimit(opts.limit);
+      const where = ["ac.connection_state <> 'disabled'",
+        'm.id IN (SELECT mc.message FROM message_correspondents mc JOIN correspondents c ON c.id = mc.correspondent WHERE c.addr_key = ?)'];
+      const bind: SqlValue[] = [contactId, contactId];
+      if (opts.before) {
+        where.push('(m.received_at < ? OR (m.received_at = ? AND m.message_id < ?))');
+        bind.push(opts.before.receivedAt, opts.before.receivedAt, opts.before.messageId);
+      }
+      const rows = this.db.selectArrays(`SELECT ${MSG_COLS},
+          (SELECT group_concat(mc2.role) FROM message_correspondents mc2 JOIN correspondents c2 ON c2.id = mc2.correspondent
+            WHERE mc2.message = m.id AND c2.addr_key = ?)
+        FROM ${MSG_FROM} JOIN accounts ac ON ac.account_id = m.account_id
+        WHERE ${where.join(' AND ')} ORDER BY m.received_at DESC, m.message_id DESC LIMIT ?`, [...bind, limit]);
+      return Promise.all(rows.map(async (r) => {
+        const roles = String(r[r.length - 1] ?? '').split(',');
+        return {
+          message: await this.toMessage(r.slice(0, -1)),
+          roles: CORRESPONDENT_ROLES.filter((x) => roles.includes(x)),
+        };
+      }));
+    });
+  }
+
+  /** The mailboxes the Unified Inbox spans (every account except disabled ones), in a stable order. */
+  listAccounts(): Promise<MailboxAccount[]> {
+    return this.serial(() => this.db.selectArrays(
+      `SELECT account_id, provider_preset, connection_state FROM accounts WHERE connection_state <> 'disabled' ORDER BY account_id`,
+    ).map(([id, preset, state]) => ({
+      accountId: String(id), providerPreset: String(preset), connectionState: String(state) as MailboxAccount['connectionState'],
+    })));
+  }
+
+  /**
+   * The provider folders of every active mailbox (P11.02, UX-02) with unread and total counts on the optimistic
+   * projection; mailboxes in a stable order, folders in `sortFolders` order. Read-only (I-07).
+   */
+  listMailboxFolders(): Promise<MailboxFolder[]> {
+    return this.serial(async () => {
+      const rows = this.db.selectArrays(`SELECT f.account_id, f.folder_id, f.role, f.name,
+          (SELECT count(*) FROM messages m LEFT JOIN message_overlay o ON o.message = m.id
+            WHERE m.account_id = f.account_id AND coalesce(o.seen, m.seen) = 0 AND ${IN_FOLDER}),
+          (SELECT count(*) FROM messages m LEFT JOIN message_overlay o ON o.message = m.id
+            WHERE m.account_id = f.account_id AND ${IN_FOLDER})
+        FROM folders f JOIN accounts a ON a.account_id = f.account_id
+        WHERE a.connection_state <> 'disabled' ORDER BY f.account_id`);
+      const folders = await Promise.all(rows.map(async ([account, id, role, name, unread, total]): Promise<MailboxFolder> => ({
+        accountId: String(account),
+        folderId: String(id),
+        name: await unseal(this.keys, `folders:${String(id)}`, asBytes(name) ?? new Uint8Array()),
+        role: role === null || role === undefined ? null : String(role) as MailboxFolder['role'],
+        unread: Number(unread),
+        total: Number(total),
+      })));
+      const byAccount = new Map<string, MailboxFolder[]>();
+      for (const f of folders) byAccount.set(f.accountId, [...(byAccount.get(f.accountId) ?? []), f]);
+      return [...byAccount.values()].flatMap(sortFolders);
+    });
+  }
+
+  /**
+   * A page of the Important view, the review surface (P11.01, UX-01) or All Inbox (P11.02, UX-02) across every active mailbox or one account,
+   * newest first, keyset-paged like `listMessages`. Read-only: views never touch provider state (I-07).
+   */
+  listInbox(q: InboxQuery): Promise<StoredMessage[]> {
+    return this.serial(async () => {
+      const limit = Math.min(Math.max(1, Math.floor(q.limit ?? DEFAULT_PAGE)), MAX_PAGE);
+      const { where, bind } = inboxWhere(q, q.view);
+      const rows = this.db.selectArrays(`SELECT ${MSG_COLS} FROM ${MSG_FROM} WHERE ${where}
+        ORDER BY m.received_at DESC, m.message_id DESC LIMIT ?`, [...bind, limit]);
+      return Promise.all(rows.map((r) => this.toMessage(r)));
+    });
+  }
+
+  /** Unread counter of Important and size of the review surface, from one consistent read. */
+  inboxCounts(accountId?: string): Promise<InboxCounts> {
+    return this.serial(() => {
+      const { where, bind } = inboxWhere(accountId === undefined ? {} : { accountId }, null);
+      const [r] = this.db.selectArrays(`SELECT
+          coalesce(sum(CASE WHEN c.decision = 'important' AND coalesce(o.seen, m.seen) = 0 THEN 1 ELSE 0 END), 0),
+          coalesce(sum(CASE WHEN c.decision IS NULL OR c.decision IN ('needs_review', 'pending') THEN 1 ELSE 0 END), 0)
+        FROM ${MSG_FROM} WHERE ${where}`, bind);
+      return { importantUnread: Number(r?.[0] ?? 0), review: Number(r?.[1] ?? 0) };
+    });
+  }
+
+  /**
+   * Stores the decision model's results of an account's messages (codes and labels only). A result computed from an
+   * older message revision than the stored one is ignored; unknown messages and other accounts' messages are skipped.
+   * Returns how many results were stored.
+   */
+  applyClassifications(accountId: string, results: ClassificationInput[]): Promise<number> {
+    return this.serial(() => {
+      const clean = results.map(checkClassification);
+      return transaction(this.db, () => {
+        let stored = 0;
+        for (const c of clean) {
+          const row = this.db.selectArrays('SELECT id, account_id FROM messages WHERE message_id = ?', [c.messageId])[0];
+          if (!row || String(row[1]) !== accountId) continue;
+          const id = Number(row[0]);
+          const prev = this.db.selectValue('SELECT revision FROM classifications WHERE message = ?', [id]);
+          if (prev !== undefined && prev !== null && Number(prev) > c.revision) continue;
+          run(this.db, `INSERT INTO classifications (message, decision, score, model_version, revision, reasons) VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT (message) DO UPDATE SET decision = excluded.decision, score = excluded.score,
+              model_version = excluded.model_version, revision = excluded.revision, reasons = excluded.reasons`,
+          [id, c.decision, c.score ?? -1, c.modelVersion, c.revision, JSON.stringify(c.reasons)]);
+          stored++;
+        }
+        return stored;
+      });
+    });
+  }
+
+  setCursor(accountId: string, cursor: string, updatedAt: string): Promise<void> {
+    return this.serial(() => {
+      run(this.db, `INSERT INTO sync_cursors (account_id, cursor, updated_at) VALUES (?, ?, ?)
+        ON CONFLICT (account_id) DO UPDATE SET cursor = excluded.cursor, updated_at = excluded.updated_at`, [accountId, cursor, updatedAt]);
+    });
+  }
+
+  getCursor(accountId: string): Promise<string | null> {
+    return this.serial(() => {
+      const v = this.db.selectValue('SELECT cursor FROM sync_cursors WHERE account_id = ?', [accountId]);
+      return typeof v === 'string' ? v : null;
+    });
+  }
+
+  /** The sync engine's state of an account (P6.04), or null before its first snapshot page. */
+  getSyncState(accountId: string): Promise<SyncState | null> {
+    return this.serial(() => readSyncState(this.db, accountId));
+  }
+
+  /** Marks an account for a fresh snapshot (reset_required / cursor_expired); local pending actions stay. */
+  requestResync(accountId: string): Promise<void> {
+    return this.serial(() => markResync(this.db, accountId, new Date().toISOString()));
+  }
+
+  /** Applies one snapshot page in one transaction (syncApply.ts). `first` starts a new snapshot. */
+  applySnapshotPage(accountId: string, page: Snapshot, first: boolean): Promise<SnapshotPageResult> {
+    return this.serial(async () => {
+      const sealed = await this.sealFolders(page.folders);
+      return transaction(this.db, () => {
+        const now = new Date().toISOString();
+        const res = applySnapshotPageTx(this.db, accountId, page, first, sealed, now);
+        reconcileTx(this.db, accountId, now);
+        if (res.done) pruneCorrespondents(this.db);
+        return res;
+      });
+    });
+  }
+
+  /** Applies one change page and advances the cursor in one transaction (syncApply.ts). */
+  applyChangePage(accountId: string, page: ChangePage): Promise<ChangePageResult> {
+    return this.serial(() => transaction(this.db, () => {
+      const now = new Date().toISOString();
+      const res = applyChangePageTx(this.db, accountId, page, now);
+      reconcileTx(this.db, accountId, now);
+      pruneCorrespondents(this.db);
+      return res;
+    }));
+  }
+
+  /**
+   * Records a desired-state action (P6.05, blueprint §8.4): the outbox row and the optimistic projection commit in
+   * one transaction; nothing waits for the network. A repeat of the same action ID with the same payload returns
+   * the first action.
+   */
+  enqueueAction(n: NewAction, now: string = new Date().toISOString()): Promise<LocalAction> {
+    return this.serial(async () => {
+      const actionId = n.actionId ?? crypto.randomUUID();
+      const valid = validateNewAction(this.db, n, actionId);
+      const sealed = await sealJson(this.keys, `pending_actions:${actionId}`, requestOf(valid));
+      return transaction(this.db, () => enqueueActionTx(this.db, actionId, valid, sealed, now));
+    });
+  }
+
+  /** The outbox, oldest first per account (rolled-back actions included until retried or dismissed). */
+  listActions(accountId?: string): Promise<LocalAction[]> {
+    return this.serial(() => listActionsTx(this.db, accountId));
+  }
+
+  /** Claims the next sendable action of every account (per-account order) and returns it with its request body. */
+  claimNextActions(now: string = new Date().toISOString()): Promise<ClaimedAction[]> {
+    return this.serial(async () => {
+      const claimed = transaction(this.db, () => claimNextTx(this.db, now));
+      return Promise.all(claimed.map(async (action) => {
+        const blob = asBytes(this.db.selectValue('SELECT payload FROM pending_actions WHERE action_id = ?', [action.actionId]));
+        const request = await unsealJson<MailActionRequest>(this.keys, `pending_actions:${action.actionId}`, blob ?? new Uint8Array());
+        return { action, request };
+      }));
+    });
+  }
+
+  /** Applies what the backend answered (or an operation poll) to an action; a stale outcome is ignored (null). */
+  settleAction(actionId: string, outcome: ActionOutcome, now: string = new Date().toISOString()): Promise<LocalAction | null> {
+    return this.serial(() => transaction(this.db, () => settleActionTx(this.db, actionId, outcome, now)));
+  }
+
+  /** The user's retry of a rolled-back action (FAILED / CONFLICT / UNKNOWN_OUTCOME). */
+  retryAction(actionId: string, now: string = new Date().toISOString()): Promise<LocalAction> {
+    return this.serial(() => transaction(this.db, () => retryActionTx(this.db, actionId, now)));
+  }
+
+  /** Removes a rolled-back action the user dismissed. */
+  dismissAction(actionId: string): Promise<void> {
+    return this.serial(() => transaction(this.db, () => dismissActionTx(this.db, actionId)));
+  }
+
+  /**
+   * The user's undo of an action (P11.06, docs/product/ux.md "Mail actions and undo"), atomically: an action that has
+   * not left the device is cancelled (removed from the outbox, its projection gone); a rolled-back one is dismissed;
+   * one already sent or reconciled cannot be recalled, so new desired-state actions restore the state the user saw
+   * before it (`compensationFor`), queued behind it in per-account order.
+   */
+  undoAction(u: UndoRequest, now: string = new Date().toISOString()): Promise<{ outcome: UndoOutcome; actions: LocalAction[] }> {
+    return this.serial(async () => {
+      const a = readAction(this.db, u.actionId);
+      if (a && a.accountId !== u.accountId) throw new Error('local store: undo names another mailbox');
+      if (a && CANCELLABLE_STATES.includes(a.state)) {
+        transaction(this.db, () => cancelActionTx(this.db, u.actionId));
+        return { outcome: 'cancelled' as const, actions: [] };
+      }
+      if (a && ROLLED_BACK_STATES.includes(a.state)) {
+        transaction(this.db, () => dismissActionTx(this.db, u.actionId));
+        return { outcome: 'dismissed' as const, actions: [] };
+      }
+      const plans = compensationFor(this.db, u).map((n) => {
+        const actionId = crypto.randomUUID();
+        return { actionId, valid: validateNewAction(this.db, n, actionId) };
+      });
+      const sealed = await Promise.all(plans.map((p) => sealJson(this.keys, `pending_actions:${p.actionId}`, requestOf(p.valid))));
+      const actions = transaction(this.db, () => plans.map((p, i) => enqueueActionTx(this.db, p.actionId, p.valid, sealed[i] as Uint8Array, now)));
+      return { outcome: 'compensated' as const, actions };
+    });
+  }
+
+  /** Saves a plain-text draft (sealed). A draft already queued for sending is not editable until cancelled. */
+  saveDraft(d: DraftInput, now: string = new Date().toISOString()): Promise<LocalDraft> {
+    return this.serial(async () => {
+      const clean = checkDraft(d);
+      const prev = await this.readDraft(clean.draftId);
+      if (prev && prev.accountId !== clean.accountId) throw new DraftError('unknown_draft', 'draft belongs to another account');
+      if (prev?.status === 'pending_send') throw new DraftError('not_editable');
+      const draft: LocalDraft = { ...clean, status: 'draft', sendKey: null, queuedAt: null, updatedAt: now };
+      await this.writeDraft(draft);
+      return draft;
+    });
+  }
+
+  /**
+   * Queues a draft for sending (the user pressed Send; works offline). The first call sets one send key; a repeat
+   * returns the same queued draft and key, so a double press or a retry after a crash never makes a second send.
+   */
+  queueSend(draftId: string, now: string = new Date().toISOString()): Promise<LocalDraft> {
+    return this.serial(async () => {
+      const prev = await this.readDraft(draftId);
+      if (!prev) throw new DraftError('unknown_draft');
+      if (prev.status === 'pending_send') return prev;
+      checkSendable(prev);
+      const queued: LocalDraft = { ...prev, status: 'pending_send', sendKey: crypto.randomUUID(), queuedAt: now, updatedAt: now };
+      await this.writeDraft(queued);
+      return queued;
+    });
+  }
+
+  /** Takes a queued send back to an editable draft (before the dispatcher has claimed it, P8.09). */
+  cancelSend(draftId: string, now: string = new Date().toISOString()): Promise<LocalDraft> {
+    return this.serial(async () => {
+      const prev = await this.readDraft(draftId);
+      if (!prev) throw new DraftError('unknown_draft');
+      const draft: LocalDraft = { ...prev, status: 'draft', sendKey: null, queuedAt: null, updatedAt: now };
+      await this.writeDraft(draft);
+      return draft;
+    });
+  }
+
+  getDraft(draftId: string): Promise<LocalDraft | null> {
+    return this.serial(() => this.readDraft(draftId));
+  }
+
+  /** Drafts and pending sends, most recently changed first. */
+  listDrafts(accountId?: string): Promise<LocalDraft[]> {
+    return this.serial(async () => {
+      const rows = accountId === undefined
+        ? this.db.selectArrays('SELECT draft_id, content FROM local_drafts ORDER BY updated_at DESC, draft_id')
+        : this.db.selectArrays('SELECT draft_id, content FROM local_drafts WHERE account_id = ? ORDER BY updated_at DESC, draft_id', [accountId]);
+      return Promise.all(rows.map(([id, blob]) =>
+        unsealJson<LocalDraft>(this.keys, `local_drafts:${String(id)}`, asBytes(blob) ?? new Uint8Array())));
+    });
+  }
+
+  deleteDraft(draftId: string): Promise<void> {
+    return this.serial(() => {
+      run(this.db, 'DELETE FROM local_drafts WHERE draft_id = ?', [draftId]);
+    });
+  }
+
+  /** User setting (sealed: settings can name accounts or folders). Keys starting with "_" are reserved. */
+  setSetting(k: string, value: unknown): Promise<void> {
+    return this.serial(async () => {
+      if (k.startsWith('_')) throw new Error('local store: reserved setting key');
+      writeSetting(this.db, k, await sealJson(this.keys, `settings:${k}`, value));
+    });
+  }
+
+  getSetting<T>(k: string): Promise<T | null> {
+    return this.serial(async () => {
+      const blob = readSetting(this.db, k);
+      return blob === null || k.startsWith('_') ? null : unsealJson<T>(this.keys, `settings:${k}`, blob);
+    });
+  }
+
+  /** The surface's default offline scope (P11.09): mailboxes without their own choice follow it. */
+  setOfflineScopeDefault(scope: OfflineScope): Promise<void> {
+    return this.serial(() => {
+      if (!isOfflineScope(scope)) throw new Error('local store: unknown offline scope');
+      writeSetting(this.db, SCOPE_DEFAULT_KEY, te.encode(JSON.stringify(scope)));
+    });
+  }
+
+  /** Every active mailbox's offline scope and what this device holds of it (P11.09, UX-12/UX-13). */
+  listOfflineScopes(): Promise<MailboxScope[]> {
+    return this.serial(() => {
+      const fallback = this.scopeDefault();
+      return this.db.selectArrays(`SELECT a.account_id, s.account_id IS NOT NULL, s.days,
+          (SELECT count(*) FROM messages m JOIN body_cache b ON b.message = m.id WHERE m.account_id = a.account_id),
+          (SELECT coalesce(sum(b.bytes), 0) FROM messages m JOIN body_cache b ON b.message = m.id WHERE m.account_id = a.account_id)
+          + (SELECT coalesce(sum(c.bytes), 0) FROM messages m JOIN attachment_cache c ON c.message = m.id WHERE m.account_id = a.account_id)
+        FROM accounts a LEFT JOIN offline_scopes s ON s.account_id = a.account_id
+        WHERE a.connection_state <> 'disabled' ORDER BY a.account_id`).map(([id, explicit, days, bodies, bytes]) => ({
+        accountId: String(id),
+        scope: explicit === 1 ? scopeFromDays(days, fallback) : fallback,
+        explicit: explicit === 1,
+        cachedBodies: Number(bodies),
+        cachedBytes: Number(bytes),
+      }));
+    });
+  }
+
+  /** What choosing `scope` for a mailbox would remove from this device now (shown before a narrowing is confirmed). */
+  previewOfflineScope(accountId: string, scope: OfflineScope, now: string = new Date().toISOString()): Promise<ScopeChange> {
+    return this.serial(() => {
+      if (!isOfflineScope(scope)) throw new Error('local store: unknown offline scope');
+      const out = this.outOfScope(accountId, scope, new Date(now));
+      return { accountId, scope, purgedBodies: out.length, purgedBytes: out.reduce((n, [, , b]) => n + b, 0) };
+    });
+  }
+
+  /**
+   * Sets a mailbox's offline scope and removes the local copies (bodies, attachment bytes, their search text) of its
+   * messages received before the new cutoff, in one transaction. Local only: no action is queued, the provider and
+   * the server are untouched (I-07); message metadata stays.
+   */
+  setOfflineScope(accountId: string, scope: OfflineScope, now: string = new Date().toISOString()): Promise<ScopeChange> {
+    return this.serial(async () => {
+      if (!isOfflineScope(scope)) throw new Error('local store: unknown offline scope');
+      if (this.db.selectValue('SELECT 1 FROM accounts WHERE account_id = ?', [accountId]) === undefined) {
+        throw new Error('local store: unknown mailbox');
+      }
+      const out = this.outOfScope(accountId, scope, new Date(now));
+      const fts = await this.ftsWithoutBodies(out);
+      transaction(this.db, () => {
+        run(this.db, `INSERT INTO offline_scopes (account_id, days) VALUES (?, ?)
+          ON CONFLICT (account_id) DO UPDATE SET days = excluded.days`, [accountId, scopeToDays(scope)]);
+        this.dropCopies(out, fts);
+      });
+      return { accountId, scope, purgedBodies: out.length, purgedBytes: out.reduce((n, [, , b]) => n + b, 0) };
+    });
+  }
+
+  /**
+   * Applies every mailbox's scope at `now` (the window moves every day): local copies that fell out of it are
+   * removed. Called by the mail runtime after a sync run. Returns the number of messages whose copies went.
+   */
+  enforceOfflineScopes(now: string = new Date().toISOString()): Promise<number> {
+    return this.serial(async () => {
+      const at = new Date(now);
+      const fallback = this.scopeDefault();
+      const out: [number, string, number][] = [];
+      for (const [id, explicit, days] of this.db.selectArrays(`SELECT a.account_id, s.account_id IS NOT NULL, s.days
+        FROM accounts a LEFT JOIN offline_scopes s ON s.account_id = a.account_id`)) {
+        out.push(...this.outOfScope(String(id), explicit === 1 ? scopeFromDays(days, fallback) : fallback, at));
+      }
+      if (out.length === 0) return 0;
+      const fts = await this.ftsWithoutBodies(out);
+      transaction(this.db, () => this.dropCopies(out, fts));
+      return out.length;
+    });
+  }
+
+  /** Records how a sync attempt of a mailbox ended (P11.09). An unknown mailbox (never synced) is not recorded. */
+  recordSyncResult(accountId: string, r: SyncResult): Promise<void> {
+    return this.serial(() => {
+      const problem = r.ok ? null : SYNC_PROBLEMS.includes(r.problem as SyncProblem) ? (r.problem as SyncProblem) : 'error';
+      run(this.db, `INSERT INTO sync_health (account_id, last_success_at, last_attempt_at, problem)
+          SELECT ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM accounts WHERE account_id = ?)
+        ON CONFLICT (account_id) DO UPDATE SET last_attempt_at = excluded.last_attempt_at, problem = excluded.problem,
+          last_success_at = coalesce(excluded.last_success_at, sync_health.last_success_at)`,
+      [accountId, r.ok ? r.at : null, r.at, problem, accountId]);
+    });
+  }
+
+  /** The stored sync health of every active mailbox that has been tried on this device. */
+  listSyncHealth(): Promise<SyncHealthRecord[]> {
+    return this.serial(() => this.db.selectArrays(`SELECT h.account_id, h.last_success_at, h.last_attempt_at, h.problem
+      FROM sync_health h JOIN accounts a ON a.account_id = h.account_id
+      WHERE a.connection_state <> 'disabled' ORDER BY h.account_id`).map(([id, ok, at, problem]) => ({
+      accountId: String(id),
+      lastSuccessAt: ok === null || ok === undefined ? null : String(ok),
+      lastAttemptAt: String(at),
+      problem: problem === null || problem === undefined ? null : (String(problem) as SyncProblem),
+    })));
+  }
+
+  /** Removes one account and everything under it (account removed, or narrowed to nothing) in one transaction. */
+  purgeAccount(accountId: string): Promise<void> {
+    return this.serial(() => {
+      transaction(this.db, () => {
+        run(this.db, 'DELETE FROM fts_messages WHERE rowid IN (SELECT id FROM messages WHERE account_id = ?)', [accountId]);
+        run(this.db, 'DELETE FROM messages WHERE account_id = ?', [accountId]);
+        run(this.db, 'DELETE FROM accounts WHERE account_id = ?', [accountId]);
+        pruneCorrespondents(this.db);
+      });
+    });
+  }
+
+  /**
+   * Purges the whole cache: every row in one transaction, then crypto-erase by key rotation (the old pair is dropped,
+   * so a copy of the file taken earlier no longer decrypts), then VACUUM. The store stays open and empty.
+   */
+  purgeAll(): Promise<void> {
+    return this.serial(async () => {
+      wipeRows(this.db, this.profile);
+      await this.keyStore.drop(this.profile);
+      const fresh = await createKeys(this.keyStore, this.profile);
+      this.keys = fresh;
+      this.hasher = new TokenHasher(fresh.mac);
+      writeSetting(this.db, CANARY_KEY, await seal(fresh, `settings:${CANARY_KEY}`, CANARY));
+      this.db.exec('VACUUM');
+    });
+  }
+
+  /**
+   * Sign-out. `delete` (the default): purge every row and drop the keys (crypto-erase); the caller then deletes the
+   * file. `keep_locked_archive`: file and keys stay for the next sign-in of the same profile. The store is closed after.
+   */
+  signOut(mode: SignOutMode = 'delete'): Promise<void> {
+    return this.serial(async () => {
+      if (mode === 'delete') {
+        wipeRows(this.db, this.profile);
+        run(this.db, 'DELETE FROM settings');
+        await this.keyStore.drop(this.profile);
+        this.db.exec('VACUUM');
+      }
+      this.shut();
+    });
+  }
+
+  close(): Promise<void> {
+    return this.serial(() => this.shut());
+  }
+
+  private shut(): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.db.close();
+  }
+
+  private scopeDefault(): OfflineScope {
+    const raw = readSetting(this.db, SCOPE_DEFAULT_KEY);
+    if (raw === null) return FALLBACK_SCOPE;
+    try {
+      const v: unknown = JSON.parse(td.decode(raw));
+      return isOfflineScope(v) ? v : FALLBACK_SCOPE;
+    } catch {
+      return FALLBACK_SCOPE;
+    }
+  }
+
+  private scopeOf(accountId: string): OfflineScope {
+    const r = this.db.selectArrays('SELECT days FROM offline_scopes WHERE account_id = ?', [accountId])[0];
+    const fallback = this.scopeDefault();
+    return r ? scopeFromDays(r[0], fallback) : fallback;
+  }
+
+  /** True when message row `id` lies within its mailbox's offline scope at `now`. */
+  private inScope(id: number, now: Date): boolean {
+    const r = this.db.selectArrays('SELECT account_id, received_at FROM messages WHERE id = ?', [id])[0];
+    if (!r) return false;
+    const cutoff = scopeCutoff(this.scopeOf(String(r[0])), now);
+    return cutoff === null || Number(this.db.selectValue('SELECT julianday(?) >= julianday(?)', [String(r[1]), cutoff])) === 1;
+  }
+
+  /** Messages of a mailbox with local copies received before the scope's cutoff: [row id, message ID, bytes]. */
+  private outOfScope(accountId: string, scope: OfflineScope, now: Date): [number, string, number][] {
+    const cutoff = scopeCutoff(scope, now);
+    if (cutoff === null) return [];
+    return this.db.selectArrays(`SELECT m.id, m.message_id,
+        coalesce((SELECT b.bytes FROM body_cache b WHERE b.message = m.id), 0)
+        + coalesce((SELECT sum(c.bytes) FROM attachment_cache c WHERE c.message = m.id), 0)
+      FROM messages m WHERE m.account_id = ? AND julianday(m.received_at) < julianday(?)
+        AND (EXISTS (SELECT 1 FROM body_cache b WHERE b.message = m.id) OR EXISTS (SELECT 1 FROM attachment_cache c WHERE c.message = m.id))
+      ORDER BY m.id`, [accountId, cutoff]).map(([id, mid, bytes]) => [Number(id), String(mid), Number(bytes)]);
+  }
+
+  /** Search columns of each message without its body (metadata stays searchable). */
+  private async ftsWithoutBodies(rows: readonly [number, string, number][]): Promise<[number, [string, string, string, string]][]> {
+    const out: [number, [string, string, string, string]][] = [];
+    for (const [id, messageId] of rows) {
+      out.push([id, await this.ftsColumns(await this.readEnvelope(id, messageId), await this.readParticipants(id, messageId), null)]);
+    }
+    return out;
+  }
+
+  /** Inside a transaction: drops the copies of `rows` and rewrites their search text. */
+  private dropCopies(rows: readonly [number, string, number][], fts: readonly [number, [string, string, string, string]][]): void {
+    for (const [id] of rows) {
+      run(this.db, 'DELETE FROM body_cache WHERE message = ?', [id]);
+      run(this.db, 'DELETE FROM attachment_cache WHERE message = ?', [id]);
+    }
+    for (const [id, cols] of fts) this.writeFts(id, cols);
+  }
+
+  private sealFolders(folders: readonly FolderMeta[]): Promise<(readonly [FolderMeta, Uint8Array])[]> {
+    return Promise.all(folders.map(async (f) => [f, await seal(this.keys, `folders:${f.folder_id}`, f.name)] as const));
+  }
+
+  private rowId(messageId: string): number | null {
+    const v = this.db.selectValue('SELECT id FROM messages WHERE message_id = ?', [messageId]);
+    return v === undefined || v === null ? null : Number(v);
+  }
+
+  private requireRow(messageId: string): number {
+    const id = this.rowId(messageId);
+    if (id === null) throw new Error('local store: unknown message');
+    return id;
+  }
+
+  private async readBody(id: number, messageId: string): Promise<string | null> {
+    const blob = asBytes(this.db.selectValue('SELECT body FROM body_cache WHERE message = ?', [id]));
+    return blob ? unseal(this.keys, `body_cache:${messageId}`, blob) : null;
+  }
+
+  private async readDraft(draftId: string): Promise<LocalDraft | null> {
+    const blob = asBytes(this.db.selectValue('SELECT content FROM local_drafts WHERE draft_id = ?', [draftId]));
+    return blob ? unsealJson<LocalDraft>(this.keys, `local_drafts:${draftId}`, blob) : null;
+  }
+
+  private async writeDraft(d: LocalDraft): Promise<void> {
+    const blob = await sealJson(this.keys, `local_drafts:${d.draftId}`, d);
+    run(this.db, `INSERT INTO local_drafts (draft_id, account_id, content, updated_at) VALUES (?, ?, ?, ?)
+      ON CONFLICT (draft_id) DO UPDATE SET content = excluded.content, updated_at = excluded.updated_at`,
+    [d.draftId, d.accountId, blob, d.updatedAt]);
+  }
+
+  private async readEnvelope(id: number, messageId: string): Promise<MessageEnvelope | null> {
+    const blob = asBytes(this.db.selectValue('SELECT envelope FROM messages WHERE id = ?', [id]));
+    return blob ? unsealJson<MessageEnvelope>(this.keys, `messages:${messageId}`, blob) : null;
+  }
+
+  private async readParticipants(id: number, messageId: string): Promise<Participant[]> {
+    const rows = this.db.selectArrays('SELECT address FROM participants WHERE message = ? ORDER BY id', [id]);
+    return Promise.all(rows.map(([blob], i) =>
+      unsealJson<Participant>(this.keys, `participants:${messageId}:${i}`, asBytes(blob) ?? new Uint8Array())));
+  }
+
+  /** Index columns: sender (name + From address), recipients (To/Cc/Bcc), subject, body (snippet + cached text). */
+  private async ftsColumns(env: MessageEnvelope | null, parts: readonly Participant[], body: string | null): Promise<[string, string, string, string]> {
+    const of = (roles: Participant['role'][]) => parts.filter((p) => roles.includes(p.role)).map((p) => p.address);
+    return [
+      await this.hasher.column([env?.sender ?? '', ...of(['from'])].join('\n')),
+      await this.hasher.column(of(['to', 'cc', 'bcc']).join('\n')),
+      await this.hasher.column(env?.subject ?? ''),
+      await this.hasher.column([env?.snippet ?? '', body ?? ''].join('\n')),
+    ];
+  }
+
+  private writeFts(id: number, [sender, recipients, subject, body]: [string, string, string, string]): void {
+    run(this.db, 'DELETE FROM fts_messages WHERE rowid = ?', [id]);
+    run(this.db, 'INSERT INTO fts_messages (rowid, sender, recipients, subject, body) VALUES (?, ?, ?, ?, ?)',
+      [id, sender, recipients, subject, body]);
+  }
+
+  /** LIKE patterns over a `terms` column (space-separated hex hashes): one per query word, its tokens as a phrase. */
+  private async termPatterns(text: string | undefined): Promise<string[]> {
+    const groups = queryTokenGroups((text ?? '').slice(0, 500));
+    return Promise.all(groups.map(async (g) => `% ${(await this.hasher.many(g)).join(' ')} %`));
+  }
+
+  /** Sealed attachment rows and correspondent links of one message (P11.08), computed before the write transaction. */
+  private async derive(messageId: string, env: MessageEnvelope, parts: readonly Participant[]): Promise<Derived> {
+    const attachments = await Promise.all((env.attachments ?? []).map(async (a, ord) => ({
+      ord, kind: attachmentKind(a), size: a.size, inline: a.inline === true ? 1 : 0,
+      meta: await sealJson(this.keys, `attachments:${messageId}:${ord}`, { partId: a.partId, filename: a.filename, mimeType: a.mimeType }),
+      terms: await this.hasher.column(a.filename),
+    })));
+    const sender = parseMailbox(env.sender);
+    const byAddress = new Map<string, { address: string; name: string; roles: Set<CorrespondentRole> }>();
+    const add = (raw: string, role: CorrespondentRole, fallbackName = '') => {
+      const mb = parseMailbox(raw);
+      const address = normalizeAddress(mb.address);
+      if (address === '') return;
+      const entry = byAddress.get(address) ?? { address, name: '', roles: new Set<CorrespondentRole>() };
+      entry.name ||= mb.name || fallbackName;
+      entry.roles.add(role);
+      byAddress.set(address, entry);
+    };
+    // The envelope's sender names the From address (when it carries no address of its own, or the same one).
+    const senderNames = (raw: string) =>
+      sender.address === '' || normalizeAddress(sender.address) === normalizeAddress(parseMailbox(raw).address);
+    if (!parts.some((p) => p.role === 'from') && sender.address !== '') add(env.sender, 'from');
+    for (const p of parts) {
+      if (p.role === 'reply_to') continue;
+      add(p.address, p.role, p.role === 'from' && senderNames(p.address) ? sender.name : '');
+    }
+    const correspondents = await Promise.all([...byAddress.values()].map(async (c) => {
+      const [key = ''] = await this.hasher.many([`\u0000addr\u0000${c.address}`]);
+      return {
+        key, named: c.name !== '', roles: [...c.roles],
+        info: await sealJson(this.keys, `correspondents:${key}`, { address: c.address, name: c.name }),
+        terms: await this.hasher.column(`${c.name}\n${c.address}`),
+      };
+    }));
+    return { attachments, correspondents };
+  }
+
+  private writeDerived(id: number, d: Derived): void {
+    run(this.db, 'DELETE FROM attachments WHERE message = ?', [id]);
+    run(this.db, 'DELETE FROM message_correspondents WHERE message = ?', [id]);
+    for (const a of d.attachments) {
+      run(this.db, 'INSERT INTO attachments (message, ord, kind, size, inline, meta, terms) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        [id, a.ord, a.kind, a.size, a.inline, a.meta, a.terms]);
+    }
+    for (const c of d.correspondents) {
+      // a newer name replaces the stored one; an address seen without a name keeps the name it has
+      run(this.db, `INSERT INTO correspondents (addr_key, info, terms) VALUES (?, ?, ?)
+        ON CONFLICT (addr_key) DO ${c.named ? 'UPDATE SET info = excluded.info, terms = excluded.terms' : 'NOTHING'}`, [c.key, c.info, c.terms]);
+      const cid = Number(this.db.selectValue('SELECT id FROM correspondents WHERE addr_key = ?', [c.key]));
+      for (const role of c.roles) run(this.db, 'INSERT OR IGNORE INTO message_correspondents (correspondent, message, role) VALUES (?, ?, ?)', [cid, id, role]);
+    }
+  }
+
+  private async toMessage(r: unknown[]): Promise<StoredMessage> {
+    const [id, mid, account, thread, received, seen, flagged, answered, draft, size, revision, env, overlay, moved, decision, reasons] = r;
+    const messageId = String(mid);
+    const blob = asBytes(env);
+    const locations = moved === 1 ? 'overlay_locations' : 'message_locations';
+    const folders = this.db.selectArrays(`SELECT folder_id FROM ${locations} WHERE message = ? ORDER BY folder_id`, [Number(id)]);
+    return {
+      messageId,
+      accountId: String(account),
+      threadId: String(thread),
+      receivedAt: String(received),
+      flags: { seen: seen === 1, flagged: flagged === 1, answered: answered === 1, draft: draft === 1 },
+      size: Number(size),
+      revision: Number(revision),
+      folderIds: folders.map((f) => String(f[0])),
+      envelope: blob ? await unsealJson<MessageEnvelope>(this.keys, `messages:${messageId}`, blob) : null,
+      pending: overlay !== null,
+      importance: importanceOf(decision, reasons),
+    };
+  }
+}
+
+/** Most messages one thread view loads (P11.03). */
+export const MAX_THREAD = 200;
+
+// Reads show the optimistic projection: overlay flags and, when the overlay moved the message, overlay locations.
+const MSG_COLS = `m.id, m.message_id, m.account_id, m.thread_id, m.received_at, coalesce(o.seen, m.seen), coalesce(o.flagged, m.flagged),
+  m.answered, m.draft, m.size, m.revision, m.envelope, o.message, o.has_locations, c.decision, c.reasons`;
+const MSG_FROM = 'messages m LEFT JOIN message_overlay o ON o.message = m.id LEFT JOIN classifications c ON c.message = m.id';
+
+interface SealedAttachment {
+  partId: string;
+  filename: string;
+  mimeType: string;
+}
+
+interface Derived {
+  attachments: { ord: number; kind: AttachmentKind; size: number; inline: number; meta: Uint8Array; terms: string }[];
+  correspondents: { key: string; named: boolean; roles: CorrespondentRole[]; info: Uint8Array; terms: string }[];
+}
+
+/** Validated envelope: attachment metadata checked; `hasAttachments` follows it unless given. */
+function normalizeEnvelope(e: MessageEnvelope): MessageEnvelope {
+  if (e.attachments === undefined) return e;
+  const attachments = checkAttachments(e.attachments);
+  return { ...e, attachments, hasAttachments: e.hasAttachments ?? attachments.some((a) => a.inline !== true) };
+}
+
+/** Drops correspondents no locally known message refers to any more (their sealed address goes with the mail). */
+function pruneCorrespondents(db: SqlDb): void {
+  run(db, 'DELETE FROM correspondents WHERE NOT EXISTS (SELECT 1 FROM message_correspondents mc WHERE mc.correspondent = correspondents.id)');
+}
+
+function readSetting(db: SqlDb, k: string): Uint8Array | null {
+  return asBytes(db.selectValue('SELECT v FROM settings WHERE k = ?', [k]));
+}
+
+function writeSetting(db: SqlDb, k: string, v: Uint8Array): void {
+  run(db, 'INSERT INTO settings (k, v) VALUES (?, ?) ON CONFLICT (k) DO UPDATE SET v = excluded.v', [k, v]);
+}
+
+async function canaryOk(keys: LocalKeys, blob: Uint8Array): Promise<boolean> {
+  try {
+    return (await unseal(keys, `settings:${CANARY_KEY}`, blob)) === CANARY;
+  } catch {
+    return false;
+  }
+}
+
+/** Deletes every cached row in one transaction; keeps only the profile binding. */
+function wipeRows(db: SqlDb, profile: string): void {
+  transaction(db, () => {
+    for (const t of DATA_TABLES) {
+      if (t === 'fts_messages') run(db, "INSERT INTO fts_messages (fts_messages) VALUES ('delete-all')");
+      else run(db, `DELETE FROM ${t}`);
+    }
+    writeSetting(db, PROFILE_KEY, te.encode(profile));
+  });
+}

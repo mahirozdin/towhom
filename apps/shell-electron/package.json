@@ -1,0 +1,18 @@
+{
+  "name": "shell-electron",
+  "version": "0.0.0",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "description": "ToWhom desktop shell (Electron): configuration, packaging and thin adapter glue around the one client build (I-01).",
+  "main": "src/main.cjs",
+  "engines": {
+    "node": "24.21.0"
+  },
+  "scripts": {
+    "start": "install-electron && electron .",
+    "test": "install-electron && node --test --test-concurrency=1 \"tests/*.test.cjs\""
+  },
+  "devDependencies": {
+    "electron": "45.6.1"
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "name": "towhom-license-audit",
+  "version": "0.0.0",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "description": "Dependency license audit (gate G-10, ADR-0014): npm lockfiles and Cargo projects against policy.json.",
+  "scripts": {
+    "test": "python3 -m unittest discover -s tests -v",
+    "audit": "python3 license_audit.py"
+  }
+}

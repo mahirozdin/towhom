@@ -1,0 +1,505 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// P6.05 acceptance: outbox and optimistic projection (blueprint §8.4, docs/architecture/sync.md#offline-commands-optimistic-state-and-conflicts).
+// An action and its optimistic projection commit in one local transaction; actions are desired state (never toggles),
+// sent in per-account order with one idempotency key per action; API acceptance is not provider confirmation;
+// a reconciled base replaces the overlay; read/star follow the last accepted explicit intent, per field; move/delete
+// conflicts resolve to provider truth and roll back visibly with a retry option. Property runs drive random actions,
+// delivery faults, other-device changes, syncs and crashes against an independent oracle of the projection.
+import { describe, expect, it } from 'vitest';
+import { LocalStoreClient, type StorePort } from '../src/store/client';
+import { createStoreHost, type StoreRequest } from '../src/store/host';
+import { MemoryKeyStore, type KeyStore } from '../src/store/keyStore';
+import { LocalStore, type StoredMessage } from '../src/store/localStore';
+import { assertTransition, OutboxError, TRANSITIONS, type LocalAction, type LocalActionState } from '../src/store/outboxApply';
+import type { LocalProfile } from '../src/store/profile';
+import { SyncEngine, storeClientSyncStore } from '../src/sync/engine';
+import { OutboxDispatcher, storeClientOutboxStore, type OutboxApi } from '../src/sync/outbox';
+import type { MailActionKind } from '../src/generated/api';
+import { memDb, wrapDb, type MemDb } from './store-support';
+import { FakeBackend, int, pick, rng, serverProjection, type Projection } from './sync-support';
+
+const P: LocalProfile = { instanceId: 'https://mail.example.org', organizationId: 'org-1' };
+const ACC = 'acc-1';
+const ACC2 = 'acc-2';
+const T0 = Date.parse('2026-12-01T00:00:00Z');
+const NOW = '2026-12-09T10:00:00.000Z';
+const uuid = (n: number) => `00000000-0000-4000-8000-${n.toString(16).padStart(12, '0')}`;
+
+/** A store whose statements can be made to fail, and that can be reopened on the same file and keys (crash). */
+async function crashable(keyStore: KeyStore = new MemoryKeyStore()) {
+  const real = await memDb();
+  const fault = { armed: false, after: 0, match: null as RegExp | null };
+  const db = wrapDb(real, {
+    exec: (sql, opts) => {
+      if (fault.armed && sql !== 'ROLLBACK' && (fault.match === null || fault.match.test(sql)) && fault.after-- <= 0) {
+        fault.armed = false;
+        throw new Error('injected crash');
+      }
+      return opts ? real.exec(sql, opts) : real.exec(sql);
+    },
+    close: () => undefined,
+  });
+  const store = await LocalStore.open({ db, profile: P, keyStore });
+  return { real, db, store, fault, keyStore, reopen: () => LocalStore.open({ db, profile: P, keyStore }) };
+}
+
+function seeded(seed = 11, accountId = ACC) {
+  const b = new FakeBackend(accountId, rng(seed));
+  if (accountId !== ACC) b.idTag = accountId;
+  const inbox = b.addFolder('Gelen Kutusu', 'inbox');
+  const archive = b.addFolder('Arşiv', 'archive');
+  const trash = b.addFolder('Çöp Kutusu', 'trash');
+  const work = b.addFolder('İş/Proje');
+  const ms = [0, 1, 2, 3, 4].map((i) => b.createMessage(T0 + i * 60_000, [inbox.folder_id]));
+  return { b, inbox, archive, trash, work, ms };
+}
+
+const idOf = (ms: readonly { message_id: string }[], i: number) => (ms[i] as { message_id: string }).message_id;
+
+/** What the user sees: every message of the account through the store's read API (overlay applied). */
+async function visible(store: LocalStore, accountId = ACC): Promise<Projection['messages']> {
+  const rows = await store.listMessages({ accountId, limit: 500 });
+  return rows.map((m: StoredMessage) => ({
+    id: m.messageId, thread: m.threadId, received: Date.parse(m.receivedAt), size: m.size, flags: m.flags, folders: [...m.folderIds].sort(),
+  })).sort((a, b) => (a.id < b.id ? -1 : 1));
+}
+
+/** The provider base as stored (only the sync engine writes it). */
+function base(db: MemDb, accountId = ACC): Projection['messages'] {
+  return db.selectArrays(`SELECT id, message_id, thread_id, received_at, size, seen, flagged, answered, draft
+    FROM messages WHERE account_id = ? ORDER BY message_id`, [accountId]).map((r) => ({
+    id: String(r[1]), thread: String(r[2]), received: Date.parse(String(r[3])), size: Number(r[4]),
+    flags: { seen: r[5] === 1, flagged: r[6] === 1, answered: r[7] === 1, draft: r[8] === 1 },
+    folders: db.selectArrays('SELECT folder_id FROM message_locations WHERE message = ? ORDER BY folder_id', [Number(r[0])]).map((x) => String(x[0])),
+  }));
+}
+
+const ACTIVE: readonly LocalActionState[] = ['CREATED', 'QUEUED', 'IN_FLIGHT', 'RETRY_WAIT', 'ACCEPTED'];
+
+/**
+ * Independent oracle of §8.4 step 1/4: the base with every active action applied in per-account order, each touching
+ * only its own field. Roles come from the stored folders; a move to a folder that no longer exists is provider truth.
+ */
+function oracle(db: MemDb, actions: LocalAction[], accountId = ACC): Projection['messages'] {
+  const folders = db.selectArrays('SELECT folder_id, role FROM folders WHERE account_id = ?', [accountId]).map((r) => [String(r[0]), r[1]] as const);
+  const inbox = folders.filter(([, r]) => r === 'inbox').map(([f]) => f);
+  const archive = folders.filter(([, r]) => r === 'archive').map(([f]) => f).sort()[0];
+  const trash = folders.filter(([, r]) => r === 'trash').map(([f]) => f).sort()[0];
+  const known = new Set(folders.map(([f]) => f));
+  return base(db, accountId).map((m) => {
+    let { seen, flagged } = m.flags;
+    let locs = [...m.folders];
+    for (const a of actions.filter((x) => x.accountId === accountId && ACTIVE.includes(x.state)).sort((x, y) => x.seq - y.seq)) {
+      if (!a.messageIds.includes(m.id)) continue;
+      if (a.kind === 'set_read') seen = a.value === true;
+      if (a.kind === 'set_flagged') flagged = a.value === true;
+      if (a.kind === 'move' && a.targetFolderId !== null && known.has(a.targetFolderId)) locs = [a.targetFolderId];
+      if (a.kind === 'trash') locs = trash === undefined ? [] : [trash];
+      if (a.kind === 'archive') {
+        locs = locs.filter((f) => !inbox.includes(f) && f !== trash);
+        if (archive !== undefined && !locs.includes(archive)) locs.push(archive);
+      }
+    }
+    return { ...m, flags: { ...m.flags, seen, flagged }, folders: locs.sort() };
+  });
+}
+
+async function setup(seed = 11) {
+  const s = seeded(seed);
+  const c = await crashable();
+  let t = Date.parse(NOW);
+  const clock = { now: () => new Date(t), advance: (ms: number) => { t += ms; } };
+  const engine = new SyncEngine({ api: s.b, store: c.store });
+  const outbox = new OutboxDispatcher({ api: s.b, store: c.store, now: clock.now, random: () => 0.5 });
+  await engine.sync(ACC);
+  return { ...s, ...c, engine, outbox, clock };
+}
+
+describe('outbox and optimistic projection (P6.05)', () => {
+  it('commits the action and its projection in one local transaction; the UI never waits for the network', async () => {
+    const { b, real, store, ms, archive, inbox } = await setup();
+    const sends = b.received.length;
+    const a = await store.enqueueAction({ actionId: uuid(1), accountId: ACC, kind: 'archive', messageIds: [idOf(ms, 0)] }, NOW);
+    expect(a).toMatchObject({ state: 'QUEUED', seq: 1, idempotencyKey: uuid(1), baseRevisions: [1] });
+    expect(b.received.length).toBe(sends); // nothing was sent
+    const m = await store.getMessage(idOf(ms, 0));
+    expect(m?.folderIds).toEqual([archive.folder_id]);
+    expect(m?.pending).toBe(true);
+    expect((await store.listMessages({ accountId: ACC, folderId: inbox.folder_id })).map((x) => x.messageId)).not.toContain(idOf(ms, 0));
+    expect((await store.listMessages({ accountId: ACC, folderId: archive.folder_id })).map((x) => x.messageId)).toEqual([idOf(ms, 0)]);
+    // the provider base is untouched
+    expect(base(real).find((x) => x.id === idOf(ms, 0))?.folders).toEqual([inbox.folder_id]);
+  });
+
+  it('a crash in the middle of recording an action leaves neither the outbox row nor the overlay', async () => {
+    const { real, store, fault, ms } = await setup();
+    for (const match of [/INSERT INTO pending_action_messages/, /INSERT INTO message_overlay/]) {
+      Object.assign(fault, { armed: true, after: 0, match });
+      await expect(store.enqueueAction({ accountId: ACC, kind: 'set_read', value: true, messageIds: [idOf(ms, 1)] }, NOW)).rejects.toThrow('injected crash');
+      expect(Number(real.selectValue('SELECT count(*) FROM pending_actions'))).toBe(0);
+      expect(Number(real.selectValue('SELECT count(*) FROM message_overlay'))).toBe(0);
+      expect((await store.getMessage(idOf(ms, 1)))?.flags.seen).toBe(false);
+    }
+  });
+
+  it('actions are desired state, validated against the contract, and an action ID is idempotent per payload', async () => {
+    const { store, ms, work } = await setup();
+    const n = { actionId: uuid(2), accountId: ACC, kind: 'set_read' as const, value: true, messageIds: [idOf(ms, 0)] };
+    await store.enqueueAction(n, NOW);
+    await store.enqueueAction({ ...n, actionId: uuid(3) }, NOW); // set_read=true twice stays read (no toggle)
+    expect((await store.getMessage(idOf(ms, 0)))?.flags.seen).toBe(true);
+    expect((await store.enqueueAction(n, NOW)).seq).toBe(1); // same ID, same payload → the first action
+    expect((await store.listActions(ACC)).length).toBe(2);
+    await expect(store.enqueueAction({ ...n, value: false }, NOW)).rejects.toThrow('different payload');
+    const bad: [string, Parameters<LocalStore['enqueueAction']>[0]][] = [
+      ['needs value', { accountId: ACC, kind: 'set_flagged', messageIds: [idOf(ms, 0)] }],
+      ['takes no value', { accountId: ACC, kind: 'archive', value: true, messageIds: [idOf(ms, 0)] }],
+      ['needs target', { accountId: ACC, kind: 'move', messageIds: [idOf(ms, 0)] }],
+      ['unknown target', { accountId: ACC, kind: 'move', targetFolderId: 'nope', messageIds: [idOf(ms, 0)] }],
+      ['unknown message', { accountId: ACC, kind: 'trash', messageIds: ['m-missing'] }],
+      ['other account', { accountId: ACC2, kind: 'trash', messageIds: [idOf(ms, 0)] }],
+      ['duplicate', { accountId: ACC, kind: 'trash', messageIds: [idOf(ms, 0), idOf(ms, 0)] }],
+      ['empty', { accountId: ACC, kind: 'trash', messageIds: [] }],
+      ['too many', { accountId: ACC, kind: 'trash', messageIds: Array.from({ length: 101 }, (_, i) => `m${i}`) }],
+      ['not a uuid', { actionId: 'act-1', accountId: ACC, kind: 'trash', messageIds: [idOf(ms, 0)] }],
+    ];
+    for (const [why, x] of bad) await expect(store.enqueueAction(x, NOW), why).rejects.toThrow(OutboxError);
+    expect((await store.listActions(ACC)).length).toBe(2);
+    expect(work.folder_id).toBeTruthy();
+  });
+
+  it('follows the §8.4 state machine only', () => {
+    expect(() => assertTransition('QUEUED', 'ACCEPTED')).toThrow(OutboxError);
+    expect(() => assertTransition('RECONCILED', 'QUEUED')).toThrow(OutboxError);
+    expect(() => assertTransition('RETRY_WAIT', 'IN_FLIGHT')).toThrow(OutboxError);
+    expect(TRANSITIONS.CREATED).toEqual(['QUEUED']);
+    expect(TRANSITIONS.IN_FLIGHT).toEqual(['ACCEPTED', 'RETRY_WAIT', 'CONFLICT', 'FAILED', 'UNKNOWN_OUTCOME']);
+    expect(TRANSITIONS.ACCEPTED).toContain('RECONCILED');
+  });
+
+  it('sends in per-account order: a waiting retry holds back its account only', async () => {
+    const a = seeded(21, ACC);
+    const b2 = seeded(22, ACC2);
+    const { store } = await crashable();
+    await new SyncEngine({ api: a.b, store }).sync(ACC);
+    await new SyncEngine({ api: b2.b, store }).sync(ACC2);
+    let t = Date.parse(NOW);
+    const sent: string[] = [];
+    let fail503 = 1;
+    const api: OutboxApi = {
+      createAction: async (o) => {
+        sent.push(`${o.body.account_id}:${o.body.action}`);
+        if (o.body.account_id === ACC && fail503-- > 0) {
+          throw new (await import('../src/generated/api')).ApiError({ status: 503, code: 'provider_unavailable', message: 'x', retryable: true, requestId: undefined, retryAfterSeconds: 30 });
+        }
+        return (o.body.account_id === ACC ? a.b : b2.b).createAction(o);
+      },
+      getOperation: (o) => a.b.getOperation(o),
+    };
+    const outbox = new OutboxDispatcher({ api, store, now: () => new Date(t), random: () => 0.5 });
+    await store.enqueueAction({ accountId: ACC, kind: 'set_read', value: true, messageIds: [idOf(a.ms, 0)] }, NOW);
+    await store.enqueueAction({ accountId: ACC, kind: 'set_flagged', value: true, messageIds: [idOf(a.ms, 0)] }, NOW);
+    await store.enqueueAction({ accountId: ACC2, kind: 'trash', messageIds: [idOf(b2.ms, 0)] }, NOW);
+    await store.enqueueAction({ accountId: ACC2, kind: 'set_read', value: true, messageIds: [idOf(b2.ms, 1)] }, NOW);
+    const r1 = await outbox.flush();
+    expect(r1).toEqual({ sent: 3, accepted: 2, retrying: 1, rolledBack: 0 });
+    expect(sent).toEqual([`${ACC}:set_read`, `${ACC2}:trash`, `${ACC2}:set_read`]);
+    const waiting = (await store.listActions(ACC)).map((x) => [x.kind, x.state, x.notBefore]);
+    // Retry-After 30 s beats the 1 s backoff
+    expect(waiting).toEqual([['set_read', 'RETRY_WAIT', new Date(t + 30_000).toISOString()], ['set_flagged', 'QUEUED', null]]);
+    expect((await store.getMessage(idOf(a.ms, 0)))?.flags).toMatchObject({ seen: true, flagged: true }); // still projected
+    t += 10_000;
+    expect((await outbox.flush()).sent).toBe(0);
+    t += 30_000;
+    await outbox.flush();
+    expect(sent.slice(3)).toEqual([`${ACC}:set_read`, `${ACC}:set_flagged`]);
+    expect(a.b.applied.map((x) => x.body.action)).toEqual(['set_read', 'set_flagged']);
+  });
+
+  it('a lost response or a crash mid-send resends with the same key and payload: applied exactly once', async () => {
+    const { b, store, ms, reopen, clock } = await setup();
+    await store.enqueueAction({ actionId: uuid(7), accountId: ACC, kind: 'set_flagged', value: true, messageIds: [idOf(ms, 2)] }, NOW);
+    b.actionFaults = { dropAfter: 1 };
+    const outbox = new OutboxDispatcher({ api: b, store, now: clock.now, random: () => 0 });
+    expect((await outbox.flush()).retrying).toBe(1);
+    b.actionFaults = {};
+    clock.advance(60_000);
+    await outbox.flush();
+    expect(b.received.map((x) => x.key)).toEqual([uuid(7), uuid(7)]);
+    expect(b.received[0]?.body).toEqual(b.received[1]?.body);
+    expect(b.applied.length).toBe(1);
+    expect(b.keyMismatches).toBe(0);
+
+    // crash while IN_FLIGHT: the next session resends it with the same key
+    await store.enqueueAction({ actionId: uuid(8), accountId: ACC, kind: 'set_read', value: true, messageIds: [idOf(ms, 3)] }, NOW);
+    await store.claimNextActions(clock.now().toISOString());
+    expect((await store.listActions(ACC)).find((x) => x.actionId === uuid(8))?.state).toBe('IN_FLIGHT');
+    const store2 = await reopen();
+    expect((await store2.listActions(ACC)).find((x) => x.actionId === uuid(8))?.state).toBe('RETRY_WAIT');
+    await new OutboxDispatcher({ api: b, store: store2, now: clock.now }).flush();
+    expect(b.received.filter((x) => x.key === uuid(8)).length).toBe(1);
+  });
+
+  it('an action recovered after a crash is due at once, whatever the wall clock says (P7 review r1)', async () => {
+    const { b, store, ms, reopen } = await setup();
+    await store.enqueueAction({ actionId: uuid(9), accountId: ACC, kind: 'set_read', value: true, messageIds: [idOf(ms, 1)] }, NOW);
+    await store.claimNextActions(NOW);
+    const store2 = await reopen();
+    const recovered = (await store2.listActions(ACC)).find((x) => x.actionId === uuid(9));
+    expect(recovered).toMatchObject({ state: 'RETRY_WAIT', notBefore: null });
+    // the dispatcher clock is a day behind the wall clock used at open: the resend still goes out now
+    const behind = () => new Date(Date.parse(NOW) - 86_400_000);
+    await new OutboxDispatcher({ api: b, store: store2, now: behind }).flush();
+    expect(b.received.filter((x) => x.key === uuid(9)).length).toBe(1);
+  });
+
+  it('API acceptance is not provider confirmation: the overlay stays until the base or the operation reconciles it', async () => {
+    const { b, real, store, engine, outbox, ms } = await setup();
+    b.deferApply = true;
+    await store.enqueueAction({ accountId: ACC, kind: 'set_read', value: true, messageIds: [idOf(ms, 0)] }, NOW);
+    await store.enqueueAction({ accountId: ACC, kind: 'set_flagged', value: true, messageIds: [idOf(ms, 1)] }, NOW);
+    await outbox.flush();
+    expect((await store.listActions(ACC)).map((x) => x.state)).toEqual(['ACCEPTED', 'ACCEPTED']);
+    await engine.sync(ACC);
+    expect((await store.getMessage(idOf(ms, 0)))).toMatchObject({ pending: true, flags: { seen: true } });
+    expect(base(real).find((x) => x.id === idOf(ms, 0))?.flags.seen).toBe(false);
+    expect(await outbox.poll()).toBe(0); // still accepted at the backend
+    b.applyDeferred();
+    await engine.sync(ACC); // the change feed shows the provider state → reconciled
+    expect(await store.listActions(ACC)).toEqual([]);
+    expect(await store.getMessage(idOf(ms, 0))).toMatchObject({ pending: false, flags: { seen: true } });
+    expect(await visible(store)).toEqual(serverProjection(b).messages);
+
+    // the operation poll reconciles too, before the change arrives
+    await store.enqueueAction({ accountId: ACC, kind: 'set_read', value: true, messageIds: [idOf(ms, 4)] }, NOW);
+    await outbox.flush();
+    b.applyDeferred();
+    expect(await outbox.poll()).toBe(1);
+    expect(await store.listActions(ACC)).toEqual([]);
+  });
+
+  it('two devices: read/star follow the last accepted explicit intent, per field', async () => {
+    const { b, store, engine, outbox, ms } = await setup();
+    const m = idOf(ms, 0);
+    // our intent is accepted and applied; another device then marks it unread → its later intent wins
+    await store.enqueueAction({ accountId: ACC, kind: 'set_read', value: true, messageIds: [m] }, NOW);
+    await outbox.flush();
+    b.setFlags(m, { seen: false });
+    await engine.sync(ACC);
+    // the base alone cannot tell whether our intent was applied before or after the other device's: the operation says
+    expect(await outbox.poll()).toBe(1);
+    expect(await store.getMessage(m)).toMatchObject({ pending: false, flags: { seen: false } });
+
+    // offline: another device flags it while our unflag + read are queued → ours are later explicit intents
+    await store.enqueueAction({ accountId: ACC, kind: 'set_flagged', value: false, messageIds: [m] }, NOW);
+    b.setFlags(m, { flagged: true, answered: true });
+    await engine.sync(ACC);
+    expect((await store.getMessage(m))?.flags).toEqual({ seen: false, flagged: false, answered: true, draft: false }); // per-field merge
+    await outbox.flush();
+    await engine.sync(ACC);
+    expect(b.messages.get(m)?.flags).toEqual({ seen: false, flagged: false, answered: true, draft: false });
+    expect(await visible(store)).toEqual(serverProjection(b).messages);
+    expect(await store.listActions(ACC)).toEqual([]);
+  });
+
+  it('an accepted action is not reconciled early while an earlier one on the same message is still open', async () => {
+    const { b, store, engine, outbox, ms } = await setup();
+    const m = idOf(ms, 0);
+    b.deferApply = true;
+    await store.enqueueAction({ accountId: ACC, kind: 'set_read', value: true, messageIds: [m] }, NOW);
+    await store.enqueueAction({ accountId: ACC, kind: 'set_read', value: false, messageIds: [m] }, NOW);
+    await outbox.flush();
+    await engine.sync(ACC);
+    // the base (unread) already equals the later intent, but the earlier one is not applied yet: the latest local
+    // intent (unread) stays what the user sees, and both actions stay open
+    expect((await store.getMessage(m))?.flags.seen).toBe(false);
+    expect((await store.listActions(ACC)).map((a) => a.state)).toEqual(['ACCEPTED', 'ACCEPTED']);
+    b.applyDeferred();
+    await engine.sync(ACC);
+    expect((await store.getMessage(m))?.flags.seen).toBe(false);
+    expect(await outbox.poll()).toBe(2); // the earlier intent's final base no longer shows it: the operation settles it
+    expect(await store.listActions(ACC)).toEqual([]);
+    expect(await store.getMessage(m)).toMatchObject({ pending: false, flags: { seen: false } });
+  });
+
+  it('a reconciled snapshot replaces the base and the pending overlay is recomputed on top of it', async () => {
+    const { b, store, engine, ms, work, inbox } = await setup();
+    await store.enqueueAction({ accountId: ACC, kind: 'move', targetFolderId: work.folder_id, messageIds: [idOf(ms, 0), idOf(ms, 1)] }, NOW);
+    b.setFlags(idOf(ms, 0), { seen: true });
+    b.move(idOf(ms, 1), [inbox.folder_id, work.folder_id]);
+    b.prune(b.head);
+    expect((await engine.sync(ACC)).snapshots).toBe(1);
+    expect(await store.getMessage(idOf(ms, 0))).toMatchObject({ folderIds: [work.folder_id], flags: { seen: true }, pending: true });
+    expect((await store.listActions(ACC)).map((a) => a.state)).toEqual(['QUEUED']);
+  });
+
+  it('move/delete conflicts resolve to provider truth, roll back visibly and can be retried or dismissed', async () => {
+    const { b, store, engine, outbox, ms, work, clock } = await setup();
+    const gone = idOf(ms, 0);
+    await store.enqueueAction({ actionId: uuid(9), accountId: ACC, kind: 'move', targetFolderId: work.folder_id, messageIds: [gone] }, NOW);
+    b.deleteMessage(gone);
+    await engine.sync(ACC);
+    expect(await store.getMessage(gone)).toBeNull(); // not resurrected by the pending move
+    await outbox.flush();
+    expect((await store.listActions(ACC))[0]).toMatchObject({ state: 'CONFLICT', errorCode: 'not_found' });
+
+    // a folder deleted at the provider: the move shows provider truth, then the backend refuses it
+    const m = idOf(ms, 1);
+    await store.enqueueAction({ actionId: uuid(10), accountId: ACC, kind: 'move', targetFolderId: work.folder_id, messageIds: [m] }, NOW);
+    expect((await store.getMessage(m))?.folderIds).toEqual([work.folder_id]);
+    b.deleteFolder(work.folder_id);
+    await engine.sync(ACC);
+    expect((await store.getMessage(m))?.pending).toBe(false);
+    await outbox.flush();
+    expect((await store.listActions(ACC)).map((a) => a.state)).toEqual(['CONFLICT', 'CONFLICT']);
+
+    // a 409 rolls the optimistic state back visibly; the user retries with a new key at the end of the queue
+    const r = idOf(ms, 2);
+    const a = await store.enqueueAction({ actionId: uuid(11), accountId: ACC, kind: 'set_read', value: true, messageIds: [r] }, NOW);
+    b.idempotency.set(a.idempotencyKey, { digest: 'other payload', op: { operation_id: uuid(99), status: 'accepted', provider_confirmed: false, revision: 0, request_id: 'x' } });
+    await outbox.flush();
+    expect((await store.listActions(ACC)).find((x) => x.actionId === uuid(11))?.state).toBe('CONFLICT');
+    expect(await store.getMessage(r)).toMatchObject({ pending: false, flags: { seen: false } });
+    const retried = await store.retryAction(uuid(11), clock.now().toISOString());
+    expect(retried).toMatchObject({ state: 'QUEUED', idempotencyKey: `${uuid(11)}.r1`, attempts: 0 });
+    expect(retried.seq).toBeGreaterThan(a.seq);
+    expect((await store.getMessage(r))?.flags.seen).toBe(true);
+    await outbox.flush();
+    await engine.sync(ACC);
+    expect(b.messages.get(r)?.flags.seen).toBe(true);
+    await expect(store.retryAction(uuid(11))).rejects.toThrow(OutboxError); // reconciled: gone
+    await store.dismissAction(uuid(9));
+    expect((await store.listActions(ACC)).map((x) => x.actionId)).toEqual([uuid(10)]);
+  });
+
+  it('non-retryable errors and exhausted retries fail the action and roll it back', async () => {
+    const { b, store, ms, clock } = await setup();
+    await store.enqueueAction({ accountId: ACC, kind: 'set_flagged', value: true, messageIds: [idOf(ms, 0)] }, NOW);
+    b.actionFaults = { unavailable: 1 };
+    const outbox = new OutboxDispatcher({ api: b, store, now: clock.now, random: () => 1, maxAttempts: 3 });
+    for (let i = 0; i < 3; i++) { await outbox.flush(); clock.advance(3_600_000); }
+    expect((await store.listActions(ACC))[0]).toMatchObject({ state: 'FAILED', errorCode: 'retries_exhausted', attempts: 3 });
+    expect((await store.getMessage(idOf(ms, 0)))?.flags.flagged).toBe(false);
+  });
+
+  it('records actions and dispatches them through the store Worker protocol', async () => {
+    const db: MemDb = await memDb();
+    const handle = createStoreHost({ openDb: async () => db, deleteDb: async () => undefined, keyStore: new MemoryKeyStore(), memoryKeyStore: () => new MemoryKeyStore() });
+    const ch = new MessageChannel();
+    ch.port2.onmessage = async (e: MessageEvent<StoreRequest>) => ch.port2.postMessage(await handle(e.data));
+    ch.port1.start();
+    try {
+      const client = new LocalStoreClient(ch.port1 as unknown as StorePort);
+      await client.open(P, { persistent: true });
+      const { b, ms } = seeded();
+      const engine = new SyncEngine({ api: b, store: storeClientSyncStore(client) });
+      await engine.sync(ACC);
+      await client.call('enqueueAction', { accountId: ACC, kind: 'trash', messageIds: [idOf(ms, 0)] });
+      expect((await client.call('getMessage', idOf(ms, 0)))?.pending).toBe(true);
+      await new OutboxDispatcher({ api: b, store: storeClientOutboxStore(client) }).flush();
+      await engine.sync(ACC);
+      expect(await client.call('listActions', ACC)).toEqual([]);
+      expect(base(db)).toEqual(serverProjection(b).messages);
+    } finally {
+      ch.port1.close();
+      ch.port2.close();
+    }
+  });
+});
+
+const KINDS: readonly MailActionKind[] = ['set_read', 'set_flagged', 'archive', 'move', 'trash'];
+
+describe('outbox properties (P6.05)', () => {
+  const SEEDS = Array.from({ length: 30 }, (_, i) => 4242 + i * 104729);
+
+  it.each(SEEDS)('projection = base + active intents; per-account order; at most once; convergence (seed %i)', async (seed) => {
+    const r = rng(seed);
+    const { b, real, store, fault, reopen, clock } = await setup(seed);
+    let cur = store;
+    const folderIds = () => [...b.folders.keys()];
+    let orderViolations = 0;
+    // per-account order, checked at the moment a request reaches the backend
+    b.onAction = async (key) => {
+      const acts = await cur.listActions(ACC);
+      const me = acts.find((a) => a.idempotencyKey === key);
+      if (!me) { orderViolations++; return; }
+      if (acts.some((a) => a.seq < me.seq && ['QUEUED', 'IN_FLIGHT', 'RETRY_WAIT', 'CREATED'].includes(a.state))) orderViolations++;
+    };
+    const mkEngine = () => new SyncEngine({ api: b, store: cur });
+    const mkOutbox = () => new OutboxDispatcher({ api: b, store: cur, now: clock.now, random: r, maxAttempts: 50 });
+    let engine = mkEngine();
+    let outbox = mkOutbox();
+
+    for (let step = 0; step < 40; step++) {
+      const op = r();
+      try {
+        if (op < 0.35) {
+          const ids = base(real).map((m) => m.id);
+          if (ids.length === 0) continue;
+          const kind = pick(r, KINDS);
+          const chosen = [...new Set(Array.from({ length: int(r, 1, 3) }, () => pick(r, ids)))];
+          await cur.enqueueAction({
+            accountId: ACC, kind, messageIds: chosen,
+            ...(kind === 'set_read' || kind === 'set_flagged' ? { value: r() < 0.5 } : {}),
+            ...(kind === 'move' ? { targetFolderId: pick(r, real.selectArrays('SELECT folder_id FROM folders ORDER BY folder_id').map((x) => String(x[0]))) } : {}),
+          }, clock.now().toISOString());
+        } else if (op < 0.55) {
+          b.actionFaults = { dropBefore: r() * 0.3, dropAfter: r() * 0.3, unavailable: r() * 0.3 };
+          b.deferApply = r() < 0.3;
+          if (r() < 0.2) Object.assign(fault, { armed: true, after: int(r, 0, 12), match: null });
+          await outbox.flush();
+        } else if (op < 0.7) {
+          // another device or the provider changes something
+          const ids = [...b.messages.keys()];
+          if (ids.length === 0) continue;
+          const x = r();
+          if (x < 0.5) b.setFlags(pick(r, ids), r() < 0.5 ? { seen: r() < 0.5 } : { flagged: r() < 0.5 });
+          else if (x < 0.8) b.move(pick(r, ids), [pick(r, folderIds())]);
+          else if (x < 0.9) b.deleteMessage(pick(r, ids));
+          else b.createMessage(T0 + int(r, 0, 100) * 1000, [pick(r, folderIds())]);
+        } else if (op < 0.85) {
+          if (r() < 0.3) b.applyDeferred();
+          if (r() < 0.1) b.prune(b.head);
+          await engine.sync(ACC);
+        } else if (op < 0.92) {
+          await outbox.poll();
+        } else if (op < 0.96) {
+          clock.advance(int(r, 0, 120_000));
+        } else {
+          // the app restarts (a crash leaves IN_FLIGHT actions)
+          cur = await reopen();
+          engine = mkEngine();
+          outbox = mkOutbox();
+        }
+      } catch (e) {
+        expect((e as Error).message).toBe('injected crash');
+      }
+      fault.armed = false;
+      // invariant: what the user sees is the base plus every active intent in order, field by field
+      expect(await visible(cur), `seed ${seed} step ${step}`).toEqual(oracle(real, await cur.listActions()));
+    }
+
+    // quiet network after a restart (a crash may have left an action IN_FLIGHT): everything converges
+    cur = await reopen();
+    engine = mkEngine();
+    outbox = mkOutbox();
+    b.actionFaults = {};
+    b.deferApply = false;
+    for (let i = 0; i < 6; i++) {
+      clock.advance(3_600_000);
+      await outbox.flush();
+      b.applyDeferred();
+      await engine.sync(ACC);
+      await outbox.poll();
+    }
+    const left = await cur.listActions(ACC);
+    expect(left.filter((a) => ACTIVE.includes(a.state)), `seed ${seed}`).toEqual([]);
+    expect(left.every((a) => ['CONFLICT', 'FAILED', 'UNKNOWN_OUTCOME'].includes(a.state))).toBe(true);
+    expect(await visible(cur)).toEqual(serverProjection(b).messages);
+    expect(base(real)).toEqual(serverProjection(b).messages);
+    const keys = b.applied.map((x) => x.key);
+    expect(new Set(keys).size).toBe(keys.length); // never applied twice
+    expect(b.keyMismatches).toBe(0); // a key always carried the same payload
+    expect(orderViolations).toBe(0);
+  });
+});

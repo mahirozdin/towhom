@@ -1,6 +1,6 @@
 # G-06 decision model: benchmark, license audit, zero-shot bake-off and serving runtime
 
-> Last updated: 2026-12-08 — P2.07
+> Last updated: 2026-12-09 — P9.04
 > Source: [ADR-0008](../adr/0008-decision-model.md) (pending evidence G-06), [decision engine — training and evaluation plan](../architecture/decision-engine.md#training-and-evaluation-plan), blueprint §10.2, §10.6, TODO P2.05–P2.07 · Owner of: the G-06 benchmark corpus as built, its split and hold-out policy, the evaluator's metric definitions, the sample-size limits of the synthetic set, the license/provenance audit of the §10.2 candidates and their zero-shot results, the serving-runtime benchmark (ONNX parity, latency, cold start, RSS, cost) (licensed set and final verdict: P2.08)
 
 **Question (G-06, P2.05 part):** is there a reproducible English + Turkish benchmark over the §10.6 strata, with
@@ -246,6 +246,31 @@ Observations:
   not measured here) and be re-benchmarked with this harness on the reference server and on GPU (M12).
 - Preprocessing (state serialization) is far below 5 ms (p95 0.06 ms), but it excludes MIME decoding and
   tokenization; the backend's Rust preprocessing is measured when it exists (P9).
+- **Backend Rust preprocessing (P9.01, 2026-12-09):** end to end per message (MIME parse, HTML pass, quote/signature
+  segmentation, language tag, header facts, clean text, head + tail truncation, state serialization), tokenization
+  excluded. Corpus: the four P9.01 golden fixtures (EN receipt, TR reply with quote and signature, HTML-only, prompt
+  injection) plus one 11 kB plain-text message, n = 275 warm samples; dev machine (20 cores, shared, load ~24).
+  Release build: p50 0.28 ms, p95 1.38 ms; debug build: p50 0.42 ms, p95 3.42 ms — both under the [TARGET]
+  p95 < 5 ms on this small corpus. Command: `cargo test --release -p decision-engine --test preprocess p95 --
+  --nocapture` (the debug run is the K1 assertion). Reference server: pending M12.
+
+### Serving pool (P9.03)
+
+Serving-layer cost of the backend `ModelPool` (queue, batching, dispatch, registry output check, reply) with a
+zero-cost test backend, so **model compute is not included**: end-to-end latency = this + the model's pass time
+(interim GLiNER2.5-multi-Decide on CPU: P2.07 table above). Command: `cargo test --release -p decision-engine
+--test serving serving_overhead -- --nocapture` (the debug run is the K1 assertion, p95 < 50 ms). Setup: 4 workers,
+8 concurrent clients, `max_batch` 8, `max_wait` 2 ms, one custom label per message, n = 1,120 warm samples per run;
+dev machine (20 logical CPUs, shared, load average 33–36 on 2026-12-09).
+
+| Build | Runs | p50 ms | p95 ms |
+|---|---:|---|---|
+| release | 3 | 2.12–2.14 | 2.24–2.36 |
+| debug | 1 | 2.45 | 3.58 |
+
+The p50 is dominated by `max_wait` (2 ms here; a single queued message waits that long for a batch to fill), so
+the pool adds ~0.1–0.4 ms of its own at p95. Real-model numbers on the reference server: pending M12 and the
+selected model (P2.08, M15).
 
 ## Observations (P2.05)
 
@@ -262,6 +287,9 @@ Observations:
 
 ## Pending
 
+- Calibration record (P9.04 built the mechanism; no record exists): per-language ECE/Brier before and after
+  Platt, the importance band and its per-language sample sizes need the selected model and its held-out
+  calibration set (P2.08, M15). Calibration quality and per-language latency of P9.04: NOT RUN for that reason.
 - Reference-server and GPU serving numbers (pending M12): re-run `scripts/serving.sh` there.
 - P2.08 (pending M15): licensed two-annotator EN/TR set, adjudication, fine-tune dry run, re-run of this bake-off
   (with Laya English), the single hold-out look, final verdict and launch-language proposal.

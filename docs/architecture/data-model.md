@@ -1,6 +1,6 @@
 # Data model and retention
 
-> Last updated: 2026-12-03 — P0.02
+> Last updated: 2026-12-09 — P11.09
 > Source: blueprint §9.1–§9.5 · Owner of: what data lives where (provider/backend/client), retention defaults, the tenancy model, the PostgreSQL logical schema and the client SQLite schema
 
 Related decisions: [ADR-0005 server-side sync, no body persistence, credential vault](../adr/0005-server-side-sync-and-credential-vault.md) ·
@@ -91,27 +91,56 @@ erDiagram
 
 <sub>Blueprint §9.3</sub>
 
+### Authorization
+
+Implementation (P5.04): [`tenancy::authz`](../../backend/crates/tenancy/src/authz.rs). Every request and MCP tool
+call runs `authorize(organization, user, permission)`: the user must be active, hold an `active`, undeleted
+membership in the undeleted organization, and that membership's role must allow the permission. The check runs
+inside the `tenancy::scoped` transaction it hands to the handler, so RLS filters the lookup and all later work
+(both lines, never one). A personal organization takes the same path; `create_personal_organization` creates the
+user, the organization and the owner membership in one tenant-scoped transaction. Denials do not reveal existence:
+a foreign, unknown or deleted organization, a non-member and an invited/suspended/removed member all get `404
+not_found`; only an active member whose role lacks the permission gets `403 scope_required`.
+
+Role → permission map (extensible: a new permission is one enum variant and one row):
+
+| Permission | owner | admin | member |
+|---|---|---|---|
+| `organization.read`, `members.read`, `policies.read`, `devices.own`, `audit.read_own` | ✓ | ✓ | ✓ |
+| `mailbox.read`, `mailbox.modify` (P5.13; each account also needs a live grant: any scope to read, `manage` to modify) | ✓ | ✓ | ✓ |
+| `organization.manage`, `members.manage`, `teams.manage`, `policies.manage`, `identity.manage`, `mailbox_grants.manage`, `audit.read_organization` | ✓ | ✓ | — |
+| `organization.delete` (incl. ownership transfer) | ✓ | — | — |
+
+A role held in one organization never carries into another. Team roles (`lead`, `member`) carry no organization
+permission yet; team- and mailbox-scoped grants are checked with the mailbox schema (P5.05).
+
+Route coverage: every REST operation (`generated::OPERATIONS`, from the contract) and every MCP tool
+(`contracts/mcp/`) declares its authorization in `server-api` `routes::ROUTES` / `agent-api` `tools::TOOLS`,
+`Public` (contract-public only, no tenant data) or `Member(permission)`; there is no unchecked variant, and an
+operation without a declaration fails the harness ([testing](../quality/testing.md#database-tests)).
+
 ## PostgreSQL logical schema
 
-Migration draft. All tenant-owned tables carry `organization_id` (invariant **I-09**). IDs are UUID/ULID; timestamps are UTC `timestamptz`; soft delete/tombstones with configurable retention; optimistic `revision BIGINT`. Tables marked **no body** / **no bytes** enforce invariant **I-06**.
+Migration draft. All tenant-owned tables carry `organization_id` (invariant **I-09**). IDs are UUID/ULID — ToWhom uses time-ordered UUIDv7 (RFC 9562), typed per entity in [`backend/crates/domain/src/id.rs`](../../backend/crates/domain/src/id.rs), generated monotonically from an injected clock and entropy source; timestamps are UTC `timestamptz`; soft delete/tombstones with configurable retention; optimistic `revision BIGINT`. Tables marked **no body** / **no bytes** enforce invariant **I-06**.
 
 | Table | Main columns / indexes / invariants |
 |---|---|
-| organizations | id, kind (personal/company), name, plan_ref, data_region, kms_key_ref, status |
-| users | id, primary identity, status, locale |
+| organizations | id, kind (personal/company), name, plan_ref, data_region, kms_key_ref, status; a personal organization has exactly one membership, role owner (trigger) |
+| users | id, primary identity (OIDC `identity_issuer` + `identity_subject`, unique; never an email address), status, locale; global, not tenant-owned |
 | memberships | organization_id, user_id, role, status; unique (org, user) |
-| teams / team_members | organization_id, name / team_id, membership_id, role |
-| idp_configs | organization_id, type (oidc/saml/scim/mail_oauth_client), config_enc, status |
-| policies | organization_id, scope, kind, document, revision, enabled |
-| devices | organization_id, user_id, device_id, platform, push_token_enc, last_seen, revoked_at |
+| teams / team_members | organization_id, name / organization_id, team_id, membership_id, role; unique (team, membership) |
+| idp_configs | organization_id, type (oidc/saml/scim/mail_oauth_client), config_enc (encrypted, client secret included), status |
+| policies | organization_id, scope (organization/team/user + team_id or membership_id), kind (ai_models/byok/agent_access/auto_send/external_sharing/retention/notification_previews), document (JSON object), revision (= policy version), enabled |
+| devices | organization_id, user_id (a member: FK to memberships), device_id, platform, push_token_enc, last_seen_at, revoked_at; unique (org, user, device_id) |
 | mailbox_accounts | id, organization_id, kind, provider_preset, protocol (imap/jmap), external_identity, email_enc, capabilities, connection_state, secret_ref, disabled_at; unique provider identity per org |
 | mailbox_grants | mailbox_account_id, grantee_type, grantee_id, scope, granted_by, expires_at, revoked_at |
 | provider_secrets | id, organization_id, ciphertext, nonce, key_version, auth_method, refresh_status; separate DB role |
 | folders | id, mailbox_account_id, provider_id, name, role, uidvalidity, revision, deleted_at |
-| messages | id, mailbox_account_id, provider_key, thread_id, revision, received_at, subject_enc?, flags, size, metadata_version, deleted_at; **no body** |
+| messages | id, mailbox_account_id, provider_key, thread_id, revision, received_at, subject_enc?, flags, size, metadata_version, deleted_at; **no body**; sync_generation (P8.07: snapshot generation that last reported the row) |
 | message_locations | message_id, folder_id, provider_uid, label membership, flags |
 | participants | message_id, role, address_enc, keyed_lookup_hash, display_name_enc?; BCC scope-restricted |
-| threads | id, mailbox_account_id, provider_thread_id?, last_activity, revision, confidence, status |
+| threads | id, mailbox_account_id, provider_thread_id?, last_activity, revision, confidence, status; subject_hash? + subject_key_version (P8.08: keyed hash of the normalized subject) |
+| message_thread_keys | message_id, kind (`id` / `ref`), key_hash, key_version; keyed hashes of `Message-ID` / `In-Reply-To` / `References`, never the ids (P8.08) |
 | attachment_meta | message_id, provider_attachment_id, filename_enc?, size, mime_type; **no bytes** |
 | classifications | message_id, message_revision, model_version, taxonomy_version, task_outputs (JSONB), sender_type, confidence, reason_codes, updated_at |
 | priorities | user_id, message_id, score, decision, reason_codes, policy_version; unique (user, message) |
@@ -119,10 +148,14 @@ Migration draft. All tenant-owned tables carry `organization_id` (invariant **I-
 | sender_context | user_id, mailbox_account_id, sender_lookup_hash, reply_count, last_contact, decayed counters; **no body** |
 | smart_boxes | id, owner_scope, owner_id, name, definition (semantic + filters), version, sort_config, visibility |
 | semantic_box_matches | box_id, box_version, message_id, message_revision, score, model_version |
-| sync_states | mailbox_account_id, folder_scope, cursor_enc, lease_epoch, generation, last_ok |
+| sync_states | mailbox_account_id, folder_scope, cursor_enc, lease_epoch, generation, last_ok; scope `account` = the field-encrypted sync checkpoint of the PostgreSQL `SyncStore` (P8.07) |
 | change_log | mailbox_account_id, seq, event_id, kind, entity_id, revision, safe_payload; index (account, seq) |
-| jobs | id, mailbox_account_id?, type, ref_id, status, priority, attempts, lease, next_run, error_code; **no body** |
-| operation_dedupe | mailbox_account_id, key, payload_digest, state, provider_ref?, result_code; unique (account, key) |
+| change_feed_heads | mailbox_account_id, last_seq, floor_seq; one row per account, the `change_seq` allocator |
+| jobs | id, mailbox_account_id?, type, ref_id, status, priority (lane), attempts, max_attempts, lease (owner, expiry, token), next_run, coalesce_key, cursor_hint_enc, error_code; **no body** |
+| connection_leases | mailbox_account_id (unique), lease_owner, lease_epoch, lease_expires_at; connection-manager account lease (P8.03) |
+| job_dead_letters | job_id, mailbox_account_id?, type, ref_id, attempts, error_code, dead_at; IDs and codes only |
+| operation_dedupe | mailbox_account_id, key, payload_digest, state, provider_ref?, result_code; recorded action (P5.13): action, message_ids (IDs only, 1–100), target_folder_id?, desired_value?, requested_by_membership_id; unique (account, key); send (P8.09): action `send`, draft_id, provider_ref = draft copy, send_state, due_at, attempts |
+| provider_drafts | mailbox_account_id, created_by_membership_id, provider_key, revision; the provider draft reference, **no content** (P8.09) |
 | scheduled_actions | id, user_id, mailbox_account_id, provider_draft_ref, expected_revision, execute_at, state |
 | snoozes / followups | user_id, message_id or thread_id, due_at, state |
 | assignments / internal_comments | thread_id, assignee or author membership_id, state / body_enc, created_at (tables exist in MVP; no UI) |
@@ -138,18 +171,142 @@ Migration draft. All tenant-owned tables carry `organization_id` (invariant **I-
 
 Where these tables are used: sync cursors, `change_log`, `jobs`, `operation_dedupe`, `scheduled_actions`, `snoozes` → [sync.md](sync.md); `classifications`, `priorities`, `user_overrides`, `sender_context`, `semantic_box_matches` → [decision-engine.md](decision-engine.md); `automation_*`, `approvals` → [automation.md](automation.md); `agent_grants`, `webhook_*` → [../api/mcp.md](../api/mcp.md), [../api/webhooks.md](../api/webhooks.md); `subscriptions`, `entitlements`, `credit_ledger`, `model_registry` → [ai-gateway.md](ai-gateway.md), [../product/commercial-model.md](../product/commercial-model.md).
 
+### Row conventions
+
+Implemented by the first migration ([`backend/migrations/20261209000000_row_conventions.up.sql`](../../backend/migrations/20261209000000_row_conventions.up.sql), P5.02) and enforced on every migrated schema by the harness lint ([`backend/crates/storage/src/harness.rs`](../../backend/crates/storage/src/harness.rs) `convention_violations`):
+
+- `id` is `uuid` (UUIDv7); `organization_id` is `uuid NOT NULL`; every timestamp is `timestamptz` (no `timestamp without time zone`; every `*_at` column is `timestamptz`).
+- `revision BIGINT NOT NULL` is server-owned: writers update with `WHERE id = $1 AND revision = $expected` (0 rows = conflict) and the `towhom_row_conventions` BEFORE UPDATE trigger bumps it by exactly one and refreshes `updated_at`; a write that sets `revision` itself is rejected.
+- Soft delete sets `deleted_at`; the row stays as a tombstone until retention purges it (`DELETE`), and the trigger rejects reviving or re-dating it, so a restore that re-applies tombstones cannot be undone by a stale writer ([ADR-0015](../adr/0015-retention-deletion-backup-region.md)). A table with `deleted_at` must also have `revision`.
+- A table with `revision` opts in with `SELECT towhom_attach_row_conventions('<table>')` after creating its columns, and again after adding `updated_at` or `deleted_at` (the trigger flags are fixed at attach time; stale flags fail the lint).
+- Migrations are reversible `<version>_<name>.up.sql` / `.down.sql` pairs run by SQLx (`storage::migrate`, advisory-locked, checksum-verified); each ships the fresh + upgrade + down proofs and an upgrade seed for every new table ([testing.md](../quality/testing.md#database-tests)).
+
+### Tenant isolation
+
+Implemented by [`backend/migrations/20261209000001_tenancy.up.sql`](../../backend/migrations/20261209000001_tenancy.up.sql) (P5.03) and enforced on every migrated schema by the harness tenant lint (`tenant_violations` in [`harness.rs`](../../backend/crates/storage/src/harness.rs)):
+
+- A table with `organization_id` has row-level security **enabled and forced** (the table owner is filtered too) with a policy; the tenant policies compare `organization_id` with `towhom_current_organization_id()`, the transaction-local setting `towhom.organization_id` that `tenancy::scoped` sets ([`backend/crates/tenancy/src/lib.rs`](../../backend/crates/tenancy/src/lib.rs)). Unset or empty → no row is visible or writable (fail closed). `organizations` is filtered on `id`; `users` (global) shows the user itself (`towhom.user_id`) and members of the current organization, and a user writes only its own row.
+- A foreign key between two tenant-owned tables pairs `organization_id` with `organization_id` (composite key against a `UNIQUE (organization_id, id)`), so no row can point into another tenant even with RLS bypassed.
+- Enumerations (roles, statuses, policy kinds, platforms) are `text` + `CHECK`, extended by migration.
+- RLS is the second line only; the explicit authorization check in the service layer stays mandatory (P5.04). The application must connect as a role without `SUPERUSER` / `BYPASSRLS`.
+
+### Mailbox and message metadata
+
+Implemented by [`backend/migrations/20261209000002_mailbox_metadata.up.sql`](../../backend/migrations/20261209000002_mailbox_metadata.up.sql) (P5.05): `mailbox_accounts`, `mailbox_grants`, `provider_secrets`, `folders`, `threads`, `messages`, `message_locations`, `participants`, `attachment_meta` (`tenancy::MAILBOX_TABLES`), all tenant-owned with forced RLS.
+
+- **No body** (I-06): no body, raw MIME, snippet, attachment-bytes, prompt or embedding column; attachments are `attachment_meta` only and stream from the provider.
+- **One account per row family:** folders, threads, messages, locations, participants and attachments carry `mailbox_account_id`, and composite keys `(organization_id, mailbox_account_id, id)` pin a message to its thread's account (threads never span accounts) and a location to a folder of the same account.
+- **Provider identity** is unique per organization and protocol through `external_identity_hash` (keyed hash of the normalized login); the address itself is `email_enc`. An email address is never a key; `provider_key` is the canonical text of the domain `ProviderKey`; RFC Message-ID is not unique.
+- **Grants** `(mailbox_account, member or team, scope: read / draft / send_as / send_on_behalf / manage)`; one live grant per grantee and scope, a revoked grant frees the slot.
+- **Disconnect** is a hard `DELETE FROM mailbox_accounts`: the secret, grants and all metadata go with it (`ON DELETE CASCADE`, [Retention defaults](#retention-defaults)). The account has `disabled_at`, no tombstone. P8.04 runs it behind step-up: the vault deletes the secret first, then one tenant transaction strips the account from `agent_grants.allowed_accounts` (revoking a grant left empty) and `webhook_endpoints.filters.account_ids` (disabling an endpoint left empty) and deletes the row; the acceptance test scans every table with a `mailbox_account_id` column for leftovers ([connect and disconnect](../api/rest.md#connect-and-disconnect)).
+- **BCC** participants are stored with `role = 'bcc'` so the read path can restrict them by grant scope; that restriction belongs to the read API's grant checks, not to RLS.
+
+### Role separation
+
+Two cluster roles are created by the P5.05 migration when missing (the migration role needs `CREATEROLE`, or operations create them first; the down migration revokes their privileges and never drops them): `towhom_app` (API and workers, `storage::APP_ROLE`) has DML on every metadata table but **no privilege on `provider_secrets`**; `towhom_vault` (`storage::VAULT_ROLE`) has DML on `provider_secrets` only (I-10). Neither is superuser or `BYPASSRLS`; the vault table is under the same tenant RLS. A later migration grants its new tables to `towhom_app` explicitly. The harness lint (`role_violations`) fails any other role holding a vault-table privilege, the vault role holding one elsewhere, or either role bypassing RLS; the schema snapshot includes non-owner table and schema grants, so a down migration must restore them. The vault (P5.08) writes `provider_secrets` as `ciphertext` = format byte `0x02` ‖ wrapped-DEK length ‖ wrapped DEK ‖ sealed credential, `nonce` = the credential's 24-byte nonce, `key_version` = the KEK version; its single writer and the decrypt-only-in-connection-manager rule are in the [credential vault](../security/threat-model.md#credential-vault).
+
+### Remaining schema
+
+Implemented by [`backend/migrations/20261209000003_remaining_schema.up.sql`](../../backend/migrations/20261209000003_remaining_schema.up.sql) (P5.06): every other table of the logical schema above (`tenancy::SCHEMA_TABLES`), plus the global `model_registry`.
+
+- **Tenant-owned, one path:** all except `model_registry` carry `organization_id` with forced RLS. Per-user rows (`priorities`, `user_overrides`, `sender_context`, `scheduled_actions`, `snoozes`, `followups`) reference `(organization_id, user_id) → memberships`, so personal state never crosses a tenant. Billing owners (`subscriptions`, `entitlements`, `credit_ledger`) are organizations — an individual owns a personal organization — never a bare user ID; `consent_records` / `deletion_jobs` reference the user directly so they outlive a removed membership.
+- **Account cascade:** rows about a message, thread or account carry `mailbox_account_id` and cascade with it (classification, priorities, matches, sync, change log, jobs, dedupe, scheduling, collaboration, automation and its runs, approvals), so a disconnect removes classification too ([Retention defaults](#retention-defaults)).
+- **Append-only:** `audit_events`, `credit_ledger`, `consent_records` (`storage::APPEND_ONLY_TABLES`): trigger `towhom_append_only` rejects every UPDATE and `towhom_app` holds only `SELECT, INSERT`; the harness lint fails either missing. `model_registry` is `SELECT`-only for the application.
+- **Content-free (I-06):** no body, MIME, snippet, prompt, response or embedding column; `internal_comments.body_enc` is a member's own comment, field-encrypted. Sync cursors and webhook URLs are `*_enc`; senders and recipients appear only as keyed hashes (`sender_hash`, `allowed_recipient_hashes`, `recipients_hash`); webhook signing secrets are `secret_ref` references.
+- **Draft-only (I-08):** `automation_policies.allowed_actions` ⊆ {`draft`, `reply_with_template`}; an approval binds `exact_payload_hash`, account and `recipients_hash`, and a decided approval names its decider.
+- **Renamed columns:** a per-row counter is always `revision`, so the entity revision in `change_log` is `entity_revision`, the model's in `model_registry` is `model_revision`; the dedupe key is `dedupe_key`, sync `last_ok` is `last_ok_at`.
+- The cross-tenant job claim path is implemented in [Jobs and outbox](#jobs-and-outbox) (P5.10); the change-sequence allocator is [Change feed](#change-feed) (P5.11).
+
+### Auth sessions
+
+Implemented by [`backend/migrations/20261209000004_auth_sessions.up.sql`](../../backend/migrations/20261209000004_auth_sessions.up.sql) (P5.07, [Product login implementation](../security/threat-model.md#product-login-implementation)): `auth_sessions` (user, device ID, platform, `authenticated_at` for step-up, absolute `expires_at`, `revoked_at` + reason), `auth_codes` (one-time code hash, PKCE challenge, exact redirect URI, redemption and the session it created) and `auth_tokens` (access and refresh token hashes with expiries, `rotated_at`).
+
+- **User-owned, not tenant-owned:** a user is global and one session serves every organization; the organization is checked per request by `tenancy::authz::authorize`. Forced RLS keys on `towhom.user_id` (policy `own_rows`), so the application sees and changes only the acting user's rows; no user bound → nothing.
+- **Resolver role:** lookups before the user is known (resolve an access token, redeem a code, rotate a refresh token, find a user by identity) are SECURITY DEFINER functions owned by the NOLOGIN role `towhom_auth_resolver` (policy `auth_resolver` on the three tables, `SELECT` on `users`); each matches one exact hash and never lists rows. `towhom_app` executes them, is not a member of the resolver role, and holds `SELECT, INSERT, UPDATE` on `auth_sessions` but only `SELECT, INSERT` on `auth_codes` / `auth_tokens`, so code and token state changes only through the functions. No `DELETE` grant: expired rows are pruned by a later retention job.
+- **Hashes only:** `*_hash` columns hold SHA-256 of 256-bit random secrets (`length = 32`), never the token, code or PKCE verifier.
+
+### Jobs and outbox
+
+Implemented by [`backend/migrations/20261209000005_jobs.up.sql`](../../backend/migrations/20261209000005_jobs.up.sql) and [`storage::jobs`](../../backend/crates/storage/src/jobs.rs) (P5.10, [ADR-0007](../adr/0007-postgres-jobs-outbox-leasing.md), [job record and states](sync.md#job-record-and-states)).
+
+- **States** `ready / running / retry / done / dead` plus `cancelled` (disconnect, downgrade, revocation: `jobs::cancel_account`). The P5.06 values map on upgrade (`queued` → `ready`/`retry`, a pre-upgrade `leased` → runs again, `succeeded` → `done`, `failed` → `dead` with a dead letter). `priority` is the lane: 2 interactive, 1 catch-up, 0 backfill.
+- **Outbox:** `jobs::enqueue` is an `INSERT` in the caller's tenant transaction, so the job commits or rolls back with the change that caused it, under tenant RLS.
+- **Scheduler role:** claiming crosses tenants, so `towhom_jobs_reap`, `_claim`, `_heartbeat`, `_complete` and `_fail` are SECURITY DEFINER functions owned by the NOLOGIN role `towhom_job_scheduler` (`storage::JOB_SCHEDULER_ROLE`; policy `job_scheduler` on `jobs` and `job_dead_letters`). `towhom_app` executes them and is not a member. It holds only `SELECT, DELETE` on `job_dead_letters`, so dead letters are written only by the functions.
+- **Leases and fencing:** every claim counts an attempt and issues a fresh UUIDv7 `lease_token`. Complete, fail and heartbeat must present it, so a worker that crashed or stalled before its ack cannot ack after its lease expired and was taken over. Expired leases go back to `retry` at once, or to `dead` (`lease_expired`) when the attempts are used up.
+- **Order:** lane first. Inside a lane each organization's oldest due job comes before any organization's second (fair share over a bounded candidate window), then the due time. `FOR UPDATE SKIP LOCKED` lets workers run side by side.
+- **Coalescing:** `coalesce_key` = `type:account:ref` (IDs only). A new hint merges into the one pending job with that key: the higher lane and the earlier due time win, a `retry` job keeps its backoff, and the newer cursor hint replaces the older one. A running job never absorbs a hint, and the next job with its key waits until it ends.
+- **Retry:** `jobs::Backoff` uses equal-jitter exponential delays (default 1 s base, 15 min cap), never shorter than the provider's `Retry-After` (clamped to 24 h). Type and error codes match `[a-z0-9_.-]{1,64}` in Rust and in SQL checks, so a job row or dead letter cannot hold free text.
+- Not yet: pruning of `done`/`cancelled` rows (retention job) and requeueing dead letters from operator tooling.
+
+### Connection leases
+
+Implemented by [`backend/migrations/20261209000009_connection_leases.up.sql`](../../backend/migrations/20261209000009_connection_leases.up.sql) and [`connection_manager::lease`](../../backend/crates/connection-manager/src/lease.rs) (P8.03, [ADR-0007](../adr/0007-postgres-jobs-outbox-leasing.md)).
+
+- **One driver per mailbox:** `connection_leases` holds one row per account (tenant RLS, account cascade). `towhom_conn_lease_claim` hands free or expired leases of connectable accounts (`pending`, `connected`, `degraded`, not disabled) to a worker, fair share across organizations, `FOR UPDATE SKIP LOCKED`; every takeover increments `lease_epoch`. `_renew` and `_release` need the owner and epoch.
+- **Fencing:** `lease::fence` (`towhom_conn_lease_fence`) runs in the caller's tenant transaction, checks owner, epoch, expiry and organization, and holds a share lock until commit, so a takeover cannot interleave with the fenced writes. `lease::advance_cursor` fences, then writes `sync_states` and stamps `lease_epoch`, which never goes backwards.
+- **Scheduler role:** the functions are SECURITY DEFINER, owned by the NOLOGIN role `towhom_connection_scheduler` (policy `connection_scheduler`; reads only `id, organization_id, connection_state, disabled_at` of `mailbox_accounts`). `towhom_app` executes them and holds only `SELECT` on `connection_leases`.
+
+### Change feed
+
+Implemented by [`backend/migrations/20261209000006_change_feed.up.sql`](../../backend/migrations/20261209000006_change_feed.up.sql) and [`storage::changes`](../../backend/crates/storage/src/changes.rs) (P5.11, [cursor and commit rules](sync.md#cursor-and-commit-rules)).
+
+- **Allocator:** `change_feed_heads` holds one row per account (`last_seq`, `floor_seq`; tenant RLS, account cascade, backfilled from existing `change_log` rows on upgrade). `changes::append` runs in the caller's tenant transaction, locks the head row until commit and writes `last_seq + 1`, so per-account sequence numbers become visible in commit order and the head never moves back (also across pruning).
+- **Dedupe:** `event_id` is unique; appending an existing event changes nothing (`Appended::Duplicate`, its position only when the row is visible to the caller).
+- **Content-free (I-06):** `kind` and payload keys are codes, payload values are IDs, counts, flags or static codes (`SafePayload`); free text is refused before SQL. A repeatable ID field (`SafePayload::with_ids`, e.g. a message's `folder_id` set, at most 256 IDs) is stored as a JSON array and handed to clients as one field per ID (P8.07).
+- **Reading and pruning:** `changes::changes_after` pages after a position up to the head read with the page; `prune_through` deletes up to a position and raises `floor_seq`. A position below the floor or beyond the head is `reset_required`.
+- **Wake-up:** each append runs `pg_notify('towhom_change_feed', '<organization>:<account>:<seq>')`, delivered on commit only.
+- `towhom_app` holds `SELECT, INSERT, UPDATE` on `change_feed_heads` (no `DELETE`: the account cascade removes it). Not yet: the tombstone-retention job that calls `prune_through`.
+
+### Sync store (P8.07)
+
+Implemented by [`backend/migrations/20261209000010_sync_generation.up.sql`](../../backend/migrations/20261209000010_sync_generation.up.sql) and [`provider_sync::pg`](../../backend/crates/provider-sync/src/pg.rs) ([sync](sync.md#delta-pipeline-store-backfill-and-batch-p807)).
+
+- `messages.sync_generation` (default 1, index on live rows per account) records the snapshot generation that last reported a row; a generation's last page tombstones the account's live rows below it. Rows of a reported but unchanged message only get the new generation (no event).
+- `provider_key` text: `imap:<folder>:<uidvalidity>:<uid>[:<X-GM-MSGID>]` or `jmap:<Email id>` ([`provider_sync::key`](../../backend/crates/provider-sync/src/key.rs)).
+- Messages, locations, threads, change events and the checkpoint (`sync_states`, scope `account`, field-encrypted, bound to the account) commit in one fenced tenant transaction as `towhom_app`; tombstones are never revived, a re-delivered key gets a new row.
+
+### Threading keys (P8.08)
+
+Implemented by [`backend/migrations/20261209000011_threading.up.sql`](../../backend/migrations/20261209000011_threading.up.sql) and [`provider_sync::threading`](../../backend/crates/provider-sync/src/threading.rs) ([sync — threading](sync.md#threading)).
+
+- `message_thread_keys`: one row per threading id of a message (its own `Message-ID` = `id`, each `In-Reply-To` / `References` id = `ref`) as a tenant-scoped keyed hash (`storage::field`, purpose `message-id`, 32 bytes) with its key version; unique per (message, kind, version, hash), index (account, key_hash), composite tenant FK to `messages` with cascade, forced RLS, `towhom_app` read/write. No header value is stored (I-06).
+- `threads.subject_hash` / `subject_key_version` (both or neither; partial index on live rows per account): keyed hash (purpose `thread-subject`) of the founding message's normalized subject, for the low-confidence fallback only.
+
+### Drafts and sends (P8.09)
+
+Implemented by [`backend/migrations/20261209000012_send_state.up.sql`](../../backend/migrations/20261209000012_send_state.up.sql) and [`provider_sync::pg::PgSendStore`](../../backend/crates/provider-sync/src/send_pg.rs) ([sync — drafts and send engine](sync.md#drafts-and-send-engine-p809)).
+
+- `provider_drafts`: the provider key of a draft's current copy, the composing membership (composite tenant FK) and the optimistic `revision`; cascade with the account, forced RLS, `towhom_app` read/write. Never the draft's content (I-06).
+- `operation_dedupe` action `send`: `draft_id` (composite tenant FK, cascade), `provider_ref` (the copy being sent), `send_state` (§8.5 codes), `due_at`, `attempts`; the shape check requires draft, copy and requesting membership for a send and keeps message actions as before. `operation_dedupe_one_live_send_idx` (unique `draft_id` where the send is not `cancelled` / `permanent` / `provider_draft`) allows one live or possibly delivered send per draft; `operation_dedupe_send_due_idx` serves the due scan.
+- P8.10 ([`20261209000013_scheduled_send.up.sql`](../../backend/migrations/20261209000013_scheduled_send.up.sql)): `scheduled_for` (the time the user chose; NULL for an immediate send; only sends carry it and `scheduled` requires it) stays through pause and retry so downgrade/revocation/disconnect cancels exactly the scheduled sends; the due index also covers `scheduled`.
+
+### Audit trail and operator access
+
+Implemented by [`backend/migrations/20261209000008_audit_operator.up.sql`](../../backend/migrations/20261209000008_audit_operator.up.sql) and [`storage::audit`](../../backend/crates/storage/src/audit.rs) (P5.15, [ADR-0010](../adr/0010-tenancy-roles-policy-audit.md), [auth and access](../security/threat-model.md#auth-and-access)).
+
+- **Writer:** `audit::record` inserts one `audit_events` row in the caller's tenant transaction, so the event commits or rolls back with the action and RLS keeps it in the caller's organization (another tenant or no tenant → refused). Fields are the §9.3 set: actor (`user` / `agent` / `automation` / `system`, ID NULL only for system), action, target, outcome, policy version, approval, request ID, time; the ID is a UUIDv7 of the event time.
+- **Codes only (I-06):** `action` matches `[a-z][a-z0-9_.-]{0,127}`, `target_ref` is `<kind>:<uuid>`, `request_id` matches `[A-Za-z0-9._:-]{1,128}`; checked in Rust and by SQL checks, so no writer can put a subject, address or prompt in a row.
+- **Append-only:** trigger `towhom_append_only` rejects every `UPDATE` (owner included); `towhom_app` has `SELECT, INSERT` only, so it cannot update, delete or truncate. Retention purge is an owner-role `DELETE` (not yet built).
+- **Operator access:** support tooling logs in as a member of NOLOGIN `towhom_operator` (`audit::OPERATOR_ROLE`), which holds **no table privilege** (harness `role_violations` fails any) and may only execute `towhom_operator_account_health(operator, organization, ticket, now)`. That SECURITY DEFINER function (owner NOLOGIN `towhom_operator_access`: column-limited `SELECT` on organizations, users, mailbox_accounts, sync_states, job_dead_letters; `INSERT` on audit_events; `operator_access` policies) returns per account: preset, protocol, connection state, `disabled_at`, latest `last_ok_at`, dead-letter count — never the address, capabilities, cursors, secrets or any message row. Each call writes `operator.account_health` (actor `user` = the operator's ToWhom user, target `organization:<id>`, ticket as `request_id`) into that organization's own trail: `allowed`, or `denied` with no data when the operator is not an active user. Unknown organization or malformed ticket → error, nothing written. `towhom_app` cannot execute it.
+
+### Field encryption and keyed lookup
+
+[`storage::field`](../../backend/crates/storage/src/field.rs) (P5.05). Content-derived PII (`email_enc`, `subject_enc`, `address_enc`, `display_name_enc`, `filename_enc`) is XChaCha20-Poly1305 in a self-describing envelope `0x01 | key version (u32 BE) | 24-byte nonce | ciphertext + tag` (≥ 45 bytes, shape-checked in SQL by `towhom_is_field_ciphertext`); the associated data binds organization, `table.column` and row ID, so a value copied to another row, column or tenant does not decrypt. Lookups use a keyed hash: HMAC-SHA-256 over the trimmed, lowercased value with a purpose label (address, provider identity), stored as `*_hash` (32 bytes) next to its key version.
+
+Keys are per organization, derived from versioned deployment root secrets held outside the database (KMS / secret store) with the organization ID as input, so equal plaintexts in two tenants share neither ciphertext nor hash. Rotation: new writes use the current version, older versions still decrypt, `needs_rotation` drives the re-encryption sweep, and lookups match `(key_version, hash)` against every held version (`lookup_candidates`); dropping a version revokes it. Key material is zeroized on drop and absent from `Debug`; errors carry no bytes. `*_enc` and `*_hash` columns must be `bytea` (lint).
+
 ### Encrypted PII lookup and index plan
 
-Encrypted PII fields that need lookup use a tenant-scoped keyed hash with rotation; encryption keys live in a KMS/secret store separate from the database.
+Encrypted PII fields that need lookup use a tenant-scoped keyed hash with rotation; encryption keys live in a KMS/secret store separate from the database ([Field encryption and keyed lookup](#field-encryption-and-keyed-lookup)).
 
 Index plan:
 
-- `(mailbox_account_id, received_at DESC, id)`
-- `(mailbox_account_id, thread_id, received_at)`
-- `(folder_id, message_id)`
-- `(user_id, decision, score)`
-- `(mailbox_account_id, seq)`
-- partial index on active jobs
+- `(mailbox_account_id, received_at DESC, id)` — `messages_account_received_idx`
+- `(mailbox_account_id, thread_id, received_at)` — `messages_account_thread_idx`
+- `(folder_id, message_id)` — unique `message_locations_folder_message_key`
+- `(user_id, decision, score)` — `priorities_user_decision_score_idx`
+- `(mailbox_account_id, seq)` — unique `change_log_account_seq_key`
+- partial indexes on jobs (P5.10) — `jobs_claim_idx` (`priority DESC, next_run_at, id` where `status IN ('ready','retry')`), `jobs_lease_expiry_idx` (running), unique `jobs_pending_coalesce_key` (one pending job per key), `jobs_running_coalesce_idx`
 
 No plaintext full-text index on the backend.
 
@@ -157,9 +314,10 @@ No plaintext full-text index on the backend.
 
 ## Client SQLite schema
 
-Tables: `accounts`, `folders`, `messages`, `message_locations`, `threads`, `participants`, `body_cache`, `attachment_cache`, `classifications`, `smart_boxes`, `user_overrides`, `sync_cursors`, `pending_actions`, `local_drafts`, `settings`, `fts_messages`.
+Tables: `accounts`, `folders`, `messages`, `message_locations`, `threads`, `participants`, `body_cache`, `attachment_cache`, `classifications`, `smart_boxes`, `user_overrides`, `sync_cursors`, `pending_actions`, `local_drafts`, `settings`, `fts_messages`, `sync_events`, `pending_action_messages`, `message_overlay`, `overlay_locations`, `attachments`, `correspondents`, `message_correspondents`.
 
-- Everything is namespaced by backend instance ID and organization.
+- Everything is namespaced by backend instance ID and organization: one SQLite file per local profile.
+- Columns that can carry mail content (envelope, participant address, body, attachment, folder name, smart box definition, override value, draft, pending-action payload, setting value) are AES-GCM blobs bound to their table and row; IDs, times, flags, sizes and revisions stay plain. `fts_messages` is contentless and indexes keyed token hashes only (ADR-0002). Source of truth: [`apps/client/src/store/migrations.ts`](../../apps/client/src/store/migrations.ts) (P6.01). v2 (P6.04) adds the sync engine state: `sync_cursors.phase/last_seq/snapshot_gen/snapshot_token`, `messages`/`folders.snapshot_gen` and `sync_events` (recent applied event IDs per account; [client sync engine](sync.md#client-sync-engine-p604)). v3 (P6.05) makes `pending_actions` the outbox (local_action state, per-account `seq`, desired value / move target, idempotency key, retry bookkeeping, operation ID) and adds `pending_action_messages`, `message_overlay` and `overlay_locations` (optimistic projection; [client outbox](sync.md#client-outbox-p605)). v4 (P11.01) adds `classifications.reasons` (JSON array of reason codes, never text) and an index on `decision` for the Important view ([client](client.md#client-rules)); a pending or uncalibrated result stores score `-1`. v5 (P11.07) rebuilds `fts_messages` with a `recipients` column (To/Cc/Bcc address hashes, for the "to" filter) and adds `messages.has_attachments` (plain flag, NULL = not known); the `_fts_reindex` setting makes `LocalStore.open` re-index every cached message from its sealed rows once ([search](sync.md#local-full-text-search)). v6 (P11.08) adds the UX-11 explorer tables: `attachments` (per message and position: plain `kind`, `size`, `inline`; part ID, file name and declared type sealed in `meta`; `terms` = keyed hashes of the file-name tokens; no bytes), `correspondents` (one row per address: `addr_key` = keyed hash of the normalized address, name and address sealed in `info`, `terms` = hashed name/address tokens) and `message_correspondents` (correspondent × message × role from/to/cc/bcc). Message rows cascade; correspondents no message refers to are pruned on every removal; `_fts_reindex` re-derives both from the sealed envelopes and participants ([attachments](sync.md#attachments)). v7 (P11.09) adds `offline_scopes` (a mailbox's chosen offline cache scope in days, NULL = all mail; no row = the surface default in the reserved setting `_offline_default`) and `sync_health` (per mailbox: last successful sync, last attempt, problem code); both plain (IDs, times, codes), cascading with the account ([client](client.md#local-storage-and-offline)).
 - Purge is transactional; secure deletion on SSDs is not guaranteed, so crypto-erase by key rotation is used.
 
 The local store engine, encryption per surface and FTS tokenizer are decided in [ADR-0002](../adr/0002-local-store.md) (gate G-02, [implementation-plan.md](../reference/implementation-plan.md)); client storage behaviour is in [client.md](client.md).

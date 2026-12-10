@@ -1,0 +1,219 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! Versioned classification commit (P9.04; docs/architecture/sync.md "Cursor and commit rules"): a calibrated
+//! result is written only while the message is still at the revision it was computed from and the model that
+//! computed it is still the active model; anything else is discarded as stale, never written.
+//!
+//! The commit runs inside the caller's tenant transaction (`tenancy::scoped`, RLS, I-09). It share-locks the
+//! live message row, so its revision cannot move between the check and the write, then upserts `classifications`
+//! (one row per message) and this user's `priorities` row. Labels, probabilities and reason codes only (I-06).
+
+use std::fmt;
+
+use domain::id::{MailboxAccountId, MessageId, OrganizationId, UserId};
+use sqlx::postgres::PgConnection;
+
+use crate::calibration::{CalibratedResult, ClassificationStatus};
+
+/// Where a result is committed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CommitTarget {
+    /// Tenant (must equal the transaction's scope).
+    pub organization: OrganizationId,
+    /// Account holding the message.
+    pub mailbox_account: MailboxAccountId,
+    /// The message.
+    pub message: MessageId,
+    /// User whose priority row is written.
+    pub user: UserId,
+}
+
+/// The model the classification path is serving right now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActiveModel {
+    /// Active `model_version`.
+    pub model_version: String,
+    /// Active `taxonomy_version`.
+    pub taxonomy_version: u32,
+}
+
+/// Why a result was discarded.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Stale {
+    /// The message is gone (deleted, tombstoned or not visible to this tenant).
+    MessageGone,
+    /// The message changed after the state was built.
+    MessageRevision {
+        /// Revision the result was computed from.
+        computed: u64,
+        /// Revision now.
+        current: u64,
+    },
+    /// Another model is active now.
+    ModelVersion {
+        /// Model of the result.
+        computed: String,
+        /// Active model.
+        active: String,
+    },
+    /// Another task set is active now.
+    Taxonomy {
+        /// Task set of the result.
+        computed: u32,
+        /// Active task set.
+        active: u32,
+    },
+    /// A newer revision is already committed, or a `pending` would replace a classified result.
+    Superseded,
+}
+
+impl fmt::Display for Stale {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::MessageGone => f.write_str("message gone"),
+            Self::MessageRevision { computed, current } => {
+                write!(f, "message revision {computed} is now {current}")
+            }
+            Self::ModelVersion { computed, active } => {
+                write!(f, "model {computed} is no longer active ({active})")
+            }
+            Self::Taxonomy { computed, active } => {
+                write!(f, "taxonomy {computed} is no longer active ({active})")
+            }
+            Self::Superseded => f.write_str("a newer classification is committed"),
+        }
+    }
+}
+
+/// What a commit did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CommitOutcome {
+    /// Classification and priority rows written.
+    Committed,
+    /// Nothing written.
+    Discarded(Stale),
+}
+
+/// The pure part of the commit rule: the result matches the message's current revision and the active model.
+pub fn check_current(
+    result: &CalibratedResult,
+    current_revision: Option<u64>,
+    active: &ActiveModel,
+) -> Result<(), Stale> {
+    if result.model_version != active.model_version {
+        return Err(Stale::ModelVersion {
+            computed: result.model_version.clone(),
+            active: active.model_version.clone(),
+        });
+    }
+    if result.taxonomy_version != active.taxonomy_version {
+        return Err(Stale::Taxonomy {
+            computed: result.taxonomy_version,
+            active: active.taxonomy_version,
+        });
+    }
+    match current_revision {
+        None => Err(Stale::MessageGone),
+        Some(current) if current != result.message_revision => Err(Stale::MessageRevision {
+            computed: result.message_revision,
+            current,
+        }),
+        Some(_) => Ok(()),
+    }
+}
+
+/// Commits `result` for `target` inside the caller's scoped transaction, or discards it as stale.
+pub async fn commit_classification(
+    conn: &mut PgConnection,
+    target: &CommitTarget,
+    result: &CalibratedResult,
+    active: &ActiveModel,
+) -> Result<CommitOutcome, sqlx::Error> {
+    // Model and task set first: a stale model never even locks the message.
+    if let Err(stale) = check_current(result, Some(result.message_revision), active) {
+        return Ok(CommitOutcome::Discarded(stale));
+    }
+    let org = target.organization.to_string();
+    let account = target.mailbox_account.to_string();
+    let message = target.message.to_string();
+    let current: Option<i64> = sqlx::query_scalar(
+        "SELECT revision FROM messages
+          WHERE organization_id = $1::uuid AND mailbox_account_id = $2::uuid AND id = $3::uuid
+            AND deleted_at IS NULL
+          FOR SHARE",
+    )
+    .bind(&org)
+    .bind(&account)
+    .bind(&message)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let current = current.and_then(|r| u64::try_from(r).ok());
+    if let Err(stale) = check_current(result, current, active) {
+        return Ok(CommitOutcome::Discarded(stale));
+    }
+    let Ok(revision) = i64::try_from(result.message_revision) else {
+        return Ok(CommitOutcome::Discarded(Stale::MessageGone));
+    };
+    let reasons: Vec<String> = result
+        .reason_codes
+        .iter()
+        .map(|r| (*r).to_owned())
+        .collect();
+    let written: Option<String> = sqlx::query_scalar(
+        "INSERT INTO classifications (id, organization_id, mailbox_account_id, message_id, message_revision,
+                                      model_version, taxonomy_version, status, task_outputs, sender_type,
+                                      confidence, reason_codes)
+         VALUES (uuidv7(), $1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7, $8::jsonb, $9, $10, $11)
+         ON CONFLICT (message_id) DO UPDATE SET
+             message_revision = EXCLUDED.message_revision,
+             model_version = EXCLUDED.model_version,
+             taxonomy_version = EXCLUDED.taxonomy_version,
+             status = EXCLUDED.status,
+             task_outputs = EXCLUDED.task_outputs,
+             sender_type = EXCLUDED.sender_type,
+             confidence = EXCLUDED.confidence,
+             reason_codes = EXCLUDED.reason_codes
+         WHERE classifications.message_revision < EXCLUDED.message_revision
+            OR (classifications.message_revision = EXCLUDED.message_revision
+                AND NOT (classifications.status = 'classified' AND EXCLUDED.status = 'pending'))
+         RETURNING id::text",
+    )
+    .bind(&org)
+    .bind(&account)
+    .bind(&message)
+    .bind(revision)
+    .bind(&result.model_version)
+    .bind(i32::try_from(result.taxonomy_version).unwrap_or(i32::MAX))
+    .bind(result.status.as_str())
+    .bind(result.task_outputs_json().to_string())
+    .bind(result.sender_type)
+    .bind(result.confidence)
+    .bind(&reasons)
+    .fetch_optional(&mut *conn)
+    .await?;
+    if written.is_none() {
+        return Ok(CommitOutcome::Discarded(Stale::Superseded));
+    }
+    let score = match result.status {
+        ClassificationStatus::Classified => result.importance_score,
+        ClassificationStatus::Pending => None,
+    };
+    sqlx::query(
+        "INSERT INTO priorities (id, organization_id, user_id, mailbox_account_id, message_id, score, decision,
+                                 reason_codes)
+         VALUES (uuidv7(), $1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, $6, $7)
+         ON CONFLICT (user_id, message_id) DO UPDATE SET
+             score = EXCLUDED.score,
+             decision = EXCLUDED.decision,
+             reason_codes = EXCLUDED.reason_codes",
+    )
+    .bind(&org)
+    .bind(target.user.to_string())
+    .bind(&account)
+    .bind(&message)
+    .bind(score)
+    .bind(result.decision.as_str())
+    .bind(&reasons)
+    .execute(&mut *conn)
+    .await?;
+    Ok(CommitOutcome::Committed)
+}

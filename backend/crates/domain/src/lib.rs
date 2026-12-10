@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! `domain`: Canonical IDs, mail/thread model, commands and capabilities. No HTTP or database dependency (architecture test: tests/architecture.rs).
+//!
+//! Module boundary from blueprint §5.5 / §18.1 (docs/architecture/overview.md). Implemented in P5.01:
+//!
+//! * [`id`] — UUIDv7 canonical IDs, typed per entity, with an injectable monotonic generator.
+//! * [`provider`] — opaque provider identity (IMAP `(account, folder, UIDVALIDITY, UID)`, JMAP ids,
+//!   redacted provider cursors).
+//! * [`mail`] — message metadata (no body, I-06), threads and the threading order (ADR-0006).
+//! * [`command`] — desired-state commands, the I-08 human gate, idempotency and the action/send state
+//!   machines.
+//! * [`capability`] — the provider capability model.
+//! * [`error`] — the §7.1 provider error taxonomy, recovery policies and the §13.2 API mapping.
+//! * [`log`] — the allowlisted log and telemetry schema and its leak scanner (P5.09; I-10, I-15).
+//!
+//! The crate is std-only and pure: clocks and randomness are inputs. Property tests: `tests/properties.rs`.
+
+pub mod capability;
+pub mod command;
+pub mod error;
+pub mod id;
+pub mod log;
+pub mod mail;
+pub mod provider;

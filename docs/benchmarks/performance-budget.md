@@ -1,13 +1,14 @@
 # Performance budget
 
-> Last updated: 2026-12-08 — P1.03
+> Last updated: 2026-12-10 — P11.10
 > Source: blueprint §16.1 · Owner of: client and backend latency/memory/stability targets, reference devices, benchmark recording rules, the mobile performance gate, the regression rule
 
 **Status: every value on this page is a [TARGET].** No target has been measured on a reference device yet.
 The first spike measurements (Android emulator, not a reference device) are in
 [G-01 mobile scroll and start-up](g01-mobile-scroll-startup.md) and, for the iOS simulator and macOS
-Electron, the [G-01/G-02 Apple run kit](g01-apple-run-kit.md); measured results are recorded under
-`docs/benchmarks/` and in the relevant ADR, never on this page.
+Electron, the [G-01/G-02 Apple run kit](g01-apple-run-kit.md); the client list, open, search and frame metrics on
+the development host (not a reference device) in [client performance benches](client-perf.md); measured results are
+recorded under `docs/benchmarks/` and in the relevant ADR, never on this page.
 
 ## Targets
 
@@ -35,6 +36,12 @@ These are engineering targets, not warranties.
 
 "Enforced in CI": in this project such checks run in the local K2 gate (`verify:batch`) and manually
 dispatched self-hosted CI — see [ADR-0018](../adr/0018-ci-self-hosted-manual-local-merge-gate.md) (I-18).
+
+**Entry bundle budget (P4.10).** `npm run bundle:check` (K2, after the client build) fails when the gzip size
+of what `apps/client/dist/index.html` loads up front (module script, modulepreload, stylesheet) exceeds
+`bundle.maxEntryGzipBytes` in `infra/supply-chain.json`: **[TARGET] 170000 bytes**, the commonly used critical-path
+budget for a mid-range phone. It is a ceiling, not a measurement; first value 67658 bytes (2026-12-09, empty
+start page with React).
 
 <sub>Blueprint §16.1</sub>
 
@@ -77,5 +84,10 @@ Feasibility-phase (blueprint P0) gate — gate G-01 in the
 
 Regressions block release once a baseline exists. Until a baseline is measured there is nothing to regress
 against.
+
+Client baseline (P11.10): the warm list, open, search and scroll-frame metrics have a development-host baseline in
+`apps/client/e2e/perf-baseline.json`; `verify:smoke` fails when a metric's median exceeds it × 2 + 5 ms (scaled by a CPU-calibration load factor), and fails on
+the budgets above only on a reference-device run (`PERF_ENFORCE_BUDGET=1`, TODO P17.02) —
+[client performance benches](client-perf.md#gate).
 
 <sub>Blueprint §16.1</sub>

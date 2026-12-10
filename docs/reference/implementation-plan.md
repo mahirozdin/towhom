@@ -1,6 +1,6 @@
 # Implementation plan and release gates
 
-> Last updated: 2026-12-03 — P0.09
+> Last updated: 2026-12-09 — P3.08
 > Source: blueprint §19 (intro, §19.1–§19.3) · Owner of: feasibility gates G-01…G-10, the blueprint phase plan, the blueprint phase → TODO.md phase mapping and the first ADRs
 
 Phases are a development order, not a schedule; there are no date commitments. All six surfaces reach GA
@@ -18,18 +18,25 @@ by name or by gate ID.
 Answered during the Feasibility phase with evidence recorded in the gate's ADR and in `docs/benchmarks/`
 (spikes under `spikes/<gate-id>/`).
 
-| Gate | Question to answer with evidence | Fallback if it fails |
-|---|---|---|
-| G-01 Shells | Does one build of the client run in browser, Electron and Capacitor (iOS + Android) and meet mobile scroll and start-up budgets? | Performance work within the single codebase; ADR + owner decision before any native code |
-| G-02 Local store | SQLite WASM + FTS5 + OPFS on all six surfaces (incl. iOS and Android web views), encryption approach, Turkish tokenization, quota behavior | Maintained native SQLite plugin behind `LocalStore` on the failing surface |
-| G-03 HTML reader | Sandboxed rendering fidelity and safety on the golden corpus on every surface | Stricter simplification mode + "open original" action |
-| G-04 Composer | Rich text editor with paste hygiene, IME, RTL, inline images, large quoted threads within latency budget | Alternative editor library |
-| G-05 Provider engine | IMAP/SMTP + JMAP against Gmail (app password, Gmail extensions), Outlook.com and Microsoft 365 (XOAUTH2), iCloud, Yahoo, Fastmail, Stalwart; connection-scale test | Preset-specific limitations documented; preset removed from launch if unusable |
-| G-06 Decision model | Bake-off on the English + Turkish email benchmark: quality, calibration, latency, cost, license | Fine-tune path ([decision engine — candidate models](../architecture/decision-engine.md)); launch language list reduced with conservative fallback |
-| G-07 Push | Web Push, APNs, FCM from the backend; self-hosted relay design | Degraded background notifications documented per surface |
-| G-08 Provider sign-in | Microsoft Entra registration live; Gmail app-password guided flow usability tested | Microsoft presets postponed; improved guidance |
-| G-09 Stores and signing | Capacitor apps acceptable to stores; signing/notarization pipelines for five packaged targets | Additional native-capability integration via existing plugins |
-| G-10 License | Final license text, CLA and dependency audit | — (blocks making the repository public) — status 2026-12-03: license text resolved (AGPL-3.0-only, [ADR-0014](../adr/0014-license-cla-dependency-policy.md)) before the public repository ([ADR-0017](../adr/0017-brand-towhom-and-public-repository.md)); remaining: CLA decision, dependency audit |
+| Gate | Question to answer with evidence | Fallback if it fails | Outcome (feasibility exit, 2026-12-09) | ADR |
+|---|---|---|---|---|
+| G-01 Shells | Does one build of the client run in browser, Electron and Capacitor (iOS + Android) and meet mobile scroll and start-up budgets? | Performance work within the single codebase; ADR + owner decision before any native code | **pass**: one build on browser, Electron, Capacitor Android and macOS Electron; Android warm start and macOS budgets met. Android scroll frame budget failed on the software-GPU emulator only (not a device verdict; fallback if a device also fails: performance work in the single codebase). iOS **pending MV-01**, device scroll budget **pending MV-07** | [0001](../adr/0001-single-client-codebase.md) |
+| G-02 Local store | SQLite WASM + FTS5 + OPFS on all six surfaces (incl. iOS and Android web views), encryption approach, Turkish tokenization, quota behavior | Maintained native SQLite plugin behind `LocalStore` on the failing surface | **pass** on Chromium, Firefox, Electron, Android WebView (tokenizer 44/44, encrypted store); iOS **pending MV-01** | [0002](../adr/0002-local-store.md) |
+| G-03 HTML reader | Sandboxed rendering fidelity and safety on the golden corpus on every surface | Stricter simplification mode + "open original" action | **pass** on Chromium, Firefox, WebKitGTK, Electron (0/31 escapes, 0 fuzz violations); iOS **pending MV-01** | [0003](../adr/0003-html-reader-sandbox.md) |
+| G-04 Composer | Rich text editor with paste hygiene, IME, RTL, inline images, large quoted threads within latency budget | Alternative editor library | TipTap **fail** (large-document latency on WebKit) → fallback Lexical adopted, **pass** on four engines; iOS **pending MV-01** | [0004](../adr/0004-composer-library.md) |
+| G-05 Provider engine | IMAP/SMTP + JMAP against Gmail (app password, Gmail extensions), Outlook.com and Microsoft 365 (XOAUTH2), iCloud, Yahoo, Fastmail, Stalwart; connection-scale test | Preset-specific limitations documented; preset removed from launch if unusable | **pass** against Stalwart (IMAP/SMTP, JMAP, connection scale ≈ 20.6 KB per idle connection); live presets **pending M05, M06** (P2.04) | [0009](../adr/0009-provider-presets-and-auth.md) |
+| G-06 Decision model | Bake-off on the English + Turkish email benchmark: quality, calibration, latency, cost, license | Fine-tune path ([decision engine — candidate models](../architecture/decision-engine.md)); launch language list reduced with conservative fallback | Zero-shot **fail** (no candidate reaches a [TARGET]) and schema-prompted CPU serving **fail** → fallback fine-tune path with fixed heads on ONNX Runtime; licensed set, fine-tune and final verdict **pending M15** (P2.08), reference-server/GPU latency **pending M12**, language list **pending M16** | [0008](../adr/0008-decision-model.md) |
+| G-07 Push | Web Push, APNs, FCM from the backend; self-hosted relay design | Degraded background notifications documented per surface | Web Push **pass** (Chromium, Firefox); relay threat analysis and degraded mode done; APNs and FCM **pending M07, M08** (P2.10), relay choice **pending M17** | [0013](../adr/0013-self-hosted-push-relay-custom-server.md) |
+| G-08 Provider sign-in | Microsoft Entra registration live; Gmail app-password guided flow usability tested | Microsoft presets postponed; improved guidance | Gmail guided flow built, click-through **pass**; usability **pending MV-02**; Microsoft Entra **pending M05** (P3.01) | [0009](../adr/0009-provider-presets-and-auth.md) |
+| G-09 Stores and signing | Capacitor apps acceptable to stores; signing/notarization pipelines for five packaged targets | Additional native-capability integration via existing plugins | Signing dry run **pass** (five targets, unsigned mode, never CI); signed builds and store acceptance **pending M07, M08, M09** (P3.04) | [0001](../adr/0001-single-client-codebase.md) |
+| G-10 License | Final license text, CLA and dependency audit | — (blocks making the repository public) | License text **pass** (AGPL-3.0-only, owner 2026-12-03, before the public repository, [ADR-0017](../adr/0017-brand-towhom-and-public-repository.md)); dependency audit **pass** (551 packages, 0 denied); contributor agreement **pending M04** (P3.07) | [0014](../adr/0014-license-cla-dependency-policy.md) |
+
+**Feasibility exit (P3.08, 2026-12-09).** Every gate carries pass, fail + fallback or "pending M..", in this
+table and in its ADR's Status line (`docs:check` D7). No hidden blocker: the two failures (G-04 TipTap, G-06
+zero-shot and CPU schema-prompt serving) have their blueprint fallback recorded as an ADR decision
+([ADR-0004](../adr/0004-composer-library.md), [ADR-0008](../adr/0008-decision-model.md)); everything still open
+waits on an owner row in `TODO.md` (M04, M05, M06, M07, M08, M09, M12, M15, M16, M17) or a device check
+(MV-01, MV-02, MV-07), and each of those has its fallback in the gate's ADR.
 
 <sub>Blueprint §19.1</sub>
 

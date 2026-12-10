@@ -1,0 +1,44 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+[package]
+name = "provider-imap"
+description = "ToWhom backend: IMAP/SMTP protocol adapter"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# `ImapSession::raw_command` for the Stalwart contract suite (creating/deleting a test mailbox). Test-only:
+# enabled by this crate's own dev-dependency, never by a production build.
+test-support = []
+
+[dependencies]
+# Decoding the XOAUTH2 error challenge (P8.05). MIT OR Apache-2.0.
+base64 = "0.22.1"
+domain = { path = "../domain" }
+# Every IMAP host is user-supplied: resolve, check and connect to the pinned addresses only (P7.04).
+egress = { path = "../egress" }
+provider-core = { path = "../provider-core" }
+# The XOAUTH2 error challenge is a small JSON object (P8.05). MIT OR Apache-2.0.
+serde_json = "1.0.157"
+# TLS only (no plaintext fallback). rustls with the `ring` provider (already in the graph; the G-05 connection
+# scale probe measured this stack), TLS 1.2 kept for older IMAP servers. Apache-2.0 OR ISC OR MIT.
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+tokio = { version = "1.54.1", features = ["net", "time", "io-util", "macros"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
+# Mozilla's root store as the default trust (CDLA-Permissive-2.0, accepted by the P3.05 license audit tier).
+webpki-roots = "1.0.12"
+
+[dev-dependencies]
+provider-imap = { path = ".", features = ["test-support"] }
+# Test certificates for the scripted TLS servers and the Stalwart contract server (MIT OR Apache-2.0).
+rcgen = { version = "0.14.10", default-features = false, features = ["ring", "pem", "crypto"] }
+# Server side of the scripted TLS servers.
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+serde_json = "1.0.157"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "time", "io-util"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
+
+[lints]
+workspace = true

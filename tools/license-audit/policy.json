@@ -1,0 +1,39 @@
+{
+  "_comment": "Dependency license policy (ADR-0014, blueprint §15.1). allowed = the families the policy names; permissive = other permissive licenses (accepted, listed in the report for NOTICE attribution); denied = GPL-family and SSPL prefixes (a WITH exception never rescues a denied base license). Anything else is unlisted and fails until reviewed: add an exact exceptions entry (ecosystem, name, version, license, reason) or change this policy with an ADR.",
+  "allowed": [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "MPL-2.0"
+  ],
+  "permissive": [
+    "0BSD",
+    "MIT-0",
+    "Unlicense",
+    "CC0-1.0",
+    "BSL-1.0",
+    "BlueOak-1.0.0",
+    "Unicode-3.0",
+    "Unicode-DFS-2016",
+    "CDLA-Permissive-2.0",
+    "Python-2.0"
+  ],
+  "denied_prefixes": [
+    "GPL-",
+    "AGPL-",
+    "LGPL-",
+    "SSPL-"
+  ],
+  "exceptions": [
+    {
+      "ecosystem": "npm",
+      "name": "caniuse-lite",
+      "version": "1.0.30001832",
+      "license": "CC-BY-4.0",
+      "reason": "Reviewed P4.10: browser-support data table read at build time by browserslist (via @babel/core in @vitejs/plugin-react); dev dependency only, never shipped in the client bundle; CC-BY-4.0 is a permissive attribution licence for data, not copyleft. A new version is reviewed again."
+    }
+  ]
+}

@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+[package]
+name = "mime"
+description = "ToWhom backend: MIME parser, canonicalization, server-side HTML sanitizer pass, text extraction, quote/signature segmentation and attachment descriptors"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Server HTML pass (P7.02, ADR-0003): WHATWG tokenizer/tree builder and its test DOM (MIT OR Apache-2.0).
+html5ever = "0.40.1"
+# RFC 5322/2045-2049 parser (Apache-2.0 OR MIT; G-05 crate audit). `full_encoding` adds the multi-byte
+# charsets (Shift_JIS, ISO-2022-JP, Big5, GB18030, EUC-KR …) through encoding_rs.
+mail-parser = { version = "1.0.2", features = ["full_encoding"] }
+markup5ever_rcdom = "0.40.1"
+# Language tag from trigram/script statistics, no model (MIT).
+whatlang = "0.18.0"
+
+[dev-dependencies]
+proptest = { version = "1.12.0", default-features = false, features = ["std"] }
+
+[lints]
+workspace = true

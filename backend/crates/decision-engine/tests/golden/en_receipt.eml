@@ -1,0 +1,18 @@
+From: "Example Shop" <orders@Example-Shop.com>
+To: user@example.org
+Subject: Your order has shipped
+Date: Wed, 09 Dec 2026 10:00:00 +0000
+Message-ID: <a1@example-shop.com>
+List-Id: Shop news <news.example-shop.com>
+List-Unsubscribe: <https://example-shop.com/u>
+Precedence: Bulk
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+
+Hello,
+
+your order   1234 left our warehouse today and is on its way to you.
+
+
+
+You can track the delivery in your account at any time.

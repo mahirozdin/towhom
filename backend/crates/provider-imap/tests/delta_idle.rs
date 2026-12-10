@@ -1,0 +1,880 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! P7.06 acceptance against scripted IMAP servers (blueprint §7.5, ADR-0006, `.claude/rules/sync-send.md`):
+//!
+//! * QRESYNC: `ENABLE QRESYNC`, `EXAMINE … (QRESYNC (uidvalidity modseq known))`, `VANISHED (EARLIER)` →
+//!   tombstones for known UIDs only (a range is never expanded), changed and new messages, new cursor.
+//! * CONDSTORE: `CHANGEDSINCE`; expunges by count, a UID listing only when the count does not add up.
+//! * Legacy full compare: flag diff, tombstones, new messages; the first listing without a cursor.
+//! * UIDVALIDITY change → fingerprints of the new epoch; scoped re-map; pending actions re-targeted or sent
+//!   to review; other folders untouched.
+//! * Bounded IDLE: change notice, bound, keep-alives ignored, `BYE` and drop are transient errors.
+//! * IDLE drop: the watcher reconnects with backoff and its first delta finds the mail that arrived while
+//!   the connection was down. Polling without IDLE. Permanent failure stops the watcher.
+//! * Read-only throughout: `EXAMINE`, `BODY.PEEK`, never `SELECT`/`STORE`/`EXPUNGE` (I-07).
+
+mod support;
+
+use std::future::Future;
+use std::num::NonZeroU32;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use domain::id::{FolderId, MailboxAccountId, OperationId};
+use domain::mail::{MessageFlags, Timestamp};
+use domain::provider::ImapKey;
+use provider_core::ProviderErrorKind;
+use provider_imap::{
+    Backoff, Credentials, DeltaMode, DeltaOutcome, DeltaStrategy, FolderCursor, FolderSink,
+    FolderTarget, IdleEvent, ImapError, ImapServer, ImapSession, KnownMessage, KnownMessages,
+    Limits, MailboxName, PendingAction, RemapCandidate, Security, SessionFactory, TlsTrust,
+    WatchConfig, WatchError, plan_remap, watch_folder,
+};
+use support::{IdleMode, Script, ServerTls, TestCert, loopback_guard, start, test_cert};
+
+const HOST: &str = "imap.example.test";
+const QRESYNC_CAPS: &str = "IMAP4rev1 ENABLE CONDSTORE QRESYNC IDLE";
+
+fn account() -> MailboxAccountId {
+    "01900000-0000-7000-8000-0000000000a1".parse().unwrap()
+}
+fn folder() -> FolderId {
+    "01900000-0000-7000-8000-0000000000f1".parse().unwrap()
+}
+fn other_folder() -> FolderId {
+    "01900000-0000-7000-8000-0000000000f2".parse().unwrap()
+}
+fn op(n: u8) -> OperationId {
+    format!("01900000-0000-7000-8000-0000000000{n:02x}")
+        .parse()
+        .unwrap()
+}
+fn nz(n: u32) -> NonZeroU32 {
+    NonZeroU32::new(n).unwrap()
+}
+fn target() -> FolderTarget {
+    FolderTarget {
+        account: account(),
+        folder: folder(),
+        mailbox: MailboxName::new("INBOX"),
+    }
+}
+fn key(uv: u32, uid: u32) -> ImapKey {
+    ImapKey {
+        account: account(),
+        folder: folder(),
+        uidvalidity: nz(uv),
+        uid: nz(uid),
+        gm_msgid: None,
+    }
+}
+fn known(uids: &[u32]) -> KnownMessages {
+    uids.iter()
+        .map(|u| (nz(*u), KnownMessage::default()))
+        .collect()
+}
+fn creds() -> Credentials {
+    Credentials::password("alice@example.test", "correct horse")
+}
+fn server(port: u16) -> ImapServer {
+    ImapServer {
+        host: HOST.into(),
+        port,
+        security: Security::ImplicitTls,
+    }
+}
+/// 2026-12-09 10:00:00 UTC.
+const DEC9: Timestamp = Timestamp(1_796_810_400_000);
+
+async fn session(port: u16, cert: &TestCert) -> ImapSession {
+    let mut s = ImapSession::connect(
+        &loopback_guard(),
+        &server(port),
+        &cert.trust(),
+        Limits::default(),
+    )
+    .await
+    .expect("connect");
+    s.login(&creds()).await.expect("login");
+    s
+}
+
+fn commands(srv: &support::Server) -> Vec<String> {
+    srv.commands().into_iter().map(|(_, l)| l).collect()
+}
+
+fn assert_read_only(cmds: &[String]) {
+    for c in cmds {
+        let up = c.to_ascii_uppercase();
+        for verb in [
+            " SELECT ",
+            " STORE",
+            " EXPUNGE",
+            " UID STORE",
+            " MOVE",
+            " COPY",
+        ] {
+            assert!(!up.contains(verb), "mutating command {c}");
+        }
+        if up.contains("BODY") {
+            assert!(
+                up.contains("BODY.PEEK"),
+                "BODY without PEEK sets \\Seen: {c}"
+            );
+        }
+    }
+}
+
+fn delta(outcome: DeltaOutcome) -> provider_imap::FolderDelta {
+    match outcome {
+        DeltaOutcome::Delta(d) => d,
+        other => panic!("expected a delta, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn qresync_vanished_changed_and_new() {
+    let cert = test_cert(&[HOST]);
+    let script = Script::new(ServerTls::Implicit, QRESYNC_CAPS)
+        .reply("ENABLE QRESYNC", "* ENABLED QRESYNC\r\n", "OK enabled")
+        .reply(
+            "EXAMINE",
+            "* 7 EXISTS\r\n* OK [UIDVALIDITY 77] ok\r\n* OK [UIDNEXT 12] ok\r\n\
+             * OK [HIGHESTMODSEQ 130] ok\r\n* VANISHED (EARLIER) 3:5,9,200:4294967295\r\n\
+             * 2 FETCH (UID 2 FLAGS (\\Seen) MODSEQ (120))\r\n\
+             * 6 FETCH (UID 10 FLAGS () MODSEQ (125))\r\n\
+             * 7 FETCH (UID 11 FLAGS (\\Flagged) MODSEQ (129))\r\n",
+            "OK [READ-ONLY] EXAMINE completed",
+        )
+        // Servers may limit the QRESYNC report to the known UIDs (Stalwart does): arrivals since the
+        // cursor's UIDNEXT are fetched explicitly. UID 12 is reported only here.
+        .reply(
+            "UID FETCH 10:* (UID FLAGS MODSEQ) (CHANGEDSINCE 100)",
+            "* 6 FETCH (UID 10 FLAGS () MODSEQ (125))\r\n* 8 FETCH (UID 12 FLAGS (\\Draft) MODSEQ (130))\r\n",
+            "OK done",
+        )
+        // UID 11 was expunged between the commands: no metadata, so it is dropped (never known, no
+        // tombstone).
+        .reply(
+            "UID FETCH 10:12 (UID RFC822.SIZE INTERNALDATE)",
+            "* 6 FETCH (UID 10 RFC822.SIZE 2048 INTERNALDATE \"09-Dec-2026 13:00:00 +0300\")\r\n\
+             * 8 FETCH (UID 12 RFC822.SIZE 1 INTERNALDATE \"09-Dec-2026 13:00:00 +0300\")\r\n",
+            "OK done",
+        );
+    let srv = start(script, &cert).await;
+    let mut s = session(srv.port, &cert).await;
+    let cursor = FolderCursor {
+        uidvalidity: nz(77),
+        highest_modseq: Some(100),
+        uidnext: Some(10),
+    };
+    let d = delta(
+        s.delta(
+            &target(),
+            Some(&cursor),
+            &known(&[1, 2, 3, 4, 7, 9]),
+            DeltaStrategy::Auto,
+        )
+        .await
+        .expect("delta"),
+    );
+    assert_eq!(d.mode, DeltaMode::Qresync);
+    assert_eq!(
+        d.vanished,
+        [key(77, 3), key(77, 4), key(77, 9)],
+        "tombstones only for known UIDs (5 and 200.. were never known)"
+    );
+    assert_eq!(d.changes.len(), 3, "{:?}", d.changes);
+    assert_eq!(d.changes[0].key, key(77, 2));
+    assert_eq!(
+        d.changes[0].flags,
+        MessageFlags {
+            seen: true,
+            ..Default::default()
+        }
+    );
+    assert_eq!(d.changes[0].modseq, Some(120));
+    assert!(d.changes[0].new.is_none());
+    assert_eq!(d.changes[1].key, key(77, 10));
+    let new = d.changes[1].new.expect("new message metadata");
+    assert_eq!((new.size, new.received_at), (2048, DEC9));
+    assert_eq!(
+        d.changes[2].key,
+        key(77, 12),
+        "arrival outside the QRESYNC report"
+    );
+    assert!(d.changes[2].flags.draft && d.changes[2].new.is_some());
+    assert_eq!(
+        d.cursor,
+        FolderCursor {
+            uidvalidity: nz(77),
+            highest_modseq: Some(130),
+            uidnext: Some(12),
+        }
+    );
+    let cmds = commands(&srv);
+    assert!(
+        cmds.iter().any(|c| c.ends_with("ENABLE QRESYNC")),
+        "{cmds:?}"
+    );
+    assert!(
+        cmds.iter()
+            .any(|c| c.ends_with("EXAMINE \"INBOX\" (QRESYNC (77 100 1:4,7,9))")),
+        "{cmds:?}"
+    );
+    assert_read_only(&cmds);
+}
+
+fn condstore_script(examine: &str, changed: &str) -> Script {
+    Script::new(ServerTls::Implicit, "IMAP4rev1 CONDSTORE IDLE")
+        .reply("EXAMINE", examine, "OK [READ-ONLY] EXAMINE completed")
+        .reply(
+            "UID FETCH 1:* (UID FLAGS MODSEQ) (CHANGEDSINCE 10)",
+            changed,
+            "OK done",
+        )
+        .reply(
+            "UID FETCH 3 (UID RFC822.SIZE INTERNALDATE)",
+            "* 3 FETCH (UID 3 RFC822.SIZE 10 INTERNALDATE \"09-Dec-2026 10:00:00 +0000\")\r\n",
+            "OK done",
+        )
+        .reply(
+            "UID FETCH 1:* (UID)",
+            "* 1 FETCH (UID 1)\r\n* 2 FETCH (UID 3)\r\n",
+            "OK done",
+        )
+}
+
+#[tokio::test]
+async fn condstore_counts_before_listing() {
+    let cert = test_cert(&[HOST]);
+    let cursor = FolderCursor {
+        uidvalidity: nz(5),
+        highest_modseq: Some(10),
+        uidnext: Some(3),
+    };
+
+    // EXISTS 3 = 2 known + 1 new: nothing vanished, no UID listing.
+    let srv = start(
+        condstore_script(
+            "* 3 EXISTS\r\n* OK [UIDVALIDITY 5] ok\r\n* OK [UIDNEXT 4] ok\r\n* OK [HIGHESTMODSEQ 15] ok\r\n",
+            "* 1 FETCH (UID 1 FLAGS (\\Seen \\Answered) MODSEQ (12))\r\n* 3 FETCH (UID 3 FLAGS () MODSEQ (15))\r\n",
+        ),
+        &cert,
+    )
+    .await;
+    let mut s = session(srv.port, &cert).await;
+    let d = delta(
+        s.delta(
+            &target(),
+            Some(&cursor),
+            &known(&[1, 2]),
+            DeltaStrategy::Auto,
+        )
+        .await
+        .expect("delta"),
+    );
+    assert_eq!(d.mode, DeltaMode::Condstore);
+    assert!(d.vanished.is_empty());
+    let uids: Vec<u32> = d.changes.iter().map(|c| c.key.uid.get()).collect();
+    assert_eq!(uids, [1, 3]);
+    assert!(d.changes[0].flags.seen && d.changes[0].flags.answered);
+    assert!(d.changes[1].new.is_some());
+    assert_eq!(d.cursor.highest_modseq, Some(15));
+    let cmds = commands(&srv);
+    assert!(
+        cmds.iter()
+            .any(|c| c.ends_with("EXAMINE \"INBOX\" (CONDSTORE)")),
+        "{cmds:?}"
+    );
+    assert!(!cmds.iter().any(|c| c.ends_with("(UID)")), "{cmds:?}");
+    assert!(!cmds.iter().any(|c| c.contains("ENABLE")), "{cmds:?}");
+    assert_read_only(&cmds);
+
+    // EXISTS 2 with 3 known and nothing new: the UID listing finds the expunged one.
+    let srv = start(
+        condstore_script(
+            "* 2 EXISTS\r\n* OK [UIDVALIDITY 5] ok\r\n* OK [UIDNEXT 4] ok\r\n* OK [HIGHESTMODSEQ 16] ok\r\n",
+            "",
+        ),
+        &cert,
+    )
+    .await;
+    let mut s = session(srv.port, &cert).await;
+    let d = delta(
+        s.delta(
+            &target(),
+            Some(&cursor),
+            &known(&[1, 2, 3]),
+            DeltaStrategy::Condstore,
+        )
+        .await
+        .expect("delta"),
+    );
+    assert_eq!(d.vanished, [key(5, 2)]);
+    assert!(d.changes.is_empty());
+    assert!(
+        commands(&srv)
+            .iter()
+            .any(|c| c.ends_with("UID FETCH 1:* (UID)"))
+    );
+}
+
+fn legacy_script() -> Script {
+    Script::new(ServerTls::Implicit, "IMAP4rev1")
+        .reply(
+            "EXAMINE",
+            "* 3 EXISTS\r\n* OK [UIDVALIDITY 9] ok\r\n* OK [UIDNEXT 12] ok\r\n",
+            "OK [READ-ONLY] EXAMINE completed",
+        )
+        .reply(
+            "UID FETCH 1:* (UID FLAGS)",
+            // Sequence numbers are not ids; the trailing FETCH without UID is an unsolicited update.
+            "* 1 FETCH (UID 4 FLAGS (\\Seen))\r\n* 2 FETCH (UID 9 FLAGS (\\Flagged))\r\n\
+             * 3 FETCH (UID 11 FLAGS ())\r\n* 2 FETCH (FLAGS (\\Seen))\r\n",
+            "OK done",
+        )
+        .reply(
+            "UID FETCH 11 (UID RFC822.SIZE INTERNALDATE)",
+            "* 3 FETCH (UID 11 RFC822.SIZE 5 INTERNALDATE \" 9-Dec-2026 10:00:00 +0000\")\r\n",
+            "OK done",
+        )
+        .reply(
+            "UID FETCH 4,9,11 (UID RFC822.SIZE INTERNALDATE)",
+            "* 1 FETCH (UID 4 RFC822.SIZE 1 INTERNALDATE \"09-Dec-2026 10:00:00 +0000\")\r\n\
+             * 2 FETCH (UID 9 RFC822.SIZE 2 INTERNALDATE \"09-Dec-2026 10:00:00 +0000\")\r\n\
+             * 3 FETCH (UID 11 RFC822.SIZE 5 INTERNALDATE \"09-Dec-2026 10:00:00 +0000\")\r\n",
+            "OK done",
+        )
+}
+
+#[tokio::test]
+async fn legacy_full_compare_and_first_listing() {
+    let cert = test_cert(&[HOST]);
+    let srv = start(legacy_script(), &cert).await;
+    let mut s = session(srv.port, &cert).await;
+
+    // First listing: no cursor, everything is new.
+    let d = delta(
+        s.delta(&target(), None, &KnownMessages::new(), DeltaStrategy::Auto)
+            .await
+            .expect("first"),
+    );
+    assert_eq!(d.mode, DeltaMode::Full);
+    let uids: Vec<u32> = d.changes.iter().map(|c| c.key.uid.get()).collect();
+    assert_eq!(uids, [4, 9, 11]);
+    assert!(d.changes.iter().all(|c| c.new.is_some()));
+    assert_eq!(d.cursor.highest_modseq, None);
+    assert_eq!(d.cursor.uidnext, Some(12));
+
+    // Full compare: flag change on 9, 10 expunged, 11 new, 4 unchanged.
+    let mut k = known(&[4, 9, 10]);
+    k.get_mut(&nz(4)).unwrap().flags.seen = true;
+    let d = delta(
+        s.delta(&target(), Some(&d.cursor), &k, DeltaStrategy::Auto)
+            .await
+            .expect("delta"),
+    );
+    assert_eq!(d.vanished, [key(9, 10)]);
+    let uids: Vec<u32> = d.changes.iter().map(|c| c.key.uid.get()).collect();
+    assert_eq!(uids, [9, 11]);
+    assert!(d.changes[0].flags.flagged && d.changes[0].new.is_none());
+    assert_eq!(d.changes[1].new.map(|n| n.size), Some(5));
+
+    assert_eq!(
+        s.delta(
+            &target(),
+            None,
+            &KnownMessages::new(),
+            DeltaStrategy::Qresync
+        )
+        .await
+        .unwrap_err(),
+        ImapError::Unsupported
+    );
+    assert_eq!(
+        s.delta(
+            &target(),
+            None,
+            &KnownMessages::new(),
+            DeltaStrategy::Condstore
+        )
+        .await
+        .unwrap_err(),
+        ImapError::Unsupported
+    );
+    assert_read_only(&commands(&srv));
+}
+
+#[tokio::test]
+async fn uidvalidity_change_remaps_one_folder_and_reviews_pending() {
+    let cert = test_cert(&[HOST]);
+    let header = |id: &str| {
+        let h = format!("Message-ID: <{id}@example.test>\r\n\r\n");
+        format!("{{{}}}\r\n{h}", h.len())
+    };
+    let listing = format!(
+        "* 1 FETCH (UID 1 RFC822.SIZE 100 INTERNALDATE \"09-Dec-2026 10:00:00 +0000\" \
+         BODY[HEADER.FIELDS (MESSAGE-ID)] {})\r\n\
+         * 2 FETCH (UID 2 RFC822.SIZE 50 INTERNALDATE \"09-Dec-2026 10:00:00 +0000\" \
+         BODY[HEADER.FIELDS (MESSAGE-ID)] {})\r\n\
+         * 3 FETCH (UID 3 RFC822.SIZE 50 INTERNALDATE \"09-Dec-2026 10:00:00 +0000\" \
+         BODY[HEADER.FIELDS (MESSAGE-ID)] {})\r\n",
+        header("a"),
+        header("dup"),
+        header("dup")
+    );
+    let script = Script::new(ServerTls::Implicit, QRESYNC_CAPS)
+        .reply("ENABLE QRESYNC", "* ENABLED QRESYNC\r\n", "OK enabled")
+        .reply(
+            "EXAMINE",
+            // QRESYNC with a stale UIDVALIDITY: the server sends no VANISHED/FETCH (G-05).
+            "* 3 EXISTS\r\n* OK [UIDVALIDITY 78] ok\r\n* OK [UIDNEXT 4] ok\r\n* OK [HIGHESTMODSEQ 3] ok\r\n",
+            "OK [READ-ONLY] EXAMINE completed",
+        )
+        .reply(
+            "UID FETCH 1:* (UID RFC822.SIZE INTERNALDATE BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])",
+            &listing,
+            "OK done",
+        );
+    let srv = start(script, &cert).await;
+    let mut s = session(srv.port, &cert).await;
+    let cursor = FolderCursor {
+        uidvalidity: nz(77),
+        highest_modseq: Some(500),
+        uidnext: Some(9),
+    };
+    let outcome = s
+        .delta(
+            &target(),
+            Some(&cursor),
+            &known(&[5, 6, 8]),
+            DeltaStrategy::Auto,
+        )
+        .await
+        .expect("delta");
+    let DeltaOutcome::UidValidityChanged {
+        previous,
+        state,
+        fingerprints,
+        cursor: new_cursor,
+    } = outcome
+    else {
+        panic!("expected a UIDVALIDITY change, got {outcome:?}")
+    };
+    assert_eq!(previous, nz(77));
+    assert_eq!(state.uidvalidity, nz(78));
+    assert_eq!(new_cursor.uidvalidity, nz(78));
+    assert_eq!(
+        new_cursor.highest_modseq, None,
+        "the first delta after a re-map is a full compare"
+    );
+    assert_eq!(fingerprints.len(), 3);
+    assert_eq!(
+        fingerprints[0].message_id.as_deref(),
+        Some(&b"<a@example.test>"[..])
+    );
+    assert_eq!(fingerprints[0].received_at, DEC9);
+    assert!(
+        !format!("{fingerprints:?}").contains("example.test"),
+        "Debug redacts Message-IDs"
+    );
+    assert_read_only(&commands(&srv));
+
+    let cand = |uid: u32, mid: Option<&str>, size: u64| RemapCandidate {
+        key: key(77, uid),
+        message_id: mid.map(|m| format!("<{m}@example.test>").into_bytes()),
+        size,
+        received_at: DEC9,
+    };
+    let old = [
+        cand(5, Some("a"), 100),
+        cand(6, Some("dup"), 50),
+        cand(8, None, 1),
+    ];
+    let elsewhere = ImapKey {
+        folder: other_folder(),
+        ..key(77, 5)
+    };
+    let pending = [
+        PendingAction {
+            operation: op(1),
+            target: key(77, 5),
+        },
+        PendingAction {
+            operation: op(2),
+            target: key(77, 6),
+        },
+        PendingAction {
+            operation: op(3),
+            target: key(77, 8),
+        },
+        PendingAction {
+            operation: op(4),
+            target: elsewhere,
+        },
+    ];
+    let plan = plan_remap(account(), folder(), nz(78), &old, &fingerprints, &pending);
+    assert_eq!(plan.mapped, [(key(77, 5), key(78, 1))]);
+    assert_eq!(
+        plan.vanished,
+        [key(77, 6), key(77, 8)],
+        "a Message-ID seen twice in the new epoch is ambiguous; no evidence is no match"
+    );
+    assert_eq!(plan.added, [key(78, 2), key(78, 3)]);
+    assert_eq!(plan.retarget, [(op(1), key(78, 1))]);
+    assert_eq!(
+        plan.review,
+        [op(2), op(3)],
+        "the other folder's action is untouched"
+    );
+}
+
+#[test]
+fn gmail_remap_uses_x_gm_msgid() {
+    let gm = |uv: u32, uid: u32, g: u64| ImapKey {
+        gm_msgid: Some(g),
+        ..key(uv, uid)
+    };
+    let old = [
+        RemapCandidate {
+            key: gm(1, 10, 111),
+            message_id: Some(b"<same@x>".to_vec()),
+            size: 1,
+            received_at: DEC9,
+        },
+        RemapCandidate {
+            key: gm(1, 11, 222),
+            message_id: Some(b"<same@x>".to_vec()),
+            size: 1,
+            received_at: DEC9,
+        },
+    ];
+    let new = [
+        provider_imap::Fingerprint {
+            uid: nz(1),
+            gm_msgid: Some(222),
+            message_id: Some(b"<same@x>".to_vec()),
+            size: 1,
+            received_at: DEC9,
+        },
+        provider_imap::Fingerprint {
+            uid: nz(2),
+            gm_msgid: Some(111),
+            message_id: Some(b"<same@x>".to_vec()),
+            size: 1,
+            received_at: DEC9,
+        },
+    ];
+    let plan = plan_remap(account(), folder(), nz(2), &old, &new, &[]);
+    assert_eq!(
+        plan.mapped,
+        [
+            (gm(1, 10, 111), gm(2, 2, 111)),
+            (gm(1, 11, 222), gm(2, 1, 222))
+        ]
+    );
+    assert!(plan.vanished.is_empty() && plan.added.is_empty());
+}
+
+fn idle_script(modes: Vec<IdleMode>) -> Script {
+    let mut s = Script::new(ServerTls::Implicit, QRESYNC_CAPS).reply(
+        "EXAMINE",
+        "* 1 EXISTS\r\n* OK [UIDVALIDITY 7] ok\r\n* OK [UIDNEXT 2] ok\r\n",
+        "OK [READ-ONLY] EXAMINE completed",
+    );
+    s.idle = modes;
+    s
+}
+
+#[tokio::test]
+async fn bounded_idle() {
+    let cert = test_cert(&[HOST]);
+    let inbox = MailboxName::new("INBOX");
+
+    // A change notice ends the IDLE with DONE.
+    let srv = start(
+        idle_script(vec![IdleMode::Push("* 2 EXISTS\r\n".into())]),
+        &cert,
+    )
+    .await;
+    let mut s = session(srv.port, &cert).await;
+    assert_eq!(
+        s.idle(Duration::from_secs(5)).await,
+        Err(ImapError::Protocol),
+        "nothing selected"
+    );
+    s.examine(&inbox).await.unwrap();
+    assert_eq!(s.idle(Duration::from_secs(5)).await, Ok(IdleEvent::Changed));
+    let cmds = commands(&srv);
+    let i = cmds
+        .iter()
+        .position(|c| c.ends_with(" IDLE"))
+        .expect("IDLE sent");
+    assert_eq!(cmds[i + 1], "DONE");
+    // The session is usable afterwards.
+    s.examine(&inbox).await.expect("examine after IDLE");
+
+    // Keep-alives and notices about other mailboxes do not count; the bound ends the IDLE.
+    let srv = start(
+        idle_script(vec![IdleMode::Push(
+            "* OK Still here\r\n* STATUS \"Sent\" (MESSAGES 3)\r\n* LIST () \"/\" \"New\"\r\n"
+                .into(),
+        )]),
+        &cert,
+    )
+    .await;
+    let mut s = session(srv.port, &cert).await;
+    s.examine(&inbox).await.unwrap();
+    let started = std::time::Instant::now();
+    assert_eq!(
+        s.idle(Duration::from_millis(200)).await,
+        Ok(IdleEvent::Timeout)
+    );
+    assert!(started.elapsed() >= Duration::from_millis(200));
+    assert_eq!(commands(&srv).last().map(String::as_str), Some("DONE"));
+
+    // BYE and a silent drop are transient errors (reconnect, then delta).
+    for mode in [IdleMode::Bye, IdleMode::Drop] {
+        let srv = start(idle_script(vec![mode.clone()]), &cert).await;
+        let mut s = session(srv.port, &cert).await;
+        s.examine(&inbox).await.unwrap();
+        let err = s.idle(Duration::from_secs(5)).await.unwrap_err();
+        assert!(
+            matches!(err, ImapError::ConnectionClosed | ImapError::Io),
+            "{mode:?}: {err:?}"
+        );
+        assert_eq!(err.kind(), ProviderErrorKind::Transient);
+    }
+
+    // No IDLE capability: unsupported (the folder is polled instead).
+    let mut script = idle_script(vec![IdleMode::Silent]);
+    script.caps_post_auth = "IMAP4rev1".into();
+    script.caps_pre_auth = "IMAP4rev1".into();
+    let srv = start(script, &cert).await;
+    let mut s = session(srv.port, &cert).await;
+    s.examine(&inbox).await.unwrap();
+    assert_eq!(
+        s.idle(Duration::from_secs(1)).await,
+        Err(ImapError::Unsupported)
+    );
+    assert!(!commands(&srv).iter().any(|c| c.ends_with("IDLE")));
+}
+
+struct Factory {
+    port: u16,
+    trust: TlsTrust,
+    creds: Credentials,
+    opened: Arc<AtomicUsize>,
+}
+
+impl SessionFactory for Factory {
+    fn open(&self) -> impl Future<Output = provider_imap::Result<ImapSession>> + Send {
+        let (port, trust, creds, opened) = (
+            self.port,
+            self.trust.clone(),
+            self.creds.clone(),
+            self.opened.clone(),
+        );
+        async move {
+            opened.fetch_add(1, Ordering::SeqCst);
+            let guard = loopback_guard();
+            let mut s =
+                ImapSession::connect(&guard, &server(port), &trust, Limits::default()).await?;
+            s.login(&creds).await?;
+            Ok(s)
+        }
+    }
+}
+
+/// Committed cursor, known messages and every committed outcome.
+type SinkState = (Option<FolderCursor>, KnownMessages, Vec<DeltaOutcome>);
+
+#[derive(Clone, Default)]
+struct MemorySink {
+    inner: Arc<Mutex<SinkState>>,
+}
+
+impl FolderSink for MemorySink {
+    type Error = ();
+    fn state(
+        &mut self,
+    ) -> impl Future<Output = Result<(Option<FolderCursor>, KnownMessages), ()>> + Send {
+        let g = self.inner.lock().unwrap();
+        let out = (g.0, g.1.clone());
+        async move { Ok(out) }
+    }
+    fn commit(&mut self, outcome: DeltaOutcome) -> impl Future<Output = Result<(), ()>> + Send {
+        let mut g = self.inner.lock().unwrap();
+        match &outcome {
+            DeltaOutcome::Delta(d) => {
+                g.0 = Some(d.cursor);
+                for c in &d.changes {
+                    g.1.insert(
+                        c.key.uid,
+                        KnownMessage {
+                            flags: c.flags,
+                            gm_msgid: c.key.gm_msgid,
+                        },
+                    );
+                }
+                for v in &d.vanished {
+                    g.1.remove(&v.uid);
+                }
+            }
+            DeltaOutcome::UidValidityChanged { cursor, .. } => {
+                g.0 = Some(*cursor);
+                g.1.clear();
+            }
+        }
+        g.2.push(outcome);
+        async { Ok(()) }
+    }
+}
+
+impl MemorySink {
+    fn commits(&self) -> usize {
+        self.inner.lock().unwrap().2.len()
+    }
+}
+
+async fn until(sink: MemorySink, n: usize) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while sink.commits() < n {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "watcher made no progress"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+#[tokio::test]
+async fn idle_drop_reconnects_with_backoff_and_resyncs() {
+    let cert = test_cert(&[HOST]);
+    let script = Script::new(ServerTls::Implicit, QRESYNC_CAPS)
+        .reply("ENABLE QRESYNC", "* ENABLED QRESYNC\r\n", "OK enabled")
+        // Connection 1: first listing (no cursor yet).
+        .reply(
+            "EXAMINE",
+            "* 1 EXISTS\r\n* OK [UIDVALIDITY 7] ok\r\n* OK [UIDNEXT 2] ok\r\n* OK [HIGHESTMODSEQ 100] ok\r\n",
+            "OK [READ-ONLY] EXAMINE completed",
+        )
+        .reply("UID FETCH 1:* (UID FLAGS)", "* 1 FETCH (UID 1 FLAGS (\\Seen))\r\n", "OK done")
+        .reply(
+            "UID FETCH 1 (UID RFC822.SIZE INTERNALDATE)",
+            "* 1 FETCH (UID 1 RFC822.SIZE 9 INTERNALDATE \"09-Dec-2026 10:00:00 +0000\")\r\n",
+            "OK done",
+        )
+        .reply(
+            "UID FETCH 2 (UID RFC822.SIZE INTERNALDATE)",
+            "* 2 FETCH (UID 2 RFC822.SIZE 7 INTERNALDATE \"09-Dec-2026 10:00:01 +0000\")\r\n",
+            "OK done",
+        )
+        .reply(
+            "UID FETCH 2:* (UID FLAGS MODSEQ) (CHANGEDSINCE 100)",
+            "* 2 FETCH (UID 2 FLAGS () MODSEQ (101))\r\n",
+            "OK done",
+        )
+        // After the reconnect: a message arrived while the connection was down (its EXISTS was lost).
+        .later(
+            "EXAMINE",
+            "* 2 EXISTS\r\n* OK [UIDVALIDITY 7] ok\r\n* OK [UIDNEXT 3] ok\r\n* OK [HIGHESTMODSEQ 101] ok\r\n\
+             * 2 FETCH (UID 2 FLAGS () MODSEQ (101))\r\n",
+            "OK [READ-ONLY] EXAMINE completed",
+        );
+    let mut script = script;
+    script.idle = vec![IdleMode::Drop, IdleMode::Silent];
+    let srv = start(script, &cert).await;
+    let factory = Factory {
+        port: srv.port,
+        trust: cert.trust(),
+        creds: creds(),
+        opened: Arc::default(),
+    };
+    let mut sink = MemorySink::default();
+    let observer = sink.clone();
+    let mut backoff = Backoff::new(Duration::from_millis(20), Duration::from_millis(100), 7);
+    let report = watch_folder(
+        &factory,
+        &target(),
+        &mut sink,
+        WatchConfig::default(),
+        &mut backoff,
+        until(observer.clone(), 2),
+    )
+    .await
+    .expect("watch");
+    assert_eq!(report.connections, 2, "{report:?}");
+    assert_eq!(report.drops, 1);
+    assert_eq!(report.deltas, 2);
+    assert_eq!(srv.accepted(), 2);
+    let (cursor, known, _) = sink.inner.lock().unwrap().clone();
+    assert_eq!(
+        known.keys().map(|u| u.get()).collect::<Vec<_>>(),
+        [1, 2],
+        "the mail that arrived during the drop was found by the delta after the reconnect"
+    );
+    assert_eq!(cursor.and_then(|c| c.highest_modseq), Some(101));
+    let cmds = commands(&srv);
+    assert!(
+        cmds.iter()
+            .any(|c| c.ends_with("EXAMINE \"INBOX\" (QRESYNC (7 100 1))")),
+        "the reconnect resumes from the committed cursor: {cmds:?}"
+    );
+    assert_read_only(&cmds);
+}
+
+#[tokio::test]
+async fn polling_without_idle_and_permanent_failure_stops() {
+    let cert = test_cert(&[HOST]);
+    let srv = start(legacy_script(), &cert).await;
+    let factory = Factory {
+        port: srv.port,
+        trust: cert.trust(),
+        creds: creds(),
+        opened: Arc::default(),
+    };
+    let mut sink = MemorySink::default();
+    let observer = sink.clone();
+    let mut backoff = Backoff::new(Duration::from_millis(20), Duration::from_millis(100), 7);
+    let config = WatchConfig {
+        poll_interval: Duration::from_millis(30),
+        ..WatchConfig::default()
+    };
+    let report = watch_folder(
+        &factory,
+        &target(),
+        &mut sink,
+        config,
+        &mut backoff,
+        until(observer.clone(), 3),
+    )
+    .await
+    .expect("watch");
+    assert_eq!(report.connections, 1);
+    assert!(report.deltas >= 3);
+    assert!(
+        !commands(&srv).iter().any(|c| c.ends_with("IDLE")),
+        "no IDLE without the capability"
+    );
+
+    // Wrong credentials: permanent, no retry loop.
+    let bad = Factory {
+        creds: Credentials::password("alice@example.test", "wrong"),
+        opened: Arc::default(),
+        ..factory
+    };
+    let err = watch_folder(
+        &bad,
+        &target(),
+        &mut MemorySink::default(),
+        config,
+        &mut backoff,
+        std::future::pending(),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err, WatchError::Provider(ImapError::AuthenticationFailed));
+    assert_eq!(bad.opened.load(Ordering::SeqCst), 1);
+}

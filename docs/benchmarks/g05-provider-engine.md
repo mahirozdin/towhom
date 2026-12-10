@@ -44,7 +44,8 @@ Upkeep: crates.io API and GitHub repository metadata, read 2026-12-08.
   `url`/`idna`; also `unicode-ident` as `(MIT OR Apache-2.0) AND Unicode-3.0`), `CDLA-Permissive-2.0`
   (`webpki-roots`, `webpki-root-certs`) and `0BSD` (`quoted_printable`, via `lettre`). No candidate needs GPL, AGPL
   or SSPL; dual-licensed `… OR GPL-2.0-only` / `… OR LGPL-2.1-or-later` crates are taken under their permissive
-  option. The policy decision for the review set belongs to the license-audit tool (P3.05).
+  option. The license-audit tool (P3.05) accepts this review set as its "permissive" tier
+  ([licensing](../self-hosting/licensing.md#dependency-license-audit)).
 - **Upkeep result:** every candidate had a release in 2026 and none is archived. The Stalwart Labs crates
   (`mail-parser`, `mail-builder`, `mail-send`, `jmap-client`) release together with the server and have
   single-maintainer-organisation risk; `imap-codec`/`imap-types` 2.x are still **alpha** (1.0.0 is three years old)

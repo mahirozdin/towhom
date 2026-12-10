@@ -1,6 +1,6 @@
 # Client architecture — one codebase, six surfaces
 
-> Last updated: 2026-12-08 — P1.07
+> Last updated: 2026-12-09 — P11.09
 > Source: blueprint §6.1–§6.6 · Owner of: ToWhom's single TypeScript/React client, its shells, surface matrix, client rules, local storage/offline, HTML mail rendering and notifications.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model (client SQLite schema)](data-model.md) · [threat model](../security/threat-model.md) · [performance budget](../benchmarks/performance-budget.md)
@@ -55,11 +55,127 @@ The mobile shell choice (Capacitor) and the local store on mobile web views rema
 
 - **No inference on the client.** No embeddings, no classifiers, no local LLM, no WASM models. (Invariant **I-02**.)
 - **No provider connections from the client.** All provider traffic goes through the backend. (Invariant **I-03**.)
+  **Implementation (P6.03):** `apps/client/src/sync/network.ts` is the only network layer: `resolveBackend` binds the
+  client to one backend (default the same-origin `/api` prefix, or `VITE_TOWHOM_BACKEND`; HTTPS only, plain HTTP only
+  on loopback), `createBackendClient` wires the generated client (I-16) through a fetch that rejects any URL outside
+  the backend origin and prefix with `NetworkBoundaryError` before the request is made, and `openBackendSocket` opens
+  the live channel over WSS from a backend path only. The client lint rejects `fetch`, `WebSocket`, `EventSource`,
+  `XMLHttpRequest`, `WebTransport` and `navigator.sendBeacon` outside `src/sync`.
 - The UI thread never parses MIME, scans the database or decodes large JSON. Database access, sync application and search run in Workers; the UI receives paged DTOs and change streams.
+- Feature code (`src/features/**`) never touches the network or a database: no `fetch`/WebSocket/IndexedDB/Web
+  Storage, no HTTP or local-database package, no value import of the sync engine (`src/sync`) or the generated API
+  client (`src/generated`, types only). It reads and writes through the query/state layer (`src/store`).
+  Enforced by `npm run arch:check` ARCH-FEATURE (I-11, P4.11).
 - `LocalStore` and `PlatformAdapter` are the only places where surface differences may exist. Feature code may not branch on platform except through capability flags exposed by these interfaces. (Invariant **I-01**.)
+  **Implementation (P6.02):** `apps/client/src/platform/` — `PlatformAdapter` (`adapter.ts`) exposes frozen capability
+  flags (`serviceWorker`, `webPush`, `nativePush`, `notifications`, `secureKeyStorage`, `fileSystemAccess`,
+  `persistentStorage`, `shareSheet`, `biometrics`, `haptics`, `tray`, `autoUpdate`, `deepLinks`), each true only when
+  the surface really offers it, plus the surface services (service worker, push subscription, notifications, the
+  `KeyStore` for LocalStore, save/open files, persistent storage + quota). The web adapter (`web.ts`) is the default
+  from `platform()`, which picks the Electron adapter (`electron.ts`, P6.08) when the shell's bridge is present and the
+  Capacitor adapter (`capacitor.ts`, P6.09) inside the native iOS/Android shell (`installPlatform()` overrides). Without IndexedDB or
+  WebCrypto keys stay in memory (cache rebuilt next session); without File System Access files save via a download
+  link and open via a file input. The client lint (`eslint.config.js`) rejects, outside `src/platform` and
+  `src/store`, user-agent/platform sniffing, shell globals (`Capacitor`, `electron`) and packages, `in` probes on
+  `navigator`/`window`, and direct Service Worker/Push/Notification/File System Access use.
+- **Sign-in and server address (P6.06):** `apps/client/src/session/` — `serverAddress.ts` parses the address
+  control (empty = the build's official backend; a bare host means HTTPS; plain HTTP only on loopback; no
+  credentials, query or fragment) and remembers a custom address in local storage (blocked or tampered storage reads
+  as official); `connect.ts` binds the network layer to it and runs `handshake.ts` (`GET /v1/capabilities`: a TLS or
+  network failure = unreachable, a non-capabilities answer = not ToWhom, no shared API minor = incompatible; a custom
+  server is never shown as official), and only a verified address is remembered. `signIn.ts` is the client OIDC leg:
+  PKCE S256 + 256-bit `state`, `PlatformAdapter.openSystemBrowser` to the backend's `/v1/auth/authorize` (web: the
+  page navigates, redirect URI `<origin>/auth/callback` from `authRedirectUri()`), a single-use 10-minute pending
+  login in per-tab storage, callback checked for exact redirect URI and constant-time `state` before the code is
+  redeemed with the verifier; `SessionTokens` keeps tokens in memory and refreshes single-flight 30 s before expiry, a
+  refused refresh signs out. The screen is `src/features/signin/SignInScreen.tsx` (no password field; EN/TR).
+  The backend authorize/token HTTP endpoints and the production `TokenEndpoint` are TODO P6.11; the screen is
+  mounted by the app shell (`src/app/AppShell.tsx`, P6.07), which shows it until a session exists.
+- **Basic mail screen (P6.07):** `src/features/mail/` — `InboxList` renders only the visible window
+  (`virtualList.ts`: viewport + 5 rows overscan, 64 px rows) of a cursor-paged list from the query/state layer
+  (`src/store/mailbox.ts` `MessagePager`: keyset pages of `StoredMessage` DTOs from the store Worker, newest first,
+  de-duplicated, single-flight; the next page loads within 10 rows of the end). `MessageReader` opens from the local
+  cache; an uncached body shows a skeleton and is fetched through the backend `BodySource`, then cached sealed as
+  text (an HTML body reopens from cache as its simplified text). The production body source is the scoped body
+  stream (engine P8.08, endpoint and `BodySource` TODO P8.15); until then an uncached body reports "not available". `Composer` is the plain composer with
+  the offline pending send ([sync](sync.md#drafts)); rich compose is P12.01.
+- **Important + Unified Inbox (P11.01, UX-01):** `src/features/mail/ImportantInbox.tsx` (header with the view
+  buttons, unread/review counters and the mailbox filter; `WhyImportant` explanation; the rows reuse `InboxList` with
+  a mailbox label, the review state and a per-row "Why important?" control). The views are read-only store queries
+  (`src/store/importance.ts`: `listAccounts`, `listInbox`, `inboxCounts`; `MessagePager` takes `{ inbox }`): active
+  mailboxes only, provider-inbox locations only (optimistic moves included), keyset-paged across mailboxes.
+  `applyClassifications` stores the backend model's results (decision + reason codes, validated as codes; an older
+  revision never replaces a newer one); the sync delivery of those results is TODO P10.10. No inference on the
+  client (I-02); nothing here writes provider state (I-07).
+- **Folders and layouts (P11.02, UX-02):** `src/features/mail/MailWorkspace.tsx` (sidebar + list + reader in one
+  tree; `layout.ts` picks three/two/one panes from the width at 1024/640 px and follows window resizes),
+  `MailboxTree.tsx` (Views vs per-mailbox provider folders, `buildMailboxTree`), `src/design/layout.ts`
+  (`buildLayoutStylesheet()`, injected next to the token stylesheet; tokens + logical properties only). Store:
+  `listMailboxFolders` (`src/store/mailboxes.ts`: active mailboxes' folders with provider names, roles and unread/total
+  counts on the optimistic projection, `sortFolders`) and the `all` view of `listInbox` (every provider-inbox message).
+  Read-only: selecting a view or folder never writes provider state (I-07). The app shell does not mount the workspace
+  yet (it still shows the per-account `MailScreen` until a session exists, P6.11).
+- **Search (P11.07, UX-05):** `MailWorkspace` with `search` on: `MailSearch.tsx` (form, filters, coverage line),
+  `mailSearch.ts` (`runSearch`: `LocalStore.searchMail` first, then a `ServerSearchSource` — `POST /v1/search`, default
+  `unavailableServerSearch` until TODO P8.21 — only for the mailboxes `mailboxComplete` says the device cannot answer;
+  server hits are untrusted: only asked mailboxes, deduplicated against local hits, capped, newest first). Store side:
+  `store/search.ts` (`checkSearchQuery`, hashed-token FTS5 MATCH per column, metadata WHERE, coverage per mailbox) and
+  `LocalStore.searchMail` (in the Worker). A newer search aborts the older one; the search re-runs after an action or
+  a store refresh. `InboxList` `rowBadge` marks server rows.
+- **Attachments and contacts (P11.08, UX-11):** `src/features/mail/AttachmentExplorer.tsx` (explorer: name words,
+  kind, mailbox), `ContactsExplorer.tsx` (correspondents → history with roles, keyset-paged, + the files they sent),
+  `Attachments.tsx` (`AttachmentItem`: preview / save / open message; `AttachmentList` in `MessageCard`, inline parts
+  excluded), `attachmentFiles.ts` (`AttachmentSource` — the backend stream, default `unavailableAttachmentSource`
+  until TODO P8.15; `buildPreview`: `previewKind` + signature sniff (PNG/JPEG/GIF/WebP) + size bounds, text without NUL
+  bytes; `previewDocument` = `readerDocument` under `READER_CSP` in an iframe with `READER_SANDBOX`; `downloadSaver`
+  saves an `application/octet-stream` Blob under `saveName`). Pure rules: `src/store/attachments.ts`
+  (`displayFilename`, `attachmentKind` — executables first —, `previewKind`, `checkAttachments`, `normalizeAddress`).
+  Store: `LocalStore.listAttachments` / `listContacts` / `contactHistory` over the v6 tables (data-model). Bytes are
+  never cached by these views; no "open" action exists (mime-reader rule: never auto-open executables).
+  `MailWorkspace` passes `attachmentFiles` to the reader.
+- **Optimistic actions (P11.06):** `MailWorkspace` with `actions` on (`src/features/mail/mailActions.ts` logic,
+  `MailActions.tsx` action bar, notice and mark-read setting): a selection checkbox per row (`InboxList` `selection`)
+  and an action bar on the selection or the open message — Archive, Delete (to the provider Trash), Star, Read/Unread,
+  Move (folders of the targets' mailbox only). An optimistic layer over the pager hides the rows or flips the flags in the
+  same event (the reader closes and the notice appears in a transition), then `runBatch` commits per mailbox in chunks
+  of ≤ 100 (`MAX_ACTION_MESSAGES`) through `enqueueAction`; a chunk the store refuses is retried message by message, so
+  the notice names exactly how many did not change and why (gone, other mailbox, not saved). The layer entries go once
+  the pager re-read the store's projection. Undo goes through `undoAction` ([sync](sync.md#client-outbox-p605)). The
+  mark-read preference (`mail.markRead` setting: at once — default, after 3 s, never) applies on open; bodies open
+  cache-first (P6.07). `onQueued` lets the mail runtime flush. Proof: `apps/client/tests/mail-actions.test.ts`,
+  `apps/client/e2e/actions-support.ts` in Chromium, Firefox, WebKit (`actions.spec.ts`) and the Electron shell
+  (`actions-electron.spec.ts`), in `verify:smoke` (≤ 50 ms from click to DOM change measured in the page, each action on
+  its first and only attempt).
 - Electron: `contextIsolation` on, `sandbox` on, `nodeIntegration` off, strict IPC allowlist, no remote code, navigation locked to the app origin.
+  **Implementation (P6.08):** [`apps/shell-electron`](../../apps/shell-electron/README.md) — `policy.cjs` (window
+  flags incl. no Node in workers/subframes and no `<webview>`; the client build served from its directory through the
+  privileged `app://towhom` protocol, traversal and other hosts refused; main-frame navigation locked to that origin;
+  new windows and webviews denied; permissions only notifications, persistent storage, clipboard write and file
+  pickers, only for the app origin), `ipc.cjs` (seven invoke channels with fixed argument shapes, accepted only from
+  the app's top frame), `preload.cjs` (`window.towhomShell`: named functions only, no `ipcRenderer` or generic invoke),
+  `keyVault.cjs` (the ADR-0002 key wrap: 64 bytes of key material made in the main process, wrapped with
+  `safeStorage`, `<userData>/local-keys/<profile>.key` 0600; `basic_text`/`unknown`/unavailable = no OS protection, the
+  vault refuses). Client side `src/platform/electron.ts`: no service worker or Web Push, `deepLinks` (sign-in redirect
+  `towhom://auth/callback`, delivered by the shell), sign-in and mail links to the OS browser/handler, and
+  `ShellKeyStore` (imports the material as non-extractable WebCrypto keys and zeroes it; the IndexedDB baseline when the
+  OS offers no protection, reported by `protection()`). Tray and auto-update stay false until packaging (P16.07).
 - Capacitor: the app bundle is shipped inside the binary (no remote loading); only maintained official/community plugins; WebView navigation locked.
-- Web: strict Content Security Policy. `connect-src` must allow the configured backend origin; when a custom server address is used, the official web app connects cross-origin (backend CORS allowlist, see [official apps with a custom server address](../self-hosting/deployment.md)) or the user opens the web client served by their own backend.
+  **Implementation (P6.09):** [`apps/shell-capacitor`](../../apps/shell-capacitor/README.md) — `capacitor.config.json`
+  (webDir = the client build, no `server.url`, `allowNavigation: []` so every other URL leaves the WebView, no
+  cleartext/mixed content/release web debugging, `CapacitorHttp`/`CapacitorCookies` off so requests keep the page CSP
+  and the one network layer), `policy.cjs` (those rules + the plugin allowlist with exact pins: `@capacitor/app`,
+  `@capacitor/browser`, `@capacitor/push-notifications`, community `capacitor-secure-storage-plugin`),
+  `nativePatch.cjs` (the `towhom://auth/callback` deep link, Android no backup/no cleartext, Gradle 9.8.2) and
+  `scripts/native.cjs` (generates `android/`/`ios/` at run time, gitignored, never committed). Client side
+  `src/platform/capacitor.ts`: chosen when the native bridge's `Capacitor` global reports iOS/Android; plugins by
+  their registered names through `@capacitor/core` loaded on demand (not in the web path); `MobileKeyStore` makes the
+  64-byte ADR-0002 material in the page, stores it in the Keychain/Keystore item `towhom.local-keys.<profile>`,
+  imports it non-extractable and zeroes it (IndexedDB baseline without the plugin, reported by `protection()`);
+  `subscribePush` returns the APNs/FCM device token as `{endpoint: 'apns:device'|'fcm:device', keys: {token,
+  platform}}`; sign-in and web links open in SFSafariViewController/Custom Tabs, `mailto` stays in the app; the
+  sign-in redirect `towhom://auth/callback` arrives as a URL open (launch URL once, then live). No service worker, Web
+  Push or local notifications. Push credentials stay with the operator (M07/M08).
+- Web: strict Content Security Policy (P6.03: `apps/client/src/sync/csp.ts`, injected as the first `<head>` element by `vite.config.ts`; `connect-src` = `'self'` plus `TOWHOM_BACKEND_ORIGIN` over HTTPS + WSS when the build targets another origin; the dev server alone adds `'unsafe-inline'` scripts for React Refresh). `connect-src` must allow the configured backend origin; when a custom server address is used, the official web app connects cross-origin (backend CORS allowlist, see [official apps with a custom server address](../self-hosting/deployment.md)) or the user opens the web client served by their own backend.
 - Shortcuts, command palette, focus management and list virtualization are implemented once and must hit the frame budget on every surface ([performance budget](../benchmarks/performance-budget.md)).
 
 <sub>Blueprint §6.3</sub>
@@ -72,7 +188,27 @@ ADR: [ADR-0002 Local store: SQLite WASM/OPFS, FTS tokenizer, encryption per surf
 - **Offline cache scope** is user-controlled: 7 / 30 / 90 / 365 days or full, per mailbox. Default is conservative on web and mobile **[PROPOSED: 30 days web/mobile, 90 days desktop]** (tracked in [open items](../reference/open-items.md)). Narrowing the scope purges local data only.
 - Bodies and attachments are encrypted at rest with a key held in the surface's secret storage. On web this protects against casual disk access, not against a compromised browser profile; the UI says so. The FTS index holds only keyed hashes of tokens and the Turkish/CJK tokenizer runs in TypeScript on every surface (decided from gate G-02 in ADR-0002).
 - Changing the server address creates a separate encrypted local profile namespaced by backend instance ID. Data from one instance is never sent to another.
+  **Implementation (P6.06):** the instance ID of a profile is the canonical absolute REST base of the verified server
+  (`apps/client/src/session/handshake.ts` `ServerIdentity.instanceId`, e.g. `https://mail.example.org`), so every
+  distinct server address opens its own store and key pair.
+- **Implementation (P11.09):** `src/store/offlineScope.ts` (`OFFLINE_SCOPES`, `defaultOfflineScope(capabilities)` —
+  `tray` = desktop → 90 days, else 30 —, `scopeCutoff`, `isNarrower`). The scope governs the **local copies** of a
+  mailbox's messages — cached bodies, attachment bytes and the body words in the search index — of messages received
+  within the window; metadata of every synced message stays, so older mail is still listed and found by sender/subject
+  and opens online. `LocalStore`: `setOfflineScopeDefault` (the surface default, reserved setting `_offline_default`;
+  a store whose surface never stated one keeps everything, as before), `listOfflineScopes`, `previewOfflineScope`,
+  `setOfflineScope` (one transaction: the choice + purge of older copies, search text rewritten without the body; no
+  outbox action), `enforceOfflineScopes` (the window moves: run by `MailRuntime` after each successful run);
+  `putBody` does not keep a body outside the scope (returns false). The app shell states the surface default when it
+  opens the profile (TODO P6.11 wiring). Storage status comes from `PlatformAdapter.requestPersistentStorage()`.
+- **Sync health (P11.09, UX-13):** `MailRuntime` classifies a failed run (`classifySyncError`: no response → offline,
+  5xx/429/retryable → server unavailable, 401/403 → signed out, else error), exposes `health` + `subscribe`, and
+  records each run per mailbox (`LocalStore.recordSyncResult` → v7 `sync_health`; the last success survives failed
+  runs and restarts). `src/features/mail/syncHealth.ts` (`buildSyncHealth`: level, stalest last sync, waiting /
+  retrying / confirming / queued sends, rolled-back actions, per-mailbox issue from `connection_state`) and
+  `SyncHealth.tsx` (`SyncHealthPanel`; `MailWorkspace` `health` prop) — behaviour in [UX](../product/ux.md).
 - Sign-out default: delete the local cache. "Keep locked offline archive" is a separate explicit option.
+- **Implementation (P6.01):** `apps/client/src/store/` — `LocalStore` (`localStore.ts`) runs in the store Worker (`worker.ts`, opfs-sahpool VFS) behind a request/response protocol (`host.ts` ↔ `client.ts`); one database file and one key pair per profile (`profile.ts`: opaque `p-<hash>` of instance + organization; a database bound to another profile is refused); migrations in `PRAGMA user_version`, one transaction per step, a newer database is refused and rebuilt (`migrations.ts`). Purge = one transaction, then crypto-erase by key rotation; lost or mismatched keys wipe the cache on open. "Public computer" = in-memory database + memory keys; the OPFS pool is installed on the first persistent open only, so this mode also opens where OPFS sync access handles are unavailable (Playwright WebKit on Linux; P11.06). Since P6.08 the Worker's persistent key store is the surface's `PlatformAdapter.keyStore()` on the page, reached over the Worker channel (`keyChannel.ts`; keys travel as non-extractable `CryptoKey`s), and a key store whose material is made outside the page implements `KeyStore.create` (Electron `safeStorage`; mobile Keychain/Keystore since P6.09).
 
 <sub>Blueprint §6.4</sub>
 
@@ -85,6 +221,29 @@ ADR: [ADR-0002 Local store: SQLite WASM/OPFS, FTS tokenizer, encryption per surf
 3. Remote images are blocked by default. When the user allows them, they load through a **backend image proxy** (hides the user's IP and user agent, strips cookies, enforces size/type limits, no persistent cache of mail-derived content — invariant **I-06**).
 4. Quoted history is collapsed and rendered separately from the editable composer area so very large quoted threads never degrade typing performance — for reply, reply-all and forward: with 863 KB of history inside the editor both G-04 candidates missed the 30 ms typing budget ([G-04 composer](../benchmarks/g04-composer.md); composer library: Lexical, [ADR-0004](../adr/0004-composer-library.md)).
 5. Bounded HTML size, bounded nesting, fuzzed sanitizer, golden corpus of real-world newsletters and transactional mail with visual regression tests on all six surfaces. The bounds run before the sanitizer and send over-limit mail to the simplified text mode; links are inert in the frame (`target="_blank"`, no `allow-popups`) and open only through the host ([ADR-0003](../adr/0003-html-reader-sandbox.md) verdict).
+
+**Implementation (P6.07):** `apps/client/src/reader/` carries the G-03 pipeline into the client: `policy.ts`
+(URL policy, CSS scrubber, 2 MiB / depth-128 bounds, simplified text mode), `sanitize.ts` (DOMPurify 3.5.0 with the
+policy hooks; remote resources removed and counted, `cid:` resolved only to small raster `data:` images),
+`frame.ts` (srcdoc document with the reader CSP as the first element, `no-referrer`) and `ReaderFrame.tsx` (the only
+component that renders mail: `<iframe sandbox="allow-same-origin" srcdoc>`, no `dangerouslySetInnerHTML`). A click
+on a frame link opens only http(s)/mailto through `PlatformAdapter.openExternalLink` (web: a new context with
+`noopener,noreferrer`; the app page never navigates). Remote images stay blocked until the user loads them (P11.04).
+
+**Server pass (P7.02):** `mime::sanitize_html` runs the same URL/CSS policy and bounds on the backend before the
+client sees the HTML; a remote image arrives as `<img data-towhom-remote="n">` (no `src`) indexing the remote URL list
+the image proxy will use, and tracking pixels are already gone. Detail: [providers](providers.md#server-html-pass-and-text-extraction).
+
+**Reader UX (P11.03):** quoted history is split before the sanitizer (`reader/quotes.ts`: an inert `DOMParser` parse,
+skipped over 2 MiB) and each part goes through the full client pass into its own sandboxed frame; the source view is
+a `text` body in the same frame. Header values, addresses and snippets render only as React text. `listThread`
+(local store) bounds a thread view to its newest 200 messages of one account.
+
+**Remote images and unsubscribe (P11.04):** `reader/remote.ts` reads the server placeholders, loads them on user
+action through `RemoteImageSource` (indices only, 4 in parallel, at most 100 per message), sniffs the bytes and
+builds bounded `data:` URLs; the sanitizer (`remote` option) fills only `<img data-towhom-remote>` placeholders with
+such URLs and counts the rest as blocked. `reader/unsubscribe.ts` decides the RFC 8058 offer; `UnsubscribeSource`
+sends the message ID only. Production sources: TODO P8.20.
 
 <sub>Blueprint §6.5</sub>
 

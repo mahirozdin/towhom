@@ -1,0 +1,430 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// P6.06 acceptance: sign-in and server address. Expected behaviour from ADR-0013, docs/self-hosting/deployment.md,
+// docs/product/ux.md (onboarding step 1) and the threat model "Product login implementation":
+//
+// * the address control: empty = official; a custom address must be HTTPS (plain HTTP only on loopback), carries
+//   no credentials/query/fragment, and is remembered locally only after a successful handshake;
+// * the capability handshake (`GET /v1/capabilities` on the chosen backend, through the network layer): instance
+//   identity shown; unreachable / invalid-certificate, non-ToWhom and incompatible-version servers are refused;
+//   a custom server claiming to be the official cloud is not shown as official;
+// * own profile: a different server address is a different local profile (E03);
+// * OIDC in the system browser: PKCE S256 + state, exact redirect URI, single-use and expiring pending login,
+//   code redeemed with the verifier; refresh is single-flight and a refused refresh signs out;
+// * the screen never renders a password field (no embedded credential collector).
+import { renderToStaticMarkup } from 'react-dom/server';
+import { describe, expect, it, vi } from 'vitest';
+import { SignInView, type SignInState, errorMessage } from '../src/features/signin/SignInScreen';
+import { API_VERSION } from '../src/generated/api';
+import { I18nProvider } from '../src/i18n/I18nProvider';
+import type { Locale } from '../src/i18n';
+import { createWebAdapter } from '../src/platform/web';
+import { connectToServer } from '../src/session/connect';
+import { HandshakeError, type ServerIdentity, apiMinor, profileFor } from '../src/session/handshake';
+import {
+  SERVER_ADDRESS_KEY,
+  ServerAddressError,
+  ServerAddressStore,
+  type KeyValueStorage,
+  parseServerAddress,
+} from '../src/session/serverAddress';
+import {
+  PENDING_KEY,
+  PENDING_TTL_MS,
+  SessionTokens,
+  SignInError,
+  type TokenEndpoint,
+  type TokenResponse,
+  beginSignIn,
+  completeSignIn,
+  pkceChallenge,
+} from '../src/session/signIn';
+import { profileKey } from '../src/store/profile';
+
+const PAGE = 'https://app.towhom.example';
+const MINOR = apiMinor(API_VERSION) ?? 'x';
+
+class MemoryStorage implements KeyValueStorage {
+  readonly map = new Map<string, string>();
+  getItem(k: string) {
+    return this.map.get(k) ?? null;
+  }
+  setItem(k: string, v: string) {
+    this.map.set(k, v);
+  }
+  removeItem(k: string) {
+    this.map.delete(k);
+  }
+}
+
+const caps = (over: Record<string, unknown> = {}) => ({
+  instance: { name: 'Acme Mail', official: false },
+  api: { current: API_VERSION, supported: [MINOR] },
+  features: ['sync'],
+  push: { web_push: true, mobile: 'none' },
+  ...over,
+});
+
+function server(asked: string[], status: number, body: unknown): typeof fetch {
+  return (input) => {
+    asked.push(String(input));
+    return Promise.resolve(new Response(typeof body === 'string' ? body : JSON.stringify(body), { status }));
+  };
+}
+
+describe('server address control', () => {
+  it('empty or blank means the official cloud', () => {
+    expect(parseServerAddress('')).toEqual({ kind: 'official' });
+    expect(parseServerAddress('   \t')).toEqual({ kind: 'official' });
+  });
+
+  it.each([
+    ['mail.example.org', 'https://mail.example.org'],
+    ['  https://Mail.Example.ORG/  ', 'https://mail.example.org'],
+    ['https://example.org/towhom/', 'https://example.org/towhom'],
+    ['https://mail.example.org:8443', 'https://mail.example.org:8443'],
+    ['posta.örnek.com.tr', 'https://posta.xn--rnek-4qa.com.tr'],
+    ['http://127.0.0.1:8080', 'http://127.0.0.1:8080'],
+    ['http://localhost:8080/api', 'http://localhost:8080/api'],
+  ])('accepts %s as %s', (input, address) => {
+    expect(parseServerAddress(input)).toEqual({ kind: 'custom', address });
+  });
+
+  it.each([
+    ['http://mail.example.org', 'not_https'],
+    ['ftp://mail.example.org', 'not_https'],
+    ['javascript://alert(1)', 'not_https'],
+    ['https://user:pw@mail.example.org', 'has_credentials_or_query'],
+    ['https://mail.example.org/?next=x', 'has_credentials_or_query'],
+    ['https://mail.example.org/#frag', 'has_credentials_or_query'],
+    ['mail example org', 'invalid'],
+    ['https://', 'invalid'],
+  ])('refuses %s (%s)', (input, problem) => {
+    expect(() => parseServerAddress(input)).toThrow(ServerAddressError);
+    try {
+      parseServerAddress(input);
+    } catch (e) {
+      expect((e as ServerAddressError).problem).toBe(problem);
+    }
+  });
+
+  it('remembers a custom address, forgets it when set back to official', () => {
+    const s = new MemoryStorage();
+    const store = new ServerAddressStore(s);
+    expect(store.load()).toEqual({ kind: 'official' });
+    store.save({ kind: 'custom', address: 'https://mail.example.org' });
+    expect(new ServerAddressStore(s).load()).toEqual({ kind: 'custom', address: 'https://mail.example.org' });
+    store.save({ kind: 'official' });
+    expect(s.map.has(SERVER_ADDRESS_KEY)).toBe(false);
+  });
+
+  it('reads blocked or tampered storage as official, never as an insecure address', () => {
+    const throwing: KeyValueStorage = {
+      getItem: () => {
+        throw new Error('SecurityError');
+      },
+      setItem: () => {
+        throw new Error('QuotaExceeded');
+      },
+      removeItem: () => {},
+    };
+    const store = new ServerAddressStore(throwing);
+    expect(store.load()).toEqual({ kind: 'official' });
+    expect(() => store.save({ kind: 'custom', address: 'https://x.example' })).not.toThrow();
+    const s = new MemoryStorage();
+    s.setItem(SERVER_ADDRESS_KEY, 'http://evil.example');
+    expect(new ServerAddressStore(s).load()).toEqual({ kind: 'official' });
+    expect(new ServerAddressStore(undefined).load()).toEqual({ kind: 'official' });
+  });
+});
+
+describe('capability handshake', () => {
+  it('asks only the chosen backend, shows its identity and then remembers the address', async () => {
+    const asked: string[] = [];
+    const s = new MemoryStorage();
+    const id = await connectToServer('mail.example.org', {
+      store: new ServerAddressStore(s),
+      pageOrigin: PAGE,
+      fetch: server(asked, 200, caps()),
+    });
+    expect(asked).toEqual(['https://mail.example.org/v1/capabilities']);
+    expect(id).toMatchObject({ name: 'Acme Mail', official: false, instanceId: 'https://mail.example.org', webPush: true, mobilePush: 'none' });
+    expect(s.getItem(SERVER_ADDRESS_KEY)).toBe('https://mail.example.org');
+  });
+
+  it('empty = the official backend of this build, shown as official', async () => {
+    const asked: string[] = [];
+    const s = new MemoryStorage();
+    s.setItem(SERVER_ADDRESS_KEY, 'https://old.example.org');
+    const id = await connectToServer('', {
+      store: new ServerAddressStore(s),
+      pageOrigin: PAGE,
+      official: '/api',
+      fetch: server(asked, 200, caps({ instance: { name: 'ToWhom', official: true } })),
+    });
+    expect(asked).toEqual([`${PAGE}/api/v1/capabilities`]);
+    expect(id.official).toBe(true);
+    expect(s.map.has(SERVER_ADDRESS_KEY)).toBe(false);
+  });
+
+  it('never shows a custom server as the official cloud, whatever it claims', async () => {
+    const id = await connectToServer('https://fake-official.example', {
+      store: new ServerAddressStore(new MemoryStorage()),
+      pageOrigin: PAGE,
+      fetch: server([], 200, caps({ instance: { name: 'ToWhom', official: true } })),
+    });
+    expect(id.official).toBe(false);
+  });
+
+  it.each([
+    ['an unreachable host or invalid certificate', (() => Promise.reject(new TypeError('Failed to fetch'))) as typeof fetch, 'unreachable'],
+    ['a typed 404', server([], 404, { error: { code: 'not_found', message: 'x', retryable: false, request_id: 'r' } }), 'not_towhom'],
+    ['an HTML page', server([], 200, '<!doctype html><title>Welcome</title>'), 'not_towhom'],
+    ['JSON that is not capabilities', server([], 200, { status: 'ok' }), 'not_towhom'],
+    ['an empty instance name', server([], 200, caps({ instance: { name: '  ', official: false } })), 'not_towhom'],
+    ['an unknown mobile push mode', server([], 200, caps({ push: { web_push: false, mobile: 'carrier' } })), 'not_towhom'],
+    ['a server without this client\'s API minor', server([], 200, caps({ api: { current: '2.0.0', supported: ['2.0', '1.99'] } })), 'incompatible'],
+  ])('refuses %s and does not remember the address', async (_l, f, problem) => {
+    const s = new MemoryStorage();
+    const p = connectToServer('https://mail.example.org', { store: new ServerAddressStore(s), pageOrigin: PAGE, fetch: f });
+    await expect(p).rejects.toBeInstanceOf(HandshakeError);
+    await expect(p).rejects.toMatchObject({ problem });
+    expect(s.map.size).toBe(0);
+  });
+
+  it('refuses a plain-HTTP address before any request', async () => {
+    const asked: string[] = [];
+    await expect(
+      connectToServer('http://mail.example.org', { store: new ServerAddressStore(new MemoryStorage()), pageOrigin: PAGE, fetch: server(asked, 200, caps()) }),
+    ).rejects.toMatchObject({ problem: 'not_https' });
+    expect(asked).toEqual([]);
+  });
+
+  it('a different server address opens a different local profile (E03)', async () => {
+    const connect = (a: string) =>
+      connectToServer(a, { store: new ServerAddressStore(new MemoryStorage()), pageOrigin: PAGE, fetch: server([], 200, caps()) });
+    const [a, a2, b] = await Promise.all([connect('mail.example.org'), connect('https://MAIL.example.org/'), connect('other.example.net')]);
+    const key = (s: ServerIdentity) => profileKey(profileFor(s, 'org-1'));
+    expect(await key(a)).toBe(await key(a2));
+    expect(await key(a)).not.toBe(await key(b));
+  });
+});
+
+async function verified(): Promise<ServerIdentity> {
+  return connectToServer('mail.example.org', { store: new ServerAddressStore(new MemoryStorage()), pageOrigin: PAGE, fetch: server([], 200, caps()) });
+}
+
+const REDIRECT = `${PAGE}/auth/callback`;
+const tokens = (n: number): TokenResponse => ({ access_token: `at-${n}`, refresh_token: `rt-${n}`, expires_in: 600, refresh_expires_in: 2_592_000 });
+
+async function started(now = 1_000_000) {
+  const srv = await verified();
+  const pending = new MemoryStorage();
+  const opened: string[] = [];
+  await beginSignIn(srv, {
+    pending,
+    redirectUri: REDIRECT,
+    device: { id: 'dev-1', platform: 'web' },
+    openSystemBrowser: (u) => {
+      opened.push(u);
+      return Promise.resolve();
+    },
+    now: () => now,
+  });
+  const url = new URL(opened[0] ?? '');
+  return { srv, pending, url, state: url.searchParams.get('state') ?? '' };
+}
+
+function endpoint(): TokenEndpoint & { exchangeCode: ReturnType<typeof vi.fn>; refresh: ReturnType<typeof vi.fn> } {
+  return { exchangeCode: vi.fn(() => Promise.resolve(tokens(1))), refresh: vi.fn(() => Promise.resolve(tokens(2))) };
+}
+
+describe('OIDC sign-in in the system browser', () => {
+  it('computes the RFC 7636 S256 challenge', async () => {
+    expect(await pkceChallenge('dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk')).toBe('E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM');
+  });
+
+  it('opens the verified backend\'s authorize URL with PKCE S256, state and the exact redirect URI', async () => {
+    const { url, pending } = await started();
+    expect(`${url.origin}${url.pathname}`).toBe('https://mail.example.org/v1/auth/authorize');
+    expect(url.searchParams.get('response_type')).toBe('code');
+    expect(url.searchParams.get('code_challenge_method')).toBe('S256');
+    expect(url.searchParams.get('redirect_uri')).toBe(REDIRECT);
+    expect(url.searchParams.get('device_id')).toBe('dev-1');
+    expect(url.searchParams.get('state')).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    const stored = JSON.parse(pending.getItem(PENDING_KEY) ?? '{}') as { verifier: string };
+    expect(stored.verifier).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(url.searchParams.get('code_challenge')).toBe(await pkceChallenge(stored.verifier));
+    expect(url.searchParams.has('client_secret')).toBe(false);
+  });
+
+  it('redeems the code once with the verifier and the same redirect URI', async () => {
+    const { srv, pending, state } = await started();
+    const verifier = (JSON.parse(pending.getItem(PENDING_KEY) ?? '{}') as { verifier: string }).verifier;
+    const ep = endpoint();
+    const t = await completeSignIn(srv, `${REDIRECT}?code=c-1&state=${state}`, ep, { pending, now: () => 1_000_500 });
+    expect(t.access_token).toBe('at-1');
+    expect(ep.exchangeCode).toHaveBeenCalledWith({ code: 'c-1', codeVerifier: verifier, redirectUri: REDIRECT });
+    // Replay of the same callback: the pending login is gone.
+    await expect(completeSignIn(srv, `${REDIRECT}?code=c-1&state=${state}`, ep, { pending })).rejects.toMatchObject({ problem: 'no_pending' });
+    expect(ep.exchangeCode).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['a forged state', (s: string) => `${REDIRECT}?code=c&state=${s.slice(1)}x`, 'state_mismatch'],
+    ['a missing state', () => `${REDIRECT}?code=c`, 'state_mismatch'],
+    ['another redirect path', (s: string) => `${PAGE}/evil?code=c&state=${s}`, 'bad_callback'],
+    ['another origin', (s: string) => `https://evil.example/auth/callback?code=c&state=${s}`, 'bad_callback'],
+    ['a denied login', (s: string) => `${REDIRECT}?error=access_denied&state=${s}`, 'denied'],
+    ['no code', (s: string) => `${REDIRECT}?state=${s}`, 'bad_callback'],
+    ['not a URL', () => 'not a url', 'bad_callback'],
+  ])('refuses %s without redeeming anything', async (_l, cb, problem) => {
+    const { srv, pending, state } = await started();
+    const ep = endpoint();
+    await expect(completeSignIn(srv, cb(state), ep, { pending, now: () => 1_000_001 })).rejects.toMatchObject({ problem });
+    expect(ep.exchangeCode).not.toHaveBeenCalled();
+    expect(pending.getItem(PENDING_KEY)).toBeNull();
+  });
+
+  it('refuses an expired pending login and one started for another server', async () => {
+    const a = await started(0);
+    await expect(
+      completeSignIn(a.srv, `${REDIRECT}?code=c&state=${a.state}`, endpoint(), { pending: a.pending, now: () => PENDING_TTL_MS + 1 }),
+    ).rejects.toMatchObject({ problem: 'expired' });
+    const b = await started(0);
+    const other = await connectToServer('other.example.net', { store: new ServerAddressStore(new MemoryStorage()), pageOrigin: PAGE, fetch: server([], 200, caps()) });
+    await expect(completeSignIn(other, `${REDIRECT}?code=c&state=${b.state}`, endpoint(), { pending: b.pending, now: () => 1 })).rejects.toMatchObject({ problem: 'no_pending' });
+  });
+
+  it('reports a refused code as rejected', async () => {
+    const { srv, pending, state } = await started();
+    const ep = endpoint();
+    ep.exchangeCode.mockRejectedValueOnce(new Error('400'));
+    await expect(completeSignIn(srv, `${REDIRECT}?code=c&state=${state}`, ep, { pending, now: () => 1_000_001 })).rejects.toBeInstanceOf(SignInError);
+  });
+});
+
+describe('session tokens', () => {
+  it('serves a fresh access token without refreshing', async () => {
+    const ep = endpoint();
+    const s = new SessionTokens(ep, tokens(1), () => 0);
+    expect(await s.accessToken()).toBe('at-1');
+    expect(s.current()).toBe('at-1');
+    expect(ep.refresh).not.toHaveBeenCalled();
+  });
+
+  it('refreshes once for concurrent callers near expiry (single-flight) and rotates the pair', async () => {
+    let now = 0;
+    const ep = endpoint();
+    const s = new SessionTokens(ep, tokens(1), () => now);
+    now = 600_000 - 10_000;
+    const got = await Promise.all([s.accessToken(), s.accessToken(), s.accessToken()]);
+    expect(got).toEqual(['at-2', 'at-2', 'at-2']);
+    expect(ep.refresh).toHaveBeenCalledTimes(1);
+    expect(ep.refresh).toHaveBeenCalledWith('rt-1');
+    now += 600_000 - 10_000;
+    await s.accessToken();
+    expect(ep.refresh).toHaveBeenLastCalledWith('rt-2');
+  });
+
+  it('signs out when the refresh is refused (revoked or reused session)', async () => {
+    let now = 0;
+    const out = vi.fn();
+    const ep = endpoint();
+    ep.refresh.mockRejectedValueOnce(new Error('401'));
+    const s = new SessionTokens(ep, tokens(1), () => now, out);
+    now = 700_000;
+    expect(await s.accessToken()).toBeUndefined();
+    expect(s.signedIn).toBe(false);
+    expect(out).toHaveBeenCalledTimes(1);
+    expect(await s.accessToken()).toBeUndefined();
+    expect(ep.refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('a refresh still in flight at sign-out does not bring the session back (P6 review r1)', async () => {
+    let now = 0;
+    const out = vi.fn();
+    const ep = endpoint();
+    let answer: (t: TokenResponse) => void = () => undefined;
+    ep.refresh.mockReturnValueOnce(new Promise<TokenResponse>((resolve) => { answer = resolve; }));
+    const s = new SessionTokens(ep, tokens(1), () => now, out);
+    now = 700_000;
+    const pending = s.accessToken();
+    s.signOut();
+    expect(out).toHaveBeenCalledTimes(1);
+    answer(tokens(2));
+    expect(await pending).toBeUndefined();
+    expect(s.signedIn).toBe(false);
+    expect(s.current()).toBeUndefined();
+    expect(await s.accessToken()).toBeUndefined();
+    expect(ep.refresh).toHaveBeenCalledTimes(1);
+    expect(out).toHaveBeenCalledTimes(1);
+  });
+
+  it('a refresh refused after sign-out does not report a second sign-out', async () => {
+    let now = 0;
+    const out = vi.fn();
+    const ep = endpoint();
+    let refuse: (e: Error) => void = () => undefined;
+    ep.refresh.mockReturnValueOnce(new Promise<TokenResponse>((_r, reject) => { refuse = reject; }));
+    const s = new SessionTokens(ep, tokens(1), () => now, out);
+    now = 700_000;
+    const pending = s.refreshNow();
+    s.signOut();
+    refuse(new Error('401'));
+    expect(await pending).toBeUndefined();
+    expect(out).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('web adapter system browser', () => {
+  it('navigates to the authorize URL and uses the page origin\'s callback as redirect URI', async () => {
+    const assigned: string[] = [];
+    const web = createWebAdapter({ location: { origin: PAGE, assign: (u) => assigned.push(u) } });
+    await web.openSystemBrowser('https://mail.example.org/v1/auth/authorize?state=s');
+    expect(assigned).toEqual(['https://mail.example.org/v1/auth/authorize?state=s']);
+    expect(web.authRedirectUri()).toBe(REDIRECT);
+    await expect(web.openSystemBrowser('javascript:alert(1)')).rejects.toThrow();
+    expect(assigned).toHaveLength(1);
+  });
+});
+
+function view(state: SignInState, locale: Locale = 'en', address = '') {
+  return renderToStaticMarkup(
+    <I18nProvider locale={locale}>
+      <SignInView state={state} address={address} onAddressChange={() => {}} onConnect={() => {}} onContinue={() => {}} />
+    </I18nProvider>,
+  );
+}
+
+describe('sign-in screen', () => {
+  it('shows the server address control with an empty = official placeholder, and never a password field', async () => {
+    const srv = await verified();
+    const states: SignInState[] = [{ step: 'idle' }, { step: 'checking' }, { step: 'verified', server: srv }, { step: 'error', message: 'signin.error.unreachable' }];
+    for (const st of states) {
+      for (const loc of ['en', 'tr'] as const) {
+        const html = view(st, loc);
+        expect(html).toContain('id="signin-server-address"');
+        expect(html).not.toMatch(/type="password"|autocomplete="(current|new)-password"/i);
+      }
+    }
+    expect(view({ step: 'idle' })).toContain('placeholder="Official ToWhom cloud"');
+    expect(view({ step: 'idle' }, 'tr')).toContain('placeholder="Resmî ToWhom bulutu"');
+  });
+
+  it('shows the verified instance identity and the continue-in-browser action', async () => {
+    const srv = await verified();
+    const html = view({ step: 'verified', server: srv });
+    expect(html).toContain('Self-hosted server: Acme Mail');
+    expect(html).toContain(`API version ${API_VERSION}`);
+    expect(html).toContain('Continue in your browser');
+    expect(view({ step: 'verified', server: srv }, 'tr')).toContain('Kendi sunucunuz: Acme Mail');
+  });
+
+  it('maps every refusal to a localized message', () => {
+    expect(errorMessage(new ServerAddressError('not_https'))).toBe('signin.error.not_https');
+    expect(errorMessage(new HandshakeError('incompatible', 'x'))).toBe('signin.error.incompatible');
+    expect(errorMessage(new Error('boom'))).toBe('signin.error.unreachable');
+    expect(view({ step: 'error', message: 'signin.error.not_https' })).toContain('The address must use HTTPS.');
+    expect(view({ step: 'error', message: 'signin.error.not_https' }, 'tr')).toContain('Adres HTTPS kullanmalı.');
+  });
+});

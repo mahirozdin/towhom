@@ -1,0 +1,10 @@
+{
+  "name": "towhom-model-fetch",
+  "version": "0.0.0",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "description": "Fetch a models/registry artifact at its pinned revision and refuse any file whose size or SHA-256 differs (P9.02, ADR-0008).",
+  "scripts": {
+    "test": "python3 -m unittest discover -s tests -v"
+  }
+}

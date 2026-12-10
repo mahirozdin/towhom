@@ -1,0 +1,319 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Client SQLite schema (blueprint §9.5, docs/architecture/data-model.md#client-sqlite-schema) and its migrations.
+// One database file per local profile (instance + organization, profile.ts). Every text column that can carry mail
+// content is an encrypted blob (crypto.ts); only IDs, times, flags, sizes and revisions stay plain so lists can sort
+// and count without decrypting. `fts_messages` is contentless and holds keyed token hashes only.
+// The version lives in PRAGMA user_version; each migration runs in its own transaction.
+import { transaction, type SqlDb } from './sql';
+
+export interface Migration {
+  version: number;
+  name: string;
+  sql: string;
+}
+
+export const MIGRATIONS: readonly Migration[] = [
+  {
+    version: 1,
+    name: 'client schema §9.5',
+    sql: `
+CREATE TABLE settings (k TEXT PRIMARY KEY, v BLOB NOT NULL) WITHOUT ROWID;
+CREATE TABLE accounts (
+  account_id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  protocol TEXT NOT NULL,
+  provider_preset TEXT NOT NULL,
+  connection_state TEXT NOT NULL,
+  revision INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE TABLE folders (
+  folder_id TEXT PRIMARY KEY,
+  account_id TEXT NOT NULL REFERENCES accounts (account_id) ON DELETE CASCADE,
+  role TEXT,
+  name BLOB NOT NULL,
+  revision INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE INDEX folders_account_idx ON folders (account_id);
+CREATE TABLE threads (
+  thread_id TEXT PRIMARY KEY,
+  account_id TEXT NOT NULL REFERENCES accounts (account_id) ON DELETE CASCADE,
+  last_received_at TEXT NOT NULL
+) WITHOUT ROWID;
+CREATE TABLE messages (
+  id INTEGER PRIMARY KEY,
+  message_id TEXT NOT NULL UNIQUE,
+  account_id TEXT NOT NULL REFERENCES accounts (account_id) ON DELETE CASCADE,
+  thread_id TEXT NOT NULL,
+  received_at TEXT NOT NULL,
+  seen INTEGER NOT NULL,
+  flagged INTEGER NOT NULL,
+  answered INTEGER NOT NULL,
+  draft INTEGER NOT NULL,
+  size INTEGER NOT NULL,
+  revision INTEGER NOT NULL,
+  envelope BLOB
+);
+CREATE INDEX messages_account_received_idx ON messages (account_id, received_at DESC, message_id DESC);
+CREATE INDEX messages_thread_idx ON messages (thread_id, received_at);
+CREATE TABLE message_locations (
+  message INTEGER NOT NULL REFERENCES messages (id) ON DELETE CASCADE,
+  folder_id TEXT NOT NULL REFERENCES folders (folder_id) ON DELETE CASCADE,
+  PRIMARY KEY (folder_id, message)
+) WITHOUT ROWID;
+CREATE INDEX message_locations_message_idx ON message_locations (message);
+CREATE TABLE participants (
+  id INTEGER PRIMARY KEY,
+  message INTEGER NOT NULL REFERENCES messages (id) ON DELETE CASCADE,
+  role TEXT NOT NULL,
+  address BLOB NOT NULL
+);
+CREATE INDEX participants_message_idx ON participants (message);
+CREATE TABLE body_cache (
+  message INTEGER PRIMARY KEY REFERENCES messages (id) ON DELETE CASCADE,
+  body BLOB NOT NULL,
+  bytes INTEGER NOT NULL,
+  fetched_at TEXT NOT NULL
+);
+CREATE TABLE attachment_cache (
+  id INTEGER PRIMARY KEY,
+  message INTEGER NOT NULL REFERENCES messages (id) ON DELETE CASCADE,
+  part_id TEXT NOT NULL,
+  content BLOB NOT NULL,
+  bytes INTEGER NOT NULL,
+  fetched_at TEXT NOT NULL,
+  UNIQUE (message, part_id)
+);
+CREATE TABLE classifications (
+  message INTEGER PRIMARY KEY REFERENCES messages (id) ON DELETE CASCADE,
+  decision TEXT NOT NULL,
+  score REAL NOT NULL,
+  model_version TEXT NOT NULL,
+  revision INTEGER NOT NULL
+);
+CREATE TABLE smart_boxes (
+  box_id TEXT PRIMARY KEY,
+  definition BLOB NOT NULL,
+  revision INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE TABLE user_overrides (
+  override_id TEXT PRIMARY KEY,
+  message INTEGER REFERENCES messages (id) ON DELETE CASCADE,
+  kind TEXT NOT NULL,
+  value BLOB NOT NULL,
+  revision INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE TABLE sync_cursors (
+  account_id TEXT PRIMARY KEY REFERENCES accounts (account_id) ON DELETE CASCADE,
+  cursor TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+) WITHOUT ROWID;
+CREATE TABLE pending_actions (
+  action_id TEXT PRIMARY KEY,
+  account_id TEXT NOT NULL REFERENCES accounts (account_id) ON DELETE CASCADE,
+  seq INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  state TEXT NOT NULL,
+  payload BLOB NOT NULL,
+  created_at TEXT NOT NULL,
+  UNIQUE (account_id, seq)
+) WITHOUT ROWID;
+CREATE TABLE local_drafts (
+  draft_id TEXT PRIMARY KEY,
+  account_id TEXT NOT NULL REFERENCES accounts (account_id) ON DELETE CASCADE,
+  content BLOB NOT NULL,
+  updated_at TEXT NOT NULL
+) WITHOUT ROWID;
+CREATE VIRTUAL TABLE fts_messages USING fts5(
+  sender, subject, body,
+  content='', contentless_delete=1,
+  tokenize='unicode61 remove_diacritics 0'
+);`,
+  },
+  {
+    version: 2,
+    name: 'sync engine state (P6.04)',
+    // sync_cursors gains the engine's per-account state: phase ('live' | 'snapshot' | 'resync'), the highest applied
+    // change_seq, the snapshot generation and the resume token of an interrupted snapshot. messages/folders remember
+    // the snapshot generation that last saw them, so the last snapshot page drops rows the backend no longer has.
+    // sync_events keeps the most recent applied event IDs per account (duplicate events are ignored).
+    sql: `
+ALTER TABLE sync_cursors ADD COLUMN phase TEXT NOT NULL DEFAULT 'live';
+ALTER TABLE sync_cursors ADD COLUMN last_seq INTEGER;
+ALTER TABLE sync_cursors ADD COLUMN snapshot_gen INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE sync_cursors ADD COLUMN snapshot_token TEXT;
+ALTER TABLE messages ADD COLUMN snapshot_gen INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE folders ADD COLUMN snapshot_gen INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE sync_events (
+  account_id TEXT NOT NULL REFERENCES accounts (account_id) ON DELETE CASCADE,
+  event_id TEXT NOT NULL,
+  seq INTEGER NOT NULL,
+  PRIMARY KEY (account_id, event_id)
+) WITHOUT ROWID;
+CREATE INDEX sync_events_seq_idx ON sync_events (account_id, seq);`,
+  },
+  {
+    version: 3,
+    name: 'outbox and optimistic projection (P6.05)',
+    // pending_actions becomes the §8.4 outbox: `state` holds the local_action state, `seq` the per-account send
+    // order, plus the desired value / move target (plain: flags and IDs), the idempotency key, retry bookkeeping and
+    // the backend operation. pending_action_messages holds the message refs with their base revision.
+    // message_overlay / overlay_locations hold the optimistic projection over the provider base (outboxApply.ts).
+    sql: `
+ALTER TABLE pending_actions ADD COLUMN value INTEGER;
+ALTER TABLE pending_actions ADD COLUMN target_folder_id TEXT;
+ALTER TABLE pending_actions ADD COLUMN idempotency_key TEXT NOT NULL DEFAULT '';
+ALTER TABLE pending_actions ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE pending_actions ADD COLUMN not_before TEXT;
+ALTER TABLE pending_actions ADD COLUMN operation_id TEXT;
+ALTER TABLE pending_actions ADD COLUMN error_code TEXT;
+ALTER TABLE pending_actions ADD COLUMN updated_at TEXT NOT NULL DEFAULT '';
+CREATE INDEX pending_actions_state_idx ON pending_actions (account_id, state, seq);
+CREATE TABLE pending_action_messages (
+  action_id TEXT NOT NULL REFERENCES pending_actions (action_id) ON DELETE CASCADE,
+  ord INTEGER NOT NULL,
+  message_id TEXT NOT NULL,
+  base_revision INTEGER NOT NULL,
+  PRIMARY KEY (action_id, message_id)
+) WITHOUT ROWID;
+CREATE INDEX pending_action_messages_message_idx ON pending_action_messages (message_id);
+CREATE TABLE message_overlay (
+  message INTEGER PRIMARY KEY REFERENCES messages (id) ON DELETE CASCADE,
+  seen INTEGER NOT NULL,
+  flagged INTEGER NOT NULL,
+  has_locations INTEGER NOT NULL
+);
+CREATE TABLE overlay_locations (
+  message INTEGER NOT NULL REFERENCES messages (id) ON DELETE CASCADE,
+  folder_id TEXT NOT NULL,
+  PRIMARY KEY (folder_id, message)
+) WITHOUT ROWID;
+CREATE INDEX overlay_locations_message_idx ON overlay_locations (message);`,
+  },
+  {
+    version: 4,
+    name: 'importance reason codes (P11.01)',
+    // classifications gains the short reason codes behind "Why important?" (a JSON array of machine codes such as
+    // `action_required`, never text: importance.ts validates them). A NULL score means pending or uncalibrated.
+    sql: `
+ALTER TABLE classifications ADD COLUMN reasons TEXT NOT NULL DEFAULT '[]';
+CREATE INDEX classifications_decision_idx ON classifications (decision);`,
+  },
+  {
+    version: 5,
+    name: 'search filters (P11.07)',
+    // UX-05 filters: the FTS index gains a `recipients` column (To/Cc/Bcc addresses, keyed hashes like the rest) so
+    // "to:" can be searched; messages gain a plain has_attachments flag (NULL = not known yet). A contentless FTS5
+    // table cannot add a column, so it is rebuilt; `_fts_reindex` tells LocalStore.open to re-index every message
+    // from its sealed rows (hashing needs the profile keys, which SQL does not have).
+    sql: `
+DROP TABLE fts_messages;
+CREATE VIRTUAL TABLE fts_messages USING fts5(
+  sender, recipients, subject, body,
+  content='', contentless_delete=1,
+  tokenize='unicode61 remove_diacritics 0'
+);
+ALTER TABLE messages ADD COLUMN has_attachments INTEGER;
+INSERT INTO settings (k, v) VALUES ('_fts_reindex', X'01') ON CONFLICT (k) DO UPDATE SET v = excluded.v;`,
+  },
+  {
+    version: 6,
+    name: 'attachment explorer and correspondents (P11.08)',
+    // UX-11: `attachments` lists each message's attachment metadata (no bytes): plain kind, size and inline flag for
+    // filtering, the part ID / name / declared type sealed in `meta`, and `terms` = keyed hashes of the file name's
+    // tokens (searched like fts_messages, never plain words). `correspondents` holds one row per address (`addr_key` =
+    // keyed hash of the normalized address, name and address sealed in `info`, `terms` = hashed name/address tokens);
+    // `message_correspondents` links them to messages by role. Rows of a removed message go with it (ON DELETE
+    // CASCADE). `_fts_reindex` re-derives both from the sealed envelopes and participants on the next open.
+    sql: `
+CREATE TABLE attachments (
+  id INTEGER PRIMARY KEY,
+  message INTEGER NOT NULL REFERENCES messages (id) ON DELETE CASCADE,
+  ord INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  size INTEGER NOT NULL,
+  inline INTEGER NOT NULL,
+  meta BLOB NOT NULL,
+  terms TEXT NOT NULL,
+  UNIQUE (message, ord)
+);
+CREATE INDEX attachments_kind_idx ON attachments (kind);
+CREATE TABLE correspondents (
+  id INTEGER PRIMARY KEY,
+  addr_key TEXT NOT NULL UNIQUE,
+  info BLOB NOT NULL,
+  terms TEXT NOT NULL
+);
+CREATE TABLE message_correspondents (
+  correspondent INTEGER NOT NULL REFERENCES correspondents (id) ON DELETE CASCADE,
+  message INTEGER NOT NULL REFERENCES messages (id) ON DELETE CASCADE,
+  role TEXT NOT NULL,
+  PRIMARY KEY (correspondent, message, role)
+) WITHOUT ROWID;
+CREATE INDEX message_correspondents_message_idx ON message_correspondents (message);
+INSERT INTO settings (k, v) VALUES ('_fts_reindex', X'01') ON CONFLICT (k) DO UPDATE SET v = excluded.v;`,
+  },
+  {
+    version: 7,
+    name: 'offline scope and sync health (P11.09)',
+    // UX-13 / §6.4: `offline_scopes` holds a mailbox's chosen offline cache scope (days; NULL = full; no row = the
+    // surface default, reserved setting `_offline_default`). `sync_health` holds the last sync attempt per mailbox
+    // (time of the last run that read the change feed to its end, time and problem code of the last attempt). Both go
+    // with their mailbox (ON DELETE CASCADE); neither holds mail content.
+    sql: `
+CREATE TABLE offline_scopes (
+  account_id TEXT PRIMARY KEY REFERENCES accounts (account_id) ON DELETE CASCADE,
+  days INTEGER
+) WITHOUT ROWID;
+CREATE TABLE sync_health (
+  account_id TEXT PRIMARY KEY REFERENCES accounts (account_id) ON DELETE CASCADE,
+  last_success_at TEXT,
+  last_attempt_at TEXT NOT NULL,
+  problem TEXT
+) WITHOUT ROWID;`,
+  },
+];
+
+/** Every table of the client schema, in an order that deletes children before parents. */
+export const DATA_TABLES = [
+  'fts_messages', 'body_cache', 'attachment_cache', 'attachments', 'message_correspondents', 'correspondents',
+  'classifications', 'user_overrides', 'participants',
+  'overlay_locations', 'message_overlay', 'message_locations', 'messages', 'threads', 'pending_action_messages', 'pending_actions', 'local_drafts', 'sync_events', 'sync_cursors', 'smart_boxes', 'offline_scopes', 'sync_health',
+  'folders', 'accounts', 'settings',
+] as const;
+
+export class StoreSchemaTooNewError extends Error {
+  constructor(readonly found: number, readonly supported: number) {
+    super(`local store schema v${found} is newer than this build supports (v${supported})`);
+    this.name = 'StoreSchemaTooNewError';
+  }
+}
+
+export function schemaVersion(db: SqlDb): number {
+  return Number(db.selectValue('PRAGMA user_version') ?? 0);
+}
+
+function checkOrder(list: readonly Migration[]): void {
+  list.forEach((m, i) => {
+    if (m.version !== i + 1) throw new Error(`migration list is not contiguous at index ${i} (v${m.version})`);
+  });
+}
+
+/**
+ * Brings `db` to the newest version in `list`. Each step runs with its version bump in one transaction, so a failing
+ * step leaves the database at the previous version. A database newer than the build is refused (the caller rebuilds
+ * the cache from the backend: it is always rebuildable).
+ */
+export function migrate(db: SqlDb, list: readonly Migration[] = MIGRATIONS): { from: number; to: number } {
+  checkOrder(list);
+  db.exec('PRAGMA foreign_keys = ON');
+  const from = schemaVersion(db);
+  const latest = list.length;
+  if (from > latest) throw new StoreSchemaTooNewError(from, latest);
+  for (const m of list.slice(from)) {
+    transaction(db, () => {
+      db.exec(m.sql);
+      db.exec(`PRAGMA user_version = ${m.version}`);
+    });
+  }
+  return { from, to: latest };
+}

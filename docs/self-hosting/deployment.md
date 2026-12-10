@@ -1,6 +1,6 @@
 # Self-hosted deployment and custom server address
 
-> Last updated: 2026-12-08 — P2.09
+> Last updated: 2026-12-09 — P9.02
 > Source: blueprint §15.2–15.3 · Owner of: the self-host deployment bundle, production compose requirements, official apps with a custom server address, self-hosted mobile push options
 
 Self-hosting is allowed by the [license](licensing.md) without feature or usage limits. A backend account is
@@ -40,6 +40,10 @@ self-hosted CI, with the local K2 gate (`verify:batch`) as merge gate — see
 
 <sub>Blueprint §15.2</sub>
 
+This bundle is the production shape. For development, `bash infra/scripts/bootstrap.sh` starts a separate local stack
+([`infra/dev/compose.yaml`](../../infra/dev/compose.yaml): PostgreSQL + Stalwart, loopback-only) whose variables live in the
+root [`.env.example`](../../.env.example); the production variables are documented here when the production compose exists.
+
 ## Production compose requirements
 
 The production compose must provide:
@@ -53,7 +57,7 @@ The production compose must provide:
 - non-root containers;
 - network separation;
 - backup/restore CLI;
-- model download with checksum verification;
+- model download with checksum verification (built: `models/image/Dockerfile` fetches the `models/registry` pins and fails the build on any size or SHA-256 difference, P9.02);
 - config schema;
 - one-time admin bootstrap credential;
 - no default passwords;

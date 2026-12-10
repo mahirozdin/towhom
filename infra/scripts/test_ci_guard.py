@@ -34,7 +34,34 @@ def run(root):
                           capture_output=True, text=True)
 
 
+def test_project_ci_jobs():
+    """P4.12: the project's own ci.yml runs real jobs — bootstrap + gates lane, Rust lane, client lane and the
+    run test — each on the literal self-hosted label, manual dispatch only; ci_guard is green on it."""
+    import re
+    root = os.path.abspath(os.path.join(HERE, '..', '..'))
+    text = open(os.path.join(root, '.github', 'workflows', 'ci.yml'), encoding='utf-8').read()
+    code = '\n'.join(l.split(' #', 1)[0] for l in text.splitlines() if not l.lstrip().startswith('#'))
+    on = code.split('\non:', 1)[1].split('\n\n', 1)[0]
+    assert set(re.findall(r'^  ([\w-]+):', on, re.M)) == {'workflow_dispatch', 'workflow_call'}, on
+    jobs_text = code.split('\njobs:\n', 1)[1]
+    jobs = dict(re.findall(r'^  ([\w-]+):\n(.*?)(?=^  [\w-]+:\n|\Z)', jobs_text, re.M | re.S))
+    assert set(jobs) == {'gates', 'rust', 'client', 'smoke'}, sorted(jobs)
+    want = {'gates': ['bash infra/scripts/bootstrap.sh --no-services', 'bash infra/scripts/verify.sh batch gates'],
+            'rust': ['bash infra/scripts/verify.sh batch rust'],
+            'client': ['bash infra/scripts/verify.sh batch client'],
+            'smoke': ['bash infra/scripts/bootstrap.sh --no-services', 'npm run verify:smoke']}
+    for jid, body in jobs.items():
+        assert 'runs-on: [self-hosted, linux, towhom-ci]' in body, (jid, body)
+        assert re.search(r'timeout-minutes: \d+', body), (jid, 'every job is bounded')
+        for cmd in want[jid]:
+            assert f'run: {cmd}' in body, (jid, cmd, body)
+    assert re.search(r'needs: \[gates, rust, client\]', jobs['smoke']), jobs['smoke']
+    r = run(root)
+    assert r.returncode == 0, r.stdout
+
+
 def main():
+    test_project_ci_jobs()
     with tempfile.TemporaryDirectory() as d:
         wf = os.path.join(d, '.github', 'workflows')
         os.makedirs(wf)

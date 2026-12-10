@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+[package]
+name = "service"
+description = "ToWhom backend: the application service layer shared by the first-party UI, REST and MCP"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# Seeded throwaway PostgreSQL with two tenants, accounts, grants, messages and bearer tokens for the API tests
+# (P5.13). Test-only: enabled by dev-dependencies, never by a production build.
+harness = ["storage/harness"]
+
+[dependencies]
+auth = { path = "../auth" }
+base64 = "0.22.1"
+billing = { path = "../billing" }
+domain = { path = "../domain" }
+events = { path = "../events" }
+getrandom = "0.4.4"
+# The §7.2 preset table: protocols and MVP auth method a connect may use (P8.04).
+provider-presets = { path = "../provider-presets" }
+serde_json = "1.0.157"
+sha2 = { version = "0.11.3", default-features = false }
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "postgres"] }
+storage = { path = "../storage" }
+tenancy = { path = "../tenancy" }
+# Field-key roots of the accounts configuration are held in zeroizing buffers (already in the graph via storage).
+zeroize = "1.9.2"
+
+[dev-dependencies]
+service = { path = ".", features = ["harness"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "time"] }
+
+[lints]
+workspace = true

@@ -1,0 +1,12 @@
+{
+  "name": "towhom-spike-g08",
+  "version": "0.0.0",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "description": "G-08 feasibility spike: clickable Gmail app-password guided flow (EN + TR) and its MV-02 usability script.",
+  "type": "module",
+  "scripts": {
+    "test": "bash scripts/test.sh",
+    "serve": "node scripts/serve.mjs"
+  }
+}

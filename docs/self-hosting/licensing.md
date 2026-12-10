@@ -1,6 +1,6 @@
 # Licensing
 
-> Last updated: 2026-12-03 — P0.09
+> Last updated: 2026-12-09 — P4.10
 > Source: blueprint §15.1, superseded in part by owner decision 2026-12-03 ([ADR-0014](../adr/0014-license-cla-dependency-policy.md)) · Owner of: the project license (AGPL-3.0-only), copyright holder, what users may do, trademark, service contract vs license gating, LICENSE/NOTICE/SPDX, dependency license policy, contributor agreement status
 
 Enforced by invariant **I-13**. Decision record: [ADR-0014](../adr/0014-license-cla-dependency-policy.md)
@@ -60,6 +60,34 @@ Unchanged from the blueprint for now:
   decision that requires an ADR; until then the policy keeps the copyright holder's ability to grant separate
   commercial licenses.
 
+### Dependency license audit
+
+`python3 tools/license-audit/license_audit.py` (P3.05; `npm run license:audit`, in every K2 since P4.10) audits
+every resolved dependency of every tracked `package-lock.json`, `pnpm-lock.yaml` (P4.10: license from the
+installed `package.json` in `node_modules/.pnpm`, else the npm registry for a package built for another OS;
+`--no-registry` leaves those unlisted) and every Cargo project with a `Cargo.lock` (`cargo metadata --locked`, all targets, dev
+dependencies included) against `tools/license-audit/policy.json`:
+
+| Verdict | Licenses | Result |
+|---|---|---|
+| allowed | MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, MPL-2.0 | pass |
+| permissive | 0BSD, MIT-0, Unlicense, CC0-1.0, BSL-1.0, BlueOak-1.0.0, Unicode-3.0, Unicode-DFS-2016, CDLA-Permissive-2.0, Python-2.0 | pass, listed for `NOTICE` attribution |
+| exception | an unlisted license reviewed by hand: exact ecosystem + name + version + license entry with a reason | pass |
+| unlisted | anything else: unknown, missing or malformed (e.g. EPL-2.0, CC-BY-4.0, custom text) | **fail** until reviewed |
+| denied | `GPL-*`, `AGPL-*`, `LGPL-*`, `SSPL-*` with no non-denied alternative | **fail**; no exception, only an ADR |
+
+`OR` takes the best alternative (`GPL-2.0-only OR MIT` passes), `AND` the worst, legacy `MIT/Apache-2.0`
+means `OR`, and `X WITH exception` is judged by `X`. Own code (npm root and workspace packages, Cargo workspace
+members) is skipped. The permissive tier reads the policy's "permissive" class literally; the named families
+stay the default. Exit codes: 0 pass, 1 violation, 2 input error (no lockfile, an unsupported lockfile such as
+`yarn.lock`, a `cargo metadata` failure, the registry unreachable). First run (2026-12-09): 551 packages from the
+four spike lockfiles, 514 allowed, 37 permissive, 0 unlisted, 0 denied. With the product lockfiles (P4.10,
+2026-12-09): 699 packages from six sources, 661 allowed, 37 permissive, 1 exception, 0 unlisted, 0 denied.
+
+Reviewed exceptions (`policy.json`): `caniuse-lite` 1.0.30001832 (`CC-BY-4.0`): browser-support data read at
+build time by browserslist (through `@babel/core` in `@vitejs/plugin-react`), a dev dependency that is never in
+the client bundle; CC-BY-4.0 is a permissive attribution licence for data. A new version is reviewed again.
+
 ## Contributor agreement
 
 - **Status: open (remainder of gate G-10).** The blueprint made a Contributor License Agreement mandatory. The
@@ -67,6 +95,12 @@ Unchanged from the blueprint for now:
   without an agreement).
 - Until the owner decides and the text exists, the blueprint rule stays in force: **no external contribution
   is merged.** Tracked as owner manual task M04 in `TODO.md` and in the [open items](../reference/open-items.md).
+- **Options and recommendation (P3.06, 2026-12-09):** CLA (licence grant or assignment) vs DCO vs no
+  agreement, compared on separate commercial licensing, relicensing, provenance and contributor friction, in
+  [ADR-0014](../adr/0014-license-cla-dependency-policy.md#contributor-agreement-options-g-10-p306). The
+  recommendation for M04 is a CLA as a licence grant (Apache ICLA/CCLA based, with an outbound promise to keep
+  contributions available under `AGPL-3.0-only`) plus `Signed-off-by:`; fallback DCO. With a DCO or no
+  agreement, contributed code stays inbound=outbound and cannot be included in a separate commercial licence.
 
 ## What the blueprint originally specified (superseded 2026-12-03)
 

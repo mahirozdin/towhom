@@ -1,0 +1,1215 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// generated from contracts/openapi.yaml by infra/scripts/openapi_gen.py — do not edit (I-16)
+// Regenerate: npm run contracts:gen · check: npm run contracts:check
+//! Wire types and a transport-agnostic client generated from `contracts/openapi.yaml` (I-16).
+//!
+//! The client is sans-IO: `<operation>_request` describes the HTTP request, the caller sends it with its
+//! own transport, and `<operation>_decode` turns the response into the typed result or a [`ClientError`].
+
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+
+/// Version of the contract these types were generated from.
+pub const API_VERSION: &str = "1.0.0";
+
+/// Header names of the API conventions (blueprint §13.2).
+pub mod headers {
+    /// `ETag`
+    pub const ETAG: &str = "ETag";
+    /// `Idempotency-Key`
+    pub const IDEMPOTENCY_KEY: &str = "Idempotency-Key";
+    /// `If-Match`
+    pub const IF_MATCH: &str = "If-Match";
+    /// `Retry-After`
+    pub const RETRY_AFTER: &str = "Retry-After";
+    /// `X-Organization-Id`
+    pub const ORGANIZATION_ID: &str = "X-Organization-Id";
+    /// `X-Request-Id`
+    pub const REQUEST_ID: &str = "X-Request-Id";
+}
+
+/// Opaque correlation ID, e.g. req_123.
+pub type RequestId = String;
+
+/// Machine-readable error code. Status mapping (§13.2): 403 scope_required, 409 conflict, 410 cursor_expired, 422 invalid_policy, 429 rate_limited (with Retry-After), 503 provider_unavailable; plus 400 bad_request, 401 unauthorized, 401 step_up_required (re-authenticate, the session stays valid), 404 not_found and 500 internal. New codes are additive; clients treat an unknown code by its status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ErrorCode {
+    /// `bad_request`
+    #[serde(rename = "bad_request")]
+    BadRequest,
+    /// `unauthorized`
+    #[serde(rename = "unauthorized")]
+    Unauthorized,
+    /// `scope_required`
+    #[serde(rename = "scope_required")]
+    ScopeRequired,
+    /// `not_found`
+    #[serde(rename = "not_found")]
+    NotFound,
+    /// `conflict`
+    #[serde(rename = "conflict")]
+    Conflict,
+    /// `cursor_expired`
+    #[serde(rename = "cursor_expired")]
+    CursorExpired,
+    /// `invalid_policy`
+    #[serde(rename = "invalid_policy")]
+    InvalidPolicy,
+    /// `rate_limited`
+    #[serde(rename = "rate_limited")]
+    RateLimited,
+    /// `internal`
+    #[serde(rename = "internal")]
+    Internal,
+    /// `provider_unavailable`
+    #[serde(rename = "provider_unavailable")]
+    ProviderUnavailable,
+    /// `step_up_required`
+    #[serde(rename = "step_up_required")]
+    StepUpRequired,
+}
+
+impl ErrorCode {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            ErrorCode::BadRequest => "bad_request",
+            ErrorCode::Unauthorized => "unauthorized",
+            ErrorCode::ScopeRequired => "scope_required",
+            ErrorCode::NotFound => "not_found",
+            ErrorCode::Conflict => "conflict",
+            ErrorCode::CursorExpired => "cursor_expired",
+            ErrorCode::InvalidPolicy => "invalid_policy",
+            ErrorCode::RateLimited => "rate_limited",
+            ErrorCode::Internal => "internal",
+            ErrorCode::ProviderUnavailable => "provider_unavailable",
+            ErrorCode::StepUpRequired => "step_up_required",
+        }
+    }
+
+    /// HTTP status of this code (blueprint §13.2 status map).
+    pub const fn status(self) -> u16 {
+        match self {
+            ErrorCode::BadRequest => 400,
+            ErrorCode::Unauthorized => 401,
+            ErrorCode::ScopeRequired => 403,
+            ErrorCode::NotFound => 404,
+            ErrorCode::Conflict => 409,
+            ErrorCode::CursorExpired => 410,
+            ErrorCode::InvalidPolicy => 422,
+            ErrorCode::RateLimited => 429,
+            ErrorCode::Internal => 500,
+            ErrorCode::ProviderUnavailable => 503,
+            ErrorCode::StepUpRequired => 401,
+        }
+    }
+}
+
+/// `ErrorBody` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ErrorBody {
+    /// `code`
+    pub code: ErrorCode,
+    /// Human-readable, never contains mail content or credentials.
+    pub message: String,
+    /// `retryable`
+    pub retryable: bool,
+    /// `request_id`
+    pub request_id: RequestId,
+}
+
+/// Typed JSON error: {"error": {"code", "message", "retryable", "request_id"}}.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Error {
+    /// `error`
+    pub error: ErrorBody,
+}
+
+/// Server-side state of an asynchronous mutation. accepted never means delivered (provider_confirmed stays false until reconciled).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum OperationStatus {
+    /// `accepted`
+    #[serde(rename = "accepted")]
+    Accepted,
+    /// `reconciled`
+    #[serde(rename = "reconciled")]
+    Reconciled,
+    /// `conflict`
+    #[serde(rename = "conflict")]
+    Conflict,
+    /// `failed`
+    #[serde(rename = "failed")]
+    Failed,
+    /// `unknown_outcome`
+    #[serde(rename = "unknown_outcome")]
+    UnknownOutcome,
+}
+
+impl OperationStatus {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            OperationStatus::Accepted => "accepted",
+            OperationStatus::Reconciled => "reconciled",
+            OperationStatus::Conflict => "conflict",
+            OperationStatus::Failed => "failed",
+            OperationStatus::UnknownOutcome => "unknown_outcome",
+        }
+    }
+}
+
+/// Returned by asynchronous mutations and GET /v1/operations/{id}.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Operation {
+    /// `operation_id`
+    pub operation_id: String,
+    /// `status`
+    pub status: OperationStatus,
+    /// `provider_confirmed`
+    pub provider_confirmed: bool,
+    /// `revision`
+    pub revision: i64,
+    /// `request_id`
+    pub request_id: RequestId,
+}
+
+/// `Health` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Health {
+    /// `status`
+    pub status: HealthStatus,
+    /// Provider mode of the process, e.g. fake for the development stub.
+    pub provider: String,
+}
+
+/// `InstanceIdentity` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InstanceIdentity {
+    /// Display name of the instance shown during the handshake.
+    pub name: String,
+    /// True only for the official ToWhom cloud.
+    pub official: bool,
+}
+
+/// `ApiVersions` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ApiVersions {
+    /// API version this server implements (semver, /v1 namespace).
+    pub current: String,
+    /// API minor versions this server still serves (current and previous).
+    pub supported: Vec<String>,
+}
+
+/// Mobile push path (ADR-0013): official_relay (path A), operator_push (path B, self-built apps), none (path C, degraded background notifications).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum MobilePushMode {
+    /// `official_relay`
+    #[serde(rename = "official_relay")]
+    OfficialRelay,
+    /// `operator_push`
+    #[serde(rename = "operator_push")]
+    OperatorPush,
+    /// `none`
+    #[serde(rename = "none")]
+    None,
+}
+
+impl MobilePushMode {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            MobilePushMode::OfficialRelay => "official_relay",
+            MobilePushMode::OperatorPush => "operator_push",
+            MobilePushMode::None => "none",
+        }
+    }
+}
+
+/// `PushSupport` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PushSupport {
+    /// The backend sends Web Push with its own VAPID key.
+    pub web_push: bool,
+    /// `mobile`
+    pub mobile: MobilePushMode,
+}
+
+/// `Capabilities` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Capabilities {
+    /// `instance`
+    pub instance: InstanceIdentity,
+    /// `api`
+    pub api: ApiVersions,
+    /// Feature flags this instance offers; additive, unknown values are ignored by clients.
+    pub features: Vec<String>,
+    /// `push`
+    pub push: PushSupport,
+}
+
+/// personal (auto-created, exactly one member) or company.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum OrganizationKind {
+    /// `personal`
+    #[serde(rename = "personal")]
+    Personal,
+    /// `company`
+    #[serde(rename = "company")]
+    Company,
+}
+
+impl OrganizationKind {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            OrganizationKind::Personal => "personal",
+            OrganizationKind::Company => "company",
+        }
+    }
+}
+
+/// The caller's organization role (ADR-0010).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum OrganizationRole {
+    /// `owner`
+    #[serde(rename = "owner")]
+    Owner,
+    /// `admin`
+    #[serde(rename = "admin")]
+    Admin,
+    /// `member`
+    #[serde(rename = "member")]
+    Member,
+}
+
+impl OrganizationRole {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            OrganizationRole::Owner => "owner",
+            OrganizationRole::Admin => "admin",
+            OrganizationRole::Member => "member",
+        }
+    }
+}
+
+/// `OrganizationMembership` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OrganizationMembership {
+    /// `organization_id`
+    pub organization_id: String,
+    /// `kind`
+    pub kind: OrganizationKind,
+    /// Display name of the organization.
+    pub name: String,
+    /// `role`
+    pub role: OrganizationRole,
+}
+
+/// `Me` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Me {
+    /// `user_id`
+    pub user_id: String,
+    /// UI locale of the user.
+    pub locale: String,
+    /// The organization this request acted in.
+    pub organization_id: String,
+    /// Every organization the caller is an active member of.
+    pub organizations: Vec<OrganizationMembership>,
+}
+
+/// `AccountKind` enumeration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AccountKind {
+    /// `personal`
+    #[serde(rename = "personal")]
+    Personal,
+    /// `shared`
+    #[serde(rename = "shared")]
+    Shared,
+    /// `delegated`
+    #[serde(rename = "delegated")]
+    Delegated,
+}
+
+impl AccountKind {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            AccountKind::Personal => "personal",
+            AccountKind::Shared => "shared",
+            AccountKind::Delegated => "delegated",
+        }
+    }
+}
+
+/// `MailProtocol` enumeration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum MailProtocol {
+    /// `imap`
+    #[serde(rename = "imap")]
+    Imap,
+    /// `jmap`
+    #[serde(rename = "jmap")]
+    Jmap,
+}
+
+impl MailProtocol {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            MailProtocol::Imap => "imap",
+            MailProtocol::Jmap => "jmap",
+        }
+    }
+}
+
+/// `ConnectionState` enumeration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ConnectionState {
+    /// `pending`
+    #[serde(rename = "pending")]
+    Pending,
+    /// `connected`
+    #[serde(rename = "connected")]
+    Connected,
+    /// `degraded`
+    #[serde(rename = "degraded")]
+    Degraded,
+    /// `auth_required`
+    #[serde(rename = "auth_required")]
+    AuthRequired,
+    /// `disabled`
+    #[serde(rename = "disabled")]
+    Disabled,
+}
+
+impl ConnectionState {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            ConnectionState::Pending => "pending",
+            ConnectionState::Connected => "connected",
+            ConnectionState::Degraded => "degraded",
+            ConnectionState::AuthRequired => "auth_required",
+            ConnectionState::Disabled => "disabled",
+        }
+    }
+}
+
+/// `AccountSummary` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AccountSummary {
+    /// `account_id`
+    pub account_id: String,
+    /// `kind`
+    pub kind: AccountKind,
+    /// `protocol`
+    pub protocol: MailProtocol,
+    /// `provider_preset`
+    pub provider_preset: String,
+    /// `connection_state`
+    pub connection_state: ConnectionState,
+    /// `revision`
+    pub revision: i64,
+}
+
+/// `FolderRole` enumeration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum FolderRole {
+    /// `inbox`
+    #[serde(rename = "inbox")]
+    Inbox,
+    /// `sent`
+    #[serde(rename = "sent")]
+    Sent,
+    /// `drafts`
+    #[serde(rename = "drafts")]
+    Drafts,
+    /// `trash`
+    #[serde(rename = "trash")]
+    Trash,
+    /// `junk`
+    #[serde(rename = "junk")]
+    Junk,
+    /// `archive`
+    #[serde(rename = "archive")]
+    Archive,
+    /// `all`
+    #[serde(rename = "all")]
+    All,
+    /// `flagged`
+    #[serde(rename = "flagged")]
+    Flagged,
+    /// `important`
+    #[serde(rename = "important")]
+    Important,
+}
+
+impl FolderRole {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            FolderRole::Inbox => "inbox",
+            FolderRole::Sent => "sent",
+            FolderRole::Drafts => "drafts",
+            FolderRole::Trash => "trash",
+            FolderRole::Junk => "junk",
+            FolderRole::Archive => "archive",
+            FolderRole::All => "all",
+            FolderRole::Flagged => "flagged",
+            FolderRole::Important => "important",
+        }
+    }
+}
+
+/// `FolderMeta` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FolderMeta {
+    /// `folder_id`
+    pub folder_id: String,
+    /// Provider folder name.
+    pub name: String,
+    /// `role`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<FolderRole>,
+    /// `revision`
+    pub revision: i64,
+}
+
+/// `MessageFlags` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MessageFlags {
+    /// `seen`
+    pub seen: bool,
+    /// `flagged`
+    pub flagged: bool,
+    /// `answered`
+    pub answered: bool,
+    /// `draft`
+    pub draft: bool,
+}
+
+/// Metadata of one message: IDs, time, flags, size and locations. Never a body, snippet, subject or address (I-06).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MessageMeta {
+    /// `message_id`
+    pub message_id: String,
+    /// `thread_id`
+    pub thread_id: String,
+    /// RFC 3339 UTC.
+    pub received_at: String,
+    /// `flags`
+    pub flags: MessageFlags,
+    /// `size`
+    pub size: i64,
+    /// `revision`
+    pub revision: i64,
+    /// `folder_ids`
+    pub folder_ids: Vec<String>,
+}
+
+/// `Snapshot` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Snapshot {
+    /// `account`
+    pub account: AccountSummary,
+    /// Live folders of the account on the first page; empty on later pages.
+    pub folders: Vec<FolderMeta>,
+    /// Live messages, newest first.
+    pub messages: Vec<MessageMeta>,
+    /// Change-feed cursor taken before the first page; follow /changes from it after the last page.
+    pub cursor: String,
+    /// Token of the next page; absent on the last page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_page_token: Option<String>,
+}
+
+/// `ChangeValueType` enumeration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ChangeValueType {
+    /// `id`
+    #[serde(rename = "id")]
+    Id,
+    /// `count`
+    #[serde(rename = "count")]
+    Count,
+    /// `flag`
+    #[serde(rename = "flag")]
+    Flag,
+    /// `code`
+    #[serde(rename = "code")]
+    Code,
+}
+
+impl ChangeValueType {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            ChangeValueType::Id => "id",
+            ChangeValueType::Count => "count",
+            ChangeValueType::Flag => "flag",
+            ChangeValueType::Code => "code",
+        }
+    }
+}
+
+/// One allowlisted field of a change payload (IDs, counts, flags, static codes; never content).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChangeField {
+    /// `key`
+    pub key: String,
+    /// `type`
+    pub r#type: ChangeValueType,
+    /// The value as text (a UUID, a decimal count, true/false or a code).
+    pub value: String,
+}
+
+/// `Change` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Change {
+    /// Position in the account's feed; gaps are allowed.
+    pub seq: i64,
+    /// Stable event ID; clients ignore duplicates.
+    pub event_id: String,
+    /// Kind code, e.g. message.created, message.flags, folder.deleted.
+    pub kind: String,
+    /// `entity_id`
+    pub entity_id: String,
+    /// `entity_revision`
+    pub entity_revision: i64,
+    /// `fields`
+    pub fields: Vec<ChangeField>,
+}
+
+/// `ChangePage` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChangePage {
+    /// `changes`
+    pub changes: Vec<Change>,
+    /// Cursor to continue from (also for WS /v1/live subscribe).
+    pub next_cursor: String,
+    /// `has_more`
+    pub has_more: bool,
+}
+
+/// Desired-state action: set_read and set_flagged take `value`; move takes `target_folder_id`; archive and trash take neither.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum MailActionKind {
+    /// `set_read`
+    #[serde(rename = "set_read")]
+    SetRead,
+    /// `set_flagged`
+    #[serde(rename = "set_flagged")]
+    SetFlagged,
+    /// `archive`
+    #[serde(rename = "archive")]
+    Archive,
+    /// `move`
+    #[serde(rename = "move")]
+    Move,
+    /// `trash`
+    #[serde(rename = "trash")]
+    Trash,
+}
+
+impl MailActionKind {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            MailActionKind::SetRead => "set_read",
+            MailActionKind::SetFlagged => "set_flagged",
+            MailActionKind::Archive => "archive",
+            MailActionKind::Move => "move",
+            MailActionKind::Trash => "trash",
+        }
+    }
+}
+
+/// `MailActionRequest` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MailActionRequest {
+    /// `account_id`
+    pub account_id: String,
+    /// `action`
+    pub action: MailActionKind,
+    /// 1–100 distinct message IDs of the account.
+    pub message_ids: Vec<String>,
+    /// Desired flag state for set_read / set_flagged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<bool>,
+    /// Destination folder for move.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_folder_id: Option<String>,
+}
+
+/// How the mailbox signs in: password or app_password send the credential with the request (vault, I-10); oauth2 starts the provider's OAuth flow instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum CredentialMethod {
+    /// `password`
+    #[serde(rename = "password")]
+    Password,
+    /// `app_password`
+    #[serde(rename = "app_password")]
+    AppPassword,
+    /// `oauth2`
+    #[serde(rename = "oauth2")]
+    Oauth2,
+}
+
+impl CredentialMethod {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            CredentialMethod::Password => "password",
+            CredentialMethod::AppPassword => "app_password",
+            CredentialMethod::Oauth2 => "oauth2",
+        }
+    }
+}
+
+/// `ConnectAccountRequest` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConnectAccountRequest {
+    /// Preset key (docs/architecture/providers.md#provider-presets), e.g. icloud, outlook_com, other.
+    pub provider_preset: String,
+    /// `protocol`
+    pub protocol: MailProtocol,
+    /// `kind`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<AccountKind>,
+    /// Login address; stored only field-encrypted with a keyed lookup hash, never returned.
+    pub email: String,
+    /// `auth_method`
+    pub auth_method: CredentialMethod,
+    /// Password or app password; required for those methods, refused for oauth2. Write-only: stored only in the encrypted vault, never returned, logged or echoed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret: Option<String>,
+}
+
+/// What the client does next; none = wait for the connection state, oauth_authorization = run OAuth.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ConnectNextStep {
+    /// `none`
+    #[serde(rename = "none")]
+    None,
+    /// `oauth_authorization`
+    #[serde(rename = "oauth_authorization")]
+    OauthAuthorization,
+}
+
+impl ConnectNextStep {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            ConnectNextStep::None => "none",
+            ConnectNextStep::OauthAuthorization => "oauth_authorization",
+        }
+    }
+}
+
+/// `ConnectedAccount` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConnectedAccount {
+    /// `account`
+    pub account: AccountSummary,
+    /// `next`
+    pub next: ConnectNextStep,
+}
+
+/// What the disconnect cascade removed (counts only).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AccountDisconnected {
+    /// `account_id`
+    pub account_id: String,
+    /// A vault credential existed and was deleted.
+    pub credential_deleted: bool,
+    /// Queued or running jobs and scheduled sends of the account that were cancelled.
+    pub jobs_cancelled: i64,
+    /// Agent grants that lost the account (revoked when it was their only account).
+    pub agent_grants_changed: i64,
+    /// Webhook endpoints that lost the account (disabled when it was their only account).
+    pub webhook_endpoints_changed: i64,
+}
+
+/// `HealthStatus` enumeration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum HealthStatus {
+    /// `ok`
+    #[serde(rename = "ok")]
+    Ok,
+}
+
+impl HealthStatus {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            HealthStatus::Ok => "ok",
+        }
+    }
+}
+
+/// One operation of the contract: `operationId`, method, path template, scope (`x-scope`) and whether it
+/// is public (`security: []`, no token).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OperationSpec {
+    /// `operationId`.
+    pub id: &'static str,
+    /// HTTP method.
+    pub method: &'static str,
+    /// Path template.
+    pub path: &'static str,
+    /// Scope named by `x-scope`.
+    pub scope: &'static str,
+    /// `true` when the operation needs no token.
+    pub public: bool,
+}
+
+/// An HTTP request to send with the caller's transport.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Request {
+    /// HTTP method.
+    pub method: &'static str,
+    /// Path below the backend base URL.
+    pub path: String,
+    /// Headers to send (name, value).
+    pub headers: Vec<(&'static str, String)>,
+    /// JSON request body (send with `Content-Type: application/json`), if the operation has one.
+    pub body: Option<String>,
+    /// Whether the bearer product token must be attached.
+    pub authenticated: bool,
+}
+
+/// Percent-encodes one path segment or query component (RFC 3986 unreserved characters stay).
+pub fn encode_component(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for b in value.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+fn query_string(params: &[(&'static str, String)]) -> String {
+    if params.is_empty() {
+        return String::new();
+    }
+    let parts: Vec<String> = params
+        .iter()
+        .map(|(k, v)| format!("{}={}", encode_component(k), encode_component(v)))
+        .collect();
+    format!("?{}", parts.join("&"))
+}
+
+impl Request {
+    /// Absolute URL below `base_url` (a trailing slash is ignored).
+    pub fn url(&self, base_url: &str) -> String {
+        format!("{}{}", base_url.trim_end_matches('/'), self.path)
+    }
+}
+
+/// A received HTTP response, borrowed from the caller's transport.
+#[derive(Debug, Clone, Copy)]
+pub struct Response<'a> {
+    /// HTTP status code.
+    pub status: u16,
+    /// Response headers (name, value); names compare case-insensitively.
+    pub headers: &'a [(String, String)],
+    /// Raw body bytes.
+    pub body: &'a [u8],
+}
+
+impl Response<'_> {
+    /// First header value with this name (case-insensitive).
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+}
+
+/// A failed API call.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ClientError {
+    /// The typed JSON error of the contract.
+    Api {
+        /// HTTP status code.
+        status: u16,
+        /// The error body.
+        error: ErrorBody,
+        /// Seconds from `Retry-After` (429).
+        retry_after: Option<u64>,
+    },
+    /// A response that does not match the contract.
+    Unexpected {
+        /// HTTP status code.
+        status: u16,
+        /// Why it did not match.
+        reason: String,
+    },
+}
+
+impl std::fmt::Display for ClientError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ClientError::Api { status, error, .. } => {
+                write!(f, "{status} {}: {}", error.code.as_str(), error.message)
+            }
+            ClientError::Unexpected { status, reason } => write!(f, "{status}: {reason}"),
+        }
+    }
+}
+
+impl std::error::Error for ClientError {}
+
+fn decode<T: DeserializeOwned>(response: &Response<'_>) -> Result<T, ClientError> {
+    let status = response.status;
+    if (200..300).contains(&status) {
+        return serde_json::from_slice(response.body).map_err(|e| ClientError::Unexpected {
+            status,
+            reason: format!("body does not match the contract: {e}"),
+        });
+    }
+    match serde_json::from_slice::<Error>(response.body) {
+        Ok(envelope) => Err(ClientError::Api {
+            status,
+            error: envelope.error,
+            retry_after: response
+                .header(headers::RETRY_AFTER)
+                .and_then(|v| v.trim().parse().ok()),
+        }),
+        Err(_) => Err(ClientError::Unexpected {
+            status,
+            reason: "error response is not the typed JSON error".to_string(),
+        }),
+    }
+}
+
+/// Every operation of the contract. The server route table must declare an authorization for each
+/// (cross-tenant harness, I-09); an operation without one fails the harness.
+pub const OPERATIONS: &[OperationSpec] = &[
+    OperationSpec {
+        id: "getHealth",
+        method: "GET",
+        path: "/health",
+        scope: "public",
+        public: true,
+    },
+    OperationSpec {
+        id: "getCapabilities",
+        method: "GET",
+        path: "/v1/capabilities",
+        scope: "public",
+        public: true,
+    },
+    OperationSpec {
+        id: "getMe",
+        method: "GET",
+        path: "/v1/me",
+        scope: "profile:read",
+        public: false,
+    },
+    OperationSpec {
+        id: "connectAccount",
+        method: "POST",
+        path: "/v1/accounts",
+        scope: "accounts:write",
+        public: false,
+    },
+    OperationSpec {
+        id: "disconnectAccount",
+        method: "DELETE",
+        path: "/v1/accounts/{account_id}",
+        scope: "accounts:manage",
+        public: false,
+    },
+    OperationSpec {
+        id: "getAccountSnapshot",
+        method: "GET",
+        path: "/v1/accounts/{account_id}/snapshot",
+        scope: "sync:read",
+        public: false,
+    },
+    OperationSpec {
+        id: "getAccountChanges",
+        method: "GET",
+        path: "/v1/accounts/{account_id}/changes",
+        scope: "sync:read",
+        public: false,
+    },
+    OperationSpec {
+        id: "createAction",
+        method: "POST",
+        path: "/v1/actions",
+        scope: "mail:modify",
+        public: false,
+    },
+    OperationSpec {
+        id: "getOperation",
+        method: "GET",
+        path: "/v1/operations/{operation_id}",
+        scope: "operation:read",
+        public: false,
+    },
+];
+
+/// Process liveness. `GET /health` · scope `public`.
+pub fn get_health_request(request_id: Option<&str>) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    Request {
+        method: "GET",
+        path: "/health".to_string(),
+        headers: hdrs,
+        body: None,
+        authenticated: false,
+    }
+}
+
+/// Decodes the response of [`get_health_request`].
+pub fn get_health_decode(response: &Response<'_>) -> Result<Health, ClientError> {
+    decode(response)
+}
+
+/// Capability and version handshake. `GET /v1/capabilities` · scope `public`.
+pub fn get_capabilities_request(request_id: Option<&str>) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    Request {
+        method: "GET",
+        path: "/v1/capabilities".to_string(),
+        headers: hdrs,
+        body: None,
+        authenticated: false,
+    }
+}
+
+/// Decodes the response of [`get_capabilities_request`].
+pub fn get_capabilities_decode(response: &Response<'_>) -> Result<Capabilities, ClientError> {
+    decode(response)
+}
+
+/// The signed-in user and their organizations. `GET /v1/me` · scope `profile:read`.
+pub fn get_me_request(request_id: Option<&str>, organization_id: Option<&str>) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "GET",
+        path: "/v1/me".to_string(),
+        headers: hdrs,
+        body: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`get_me_request`].
+pub fn get_me_decode(response: &Response<'_>) -> Result<Me, ClientError> {
+    decode(response)
+}
+
+/// Connect a mailbox account (credential to the vault, or OAuth start). `POST /v1/accounts` · scope `accounts:write`.
+pub fn connect_account_request(
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+    body: &ConnectAccountRequest,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "POST",
+        path: "/v1/accounts".to_string(),
+        headers: hdrs,
+        body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`connect_account_request`].
+pub fn connect_account_decode(response: &Response<'_>) -> Result<ConnectedAccount, ClientError> {
+    decode(response)
+}
+
+/// Disconnect a mailbox account and revoke everything tied to it (step-up). `DELETE /v1/accounts/{account_id}` · scope `accounts:manage`.
+pub fn disconnect_account_request(
+    account_id: &str,
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "DELETE",
+        path: format!("/v1/accounts/{}", encode_component(account_id)),
+        headers: hdrs,
+        body: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`disconnect_account_request`].
+pub fn disconnect_account_decode(
+    response: &Response<'_>,
+) -> Result<AccountDisconnected, ClientError> {
+    decode(response)
+}
+
+/// Initial or resync metadata of one mailbox account. `GET /v1/accounts/{account_id}/snapshot` · scope `sync:read`.
+pub fn get_account_snapshot_request(
+    account_id: &str,
+    page_token: Option<&str>,
+    limit: Option<i64>,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    let mut q: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = page_token {
+        q.push(("page_token", v.to_string()));
+    }
+    if let Some(v) = limit {
+        q.push(("limit", v.to_string()));
+    }
+    Request {
+        method: "GET",
+        path: format!(
+            "/v1/accounts/{}/snapshot{}",
+            encode_component(account_id),
+            query_string(&q)
+        ),
+        headers: hdrs,
+        body: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`get_account_snapshot_request`].
+pub fn get_account_snapshot_decode(response: &Response<'_>) -> Result<Snapshot, ClientError> {
+    decode(response)
+}
+
+/// Changes of one mailbox account after a cursor. `GET /v1/accounts/{account_id}/changes` · scope `sync:read`.
+pub fn get_account_changes_request(
+    account_id: &str,
+    cursor: &str,
+    limit: Option<i64>,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    let mut q: Vec<(&'static str, String)> = vec![("cursor", cursor.to_string())];
+    if let Some(v) = limit {
+        q.push(("limit", v.to_string()));
+    }
+    Request {
+        method: "GET",
+        path: format!(
+            "/v1/accounts/{}/changes{}",
+            encode_component(account_id),
+            query_string(&q)
+        ),
+        headers: hdrs,
+        body: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`get_account_changes_request`].
+pub fn get_account_changes_decode(response: &Response<'_>) -> Result<ChangePage, ClientError> {
+    decode(response)
+}
+
+/// Idempotent mailbox action (read, star, archive, move, trash). `POST /v1/actions` · scope `mail:modify`.
+pub fn create_action_request(
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+    body: &MailActionRequest,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "POST",
+        path: "/v1/actions".to_string(),
+        headers: hdrs,
+        body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`create_action_request`].
+pub fn create_action_decode(response: &Response<'_>) -> Result<Operation, ClientError> {
+    decode(response)
+}
+
+/// Status of an asynchronous mutation. `GET /v1/operations/{operation_id}` · scope `operation:read`.
+pub fn get_operation_request(
+    operation_id: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "GET",
+        path: format!("/v1/operations/{}", encode_component(operation_id)),
+        headers: hdrs,
+        body: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`get_operation_request`].
+pub fn get_operation_decode(response: &Response<'_>) -> Result<Operation, ClientError> {
+    decode(response)
+}

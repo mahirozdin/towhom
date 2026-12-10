@@ -1,0 +1,519 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! `provider-core`: The `ProviderAdapter` trait, typed provider errors and the capability model.
+//!
+//! Module boundary from blueprint §5.5 / §18.1 (docs/architecture/overview.md). Implemented in P5.12
+//! (blueprint §7.1, ADR-0006 "Canonical adapter contract", docs/architecture/providers.md):
+//!
+//! * [`ProviderAdapter`] — the one canonical contract every adapter implements (`provider-imap`,
+//!   `provider-jmap`, the [`fake`] provider): `capabilities`, `bootstrap`, `changes`, `fetch_message`,
+//!   `search`, `apply`, `save_draft` (P8.09), `submit`.
+//! * [`ProviderError`] — a typed error: one [`ProviderErrorKind`] of the §7.1 taxonomy (with its one
+//!   recovery policy) plus the provider's `Retry-After`. It never carries mail content, provider
+//!   messages or credentials.
+//! * The capability model is `domain::capability` (re-exported here); adapters report what an
+//!   account really supports and refuse a command whose capability is missing (`unsupported`).
+//! * [`fake`] — a deterministic in-memory provider with scripted failures, for tests and for
+//!   development without real mail (blueprint §15.2).
+//!
+//! Identity rules (ADR-0006): provider ids are opaque ([`ProviderKey`]); IMAP keys carry the ToWhom
+//! folder id from the account's folder map, owned by the sync layer. Provider cursors and page tokens
+//! are [`OpaqueCursor`]s: redacted in `Debug`, never shown to clients (I-03). Payloads are transient:
+//! the backend never persists a body or raw MIME (I-06), and [`MessagePayload`]'s `Debug` prints only
+//! the length.
+
+use std::fmt;
+use std::future::Future;
+use std::time::Duration;
+
+pub use domain::capability::{Capabilities, Capability};
+pub use domain::error::ProviderErrorKind;
+use domain::error::{DomainError, RecoveryPolicy};
+use domain::id::{FolderId, MailboxAccountId, OperationId, OrganizationId};
+use domain::mail::{MessageFlags, Timestamp};
+pub use domain::provider::{OpaqueCursor, ProviderKey, ProviderThreadId};
+
+pub mod fake;
+
+/// Adapter result.
+pub type Result<T> = std::result::Result<T, ProviderError>;
+
+/// A typed provider failure: the taxonomy kind and, for `rate_limited`, the provider's `Retry-After`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ProviderError {
+    kind: ProviderErrorKind,
+    retry_after: Option<Duration>,
+}
+
+impl ProviderError {
+    /// An error of `kind` without a retry hint.
+    pub fn new(kind: ProviderErrorKind) -> Self {
+        Self {
+            kind,
+            retry_after: None,
+        }
+    }
+
+    /// Attaches the provider's `Retry-After`.
+    pub fn with_retry_after(self, after: Duration) -> Self {
+        Self {
+            retry_after: Some(after),
+            ..self
+        }
+    }
+
+    /// The taxonomy kind.
+    pub fn kind(&self) -> ProviderErrorKind {
+        self.kind
+    }
+
+    /// The provider's `Retry-After`, when it sent one.
+    pub fn retry_after(&self) -> Option<Duration> {
+        self.retry_after
+    }
+
+    /// The one recovery policy of the kind (ADR-0006, `domain::error`).
+    pub fn recovery(&self) -> RecoveryPolicy {
+        self.kind.recovery()
+    }
+}
+
+impl fmt::Display for ProviderError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "provider error: {}", self.kind)
+    }
+}
+
+impl std::error::Error for ProviderError {}
+
+impl From<ProviderErrorKind> for ProviderError {
+    fn from(kind: ProviderErrorKind) -> Self {
+        Self::new(kind)
+    }
+}
+
+impl From<ProviderError> for DomainError {
+    fn from(e: ProviderError) -> Self {
+        Self::Provider(e.kind)
+    }
+}
+
+/// The mailbox account an adapter call is for, always bound to its organization (I-09): an account
+/// named under another organization does not exist for the caller.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct AccountRef {
+    organization: OrganizationId,
+    account: MailboxAccountId,
+}
+
+impl AccountRef {
+    /// An account of an organization.
+    pub fn new(organization: OrganizationId, account: MailboxAccountId) -> Self {
+        Self {
+            organization,
+            account,
+        }
+    }
+
+    /// The owning organization.
+    pub fn organization(&self) -> OrganizationId {
+        self.organization
+    }
+
+    /// The mailbox account.
+    pub fn account(&self) -> MailboxAccountId {
+        self.account
+    }
+}
+
+/// One provider message of one account. A key of another account is `not_found`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ProviderRef {
+    account: AccountRef,
+    key: ProviderKey,
+}
+
+impl ProviderRef {
+    /// A message reference.
+    pub fn new(account: AccountRef, key: ProviderKey) -> Self {
+        Self { account, key }
+    }
+
+    /// The account the call is for.
+    pub fn account(&self) -> &AccountRef {
+        &self.account
+    }
+
+    /// The provider key.
+    pub fn key(&self) -> &ProviderKey {
+        &self.key
+    }
+
+    /// `true` when the key belongs to the referenced account.
+    pub fn is_consistent(&self) -> bool {
+        self.key.account() == self.account.account
+    }
+}
+
+/// A provider draft to submit (the draft must exist at the provider before any send).
+pub type ProviderDraftRef = ProviderRef;
+
+/// Message metadata as the provider reports it. No body, snippet or attachment bytes (I-06).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct RemoteMessage {
+    /// Provider identity.
+    pub key: ProviderKey,
+    /// Provider thread id (Gmail `X-GM-THRID`, JMAP `threadId`) when the provider has one.
+    pub thread: Option<ProviderThreadId>,
+    /// Folders or labels holding the message.
+    pub locations: Vec<FolderId>,
+    /// Provider flags.
+    pub flags: MessageFlags,
+    /// Server receive time.
+    pub received_at: Timestamp,
+    /// RFC 822 size in octets.
+    pub size: u64,
+    /// Threading header values (blueprint §8.6); empty when the adapter did not read them.
+    pub headers: ThreadHeaders,
+}
+
+/// The header values the threader reads (blueprint §8.6, ADR-0006): `Message-ID`, `In-Reply-To`,
+/// `References` (ids without angle brackets) and the decoded subject. Transient input only: the sync
+/// store keeps tenant-keyed hashes of them, never the values (I-06), and `Debug` shows only counts.
+#[derive(Clone, Default, PartialEq, Eq, Hash)]
+pub struct ThreadHeaders {
+    /// `Message-ID` (not assumed unique).
+    pub message_id: Option<String>,
+    /// `In-Reply-To` ids.
+    pub in_reply_to: Vec<String>,
+    /// `References` ids, thread root first.
+    pub references: Vec<String>,
+    /// Decoded subject (used only through `domain::mail::normalize_subject`).
+    pub subject: Option<String>,
+}
+
+impl ThreadHeaders {
+    /// No header was read: the message can thread only by the provider's thread id.
+    pub fn is_empty(&self) -> bool {
+        self.message_id.is_none()
+            && self.in_reply_to.is_empty()
+            && self.references.is_empty()
+            && self.subject.is_none()
+    }
+}
+
+impl fmt::Debug for ThreadHeaders {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ThreadHeaders")
+            .field("message_id", &self.message_id.is_some())
+            .field("in_reply_to", &self.in_reply_to.len())
+            .field("references", &self.references.len())
+            .field("subject", &self.subject.is_some())
+            .finish()
+    }
+}
+
+/// One page of an initial (or controlled re-) snapshot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SnapshotPage {
+    /// Messages of this page.
+    pub messages: Vec<RemoteMessage>,
+    /// Token for the next page; `None` on the last page.
+    pub next_page: Option<OpaqueCursor>,
+    /// On the last page only: the delta cursor to continue with `changes`. It is taken before the
+    /// first page, so mail that arrives during the snapshot is replayed (duplicates are normal).
+    pub delta_cursor: Option<OpaqueCursor>,
+}
+
+/// One provider-side change.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum RemoteChange {
+    /// New message or changed metadata.
+    Upsert(RemoteMessage),
+    /// The key no longer exists (expunged, moved away, UID re-mapped).
+    Vanished(ProviderKey),
+}
+
+impl RemoteChange {
+    /// The key the change is about.
+    pub fn key(&self) -> &ProviderKey {
+        match self {
+            Self::Upsert(m) => &m.key,
+            Self::Vanished(k) => k,
+        }
+    }
+}
+
+/// One page of incremental changes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChangePage {
+    /// Changes in provider order.
+    pub changes: Vec<RemoteChange>,
+    /// Cursor after this page (committed atomically with the metadata, `.claude/rules/sync-send.md`).
+    pub cursor: OpaqueCursor,
+    /// More changes are waiting after `cursor`.
+    pub more: bool,
+}
+
+/// How much of a message to fetch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FetchFields {
+    /// The header block only.
+    Headers,
+    /// The whole raw message.
+    Full,
+}
+
+/// A fetched message: transient, never persisted by the backend (I-06). `Debug` shows only the size.
+#[derive(Clone, PartialEq, Eq)]
+pub struct MessagePayload {
+    key: ProviderKey,
+    flags: MessageFlags,
+    raw: Vec<u8>,
+}
+
+impl MessagePayload {
+    /// A payload.
+    pub fn new(key: ProviderKey, flags: MessageFlags, raw: Vec<u8>) -> Self {
+        Self { key, flags, raw }
+    }
+
+    /// The provider key.
+    pub fn key(&self) -> &ProviderKey {
+        &self.key
+    }
+
+    /// The flags at fetch time.
+    pub fn flags(&self) -> MessageFlags {
+        self.flags
+    }
+
+    /// The fetched bytes (header block or full message).
+    pub fn raw(&self) -> &[u8] {
+        &self.raw
+    }
+}
+
+impl fmt::Debug for MessagePayload {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MessagePayload")
+            .field("key", &self.key)
+            .field("flags", &self.flags)
+            .field("raw_len", &self.raw.len())
+            .finish()
+    }
+}
+
+/// A draft to persist at the provider (IMAP `APPEND` to Drafts, JMAP `Email/import` + `Email/set`): the RFC 5322
+/// message the user composed. Transient: the backend hands it to the adapter and keeps only the resulting
+/// provider key (I-06). `Debug` shows only the length.
+#[derive(Clone, PartialEq, Eq)]
+pub struct DraftMessage {
+    raw: Vec<u8>,
+}
+
+impl DraftMessage {
+    /// A draft from its raw RFC 5322 bytes.
+    pub fn new(raw: Vec<u8>) -> Self {
+        Self { raw }
+    }
+
+    /// The raw message.
+    pub fn raw(&self) -> &[u8] {
+        &self.raw
+    }
+}
+
+impl fmt::Debug for DraftMessage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DraftMessage")
+            .field("raw_len", &self.raw.len())
+            .finish()
+    }
+}
+
+/// A server-side search. `Debug` redacts the text (search terms are user content).
+#[derive(Clone, PartialEq, Eq)]
+pub struct ProviderQuery {
+    /// Free text.
+    pub text: String,
+    /// Restrict to one folder.
+    pub folder: Option<FolderId>,
+    /// Page size.
+    pub limit: u32,
+    /// Page token from a previous [`SearchPage`].
+    pub page: Option<OpaqueCursor>,
+}
+
+impl ProviderQuery {
+    /// A first-page query.
+    pub fn new(text: impl Into<String>, limit: u32) -> Self {
+        Self {
+            text: text.into(),
+            folder: None,
+            limit,
+            page: None,
+        }
+    }
+}
+
+impl fmt::Debug for ProviderQuery {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ProviderQuery")
+            .field("text", &"<redacted>")
+            .field("folder", &self.folder)
+            .field("limit", &self.limit)
+            .field("page", &self.page)
+            .finish()
+    }
+}
+
+/// A page of search hits.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SearchPage {
+    /// Matching keys in provider order.
+    pub hits: Vec<ProviderKey>,
+    /// Token for the next page.
+    pub next_page: Option<OpaqueCursor>,
+}
+
+/// A desired-state provider action (never a toggle: replaying it changes nothing).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ProviderAction {
+    /// Set `\Seen`.
+    SetSeen(bool),
+    /// Set `\Flagged`.
+    SetFlagged(bool),
+    /// Label membership (label-model accounts only).
+    SetLabel {
+        /// The label.
+        label: FolderId,
+        /// Desired membership.
+        present: bool,
+    },
+    /// Move to a folder.
+    Move {
+        /// Destination.
+        to: FolderId,
+    },
+    /// Archive with the account's archive semantics.
+    Archive,
+    /// Move to Trash.
+    Trash,
+}
+
+impl ProviderAction {
+    /// The capability the action needs.
+    pub fn required_capability(&self) -> Option<Capability> {
+        match self {
+            Self::SetLabel { .. } => Some(Capability::Labels),
+            Self::Archive => Some(Capability::Archive),
+            Self::SetSeen(_) | Self::SetFlagged(_) | Self::Move { .. } | Self::Trash => None,
+        }
+    }
+}
+
+/// An action on one message, carrying the operation's stable id.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ProviderCommand {
+    /// The operation (outbox entry) id.
+    pub operation: OperationId,
+    /// The target message.
+    pub target: ProviderRef,
+    /// Desired state.
+    pub action: ProviderAction,
+}
+
+impl ProviderCommand {
+    /// A command.
+    pub fn new(operation: OperationId, target: ProviderRef, action: ProviderAction) -> Self {
+        Self {
+            operation,
+            target,
+            action,
+        }
+    }
+}
+
+/// Result of [`ProviderAdapter::apply`].
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct CommandOutcome {
+    /// `false` when the message already was in the desired state (nothing changed).
+    pub applied: bool,
+    /// The message's new key when the provider re-keyed it (IMAP move: new folder and UID).
+    pub new_key: Option<ProviderKey>,
+}
+
+/// Result of [`ProviderAdapter::submit`]. `Accepted` is provider acceptance, never delivery.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SubmissionOutcome {
+    /// The provider accepted the submission now.
+    Accepted,
+    /// This operation key was already accepted; nothing was sent again.
+    AlreadyAccepted,
+}
+
+/// The canonical provider contract (blueprint §7.1, ADR-0006). Futures are `Send` so the worker can
+/// run adapters on a multi-threaded runtime. Every method refuses an account of another
+/// organization, an unknown account and a key of another account with `not_found`.
+pub trait ProviderAdapter {
+    /// What the account really supports.
+    fn capabilities(
+        &self,
+        account: &AccountRef,
+    ) -> impl Future<Output = Result<Capabilities>> + Send;
+
+    /// One page of a full snapshot; `page` is the previous page's `next_page`. Pages run newest
+    /// first (blueprint §8.2: the first page is the newest mail, so the inbox is usable before the
+    /// full history), and a page token keeps the snapshot's watermark.
+    fn bootstrap(
+        &self,
+        account: &AccountRef,
+        page: Option<OpaqueCursor>,
+    ) -> impl Future<Output = Result<SnapshotPage>> + Send;
+
+    /// Changes after `cursor`. A cursor the provider no longer honors is `cursor_invalid` (resync).
+    fn changes(
+        &self,
+        account: &AccountRef,
+        cursor: OpaqueCursor,
+    ) -> impl Future<Output = Result<ChangePage>> + Send;
+
+    /// Fetches a message for transient processing (never persisted, I-06).
+    fn fetch_message(
+        &self,
+        message: &ProviderRef,
+        fields: FetchFields,
+    ) -> impl Future<Output = Result<MessagePayload>> + Send;
+
+    /// Server-side search (`unsupported` without the capability).
+    fn search(
+        &self,
+        account: &AccountRef,
+        query: ProviderQuery,
+    ) -> impl Future<Output = Result<SearchPage>> + Send;
+
+    /// Applies a desired-state action.
+    fn apply(
+        &self,
+        command: &ProviderCommand,
+    ) -> impl Future<Output = Result<CommandOutcome>> + Send;
+
+    /// Persists `draft` in the account's Drafts (flags `\Draft` + `\Seen`) and returns its provider key; with
+    /// `replaces`, the earlier copy of the same draft is then removed (an edit replaces the provider draft, it
+    /// never adds a second one; an already-gone earlier copy is not an error). No Drafts folder is
+    /// `unsupported`.
+    fn save_draft(
+        &self,
+        account: &AccountRef,
+        draft: &DraftMessage,
+        replaces: Option<&ProviderKey>,
+    ) -> impl Future<Output = Result<ProviderKey>> + Send;
+
+    /// Submits a provider draft under the operation key `key`. The same key never sends twice; a
+    /// lost final reply is `ambiguous_submission` (reconcile, never resend).
+    fn submit(
+        &self,
+        draft: &ProviderDraftRef,
+        key: OperationId,
+    ) -> impl Future<Output = Result<SubmissionOutcome>> + Send;
+}

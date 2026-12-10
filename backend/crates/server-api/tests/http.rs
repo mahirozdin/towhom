@@ -1,0 +1,828 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! P5.13 acceptance: the REST transport and `WS /v1/live` over the shared service layer, against PostgreSQL.
+//!
+//! Expected behaviour comes from docs/api/rest.md, contracts/openapi.yaml and docs/architecture/sync.md:
+//!
+//! * **every** contract operation is served; public ones need no token, every other one answers 401 without a
+//!   valid bearer token and 404 to another tenant, a non-member, an ungranted member, an unknown or malformed
+//!   organization (cross-tenant negatives per endpoint, blueprint P1 exit gate). An operation added to the
+//!   contract without a case here fails;
+//! * errors are the typed JSON error with the request ID; the request ID is echoed or generated; 429 carries
+//!   `Retry-After`; same `Idempotency-Key` + other payload is 409; an invalid cursor is 410;
+//! * `WS /v1/live` authenticates before the upgrade (header or `towhom.bearer.<token>` subprotocol), answers a
+//!   subscribe with the snapshot cursor and sends `changed` after a committed change;
+//! * P8.04: `POST /v1/accounts` answers 201 without ever echoing the credential; `DELETE /v1/accounts/{id}` answers
+//!   `401 step_up_required` (typed, the session stays valid) for a stale authentication, 403 to a read-only
+//!   grantee, 200 with the cascade counts to a manager, then 404.
+//!
+//! Needs PostgreSQL: `TOWHOM_TEST_DATABASE_URL`, else a throwaway `postgres:18.6` container through Docker.
+
+use std::time::Duration;
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::{HeaderMap, Request};
+use futures_util::{SinkExt, StreamExt};
+use http_body_util::BodyExt;
+use server_api::generated::{self as wire, OPERATIONS};
+use server_api::http::{InstanceConfig, router};
+use service::harness::*;
+use service::{Limit, QuotaConfig, ServiceConfig};
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::{self, Message};
+use tower::ServiceExt;
+
+struct Reply {
+    status: u16,
+    headers: HeaderMap,
+    body: Vec<u8>,
+}
+
+impl Reply {
+    fn json(&self) -> serde_json::Value {
+        serde_json::from_slice(&self.body).unwrap_or_else(|_| {
+            panic!(
+                "not JSON ({}): {}",
+                self.status,
+                String::from_utf8_lossy(&self.body)
+            )
+        })
+    }
+
+    fn error_code(&self) -> String {
+        self.json()["error"]["code"]
+            .as_str()
+            .unwrap_or("")
+            .to_owned()
+    }
+
+    fn decode_as<T>(
+        &self,
+        f: fn(&wire::Response<'_>) -> Result<T, wire::ClientError>,
+    ) -> Result<T, wire::ClientError> {
+        let headers: Vec<(String, String)> = self
+            .headers
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_str().unwrap_or("").to_owned()))
+            .collect();
+        f(&wire::Response {
+            status: self.status,
+            headers: &headers,
+            body: &self.body,
+        })
+    }
+}
+
+async fn send(app: &Router, req: wire::Request, token: Option<&str>) -> Reply {
+    let mut b = Request::builder().method(req.method).uri(&req.path);
+    for (k, v) in &req.headers {
+        b = b.header(*k, v);
+    }
+    if let Some(t) = token {
+        b = b.header("authorization", format!("Bearer {t}"));
+    }
+    let body = match req.body {
+        Some(json) => {
+            b = b.header("content-type", "application/json");
+            Body::from(json)
+        }
+        None => Body::empty(),
+    };
+    let res = app
+        .clone()
+        .oneshot(b.body(body).expect("request"))
+        .await
+        .expect("infallible");
+    let status = res.status().as_u16();
+    let headers = res.headers().clone();
+    let body = res
+        .into_body()
+        .collect()
+        .await
+        .expect("body")
+        .to_bytes()
+        .to_vec();
+    Reply {
+        status,
+        headers,
+        body,
+    }
+}
+
+fn action(account: &str, messages: &[&str], value: bool) -> wire::MailActionRequest {
+    wire::MailActionRequest {
+        account_id: account.to_owned(),
+        action: wire::MailActionKind::SetRead,
+        message_ids: messages.iter().map(|m| (*m).to_owned()).collect(),
+        value: Some(value),
+        target_folder_id: None,
+    }
+}
+
+const APP_SECRET: &str = "app-secret-canary-0123";
+
+fn connect_body(email: &str) -> wire::ConnectAccountRequest {
+    wire::ConnectAccountRequest {
+        provider_preset: "icloud".to_owned(),
+        protocol: wire::MailProtocol::Imap,
+        kind: None,
+        email: email.to_owned(),
+        auth_method: wire::CredentialMethod::AppPassword,
+        secret: Some(APP_SECRET.to_owned()),
+    }
+}
+
+/// A request for operation `op_id` in organization `org` on account `account`, or `None` for an operation this
+/// test does not know (which fails the test: every contract operation needs a case).
+fn request_for(
+    op_id: &str,
+    org: Option<&str>,
+    account: &str,
+    cursor: &str,
+    op: &str,
+    key: &str,
+) -> Option<wire::Request> {
+    Some(match op_id {
+        "getHealth" => wire::get_health_request(None),
+        "getCapabilities" => wire::get_capabilities_request(None),
+        "getMe" => wire::get_me_request(None, org),
+        "getAccountSnapshot" => wire::get_account_snapshot_request(account, None, None, None, org),
+        "getAccountChanges" => wire::get_account_changes_request(account, cursor, None, None, org),
+        "createAction" => {
+            wire::create_action_request(key, None, org, &action(account, &[MSG_A[0]], true))
+        }
+        "getOperation" => wire::get_operation_request(op, None, org),
+        "connectAccount" => wire::connect_account_request(
+            key,
+            None,
+            org,
+            &connect_body(&format!("{key}@icloud.com")),
+        ),
+        // ACCT_A stays for the other operations: disconnect the owner's second account.
+        "disconnectAccount" => wire::disconnect_account_request(
+            if account == ACCT_A { ACCT_A2 } else { account },
+            key,
+            None,
+            org,
+        ),
+        _ => return None,
+    })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn every_operation_is_served_and_cross_tenant_safe() {
+    let f = ApiFixture::start().await.expect("fixture");
+    let app = router(f.service.clone(), InstanceConfig::default());
+    let owner = token(U_OWNER_A);
+
+    // Inputs the allowed calls need: a snapshot cursor and an operation of ACCT_A.
+    let snap = send(
+        &app,
+        wire::get_account_snapshot_request(ACCT_A, None, None, None, Some(ORG_A)),
+        Some(&owner),
+    )
+    .await;
+    assert_eq!(snap.status, 200, "{}", String::from_utf8_lossy(&snap.body));
+    let snapshot = snap
+        .decode_as(wire::get_account_snapshot_decode)
+        .expect("snapshot");
+    let created = send(
+        &app,
+        wire::create_action_request(
+            "seed-op",
+            None,
+            Some(ORG_A),
+            &action(ACCT_A, &[MSG_A[1]], true),
+        ),
+        Some(&owner),
+    )
+    .await;
+    assert_eq!(
+        created.status,
+        202,
+        "{}",
+        String::from_utf8_lossy(&created.body)
+    );
+    let op = created
+        .decode_as(wire::create_action_decode)
+        .expect("operation")
+        .operation_id;
+
+    // Denied principals: (user, organization header) — each must be 404 on every member endpoint.
+    let denied: &[(&str, Option<&str>)] = &[
+        (U_OWNER_B, Some(ORG_B)),        // another tenant, own organization
+        (U_OWNER_B, Some(ORG_A)),        // another tenant naming A
+        (U_OUTSIDER, Some(ORG_A)),       // no membership
+        (U_OWNER_A, Some(ORG_UNKNOWN)),  // unknown organization
+        (U_OWNER_A, Some("not-a-uuid")), // malformed organization
+        (U_PERSONAL, None),              // personal organization, A's resources
+    ];
+    for spec in OPERATIONS {
+        let allowed = request_for(
+            spec.id,
+            Some(ORG_A),
+            ACCT_A,
+            &snapshot.cursor,
+            &op,
+            &format!("ok-{}", spec.id),
+        )
+        .unwrap_or_else(|| panic!("operation {} has no case in this test: add one", spec.id));
+        assert_eq!(
+            (allowed.method, allowed.path.split('?').next().unwrap_or("")).0,
+            spec.method
+        );
+        if spec.public {
+            let r = send(&app, allowed, None).await;
+            assert_eq!(r.status, 200, "{} is public", spec.id);
+            continue;
+        }
+        // No token, a malformed token, an unknown token: 401 with the typed error.
+        for t in [None, Some("garbage"), Some("twa_unknown")] {
+            let r = send(
+                &app,
+                request_for(spec.id, Some(ORG_A), ACCT_A, &snapshot.cursor, &op, "k-401").unwrap(),
+                t,
+            )
+            .await;
+            assert_eq!(
+                (r.status, r.error_code().as_str()),
+                (401, "unauthorized"),
+                "{} token {t:?}",
+                spec.id
+            );
+        }
+        // The owner of A is allowed.
+        let r = send(&app, allowed, Some(&owner)).await;
+        assert!(
+            (200..300).contains(&r.status),
+            "{}: {} {}",
+            spec.id,
+            r.status,
+            String::from_utf8_lossy(&r.body)
+        );
+        // Everyone denied gets the same 404, whatever the reason.
+        for (user, org) in denied {
+            if spec.id == "getMe" && *user == U_PERSONAL {
+                continue; // the personal owner's own profile is theirs to read
+            }
+            if spec.id == "getMe" && *user == U_OWNER_B && *org == Some(ORG_B) {
+                continue; // own organization, own profile
+            }
+            if spec.id == "connectAccount"
+                && ((*user == U_PERSONAL && org.is_none())
+                    || (*user == U_OWNER_B && *org == Some(ORG_B)))
+            {
+                continue; // connecting into one's own organization is allowed
+            }
+            let r = send(
+                &app,
+                request_for(spec.id, *org, ACCT_A, &snapshot.cursor, &op, "k-404").unwrap(),
+                Some(&token(user)),
+            )
+            .await;
+            assert_eq!(
+                (r.status, r.error_code().as_str()),
+                (404, "not_found"),
+                "{} as {user} in {org:?}: {}",
+                spec.id,
+                String::from_utf8_lossy(&r.body)
+            );
+        }
+        // An ungranted member of A, and an ungranted account for the owner, are 404 on account endpoints.
+        // (A member may connect a mailbox of their own into the organization: covered by `accounts_over_http`.)
+        if spec.id != "getMe" && spec.id != "connectAccount" {
+            let r = send(
+                &app,
+                request_for(spec.id, Some(ORG_A), ACCT_A, &snapshot.cursor, &op, "k-ng").unwrap(),
+                Some(&token(U_NOGRANT_A)),
+            )
+            .await;
+            assert_eq!(
+                (r.status, r.error_code().as_str()),
+                (404, "not_found"),
+                "{} as ungranted member",
+                spec.id
+            );
+        }
+        if matches!(
+            spec.id,
+            "getAccountSnapshot" | "getAccountChanges" | "createAction"
+        ) {
+            for account in [ACCT_B, ACCT_P, ACCT_UNKNOWN, "not-a-uuid"] {
+                let r = send(
+                    &app,
+                    request_for(
+                        spec.id,
+                        Some(ORG_A),
+                        account,
+                        &snapshot.cursor,
+                        &op,
+                        "k-acct",
+                    )
+                    .unwrap(),
+                    Some(&owner),
+                )
+                .await;
+                let want = if account == "not-a-uuid" && spec.id == "createAction" {
+                    (400, "bad_request")
+                } else {
+                    (404, "not_found")
+                };
+                assert_eq!(
+                    (r.status, r.error_code().as_str()),
+                    want,
+                    "{} on {account}",
+                    spec.id
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn transport_conventions() {
+    let f = ApiFixture::start().await.expect("fixture");
+    let app = router(f.service.clone(), InstanceConfig::default());
+    let owner = token(U_OWNER_A);
+
+    // Request ID: echoed when valid, generated otherwise; named in error bodies.
+    let r = send(
+        &app,
+        wire::get_me_request(Some("req_abc.1"), Some(ORG_A)),
+        Some(&owner),
+    )
+    .await;
+    assert_eq!(r.headers["x-request-id"], "req_abc.1");
+    let me = r.decode_as(wire::get_me_decode).expect("me");
+    assert_eq!(
+        (me.user_id.as_str(), me.organization_id.as_str()),
+        (U_OWNER_A, ORG_A)
+    );
+    let r = send(
+        &app,
+        wire::get_me_request(Some("bad id!"), Some(ORG_UNKNOWN)),
+        Some(&owner),
+    )
+    .await;
+    let rid = r.headers["x-request-id"].to_str().unwrap().to_owned();
+    assert!(rid.starts_with("req_") && rid != "bad id!");
+    assert_eq!(r.json()["error"]["request_id"], rid.as_str());
+    assert_eq!(r.json()["error"]["retryable"], false);
+
+    // Health and capabilities (public, no tenant data).
+    let h = send(&app, wire::get_health_request(None), None)
+        .await
+        .decode_as(wire::get_health_decode)
+        .expect("health");
+    assert_eq!(h.provider, "fake");
+    let caps = send(&app, wire::get_capabilities_request(None), None)
+        .await
+        .decode_as(wire::get_capabilities_decode)
+        .expect("caps");
+    assert!(
+        !caps.instance.official,
+        "a self-hosted default is never official (I-12)"
+    );
+    assert_eq!(
+        (caps.api.current.as_str(), caps.api.supported.clone()),
+        (wire::API_VERSION, vec!["1.0".to_owned()])
+    );
+
+    // Idempotency over HTTP: replay → same operation (202), other payload → 409, no key → 400.
+    let body = action(ACCT_A, &[MSG_A[0]], true);
+    let first = send(
+        &app,
+        wire::create_action_request("http-1", None, Some(ORG_A), &body),
+        Some(&owner),
+    )
+    .await;
+    assert_eq!(first.status, 202);
+    let op1 = first.decode_as(wire::create_action_decode).expect("op");
+    assert_eq!(
+        (op1.status, op1.provider_confirmed),
+        (wire::OperationStatus::Accepted, false)
+    );
+    let again = send(
+        &app,
+        wire::create_action_request("http-1", Some("req_replay"), Some(ORG_A), &body),
+        Some(&owner),
+    )
+    .await;
+    let op2 = again.decode_as(wire::create_action_decode).expect("op");
+    assert_eq!(
+        (op2.operation_id.as_str(), op2.request_id.as_str()),
+        (op1.operation_id.as_str(), "req_replay")
+    );
+    let other = send(
+        &app,
+        wire::create_action_request(
+            "http-1",
+            None,
+            Some(ORG_A),
+            &action(ACCT_A, &[MSG_A[0]], false),
+        ),
+        Some(&owner),
+    )
+    .await;
+    assert_eq!(
+        (other.status, other.error_code().as_str()),
+        (409, "conflict")
+    );
+    let mut no_key = wire::create_action_request("x", None, Some(ORG_A), &body);
+    no_key
+        .headers
+        .retain(|(k, _)| *k != wire::headers::IDEMPOTENCY_KEY);
+    let r = send(&app, no_key, Some(&owner)).await;
+    assert_eq!((r.status, r.error_code().as_str()), (400, "bad_request"));
+    let mut broken = wire::create_action_request("http-2", None, Some(ORG_A), &body);
+    broken.body = Some("{\"account_id\":".to_owned());
+    let r = send(&app, broken, Some(&owner)).await;
+    assert_eq!((r.status, r.error_code().as_str()), (400, "bad_request"));
+    // A read-only grantee is 403 scope_required (the account is visible to them).
+    let r = send(
+        &app,
+        wire::create_action_request("http-3", None, Some(ORG_A), &body),
+        Some(&token(U_READER_A)),
+    )
+    .await;
+    assert_eq!((r.status, r.error_code().as_str()), (403, "scope_required"));
+    // The operation is readable.
+    let got = send(
+        &app,
+        wire::get_operation_request(&op1.operation_id, None, Some(ORG_A)),
+        Some(&owner),
+    )
+    .await;
+    assert_eq!(
+        got.decode_as(wire::get_operation_decode)
+            .expect("op")
+            .operation_id,
+        op1.operation_id
+    );
+
+    // Change feed: an altered cursor is 410, a missing cursor and a bad limit are 400.
+    let r = send(
+        &app,
+        wire::get_account_changes_request(ACCT_A, "AAAA", None, None, Some(ORG_A)),
+        Some(&owner),
+    )
+    .await;
+    assert_eq!((r.status, r.error_code().as_str()), (410, "cursor_expired"));
+    let mut req = wire::get_account_changes_request(ACCT_A, "x", None, None, Some(ORG_A));
+    req.path = format!("/v1/accounts/{ACCT_A}/changes");
+    assert_eq!(send(&app, req, Some(&owner)).await.status, 400);
+    let mut req = wire::get_account_snapshot_request(ACCT_A, None, None, None, Some(ORG_A));
+    req.path.push_str("?limit=abc");
+    assert_eq!(send(&app, req, Some(&owner)).await.status, 400);
+
+    // Snapshot pages over HTTP; metadata only.
+    let p1 = send(
+        &app,
+        wire::get_account_snapshot_request(ACCT_A, None, Some(2), None, Some(ORG_A)),
+        Some(&owner),
+    )
+    .await;
+    let page1 = p1
+        .decode_as(wire::get_account_snapshot_decode)
+        .expect("page");
+    let text = String::from_utf8_lossy(&p1.body).to_string();
+    for forbidden in ["subject", "email", "address", "body", "snippet"] {
+        assert!(
+            !text.contains(&format!("\"{forbidden}")),
+            "snapshot carries {forbidden}"
+        );
+    }
+    let p2 = send(
+        &app,
+        wire::get_account_snapshot_request(
+            ACCT_A,
+            page1.next_page_token.as_deref(),
+            Some(2),
+            None,
+            Some(ORG_A),
+        ),
+        Some(&owner),
+    )
+    .await
+    .decode_as(wire::get_account_snapshot_decode)
+    .expect("page 2");
+    assert_eq!(
+        (
+            page1.messages.len(),
+            p2.messages.len(),
+            p2.cursor == page1.cursor
+        ),
+        (2, 1, true)
+    );
+
+    // Unknown path: typed 404.
+    let mut req = wire::get_health_request(None);
+    req.path = "/v1/nothing-here".to_owned();
+    let r = send(&app, req, Some(&owner)).await;
+    assert_eq!((r.status, r.error_code().as_str()), (404, "not_found"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rate_limited_carries_retry_after() {
+    let f = ApiFixture::start_with(ServiceConfig {
+        quota: QuotaConfig {
+            user: Some(Limit {
+                requests: 1,
+                window_ms: 60_000,
+            }),
+            ..QuotaConfig::default()
+        },
+    })
+    .await
+    .expect("fixture");
+    let app = router(f.service.clone(), InstanceConfig::default());
+    let t = token(U_OWNER_A);
+    assert_eq!(
+        send(&app, wire::get_me_request(None, Some(ORG_A)), Some(&t))
+            .await
+            .status,
+        200
+    );
+    let r = send(&app, wire::get_me_request(None, Some(ORG_A)), Some(&t)).await;
+    assert_eq!((r.status, r.error_code().as_str()), (429, "rate_limited"));
+    assert_eq!(r.json()["error"]["retryable"], true);
+    match r.decode_as(wire::get_me_decode) {
+        Err(wire::ClientError::Api {
+            retry_after: Some(s),
+            ..
+        }) => assert!((1..=60).contains(&s)),
+        other => panic!("expected Retry-After, got {other:?}"),
+    }
+}
+
+type Ws =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn live_channel_over_websocket() {
+    let f = ApiFixture::start().await.expect("fixture");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let app = router(f.service.clone(), InstanceConfig::default());
+    tokio::spawn(server_api::http::serve(listener, app.clone()));
+    let svc = f.service.clone();
+    tokio::spawn(async move {
+        let _ = svc.run_live_listener().await;
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await; // LISTEN is registered
+
+    let owner = token(U_OWNER_A);
+    let snap = send(
+        &app,
+        wire::get_account_snapshot_request(ACCT_A, None, None, None, Some(ORG_A)),
+        Some(&owner),
+    )
+    .await
+    .decode_as(wire::get_account_snapshot_decode)
+    .expect("snapshot");
+
+    // Native client: Authorization header + X-Organization-Id.
+    let mut req = format!("ws://{addr}/v1/live")
+        .into_client_request()
+        .expect("request");
+    req.headers_mut()
+        .insert("authorization", format!("Bearer {owner}").parse().unwrap());
+    req.headers_mut()
+        .insert("x-organization-id", ORG_A.parse().unwrap());
+    let (mut ws, _) = tokio_tungstenite::connect_async(req)
+        .await
+        .expect("upgrade");
+    ws.send(Message::Text(
+        serde_json::json!({"type": "subscribe", "account_id": ACCT_A, "cursor": snap.cursor})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .expect("send");
+    assert_eq!(recv(&mut ws).await["type"], "subscribed");
+    f.append_change(ORG_A, ACCT_A, MSG_A[0]).await;
+    let frame = recv(&mut ws).await;
+    assert_eq!(
+        (frame["type"].as_str(), frame["account_id"].as_str()),
+        (Some("changed"), Some(ACCT_A))
+    );
+    // Another tenant's account in the same session: refused without revealing it.
+    ws.send(Message::Text(
+        serde_json::json!({"type": "subscribe", "account_id": ACCT_B, "cursor": snap.cursor})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .expect("send");
+    assert_eq!(recv(&mut ws).await["type"], "error");
+
+    // Browser client: bearer token as subprotocol, organization as query parameter; server picks towhom.v1.
+    let mut req = format!("ws://{addr}/v1/live?organization_id={ORG_A}")
+        .into_client_request()
+        .expect("request");
+    req.headers_mut().insert(
+        "sec-websocket-protocol",
+        format!("towhom.v1, towhom.bearer.{owner}").parse().unwrap(),
+    );
+    let (mut ws2, res) = tokio_tungstenite::connect_async(req)
+        .await
+        .expect("upgrade");
+    assert_eq!(res.headers()["sec-websocket-protocol"], "towhom.v1");
+    ws2.send(Message::Text(r#"{"type":"ping"}"#.into()))
+        .await
+        .expect("send");
+    assert_eq!(recv(&mut ws2).await["type"], "pong");
+
+    // Refused before the upgrade: no token 401, a non-member 404.
+    for (auth, want) in [(None, 401u16), (Some(token(U_OUTSIDER)), 404)] {
+        let mut req = format!("ws://{addr}/v1/live")
+            .into_client_request()
+            .expect("request");
+        req.headers_mut()
+            .insert("x-organization-id", ORG_A.parse().unwrap());
+        if let Some(t) = auth {
+            req.headers_mut()
+                .insert("authorization", format!("Bearer {t}").parse().unwrap());
+        }
+        match tokio_tungstenite::connect_async(req).await {
+            Err(tungstenite::Error::Http(res)) => assert_eq!(res.status().as_u16(), want),
+            other => panic!("expected HTTP {want}, got {:?}", other.map(|_| ())),
+        }
+    }
+}
+
+async fn recv(ws: &mut Ws) -> serde_json::Value {
+    loop {
+        let msg = tokio::time::timeout(Duration::from_secs(10), ws.next())
+            .await
+            .expect("frame within 10 s");
+        match msg {
+            Some(Ok(Message::Text(t))) => {
+                return serde_json::from_str(t.as_str()).expect("JSON frame");
+            }
+            Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn accounts_over_http() {
+    let f = ApiFixture::start().await.expect("fixture");
+    let app = router(f.service.clone(), InstanceConfig::default());
+    let owner = token(U_OWNER_A);
+
+    // Connect: 201, the credential is never echoed (not in the body, not in a header).
+    let r = send(
+        &app,
+        wire::connect_account_request(
+            "c-1",
+            Some("req-c1"),
+            Some(ORG_A),
+            &connect_body("new.box@icloud.com"),
+        ),
+        Some(&owner),
+    )
+    .await;
+    assert_eq!(r.status, 201, "{}", String::from_utf8_lossy(&r.body));
+    let raw = String::from_utf8_lossy(&r.body).into_owned();
+    assert!(
+        !raw.contains(APP_SECRET) && !raw.contains("new.box"),
+        "{raw}"
+    );
+    for (_, v) in r.headers.iter() {
+        assert!(!v.to_str().unwrap_or("").contains(APP_SECRET));
+    }
+    let connected = r.decode_as(wire::connect_account_decode).expect("decode");
+    assert_eq!(connected.next, wire::ConnectNextStep::None);
+    assert_eq!(
+        connected.account.connection_state,
+        wire::ConnectionState::Pending
+    );
+    assert_eq!(connected.account.provider_preset, "icloud");
+    // OAuth start.
+    let mut oauth = connect_body("x@outlook.com");
+    oauth.provider_preset = "outlook_com".to_owned();
+    oauth.auth_method = wire::CredentialMethod::Oauth2;
+    oauth.secret = None;
+    let r = send(
+        &app,
+        wire::connect_account_request("c-2", None, Some(ORG_A), &oauth),
+        Some(&owner),
+    )
+    .await;
+    assert_eq!(r.status, 201);
+    let o = r.decode_as(wire::connect_account_decode).expect("decode");
+    assert_eq!(o.next, wire::ConnectNextStep::OauthAuthorization);
+    assert_eq!(
+        o.account.connection_state,
+        wire::ConnectionState::AuthRequired
+    );
+    // A refused credential method, a duplicate address, a missing key, no token.
+    let mut wrong = connect_body("y@outlook.com");
+    wrong.provider_preset = "outlook_com".to_owned();
+    let r = send(
+        &app,
+        wire::connect_account_request("c-3", None, Some(ORG_A), &wrong),
+        Some(&owner),
+    )
+    .await;
+    assert_eq!((r.status, r.error_code().as_str()), (400, "bad_request"));
+    assert!(!String::from_utf8_lossy(&r.body).contains(APP_SECRET));
+    let r = send(
+        &app,
+        wire::connect_account_request(
+            "c-4",
+            None,
+            Some(ORG_A),
+            &connect_body("NEW.BOX@icloud.com"),
+        ),
+        Some(&owner),
+    )
+    .await;
+    assert_eq!((r.status, r.error_code().as_str()), (409, "conflict"));
+    let mut nokey =
+        wire::connect_account_request("c-5", None, Some(ORG_A), &connect_body("z@icloud.com"));
+    nokey
+        .headers
+        .retain(|(k, _)| *k != wire::headers::IDEMPOTENCY_KEY);
+    let r = send(&app, nokey, Some(&owner)).await;
+    assert_eq!((r.status, r.error_code().as_str()), (400, "bad_request"));
+    let r = send(
+        &app,
+        wire::connect_account_request("c-6", None, Some(ORG_A), &connect_body("w@icloud.com")),
+        None,
+    )
+    .await;
+    assert_eq!((r.status, r.error_code().as_str()), (401, "unauthorized"));
+
+    // Disconnect: read-only grantee 403; stale authentication 401 step_up_required (typed); then 200 and 404.
+    let r = send(
+        &app,
+        wire::disconnect_account_request(ACCT_A, "d-1", None, Some(ORG_A)),
+        Some(&token(U_READER_A)),
+    )
+    .await;
+    assert_eq!((r.status, r.error_code().as_str()), (403, "scope_required"));
+    f.set_authenticated_ago(U_OWNER_A, 3600).await;
+    let r = send(
+        &app,
+        wire::disconnect_account_request(ACCT_A, "d-1", Some("req-stale"), Some(ORG_A)),
+        Some(&owner),
+    )
+    .await;
+    assert_eq!(
+        (r.status, r.error_code().as_str()),
+        (401, "step_up_required"),
+        "{}",
+        String::from_utf8_lossy(&r.body)
+    );
+    assert_eq!(r.json()["error"]["request_id"], "req-stale");
+    // The session is still valid for everything else.
+    let r = send(&app, wire::get_me_request(None, Some(ORG_A)), Some(&owner)).await;
+    assert_eq!(r.status, 200);
+    f.set_authenticated_ago(U_OWNER_A, 0).await;
+    let r = send(
+        &app,
+        wire::disconnect_account_request(ACCT_A, "d-2", None, Some(ORG_A)),
+        Some(&owner),
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    let d = r
+        .decode_as(wire::disconnect_account_decode)
+        .expect("decode");
+    assert_eq!(d.account_id, ACCT_A);
+    let r = send(
+        &app,
+        wire::disconnect_account_request(ACCT_A, "d-3", None, Some(ORG_A)),
+        Some(&owner),
+    )
+    .await;
+    assert_eq!((r.status, r.error_code().as_str()), (404, "not_found"));
+    let r = send(
+        &app,
+        wire::get_account_snapshot_request(ACCT_A, None, None, None, Some(ORG_A)),
+        Some(&owner),
+    )
+    .await;
+    assert_eq!((r.status, r.error_code().as_str()), (404, "not_found"));
+    // The connected account can be disconnected by its connector.
+    let r = send(
+        &app,
+        wire::disconnect_account_request(&connected.account.account_id, "d-4", None, Some(ORG_A)),
+        Some(&owner),
+    )
+    .await;
+    assert_eq!(r.status, 200);
+    assert!(
+        r.decode_as(wire::disconnect_account_decode)
+            .expect("decode")
+            .credential_deleted
+    );
+    // Neither the credential nor the address reached the database in plaintext.
+    let hits = f.canary_hits(&[APP_SECRET, "new.box@icloud.com"]).await;
+    assert!(hits.is_empty(), "{hits:?}");
+}

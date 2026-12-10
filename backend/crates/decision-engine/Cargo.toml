@@ -1,0 +1,39 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+[package]
+name = "decision-engine"
+description = "ToWhom backend: Decision-model state serialization, task registry, model client, calibration and versioning"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Deterministic preprocessing (P9.01): canonical MIME, HTML pass, segmentation and language tag.
+mime = { path = "../mime" }
+# Top-level header block only, for the bulk/automation header facts `mime::Headers` does not carry.
+mail-parser = "1.0.2"
+serde = { version = "1.0", features = ["derive"] }
+# `float_roundtrip`: committed evaluation records (P9.07) read back bit-exact.
+serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
+# Model artifact pins (P9.02): SHA-256 of every loaded file; already in the graph through auth/storage.
+sha2 = { version = "0.11.3", default-features = false }
+
+# Versioned classification commit (P9.04): typed IDs and the conditional write inside a tenant transaction.
+domain = { path = "../domain" }
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "postgres"] }
+
+[dev-dependencies]
+# Commit tests against PostgreSQL (throwaway container or TOWHOM_TEST_DATABASE_URL) through the app role.
+storage = { path = "../storage", features = ["harness"] }
+tenancy = { path = "../tenancy" }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "time"] }
+
+# E11 egress spy (P9.06): the child test process installs a seccomp filter (safe builder; the workspace forbids
+# `unsafe`) that kills it on any network syscall; libc gives the syscall numbers.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+libc = "0.2.191"
+seccompiler = "0.5.0"
+
+[lints]
+workspace = true
