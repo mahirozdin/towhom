@@ -209,3 +209,8 @@ Invariants behind specific rows: UX-10 never mutates the provider (I-07, [ADR-00
 - Screener: allow/deny is a per-user sender decision stored as a user override ([user overrides](../architecture/decision-engine.md)); it never deletes mail and never changes provider folders (I-07, [ADR-0019](../adr/0019-virtual-boxes-never-mutate-provider.md)).
 
 <sub>Blueprint §3.4</sub>
+
+## Known gaps (P11 phase review)
+
+- Automatic mark-read on open (`MailWorkspace.tsx:269`, P11.12): the quiet `act(set_read, [open], quiet=true)` still runs `startTransition(() => setSelected(new Set()))`, so ticking 3 rows and then opening a fourth unread row clears the selection and hides the ActionBar. A quiet automatic action must not touch user-owned state; regression test required.
+- Search coverage (`apps/client/src/store/search.ts:167`, P11.13): a has-attachment-only or unread-only search has no text term, so `mailboxComplete` returns true for a live mailbox whose envelopes have not arrived (`indexed = 0`, `has_attachments` NULL); the UI reports a complete empty result and no server completion runs. The has-attachment filter needs `indexed === messages` like the text filters.
