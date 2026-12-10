@@ -14,7 +14,7 @@
 // then what the server-side provider search added, under a coverage indicator (mailSearch.ts, MailSearch.tsx).
 // P11.09 (`health`): the connection / sync health line over the list, with details, pending operations, storage and
 // the per-mailbox offline scope (SyncHealth.tsx).
-import { startTransition, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { memo, startTransition, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useT } from '../../i18n/I18nProvider';
 import type { InboxCounts, MailboxAccount } from '../../store/importance';
 import type { StoredMessage } from '../../store/localStore';
@@ -87,6 +87,13 @@ function withOptimistic(state: PagerState, layer: ReadonlyMap<string, Optimistic
   });
   return { ...state, items };
 }
+
+// An action's urgent update (the optimistic layer: rows leave, flags flip) must stay within the ≤ 50 ms feedback
+// budget, so the panes it does not change skip that render: the mailbox tree, the mark-read setting and the open
+// message's reader re-render only when their own props change (their callbacks are stable).
+const Tree = memo(MailboxTree);
+const MarkRead = memo(MarkReadSetting);
+const Reader = memo(MessageReader);
 
 const NO_COUNTS: InboxCounts = { importantUnread: 0, review: 0 };
 const IMPORTANT: MailboxSelection = { kind: 'view', view: 'important' };
@@ -200,17 +207,18 @@ export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width:
     else if (stage === 'reader') readerHeading.current?.focus();
     else treePane.current?.querySelector<HTMLElement>('.tree-item[aria-current="page"]')?.focus();
   }, [stage, layout, navigated]);
-  const go = (next: PaneStage) => {
+  // only state setters inside: stable, so the memoized panes keep their props across an action
+  const go = useCallback((next: PaneStage) => {
     setNavigated(true);
     setStage(next);
-  };
+  }, []);
 
   const labels = useMemo(() => mailboxLabels(accounts ?? [], t), [accounts, t]);
   const tree = useMemo(() => buildMailboxTree(accounts ?? [], folders, counts, labels), [accounts, folders, counts, labels]);
   const panes = visiblePanes(layout, stage, layout === 'three' ? !collapsed : drawer);
   const sendFrom = (current.kind === 'folder' ? current.accountId : active) ?? accounts?.[0]?.accountId ?? null;
 
-  const select = (s: MailboxSelection) => {
+  const select = useCallback((s: MailboxSelection) => {
     setSelection(s);
     setSelected(new Set());
     setOpen(null);
@@ -218,7 +226,32 @@ export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width:
     setComposing(false);
     setDrawer(false);
     go('list');
-  };
+  }, [go]);
+  const changeMarkRead = useCallback((v: MarkReadPreference) => {
+    setMarkRead(v);
+    void store.call('setSetting', MARK_READ_SETTING, v).catch(() => undefined);
+  }, [store]);
+  // the list rows are memoized (InboxRow.tsx): their callbacks change only when what they render changes
+  const openMessage = useCallback((m: StoredMessage) => {
+    setOpen(m);
+    setComposing(false);
+    go('reader');
+  }, [go]);
+  const accountLabel = useCallback((id: string) => labels.get(id) ?? '', [labels]);
+  const fromServer = useCallback((m: StoredMessage) => (found?.server.some((s) => s.messageId === m.messageId) ? t('mail.search.fromServer') : null), [found, t]);
+  const toggleSelected = useCallback((m: StoredMessage) => setSelected((prev) => {
+    const next = new Set(prev);
+    if (next.has(m.messageId)) next.delete(m.messageId);
+    else next.add(m.messageId);
+    return next;
+  }), []);
+  const whyView = current.kind === 'view' ? current.view : null;
+  const whyButton = useCallback((m: StoredMessage) => (
+    <button type="button" className="inbox-why" data-action="why" data-message-id={m.messageId}
+      aria-expanded={why?.messageId === m.messageId} onClick={() => setWhy(why?.messageId === m.messageId ? null : m)}>
+      {whyView === 'important' ? t('mail.why.open') : t('mail.why.openReview')}
+    </button>
+  ), [why, whyView, t]);
   const archive = onArchive && open ? () => {
     const m = open;
     setOpen(null);
@@ -329,11 +362,8 @@ export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width:
       data-search={searching ? 'active' : 'off'}>
       {panes.sidebar ? (
         <aside className="workspace-pane workspace-sidebar" ref={treePane}>
-          <MailboxTree tree={tree} selected={current} onSelect={select} />
-          {actions ? <MarkReadSetting value={markRead} onChange={(v) => {
-            setMarkRead(v);
-            void store.call('setSetting', MARK_READ_SETTING, v).catch(() => undefined);
-          }} /> : null}
+          <Tree tree={tree} selected={current} onSelect={select} />
+          {actions ? <MarkRead value={markRead} onChange={changeMarkRead} /> : null}
         </aside>
       ) : null}
       {panes.list ? (
@@ -396,36 +426,13 @@ export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width:
           ) : null}
           {why && explains && !searching && current.kind === 'view' ? <WhyImportant message={why} view={current.view} onClose={() => setWhy(null)} /> : null}
           <InboxList state={state} selectedId={open?.messageId ?? null} onLoadMore={loadMore}
-            onOpen={(m) => {
-              setOpen(m);
-              setComposing(false);
-              go('reader');
-            }}
-            {...((searching || (current.kind === 'view' && active === null)) && (accounts?.length ?? 0) > 1 ? { accountLabel: (id: string) => labels.get(id) ?? '' } : {})}
+            onOpen={openMessage}
+            {...((searching || (current.kind === 'view' && active === null)) && (accounts?.length ?? 0) > 1 ? { accountLabel } : {})}
             showImportance={!searching && current.kind === 'view' && current.view !== 'important'}
-            {...(searching && found && found.server.length > 0 ? {
-              rowBadge: (m: StoredMessage) => (found.server.some((s) => s.messageId === m.messageId) ? t('mail.search.fromServer') : null),
-            } : {})}
-            {...(actions ? {
-              selection: {
-                selected,
-                onToggle: (m: StoredMessage) => setSelected((prev) => {
-                  const next = new Set(prev);
-                  if (next.has(m.messageId)) next.delete(m.messageId);
-                  else next.add(m.messageId);
-                  return next;
-                }),
-              },
-            } : {})}
+            {...(searching && found && found.server.length > 0 ? { rowBadge: fromServer } : {})}
+            {...(actions ? { selection: { selected, onToggle: toggleSelected } } : {})}
             emptyText={emptyText}
-            {...(explains && !searching && current.kind === 'view' ? {
-              rowAside: (m: StoredMessage) => (
-                <button type="button" className="inbox-why" data-action="why" data-message-id={m.messageId}
-                  aria-expanded={why?.messageId === m.messageId} onClick={() => setWhy(why?.messageId === m.messageId ? null : m)}>
-                  {current.view === 'important' ? t('mail.why.open') : t('mail.why.openReview')}
-                </button>
-              ),
-            } : {})} />
+            {...(explains && !searching && current.kind === 'view' ? { rowAside: whyButton } : {})} />
         </section>
       ) : null}
       {panes.reader ? (
@@ -441,7 +448,7 @@ export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width:
           ) : open ? (
             <>
               {actions ? <ActionBar targets={[open]} folders={folders} onAction={(r) => act(r, [open])} /> : null}
-              <MessageReader key={open.messageId} message={open} store={store} bodySource={bodySource}
+              <Reader key={open.messageId} message={open} store={store} bodySource={bodySource}
                 {...(attachmentFiles ? { attachmentFiles } : {})} {...(archive && !actions ? { onArchive: archive } : {})} />
             </>
           ) : (

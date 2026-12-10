@@ -4,13 +4,16 @@
 // P11.01: the Unified Inbox adds the mailbox of each row, its importance state and a per-row control beside the row
 // button ("Why important?"); the plain per-account list passes none of them.
 // P11.06: an optional selection checkbox per row and a "Starred" marker on flagged rows.
-import { type ReactNode, type UIEvent, useEffect, useState } from 'react';
+import { type ReactNode, type UIEvent, memo, useEffect, useState } from 'react';
 import { useT } from '../../i18n/I18nProvider';
 import type { StoredMessage } from '../../store/localStore';
 import type { PagerState } from '../../store/mailbox';
+import { InboxRowView, ROW_HEIGHT } from './InboxRow';
 import { shouldLoadMore, visibleRange } from './virtualList';
 
-export const ROW_HEIGHT = 64;
+export { ROW_HEIGHT };
+/** A row renders again only when its own props change: pass stable callbacks (an action then re-renders its rows only). */
+const Row = memo(InboxRowView);
 
 export interface InboxListProps {
   state: PagerState;
@@ -55,36 +58,12 @@ export function InboxList({
     <div className="inbox" data-inbox={state.loading ? 'loading' : 'ready'} aria-busy={state.loading} onScroll={onScroll}
       style={{ overflowY: 'auto', height: '100%' }}>
       <ul aria-label={t('mail.inbox.label')} style={{ position: 'relative', height: range.total, margin: 0, padding: 0, listStyle: 'none' }}>
-        {state.items.slice(range.start, range.end).map((m, i) => {
-          const index = range.start + i;
-          const sender = m.envelope?.sender || t('mail.message.noSender');
-          const subject = m.envelope?.subject || t('mail.message.noSubject');
-          const badge = rowBadge ? rowBadge(m) : null;
-          return (
-            <li key={m.messageId} aria-setsize={state.hasMore ? -1 : state.items.length} aria-posinset={index + 1}
-              style={{ position: 'absolute', top: index * ROW_HEIGHT, height: ROW_HEIGHT, left: 0, right: 0, display: 'flex', alignItems: 'center' }}>
-              {selection ? (
-                <input type="checkbox" className="inbox-select" data-select={m.messageId} checked={selection.selected.has(m.messageId)}
-                  aria-label={t('mail.actions.select', { subject })} onChange={() => selection.onToggle(m)} />
-              ) : null}
-              <button type="button" className="inbox-row" style={{ flex: '1 1 auto', minWidth: 0 }} data-message-id={m.messageId} data-unread={!m.flags.seen}
-                data-pending={m.pending} data-flagged={m.flags.flagged} data-account={m.accountId} data-importance={m.importance.decision}
-                aria-current={m.messageId === selectedId} onClick={() => onOpen(m)}>
-                {accountLabel ? <span className="inbox-account">{accountLabel(m.accountId)}</span> : null}
-                {badge ? <span className="inbox-source" data-source="server">{badge}</span> : null}
-                <span className="inbox-sender">{sender}</span>
-                <span className="inbox-subject">{subject}</span>
-                {m.envelope?.snippet ? <span className="inbox-snippet">{m.envelope.snippet}</span> : null}
-                {m.flags.flagged ? <span className="inbox-star">{t('mail.message.starred')}</span> : null}
-                {m.pending ? <span className="inbox-pending">{t('mail.message.pending')}</span> : null}
-                {showImportance && (m.importance.decision === 'needs_review' || m.importance.decision === 'pending') ? (
-                  <span className="inbox-importance">{t(`mail.importance.${m.importance.decision}`)}</span>
-                ) : null}
-              </button>
-              {rowAside ? rowAside(m) : null}
-            </li>
-          );
-        })}
+        {state.items.slice(range.start, range.end).map((m, i) => (
+          <Row key={m.messageId} message={m} index={range.start + i} setSize={state.hasMore ? -1 : state.items.length}
+            current={m.messageId === selectedId} onOpen={onOpen} showImportance={showImportance}
+            {...(selection ? { checked: selection.selected.has(m.messageId), onToggle: selection.onToggle } : {})}
+            {...(accountLabel ? { accountLabel } : {})} {...(rowAside ? { rowAside } : {})} {...(rowBadge ? { rowBadge } : {})} />
+        ))}
       </ul>
       {state.loading ? <p role="status">{t('mail.inbox.loading')}</p> : null}
       {state.error ? <p role="alert">{t('mail.inbox.error')}</p> : null}
