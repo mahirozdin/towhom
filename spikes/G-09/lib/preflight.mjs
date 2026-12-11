@@ -21,7 +21,7 @@ export function preflightCapacitor(cfg) {
   if (cfg.webContentsDebuggingEnabled === true || plats.some((p) => p.webContentsDebuggingEnabled === true)) {
     out.push(f('cap-webview-debuggable', 'blocker', 'webContentsDebuggingEnabled is true: a release WebView must not be inspectable'));
   }
-  if (cfg.loggingBehavior === 'debug') {
+  if (cfg.loggingBehavior === 'debug' || plats.some((p) => p.loggingBehavior === 'debug')) {
     out.push(f('cap-debug-logging', 'blocker', 'loggingBehavior "debug" logs bridge traffic in release builds; use "production" or "none"'));
   }
   const server = cfg.server || {};

@@ -42,6 +42,8 @@ in a plan or on the CLI output, preflight rules, SHA-256 vectors and tamper dete
 `node spikes/G-09/scripts/sign.mjs all --dry-run` on the G-01 app: five unsigned plans; preflight **2 blockers**
 (`webContentsDebuggingEnabled: true`, `loggingBehavior: "debug"` — the spike's debug configuration) and one
 warning (placeholder app id); Electron hardening passes. The release Capacitor config must clear both (P16.09).
+Debug logging and a debuggable WebView are checked at the top level and per platform (`android`, `ios`); a
+per-platform `loggingBehavior: "debug"` is the same blocker (P3.09).
 
 **NOT RUN:** executing a package step. The G-01 spike does not depend on electron-builder and has no generated
 `ios/`/`android/` release projects; the first real runs are P3.04 on the Mac mini and the Windows machine with M07–M09.

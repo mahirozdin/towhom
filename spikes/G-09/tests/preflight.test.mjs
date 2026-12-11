@@ -29,6 +29,13 @@ test('Capacitor blockers: debuggable WebView, debug logging, remote server URL, 
   assert.deepEqual(ids(preflightCapacitor({ ...clean, webDir: undefined })), ['cap-no-bundle']);
 });
 
+test('per-platform loggingBehavior "debug" (android or ios) is a blocker like top-level', () => {
+  assert.deepEqual(ids(preflightCapacitor({ ...clean, android: { loggingBehavior: 'debug' } })), ['cap-debug-logging']);
+  assert.deepEqual(ids(preflightCapacitor({ ...clean, ios: { loggingBehavior: 'debug' } })), ['cap-debug-logging']);
+  assert.deepEqual(ids(preflightCapacitor({ ...clean, loggingBehavior: 'debug', ios: { loggingBehavior: 'debug' } })), ['cap-debug-logging'], 'reported once');
+  assert.deepEqual(ids(preflightCapacitor({ ...clean, android: { loggingBehavior: 'production' }, ios: { loggingBehavior: 'none' } })), []);
+});
+
 test('a spike app id is a warning, not a blocker', () => {
   const f = preflightCapacitor({ ...clean, appId: 'app.towhom.spike.g01' });
   assert.deepEqual(ids(f), []);

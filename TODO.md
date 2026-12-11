@@ -16,7 +16,7 @@
 | P0 | IN_PROGRESS | Project system | P0.07 (⏸M01), P0.08 (⏸M02) |
 | P1 | DONE | Feasibility: client | — |
 | P2 | BLOCKED | Feasibility: backend, model, push | P2.08 (⏸M15), P2.10 (⏸M07,M08) |
-| P3 | BLOCKED | Feasibility: external gates, exit | P3.01 (⏸M05), P3.04 (⏸M07,M08,M09), P3.07 (⏸M04), P3.09 |
+| P3 | BLOCKED | Feasibility: external gates, exit | P3.01 (⏸M05), P3.04 (⏸M07,M08,M09), P3.07 (⏸M04) |
 | P4 | IN_PROGRESS | Foundation: monorepo, gates | P4.13 |
 | P5 | IN_PROGRESS | Foundation: backend core | P5.16, P5.17 |
 | P6 | IN_PROGRESS | Foundation: client core | P6.11, P6.12 |
@@ -140,7 +140,7 @@ P7–P9 use the chosen crates, model, runtime.
 - [x] **P3.06 — G-10 contributor agreement options.** CLA vs DCO vs none under AGPL-3.0-only; consequences for separate commercial licensing; recommendation in ADR-0014 for M04.
 - [ ] ⏸M04 **P3.07 — G-10 apply contributor agreement.** `CLA.md` or DCO check, CONTRIBUTING update, G-10 verdict in ADR-0014.
 - [x] **P3.08 — Feasibility exit.** All G-01…G-10 ADRs carry pass, fail + fallback or "pending M.."; gate table in `docs/reference/implementation-plan.md` updated.
-- [ ] **P3.09 — Preflight per-platform loggingBehavior.** `spikes/G-09/lib/preflight.mjs:23` reads only top-level `loggingBehavior`; `{"android": {"loggingBehavior": "debug"}}` (or under `ios`) gives no cap-debug-logging blocker, so sign.mjs exit 6 is skipped and a release build ships debug bridge logging. Check per platform like `webContentsDebuggingEnabled` and `allowMixedContent`; add a regression test first. Kaynak: P3 faz review.
+- [x] **P3.09 — Preflight per-platform loggingBehavior.** `spikes/G-09/lib/preflight.mjs:23` reads only top-level `loggingBehavior`; `{"android": {"loggingBehavior": "debug"}}` (or under `ios`) gives no cap-debug-logging blocker, so sign.mjs exit 6 is skipped and a release build ships debug bridge logging. Check per platform like `webContentsDebuggingEnabled` and `allowMixedContent`; add a regression test first. Kaynak: P3 faz review.
 
 ### Kabul kriterleri
 - Blueprint P0 exit gate: ADRs with pass/fail evidence, no hidden blocker; each fallback is an ADR decision.
