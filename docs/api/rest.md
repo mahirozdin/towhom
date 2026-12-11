@@ -137,6 +137,8 @@ Error shape:
 {"error": {"code": "rate_limited", "message": "Try again later", "retryable": true, "request_id": "req_123"}}
 ```
 
+Error codes are additive: a client that meets a code it does not know keeps the envelope (message, `retryable`, `request_id`, `Retry-After`) and treats the error by its HTTP status. The generated TypeScript client maps such a code to `unexpected_response`; the Rust client returns `ClientError::UnknownCode` with the wire code (P4.14). Only a body that is not the typed error shape is `Unexpected`.
+
 <sub>Blueprint §13.2</sub>
 
 ## Acceptance

@@ -97,6 +97,50 @@ fn non_envelope_error_is_unexpected_never_success() {
     }
 }
 
+// P4.14: codes are additive (contract `ErrorCode`: "clients treat an unknown code by its status"), so an
+// unknown code keeps the envelope instead of collapsing into `Unexpected` (same rule as the TS client).
+
+#[test]
+fn unknown_error_code_keeps_the_envelope() {
+    let body = br#"{"error":{"code":"quota_exceeded","message":"Monthly quota used","retryable":true,"request_id":"req_q1"}}"#;
+    let hdrs = [("Retry-After".to_string(), " 120 ".to_string())];
+    let err = api::get_health_decode(&response(429, &hdrs, body)).unwrap_err();
+    match &err {
+        ClientError::UnknownCode {
+            status,
+            code,
+            message,
+            retryable,
+            request_id,
+            retry_after,
+        } => {
+            assert_eq!(*status, 429);
+            assert_eq!(code, "quota_exceeded");
+            assert_eq!(message, "Monthly quota used");
+            assert!(*retryable);
+            assert_eq!(request_id, "req_q1");
+            assert_eq!(*retry_after, Some(120));
+        }
+        other => panic!("expected UnknownCode, got {other:?}"),
+    }
+    assert_eq!(err.to_string(), "429 quota_exceeded: Monthly quota used");
+}
+
+#[test]
+fn unknown_code_with_a_broken_envelope_stays_unexpected() {
+    // Missing request_id and a non-string code: not the typed JSON error at all.
+    for body in [
+        &br#"{"error":{"code":"quota_exceeded","message":"x","retryable":false}}"#[..],
+        &br#"{"error":{"code":7,"message":"x","retryable":false,"request_id":"req_1"}}"#[..],
+        &br#"{"error":{"code":"","message":"x","retryable":false,"request_id":"req_1"}}"#[..],
+    ] {
+        match api::get_health_decode(&response(500, &[], body)) {
+            Err(ClientError::Unexpected { status, .. }) => assert_eq!(status, 500),
+            other => panic!("expected Unexpected, got {other:?}"),
+        }
+    }
+}
+
 #[test]
 fn error_envelope_serializes_to_the_contract_shape() {
     let envelope = api::Error {

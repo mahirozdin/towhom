@@ -845,6 +845,22 @@ pub enum ClientError {
         /// Seconds from `Retry-After` (429).
         retry_after: Option<u64>,
     },
+    /// A typed JSON error whose `code` this client does not know yet. Codes are additive, so the envelope
+    /// is kept and the caller treats it by its status (the TypeScript client's `unexpected_response` rule).
+    UnknownCode {
+        /// HTTP status code.
+        status: u16,
+        /// The unknown wire code, e.g. `quota_exceeded`.
+        code: String,
+        /// Human-readable message.
+        message: String,
+        /// Whether a retry can succeed.
+        retryable: bool,
+        /// Correlation ID of the failed request.
+        request_id: String,
+        /// Seconds from `Retry-After` (429).
+        retry_after: Option<u64>,
+    },
     /// A response that does not match the contract.
     Unexpected {
         /// HTTP status code.
@@ -860,6 +876,12 @@ impl std::fmt::Display for ClientError {
             ClientError::Api { status, error, .. } => {
                 write!(f, "{status} {}: {}", error.code.as_str(), error.message)
             }
+            ClientError::UnknownCode {
+                status,
+                code,
+                message,
+                ..
+            } => write!(f, "{status} {code}: {message}"),
             ClientError::Unexpected { status, reason } => write!(f, "{status}: {reason}"),
         }
     }
@@ -875,19 +897,44 @@ fn decode<T: DeserializeOwned>(response: &Response<'_>) -> Result<T, ClientError
             reason: format!("body does not match the contract: {e}"),
         });
     }
-    match serde_json::from_slice::<Error>(response.body) {
-        Ok(envelope) => Err(ClientError::Api {
+    let retry_after = response
+        .header(headers::RETRY_AFTER)
+        .and_then(|v| v.trim().parse().ok());
+    if let Ok(envelope) = serde_json::from_slice::<Error>(response.body) {
+        return Err(ClientError::Api {
             status,
             error: envelope.error,
-            retry_after: response
-                .header(headers::RETRY_AFTER)
-                .and_then(|v| v.trim().parse().ok()),
+            retry_after,
+        });
+    }
+    match serde_json::from_slice::<OpenError>(response.body) {
+        Ok(OpenError { error: e }) if !e.code.is_empty() => Err(ClientError::UnknownCode {
+            status,
+            code: e.code,
+            message: e.message,
+            retryable: e.retryable,
+            request_id: e.request_id,
+            retry_after,
         }),
-        Err(_) => Err(ClientError::Unexpected {
+        _ => Err(ClientError::Unexpected {
             status,
             reason: "error response is not the typed JSON error".to_string(),
         }),
     }
+}
+
+/// The typed JSON error with an open `code`, read when the closed [`ErrorCode`] does not know the code.
+#[derive(Deserialize)]
+struct OpenError {
+    error: OpenErrorBody,
+}
+
+#[derive(Deserialize)]
+struct OpenErrorBody {
+    code: String,
+    message: String,
+    retryable: bool,
+    request_id: String,
 }
 
 /// Every operation of the contract. The server route table must declare an authorization for each
