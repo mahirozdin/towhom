@@ -4,6 +4,8 @@
 #   K1: npm run verify:task -- [paths…]   narrowest check for the current change
 #   K2: npm run verify:batch              full local set (merge gate, together with verify:smoke)
 #       npm run verify:batch -- rust      only the named lanes (gates, rust, client) — the CI jobs
+#       npm run verify:batch -- --since <sha> [lanes…]   scoped K2: only what changed since <sha> (affected.py);
+#                                          an unknown path makes it full. Full suite: no --since (nightly layer).
 # Output is deliberately short: one line per step (PASS/FAIL/SKIP) and, for a failing step,
 # the last 40 log lines. Logs go to a mktemp -d directory (respects TMPDIR); kept only on failure.
 # Contract: docs/development/verification.md
@@ -118,46 +120,106 @@ case "$mode" in
   batch)
     # Three independent lanes run in parallel; inside a lane the steps run in order. Budget ≤ ~10 min
     # (VERIFY_BUDGET_S, default 600): an overrun prints OVER BUDGET and becomes a chore(test) TODO task.
+    # Scoped K2 (--since <sha>): affected.py maps the changed files to gates, crates and client steps; a step
+    # outside the scope prints SKIP "untouched since <sha>". AFF_FULL=1 (unknown path, git error) = full batch.
+    since="" named=()
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --since) since=${2:-}; shift 2 || shift ;;
+        --since=*) since=${1#--since=}; shift ;;
+        --) shift ;;
+        *) named+=("$1"); shift ;;
+      esac
+    done
+    AFF_FULL=1
+    if [ -n "$since" ]; then
+      if aff=$(python3 infra/scripts/affected.py --since "$since" 2>"$logdir/affected.err"); then
+        eval "$aff"
+      else
+        AFF_FULL=1 AFF_REASON="affected.py failed: $(tail -n 1 "$logdir/affected.err")"
+      fi
+      if [ "$AFF_FULL" = 1 ]; then
+        echo "SCOPE full — since ${since:0:12}: ${AFF_REASON:-}"
+      else
+        echo "SCOPE since ${since:0:12}: ${AFF_FILES} files · gates: ${AFF_GATES} · rust: ${AFF_RUST} · client: $([ "$AFF_CLIENT" = 1 ] && echo "tests=${AFF_CLIENT_TESTS} build=${AFF_CLIENT_BUILD}" || echo none)${AFF_SHELLS:+ · shells: $AFF_SHELLS}${AFF_TOOLS:+ · tools: $AFF_TOOLS}"
+      fi
+    fi
+    scoped() { [ "$AFF_FULL" != 1 ]; }
+    untouched() { skip "$1" "untouched since ${since:0:12} (scoped K2)"; }
+    gate() {  # gate NAME CMD… — runs unless the scope leaves it out
+      local name=$1; shift
+      if scoped && [[ " $AFF_GATES " != *" $name "* ]]; then untouched "$name"; else run "$name" "$@"; fi
+    }
     lane_gates() {
-      run "docs:check" npm run -s docs:check
-      run "blueprint:check" npm run -s blueprint:check
-      run "invariants:check" npm run -s invariants:check
-      run "arch:check" npm run -s arch:check            # I-05/I-11: crate graph + client feature boundaries (P4.11)
-      run "ci:guard" npm run -s ci:guard
-      run "gates:test" npm run -s gates:test
-      run "contracts:check" npm run -s contracts:check  # I-16: contract lint + regenerate-and-diff of both clients
-      run "i18n:check" npm run -s i18n:check            # I-14: EN/TR key parity, non-empty values, placeholders
-      run "lockfiles:check" npm run -s lockfiles:check  # I-13: lockfiles present, tracked and in sync (P4.10)
-      run "vulns:check" npm run -s vulns:check          # I-13: no known advisory (OSV) in a locked package (P4.10)
-      run "license-audit test" npm --prefix tools/license-audit run -s test  # I-13: the audit's own red proofs
+      gate "docs:check" npm run -s docs:check
+      gate "blueprint:check" npm run -s blueprint:check
+      gate "invariants:check" npm run -s invariants:check
+      gate "arch:check" npm run -s arch:check            # I-05/I-11: crate graph + client feature boundaries (P4.11)
+      gate "ci:guard" npm run -s ci:guard
+      gate "gates:test" npm run -s gates:test
+      gate "contracts:check" npm run -s contracts:check  # I-16: contract lint + regenerate-and-diff of both clients
+      gate "i18n:check" npm run -s i18n:check            # I-14: EN/TR key parity, non-empty values, placeholders
+      gate "lockfiles:check" npm run -s lockfiles:check  # I-13: lockfiles present, tracked and in sync (P4.10)
+      gate "vulns:check" npm run -s vulns:check          # I-13: no known advisory (OSV) in a locked package (P4.10)
+      gate "license-audit test" npm --prefix tools/license-audit run -s test  # I-13: the audit's own red proofs
+      if scoped; then
+        for t in ${AFF_TOOLS:-}; do run "tool test $t" npm --prefix "$t" run -s test; done
+      fi
     }
     lane_rust() {  # clippy and test share target/, so they stay sequential; cargo test runs tests in parallel threads
+      local pk=(--workspace)
+      if scoped; then
+        if [ "$AFF_RUST" = none ]; then
+          for n in "cargo fmt --check" "cargo clippy" "cargo test"; do untouched "$n"; done
+          return
+        fi
+        # changed crates plus every workspace crate that depends on them (reverse closure, affected.py)
+        [ "$AFF_RUST" != all ] && { pk=(); for p in $AFF_RUST; do pk+=(-p "$p"); done; }
+      fi
       CARGO_TAIL=(--all -- --check);                         cargo_step "cargo fmt --check" fmt
       # --locked: a Cargo.lock that does not match the manifests fails instead of being rewritten (P4.10)
-      CARGO_TAIL=(--locked --workspace --all-targets -- -D warnings); cargo_step "cargo clippy" clippy
-      CARGO_TAIL=(--locked --workspace);                              cargo_step "cargo test" test
+      CARGO_TAIL=(--locked "${pk[@]}" --all-targets -- -D warnings); cargo_step "cargo clippy" clippy
+      CARGO_TAIL=(--locked "${pk[@]}");                              cargo_step "cargo test" test
     }
     lane_client() {  # fresh checkout → frozen install first; vitest runs files in worker threads (vite.config.ts)
+      if scoped && [ "$AFF_CLIENT" != 1 ]; then
+        for n in "pnpm install" "license:audit" "pnpm lint" "pnpm typecheck" "pnpm test" "pnpm build" "bundle:check"; do untouched "$n"; done
+        return
+      fi
       if ! ts_present; then skip "pnpm install" "client not present yet (TODO P4)"
       elif ! have pnpm; then broken "pnpm install" "pnpm-workspace.yaml exists but pnpm is not installed"
       else run "pnpm install" pnpm install --frozen-lockfile --prefer-offline; fi
-      run "license:audit" npm run -s license:audit  # I-13: needs node_modules for pnpm licenses (P4.10)
-      for s in lint typecheck test build; do pnpm_step "$s"; done
-      if ts_present; then run "bundle:check" npm run -s bundle:check; fi  # §16.1 entry bundle budget (P4.10)
+      if scoped && [ "$AFF_LICENSE" != 1 ]; then untouched "license:audit"
+      else run "license:audit" npm run -s license:audit; fi  # I-13: needs node_modules for pnpm licenses (P4.10)
+      pnpm_step lint
+      pnpm_step typecheck
+      if ! scoped || [ "$AFF_CLIENT_TESTS" = all ]; then pnpm_step test
+      elif [ "$AFF_CLIENT_TESTS" = related ]; then
+        # vitest's module graph: only the test files that import a changed file (config/package.json → all)
+        if ! have pnpm; then broken "pnpm test" "pnpm is not installed"
+        else run "pnpm test" pnpm --filter client exec vitest run --changed "$since" --passWithNoTests; fi
+      else untouched "pnpm test"; fi
+      if scoped; then
+        for sh in ${AFF_SHELLS:-}; do run "shell test $sh" pnpm --filter "$sh" run test; done
+      fi
+      if ! scoped || [ "$AFF_CLIENT_BUILD" = 1 ]; then
+        pnpm_step build
+        if ts_present; then run "bundle:check" npm run -s bundle:check; fi  # §16.1 entry bundle budget (P4.10)
+      else untouched "pnpm build"; untouched "bundle:check"; fi
     }
     lanes=(gates rust client)
-    if [ $# -gt 0 ]; then  # `batch rust` runs only the named lanes (one CI job per lane, P4.12)
-      for l in "$@"; do
+    if [ ${#named[@]} -gt 0 ]; then  # `batch rust` runs only the named lanes (one CI job per lane, P4.12)
+      for l in "${named[@]}"; do
         case " ${lanes[*]} " in *" $l "*) ;; *) echo "unknown lane: $l (lanes: ${lanes[*]})" >&2; rm -rf "$logdir"; exit 2 ;; esac
       done
-      lanes=("$@")
+      lanes=("${named[@]}")
     fi
     pids=()
     for l in "${lanes[@]}"; do ( lane=$l; "lane_$l" ) & pids+=($!); done
     wait "${pids[@]}"
     ;;
   *)
-    echo "usage: verify.sh task [paths…] | batch [gates|rust|client…]" >&2
+    echo "usage: verify.sh task [paths…] | batch [--since <sha>] [gates|rust|client…]" >&2
     rm -rf "$logdir"
     exit 2
     ;;

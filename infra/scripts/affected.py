@@ -1,0 +1,240 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Changed-files → K2 scope for `verify.sh batch --since <sha>` (owner decision 2026-12-06: the phase gate runs
+only what a change touches; the full suite runs in the nightly layer).
+
+  python3 infra/scripts/affected.py --since <sha>      # shell assignments for verify.sh (eval)
+  python3 infra/scripts/affected.py --since <sha> --json
+
+Changed files = `git diff --name-only <sha>...HEAD` + uncommitted + untracked. Every path must map to a known
+area; a path that does not (or a git error, or a root-level toolchain file) makes the scope FULL, so an unknown
+change never shrinks the gate. Contract: docs/development/verification.md ("Scoped K2").
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..'))
+
+# Gates that are cheap and global: they always run, whatever changed.
+ALWAYS = ['docs:check', 'invariants:check', 'arch:check']
+GATE_ORDER = ['docs:check', 'blueprint:check', 'invariants:check', 'arch:check', 'ci:guard', 'gates:test', 'contracts:check',
+              'i18n:check', 'lockfiles:check', 'vulns:check', 'license-audit test']
+LOCKFILES = {'pnpm-lock.yaml', 'backend/Cargo.lock'}
+MANIFESTS = re.compile(r'(^|/)(package\.json|pnpm-workspace\.yaml|Cargo\.toml)$')
+FULL_FILES = {'rust-toolchain.toml', '.node-version', 'infra/scripts/verify.sh', 'infra/scripts/affected.py',
+              'infra/scripts/toolchain.py', 'package.json'}
+CLIENT_TEST_FILE = re.compile(r'(\.test\.[cm]?[jt]sx?$|^apps/client/tests/|^apps/client/e2e/)')
+
+
+def new_scope():
+    return {'full': False, 'reason': '', 'files': 0, 'gates': set(ALWAYS), 'rust': set(), 'rust_all': False,
+            'client': False, 'client_tests': 'none', 'client_build': False, 'license': False, 'shells': set(),
+            'tools': set()}
+
+
+def full(scope, reason):
+    if not scope['full']:
+        scope['full'], scope['reason'] = True, reason
+    return scope
+
+
+def classify(files, crate_dirs):
+    """files: repo-relative paths. crate_dirs: {'backend/crates/mime': 'mime', …} (dir → cargo package)."""
+    s = new_scope()
+    s['files'] = len(files)
+    for f in files:
+        if f in FULL_FILES:
+            full(s, f)
+            continue
+        if f.endswith('.md'):
+            s['gates'].add('blueprint:check' if f.startswith('docs/blueprint/') else 'docs:check')
+            continue
+        if f.startswith('docs/'):
+            s['gates'].add('blueprint:check' if f.startswith('docs/blueprint/') else 'docs:check')
+            continue
+        if f.startswith('.github/'):
+            s['gates'].add('ci:guard')
+            continue
+        if f.startswith('.claude/') or f in {'.gitignore', '.gitattributes', '.dockerignore', '.env.example', 'LICENSE', 'NOTICE'}:
+            continue  # invariants:check (always on) covers license/SPDX; the rest is agent/editor config
+        if f in LOCKFILES or MANIFESTS.search(f):
+            s['gates'].update({'lockfiles:check', 'vulns:check'})
+            s['license'] = True
+            if f.startswith('backend/'):
+                s['rust_all'] = True
+            else:
+                s['client'], s['client_tests'], s['client_build'] = True, 'all', True
+            continue
+        if f.startswith('infra/scripts/'):
+            s['gates'].add('gates:test')
+            base = os.path.basename(f)
+            if base.startswith('openapi_gen') or base.startswith('test_openapi_gen'):
+                s['gates'].add('contracts:check')
+            if base.startswith('i18n_check') or base.startswith('test_i18n_check'):
+                s['gates'].add('i18n:check')
+            if base.startswith('supply_chain') or base.startswith('test_supply_chain'):
+                s['gates'].update({'lockfiles:check', 'vulns:check'})
+                s['client'], s['client_build'] = True, True  # bundle:check needs a build
+            if base.startswith('ci_guard'):
+                s['gates'].add('ci:guard')
+            if base.startswith('blueprint_check'):
+                s['gates'].add('blueprint:check')
+            continue
+        if f.startswith('infra/'):
+            continue  # smoke, compose and runner files: verify:smoke and gates:test own them
+        if f.startswith('contracts/'):
+            # the contract feeds both generated clients and the server-side generated code
+            s['gates'].add('contracts:check')
+            s['rust_all'] = True
+            s['client'], s['client_tests'], s['client_build'] = True, 'all', True
+            continue
+        if f.startswith('backend/migrations/'):
+            s['rust_all'] = True
+            continue
+        m = re.match(r'^(backend/(?:crates|bin)/[^/]+)/', f)
+        if m:
+            pkg = crate_dirs.get(m.group(1))
+            if pkg is None:
+                full(s, f'unknown crate dir {m.group(1)}')
+            else:
+                s['rust'].add(pkg)
+                if '/src/generated' in f:
+                    s['gates'].add('contracts:check')
+            continue
+        if f.startswith('backend/'):
+            full(s, f)
+            continue
+        if f.startswith('models/'):
+            pkg = crate_dirs.get('backend/crates/decision-engine')
+            if pkg:
+                s['rust'].add(pkg)
+            else:
+                s['rust_all'] = True
+            continue
+        if f.startswith('apps/client/'):
+            s['client'] = True
+            if f.startswith('apps/client/src/i18n/locales/'):
+                s['gates'].add('i18n:check')
+            if f.startswith('apps/client/src/generated/'):
+                s['gates'].add('contracts:check')
+            if s['client_tests'] != 'all':
+                s['client_tests'] = 'related'
+            if not CLIENT_TEST_FILE.search(f):
+                s['client_build'] = True
+            continue
+        m = re.match(r'^apps/(shell-[^/]+)/', f)
+        if m:
+            s['client'] = True  # install; the shell's own tests run, not the client's
+            s['shells'].add(m.group(1))
+            continue
+        if f.startswith('tools/license-audit/'):
+            s['gates'].add('license-audit test')
+            s['license'] = True
+            s['client'] = True
+            continue
+        m = re.match(r'^(tools/[^/]+)/', f)
+        if m:
+            s['tools'].add(m.group(1))
+            continue
+        if f.startswith('spikes/'):
+            continue  # spikes are outside K2 (their own test scripts, run by their tasks)
+        if f.startswith('tests/html-corpus/'):
+            s['client'], s['client_tests'] = True, 'all'  # shared reader corpus: client reader tests + mime crate
+            pkg = crate_dirs.get('backend/crates/mime')
+            if pkg:
+                s['rust'].add(pkg)
+            else:
+                s['rust_all'] = True
+            continue
+        full(s, f)
+    return s
+
+
+def reverse_closure(changed, rdeps):
+    out, todo = set(changed), list(changed)
+    while todo:
+        for d in rdeps.get(todo.pop(), ()):
+            if d not in out:
+                out.add(d)
+                todo.append(d)
+    return out
+
+
+def cargo_graph(root):
+    """(dir → package, package → {dependent packages}) from cargo metadata; ({}, {}) when unavailable."""
+    manifest = os.path.join(root, 'backend', 'Cargo.toml')
+    if not os.path.exists(manifest):
+        return {}, {}
+    try:
+        meta = json.loads(subprocess.run(['cargo', 'metadata', '--no-deps', '--format-version', '1', '--manifest-path', manifest],
+                                         capture_output=True, text=True, check=True, cwd=root).stdout)
+    except (OSError, subprocess.CalledProcessError, ValueError):
+        return None, None
+    dirs, by_path, rdeps = {}, {}, {}
+    for p in meta.get('packages', []):
+        d = os.path.relpath(os.path.dirname(p['manifest_path']), root)
+        dirs[d] = p['name']
+        by_path[os.path.dirname(p['manifest_path'])] = p['name']
+    for p in meta.get('packages', []):
+        for dep in p.get('dependencies', []):
+            name = by_path.get(dep.get('path') or '')
+            if name:
+                rdeps.setdefault(name, set()).add(p['name'])
+    return dirs, rdeps
+
+
+def changed_files(root, since):
+    def git(*a):
+        return subprocess.run(['git', *a], capture_output=True, text=True, check=True, cwd=root).stdout.split('\n')
+    files = git('diff', '--name-only', f'{since}...HEAD') + git('diff', '--name-only', 'HEAD') + \
+        git('ls-files', '--others', '--exclude-standard')
+    return sorted({f for f in files if f and not f.startswith('.faz/')})
+
+
+def compute(root, since):
+    try:
+        files = changed_files(root, since)
+    except (OSError, subprocess.CalledProcessError):
+        s = full(new_scope(), f'git diff against {since} failed')
+        return s
+    dirs, rdeps = cargo_graph(root)
+    if dirs is None:
+        s = classify(files, {})
+        return full(s, 'cargo metadata failed') if any(f.startswith('backend/') for f in files) else s
+    s = classify(files, dirs)
+    if s['rust'] and not s['rust_all']:
+        s['rust'] = reverse_closure(s['rust'], rdeps)
+    return s
+
+
+def to_shell(s, since):
+    gates = [g for g in GATE_ORDER if g in s['gates']]
+    rust = 'all' if (s['full'] or s['rust_all']) else (' '.join(sorted(s['rust'])) or 'none')
+    vals = {
+        'AFF_FULL': '1' if s['full'] else '0', 'AFF_REASON': s['reason'], 'AFF_SINCE': since, 'AFF_FILES': str(s['files']),
+        'AFF_GATES': ' '.join(gates), 'AFF_RUST': rust, 'AFF_CLIENT': '1' if s['client'] else '0',
+        'AFF_CLIENT_TESTS': s['client_tests'], 'AFF_CLIENT_BUILD': '1' if s['client_build'] else '0',
+        'AFF_LICENSE': '1' if s['license'] else '0', 'AFF_SHELLS': ' '.join(sorted(s['shells'])),
+        'AFF_TOOLS': ' '.join(sorted(s['tools'])),
+    }
+    return '\n'.join(f"{k}='{v.replace(chr(39), '')}'" for k, v in vals.items())
+
+
+def main(argv):
+    if len(argv) < 3 or argv[1] != '--since':
+        print('usage: affected.py --since <sha> [--json]', file=sys.stderr)
+        return 2
+    since = argv[2]
+    s = compute(ROOT, since)
+    if '--json' in argv:
+        print(json.dumps({k: sorted(v) if isinstance(v, set) else v for k, v in s.items()}, indent=1))
+    else:
+        print(to_shell(s, since))
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv))

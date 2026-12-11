@@ -203,8 +203,75 @@ def test_task_mode_runs_the_shell_package_tests():
         assert r.returncode == 1 and 'FAIL shell test shell-capacitor' in r.stdout, r.stdout
 
 
+def git_repo(d, bindir):
+    """Turn the stub repo into a git repo with one commit; returns a runner for `git` in it."""
+    real_git = shutil.which('git')
+    os.symlink(real_git, os.path.join(bindir, 'git'))
+    shutil.copy(os.path.join(HERE, 'affected.py'), os.path.join(d, 'infra', 'scripts', 'affected.py'))
+    env = {'PATH': bindir, 'HOME': d, 'GIT_AUTHOR_NAME': 't', 'GIT_AUTHOR_EMAIL': 't@t', 'GIT_COMMITTER_NAME': 't',
+           'GIT_COMMITTER_EMAIL': 't@t'}
+
+    def g(*a):
+        return subprocess.run(['git', *a], cwd=d, env=env, check=True, capture_output=True, text=True).stdout.strip()
+    open(os.path.join(d, '.gitignore'), 'w').write('bin/\ncalls.log\ntowhom-verify.*/\n')
+    g('init', '-q')
+    g('add', '-A')
+    g('commit', '-qm', 'base')
+    return g
+
+
+def write(d, rel, text='x\n'):
+    os.makedirs(os.path.dirname(os.path.join(d, rel)), exist_ok=True)
+    open(os.path.join(d, rel), 'w').write(text)
+
+
+def test_since_runs_only_the_touched_scope():
+    # Owner decision 2026-12-06: the phase K2 runs only what changed since the phase base (--since <sha>).
+    with tempfile.TemporaryDirectory() as d:
+        bindir = make_repo(d)
+        g = git_repo(d, bindir)
+        base = g('rev-parse', 'HEAD')
+        # 1. Markdown only → the always-on cheap gates run; cargo and the client lane are SKIP "untouched".
+        write(d, 'docs/note.md')
+        g('add', '-A')
+        g('commit', '-qm', 'docs')
+        r = run(d, bindir, '--since', base)
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert r.stdout.startswith('SCOPE since '), r.stdout
+        for step in ['docs:check', 'invariants:check', 'arch:check']:
+            assert f'PASS {step} (' in r.stdout, (step, r.stdout)
+        for step in ['cargo test', 'pnpm test', 'pnpm install', 'gates:test', 'vulns:check']:
+            assert f'SKIP {step} — untouched since' in r.stdout, (step, r.stdout)
+        calls = open(os.path.join(d, 'calls.log')).read()
+        assert 'cargo test' not in calls and 'pnpm' not in calls, calls
+        # 2. A client source file → install, lint, typecheck, related tests only (vitest --changed), build.
+        os.remove(os.path.join(d, 'calls.log'))
+        write(d, 'apps/client/src/a.ts')
+        r = run(d, bindir, '--since', base)
+        assert r.returncode == 0, r.stdout + r.stderr
+        calls = open(os.path.join(d, 'calls.log')).read()
+        assert f'pnpm --filter client exec vitest run --changed {base} --passWithNoTests' in calls, calls
+        assert 'pnpm -r run test' not in calls and 'pnpm -r run build' in calls and 'cargo test' not in calls, calls
+        assert 'PASS pnpm test (' in r.stdout and 'SKIP cargo test — untouched since' in r.stdout, r.stdout
+        # 3. A path with no known mapping → the full batch (an unknown change never shrinks the gate).
+        os.remove(os.path.join(d, 'calls.log'))
+        write(d, 'mystery/thing.bin')
+        r = run(d, bindir, '--since', base)
+        assert r.returncode == 0 and r.stdout.startswith('SCOPE full'), r.stdout
+        for step in EXPECTED_STEPS:
+            assert f'PASS {step} (' in r.stdout, (step, r.stdout)
+        # 4. A bad base sha → full, never a silent pass.
+        r = run(d, bindir, '--since', 'deadbeef')
+        assert r.stdout.startswith('SCOPE full') and 'PASS cargo test (' in r.stdout, r.stdout
+        # 5. Lanes still combine with --since; a failing scoped step still fails the batch.
+        os.remove(os.path.join(d, 'mystery', 'thing.bin'))
+        r = run(d, bindir, '--since', base, 'client', STUB_FAIL='vitest run --changed')
+        assert r.returncode == 1 and 'FAIL pnpm test' in r.stdout and 'PASS docs:check' not in r.stdout, r.stdout
+
+
 def main():
     test_all_green()
+    test_since_runs_only_the_touched_scope()
     test_task_mode_runs_the_bin_crate_tests()
     test_task_mode_runs_the_shell_package_tests()
     test_planted_lint_error_fails_batch()

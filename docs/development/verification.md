@@ -33,6 +33,14 @@ or a missing step script is a `FAIL`, never a skip.
   cores) — and prints `TOTAL verify:batch <s>s`; above `VERIFY_BUDGET_S` (default 600) it prints `OVER BUDGET`.
   If it grows past that, parallelize further before accepting it: heavy integration and performance runs as
   separate steps. K1 needs no parallelization (narrow target).
+- **Scoped K2** (owner decision 2026-12-06): the chain runs `npm run verify:batch -- --since <phase base sha>`.
+  `infra/scripts/affected.py` maps every file changed since that sha (committed, uncommitted, untracked) to
+  the steps that own it: `docs:check`, `invariants:check`, `arch:check` always; a crate → `cargo clippy/test -p`
+  for it and every workspace crate depending on it; `backend/Cargo.*`, migrations, `contracts/**` → the whole
+  workspace; a client source → `vitest run --changed <sha>` (module graph) + lint/typecheck/build; manifests and
+  lockfiles → the whole client and the supply-chain gates. A path without a known owner, a toolchain pin or a
+  git error makes it the full batch (`SCOPE full — …`); steps left out print `SKIP <step> — untouched since`.
+  The full batch (no `--since`) stays the nightly and pre-release run. Proof: `test_affected.py`, `test_verify.py`.
 - Temporary files: gate scripts never write fixed `/tmp` paths; they use `mktemp -d`, which follows `TMPDIR`
   (the phase workflow points it into its own worktree).
 - A budget overrun is a TODO task (`chore(test): parallel K2 …`), never silently accepted; the phase row in
