@@ -28,10 +28,13 @@ err()  { printf '  ✗ %s — %s\n' "$1" "$2"; bad=1; }
 have() { command -v "$1" >/dev/null 2>&1; }
 show() { printf '%s\n' "$1" | tail -n 15 | sed 's/^/      /'; }
 
+# The verdict is the tool's own exit status: `command -v` first (a missing tool never reaches the shell's
+# "command not found" text), then the full version output is captured (no pipe, so no SIGPIPE under
+# pipefail) and only its first line is shown.
 tool() {  # name, hint, required(1/0), version command…
   local name=$1 hint=$2 required=$3; shift 3
-  local out
-  if out=$("$@" 2>&1 | head -n 1) && [ -n "$out" ]; then
+  local out=
+  if have "$1" && out=$("$@" 2>&1) && out=${out%%$'\n'*} && [ -n "$out" ]; then
     ok "$name: $out"
   elif [ "$required" = 1 ]; then
     err "$name" "$hint"
