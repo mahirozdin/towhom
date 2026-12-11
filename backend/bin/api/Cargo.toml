@@ -16,5 +16,10 @@ path = "src/lib.rs"
 name = "towhom-api"
 path = "src/main.rs"
 
+[dev-dependencies]
+# Contract tests (P4.15): decode the stub's bodies with the wire types generated from contracts/openapi.yaml.
+server-api = { path = "../../crates/server-api" }
+serde_json = "1.0"
+
 [lints]
 workspace = true

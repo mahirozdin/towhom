@@ -50,7 +50,15 @@ fn unknown_path_is_404_with_the_error_shape() {
     let addr = start();
     let res = request(&addr, "GET /v1/messages HTTP/1.1\r\n\r\n");
     assert!(res.starts_with("HTTP/1.1 404 Not Found\r\n"), "{res}");
-    assert!(res.ends_with(r#"{"error":"not_found"}"#), "{res}");
+    assert!(res.contains("X-Request-Id: req_"), "{res}");
+    assert!(
+        res.contains(r#"{"error":{"code":"not_found","message":"#),
+        "{res}"
+    );
+    assert!(
+        res.contains(r#""retryable":false,"request_id":"req_"#),
+        "{res}"
+    );
 }
 
 #[test]

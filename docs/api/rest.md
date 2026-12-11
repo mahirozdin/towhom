@@ -1,6 +1,6 @@
 # REST API
 
-> Last updated: 2026-12-09 — P8.04
+> Last updated: 2026-12-12 — P4.15
 > Source: blueprint §13.1–13.2 · Owner of: agent-access decisions, REST API conventions (headers, status mapping, errors) and the `/v1` endpoint map
 
 Related: [MCP server](mcp.md) · [webhooks](webhooks.md) · [automation and send safety](../architecture/automation.md) · [AI Gateway](../architecture/ai-gateway.md) · [ADR-0011 API contracts, scopes, approvals](../adr/0011-api-contracts-scopes-approvals.md)
@@ -119,7 +119,7 @@ Implemented in P8.04 (`service::accounts`, contract operations `connectAccount` 
 - **Snapshot:** the change-feed head is read before the first page and every page carries that same cursor (watermark), so changes committed while paging are replayed by `/changes`. Page tokens are opaque; folders come on the first page, messages newest first without tombstones (limit default 100, max 1000; changes default 500).
 - **Live:** `WS /v1/live` takes the token in `Authorization` or as the subprotocol `towhom.bearer.<token>` (the server selects `towhom.v1`) and the organization in `X-Organization-Id` or `?organization_id=`; authentication and organization access are checked before the upgrade.
 - **Transport:** every response carries `X-Request-Id` (echoed or generated) and `Cache-Control: no-store`; request bodies are limited to 64 KiB; unknown paths answer a typed `404`.
-- `bin/api` still serves only the `/health` stub; wiring the router with the database pool, cursor keyring and live listener is TODO P5.16.
+- `bin/api` still serves only the `/health` stub; wiring the router with the database pool, cursor keyring and live listener is TODO P5.16. The stub already follows the transport rules above (`X-Request-Id`, `no-store`, the typed error for unknown paths `404` and malformed requests `400`; a wrong method on `/health` is `405` with `Allow: GET` and code `bad_request`, since `ErrorCode` has no method code), proven by `backend/bin/api/tests/contract.rs` against the generated wire types (P4.15).
 
 ## Operation response and error shape
 

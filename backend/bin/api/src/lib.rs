@@ -6,10 +6,17 @@
 //! fake-provider stub (`--fake-provider`); the real fake provider arrives in P5, the REST surface with
 //! `contracts/openapi.yaml` (P4.06) and the HTTP framework with the server API crate. Every connection is
 //! answered once and closed; no request body, header value or path is logged (I-06).
+//!
+//! P4.15: the stub follows the P4.06 transport contract (`contracts/openapi.yaml`, docs/api/rest.md): every
+//! response carries `X-Request-Id` (a valid one echoed, otherwise generated) and `Cache-Control: no-store`, and
+//! every error is the typed envelope `{"error": {code, message, retryable, request_id}}`. A wrong method on
+//! `/health` keeps the HTTP `405` with `Allow: GET`; the contract's `ErrorCode` has no method code, so its body
+//! carries the closest typed code, `bad_request`.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Listen address when `--listen` is not given (loopback only).
 pub const DEFAULT_LISTEN: &str = "127.0.0.1:8080";
@@ -65,8 +72,39 @@ impl Config {
     }
 }
 
+/// A contract `RequestId`: `^[A-Za-z0-9._-]+$`, 1..=128 characters.
+fn valid_request_id(v: &str) -> bool {
+    (1..=128).contains(&v.len())
+        && v.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// A fresh request ID, unique within the process (time plus a counter), e.g. `req_1890f3a2c4d5e6f7_0`.
+fn generated_request_id() -> String {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let n = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let c = COUNTER.fetch_add(1, Ordering::Relaxed);
+    format!("req_{n:x}_{c:x}")
+}
+
+/// The typed error body `{"error": {code, message, retryable, request_id}}`. Every argument is a fixed
+/// literal or a validated request ID, so nothing needs JSON escaping.
+fn error_body(code: &str, message: &str, request_id: &str) -> String {
+    format!(
+        r#"{{"error":{{"code":"{code}","message":"{message}","retryable":false,"request_id":"{request_id}"}}}}"#
+    )
+}
+
 /// Status line, extra headers and JSON body for one request.
-fn route(method: &str, path: &str, provider: ProviderMode) -> (&'static str, &'static str, String) {
+fn route(
+    method: &str,
+    path: &str,
+    provider: ProviderMode,
+    request_id: &str,
+) -> (&'static str, &'static str, String) {
     let path = path.split('?').next().unwrap_or(path);
     match (method, path) {
         ("GET", "/health") => (
@@ -77,9 +115,13 @@ fn route(method: &str, path: &str, provider: ProviderMode) -> (&'static str, &'s
         (_, "/health") => (
             "405 Method Not Allowed",
             "Allow: GET\r\n",
-            r#"{"error":"method_not_allowed"}"#.to_string(),
+            error_body("bad_request", "Method not allowed", request_id),
         ),
-        _ => ("404 Not Found", "", r#"{"error":"not_found"}"#.to_string()),
+        _ => (
+            "404 Not Found",
+            "",
+            error_body("not_found", "Not found", request_id),
+        ),
     }
 }
 
@@ -101,26 +143,35 @@ fn handle(stream: TcpStream, provider: ProviderMode) -> std::io::Result<()> {
         (version.starts_with("HTTP/1.") && parts.next().is_none())
             .then(|| (method.to_string(), path.to_string()))
     });
-    let (status, extra, body) = match parsed {
+    let (request_id, (status, extra, body)) = match parsed {
         Some((method, path)) => {
-            // Drain the headers; nothing in them is used yet.
+            // Read the headers; only a valid `X-Request-Id` is used (echoed), nothing is logged.
+            let mut echoed = None;
             while let Some(h) = read_line(&mut reader) {
                 if h == "\r\n" || h == "\n" {
                     break;
                 }
+                if let Some((name, value)) = h.split_once(':')
+                    && name.trim().eq_ignore_ascii_case("x-request-id")
+                {
+                    let value = value.trim();
+                    echoed = valid_request_id(value).then(|| value.to_string());
+                }
             }
-            route(&method, &path, provider)
+            let id = echoed.unwrap_or_else(generated_request_id);
+            let reply = route(&method, &path, provider, &id);
+            (id, reply)
         }
-        None => (
-            "400 Bad Request",
-            "",
-            r#"{"error":"bad_request"}"#.to_string(),
-        ),
+        None => {
+            let id = generated_request_id();
+            let body = error_body("bad_request", "Malformed request line", &id);
+            (id, ("400 Bad Request", "", body))
+        }
     };
     let mut out = stream;
     write!(
         out,
-        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nCache-Control: no-store\r\n{extra}Connection: close\r\n\r\n{body}",
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Request-Id: {request_id}\r\n{extra}Connection: close\r\n\r\n{body}",
         body.len()
     )?;
     out.flush()
