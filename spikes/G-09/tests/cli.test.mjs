@@ -29,7 +29,7 @@ test('all --dry-run --json: five unsigned plans plus the preflight of the app', 
   const j = JSON.parse(r.stdout);
   assert.deepEqual(j.plans.map((p) => p.target).sort(), ['android', 'ios', 'linux', 'macos', 'windows']);
   assert.ok(j.plans.every((p) => p.mode === 'unsigned' && typeof p.hostOk === 'boolean'));
-  assert.equal(j.preflight.blockers, 2);
+  assert.equal(j.preflight.blockers, 1);
 });
 
 test('human dry run prints the commands and says nothing was executed', () => {

@@ -39,11 +39,14 @@ Rules the scripts enforce:
 all five targets in both modes, CI refusal, missing/relative/in-repo/symlinked credentials, host rules, no secret
 in a plan or on the CLI output, preflight rules, SHA-256 vectors and tamper detection.
 
-`node spikes/G-09/scripts/sign.mjs all --dry-run` on the G-01 app: five unsigned plans; preflight **2 blockers**
-(`webContentsDebuggingEnabled: true`, `loggingBehavior: "debug"` — the spike's debug configuration) and one
-warning (placeholder app id); Electron hardening passes. The release Capacitor config must clear both (P16.09).
-Debug logging and a debuggable WebView are checked at the top level and per platform (`android`, `ios`); a
-per-platform `loggingBehavior: "debug"` is the same blocker (P3.09).
+`node spikes/G-09/scripts/sign.mjs all --dry-run` on the G-01 app: five unsigned plans; preflight **1 blocker**
+(`webContentsDebuggingEnabled: true`, the spike's debug configuration) and one warning (placeholder app id);
+Electron hardening passes. The release Capacitor config must clear it (P16.09).
+A debuggable WebView is checked at the top level and per platform (`android`, `ios`). Release logging is judged on
+the effective value per platform (the platform `loggingBehavior` overrides the top-level one, default `"debug"`):
+`"production"` logs in release builds and is the `cap-debug-logging` blocker; `"debug"` logs only in debuggable
+builds and `"none"` never, so neither blocks a signed build (P3.09, P3 review r1). The shipping shell still requires
+`"none"` through its own policy check (`apps/shell-capacitor/src/policy.cjs`).
 
 **NOT RUN:** executing a package step. The G-01 spike does not depend on electron-builder and has no generated
 `ios/`/`android/` release projects; the first real runs are P3.04 on the Mac mini and the Windows machine with M07–M09.
@@ -57,7 +60,7 @@ pointers, not quotations. Nothing here is a compliance claim.
 |---|---|---|---|---|
 | S-01 | App Store | Minimum functionality for web-view apps (guideline 4.2): more than a repackaged website | Native capabilities through maintained plugins: push wake-ups (G-07), Keychain secrets, share sheet, notifications, offline store (G-02); fallback = more plugin capability (G-09) | Open, P3.04 review |
 | S-02 | App Store / Play | App code ships in the binary; no downloaded executable code (App Store 2.5.2) | Bundle in the binary, no `server.url`; preflight `cap-remote-code`, `el-remote-code` | Enforced by preflight |
-| S-03 | both | No debuggable WebView, no debug logging in release | Preflight `cap-webview-debuggable`, `cap-debug-logging` | G-01 spike fails (debug); fix in P16.09 |
+| S-03 | both | No debuggable WebView, no debug logging in release | Preflight `cap-webview-debuggable`, `cap-debug-logging` (release logging = effective `loggingBehavior: "production"`) | G-01 spike fails (debuggable WebView); fix in P16.09 |
 | S-04 | both | In-app account deletion (App Store 5.1.1(v); Play account-deletion requirement incl. a web link) | Account deletion flow, [retention and deletion](../adr/0015-retention-deletion-backup-region.md) | P16.09 |
 | S-05 | App Store | App privacy details and privacy manifest (`PrivacyInfo.xcprivacy`, required-reason APIs) | Data inventory from [privacy and compliance](../security/privacy-compliance.md); I-06, I-15 | P16.09 |
 | S-06 | Play | Data safety form | Same data inventory; telemetry opt-in (I-15) | P16.09 |

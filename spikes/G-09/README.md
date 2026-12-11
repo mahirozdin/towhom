@@ -22,7 +22,7 @@ never printed; key files must live outside the repository. P16.09 and P18.03 reu
 | File | What it proves |
 |---|---|
 | [tests/plan.test.mjs](tests/plan.test.mjs) | Five targets × two modes, no signing step in unsigned mode, signing + verify steps in signed mode, CI refusal, credential path rules, host rules, secrets never in a plan |
-| [tests/preflight.test.mjs](tests/preflight.test.mjs) | Capacitor and Electron blockers; the G-01 spike's current debug configuration |
+| [tests/preflight.test.mjs](tests/preflight.test.mjs) | Capacitor and Electron blockers (release logging per platform); the G-01 spike's current debug configuration |
 | [tests/checksums.test.mjs](tests/checksums.test.mjs) | SHA-256 vectors, sorted `SHA256SUMS`, tamper and missing-file detection |
 | [tests/cli.test.mjs](tests/cli.test.mjs) | Dry runs, exit codes 2/3/4/5, no secret on stdout/stderr |
 
