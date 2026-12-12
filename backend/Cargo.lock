@@ -486,6 +486,9 @@ dependencies = [
 [[package]]
 name = "domain"
 version = "0.0.0"
+dependencies = [
+ "serde_json",
+]
 
 [[package]]
 name = "dotenvy"

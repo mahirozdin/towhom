@@ -1,0 +1,14 @@
+{
+  "name": "Customer invoices awaiting payment",
+  "version": 1,
+  "semantic": [
+    {"label": "a customer asks for payment or sends an invoice that must be paid", "min_score": 0.8}
+  ],
+  "filters": {"all": [
+    {"field": "received_at", "op": "last_days", "value": 30},
+    {"field": "account_id", "op": "in", "value": ["0193d3c2-7a10-7000-8000-000000000001"]},
+    {"not": {"field": "sender_domain", "op": "in", "value": ["newsletter.example.com"]}}
+  ]},
+  "sort": [{"field": "received_at", "direction": "desc"}],
+  "action": "view_only"
+}

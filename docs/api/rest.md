@@ -1,6 +1,6 @@
 # REST API
 
-> Last updated: 2026-12-12 — P4.15, P10.01
+> Last updated: 2026-12-12 — P4.15, P10.01, P10.03
 > Source: blueprint §13.1–13.2 · Owner of: agent-access decisions, REST API conventions (headers, status mapping, errors) and the `/v1` endpoint map
 
 Related: [MCP server](mcp.md) · [webhooks](webhooks.md) · [automation and send safety](../architecture/automation.md) · [AI Gateway](../architecture/ai-gateway.md) · [ADR-0011 API contracts, scopes, approvals](../adr/0011-api-contracts-scopes-approvals.md)
@@ -79,7 +79,7 @@ Contract choices (P4.06, [`contracts/openapi.yaml`](../../contracts/openapi.yaml
 | POST /v1/drafts/{id}/send | Submit or schedule (P8.16) | mail:send + policy + approval |
 | POST /v1/operations/{id}/cancel | Cancel a send before submission (P8.16) | mail:send |
 | GET /v1/operations/{id} | Async status and reconciliation | operation:read |
-| GET/POST/PATCH/DELETE /v1/smart-boxes | Definition, preview, version | boxes:read/write |
+| GET/POST/PATCH/DELETE /v1/smart-boxes | Definition ([box schema](../../contracts/box-schema/box-definition.v1.schema.json), `422` on an invalid definition), preview, version | boxes:read/write |
 | POST /v1/classifications/{message_id}/override | Manual correction, VIP, Screener decision (P10.01) | boxes:write |
 | GET/POST /v1/approvals, POST /v1/approvals/{id}/decide | Approval queue | approvals:read / decide (first-party only) |
 | GET/POST /v1/automations | Explicit policies (post-MVP send modes) | automation:read/write |

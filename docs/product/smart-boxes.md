@@ -1,6 +1,6 @@
 # Smart boxes and views
 
-> Last updated: 2026-12-03 — P0.02
+> Last updated: 2026-12-12 — P10.03
 > Source: blueprint §4.1–§4.4 · Owner of: virtual boxes vs provider folders, box groups, classification taxonomy as the user sees it, importance policy and natural-language custom boxes
 
 The model that answers every question on this page: [decision engine](../architecture/decision-engine.md) (I-05). Storage of model outputs, overrides and box definitions: [data model](../architecture/data-model.md).
@@ -64,21 +64,7 @@ Thresholds and launch languages are decided by gate G-06 ([implementation plan](
 
 A custom box is defined by a natural-language label description that the decision model scores as an additional task, optionally combined with plain query filters chosen in the UI (mailbox, date range, sender/domain, has attachment, unread). Query filters are ordinary list filters, not classification rules. (No LLM: I-05. Free on every plan, count limits per plan: [commercial model](commercial-model.md).)
 
-```json
-{
-  "name": "Customer invoices awaiting payment",
-  "version": 1,
-  "semantic": [
-    {"label": "a customer asks for payment or sends an invoice that must be paid", "min_score": 0.8}
-  ],
-  "filters": {"all": [
-    {"field": "received_at", "op": "last_days", "value": 30},
-    {"field": "account_id", "op": "in", "value": ["acc_01"]}
-  ]},
-  "sort": [{"field": "received_at", "direction": "desc"}],
-  "action": "view_only"
-}
-```
+Example (the contract's own, checked by the tests): [`contracts/box-schema/examples/customer-invoices.json`](../../contracts/box-schema/examples/customer-invoices.json).
 
 ### Constraints
 
@@ -88,6 +74,13 @@ A custom box is defined by a natural-language label description that the decisio
 - Semantic scores are cached by `box_id + box_version + model_version + message_revision`. Editing a box rescores only affected data at low priority; partial coverage is shown.
 - `view_only` is the only action a box can have. Outbound automation is a separate policy system ([automation](../architecture/automation.md); I-08).
 
-The box schema contract lives in `contracts/box-schema/`.
+### Box schema contract (P10.03)
+
+- **Schema:** [`contracts/box-schema/box-definition.v1.schema.json`](../../contracts/box-schema/box-definition.v1.schema.json) (JSON Schema 2020-12). Keys: `name` (≤ 80 chars), `version` (≥ 1), `semantic` (1–4 labels of ≤ 300 chars, `min_score` 0–1), optional `filters`, optional `sort` (`received_at` / `score`, ≤ 2 keys; absent = newest first), `action` = `view_only` (required, the only value).
+- **Filter AST:** nodes `{"all": [...]}`, `{"any": [...]}`, `{"not": node}` or a predicate `{"field", "op", "value"}` from a closed table: `account_id` in/not_in; `received_at` last_days (1–3650) / after / before (RFC 3339 UTC); `sender_address` and `sender_domain` eq/in/not_in (exact, case-insensitive, any script, no wildcard); `has_attachment`, `unread` eq. No subject, body or header text field.
+- **Limits** (`x-towhom-limits`): 16 KiB text, JSON nesting 16, 4 nested combinators, 32 predicates, 50 values per list.
+- **Decoder:** [`domain::smart_box`](../../backend/crates/domain/src/smart_box.rs) — its own strict JSON reader (duplicate keys rejected, so no last-key-wins smuggling of `action`), typed AST, canonical JSON for storage. Unknown keys, fields and operators are errors (`unknown_key`, `unknown_field`, `unknown_operator`, …); error paths name schema keys and indices only, never user text.
+- **Tenant isolation (I-09):** the definition carries no owner; the owner and the granted accounts come from the caller. An `account_id` outside the caller's grants fails as `account_not_granted`, the same as an unknown or malformed ID.
+- **Tests:** `backend/crates/domain/tests/smart_box.rs` — schema ↔ Rust allowlist drift, every forbidden shape, multilingual values, and deterministic fuzz (generated definitions and byte mutations: no panic, bounded time, accepted ⇒ valid JSON, round trip, granted accounts only). The REST surface (`/v1/smart-boxes`) and scoring are P10.04.
 
 <sub>Blueprint §4.4</sub>
