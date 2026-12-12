@@ -18,7 +18,7 @@
 | P2 | BLOCKED | Feasibility: backend, model, push | P2.08 (⏸M15), P2.10 (⏸M07,M08) |
 | P3 | BLOCKED | Feasibility: external gates, exit | P3.01 (⏸M05), P3.04 (⏸M07,M08,M09), P3.07 (⏸M04) |
 | P4 | IN_PROGRESS | Foundation: monorepo, gates | P4.16, P4.17 |
-| P5 | IN_PROGRESS | Foundation: backend core | P5.16, P5.17 |
+| P5 | IN_PROGRESS | Foundation: backend core | P5.18, P5.19 |
 | P6 | IN_PROGRESS | Foundation: client core | P6.11, P6.12 |
 | P7 | IN_PROGRESS | Providers: MIME, IMAP/SMTP | P7.09, P7.10 |
 | P8 | IN_PROGRESS | Providers: JMAP, sync, send | P8.12 (⏸M05,M06), P8.13 |
@@ -229,8 +229,10 @@ P5/P6 build inside this skeleton.
 - [x] **P5.13 — API core and sync endpoints.** Shared service layer + quota; capabilities, me, snapshot, changes, idempotent `POST /v1/actions` (409), operations, health; mount `WS /v1/live` (P5.11 `events::live::LiveTransport`). Kritik yol.
 - [x] **P5.14 — No-body gates (I-06, E08).** Schema scan (no body/MIME/prompt/embedding column or backend FTS) + canary leak scan of DB, jobs, logs, traces; red once. Kritik yol.
 - [x] **P5.15 — Audit writer.** Immutable `audit_events` (§9.3 fields, never body/prompt), append-only test; audited least-privilege operator access.
-- [x] **P5.16 — API composition root.** `bin/api` serves the `server-api` router: database pool, cursor keyring and quota limits from config/secrets, `run_live_listener` task, graceful shutdown; process smoke test against Postgres. Bağımlılık: P5.13.
-- [x] **P5.17 — Reject malformed snapshot `page_token` timestamps with 400.** `PageToken::decode` (`service/src/sync.rs:212-219`) accepts an invalid `received_at`, so Postgres fails the bind and the API returns 500 `internal` instead of 400 `bad_request`; parse it as a real timestamp, red-first regression test; detail in [sync.md](docs/architecture/sync.md#p517-snapshot-page-token). Kaynak: P5 faz review.
+- [x] **P5.16 — API composition root.** `bin/api` serves the `server-api` router: pool, cursor keyring, quota limits, `run_live_listener`, graceful shutdown; Postgres process smoke test. Bağımlılık: P5.13.
+- [x] **P5.17 — Reject malformed snapshot `page_token` timestamps with 400.** Was 500; see [sync.md](docs/architecture/sync.md#p517-snapshot-page-token). Kaynak: P5 faz review.
+- [ ] **P5.18 — Accept the largest page token the server emits.** `service/src/sync.rs:212` needs a four-digit year; a message at year 10000 yields a token answered 400. Kaynak: P5 faz review.
+- [ ] **P5.19 — Reap the API child on listener-wait timeout.** `backend/bin/api/tests/root.rs:363` panics before `child.kill()`, leaving the API running. Kaynak: P5 faz review.
 
 ### Kabul kriterleri
 - Cross-tenant negatives pass for every endpoint (blueprint P1 exit gate, security part).
