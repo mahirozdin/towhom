@@ -805,15 +805,19 @@ export class LocalStore {
   }
 
   /**
-   * Takes a queued send back to an editable draft — only before a dispatcher has claimed it (P8.09): while a live
-   * claim holds it the send may already be on its way, so the cancel is refused (`not_editable`; undo is then a
-   * cancel of the backend operation).
+   * Takes a queued send back to an editable draft — only before a dispatcher has claimed it (P8.09) and before its
+   * send request may have reached the backend: while a live claim holds it, or once a revision is pinned to its send
+   * key (the send request is issued right after the pin; its answer may have been lost, or it may still be in flight
+   * after the claim ran out), the send may already be on its way, so the cancel is refused (`not_editable`; undo is
+   * then a cancel of the backend operation). The pin is dropped only when the backend definitely did not record it.
    */
   cancelSend(draftId: string, now: string = new Date().toISOString()): Promise<LocalDraft> {
     return this.serial(async () => {
       const prev = await this.readDraft(draftId);
       if (!prev) throw new DraftError('unknown_draft');
-      if (prev.status === 'pending_send' && claimLive(prev, now)) throw new DraftError('not_editable');
+      if (prev.status === 'pending_send' && (claimLive(prev, now) || typeof prev.sendRevision === 'number')) {
+        throw new DraftError('not_editable');
+      }
       const draft: LocalDraft = {
         ...prev, status: 'draft', sendKey: null, queuedAt: null, updatedAt: now, claimedAt: null, sendRevision: null,
       };

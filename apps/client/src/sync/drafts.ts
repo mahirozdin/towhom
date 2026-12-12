@@ -4,7 +4,9 @@
 // generated client:
 //   0. claimSend: the dispatcher takes the queued draft from the store (null = cancelled, sent or claimed by another
 //      run: skipped). A live claim refuses the user's local cancel, so a cancel can never restore an editable draft
-//      while its send is on the way; the claim ends with finishSend (sent) or releaseSend (kept queued).
+//      while its send is on the way; the claim ends with finishSend (sent) or releaseSend (kept queued). From the
+//      pin on (step 1) the local cancel stays refused even without a claim (a lost answer, a request outlasting the
+//      claim): the backend may hold the send, so undo is a cancel of the backend operation (P8 review r2).
 //   1. createDraft with the local draft ID: the backend composes the plain-text message and saves it to the
 //      provider's Drafts. 409 = the backend already holds this draft (an earlier dispatch got that far): getDraft
 //      gives its revision; unless a send already holds it, updateDraft from that revision makes the provider copy
@@ -16,7 +18,8 @@
 //      (the draft moved): the pin is dropped and the next run saves again under the same key.
 //   3. Accepted → the local draft is removed (the provider copy and the send operation take over; undo is a cancel
 //      of that operation). Network failures, 429 and retryable errors keep the draft queued for the next run with
-//      the same key; any other refusal keeps it queued too and is reported with its code for the UI.
+//      the same key; any other refusal keeps it queued too and is reported with its code for the UI (a definite
+//      refusal of the key's first send request also drops the pin: nothing was recorded, so a local cancel is safe).
 // Nothing here sends without the user's Send: only `pending_send` drafts with a send key are dispatched.
 import { ApiError, type ApiClient, type DraftContent, type Operation } from '../generated/api';
 import type { LocalDraft } from '../store/drafts';
@@ -107,9 +110,14 @@ export async function dispatchPendingSends(
       await store.finishSend(d.draftId, sendKey);
       results.push({ draftId: d.draftId, outcome: 'sent', operation });
     } catch (e) {
-      const unpin = pinned !== null && conflict(e);
+      const result = outcome(d.draftId, e);
+      // The pin stays (and refuses a local cancel) while the backend may hold the send: it is dropped only when the
+      // backend definitely did not record it — a 409 for a replayed pinned request, or a definite refusal of this
+      // key's first send request (a replay could have been recorded earlier, so its refusal proves nothing).
+      const stale = pinned !== null && conflict(e);
+      const unpin = stale || (pinned === null && result.outcome === 'failed');
       await store.releaseSend(d.draftId, sendKey, unpin).catch(() => undefined);
-      results.push(unpin ? { draftId: d.draftId, outcome: 'retry', code: 'conflict' } : outcome(d.draftId, e));
+      results.push(stale ? { draftId: d.draftId, outcome: 'retry', code: 'conflict' } : result);
     }
   }
   return results;

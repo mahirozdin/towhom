@@ -74,6 +74,10 @@ function backend(opts: {
   failCreate?: () => Response | 'network' | undefined;
   /** Runs (and is awaited) when a draft create arrives, before it is answered. */
   onCreate?: () => Promise<void>;
+  /** Runs (and is awaited) when a send request arrives, before it is handled. */
+  onSend?: () => Promise<void>;
+  /** A definite refusal of the send request (nothing recorded). */
+  refuseSend?: () => Response | undefined;
 } = {}) {
   const calls: Call[] = [];
   const drafts = new Map<string, { revision: number; held: boolean; account: string; content: unknown }>();
@@ -99,6 +103,9 @@ function backend(opts: {
     const d = id ? drafts.get(id) : undefined;
     if (!id || !d) return Promise.resolve(err(404, 'not_found'));
     if (send) {
+      await opts.onSend?.();
+      const refused = opts.refuseSend?.();
+      if (refused) return Promise.resolve(refused);
       const key = headers.get('idempotency-key') ?? '';
       const prev = sends.get(key);
       if (prev) return Promise.resolve(prev.draft === id && prev.revision === body.draft_revision ? json(202, op(prev.op)) : err(409, 'conflict'));
@@ -279,6 +286,43 @@ describe('dispatchPendingSends against the local store (cancel races, P8 review 
     const store = await realStore([D1]);
     const b = backend({ failCreate: () => err(503, 'provider_unavailable') });
     expect(await dispatchPendingSends(store, b.api)).toEqual([{ draftId: D1, outcome: 'retry', code: 'provider_unavailable' }]);
+    expect(await store.cancelSend(D1)).toMatchObject({ status: 'draft', sendKey: null });
+    expect(b.sends.size).toBe(0);
+  });
+});
+
+describe('a send request that may have reached the backend cannot be cancelled locally (P8 review r2)', () => {
+  it('after a lost send response the claim ends but the local cancel is refused; the next run replays the send', async () => {
+    const store = await realStore([D1]);
+    const b = backend({ loseFirstSendResponse: true });
+    expect(await dispatchPendingSends(store, b.api)).toEqual([{ draftId: D1, outcome: 'retry' }]);
+    expect(b.sends.size).toBe(1);
+    await expect(store.cancelSend(D1)).rejects.toThrow('draft: not_editable');
+    expect(await store.getDraft(D1)).toMatchObject({ status: 'pending_send', sendKey: expect.any(String) });
+    const second = await dispatchPendingSends(store, b.api);
+    expect(second).toEqual([{ draftId: D1, outcome: 'sent', operation: expect.objectContaining({ operation_id: 'op-1' }) }]);
+    expect(b.sends.size).toBe(1);
+  });
+
+  it('a send request that outlasts the claim still refuses a local cancel', async () => {
+    const store = await realStore([D1]);
+    let cancel: unknown = 'not tried';
+    const late = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+    const b = backend({
+      onSend: async () => {
+        cancel = await store.cancelSend(D1, late).then(() => 'cancelled', (e: unknown) => (e as Error).message);
+      },
+    });
+    const out = await dispatchPendingSends(store, b.api);
+    expect(cancel).toBe('draft: not_editable');
+    expect(out.at(0)?.outcome).toBe('sent');
+    expect(await store.getDraft(D1)).toBeNull();
+  });
+
+  it('a definite refusal of the send request lets the user cancel again', async () => {
+    const store = await realStore([D1]);
+    const b = backend({ refuseSend: () => err(403, 'scope_required') });
+    expect(await dispatchPendingSends(store, b.api)).toEqual([{ draftId: D1, outcome: 'failed', code: 'scope_required' }]);
     expect(await store.cancelSend(D1)).toMatchObject({ status: 'draft', sendKey: null });
     expect(b.sends.size).toBe(0);
   });
