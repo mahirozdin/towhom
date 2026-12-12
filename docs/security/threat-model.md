@@ -1,6 +1,6 @@
 # Threat model and credential security
 
-> Last updated: 2026-12-09 — P9.02
+> Last updated: 2026-12-12 — P13.04
 > Source: blueprint §14.1–14.3 · Owner of: threats and their controls, the credential vault design, product-account auth and operator access
 
 ToWhom's backend holds full-mailbox credentials for every user, which makes it the highest-value security
@@ -95,6 +95,14 @@ Implementation (P5.08, [`storage::vault`](../../backend/crates/storage/src/vault
 - Proofs: `backend/crates/storage/tests/vault.rs` (writer, role separation) and
   `backend/crates/connection-manager/tests/vault.rs` (other tenants, other accounts, copied or tampered rows,
   foreign or revoked KEKs and the application role all fail to decrypt).
+- **BYOK keys (P13.04,** [`storage::vault::byok`](../../backend/crates/storage/src/vault/byok.rs)**):** a member's
+  own model key is sealed the same way in `byok_secrets` (vault role only, organization RLS; one key per
+  organization, user and provider). Associated data also binds the provider and the optional custom URL, so a key
+  moved to another member or provider, or redirected to another URL, does not open. Stored only with explicit
+  consent (the consent-text version and time are kept); revoke is a hard delete, and the row goes with the
+  membership. `ByokWriter` stores, lists metadata and deletes; only `connection_manager::byok` decrypts, right before
+  the AI call. ARCH-VAULT keeps every `byok_secrets` statement in that module. Proofs:
+  `backend/crates/connection-manager/tests/byok.rs`, `backend/crates/service/tests/byok.rs`.
 
 How credentials are collected (TLS only, never logged, explained before submission) is described in
 [provider authentication](../architecture/providers.md).

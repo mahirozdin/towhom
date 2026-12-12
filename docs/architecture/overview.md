@@ -134,7 +134,7 @@ client crate, directly or transitively (I-05); the façades `server-api` (REST) 
 depend on `provider-*`, `connection-manager`, `provider-sync`, `mime`, `storage`, a database driver or a
 mail-protocol crate — they reach mail and data only through the shared service layer (I-11). Only
 `connection-manager` enables `storage`'s credential-decrypting feature `vault-open`, and only the vault module
-touches `provider_secrets` (ARCH-VAULT, I-10, P5.08). `bin/api` and
+touches `provider_secrets` (and its BYOK module `byok_secrets`, P13.04) (ARCH-VAULT, I-10, P5.08). `bin/api` and
 `bin/worker` are composition roots that wire the layers and hold no request handlers of their own.
 
 <sub>Blueprint §5.5</sub>

@@ -28,10 +28,15 @@
 //!   availability), manual selection without quiet substitutes, and fallback that never switches the provider
 //!   without explicit permission.
 //!
-//! BYOK (P13.04), the request lifecycle (P13.05) and managed
+//! P13.04: [`byok`] — BYOK request checks (provider, key shape, explicit consent, custom URL shape); keys live
+//! only in the vault (`storage::vault::byok`), BYOK models never cost credits, and the router serves a BYOK model
+//! only to a caller holding a key for its provider ([`router::route_with_byok_keys`]).
+//!
+//! The request lifecycle (P13.05) and managed
 //! vendor adapters (P13.10) build on these. Classification never uses this crate (I-05, `arch:check`
 //! ARCH-DECISION).
 
+pub mod byok;
 pub mod context;
 pub mod mock;
 pub mod model;
@@ -40,6 +45,7 @@ pub mod provider;
 pub mod registry;
 pub mod router;
 
+pub use byok::{ByokConsent, ByokError, ByokProviders};
 pub use model::{
     LatencyTier, ModelCapabilities, ModelEntry, ModelId, ModelPricing, ModelSource, Operation,
 };
@@ -54,5 +60,5 @@ pub use registry::{
 };
 pub use router::{
     Fallback, ManualRejection, NoFallback, Objective, Route, RouteError, RouteMode, RouteRequest,
-    Selection, SwitchPermission, TaskType, Unfit, route,
+    Selection, SwitchPermission, TaskType, Unfit, route, route_with_byok_keys,
 };

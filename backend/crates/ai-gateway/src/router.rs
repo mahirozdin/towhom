@@ -207,8 +207,17 @@ fn language_fit(entry: &ModelEntry, languages: &[String]) -> Option<bool> {
         .then_some(true)
 }
 
-fn fit(entry: &ModelEntry, r: &RouteRequest) -> Result<bool, Unfit> {
+fn fit(
+    entry: &ModelEntry,
+    r: &RouteRequest,
+    byok_keys: Option<&BTreeSet<String>>,
+) -> Result<bool, Unfit> {
     if !r.sources.contains(&entry.source) {
+        return Err(Unfit::Source);
+    }
+    // P13.04: with the caller's stored keys known, a BYOK model needs a key for its provider.
+    if entry.source == ModelSource::Byok && byok_keys.is_some_and(|k| !k.contains(&entry.provider))
+    {
         return Err(Unfit::Source);
     }
     let c = &entry.capabilities;
@@ -254,6 +263,26 @@ pub fn route(
     policy: &AiPolicy,
     request: &RouteRequest,
 ) -> Result<Route, RouteError> {
+    route_inner(registry, policy, request, None)
+}
+
+/// [`route`] for a caller whose stored BYOK keys are known (P13.04): a BYOK model is eligible only when
+/// `byok_keys` holds its provider; otherwise it does not fit ([`Unfit::Source`]), for auto and manual alike.
+pub fn route_with_byok_keys(
+    registry: &ModelRegistry,
+    policy: &AiPolicy,
+    request: &RouteRequest,
+    byok_keys: &BTreeSet<String>,
+) -> Result<Route, RouteError> {
+    route_inner(registry, policy, request, Some(byok_keys))
+}
+
+fn route_inner(
+    registry: &ModelRegistry,
+    policy: &AiPolicy,
+    request: &RouteRequest,
+    byok_keys: Option<&BTreeSet<String>>,
+) -> Result<Route, RouteError> {
     if let Some(d) = policy.organization_denial() {
         return Err(RouteError::Policy(d));
     }
@@ -263,7 +292,7 @@ pub fn route(
         .into_iter()
         .filter(|m| m.available && policy.check(&m.entry).is_ok())
         .filter_map(|m| {
-            let declared = fit(&m.entry, request).ok()?;
+            let declared = fit(&m.entry, request, byok_keys).ok()?;
             let c = cost(&m.entry, request);
             Some((m.entry, declared, c))
         })
@@ -280,7 +309,7 @@ pub fn route(
             policy
                 .check(&resolved.entry)
                 .map_err(|d| RouteError::Manual(ManualRejection::Policy(d)))?;
-            fit(&resolved.entry, request)
+            fit(&resolved.entry, request, byok_keys)
                 .map_err(|u| RouteError::Manual(ManualRejection::Unfit(u)))?;
             order.retain(|e| e.id != *id);
             order.insert(0, resolved.entry.clone());

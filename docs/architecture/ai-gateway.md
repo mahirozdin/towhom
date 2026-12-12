@@ -1,6 +1,6 @@
 # AI Gateway and Context Engine
 
-> Last updated: 2026-12-12 — P13.01, P13.02, P13.03
+> Last updated: 2026-12-12 — P13.01, P13.02, P13.03, P13.04
 > Source: blueprint §11.1–11.5 · Owner of: generative AI through the AI Gateway — managed AI and BYOK, AI feature list, token-optimized context representations, AI request lifecycle and credits, prompt-injection defense
 
 Related: [decision engine](decision-engine.md) (classification, never an LLM) · [automation and send safety](automation.md) · [REST API](../api/rest.md) · [MCP server](../api/mcp.md) · [ADR-0012 billing, credits and entitlements](../adr/0012-billing-credits-entitlements.md) · [ADR-0011 API contracts, scopes, approvals](../adr/0011-api-contracts-scopes-approvals.md)
@@ -67,6 +67,28 @@ Router and organization AI policy (P13.03, `src/router.rs`, `src/policy.rs`, `se
   `needs_permission`. A fallback that reaches a new provider is reported (`provider_switched`), never silent.
 - `Service::route_ai` (authorization `MailboxRead`, quota, policy, router) is the step the request lifecycle (P13.05)
   calls; it has no endpoint of its own.
+
+BYOK (P13.04, E13; `src/byok.rs`, `service::byok`, `storage::vault::byok`, `connection_manager::byok`):
+
+- **Owner** — a key belongs to one member in one organization, one per provider (the registry's provider ID). Any
+  member may store their own (`MailboxRead`, every role); other members and tenants never see or use it.
+- **Store** (`Service::put_byok_key`) — authorization, quota → request checks: provider ID, key shape (8–4096 visible
+  ASCII, so it cannot break out of an HTTP header), explicit consent with the version of the consent text shown,
+  custom URL shape (`https`, no credentials or fragment) → organization AI policy (AI on, BYOK allowed by the `byok`
+  row and `allowed_sources`, provider allowed; a refusal is audited `denied`) → the custom URL through the SSRF
+  egress guard (private, loopback, link-local, metadata and reserved targets refused unless the self-hosted operator
+  listed them; the normalized URL is stored and bound into the sealed key) → the vault through the vault role →
+  audit `ai.byok_key.store`. Errors are codes; the key is never echoed, logged or audited.
+- **List / revoke** — `list_byok_keys` answers metadata only (provider, URL, consent version and time).
+  `revoke_byok_key` is always allowed, even with AI off, deletes the vault row at once and is audited
+  `ai.byok_key.revoke`; removing a membership deletes its keys too.
+- **Routing, no credits** — with BYOK configured (`Service::with_byok`), `route_ai` uses
+  `ai_gateway::route_with_byok_keys`: a BYOK model is eligible (auto, manual and fallback order) only when the caller
+  holds a key for its provider. BYOK models carry no price and nothing here writes the credit ledger.
+- **Use** — the key is decrypted only by `connection_manager::byok::ByokKeySource` (timeout, zeroizing buffer,
+  redacted `Debug`), right before the provider call; the caller re-checks the bound URL with the egress guard on
+  every connection. Wiring it into the request lifecycle is P13.05; the composition root does not configure BYOK
+  yet, and no REST route exposes it yet (the settings screen, P12.05, needs one).
 
 <sub>Blueprint §11.1</sub>
 

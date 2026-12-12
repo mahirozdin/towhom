@@ -46,12 +46,12 @@ pub mod vault;
 /// Database role of the API and workers (group role of their login roles): every metadata table, never
 /// `provider_secrets`.
 pub const APP_ROLE: &str = "towhom_app";
-/// Database role of the credential vault: `provider_secrets` only (I-10).
+/// Database role of the credential vault: `provider_secrets` and `byok_secrets` only (I-10).
 pub const VAULT_ROLE: &str = "towhom_vault";
 /// Database role owning the cross-tenant job functions (`towhom_jobs_*`); NOLOGIN, no process is a member (P5.10).
 pub const JOB_SCHEDULER_ROLE: &str = "towhom_job_scheduler";
 /// Tables only [`VAULT_ROLE`] may reach.
-pub const VAULT_TABLES: &[&str] = &["provider_secrets"];
+pub const VAULT_TABLES: &[&str] = &["provider_secrets", "byok_secrets"];
 /// Tables whose rows are never updated (trigger `towhom_append_only`) and on which [`APP_ROLE`] holds only
 /// `SELECT, INSERT` (P5.06).
 pub const APPEND_ONLY_TABLES: &[&str] = &["audit_events", "credit_ledger", "consent_records"];

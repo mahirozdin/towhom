@@ -1,6 +1,6 @@
 # Data model and retention
 
-> Last updated: 2026-12-12 — P10.10
+> Last updated: 2026-12-12 — P13.04
 > Source: blueprint §9.1–§9.5 · Owner of: what data lives where (provider/backend/client), retention defaults, the tenancy model, the PostgreSQL logical schema and the client SQLite schema
 
 Related decisions: [ADR-0005 server-side sync, no body persistence, credential vault](../adr/0005-server-side-sync-and-credential-vault.md) ·
@@ -136,6 +136,7 @@ Migration draft. All tenant-owned tables carry `organization_id` (invariant **I-
 | mailbox_accounts | id, organization_id, kind, provider_preset, protocol (imap/jmap), external_identity, email_enc, capabilities, connection_state, secret_ref, disabled_at; unique provider identity per org |
 | mailbox_grants | mailbox_account_id, grantee_type, grantee_id, scope, granted_by, expires_at, revoked_at |
 | provider_secrets | id, organization_id, ciphertext, nonce, key_version, auth_method, refresh_status; separate DB role |
+| byok_secrets | id, organization_id, user_id, provider, base_url?, ciphertext, nonce, key_version, consent_version, consented_at; one per (org, user, provider); vault role only; goes with the membership (P13.04, `20261213000004_byok_secrets`) |
 | folders | id, mailbox_account_id, provider_id, name, role, uidvalidity, revision, deleted_at |
 | messages | id, mailbox_account_id, provider_key, thread_id, revision, received_at, subject_enc?, flags, size, metadata_version, deleted_at; **no body**; sync_generation (P8.07: snapshot generation that last reported the row) |
 | message_locations | message_id, folder_id, provider_uid, label membership, flags |

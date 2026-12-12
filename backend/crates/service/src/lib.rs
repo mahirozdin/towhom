@@ -35,6 +35,7 @@
 pub mod accounts;
 pub mod actions;
 pub mod backfill;
+pub mod byok;
 pub mod context;
 pub mod drafts;
 #[cfg(feature = "harness")]
@@ -231,6 +232,7 @@ pub struct Service {
     smart_boxes: Option<Arc<smart_boxes::SmartBoxConfig>>,
     push: Option<Arc<push::PushConfig>>,
     models: Option<Arc<ai_gateway::ModelRegistry>>,
+    byok: Option<Arc<byok::ByokConfig>>,
 }
 
 impl std::fmt::Debug for Service {
@@ -287,6 +289,7 @@ impl Service {
             smart_boxes: None,
             push: None,
             models: None,
+            byok: None,
         }
     }
 

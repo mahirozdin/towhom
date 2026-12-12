@@ -212,6 +212,29 @@ impl AiPolicy {
         Ok(())
     }
 
+    /// Whether the policy lets a member store and use their own key for `provider` (P13.04): AI on, BYOK
+    /// allowed (`byok` row and `allowed_sources`), and the provider allowed.
+    pub fn check_byok_provider(&self, provider: &str) -> Result<(), PolicyDenial> {
+        if let Some(d) = self.organization_denial() {
+            return Err(d);
+        }
+        if self
+            .sources
+            .as_ref()
+            .is_some_and(|s| !s.contains(&ModelSource::Byok))
+        {
+            return Err(PolicyDenial::SourceNotAllowed);
+        }
+        if self
+            .providers
+            .as_ref()
+            .is_some_and(|s| !s.contains(provider))
+        {
+            return Err(PolicyDenial::ProviderNotAllowed);
+        }
+        Ok(())
+    }
+
     /// The policies the evaluation used, sorted (audit: policy version).
     pub fn refs(&self) -> &[PolicyRef] {
         &self.refs

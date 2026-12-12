@@ -36,6 +36,10 @@
 //! current version without re-encrypting the credential ([`VaultWriter::rotate`]); removing a version from the
 //! KEK (key file or KMS) makes every DEK still wrapped by it undecryptable at once. Disconnecting a mailbox
 //! deletes its secret immediately ([`VaultWriter::delete`], and the `ON DELETE CASCADE` from `mailbox_accounts`).
+//!
+//! **BYOK keys** (P13.04) use the same envelope, KEK and vault role in their own table `byok_secrets`: [`byok`].
+
+pub mod byok;
 
 use std::collections::BTreeMap;
 use std::fmt;

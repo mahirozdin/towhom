@@ -92,8 +92,9 @@ impl Service {
     }
 
     /// The model for one AI call of the caller's organization (`ai_gateway::route`): the auto router or the manual
-    /// choice under the organization's AI policy. The route carries the policy revisions for the audit record. An
-    /// instance without a registry has no eligible model.
+    /// choice under the organization's AI policy. With BYOK configured ([`Service::with_byok`]) a BYOK model is
+    /// eligible only when the caller stored a key for its provider (P13.04). The route carries the policy revisions
+    /// for the audit record. An instance without a registry has no eligible model.
     pub async fn route_ai(
         &self,
         caller: &Caller,
@@ -101,10 +102,16 @@ impl Service {
     ) -> Result<Route, AiRouteFailure> {
         let mut auth = self.begin(caller, Permission::MailboxRead).await?;
         self.charge(&auth, None)?;
-        let policy = organization_ai_policy(&mut auth.tx, auth.context.organization).await?;
+        let organization = auth.context.organization;
+        let policy = organization_ai_policy(&mut auth.tx, organization).await?;
         drop(auth);
         let empty = ModelRegistry::new();
         let registry = self.models.as_deref().unwrap_or(&empty);
-        ai_gateway::route(registry, &policy, request).map_err(AiRouteFailure::Route)
+        // P13.04: with BYOK configured, a BYOK model needs the caller's stored key for its provider.
+        match self.byok_providers(organization, caller.user).await? {
+            Some(keys) => ai_gateway::route_with_byok_keys(registry, &policy, request, &keys),
+            None => ai_gateway::route(registry, &policy, request),
+        }
+        .map_err(AiRouteFailure::Route)
     }
 }
