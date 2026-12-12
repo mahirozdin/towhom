@@ -224,4 +224,4 @@ Invariants behind specific rows: UX-10 never mutates the provider (I-07, [ADR-00
 
 ## Known gaps (P11 phase review)
 
-- Search coverage (`apps/client/src/store/search.ts:167`, P11.13): a has-attachment-only or unread-only search has no text term, so `mailboxComplete` returns true for a live mailbox whose envelopes have not arrived (`indexed = 0`, `has_attachments` NULL); the UI reports a complete empty result and no server completion runs. The has-attachment filter needs `indexed === messages` like the text filters.
+None open: the P11.12 and P11.13 gaps are fixed.

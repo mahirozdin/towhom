@@ -200,6 +200,27 @@ describe('coverage and server completion (local first)', () => {
     expect(meta.coverage).toMatchObject({ needsBodies: false, complete: true });
   });
 
+  it('an attachment search is incomplete while envelopes are missing; unread needs only the flags (P11.13)', async () => {
+    const store = await fixture();
+    // a live mailbox whose metadata arrived but whose envelopes did not: the attachment flag is unknown (NULL)
+    await store.upsertMessages('acc-tr', [message('t7', '2026-12-06T09:00:00Z', ['tr-in'])]);
+    const attach = await store.searchMail({ hasAttachment: true, accountId: 'acc-tr' });
+    expect(ids(attach.messages)).toEqual(['t1']);
+    expect(attach.coverage).toMatchObject({ needsBodies: false, complete: false });
+    expect(attach.coverage.mailboxes).toMatchObject([{ accountId: 'acc-tr', sync: 'live', messages: 7, indexed: 6 }]);
+    const both = await store.searchMail({ hasAttachment: true, unread: true, accountId: 'acc-tr' });
+    expect(both.coverage.complete).toBe(false);
+    // the seen flag is message metadata, known without an envelope: an unread-only search stays complete
+    const unread = await store.searchMail({ unread: true, accountId: 'acc-tr' });
+    expect(ids(unread.messages)).toEqual(['t7', 't6', 't5', 't4', 't3', 't1']);
+    expect(unread.coverage.complete).toBe(true);
+    // the attachment search over every mailbox asks the server only for the one with the gap
+    const server = vi.fn<ServerSearchSource>(() => Promise.resolve({ complete: true, hits: [] }));
+    const out = await runSearch(caller(store), server, { hasAttachment: true }, () => undefined);
+    expect(out.serverPhase).toBe('done');
+    expect(server.mock.calls[0]?.[0].account_ids).toEqual(['acc-tr']);
+  });
+
   it('shows local results first, then asks the server only for the mailboxes the device cannot answer', async () => {
     const store = await fixture();
     const server = vi.fn<ServerSearchSource>(() => Promise.resolve({

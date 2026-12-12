@@ -194,9 +194,12 @@ export function buildCoverage(mailboxes: MailboxCoverage[], q: SearchQuery): Sea
 
 /**
  * A mailbox is fully searched locally when it is live (no snapshot or resync running) and every message carries what
- * the query reads: indexed envelope and participants for text filters, cached body text for free text.
+ * the query reads: indexed envelope and participants for text filters and the attachment filter (`has_attachments` is
+ * NULL until the envelope arrives, P11.13), cached body text for free text. Read state is message metadata, so an
+ * unread filter needs no envelope.
  */
 export function mailboxComplete(m: MailboxCoverage, q: SearchQuery): boolean {
   const textual = q.text !== undefined || q.from !== undefined || q.to !== undefined || q.subject !== undefined;
-  return m.sync === 'live' && (!textual || m.indexed === m.messages) && (q.text === undefined || m.bodies === m.messages);
+  const needsEnvelope = textual || q.hasAttachment === true;
+  return m.sync === 'live' && (!needsEnvelope || m.indexed === m.messages) && (q.text === undefined || m.bodies === m.messages);
 }
