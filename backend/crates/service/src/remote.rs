@@ -17,7 +17,8 @@
 //!   [`one_click_target`] decides: exactly one `List-Unsubscribe` whose first HTTPS URI is a safe target, exactly
 //!   one `List-Unsubscribe-Post: List-Unsubscribe=One-Click`, and a `DKIM-Signature` covering both that the
 //!   provider's trusted `Authentication-Results` reports as `dkim=pass` — that signature itself: the result's
-//!   `header.b` prefix names it, or without `header.b` it is the only signature of the result's domain. "Trusted" is the topmost
+//!   `header.b` prefix names it and no other signature of the domain, or without `header.b` it is the only
+//!   signature of the result's domain. "Trusted" is the topmost
 //!   `Authentication-Results` field (RFC 8601 §5: the receiving MTA adds it on top and removes copies claiming its
 //!   own authserv-id) and only when its authserv-id is one the deployment configured
 //!   ([`RemoteConfig::trusted_authserv_ids`]); with none configured nothing qualifies (fail closed). Then the
@@ -453,8 +454,8 @@ fn signature(sig: &HeaderField) -> Option<Signature> {
 /// The RFC 8058 one-click target of a message, or `None` when it does not qualify: exactly one `List-Unsubscribe`
 /// whose first HTTPS URI in angle brackets is safe, exactly one `List-Unsubscribe-Post` equal to
 /// `List-Unsubscribe=One-Click`, and a `DKIM-Signature` covering both that the topmost, trusted
-/// `Authentication-Results` reports as `dkim=pass` (its `d=` domain, and its `b=` named by `header.b` or the only
-/// signature of that domain; `trusted` holds lower-case authserv-ids).
+/// `Authentication-Results` reports as `dkim=pass` (its `d=` domain, and its `b=` the only one of that domain the
+/// `header.b` prefix names, or the only signature of that domain; `trusted` holds lower-case authserv-ids).
 pub fn one_click_target(fields: &[HeaderField], trusted: &[String]) -> Option<url::Url> {
     let list: Vec<&HeaderField> = fields.iter().filter(|f| f.is("list-unsubscribe")).collect();
     let post: Vec<&HeaderField> = fields
@@ -484,13 +485,22 @@ pub fn one_click_target(fields: &[HeaderField], trusted: &[String]) -> Option<ur
         .filter(|f| f.is("dkim-signature"))
         .filter_map(signature)
         .collect();
-    // A pass belongs to one signature: the one its `header.b` prefix names, or, without `header.b`, the only
-    // signature of its domain. A covering signature never borrows the pass of another one.
+    // A pass belongs to one signature: the only signature of its domain its `header.b` prefix names, or, without
+    // `header.b`, the only signature of its domain. A prefix naming several signatures proves none of them, and a
+    // covering signature never borrows the pass of another one.
+    let named = |sig: &Signature, prefix: &str| !sig.b.is_empty() && sig.b.starts_with(prefix);
     let verified = |sig: &Signature| {
         passed.iter().any(|p| {
             p.domain == sig.domain
                 && match &p.b_prefix {
-                    Some(prefix) => !sig.b.is_empty() && sig.b.starts_with(prefix.as_str()),
+                    Some(prefix) => {
+                        named(sig, prefix)
+                            && signatures
+                                .iter()
+                                .filter(|s| s.domain == sig.domain && named(s, prefix))
+                                .count()
+                                == 1
+                    }
                     None => signatures.iter().filter(|s| s.domain == sig.domain).count() == 1,
                 }
         })
@@ -847,6 +857,25 @@ Subject: Hi\r\n\r\nbody\r\n";
         // A header.b that matches no signature never qualifies.
         let other = GOOD.replacen("header.b=xyz", "header.b=nomatch", 1);
         assert!(one_click_target(&fields(&other), &trusted()).is_none());
+    }
+
+    #[test]
+    fn a_header_b_prefix_matching_two_signatures_proves_neither() {
+        // P8 review r2: the pass names `header.b=SAME` and both same-domain signatures start with it; only the
+        // non-covering one may have passed, so the covering one is not verified.
+        let ambiguous = TWO_SIGS
+            .replacen("header.b=AAAAaaaa1111", "header.b=SAME", 1)
+            .replacen(
+                "\tdkim=fail header.d=news.example header.b=BBBBbbbb2222",
+                "\tspf=pass",
+                1,
+            )
+            .replacen("b=AAAAaaaa1111zzzz", "b=SAMEaaaa1111zzzz", 1)
+            .replacen("b=BBBBbbbb2222zzzz", "b=SAMEbbbb2222zzzz", 1);
+        assert!(one_click_target(&fields(&ambiguous), &trusted()).is_none());
+        // A longer prefix that names exactly the covering signature still qualifies.
+        let exact = ambiguous.replacen("header.b=SAME;", "header.b=SAMEbbbb;", 1);
+        assert!(one_click_target(&fields(&exact), &trusted()).is_some());
     }
 
     #[test]
