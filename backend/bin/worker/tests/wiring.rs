@@ -371,6 +371,19 @@ async fn record_action(
     value: Option<bool>,
     now: i64,
 ) -> Uuid {
+    record_action_with(pool, op, action, messages, value, now, 8).await
+}
+
+/// [`record_action`] with the job's attempt budget.
+async fn record_action_with(
+    pool: &PgPool,
+    op: Uuid,
+    action: &str,
+    messages: &[Uuid],
+    value: Option<bool>,
+    now: i64,
+    max_attempts: u32,
+) -> Uuid {
     let mut tx = pool.begin().await.unwrap();
     sqlx::query("SELECT set_config('towhom.organization_id', $1, true)")
         .bind(ORG_A)
@@ -398,6 +411,7 @@ async fn record_action(
     let mut job = NewJob::new(org(), "mail.action", Lane::Interactive);
     job.account = Some(acct());
     job.ref_id = Some(op);
+    job.max_attempts = max_attempts;
     let id = jobs::enqueue(&mut tx, &job, now).await.unwrap().id;
     tx.commit().await.unwrap();
     id
@@ -948,4 +962,57 @@ async fn process_claims_syncs_and_releases_on_shutdown() {
     .await
     .unwrap();
     assert_eq!(owner, None, "lease released on shutdown");
+}
+
+/// A worker with one synced account holding messages e1..=e`n` (P8 review r1 tests).
+async fn synced(
+    pool: &PgPool,
+    env: &Env,
+    now: &Arc<AtomicI64>,
+    n: u32,
+) -> AccountWorker<TestAdapter, CountingBodies> {
+    let lease = claim(pool, "worker-a", T0).await;
+    let mut w = account_worker(
+        pool,
+        "worker-a",
+        lease,
+        env,
+        CountingBodies::default(),
+        clock(now),
+    );
+    w.start().await.unwrap();
+    for i in 1..=n {
+        env.deliver(i);
+    }
+    w.hint();
+    w.cycle().await.unwrap();
+    w
+}
+
+#[tokio::test]
+async fn an_action_job_out_of_attempts_fails_its_operation() {
+    // P8 review r1: an account-level refusal on the last attempt dead-letters the job; the operation must not stay
+    // `pending` (the client would show `accepted` forever) but fail with the refusal's code.
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new();
+    let mut w = synced(&pool, &env, &now, 1).await;
+    let m1 = message_id(&db, 1).await;
+    let op = uuid(0xc001);
+    env.fake.script(
+        &account(),
+        Op::Apply,
+        ScriptedFailure::new(ProviderErrorKind::RateLimited).retry_after(Duration::from_secs(60)),
+    );
+    let job = record_action_with(&pool, op, "set_read", &[m1], Some(true), T0, 1).await;
+    let r = w.cycle().await.unwrap();
+    assert_eq!(r.actions, vec![ActionResult::Failed("rate_limited")]);
+    assert_eq!(job_row(&db, job).await.0, "dead");
+    assert_eq!(
+        op_state(&db, op).await,
+        ("failed".to_owned(), Some("rate_limited".to_owned()))
+    );
 }

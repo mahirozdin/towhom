@@ -22,7 +22,7 @@ use provider_sync::{
 use sqlx::postgres::PgPool;
 use storage::changes::{self, NewChange, SafePayload};
 use storage::field::FieldKeyring;
-use storage::jobs::{Backoff, Failure, JobQueue, Lane, LeasedJob};
+use storage::jobs::{Backoff, FailOutcome, Failure, JobQueue, Lane, LeasedJob};
 
 use crate::WorkerError;
 use crate::actions::{ActionResult, run_action};
@@ -389,37 +389,52 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
                 self.now(),
             )
             .await?;
-            match result {
+            let result = match result {
                 ActionResult::Deferred {
                     code,
                     retry_after_ms,
                 } => {
-                    self.fail(
-                        &job,
-                        Failure::Retryable {
+                    let failed = self
+                        .fail(
+                            &job,
+                            Failure::Retryable {
+                                code,
+                                retry_after_ms,
+                            },
+                        )
+                        .await?;
+                    if failed == FailOutcome::Dead {
+                        // No retry remains: the operation must not stay `pending` (accepted) forever.
+                        crate::actions::exhausted(
+                            &self.pool,
+                            &self.owner,
+                            &self.lease,
+                            op,
                             code,
-                            retry_after_ms,
-                        },
-                    )
-                    .await?;
+                            self.now(),
+                        )
+                        .await?
+                    } else {
+                        result
+                    }
                 }
                 _ => {
                     self.queue
                         .complete(&job, self.now())
                         .await
                         .map_err(|_| WorkerError::Database)?;
+                    result
                 }
-            }
+            };
             out.push(result);
         }
         Ok(out)
     }
 
-    async fn fail(&self, job: &LeasedJob, failure: Failure) -> Result<(), WorkerError> {
+    async fn fail(&self, job: &LeasedJob, failure: Failure) -> Result<FailOutcome, WorkerError> {
         self.queue
             .fail(job, failure, self.now())
             .await
-            .map(|_| ())
             .map_err(|_| WorkerError::Database)
     }
 

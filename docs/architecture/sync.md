@@ -88,7 +88,7 @@ The [`worker`](../../backend/bin/worker/src/lib.rs) library runs the P8.07 piece
 - **Jobs follow the lease** ([`jobs.rs`](../../backend/bin/worker/src/jobs.rs)): `claim_account_jobs` reaps expired job leases, then leases due jobs of one account in a tenant transaction behind the account fence. A worker that lost the account cannot claim its jobs. Ack and failure use `JobQueue::complete` / `fail`.
 - **`mail.action`** ([`actions.rs`](../../backend/bin/worker/src/actions.rs)): the operation's messages are resolved to stored provider keys and applied with `run_batch`.
   - All items applied or already in state → `applied`.
-  - An account-level refusal → the job retries after the backoff and `Retry-After`; the operation stays `pending`.
+  - An account-level refusal → the job retries after the backoff and `Retry-After`; the operation stays `pending`. On the last attempt the job is dead-lettered and the operation becomes `failed` with that code.
   - Otherwise the first item failure, or `not_found` for a message gone locally → `failed`. Items that applied stay applied.
   - The final state is written behind the fence.
 - **Backfill:** a `sync.backfill` job (backfill lane) keeps `BackfillPlan` + `BackfillState` field-encrypted in `jobs.cursor_hint_enc` (positions and counters only, I-06). Each cycle steps it. When the job yields with progress, its attempt count is reset. A failed step or a pause waits `backfill_retry_ms`; done or cancelled completes the job. `enqueue_backfill` exists. TODO P8.23: contract + `server-api`/`service` endpoint for the user's offline-scope choice (recent window, history start, full archive) → `enqueue_backfill`, progress, pause/resume/cancel, cross-tenant negative tests.

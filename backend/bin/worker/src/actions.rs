@@ -9,7 +9,8 @@
 //!
 //! * every item applied or already in state → operation `applied` (`GET /v1/operations` answers `reconciled`);
 //! * an account-level failure (`rate_limited`, `transient`, `unauthorized`) defers the rest → the job retries with
-//!   the provider's `Retry-After`; the operation stays `pending`. Replaying is safe: actions are desired state;
+//!   the provider's `Retry-After`; the operation stays `pending`. Replaying is safe: actions are desired state. When
+//!   the job has no attempt left it is dead-lettered and the operation becomes `failed` with that code;
 //! * otherwise an item failure (a message gone locally or at the provider, a refused action) → operation `failed`
 //!   with the first failing item's error code. Items that did apply stay applied (no rollback, no toggle).
 //!
@@ -142,6 +143,19 @@ pub async fn run_action<A: ProviderAdapter + Sync>(
         })
         .or(missing.then_some(ProviderErrorKind::NotFound.as_str()));
     finish(pool, owner, lease, operation, failed, now_ms).await
+}
+
+/// The operation's job ran out of attempts on an account-level refusal (`code`): the operation fails with that code
+/// (behind the fence), so the client stops showing it as accepted.
+pub(crate) async fn exhausted(
+    pool: &PgPool,
+    owner: &str,
+    lease: &AccountLease,
+    operation: Uuid,
+    code: &'static str,
+    now_ms: i64,
+) -> Result<ActionResult, WorkerError> {
+    finish(pool, owner, lease, operation, Some(code), now_ms).await
 }
 
 /// Writes the operation's final state behind the fence.
