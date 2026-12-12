@@ -2,7 +2,8 @@
 // E2E harness of the offline round trip (P6.10, E04). It mounts the real mail screen on a signed-in session made of
 // the real parts — the store Worker on OPFS with the surface's key store, the backend-only network layer (I-03) and
 // the mail runtime (outbox + change feed) — because the sign-in endpoints that create a real session are TODO P6.11.
-// Only the session bootstrap is test scaffolding: a fixed account and organization, a short run interval. The spec
+// Only the session bootstrap is test scaffolding: a fixed account and organization, a short run interval and outbox
+// backoff. The spec
 // serves /v1/* from a fake provider through the browser's request routing (e2e/fake-backend.ts).
 import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -25,7 +26,9 @@ const runtime = new MailRuntime({
   store: store as unknown as RuntimeStoreCaller,
   accountId: E2E_ACCOUNT,
   intervalMs: 250,
-  outbox: { baseDelayMs: 200, maxDelayMs: 1000 },
+  // The backoff is compressed ~300× for the test; the send budget is raised with it, so an outage of a few seconds
+  // here stands for the minutes the default budget (8 sends from 1 s to 5 min) covers and never rolls the archive back.
+  outbox: { baseDelayMs: 200, maxDelayMs: 1000, maxAttempts: 10_000 },
   connectivity: globalThis as unknown as Window,
   onChange: () => bump(),
 });

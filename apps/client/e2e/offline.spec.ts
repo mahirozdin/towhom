@@ -19,7 +19,7 @@ const ACCOUNT = 'acc-e2e';
 const HARNESS = '/e2e/harness/offline.html';
 
 interface E2EState {
-  actions: { state: string; idempotencyKey: string; kind: string; messageIds: string[] }[];
+  actions: { state: string; idempotencyKey: string; kind: string; messageIds: string[]; attempts: number }[];
   drafts: { status: string; sendKey: string | null; subject: string }[];
 }
 
@@ -63,6 +63,12 @@ async function roundTrip(first: Page, fake: E2EBackend, restart: () => Promise<P
   expect(before.drafts.filter((d) => d.status === 'pending_send')).toHaveLength(1);
   const sendKey = before.drafts[0]?.sendKey;
   expect(sendKey).toBeTruthy();
+  expect(fake.b.received).toHaveLength(0);
+  // a long outage: the archive is resent (and fails) more often than the outbox's default budget of 8 sends allows,
+  // yet it stays pending with its key (P6 review r1: an e2e run slower than the harness's short backoff used to
+  // exhaust the retries before the restart, roll the archive back and show the message again)
+  await expect.poll(async () => (await state(first)).actions.map((a) => [a.state, a.idempotencyKey, a.attempts > 8]),
+    { timeout: 20_000 }).toEqual([['RETRY_WAIT', key, true]]);
   expect(fake.b.received).toHaveLength(0);
 
   // 3. restart while still offline: both are still pending, once, with the same keys
