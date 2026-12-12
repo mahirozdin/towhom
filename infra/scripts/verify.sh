@@ -93,7 +93,9 @@ case "$mode" in
           crate=${p#backend/*/}; crate=${crate%%/*}
           if ! rust_present; then skip "cargo test -p $crate" "backend not present yet (TODO P4)"
           elif ! have cargo; then broken "cargo test -p $crate" "cargo is not installed"
-          else run "cargo test -p $crate" cargo test --manifest-path backend/Cargo.toml -p "$crate"; fi ;;
+          # select the member by its path spec: a bare name can be ambiguous (crates/mime vs registry mime)
+          else kind=${p#backend/}; kind=${kind%%/*}
+               run "cargo test -p $crate" cargo test --manifest-path backend/Cargo.toml -p "path+file://$PWD/backend/$kind/$crate"; fi ;;
         apps/client/*)
           rel=${p#apps/client/}
           if ! ts_present || [ ! -f apps/client/package.json ]; then skip "client test $rel" "client not present yet (TODO P4)"
@@ -174,7 +176,8 @@ case "$mode" in
           return
         fi
         # changed crates plus every workspace crate that depends on them (reverse closure, affected.py)
-        [ "$AFF_RUST" != all ] && { pk=(); for p in $AFF_RUST; do pk+=(-p "$p"); done; }
+        # AFF_RUST_PKGS = path specs (path+file://<dir>): a bare crate name can be ambiguous with a registry crate
+        [ "$AFF_RUST" != all ] && { pk=(); for p in ${AFF_RUST_PKGS:-$AFF_RUST}; do pk+=(-p "$p"); done; }
       fi
       CARGO_TAIL=(--all -- --check);                         cargo_step "cargo fmt --check" fmt
       # --locked: a Cargo.lock that does not match the manifests fails instead of being rewritten (P4.10)

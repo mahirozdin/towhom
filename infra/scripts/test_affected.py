@@ -75,6 +75,33 @@ def test_unknown_or_toolchain_paths_are_full():
     assert "AFF_FULL='0'" in sh and "AFF_RUST='api mime service'" in sh, sh
 
 
+def test_cargo_package_selection_is_unambiguous():
+    # P7 review r2: the workspace crate `mime` shares its name with the registry crate mime@0.3.18, so a bare
+    # `cargo test -p mime` fails with "specification `mime` is ambiguous". cargo selects a workspace member by
+    # its path spec (path+file://<dir>), which no dependency can share.
+    root = '/w'
+    meta = {'packages': [
+        {'name': 'mime', 'manifest_path': '/w/backend/crates/mime/Cargo.toml', 'dependencies': []},
+        {'name': 'service', 'manifest_path': '/w/backend/crates/service/Cargo.toml',
+         'dependencies': [{'name': 'mime', 'path': '/w/backend/crates/mime'},
+                          {'name': 'serde', 'source': 'registry+https://github.com/rust-lang/crates.io-index'}]},
+    ]}
+    dirs, rdeps, pkgs = affected.graph_from_metadata(meta, root)
+    assert dirs == {'backend/crates/mime': 'mime', 'backend/crates/service': 'service'}, dirs
+    assert rdeps == {'mime': {'service'}}, rdeps
+    assert pkgs == {'mime': 'path+file:///w/backend/crates/mime',
+                    'service': 'path+file:///w/backend/crates/service'}, pkgs
+    s = affected.classify(['backend/crates/mime/src/css.rs'], dirs)
+    s['rust'] = affected.reverse_closure(s['rust'], rdeps)
+    s['rust_pkgs'] = pkgs
+    sh = affected.to_shell(s, 'abc')
+    assert "AFF_RUST='mime service'" in sh, sh  # names stay for the SCOPE line
+    assert "AFF_RUST_PKGS='path+file:///w/backend/crates/mime path+file:///w/backend/crates/service'" in sh, sh
+    # whole-workspace and untouched scopes keep their keywords
+    assert "AFF_RUST_PKGS='all'" in affected.to_shell(scope('backend/Cargo.lock'), 'abc')
+    assert "AFF_RUST_PKGS='none'" in affected.to_shell(scope('docs/a.md'), 'abc')
+
+
 def main():
     for name, fn in sorted(globals().items()):
         if name.startswith('test_') and callable(fn):

@@ -183,7 +183,9 @@ def test_task_mode_runs_the_bin_crate_tests():
         assert r.returncode == 0 and 'PASS cargo test -p api (' in r.stdout, r.stdout + r.stderr
         assert 'PASS arch:check (' in r.stdout, 'K1 always runs the architecture gates (P4.11): ' + r.stdout
         calls = open(os.path.join(d, 'calls.log')).read()
-        assert 'cargo test --manifest-path backend/Cargo.toml -p api' in calls, calls
+        # P7 review r2: select the member by its path spec, never the bare name (`mime` is also a registry crate,
+        # so `-p mime` is ambiguous and cargo refuses to run).
+        assert f'cargo test --manifest-path backend/Cargo.toml -p path+file://{d}/backend/bin/api' in calls, calls
 
 
 def test_task_mode_runs_the_shell_package_tests():

@@ -164,26 +164,34 @@ def reverse_closure(changed, rdeps):
 
 
 def cargo_graph(root):
-    """(dir → package, package → {dependent packages}) from cargo metadata; ({}, {}) when unavailable."""
+    """(dir → package, package → {dependents}, package → -p spec) from cargo metadata; ({}, {}, {}) when there
+    is no backend, (None, None, None) when cargo metadata fails."""
     manifest = os.path.join(root, 'backend', 'Cargo.toml')
     if not os.path.exists(manifest):
-        return {}, {}
+        return {}, {}, {}
     try:
         meta = json.loads(subprocess.run(['cargo', 'metadata', '--no-deps', '--format-version', '1', '--manifest-path', manifest],
                                          capture_output=True, text=True, check=True, cwd=root).stdout)
     except (OSError, subprocess.CalledProcessError, ValueError):
-        return None, None
-    dirs, by_path, rdeps = {}, {}, {}
+        return None, None, None
+    return graph_from_metadata(meta, root)
+
+
+def graph_from_metadata(meta, root):
+    """A workspace member is selected by its path spec (path+file://<dir>), not its name: a member may share its
+    name with a registry dependency (crates/mime vs mime@0.3.18) and a bare `-p mime` is then ambiguous."""
+    dirs, by_path, rdeps, pkgs = {}, {}, {}, {}
     for p in meta.get('packages', []):
-        d = os.path.relpath(os.path.dirname(p['manifest_path']), root)
-        dirs[d] = p['name']
-        by_path[os.path.dirname(p['manifest_path'])] = p['name']
+        pdir = os.path.dirname(p['manifest_path'])
+        dirs[os.path.relpath(pdir, root)] = p['name']
+        by_path[pdir] = p['name']
+        pkgs[p['name']] = 'path+file://' + pdir
     for p in meta.get('packages', []):
         for dep in p.get('dependencies', []):
             name = by_path.get(dep.get('path') or '')
             if name:
                 rdeps.setdefault(name, set()).add(p['name'])
-    return dirs, rdeps
+    return dirs, rdeps, pkgs
 
 
 def changed_files(root, since):
@@ -200,11 +208,12 @@ def compute(root, since):
     except (OSError, subprocess.CalledProcessError):
         s = full(new_scope(), f'git diff against {since} failed')
         return s
-    dirs, rdeps = cargo_graph(root)
+    dirs, rdeps, pkgs = cargo_graph(root)
     if dirs is None:
         s = classify(files, {})
         return full(s, 'cargo metadata failed') if any(f.startswith('backend/') for f in files) else s
     s = classify(files, dirs)
+    s['rust_pkgs'] = pkgs
     if s['rust'] and not s['rust_all']:
         s['rust'] = reverse_closure(s['rust'], rdeps)
     return s
@@ -213,9 +222,11 @@ def compute(root, since):
 def to_shell(s, since):
     gates = [g for g in GATE_ORDER if g in s['gates']]
     rust = 'all' if (s['full'] or s['rust_all']) else (' '.join(sorted(s['rust'])) or 'none')
+    pkgs = s.get('rust_pkgs') or {}
+    rust_pkgs = rust if rust in ('all', 'none') else ' '.join(pkgs.get(n, n) for n in sorted(s['rust']))
     vals = {
         'AFF_FULL': '1' if s['full'] else '0', 'AFF_REASON': s['reason'], 'AFF_SINCE': since, 'AFF_FILES': str(s['files']),
-        'AFF_GATES': ' '.join(gates), 'AFF_RUST': rust, 'AFF_CLIENT': '1' if s['client'] else '0',
+        'AFF_GATES': ' '.join(gates), 'AFF_RUST': rust, 'AFF_RUST_PKGS': rust_pkgs, 'AFF_CLIENT': '1' if s['client'] else '0',
         'AFF_CLIENT_TESTS': s['client_tests'], 'AFF_CLIENT_BUILD': '1' if s['client_build'] else '0',
         'AFF_LICENSE': '1' if s['license'] else '0', 'AFF_SHELLS': ' '.join(sorted(s['shells'])),
         'AFF_TOOLS': ' '.join(sorted(s['tools'])),
