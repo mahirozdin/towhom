@@ -1,6 +1,6 @@
 # AI Gateway and Context Engine
 
-> Last updated: 2026-12-12 — P13.01, P13.02
+> Last updated: 2026-12-12 — P13.01, P13.02, P13.03
 > Source: blueprint §11.1–11.5 · Owner of: generative AI through the AI Gateway — managed AI and BYOK, AI feature list, token-optimized context representations, AI request lifecycle and credits, prompt-injection defense
 
 Related: [decision engine](decision-engine.md) (classification, never an LLM) · [automation and send safety](automation.md) · [REST API](../api/rest.md) · [MCP server](../api/mcp.md) · [ADR-0012 billing, credits and entitlements](../adr/0012-billing-credits-entitlements.md) · [ADR-0011 API contracts, scopes, approvals](../adr/0011-api-contracts-scopes-approvals.md)
@@ -24,7 +24,7 @@ Implementation (P13.02, `backend/crates/ai-gateway`):
   Without a provider tokenizer, usage is estimated at four characters per token, rounded up, marked `estimated`.
 - **Registry** — `ModelRegistry` (`src/registry.rs`) starts empty. It is filled from an operator document
   (`{"models": [...]}`: ID, provider, display name, `managed`/`byok`, capabilities and limits, optional language list,
-  price, `enabled`) and changes at runtime (reload, upsert, remove). Every change is validated as a whole first, so an
+  price, `enabled`, optional `latency` tier `fast`/`standard`/`slow`, default `standard`) and changes at runtime (reload, upsert, remove). Every change is validated as a whole first, so an
   invalid change keeps the old set, and every change bumps `revision`. The document is refused when an ID is malformed
   or repeated, a managed model has no price, a BYOK model has one, a model offers no operation, its limits are zero or
   output exceeds context, or a field is unknown. A model is *available* when it is enabled and its provider is
@@ -38,7 +38,35 @@ Implementation (P13.02, `backend/crates/ai-gateway`):
 - **`GET /v1/models`** — `service::Service::list_models` (organization, authorization `OrganizationRead`, quota, then
   the registry). Without a registry (`with_models` not called) it answers an empty list at revision 0. The composition
   root does not load a registry document yet. That comes with the first real provider (BYOK P13.04, managed
-  vendors P13.10). Organization AI policy narrows the list in P13.03.
+  vendors P13.10). Organization AI policy narrows the list (P13.03).
+
+Router and organization AI policy (P13.03, `src/router.rs`, `src/policy.rs`, `service::models`):
+
+- **Policy** — the organization's enabled, organization-scope `policies` rows (ADR-0010), read in the request's
+  RLS-scoped transaction: `ai_models` = `{"ai_enabled", "allowed_providers", "allowed_models", "allowed_sources"}`
+  (all optional; `ai_enabled` defaults to `true`; an absent list does not restrict, an empty list allows nothing) and
+  `byok` = `{"allowed": bool}`. Several rows combine to the most restrictive result (AI off if any says so; lists
+  intersect). A document that is not an object of that shape, or has an unknown field, fails closed: AI is off for the
+  organization until it is fixed. The route carries the IDs and revisions of the rows it used (audit policy version).
+  Team- and user-scope AI policies are not evaluated yet.
+- **AI off** — `GET /v1/models` lists nothing for the organization and every route (auto or manual) is refused.
+  No mail path reads the registry or the policy, so snapshot, change feed, message context, actions, search, drafts
+  and send work unchanged; `backend/crates/service/tests/ai_policy.rs` proves it with AI off and with an unreadable
+  policy.
+- **Eligible** — available (enabled, provider registered), allowed by the policy, of a source the caller may use
+  (the request names them: managed with an AI plan, BYOK with a stored key), offering the operation (structured
+  output when a schema is requested), context + requested output within the context window, and every requested
+  language among the declared ones (compared by primary subtag; a model without a list counts as undeclared).
+- **Auto ranking** — models declaring the requested languages first; then the task's objective: latency first (tier,
+  then credits) for reply drafts, compose and AI search, cost first (credits, then tier) for summary and translate;
+  then model ID. Cost is the credit price of this context and output on managed models, 0 on BYOK.
+- **Manual** — exactly the chosen model or a typed refusal (unavailable, policy, does not fit); never a substitute.
+- **Fallback** — only after a retryable failure (not `refused` or `invalid_request`). An auto route may continue with
+  the next ranked model of a provider that already received this context; a model of any other provider, and any
+  other model of a manual route, needs the user's explicit permission for that call, else the answer is
+  `needs_permission`. A fallback that reaches a new provider is reported (`provider_switched`), never silent.
+- `Service::route_ai` (authorization `MailboxRead`, quota, policy, router) is the step the request lifecycle (P13.05)
+  calls; it has no endpoint of its own.
 
 <sub>Blueprint §11.1</sub>
 

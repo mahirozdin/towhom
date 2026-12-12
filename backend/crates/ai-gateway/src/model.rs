@@ -50,7 +50,7 @@ impl std::fmt::Display for ModelId {
 }
 
 /// Who pays for a model's use.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ModelSource {
     /// Managed AI: billed in credits of the AI plan; always priced.
@@ -67,6 +67,22 @@ impl ModelSource {
             ModelSource::Byok => "byok",
         }
     }
+}
+
+/// How fast a model typically answers, as the operator declares it (router input, blueprint §11.1 "latency").
+/// Ordered fastest first.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum LatencyTier {
+    /// Interactive answers.
+    Fast,
+    /// The default when the document does not say.
+    #[default]
+    Standard,
+    /// Large or reasoning models.
+    Slow,
 }
 
 /// One operation of the gateway interface.
@@ -157,6 +173,9 @@ pub struct ModelEntry {
     /// Whether the operator offers it now.
     #[serde(default = "enabled_default")]
     pub enabled: bool,
+    /// Typical latency; [`LatencyTier::Standard`] when absent (P13.03 router).
+    #[serde(default)]
+    pub latency: LatencyTier,
 }
 
 fn enabled_default() -> bool {

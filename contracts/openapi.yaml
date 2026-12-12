@@ -1542,10 +1542,12 @@ paths:
       operationId: listModels
       summary: Models the AI gateway offers.
       description: >-
-        Every model of the instance's dynamic model registry (operator configuration; nothing hardcoded) with its
-        capabilities, limits, credit price (managed models only; BYOK never consumes credits) and whether it is
-        available now (enabled and its provider configured), sorted by ID. `revision` changes whenever the registry
-        does. An instance without AI configured answers an empty list; every mail function works without AI.
+        Every model of the instance's dynamic model registry (operator configuration; nothing hardcoded) that the
+        organization's AI policy allows, with its capabilities, limits, credit price (managed models only; BYOK
+        never consumes credits) and whether it is available now (enabled and its provider configured), sorted by ID.
+        `revision` changes whenever the registry does (a policy change does not change it). An instance without AI
+        configured, or an organization with AI switched off, answers an empty list; every mail function works
+        without AI.
       tags: [ai]
       x-scope: ai:read
       parameters:

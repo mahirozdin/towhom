@@ -19,17 +19,31 @@
 //!   answers which models are available (`GET /v1/models`) and which provider serves a model.
 //! * [`mock`] — a deterministic mock provider for tests and evaluation (P13.09).
 //!
-//! The auto router and organization AI policy (P13.03), BYOK (P13.04), the request lifecycle (P13.05) and managed
+//! P13.03 (blueprint §11.1):
+//!
+//! * [`policy`] — organization AI policy from the `ai_models` / `byok` policy rows: AI off, allowed providers,
+//!   models and sources; unreadable documents fail closed. With AI off every mail function still works: nothing in
+//!   the mail paths depends on this crate's models.
+//! * [`router`] — the auto router (task, language, context size, output schema, latency, cost, policy,
+//!   availability), manual selection without quiet substitutes, and fallback that never switches the provider
+//!   without explicit permission.
+//!
+//! BYOK (P13.04), the request lifecycle (P13.05) and managed
 //! vendor adapters (P13.10) build on these. Classification never uses this crate (I-05, `arch:check`
 //! ARCH-DECISION).
 
 pub mod context;
 pub mod mock;
 pub mod model;
+pub mod policy;
 pub mod provider;
 pub mod registry;
+pub mod router;
 
-pub use model::{ModelCapabilities, ModelEntry, ModelId, ModelPricing, ModelSource, Operation};
+pub use model::{
+    LatencyTier, ModelCapabilities, ModelEntry, ModelId, ModelPricing, ModelSource, Operation,
+};
+pub use policy::{AiPolicy, PolicyDenial, PolicyRecord, PolicyRef};
 pub use provider::{
     BoxFuture, Completion, FinishReason, ModelProvider, OutputSchema, Prompt, ProviderError,
     RankCandidate, RankRequest, RankScore, Ranking, StreamSink, StructuredOutput, UntrustedPart,
@@ -37,4 +51,8 @@ pub use provider::{
 };
 pub use registry::{
     ListedModel, ModelListing, ModelRegistry, RegistryError, ResolveError, ResolvedModel,
+};
+pub use router::{
+    Fallback, ManualRejection, NoFallback, Objective, Route, RouteError, RouteMode, RouteRequest,
+    Selection, SwitchPermission, TaskType, Unfit, route,
 };
