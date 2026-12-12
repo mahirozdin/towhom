@@ -694,7 +694,6 @@ impl PgSyncStore {
         .execute(&mut *conn)
         .await
         .map_err(unavailable)?;
-        // A kept location takes the message's current flags (a read/flag change without a move, P8.18).
         let bits = flag_bits(meta.flags);
         for folder in folders {
             let uid = match &meta.key {
@@ -705,8 +704,7 @@ impl PgSyncStore {
                 "INSERT INTO message_locations (id, organization_id, mailbox_account_id, message_id, folder_id,
                                                 provider_uid, flags)
                  VALUES (uuidv7(), $1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, $6)
-                 ON CONFLICT (folder_id, message_id) DO UPDATE SET flags = EXCLUDED.flags
-                  WHERE message_locations.flags IS DISTINCT FROM EXCLUDED.flags",
+                 ON CONFLICT (folder_id, message_id) DO NOTHING",
             )
             .bind(self.lease.organization.to_string())
             .bind(self.lease.account.to_string())
