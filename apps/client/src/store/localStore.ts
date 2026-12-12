@@ -40,6 +40,7 @@ import {
 import { IN_FOLDER, type MailboxFolder, sortFolders } from './mailboxes';
 import {
   SCREENER_DENIED, SCREENER_OFF, SCREENER_SETTING, SCREENER_WAITING, ScreenerError, isScreenerChoice, screenerSetting,
+  screenerWaitingBind,
   type ScreenerChoice, type ScreenerSetting,
 } from './screener';
 import {
@@ -689,7 +690,7 @@ export class LocalStore {
             coalesce(sum(CASE WHEN w = 0 AND d = 0 AND (decision IS NULL OR decision IN ('needs_review', 'pending')) THEN 1 ELSE 0 END), 0),
             coalesce(sum(w), 0)
           FROM (SELECT c.decision AS decision, coalesce(o.seen, m.seen) AS seen, ${SCREENER_WAITING} AS w, ${SCREENER_DENIED} AS d
-            FROM ${MSG_FROM} WHERE ${where})`, [since, ...bind]);
+            FROM ${MSG_FROM} WHERE ${where})`, [...screenerWaitingBind(since), ...bind]);
         return { importantUnread: Number(r?.[0] ?? 0), review: Number(r?.[1] ?? 0), screener: Number(r?.[2] ?? 0) };
       }
       const [r] = this.db.selectArrays(`SELECT

@@ -78,8 +78,9 @@ order). Details: [smart boxes](smart-boxes.md#smart-boxes-ui-p1005-ux-07-e10).
 `apps/client/src/store/screener.ts`. A sidebar switch, **off by default**; switching it on records the moment. While
 on, a message waits in the **Screener** view (a View, with its count in the tree) when its From sender is new: no
 allow/deny for the sender, no mail from them received before the switch was turned on, and the user never wrote to
-them (To/Cc/Bcc of a message in a Sent folder); the same address is one sender across mailboxes and letter case, and a
-message whose sender is not synced yet is not screened. Waiting mail and mail from denied senders stay out of
+them (To/Cc/Bcc of a message in a Sent folder); the same address is one sender across mailboxes and letter case. Mail
+received after the switch whose sender is not synced yet waits too (Allow / Deny stay disabled until the sender is
+known), so new mail never skips the Screener; older mail without a sender is not screened. Waiting mail and mail from denied senders stay out of
 Important, Needs review and All Inbox; denied senders' mail is listed in **Screened out**, where it can still be
 allowed. Allow / Deny on a row sends the override `screener_allow` / `screener_deny`
 (`POST /v1/classifications/{message_id}/override`, `apps/client/src/sync/screener.ts`) and the local store records

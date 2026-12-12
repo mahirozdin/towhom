@@ -34,12 +34,14 @@ export interface ScreenerRowActionsProps {
 export function ScreenerRowActions({ message, denied, busy, onDecide }: ScreenerRowActionsProps) {
   const t = useT();
   const sender = message.envelope?.sender ?? '';
+  // New mail waits before its sender is known (envelope not synced yet): no choice until there is a sender to decide on.
+  const off = busy || sender === '';
   return (
     <span className="screener-actions" role="group" aria-label={sender}>
-      <button type="button" data-action="screener-allow" data-message-id={message.messageId} disabled={busy}
+      <button type="button" data-action="screener-allow" data-message-id={message.messageId} disabled={off}
         onClick={() => onDecide(message, 'allow')}>{t('mail.screener.allow')}</button>
       {denied ? null : (
-        <button type="button" data-action="screener-deny" data-message-id={message.messageId} disabled={busy}
+        <button type="button" data-action="screener-deny" data-message-id={message.messageId} disabled={off}
           onClick={() => onDecide(message, 'deny')}>{t('mail.screener.deny')}</button>
       )}
     </span>

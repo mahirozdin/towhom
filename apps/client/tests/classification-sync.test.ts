@@ -100,20 +100,21 @@ describe('classification to the client (P10.10)', () => {
   it('a Screener deny made on another device keeps the sender screened out here; none clears it', async () => {
     const { store } = await fixture();
     await store.setScreener(true, iso(0));
-    // every message of the sender is new after iso(0): both wait in the Screener
-    expect(ids(await store.listInbox({ view: 'screener' }))).toEqual(['unk', 'news', 'imp']);
+    // every message of the sender is new after iso(0): both wait in the Screener ('late' too: its sender is not
+    // known yet, and new mail waits until it is, review P10-R0-6)
+    expect(ids(await store.listInbox({ view: 'screener' }))).toEqual(['late', 'unk', 'news', 'imp']);
     await store.applyChangePage(ACC, {
       changes: [priority('news', k({ decision: 'not_important', reasons: [], screener: 'deny' }))],
       next_cursor: 'cur.1', has_more: false,
     });
     expect(ids(await store.listInbox({ view: 'screened_out' }))).toEqual(['news']);
-    expect(ids(await store.listInbox({ view: 'screener' }))).toEqual(['unk', 'imp']);
+    expect(ids(await store.listInbox({ view: 'screener' }))).toEqual(['late', 'unk', 'imp']);
     await store.applyChangePage(ACC, {
       changes: [priority('imp', k({ screener: 'allow' })), priority('news', k({ decision: 'not_important', reasons: [], screener: 'none' }))],
       next_cursor: 'cur.2', has_more: false,
     });
     expect(ids(await store.listInbox({ view: 'screened_out' }))).toEqual([]);
-    expect(ids(await store.listInbox({ view: 'screener' }))).toEqual(['unk', 'news']);
+    expect(ids(await store.listInbox({ view: 'screener' }))).toEqual(['late', 'unk', 'news']);
     expect(ids(await store.listInbox({ view: 'important' }))).toEqual(['imp']);
     expect(await store.listActions()).toEqual([]);
   });

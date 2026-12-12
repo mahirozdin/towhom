@@ -11,7 +11,7 @@
 // How results reach the store (sync of decisions + overrides) is the contract of TODO P10.01; `applyClassifications`
 // is the store side of it.
 import type { ConnectionState } from '../generated/api';
-import { SCREENER_DENIED, SCREENER_WAITING } from './screener';
+import { SCREENER_DENIED, SCREENER_WAITING, screenerWaitingBind } from './screener';
 import type { SqlValue } from './sql';
 
 export const IMPORTANCE_DECISIONS = ['important', 'not_important', 'needs_review', 'pending'] as const;
@@ -138,11 +138,11 @@ export function inboxWhere(q: Pick<InboxQuery, 'accountId' | 'before'>, view: In
     if (screenerSince === null) parts.push('0');
     else if (view === 'screener') {
       parts.push(SCREENER_WAITING);
-      bind.push(screenerSince);
+      bind.push(...screenerWaitingBind(screenerSince));
     } else parts.push(SCREENER_DENIED);
   } else if (view !== null && screenerSince !== null) {
     parts.push(`NOT ${SCREENER_WAITING}`, `NOT ${SCREENER_DENIED}`);
-    bind.push(screenerSince);
+    bind.push(...screenerWaitingBind(screenerSince));
   }
   if (q.accountId !== undefined) {
     parts.push('m.account_id = ?');

@@ -7,7 +7,9 @@
 //   * off by default: every view is as before, the Screener view is empty, no screener count;
 //   * on: mail from a sender that is new to the user (no mail from them before the Screener was switched on, never
 //     written to by the user, no decision) waits in the Screener view and is kept out of Important, Needs review and
-//     All Inbox; known senders, senders the user wrote to and mail without a known sender are not screened;
+//     All Inbox; known senders and senders the user wrote to are not screened; new mail whose sender is not known
+//     yet (envelope not synced: snapshot and change sync carry no From) waits too until its sender is known (review
+//     P10-R0-6: before, it skipped the Screener and showed in Important);
 //   * the same address is one sender across mailboxes and letter case;
 //   * allow lets every message of the sender into the inbox views, deny keeps them in "Screened out" (not deleted);
 //     the newest choice wins; clearing a choice puts the sender back in the Screener;
@@ -42,7 +44,7 @@ const important = (messageId: string): ClassificationInput =>
  *   n1    new@example.net       A inbox  minute 120 (important)
  *   n2    NEW@Example.NET       B inbox  minute 130 (same sender, other mailbox, other case)
  *   d1    spam@example.biz      A inbox  minute 150
- *   x1    (no envelope yet)     A inbox  minute 160
+ *   x1    (no envelope yet)     A inbox  minute 160 (after the switch: waits until its sender is known)
  */
 async function fixture() {
   const db = await memDb();
@@ -85,13 +87,13 @@ describe('Screener — store views (UX-10)', () => {
   it('when on, first-time senders wait in the Screener and leave the inbox views', async () => {
     const { store } = await fixture();
     expect(await store.setScreener(true, SINCE)).toEqual({ enabled: true, since: SINCE });
-    expect(ids(await store.listInbox({ view: 'screener' }))).toEqual(['d1', 'n2', 'n1']);
+    expect(ids(await store.listInbox({ view: 'screener' }))).toEqual(['x1', 'd1', 'n2', 'n1']);
     expect(ids(await store.listInbox({ view: 'screener', accountId: 'acc-b' }))).toEqual(['n2']);
-    // known sender (wrote before), a sender the user wrote to, a message without a known sender: not screened
-    expect(ids(await store.listInbox({ view: 'all' }))).toEqual(['x1', 'r1', 'o2', 'old1']);
+    // known sender (wrote before), a sender the user wrote to: not screened; new mail without a known sender waits
+    expect(ids(await store.listInbox({ view: 'all' }))).toEqual(['r1', 'o2', 'old1']);
     expect(ids(await store.listInbox({ view: 'important' }))).toEqual(['o2']);
-    expect(ids(await store.listInbox({ view: 'review' }))).toEqual(['x1', 'r1', 'old1']);
-    expect(await store.inboxCounts()).toEqual({ importantUnread: 1, review: 3, screener: 3 });
+    expect(ids(await store.listInbox({ view: 'review' }))).toEqual(['r1', 'old1']);
+    expect(await store.inboxCounts()).toEqual({ importantUnread: 1, review: 2, screener: 4 });
     expect(await store.inboxCounts('acc-b')).toEqual({ importantUnread: 0, review: 0, screener: 1 });
     // switching on again keeps the first moment
     expect(await store.setScreener(true, iso(500))).toEqual({ enabled: true, since: SINCE });
@@ -101,27 +103,49 @@ describe('Screener — store views (UX-10)', () => {
     const { store } = await fixture();
     await store.setScreener(true, SINCE);
     expect(await store.recordScreenerChoice('n2', 'allow', iso(200))).toBe(1);
-    expect(ids(await store.listInbox({ view: 'screener' }))).toEqual(['d1']);
+    expect(ids(await store.listInbox({ view: 'screener' }))).toEqual(['x1', 'd1']);
     expect(ids(await store.listInbox({ view: 'important' }))).toEqual(['n1', 'o2']);
-    expect(ids(await store.listInbox({ view: 'all' }))).toEqual(['x1', 'r1', 'n2', 'n1', 'o2', 'old1']);
+    expect(ids(await store.listInbox({ view: 'all' }))).toEqual(['r1', 'n2', 'n1', 'o2', 'old1']);
 
     await store.recordScreenerChoice('d1', 'deny', iso(201));
-    expect(ids(await store.listInbox({ view: 'screener' }))).toEqual([]);
+    expect(ids(await store.listInbox({ view: 'screener' }))).toEqual(['x1']);
     expect(ids(await store.listInbox({ view: 'screened_out' }))).toEqual(['d1']);
     expect(ids(await store.listInbox({ view: 'all' }))).not.toContain('d1');
-    expect(await store.inboxCounts()).toEqual({ importantUnread: 2, review: 4, screener: 0 });
+    expect(await store.inboxCounts()).toEqual({ importantUnread: 2, review: 3, screener: 1 });
 
     // the newest choice wins: deny the allowed sender, then allow the denied one
     await store.recordScreenerChoice('n1', 'deny', iso(202));
     expect(ids(await store.listInbox({ view: 'screened_out' }))).toEqual(['d1', 'n2', 'n1']);
     await store.recordScreenerChoice('d1', 'allow', iso(203));
     expect(ids(await store.listInbox({ view: 'screened_out' }))).toEqual(['n2', 'n1']);
-    expect(ids(await store.listInbox({ view: 'all' }))).toEqual(['x1', 'd1', 'r1', 'o2', 'old1']);
+    expect(ids(await store.listInbox({ view: 'all' }))).toEqual(['d1', 'r1', 'o2', 'old1']);
 
     // clearing the choice puts the sender back in the Screener
     await store.recordScreenerChoice('n1', null, iso(204));
-    expect(ids(await store.listInbox({ view: 'screener' }))).toEqual(['n2', 'n1']);
+    expect(ids(await store.listInbox({ view: 'screener' }))).toEqual(['x1', 'n2', 'n1']);
     expect(ids(await store.listInbox({ view: 'screened_out' }))).toEqual([]);
+  });
+
+  it('new mail waits until its sender is known: classified important, it stays out of Important (P10-R0-6)', async () => {
+    const { store } = await fixture();
+    await store.setScreener(true, SINCE);
+    await store.applyClassifications('acc-a', [important('x1')]);
+    expect(ids(await store.listInbox({ view: 'important' }))).toEqual(['o2']);
+    expect(ids(await store.listInbox({ view: 'all' }))).not.toContain('x1');
+    expect(ids(await store.listInbox({ view: 'screener' }))).toContain('x1');
+    // its envelope arrives: a first-time sender keeps it waiting …
+    await store.putEnvelope('x1', { sender: 'Stranger <stranger@example.com>', subject: 'Hi', snippet: '' });
+    expect(ids(await store.listInbox({ view: 'screener' }))).toContain('x1');
+    // … a known sender lets it in
+    await store.upsertMessages('acc-a', [message('x2', iso(170), ['a-in'])]);
+    await store.applyClassifications('acc-a', [important('x2')]);
+    expect(ids(await store.listInbox({ view: 'important' }))).toEqual(['o2']);
+    await store.putEnvelope('x2', { sender: 'Eski Dost <old@örnek.com.tr>', subject: 'Selam', snippet: '' });
+    expect(ids(await store.listInbox({ view: 'important' }))).toEqual(['x2', 'o2']);
+    expect(ids(await store.listInbox({ view: 'screener' }))).not.toContain('x2');
+    // mail from before the switch without a sender is not held
+    await store.upsertMessages('acc-a', [message('x0', iso(50), ['a-in'])]);
+    expect(ids(await store.listInbox({ view: 'all' }))).toContain('x0');
   });
 
   it('a decision on a message without a known sender, or an unknown message, is refused', async () => {
