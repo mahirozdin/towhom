@@ -465,3 +465,94 @@ fn explicit_zero_css_values_hide_the_element() {
         assert_eq!(out.report.hidden_elements, 0, "style `{style}`");
     }
 }
+
+/// P7 sanitizer finding (proptest seed `<style>@u\72l(`): CSS escapes, comments and case never let a fetching
+/// construct through, in a stylesheet or a `style` attribute. The oracle ([`support::decode_css`]) decodes the
+/// output once, as the browser will, so a decoded backslash that re-forms an escape (`\\75rl(` → `\75rl(` →
+/// `url(`) is caught too.
+#[test]
+fn css_escapes_never_hide_a_fetching_construct() {
+    // Each of these is a remote fetch to a browser; the reference must be removed with its URL.
+    let fetching = [
+        "@u\\72l(https://e.example/a)",
+        "background:u\\72l(https://e.example/a)",
+        "background:u\\000072 l(https://e.example/a)",
+        "background:u\\000072l(https://e.example/a)",
+        "background:u\\R\\L(https://e.example/a)",
+        "background:u\\rl(https://e.example/a)",
+        "background:U\\52L(\"https://e.example/a\")",
+        "background:\\75\\72\\6c(https://e.example/a)",
+        "background:url\\28https://e.example/a)",
+        "background-image:image-s\\65t('https://e.example/a' 1x)",
+        "background-image:-WEBKIT-IMAGE-SET('https://e.example/a' 1x)",
+        "width:\\65xpression(alert('https://e.example/a'))",
+        "@\\69mport 'https://e.example/s.css';",
+        "@IM\\50ORT url(https://e.example/s.css);",
+        "@im\\000070 ort url(https://e.example/s.css);",
+    ];
+    // Not a fetch to a browser as written, but a decoder that re-emits its decoded text (or joins tokens) must not
+    // turn it into one.
+    let neutral = [
+        "background:\\\\75rl(https://e.example/a)",
+        "background:\\5c 75rl(https://e.example/a)",
+        "background:\\5c\\37 5rl(https://e.example/a)",
+        "@\\\\69mport 'https://e.example/s.css';",
+        "background:u\\\nrl(https://e.example/a)",
+        "background:u\\\r\nrl(https://e.example/a)",
+        "background:u\\\u{c}rl(https://e.example/a)",
+        "background:u/**/rl(https://e.example/a)",
+        "background:u/*x*/\\72l(https://e.example/a)",
+        "width:ex\\\\70ression(alert(1))",
+    ];
+    let mut failures = Vec::new();
+    for css in fetching.iter().chain(&neutral) {
+        for html in [
+            format!("<style>p{{{css}}}</style><p>x</p>"),
+            format!("<style>{css}</style><p>x</p>"),
+            format!("<div style=\"{}\">x</div>", css.replace('"', "&quot;")),
+        ] {
+            // `run` re-parses the output and checks the decoded CSS against the policy; every case is reported.
+            let checked = std::panic::catch_unwind(|| {
+                let out = run(&html);
+                let html_out = out.html.expect("small inputs are not simplified");
+                if fetching.contains(css) {
+                    assert!(
+                        !support::decode_css(&html_out).contains("e.example"),
+                        "kept its remote reference: {html_out}"
+                    );
+                    assert_eq!(
+                        out.report.remote_blocked + out.report.css_removed,
+                        1,
+                        "{html_out}"
+                    );
+                }
+            });
+            if checked.is_err() {
+                failures.push(html);
+            }
+        }
+    }
+    assert!(failures.is_empty(), "fetching CSS survived: {failures:#?}");
+}
+
+/// The same fix must not cost legitimate escaped CSS: escaped font names and `content` glyphs survive, and plain
+/// declarations come out unchanged.
+#[test]
+fn legitimate_css_escapes_survive() {
+    let out = run(
+        "<style>p{font-family:\"\\5FAE\\8F6F\\96C5\\9ED1\",sans-serif} li::before{content:\"\\2022\"}</style>\
+         <p style=\"color:#333;font-family:'\\5B8B\\4F53';margin:0 auto\">x</p>",
+    );
+    let html = out.html.unwrap();
+    assert!(
+        html.contains(
+            "<style>p{font-family:\"微软雅黑\",sans-serif} li::before{content:\"•\"}</style>"
+        ),
+        "{html}"
+    );
+    assert!(
+        html.contains("style=\"color:#333;font-family:'宋体';margin:0 auto\""),
+        "{html}"
+    );
+    assert_eq!(out.report.remote_blocked + out.report.css_removed, 0);
+}

@@ -2,9 +2,12 @@
 //! CSS scrubber and URL policy of the server HTML pass (ADR-0003; same policy as the client's
 //! `apps/client/src/reader/policy.ts`): nothing left in a stylesheet or `style` attribute can fetch or execute.
 //!
-//! The scanner works on the *decoded* CSS (comments removed, escapes resolved) and emits exactly what it scanned,
-//! so obfuscation such as `u\72l(` or `@\69mport` cannot hide a token from it. Quoted strings get no special
-//! treatment: a fetching token is removed in every context, so none is left anywhere in the output.
+//! The scanner works on the *decoded* CSS (comments removed, escapes resolved per CSS Syntax Level 3) and emits
+//! exactly what it scanned, so obfuscation such as `u\72l(`, `\000072 `, `U\52L(` or `@\69mport` cannot hide a
+//! token from it. A decoded backslash is re-escaped on output (`\5c `), so the browser's own single decoding pass
+//! can never turn emitted text into a new escape (`\\75rl(` → `\75rl(` → `url(`). At-rule names go through the
+//! same function checks. Quoted strings get no special treatment: a fetching token is removed in every context, so
+//! none is left anywhere in the output.
 
 /// Link classes (`a[href]`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -148,14 +151,23 @@ fn decode_css(input: &str) -> Vec<char> {
                     char::from_u32(cp).unwrap_or('\u{fffd}')
                 };
                 out.push(ch);
-                if matches!(s.get(i), Some(' ' | '\t' | '\n' | '\r' | '\x0c')) {
+                // One whitespace ends the escape; CRLF counts as one (preprocessing, CSS Syntax §3.3).
+                if s.get(i) == Some(&'\r') && s.get(i + 1) == Some(&'\n') {
+                    i += 2;
+                } else if matches!(s.get(i), Some(' ' | '\t' | '\n' | '\r' | '\x0c')) {
                     i += 1;
                 }
             } else if let Some(&next) = s.get(i) {
-                if next != '\n' {
+                // A backslash before a newline (LF, CR, CRLF, FF) escapes nothing; dropping both joins the
+                // neighbours, which is stricter than the browser (`u\⏎rl(` is removed as `url(`).
+                if !matches!(next, '\n' | '\r' | '\x0c') {
                     out.push(next);
                 }
-                i += 1;
+                i += if next == '\r' && s.get(i + 1) == Some(&'\n') {
+                    2
+                } else {
+                    1
+                };
             }
         } else {
             out.push(c);
@@ -209,9 +221,9 @@ pub(crate) fn scrub_css(input: &str, max_data_uri_bytes: usize) -> CssScrub {
                     end
                 };
             } else {
+                // Any other at-rule name is scanned like an identifier, so `@u\72l(` is not emitted as `@url(`.
                 r.css.push('@');
-                r.css.push_str(&ident);
-                i = j;
+                i = start;
             }
         } else if is_ident_char(c) && (i == 0 || !is_ident_char(s[i - 1])) {
             let start = i;
@@ -266,10 +278,11 @@ pub(crate) fn scrub_css(input: &str, max_data_uri_bytes: usize) -> CssScrub {
 }
 
 fn push_css_char(out: &mut String, c: char) {
-    if c == '<' {
-        out.push_str("\\3c ");
-    } else {
-        out.push(c);
+    match c {
+        '<' => out.push_str("\\3c "),
+        // A decoded backslash stays a literal backslash: emitted bare, the browser would decode what follows.
+        '\\' => out.push_str("\\5c "),
+        _ => out.push(c),
     }
 }
 

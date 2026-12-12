@@ -202,3 +202,90 @@ describe('reader frame', () => {
     expect(assigned).toEqual([]);
   });
 });
+
+// P7 sanitizer finding (server proptest seed `<style>@u\72l(`): CSS escapes, comments and case never let a fetching
+// construct through. The check decodes the output once, as the browser will (CSS Syntax Level 3: `\72`, `\000072 `,
+// `\R`, `\\` → literal backslash, comments separate tokens), independently of the policy's own decoder.
+const browserCss = (css: string) => css
+  .replace(/\r\n?|\f/g, '\n')
+  .replace(/\/\*[\s\S]*?(?:\*\/|$)|\\(?:([0-9a-fA-F]{1,6})[ \t\n]?|(\n)|([\s\S]))?/g, (m, hex?: string, nl?: string, ch?: string) => {
+    if (m.startsWith('/*') || nl !== undefined) return ' ';
+    if (hex !== undefined) {
+      const cp = parseInt(hex, 16);
+      return cp === 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff) ? '\uFFFD' : String.fromCodePoint(cp);
+    }
+    return ch ?? '\uFFFD';
+  });
+const cssFetches = (css: string): string[] => {
+  const d = browserCss(css).toLowerCase();
+  const out: string[] = [];
+  if (/@import(?![\w-])/.test(d)) out.push('import');
+  for (const m of d.matchAll(/url\(\s*(["']?)/g)) if (!d.slice(m.index + m[0].length).startsWith('data:image/')) out.push('url');
+  if (/(image-set|cross-fade|image|element|src|expression|paint)\(/.test(d)) out.push('function');
+  return out;
+};
+const styledOutput = (html: string): string[] => {
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  return [
+    ...Array.from(doc.querySelectorAll('style')).map((s) => s.textContent ?? ''),
+    ...Array.from(doc.querySelectorAll('[style]')).map((e) => e.getAttribute('style') ?? ''),
+  ];
+};
+
+describe('CSS escapes never hide a fetching construct (P7 sanitizer)', () => {
+  // A remote fetch to a browser as written: removed together with its URL.
+  const FETCHING = [
+    '@u\\72l(https://e.example/a)',
+    'background:u\\72l(https://e.example/a)',
+    'background:u\\000072 l(https://e.example/a)',
+    'background:u\\000072l(https://e.example/a)',
+    'background:u\\R\\L(https://e.example/a)',
+    'background:u\\rl(https://e.example/a)',
+    'background:U\\52L("https://e.example/a")',
+    'background:\\75\\72\\6c(https://e.example/a)',
+    'background-image:image-s\\65t(\'https://e.example/a\' 1x)',
+    'width:\\65xpression(alert(\'https://e.example/a\'))',
+    '@\\69mport \'https://e.example/s.css\';',
+    '@IM\\50ORT url(https://e.example/s.css);',
+    '@im\\000070 ort url(https://e.example/s.css);',
+  ];
+  // Not a fetch as written; decoding and re-emitting it must not create one.
+  const NEUTRAL = [
+    'background:\\\\75rl(https://e.example/a)',
+    'background:\\5c 75rl(https://e.example/a)',
+    'background:\\5c\\37 5rl(https://e.example/a)',
+    '@\\5c 69mport \'https://e.example/s.css\';',
+    'background:u\\\nrl(https://e.example/a)',
+    'background:u\\\r\nrl(https://e.example/a)',
+    'background:u\\\frl(https://e.example/a)',
+    'background:u/**/rl(https://e.example/a)',
+    'width:ex\\5c 70ression(alert(1))',
+  ];
+  const wrap = (css: string) => [
+    `<style>p{${css}}</style><p>x</p>`,
+    `<style>${css}</style><p>x</p>`,
+    `<div style="${css.replace(/"/g, '&quot;')}">x</div>`,
+  ];
+
+  it('no stylesheet or style attribute fetches after the browser decodes it', () => {
+    const failures: string[] = [];
+    for (const css of [...FETCHING, ...NEUTRAL]) {
+      for (const html of wrap(css)) {
+        const r = sanitizer.sanitize(html);
+        const bad = [...styledOutput(r.html).flatMap(cssFetches), ...sanitizer.audit(r.html)];
+        if (FETCHING.includes(css) && styledOutput(r.html).some((s) => browserCss(s).includes('e.example'))) bad.push('kept-url');
+        if (bad.length) failures.push(`${JSON.stringify(html)} → ${JSON.stringify(r.html)} [${bad.join(',')}]`);
+      }
+    }
+    expect(failures).toEqual([]);
+  });
+
+  it('legitimate escaped font names and content glyphs survive', () => {
+    const r = sanitizer.sanitize('<style>p{font-family:"\\5FAE\\8F6F\\96C5\\9ED1",sans-serif} li::before{content:"\\2022"}</style>' +
+      '<p style="color:#333;font-family:\'\\5B8B\\4F53\';margin:0 auto">x</p>');
+    const [sheet, attr] = styledOutput(r.html).map(browserCss);
+    expect(sheet).toBe('p{font-family:"微软雅黑",sans-serif} li::before{content:"•"}');
+    expect(attr).toBe("color:#333;font-family:'宋体';margin:0 auto");
+    expect(r.counts.remoteBlocked + r.counts.removed).toBe(0);
+  });
+});
