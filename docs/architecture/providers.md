@@ -334,6 +334,19 @@ Crate: `provider-imap` · ADR: [ADR-0006](../adr/0006-canonical-ids-threading-sy
   (scripted: 587/465, every TLS refusal, port 25, egress, pre-send checks, `RCPT` refusal, lost or missing
   final reply, final `4xx`/`5xx`) and `stalwart_smtp_submission`.
 
+- **Worker adapter (P8.22):** [`ImapAdapter`](../../backend/crates/provider-imap/src/adapter.rs) is the canonical
+  `ProviderAdapter` for one account: one command connection plus one IDLE connection on INBOX, opened on demand;
+  the credential is asked of a `LoginSource` for every new connection. Snapshot = every mapped folder listed
+  (flags, size, internal date; threading header fields with `BODY.PEEK`), ordered newest first, served in pages.
+  Delta = `ImapSession::delta` per folder against known UIDs kept in the adapter's memory; the opaque account
+  cursor names the adapter instance and its generation, so another process's cursor, an uncommitted page's
+  cursor, a UIDVALIDITY change or a vanished folder is `cursor_invalid` (controlled snapshot). Fetches use
+  `BODY.PEEK` in `EXAMINE` ([`fetch.rs`](../../backend/crates/provider-imap/src/fetch.rs), 50 MiB response bound);
+  search runs `UID SEARCH TEXT` per folder (INBOX first, no paging); label membership is `unsupported`.
+  Submission fetches the draft, takes the envelope from `From` and `To`/`Cc`/`Bcc`, submits over SMTP, then
+  (best effort) appends the Sent copy exactly once for `ClientAppends` and removes the draft. Test:
+  `stalwart_worker_adapter`.
+
 <sub>Blueprint §7.5</sub>
 
 ## JMAP adapter
@@ -383,6 +396,15 @@ request resolves and checks afresh), `Basic` or `Bearer` auth (redacted).
 - **Errors:** `JmapError` codes (`jmap_*`, method errors `jmap_method_*`) mapped to the §7.1 taxonomy; no server
   `description`, URL, id or credential leaves the crate. Tests: `tests/scripted.rs`, `tests/stalwart_contract.rs`
   ([provider contract tests](../quality/testing.md#provider-contract-tests)).
+
+- **Worker adapter (P8.22):** [`JmapAdapter`](../../backend/crates/provider-jmap/src/adapter.rs): snapshot =
+  `Email` state first, then `Email/query` newest first in pages anchored on the previous page's last id (a lost
+  anchor is `cursor_invalid`); delta = `Email/changes` + `Email/get` (ids gone before the read are tombstones);
+  actions = keyword / `mailboxIds` patches under `ifInState` (`stateMismatch` → `conflict`, a replay that changes
+  nothing is not applied); drafts via upload + `Email/import`; submission via `EmailSubmission/set` with the
+  sender's identity and `onSuccessUpdateEmail` (draft → Sent, `$draft` cleared); `find_by_message_id` compares
+  the parsed `messageId` of every message of the folder (no header filter); notices from EventSource. Test:
+  `stalwart_worker_adapter`.
 
 <sub>Blueprint §7.6</sub>
 

@@ -16,18 +16,24 @@
 //!   an `operation.updated` change event.
 //!
 //! Every write is fenced by the account lease; jobs of an account are claimed only behind that fence. Field keys
-//! come from the deployment's root secrets ([`keys::FieldRoots`]). The IMAP/JMAP adapters and the production
-//! [`connector::Connector`] are TODO P8.22.
+//! come from the deployment's root secrets ([`keys::FieldRoots`]).
+//!
+//! P8.22: [`adapters`] — the worker's port over `provider_imap::ImapAdapter` and `provider_jmap::JmapAdapter`;
+//! [`production`] — the production [`connector::Connector`] (account row, preset servers, vault credential or OAuth
+//! token); [`config`] — the `towhom-worker` process configuration.
 
 use std::fmt;
 
 pub mod account;
 pub mod actions;
+pub mod adapters;
+pub mod config;
 pub mod connector;
 pub mod jobs;
 pub mod keys;
 mod offline;
 pub mod process;
+pub mod production;
 
 /// A worker failure. Carries codes only, never row content or provider text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -8,7 +8,8 @@
 //! EventSource) or, without them, the poll interval. Notices are hints only: the delta run reads the provider's
 //! own changes from the stored cursor.
 //!
-//! The IMAP and JMAP adapters and the production connector are TODO P8.22; tests use a fake.
+//! The IMAP and JMAP adapters ([`crate::adapters`]) and the production connector ([`crate::production`]) came with
+//! P8.22; tests use a fake.
 
 use std::fmt;
 use std::future::Future;

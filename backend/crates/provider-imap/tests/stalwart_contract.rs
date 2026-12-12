@@ -28,6 +28,13 @@
 //!   recipient exactly once, found by the stable Message-ID with a header fetch; Stalwart keeps no Sent copy,
 //!   so the exactly-once append runs (a second call finds it and does nothing) and reconcile then finds it.
 //!
+//! * P8.22 (`stalwart_worker_adapter`): the canonical `ProviderAdapter` the worker drives. A snapshot in pages,
+//!   newest first, with threading headers; a delta after another client's flag change, append and expunge
+//!   (upsert, new message with headers, tombstone); a stale or foreign cursor is `cursor_invalid`; fetches
+//!   (header block and whole message) leave the message unseen; flags, move to Trash with the new key, a draft
+//!   saved and replaced, `find_by_message_id`, a submission over SMTP that reaches the recipient, leaves one Sent
+//!   copy and removes the draft; search; an IDLE notice; another account's call is `not_found`.
+//!
 //! Needs Docker (like the PostgreSQL tests): without it the test fails, it never passes silently.
 
 mod support;
@@ -1197,4 +1204,317 @@ fn stalwart_exit_is_reported_with_state_and_log() {
     assert!(msg.contains("is not running"), "{msg}");
     assert!(msg.contains("status exited, exit code 1"), "{msg}");
     assert!(msg.contains("Startup failed: synthetic disk full"), "{msg}");
+}
+
+/// Hands the test account's password to the adapter for every new connection.
+struct TestLogin(Credentials, std::sync::atomic::AtomicUsize);
+
+impl provider_imap::LoginSource for TestLogin {
+    async fn login(&self) -> Result<provider_imap::Login, provider_core::ProviderError> {
+        self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(provider_imap::Login::Password(self.0.clone()))
+    }
+}
+
+fn dated_message(n: u32, day: u32) -> (String, Vec<u8>) {
+    let id = format!("p822-{n}-{}@towhom.test", random_hex(4));
+    let raw = format!(
+        "From: Contract Sender <sender@towhom.test>\r\nTo: {USER}\r\nSubject: P8.22 adapter {n}\r\n\
+         Message-ID: <{id}>\r\nDate: {day:02} Dec 2026 10:00:00 +0000\r\n\
+         Content-Type: text/plain; charset=utf-8\r\n\r\nSynthetic adapter message {n}.\r\n"
+    );
+    (id, raw.into_bytes())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stalwart_worker_adapter() {
+    use provider_core::{
+        AccountRef, DraftMessage, FetchFields, OpaqueCursor, ProviderAction, ProviderAdapter,
+        ProviderCommand, ProviderKey, ProviderQuery, ProviderRef, RemoteChange, SubmissionOutcome,
+    };
+    use provider_imap::{AdapterConfig, ImapAdapter};
+
+    let cert = test_cert(&[HOST]);
+    let stalwart = Stalwart::start(&cert).await;
+    let trust = cert.trust();
+    let inbox = MailboxName::new("INBOX");
+    // The other client; also waits until the listeners are up.
+    let mut other = session(&stalwart.imaps(), &trust, &stalwart.creds()).await;
+    let mut seeded = Vec::new();
+    for (n, day) in [(1, 1), (2, 3), (3, 2)] {
+        let (id, raw) = dated_message(n, day);
+        // APPEND with an explicit internal date is not exposed; the append order is the receive order.
+        other.append(&inbox, &[], &raw).await.expect("seed");
+        seeded.push(id);
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+    }
+
+    let org: domain::id::OrganizationId = "01900000-0000-7000-8000-0000000000b1".parse().unwrap();
+    let acct = AccountRef::new(org, account());
+    let mut config = AdapterConfig::new(stalwart.imaps(), Some(stalwart.submission()));
+    config.trust = trust.clone();
+    config.sent_copy = SentCopy::ClientAppends;
+    config.page_size = 2;
+    let login = TestLogin(stalwart.creds(), std::sync::atomic::AtomicUsize::new(0));
+    let adapter = ImapAdapter::new(acct, std::sync::Arc::new(loopback_guard()), config, login);
+
+    // Folder map: one ToWhom folder id per selectable mailbox.
+    let listed = adapter.list_folders(&acct).await.expect("list folders");
+    let mut map: Vec<(String, FolderId)> = Vec::new();
+    for (i, (id, _, _, _)) in listed.iter().enumerate() {
+        let folder: FolderId = format!("01900000-0000-7000-8000-0000000010{i:02x}")
+            .parse()
+            .unwrap();
+        map.push((id.as_str().to_owned(), folder));
+    }
+    let folder_of = |name: &str| map.iter().find(|(n, _)| n == name).unwrap().1;
+    let use_of = |u: SpecialUse| {
+        let (id, ..) = listed.iter().find(|(_, _, s, _)| *s == Some(u)).unwrap();
+        folder_of(id.as_str())
+    };
+    adapter.use_folder_map(map.iter().map(|(n, f)| (n.as_str(), *f)));
+    let inbox_id = folder_of("INBOX");
+
+    // Snapshot in pages of two, newest first, with threading headers.
+    let mut page = adapter.bootstrap(&acct, None).await.expect("snapshot");
+    let mut all = page.messages.clone();
+    let first_token = page.next_page.clone().expect("more than one page");
+    while let Some(token) = page.next_page.clone() {
+        assert!(page.delta_cursor.is_none());
+        page = adapter.bootstrap(&acct, Some(token)).await.expect("page");
+        all.extend(page.messages.clone());
+    }
+    let cursor = page
+        .delta_cursor
+        .clone()
+        .expect("delta cursor on the last page");
+    assert_eq!(all.len(), 3);
+    assert!(
+        all.windows(2).all(|w| w[0].received_at >= w[1].received_at),
+        "newest first"
+    );
+    let ids: Vec<String> = all
+        .iter()
+        .filter_map(|m| m.headers.message_id.clone())
+        .collect();
+    assert_eq!(
+        ids,
+        vec![seeded[2].clone(), seeded[1].clone(), seeded[0].clone()]
+    );
+    assert!(
+        all.iter()
+            .all(|m| m.locations == vec![inbox_id] && !m.flags.seen)
+    );
+    // A page token of a finished snapshot is refused (the engine restarts the snapshot).
+    assert_eq!(
+        adapter
+            .bootstrap(&acct, Some(first_token))
+            .await
+            .unwrap_err()
+            .kind(),
+        ProviderErrorKind::CursorInvalid
+    );
+
+    // Nothing changed yet.
+    let quiet = adapter.changes(&acct, cursor.clone()).await.expect("delta");
+    assert!(quiet.changes.is_empty() && !quiet.more);
+    // The previous cursor is now an older generation.
+    assert_eq!(
+        adapter
+            .changes(&acct, cursor.clone())
+            .await
+            .unwrap_err()
+            .kind(),
+        ProviderErrorKind::CursorInvalid
+    );
+    let cursor = quiet.cursor;
+
+    // Fetches never set \Seen.
+    let ProviderKey::Imap(newest) = all[0].key.clone() else {
+        panic!("imap key")
+    };
+    let target = ProviderRef::new(acct, all[0].key.clone());
+    let head = adapter
+        .fetch_message(&target, FetchFields::Headers)
+        .await
+        .expect("headers");
+    assert!(head.raw().starts_with(b"From:") && !head.raw().windows(9).any(|w| w == b"Synthetic"));
+    let full = adapter
+        .fetch_message(&target, FetchFields::Full)
+        .await
+        .expect("full");
+    assert!(full.raw().windows(9).any(|w| w == b"Synthetic") && !full.flags().seen);
+
+    // Another client: \Seen on the oldest, a new message, the middle one expunged.
+    let ProviderKey::Imap(oldest) = all[2].key.clone() else {
+        panic!()
+    };
+    let ProviderKey::Imap(middle) = all[1].key.clone() else {
+        panic!()
+    };
+    other.select(&inbox).await.unwrap();
+    other
+        .set_flag(oldest.uidvalidity, &[oldest.uid], SystemFlag::Seen, true)
+        .await
+        .unwrap();
+    other
+        .delete_permanently(middle.uidvalidity, &[middle.uid])
+        .await
+        .unwrap();
+    let (new_id, raw) = dated_message(4, 4);
+    other.append(&inbox, &[], &raw).await.unwrap();
+    let delta = adapter.changes(&acct, cursor.clone()).await.expect("delta");
+    let mut saw_seen = false;
+    let mut saw_new = false;
+    let mut saw_gone = false;
+    for c in &delta.changes {
+        match c {
+            RemoteChange::Upsert(m) if m.key == all[2].key => saw_seen = m.flags.seen,
+            RemoteChange::Upsert(m) => {
+                saw_new |= m.headers.message_id.as_deref() == Some(new_id.as_str()) && m.size > 0;
+            }
+            RemoteChange::Vanished(k) => saw_gone = *k == all[1].key,
+        }
+    }
+    assert!(saw_seen && saw_new && saw_gone, "{:?}", delta.changes);
+    // A cursor of another adapter instance is refused.
+    let foreign = OpaqueCursor::new("imapacct1.0000000000000001.1").unwrap();
+    assert_eq!(
+        adapter.changes(&acct, foreign).await.unwrap_err().kind(),
+        ProviderErrorKind::CursorInvalid
+    );
+    let cursor = delta.cursor;
+
+    // Desired-state flag and a move to Trash with the new key.
+    let op: domain::id::OperationId = "01900000-0000-7000-8000-0000000000c1".parse().unwrap();
+    let flag = ProviderCommand::new(op, target.clone(), ProviderAction::SetFlagged(true));
+    assert!(adapter.apply(&flag).await.expect("flag").applied);
+    let trash = use_of(SpecialUse::Trash);
+    let moved = adapter
+        .apply(&ProviderCommand::new(
+            op,
+            target.clone(),
+            ProviderAction::Trash,
+        ))
+        .await
+        .expect("trash");
+    let Some(ProviderKey::Imap(in_trash)) = moved.new_key else {
+        panic!("new key {moved:?}")
+    };
+    assert_eq!(in_trash.folder, trash);
+    assert_ne!(in_trash.uid, newest.uid);
+    let after = adapter
+        .changes(&acct, cursor)
+        .await
+        .expect("delta after move");
+    assert!(
+        after
+            .changes
+            .iter()
+            .any(|c| matches!(c, RemoteChange::Vanished(k) if *k == all[0].key))
+    );
+    assert!(after.changes.iter().any(|c| matches!(c, RemoteChange::Upsert(m) if m.key == ProviderKey::Imap(in_trash) && m.flags.flagged)));
+
+    // Drafts: save, replace (the old copy goes), find by Message-ID, submit.
+    let draft_id = stable_message_id(
+        "01900000-0000-7000-8000-0000000000d9".parse().unwrap(),
+        "towhom.test",
+    )
+    .unwrap();
+    let draft_raw = |body: &str| {
+        format!(
+            "From: Alice <{USER}>\r\nTo: Alice <{USER}>\r\nSubject: P8.22 draft\r\nMessage-ID: {draft_id}\r\n\
+             Date: Wed, 09 Dec 2026 10:00:00 +0000\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n{body}\r\n"
+        )
+        .into_bytes()
+    };
+    let drafts = use_of(SpecialUse::Drafts);
+    let first = adapter
+        .save_draft(&acct, &DraftMessage::new(draft_raw("first")), None)
+        .await
+        .expect("save draft");
+    let second = adapter
+        .save_draft(&acct, &DraftMessage::new(draft_raw("second")), Some(&first))
+        .await
+        .expect("replace draft");
+    let found = adapter
+        .find_by_message_id(&acct, drafts, &draft_id)
+        .await
+        .expect("find");
+    assert_eq!(found, vec![second.clone()], "the edit replaced the draft");
+    let sent = use_of(SpecialUse::Sent);
+    assert!(
+        adapter
+            .find_by_message_id(&acct, sent, &draft_id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let send_op: domain::id::OperationId = "01900000-0000-7000-8000-0000000000d9".parse().unwrap();
+    assert_eq!(
+        adapter
+            .submit(&ProviderRef::new(acct, second.clone()), send_op)
+            .await
+            .expect("submit"),
+        SubmissionOutcome::Accepted
+    );
+    assert_eq!(
+        wait_for(&mut other, &inbox, &draft_id, 1).await.len(),
+        1,
+        "delivered"
+    );
+    assert_eq!(
+        adapter
+            .find_by_message_id(&acct, sent, &draft_id)
+            .await
+            .unwrap()
+            .len(),
+        1,
+        "one Sent copy"
+    );
+    assert!(
+        adapter
+            .find_by_message_id(&acct, drafts, &draft_id)
+            .await
+            .unwrap()
+            .is_empty(),
+        "draft removed"
+    );
+
+    // Search (Stalwart indexes asynchronously).
+    let start = Instant::now();
+    loop {
+        let hits = adapter
+            .search(&acct, ProviderQuery::new("Synthetic", 10))
+            .await
+            .expect("search")
+            .hits;
+        if !hits.is_empty() {
+            assert!(hits.iter().all(|k| k.account() == account()));
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "search found nothing"
+        );
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+
+    // IDLE: another client's append wakes the wait.
+    assert!(adapter.capabilities(&acct).await.expect("caps").drafts);
+    let waiter = std::sync::Arc::new(adapter);
+    let w = waiter.clone();
+    let wait = tokio::spawn(async move { w.wait_for_change(Duration::from_secs(20)).await });
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let (_, raw) = dated_message(5, 5);
+    other.append(&inbox, &[], &raw).await.unwrap();
+    assert!(wait.await.unwrap(), "IDLE notice");
+
+    // Another account of the organization does not exist for this adapter.
+    let stranger = AccountRef::new(org, "01900000-0000-7000-8000-0000000000a9".parse().unwrap());
+    assert_eq!(
+        waiter.bootstrap(&stranger, None).await.unwrap_err().kind(),
+        ProviderErrorKind::NotFound
+    );
+    other.logout().await;
 }

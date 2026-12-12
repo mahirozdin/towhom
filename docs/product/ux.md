@@ -179,7 +179,7 @@ no redirect, is limited to 30 per user and 30 per account per hour (engineering 
 `mail.unsubscribe` (succeeded/denied/failed). The "trusted `Authentication-Results`" is the topmost one, and only when
 its authserv-id is in the deployment's `trusted_authserv_ids` list; with an empty list nothing qualifies (fail closed),
 and a message that does not qualify is 409 `conflict` (the client shows "not available"). The production wiring of
-the account adapters and the authserv-id list per provider follows with TODO P8.22; until then the endpoints answer
+the account adapters and the authserv-id list per provider follows with TODO P8.24; until then the endpoints answer
 503.
 
 Invariants behind specific rows: UX-10 never mutates the provider (I-07, [ADR-0019](../adr/0019-virtual-boxes-never-mutate-provider.md)); UX-11 keeps no attachment copies on the server (I-06); UX-16 is the human approval point of the draft-only MVP (I-08, [automation](../architecture/automation.md)). Box semantics behind UX-01, UX-02, UX-07, UX-08: [smart boxes](smart-boxes.md).

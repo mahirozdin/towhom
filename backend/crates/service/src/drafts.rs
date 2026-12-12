@@ -24,7 +24,7 @@
 //! A draft or send of an ungranted account answers exactly like an unknown one (`not_found`, or for a scheduled
 //! send `waiting_for_sync`), so nothing reveals another account's drafts. Without a configured [`DraftsConfig`]
 //! (and the accounts configuration for the `From` address) every draft or send call is `provider_unavailable`:
-//! the production account adapters come with the connection manager wiring (TODO P8.22).
+//! the production account adapters come with the connection manager wiring (TODO P8.24).
 
 use std::fmt;
 use std::future::Future;

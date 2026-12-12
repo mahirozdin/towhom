@@ -97,6 +97,27 @@ TLS to PostgreSQL follows the URL's `sslmode` (e.g. `?sslmode=verify-full`; rust
 An empty value counts as unset. A configuration error exits 2, an unreachable database 1; messages name the
 variable, never its value, the URL or a database error (I-10). Process test: `backend/bin/api/tests/root.rs`.
 
+## Worker process configuration
+
+`towhom-worker` (P8.22, [`backend/bin/worker/src/config.rs`](../../backend/bin/worker/src/config.rs)) claims mailbox
+account leases and drives each account through the IMAP + SMTP or JMAP adapter of its preset
+([sync.md](../architecture/sync.md#sync-worker-wiring-p814)). Run as many processes as needed, each with its own
+`TOWHOM_WORKER_ID`; leases keep two workers off one mailbox. `SIGTERM`/`SIGINT` releases every lease before exit.
+
+| Variable | Meaning |
+|---|---|
+| `DATABASE_URL` or `DATABASE_URL_FILE` | Required. `postgres://…` of a login role that is a member of `towhom_app` (each connection runs `SET ROLE towhom_app`) |
+| `TOWHOM_VAULT_DATABASE_URL_FILE` | Required. Secret file: `postgres://…` of a login role that is a member of the vault role (credential decryption only here, I-10) |
+| `TOWHOM_KEK_FILE` | Required. Secret file of the vault key-encryption roots, `v<version> = <hex>` per line, highest version current |
+| `TOWHOM_FIELD_ROOTS_FILE` | Required. Secret file of the field-encryption roots, same format (≥ 32 bytes each) |
+| `TOWHOM_WORKER_ID` | Required. Lease owner name `[a-z0-9_.-]{1,64}`, unique per process |
+| `TOWHOM_EGRESS` | `self_hosted` (default; private provider hosts allowed) or `official_cloud` (public addresses only) |
+| `TOWHOM_DB_MAX_CONNECTIONS` | Application pool size, 1–1000 (default 16); the vault pool has 4 more |
+
+Not yet configurable (TODO P8.25): an OAuth client for mailbox tokens (OAuth accounts stay unavailable) and
+stored servers for presets whose servers the user names. A configuration error exits 2, an unreachable database
+1; messages name the variable, never its value.
+
 ## Official apps with a custom server address
 
 **[DECISION]**

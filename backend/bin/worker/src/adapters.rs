@@ -1,0 +1,246 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! The worker's [`MailboxAdapter`] over the IMAP and JMAP adapters (P8.22; docs/architecture/sync.md "Sync worker
+//! wiring").
+//!
+//! [`provider_imap::ImapAdapter`] and [`provider_jmap::JmapAdapter`] implement the canonical
+//! [`ProviderAdapter`]; this module adds the worker's port around them (mailbox enumeration as [`RemoteFolder`]s,
+//! the folder map, IDLE / EventSource notices) and [`AnyAdapter`], the one adapter type the production connector
+//! returns for either protocol, with the preset's refinement of the reported capabilities (auth methods, sent
+//! copy, message bound).
+
+use std::time::Duration;
+
+use domain::id::{FolderId, OperationId};
+use egress::Resolve;
+use provider_core::{
+    AccountRef, Capabilities, ChangePage, CommandOutcome, DraftMessage, FetchFields,
+    MessagePayload, OpaqueCursor, ProviderAdapter, ProviderCommand, ProviderDraftRef,
+    ProviderError, ProviderKey, ProviderQuery, ProviderRef, SearchPage, SnapshotPage,
+    SubmissionOutcome,
+};
+use provider_imap::{ImapAdapter, LoginSource, SpecialUse};
+use provider_jmap::JmapAdapter;
+use provider_presets::PresetId;
+use provider_sync::folders::{FolderMap, FolderRole, RemoteFolder};
+
+use crate::connector::MailboxAdapter;
+
+/// The folder role of an IMAP special use (INBOX by name).
+pub fn imap_role(name: &str, special: Option<SpecialUse>) -> Option<FolderRole> {
+    if name.eq_ignore_ascii_case("INBOX") {
+        return Some(FolderRole::Inbox);
+    }
+    special.map(|s| match s {
+        SpecialUse::All => FolderRole::All,
+        SpecialUse::Archive => FolderRole::Archive,
+        SpecialUse::Drafts => FolderRole::Drafts,
+        SpecialUse::Flagged => FolderRole::Flagged,
+        SpecialUse::Junk => FolderRole::Junk,
+        SpecialUse::Sent => FolderRole::Sent,
+        SpecialUse::Trash => FolderRole::Trash,
+        SpecialUse::Important => FolderRole::Important,
+    })
+}
+
+impl<R: Resolve + 'static, L: LoginSource + 'static> MailboxAdapter for ImapAdapter<R, L> {
+    async fn list_folders(&self, account: &AccountRef) -> Result<Vec<RemoteFolder>, ProviderError> {
+        Ok(ImapAdapter::list_folders(self, account)
+            .await?
+            .into_iter()
+            .map(|(id, name, special, uidvalidity)| RemoteFolder {
+                role: imap_role(id.as_str(), special),
+                provider_id: id,
+                name,
+                uidvalidity,
+            })
+            .collect())
+    }
+
+    fn use_folder_map(&self, map: &FolderMap) {
+        ImapAdapter::use_folder_map(self, map.iter());
+    }
+
+    async fn wait_for_change(&self, max: Duration) -> bool {
+        ImapAdapter::wait_for_change(self, max).await
+    }
+}
+
+impl<R: Resolve + 'static> MailboxAdapter for JmapAdapter<R> {
+    async fn list_folders(&self, account: &AccountRef) -> Result<Vec<RemoteFolder>, ProviderError> {
+        Ok(JmapAdapter::list_folders(self, account)
+            .await?
+            .into_iter()
+            .map(|m| RemoteFolder {
+                role: m.role.as_deref().and_then(FolderRole::parse),
+                provider_id: m.id,
+                name: m.name,
+                uidvalidity: None,
+            })
+            .collect())
+    }
+
+    fn use_folder_map(&self, map: &FolderMap) {
+        JmapAdapter::use_folder_map(self, map.iter());
+    }
+
+    async fn wait_for_change(&self, max: Duration) -> bool {
+        JmapAdapter::wait_for_change(self, max).await
+    }
+}
+
+/// The adapter of one production account: IMAP + SMTP or JMAP.
+#[derive(Debug)]
+pub enum Protocol<R: Resolve, L> {
+    /// IMAP + SMTP submission.
+    Imap(Box<ImapAdapter<R, L>>),
+    /// JMAP.
+    Jmap(Box<JmapAdapter<R>>),
+}
+
+/// An account's adapter with its preset (the preset refines the reported capabilities).
+#[derive(Debug)]
+pub struct AnyAdapter<R: Resolve, L> {
+    /// The protocol adapter.
+    pub inner: Protocol<R, L>,
+    /// The account's preset.
+    pub preset: Option<PresetId>,
+}
+
+macro_rules! delegate {
+    ($self:ident, $a:ident => $call:expr) => {
+        match &$self.inner {
+            Protocol::Imap($a) => $call.await,
+            Protocol::Jmap($a) => $call.await,
+        }
+    };
+}
+
+impl<R: Resolve + 'static, L: LoginSource + 'static> ProviderAdapter for AnyAdapter<R, L> {
+    async fn capabilities(&self, account: &AccountRef) -> provider_core::Result<Capabilities> {
+        let caps = delegate!(self, a => a.capabilities(account))?;
+        Ok(match self.preset {
+            Some(p) => p.preset().refine(caps),
+            None => caps,
+        })
+    }
+
+    async fn bootstrap(
+        &self,
+        account: &AccountRef,
+        page: Option<OpaqueCursor>,
+    ) -> provider_core::Result<SnapshotPage> {
+        delegate!(self, a => a.bootstrap(account, page))
+    }
+
+    async fn changes(
+        &self,
+        account: &AccountRef,
+        cursor: OpaqueCursor,
+    ) -> provider_core::Result<ChangePage> {
+        delegate!(self, a => a.changes(account, cursor))
+    }
+
+    async fn fetch_message(
+        &self,
+        message: &ProviderRef,
+        fields: FetchFields,
+    ) -> provider_core::Result<MessagePayload> {
+        delegate!(self, a => a.fetch_message(message, fields))
+    }
+
+    async fn search(
+        &self,
+        account: &AccountRef,
+        query: ProviderQuery,
+    ) -> provider_core::Result<SearchPage> {
+        delegate!(self, a => a.search(account, query))
+    }
+
+    async fn apply(&self, command: &ProviderCommand) -> provider_core::Result<CommandOutcome> {
+        delegate!(self, a => a.apply(command))
+    }
+
+    async fn save_draft(
+        &self,
+        account: &AccountRef,
+        draft: &DraftMessage,
+        replaces: Option<&ProviderKey>,
+    ) -> provider_core::Result<ProviderKey> {
+        delegate!(self, a => a.save_draft(account, draft, replaces))
+    }
+
+    async fn submit(
+        &self,
+        draft: &ProviderDraftRef,
+        key: OperationId,
+    ) -> provider_core::Result<SubmissionOutcome> {
+        delegate!(self, a => a.submit(draft, key))
+    }
+
+    async fn find_by_message_id(
+        &self,
+        account: &AccountRef,
+        folder: FolderId,
+        message_id: &str,
+    ) -> provider_core::Result<Vec<ProviderKey>> {
+        delegate!(self, a => a.find_by_message_id(account, folder, message_id))
+    }
+}
+
+impl<R: Resolve + 'static, L: LoginSource + 'static> MailboxAdapter for AnyAdapter<R, L> {
+    async fn list_folders(&self, account: &AccountRef) -> Result<Vec<RemoteFolder>, ProviderError> {
+        delegate!(self, a => MailboxAdapter::list_folders(a.as_ref(), account))
+    }
+
+    fn use_folder_map(&self, map: &FolderMap) {
+        match &self.inner {
+            Protocol::Imap(a) => MailboxAdapter::use_folder_map(a.as_ref(), map),
+            Protocol::Jmap(a) => MailboxAdapter::use_folder_map(a.as_ref(), map),
+        }
+    }
+
+    async fn wait_for_change(&self, max: Duration) -> bool {
+        delegate!(self, a => MailboxAdapter::wait_for_change(a.as_ref(), max))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn imap_roles_follow_special_use_and_the_inbox_name() {
+        assert_eq!(imap_role("INBOX", None), Some(FolderRole::Inbox));
+        assert_eq!(
+            imap_role("inbox", Some(SpecialUse::Sent)),
+            Some(FolderRole::Inbox)
+        );
+        assert_eq!(
+            imap_role("Sent", Some(SpecialUse::Sent)),
+            Some(FolderRole::Sent)
+        );
+        assert_eq!(
+            imap_role("[Gmail]/All Mail", Some(SpecialUse::All)),
+            Some(FolderRole::All)
+        );
+        assert_eq!(imap_role("Projects", None), None);
+    }
+
+    #[test]
+    fn jmap_roles_are_the_stored_role_codes() {
+        for role in [
+            "inbox",
+            "sent",
+            "drafts",
+            "trash",
+            "junk",
+            "archive",
+            "all",
+            "flagged",
+            "important",
+        ] {
+            assert_eq!(FolderRole::parse(role).map(FolderRole::code), Some(role));
+        }
+        assert_eq!(FolderRole::parse("subscribed"), None);
+    }
+}

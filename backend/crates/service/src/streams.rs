@@ -18,7 +18,7 @@
 //!
 //! Errors: a provider failure is `provider_unavailable` (503, retryable); an over-limit message or attachment is
 //! `too_large` (413); an unknown attachment part is `not_found`. Without a configured [`StreamsConfig`] every call is
-//! `provider_unavailable`: the production account adapters come with the connection manager wiring (TODO P8.22).
+//! `provider_unavailable`: the production account adapters come with the connection manager wiring (TODO P8.24).
 
 use std::fmt;
 use std::future::Future;

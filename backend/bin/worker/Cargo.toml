@@ -20,11 +20,18 @@ path = "src/main.rs"
 # Composition root (P8.14): runs the provider-sync pieces per claimed account lease; holds no handler of its own.
 connection-manager = { path = "../../crates/connection-manager" }
 domain = { path = "../../crates/domain" }
+# P8.22: every provider connection goes through the SSRF guard.
+egress = { path = "../../crates/egress" }
 provider-core = { path = "../../crates/provider-core" }
+# P8.22: the IMAP + SMTP and JMAP adapters and the preset table behind the production connector.
+provider-imap = { path = "../../crates/provider-imap" }
+provider-jmap = { path = "../../crates/provider-jmap" }
+provider-presets = { path = "../../crates/provider-presets" }
 provider-sync = { path = "../../crates/provider-sync" }
 storage = { path = "../../crates/storage" }
-sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "postgres"] }
-tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+# TLS to PostgreSQL per the URL's `sslmode`, the same stack as the API process (P8.22).
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "postgres", "tls-rustls-ring-webpki"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "time", "signal"] }
 zeroize = "1.9.2"
 
 [dev-dependencies]
