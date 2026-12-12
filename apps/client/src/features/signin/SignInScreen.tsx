@@ -2,7 +2,7 @@
 // Sign-in screen (P6.06, UX onboarding step 1, ADR-0013): the server address control sits top right; empty means
 // the official cloud. After a successful capability handshake the instance identity is shown and sign-in
 // continues in the system browser — the product-account password is never collected here.
-import { type FormEvent, useState } from 'react';
+import { type FormEvent, useRef, useState } from 'react';
 import { useT } from '../../i18n/I18nProvider';
 import type { MessageKey } from '../../i18n';
 import { HandshakeError, type ServerIdentity } from '../../session/handshake';
@@ -91,11 +91,19 @@ export interface SignInScreenProps {
 export function SignInScreen({ initialAddress, connect, signIn }: SignInScreenProps) {
   const [address, setAddress] = useState(initialAddress);
   const [state, setState] = useState<SignInState>({ step: 'idle' });
+  // Token of the handshake whose answer may still decide the screen (P6.12): editing the address or starting a
+  // newer check moves it on, so a late answer for an address the user has left is dropped, never shown.
+  const current = useRef(0);
   const run = () => {
+    const token = ++current.current;
     setState({ step: 'checking' });
     connect(address).then(
-      (server) => setState({ step: 'verified', server }),
-      (e: unknown) => setState({ step: 'error', message: errorMessage(e) }),
+      (server) => {
+        if (token === current.current) setState({ step: 'verified', server });
+      },
+      (e: unknown) => {
+        if (token === current.current) setState({ step: 'error', message: errorMessage(e) });
+      },
     );
   };
   return (
@@ -103,6 +111,7 @@ export function SignInScreen({ initialAddress, connect, signIn }: SignInScreenPr
       state={state}
       address={address}
       onAddressChange={(v) => {
+        current.current++;
         setAddress(v);
         setState({ step: 'idle' });
       }}
