@@ -17,7 +17,8 @@
 #      outage, pending changes, scope narrowing purges this device only) in Chromium, Firefox, WebKit and the Electron
 #      shell (playwright.surfaces.config.ts)
 #   4c. client performance benches (P11.10): 100k-message list, open (cached text and realistic HTML), simple and complex
-#      search and scroll-frame times in Chromium, Firefox, WebKit and the Electron shell, gated against
+#      search and scroll-frame times on a production build of the bench harness (each spec builds and serves its
+#      own; the Vite server above is not used) in Chromium, Firefox, WebKit and the Electron shell, gated against
 #      apps/client/e2e/perf-baseline.json (median over baseline × load factor × 2 + 5 ms fails); p95 vs the [TARGET] budget is recorded
 #      in perf-<surface>.json and enforced only with PERF_ENFORCE_BUDGET=1 (playwright.perf.config.ts)
 #   5. stop the backend → the start-page spec must FAIL, and passes only when told to expect "down"

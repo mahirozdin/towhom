@@ -1,84 +1,84 @@
 {
   "chromium": {
-    "calibrationMs": 27.7,
+    "calibrationMs": 29.9,
     "metrics": {
       "list": {
-        "median": 18.5,
-        "p95": 20.7
+        "median": 18.4,
+        "p95": 19.5
       },
       "openCached": {
-        "median": 66.8,
-        "p95": 67
+        "median": 16.8,
+        "p95": 17.1
       },
       "openHtml": {
-        "median": 116.9,
-        "p95": 119.5
+        "median": 66.9,
+        "p95": 67.1
       },
       "searchSimple": {
-        "median": 23.6,
-        "p95": 25.6
+        "median": 18.5,
+        "p95": 19.3
       },
       "searchComplex": {
-        "median": 30,
-        "p95": 56.7
+        "median": 22.6,
+        "p95": 52.2
       },
       "frame": {
-        "median": 2.9,
-        "p95": 3.5
+        "median": 1.7,
+        "p95": 2.1
       }
     }
   },
   "firefox": {
-    "calibrationMs": 34,
+    "calibrationMs": 33,
     "metrics": {
       "list": {
         "median": 17,
-        "p95": 22
+        "p95": 35
       },
       "openCached": {
-        "median": 83,
-        "p95": 84
+        "median": 17,
+        "p95": 33
       },
       "openHtml": {
-        "median": 117,
-        "p95": 134
+        "median": 68,
+        "p95": 84
       },
       "searchSimple": {
         "median": 33,
-        "p95": 36
+        "p95": 38
       },
       "searchComplex": {
-        "median": 38,
-        "p95": 65
+        "median": 33,
+        "p95": 54
       },
       "frame": {
-        "median": 5,
-        "p95": 7
+        "median": 4,
+        "p95": 8
       }
     }
   },
   "webkit": {
-    "calibrationMs": 35,
+    "calibrationMs": 40,
     "metrics": {
       "list": {
         "median": 16,
-        "p95": 32
+        "p95": 18
       },
       "openCached": {
-        "median": 64,
-        "p95": 65
+        "median": 27,
+        "p95": 55
       },
       "openHtml": {
-        "median": 113,
-        "p95": 113
+        "median": 67,
+        "p95": 125
       },
       "searchSimple": {
         "median": 32,
-        "p95": 33
+        "p95": 64
       },
       "searchComplex": {
-        "median": 34,
-        "p95": 65
+        "median": 48,
+        "p95": 101
       },
       "frame": {
         "median": 4,

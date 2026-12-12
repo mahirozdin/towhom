@@ -1,6 +1,6 @@
 # Client performance benches
 
-> Last updated: 2026-12-12 — P11.11
+> Last updated: 2026-12-12 — P11.11 review (browsers on a production build)
 > Source: [performance budget](performance-budget.md) (blueprint §16.1), TODO P11.10/P11.11, E19 in the [acceptance matrix](../quality/acceptance-matrix.md) · Owner of: the client bench scenarios, their setup, the regression gate and its baseline, and the bench numbers measured on the development host
 
 **Question:** with 100,000 messages in the local store, how fast are the warm inbox list, opening a cached and an
@@ -10,6 +10,10 @@ this page holds measurements, never targets.
 
 ## Setup
 
+- Build: every surface runs a **Vite production build** of the harness page that its spec builds itself — the browsers
+  load it from `vite preview` on a free loopback port ([`perf.spec.ts`](../../apps/client/e2e/perf.spec.ts)), Electron
+  from `app://towhom` ([`perf-electron.spec.ts`](../../apps/client/e2e/perf-electron.spec.ts)). Until the P11.11 review
+  the browsers ran the Vite dev server (React development build), which added ~50 ms to every open.
 - Harness: [`apps/client/e2e/harness/perf.tsx`](../../apps/client/e2e/harness/perf.tsx). The real `MailWorkspace`
   (search on, actions off) over the real store Worker, in an in-memory profile so every run starts from the same
   state. Seeded through the Worker protocol: **100,000 synthetic messages** (English + Turkish words, deterministic
@@ -58,10 +62,10 @@ measured. Mobile surfaces (Android WebView, iOS) are not part of this bench: [G-
 
 ## Commands
 
-| Step | Command (from `apps/client`, with a Vite server on `SMOKE_WEB_URL`) |
+| Step | Command (from `apps/client`; each spec builds and serves its own production harness) |
 |---|---|
-| Gate on four surfaces (also step 4c of `verify:smoke`) | `SMOKE_WEB_URL=<url> node_modules/.bin/playwright test -c playwright.perf.config.ts` |
-| Record a new baseline | `PERF_RECORD_BASELINE=1 SMOKE_WEB_URL=<url> node_modules/.bin/playwright test -c playwright.perf.config.ts` |
+| Gate on four surfaces (also step 4c of `verify:smoke`) | `node_modules/.bin/playwright test -c playwright.perf.config.ts` |
+| Record a new baseline | `PERF_RECORD_BASELINE=1 node_modules/.bin/playwright test -c playwright.perf.config.ts` |
 | Reference device: also fail on the budget | `PERF_ENFORCE_BUDGET=1 …` |
 | Quick development run (smaller corpus, never gated or recorded) | `PERF_ROWS=5000 …` |
 
@@ -74,10 +78,39 @@ Each run writes `perf-<surface>.json` (setup + median/p95/max + verdicts) to its
 |---|---|
 | Host | Intel Xeon W-2295 (20 logical CPUs), 40 GB RAM, Linux 7.0.0-38 (Ubuntu), mains power (no battery reported) |
 | Runtimes | Chrome for Testing 156.0.8078.4 headless; Firefox 157.0 headless; WebKit 27.2 (Playwright build, headless); Electron 45.6.1 under Xvfb (`--no-sandbox`) |
-| Build | P11.11 working tree on 0efb70d (P11.10 baseline: 668b91f); Vite dev server for the browsers (React development build), Vite test build for Electron |
+| Build | Browsers: P11.11 review working tree on 349187f, Vite production build via `vite preview`; Electron: P11.11 working tree on 0efb70d, Vite production build via `app://` (P11.10 baseline: 668b91f, browsers on the dev server) |
 | Corpus / cache | as in Setup; warm in-memory store |
 | Network | none |
 | Background work | shared host, not controlled: load average 40–65 during the P11.10 runs, 5–9 (1-min) during the P11.11 baseline |
+
+## Results (2026-12-12, P11.11 review baseline: browsers on a production build)
+
+The P11.11 baseline below measured the browsers on the Vite dev server; its `openHtml` median (113–117 ms) was over the
+100 ms budget there and 67 ms in Electron's production build. A 5,000-row Chromium run of the same code showed the
+cause: `openHtml` median 17.7 ms on a production build against 33.7 ms on the dev server. The browsers now bench a
+production build (Setup) and their baseline was re-recorded (`PERF_RECORD_BASELINE=1`, one surface per run, started
+only once the host's 1-min load average was under 15, except Firefox); Electron's row is unchanged. Median / p95 in ms,
+**bold** = over the [TARGET] budget.
+
+| Surface | `list` (50) | `openCached` (100) | `openHtml` (100) | `searchSimple` (100) | `searchComplex` (300) | `frame` (16.7) | Calibration | Load avg (1-min) |
+|---|---|---|---|---|---|---|---|---|
+| Chromium 156 | 18.4 / 19.5 | 16.8 / 17.1 | 66.9 / 67.1 | 18.5 / 19.3 | 22.6 / 52.2 | 1.7 / 2.1 | 29.9 ms | 6.0 |
+| Firefox 157 | 17 / 35 | 17 / 33 | 68 / 84 | 33 / 38 | 33 / 54 | 4 / 8 | 33 ms | 23.9 |
+| WebKit 27.2 | 16 / 18 | 27 / 55 | 67 / **125** | 32 / 64 | 48 / 101 | 4 / 5 | 40 ms | 10.6 |
+| Electron 45 (unchanged) | 19.1 / 20.3 | 16.8 / 17.9 | 66.9 / 68.7 | 19.1 / 20.4 | 25.9 / 53.3 | 2.7 / 3.7 | 30.2 ms | 8.3 |
+
+**Red proof (before the change).** A Chromium 100k run of the dev-server setup with `PERF_ENFORCE_BUDGET=1` (load
+average 22.7) failed: `openCached` 83.6 / **149**, `openHtml` 133.7 / **317**.
+
+**Gated run** right after (normal run against this baseline, load average 6–12, 7.2 min): PASS on all three browsers
+with **every median and p95 within budget** — `openHtml` Chromium 66.9 / 69.8, Firefox 67 / 83, WebKit 65 / 69;
+`openCached` 16.8–20 / 17–32; `list` 16–18.4 / 16–19.4; `searchSimple` 18.5–33 / 19.8–34; `frame` ≤ 4 ms p95.
+
+**Reading.** Every median is within budget on all four surfaces, and Chromium's every p95 too. The open is now ~67 ms
+everywhere — the same as Electron, so the earlier browser overrun was the React development build. The WebKit
+`openHtml` p95 (125 ms at load 10.6) and the loaded runs (at load 53–83 the same code gave Chromium `openHtml`
+176 / 257 and WebKit 172–196 / 268–299) are tail-with-load on this shared host, as in the earlier tables; whether the
+p95 budgets hold on reference devices is TODO P17.02.
 
 ## Results (2026-12-12, P11.11 baseline, development host, not a reference device)
 
@@ -106,8 +139,7 @@ A gated Chromium run of the same code earlier, at load average 19–60, gave `se
 frame number is within budget on this host at low load. Over budget: `openHtml` in the three browsers (113–117 ms
 median); `openCached` is 64–83 ms there but 17 ms in Electron, and `openHtml` 67 ms in Electron. Electron runs a
 Vite production build, the browsers the Vite dev server with React's development build, so the browser open numbers
-carry development-mode overhead; whether a production build in the browsers is within the open budget is TODO
-P11.14. Earlier load-driven tails (P11.10 below) were not reproduced at low load; on a loaded host the tails still
+carry development-mode overhead; measured on a production build in the P11.11 review (table above). Earlier load-driven tails (P11.10 below) were not reproduced at low load; on a loaded host the tails still
 grow, which is why the gate compares medians. Reference devices: TODO P17.02.
 
 ## Results (2026-12-10, development host, not a reference device)

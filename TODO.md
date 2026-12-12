@@ -24,7 +24,7 @@
 | P8 | IN_PROGRESS | Providers: JMAP, sync, send | P8.12 (⏸M05,M06), P8.24–P8.34 (P8.33, P8.34 bilinen sorun) |
 | P9 | IN_PROGRESS | Smart mail: decision engine | P9.08 (⏸M15), P9.10 (⏸M12,M15), P9.15 |
 | P10 | NOT_STARTED | Smart mail: boxes, push | P10.01 |
-| P11 | IN_PROGRESS | Product UX: inbox, reader, search | P11.13–14 |
+| P11 | IN_PROGRESS | Product UX: inbox, reader, search | — (phase K2) |
 | P12 | NOT_STARTED | Product UX: compose, settings | P12.01 |
 | P13 | NOT_STARTED | AI | P13.01 |
 | P14 | NOT_STARTED | Agents | P14.01 |
@@ -510,7 +510,7 @@ P11 surfaces Important and boxes.
 - [x] **P11.11 — Client budgets at 100k.** Bring the P11.10 bench medians and p95 within budget (simple search median over 100 ms on every surface; list/open/frame tails), re-record the baseline; numbers in `docs/benchmarks/client-perf.md`.
 - [x] **P11.12 — Keep multi-selection on automatic mark-read.** `MailWorkspace.tsx:269`: quiet `act(set_read)` still runs `setSelected(new Set())`, so opening an unread row clears ticked rows; detail in ux.md. Kaynak: P11 faz review.
 - [x] **P11.13 — Report incomplete coverage for has-attachment/unread-only search.** `store/search.ts:167`: with no text term `mailboxComplete` is true while envelopes are missing (`has_attachments` NULL); needs `indexed === messages`; detail in ux.md. Kaynak: P11 faz review.
-- [ ] **P11.14 — Open budget in a browser production build.** P11.11 baseline: `openHtml` median 113–117 ms in the three browsers (over 100), 67 ms in Electron; the browsers bench the Vite dev server (React development build). Bench a production build in the browsers and bring the open within budget; detail in `docs/benchmarks/client-perf.md`. Kaynak: P11.11.
+- [x] **P11.14 — Open budget in a browser production build.** Browsers bench a production build (`vite preview`); `openHtml` median 67–68 ms; done in the P11.11 review fix. Kaynak: P11.11.
 
 ### Kabul kriterleri
 - UX-01/02/03/05/11/13 met in e2e on three engines + Electron; reader corpus and escape tests green.
