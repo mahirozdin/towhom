@@ -23,7 +23,7 @@ use sqlx::postgres::{PgPool, Postgres};
 
 use crate::oidc::VerifiedIdentity;
 use crate::pkce;
-use crate::secret::{RandomnessUnavailable, Secret};
+use crate::secret::{RandomnessUnavailable, Secret, token_hash};
 
 /// Prefix of access tokens.
 pub const ACCESS_PREFIX: &str = "twa_";
@@ -220,6 +220,10 @@ pub struct SignInRequest<'a> {
     pub now: i64,
 }
 
+/// How long after the first answer a token request retried with the same `Idempotency-Key` is still a retry
+/// (seconds; migration `20261209000014_token_retry`). Later it is reuse.
+pub const RETRY_WINDOW_S: i64 = 300;
+
 /// A code redemption at the token endpoint.
 #[derive(Debug, Clone, Copy)]
 pub struct CodeRedemption<'a> {
@@ -233,6 +237,9 @@ pub struct CodeRedemption<'a> {
     pub session_id: Uuid,
     /// ID of the first token pair.
     pub token_id: Uuid,
+    /// The request's `Idempotency-Key`: the same key on the same redemption within [`RETRY_WINDOW_S`], while the
+    /// session's first pair is unused, is a retry (that pair dies, a fresh one is issued in the same session).
+    pub idempotency_key: Option<&'a str>,
     /// Now (Unix seconds).
     pub now: i64,
 }
@@ -466,7 +473,8 @@ async fn insert_pair(
 }
 
 /// Redeems a one-time code (exact redirect URI + PKCE verifier) for a new session and token pair. A wrong
-/// redirect URI or verifier burns the code; a second redemption revokes the session the first one created.
+/// redirect URI or verifier burns the code; a second redemption revokes the session the first one created, unless it
+/// is a retry of the first with the same `Idempotency-Key` ([`CodeRedemption::idempotency_key`]).
 pub async fn exchange_code(
     pool: &PgPool,
     policy: &SessionPolicy,
@@ -478,6 +486,7 @@ pub async fn exchange_code(
         code_verifier,
         session_id,
         token_id,
+        idempotency_key,
         now,
     } = *request;
     let presented = Secret::from_presented(code);
@@ -486,20 +495,33 @@ pub async fn exchange_code(
     } else {
         String::new()
     };
+    let key_hash = idempotency_key.map(|k| token_hash(k).to_vec());
     let mut tx = pool.begin().await?;
-    let row: (String, Option<String>, Option<String>, Option<String>, Option<f64>) = sqlx::query_as(
-        "SELECT outcome, user_id::text, device_id, platform, extract(epoch FROM authenticated_at)::float8
-           FROM towhom_auth_redeem_code($1, $2, $3, $4::uuid, to_timestamp($5))",
+    type Row = (
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<f64>,
+        Option<String>,
+    );
+    let row: Row = sqlx::query_as(
+        "SELECT outcome, user_id::text, device_id, platform, extract(epoch FROM authenticated_at)::float8,
+                session_id::text
+           FROM towhom_auth_redeem_code($1, $2, $3, $4::uuid, to_timestamp($5), $6)",
     )
     .bind(presented.hash().to_vec())
     .bind(redirect_uri)
     .bind(&challenge)
     .bind(session_id.to_string())
     .bind(now as f64)
+    .bind(key_hash)
     .fetch_one(&mut *tx)
     .await?;
-    let (user, device_id, platform, authenticated_at) = match row {
-        (o, Some(u), Some(d), Some(p), Some(a)) if o == "ok" => (u, d, p, a as i64),
+    let (outcome, user, device_id, platform, authenticated_at, session) = match row {
+        (o, Some(u), Some(d), Some(p), Some(a), Some(s)) if o == "ok" || o == "retry" => {
+            (o, u, d, p, a as i64, s)
+        }
         (o, ..) => {
             // Persist the burn / the revocation, then refuse.
             tx.commit().await?;
@@ -511,6 +533,28 @@ pub async fn exchange_code(
     };
     let user = UserId::from_uuid(parse_uuid(&user)?);
     bind_user(&mut tx, user).await?;
+    if outcome == "retry" {
+        // The lost answer's pair died in the function; a fresh pair in the same session.
+        let session = parse_uuid(&session)?;
+        let (expires_at,): (f64,) = sqlx::query_as(
+            "SELECT extract(epoch FROM expires_at)::float8 FROM auth_sessions WHERE id = $1::uuid",
+        )
+        .bind(session.to_string())
+        .fetch_one(&mut *tx)
+        .await?;
+        let pair = insert_pair(
+            &mut tx,
+            policy,
+            session,
+            user,
+            token_id,
+            expires_at as i64,
+            now,
+        )
+        .await?;
+        tx.commit().await?;
+        return Ok(pair);
+    }
     let expires_at = now + policy.session_ttl_s;
     sqlx::query(
         "INSERT INTO auth_sessions (id, user_id, device_id, platform, authenticated_at, expires_at, created_at,
@@ -562,11 +606,26 @@ pub async fn authenticate(
 }
 
 /// Rotates a refresh token: the presented pair dies (its access token too) and a new pair is issued. A rotated
-/// refresh token presented again revokes the session ([`SessionError::RefreshReused`]).
+/// refresh token presented again revokes the session ([`SessionError::RefreshReused`]). Same as
+/// [`refresh_with_key`] without an `Idempotency-Key` (no retry is recognized).
 pub async fn refresh(
     pool: &PgPool,
     policy: &SessionPolicy,
     refresh_token: &str,
+    token_id: Uuid,
+    now: i64,
+) -> Result<TokenPair, SessionError> {
+    refresh_with_key(pool, policy, refresh_token, None, token_id, now).await
+}
+
+/// [`refresh`] for a request carrying `idempotency_key`: the rotated token presented again with the key that
+/// rotated it, within [`RETRY_WINDOW_S`], while the pair that rotation issued is still unused, is a retry of a
+/// lost answer — that pair dies and a fresh pair is issued; anything else is reuse.
+pub async fn refresh_with_key(
+    pool: &PgPool,
+    policy: &SessionPolicy,
+    refresh_token: &str,
+    idempotency_key: Option<&str>,
     token_id: Uuid,
     now: i64,
 ) -> Result<TokenPair, SessionError> {
@@ -580,7 +639,7 @@ pub async fn refresh(
     let (outcome, session, user): (String, Option<String>, Option<String>) = sqlx::query_as(
         "SELECT outcome, session_id::text, user_id::text
            FROM towhom_auth_rotate_refresh($1, $2::uuid, $3, to_timestamp($4), $5, to_timestamp($6),
-                                           to_timestamp($7))",
+                                           to_timestamp($7), $8)",
     )
     .bind(presented.hash().to_vec())
     .bind(token_id.to_string())
@@ -589,6 +648,7 @@ pub async fn refresh(
     .bind(new_refresh.hash().to_vec())
     .bind((now + policy.refresh_ttl_s) as f64)
     .bind(now as f64)
+    .bind(idempotency_key.map(|k| token_hash(k).to_vec()))
     .fetch_one(&mut *tx)
     .await?;
     match (outcome.as_str(), session, user) {

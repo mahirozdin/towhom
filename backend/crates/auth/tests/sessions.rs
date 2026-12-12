@@ -131,6 +131,7 @@ impl Ctx {
                 code_verifier: verifier,
                 session_id,
                 token_id,
+                idempotency_key: None,
                 now,
             },
         )
@@ -192,6 +193,7 @@ async fn sessions() {
     access_tokens_are_short_lived(&mut ctx).await;
     refresh_rotates_and_reuse_revokes(&mut ctx).await;
     concurrent_double_refresh_is_reuse(&mut ctx).await;
+    a_retry_with_the_same_key_is_not_reuse_within_the_window(&mut ctx).await;
     session_lifetime_caps_refresh(&mut ctx).await;
     step_up(&mut ctx).await;
     revocation(&mut ctx).await;
@@ -512,6 +514,59 @@ async fn concurrent_double_refresh_is_reuse(ctx: &mut Ctx) {
     assert_eq!(
         ctx.auth(rotated[0], NOW + 11).await.unwrap_err(),
         SessionError::Unauthenticated
+    );
+}
+
+/// P6 review r1: the same refresh retried with the same `Idempotency-Key` after a lost answer is a retry within
+/// `RETRY_WINDOW_S`; after the window, or under another key, it is reuse.
+async fn a_retry_with_the_same_key_is_not_reuse_within_the_window(ctx: &mut Ctx) {
+    let keyed = |ctx: &mut Ctx, token: String, key: &'static str, now: i64| {
+        let (app, policy, id) = (ctx.app.clone(), ctx.policy.clone(), ctx.ids.next());
+        async move { session::refresh_with_key(&app, &policy, &token, Some(key), id, now).await }
+    };
+    let first = ctx.login("rhea", "phone", NOW).await;
+    let t1 = first.refresh_token.expose().to_owned();
+    let lost = keyed(ctx, t1.clone(), "k-1", NOW + 10)
+        .await
+        .expect("rotate");
+    let retry = keyed(ctx, t1.clone(), "k-1", NOW + 10 + session::RETRY_WINDOW_S)
+        .await
+        .expect("a retry within the window");
+    assert_eq!(retry.session, first.session);
+    assert!(ctx.auth(&retry, NOW + 20).await.is_ok());
+    assert_eq!(
+        ctx.auth(&lost, NOW + 20).await.unwrap_err(),
+        SessionError::Unauthenticated,
+        "the lost pair dies"
+    );
+    // Past the window the same key is reuse.
+    assert_eq!(
+        keyed(ctx, t1.clone(), "k-1", NOW + 11 + session::RETRY_WINDOW_S)
+            .await
+            .unwrap_err(),
+        SessionError::RefreshReused
+    );
+    assert_eq!(
+        ctx.auth(&retry, NOW + 20).await.unwrap_err(),
+        SessionError::Unauthenticated
+    );
+    // Another key is reuse at once; no key (the old call) too.
+    let second = ctx.login("rhea", "tablet", NOW).await;
+    let t2 = second.refresh_token.expose().to_owned();
+    let b = keyed(ctx, t2.clone(), "k-2", NOW + 10)
+        .await
+        .expect("rotate");
+    assert_eq!(
+        keyed(ctx, t2.clone(), "k-3", NOW + 11).await.unwrap_err(),
+        SessionError::RefreshReused
+    );
+    assert!(ctx.auth(&b, NOW + 12).await.is_err());
+    let third = ctx.login("rhea", "laptop", NOW).await;
+    let t3 = third.refresh_token.expose().to_owned();
+    ctx.refresh(&t3, NOW + 10).await.expect("rotate");
+    assert_eq!(
+        ctx.refresh(&t3, NOW + 11).await.unwrap_err(),
+        SessionError::RefreshReused
     );
 }
 

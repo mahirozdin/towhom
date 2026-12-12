@@ -1,0 +1,160 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- P6 review r1 — a retried token request (same Idempotency-Key, same grant) is a retry, not a reuse
+-- (contracts/openapi.yaml `requestToken`, docs/api/rest.md "Product sign-in", threat model "Auth and access").
+-- Before, a client that lost the answer to a committed refresh and retried it with the same key presented an
+-- already-rotated refresh token: reuse detection revoked the whole session. Now:
+--   * auth_tokens.rotation_key_hash: SHA-256 of the Idempotency-Key of the request that rotated this pair;
+--     auth_tokens.parent_id: the pair a refresh rotated into this one (NULL for a session's first pair).
+--   * auth_codes.redeem_key_hash: SHA-256 of the Idempotency-Key of the redemption.
+--   * towhom_auth_rotate_refresh / towhom_auth_redeem_code take the request's key hash. Within
+--     RETRY_WINDOW (300 s) of the first answer, the same key on the same grant (for a code: also the same redirect
+--     URI and PKCE challenge) while the pair the lost answer carried is still unused (never rotated) is a retry:
+--     that pair dies and a fresh pair is issued in the same session. Anything else stays reuse and revokes the
+--     session as before. No token, code or key text is stored, only hashes (I-10).
+
+ALTER TABLE auth_tokens
+    ADD COLUMN parent_id uuid,
+    ADD COLUMN rotation_key_hash bytea CHECK (rotation_key_hash IS NULL OR length(rotation_key_hash) = 32);
+CREATE INDEX auth_tokens_parent_idx ON auth_tokens (parent_id) WHERE parent_id IS NOT NULL;
+ALTER TABLE auth_codes
+    ADD COLUMN redeem_key_hash bytea CHECK (redeem_key_hash IS NULL OR length(redeem_key_hash) = 32);
+
+DROP FUNCTION towhom_auth_rotate_refresh(bytea, uuid, bytea, timestamptz, bytea, timestamptz, timestamptz);
+DROP FUNCTION towhom_auth_redeem_code(bytea, text, text, uuid, timestamptz);
+
+-- Redeems a one-time code. Outcomes: 'ok' (code burned, `p_session_id` linked; the caller creates that session in
+-- the same transaction), 'retry' (the same key retried a redemption within the retry window and the session's
+-- first pair is unused: that pair died, `session_id` is the existing session and the caller issues a fresh pair
+-- in it), 'invalid' (unknown or burned code), 'reused' (already redeemed: the session it created is revoked),
+-- 'expired' / 'mismatch' (wrong redirect URI or PKCE challenge): the code is burned either way.
+CREATE FUNCTION towhom_auth_redeem_code(p_code_hash bytea, p_redirect_uri text, p_challenge text,
+                                        p_session_id uuid, p_at timestamptz, p_key_hash bytea)
+RETURNS TABLE (outcome text, user_id uuid, device_id text, platform text, authenticated_at timestamptz,
+               session_id uuid)
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+#variable_conflict use_column
+DECLARE
+    c auth_codes%ROWTYPE;
+    s auth_sessions%ROWTYPE;
+    active boolean;
+BEGIN
+    SELECT * INTO c FROM auth_codes WHERE code_hash = p_code_hash FOR UPDATE;
+    IF NOT FOUND THEN
+        RETURN QUERY SELECT 'invalid'::text, NULL::uuid, NULL::text, NULL::text, NULL::timestamptz, NULL::uuid;
+        RETURN;
+    END IF;
+    IF c.redeemed_at IS NOT NULL AND c.session_id IS NULL THEN
+        -- Burned by a failed redemption: stays dead.
+        RETURN QUERY SELECT 'invalid'::text, NULL::uuid, NULL::text, NULL::text, NULL::timestamptz, NULL::uuid;
+        RETURN;
+    END IF;
+    IF c.redeemed_at IS NOT NULL THEN
+        SELECT * INTO s FROM auth_sessions WHERE id = c.session_id FOR UPDATE;
+        SELECT u.status = 'active' AND u.deleted_at IS NULL INTO active FROM users u WHERE u.id = c.user_id;
+        IF p_key_hash IS NOT NULL AND c.redeem_key_hash = p_key_hash
+           AND c.redirect_uri = p_redirect_uri AND c.code_challenge = p_challenge
+           AND p_at - c.redeemed_at <= interval '300 seconds'
+           AND s.id IS NOT NULL AND s.revoked_at IS NULL AND s.expires_at > p_at AND coalesce(active, false)
+           -- The session was never refreshed: its first pair is the one the lost answer carried.
+           AND NOT EXISTS (SELECT 1 FROM auth_tokens t WHERE t.session_id = s.id AND t.parent_id IS NOT NULL)
+           AND EXISTS (SELECT 1 FROM auth_tokens t WHERE t.session_id = s.id AND t.rotated_at IS NULL)
+        THEN
+            UPDATE auth_tokens SET rotated_at = p_at WHERE session_id = s.id AND rotated_at IS NULL;
+            RETURN QUERY SELECT 'retry'::text, c.user_id, c.device_id, c.platform, s.authenticated_at, s.id;
+            RETURN;
+        END IF;
+        UPDATE auth_sessions SET revoked_at = p_at, revoke_reason = 'code_reuse'
+         WHERE id = c.session_id AND revoked_at IS NULL;
+        RETURN QUERY SELECT 'reused'::text, NULL::uuid, NULL::text, NULL::text, NULL::timestamptz, NULL::uuid;
+        RETURN;
+    END IF;
+    IF c.expires_at <= p_at THEN
+        UPDATE auth_codes SET redeemed_at = p_at WHERE id = c.id;
+        RETURN QUERY SELECT 'expired'::text, NULL::uuid, NULL::text, NULL::text, NULL::timestamptz, NULL::uuid;
+        RETURN;
+    END IF;
+    IF c.redirect_uri <> p_redirect_uri OR c.code_challenge <> p_challenge THEN
+        UPDATE auth_codes SET redeemed_at = p_at WHERE id = c.id;
+        RETURN QUERY SELECT 'mismatch'::text, NULL::uuid, NULL::text, NULL::text, NULL::timestamptz, NULL::uuid;
+        RETURN;
+    END IF;
+    UPDATE auth_codes SET redeemed_at = p_at, session_id = p_session_id, redeem_key_hash = p_key_hash
+     WHERE id = c.id;
+    RETURN QUERY SELECT 'ok'::text, c.user_id, c.device_id, c.platform, c.authenticated_at, p_session_id;
+END;
+$$;
+
+-- Rotates a refresh token: the presented pair dies and a new pair is issued (refresh expiry capped by the
+-- session's). Outcomes: 'rotated', 'invalid' (unknown, expired, revoked session, inactive user), 'reused' (an
+-- already-rotated refresh token: the whole session is revoked). A rotated token presented again with the key that
+-- rotated it, within the retry window, while the pair that rotation issued is still unused, is a retry: that
+-- pair dies and a fresh one is issued ('rotated'). The row lock serializes concurrent rotations.
+CREATE FUNCTION towhom_auth_rotate_refresh(p_refresh_hash bytea, p_token_id uuid, p_new_access_hash bytea,
+                                           p_access_expires_at timestamptz, p_new_refresh_hash bytea,
+                                           p_refresh_expires_at timestamptz, p_at timestamptz, p_key_hash bytea)
+RETURNS TABLE (outcome text, session_id uuid, user_id uuid)
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+#variable_conflict use_column
+DECLARE
+    t auth_tokens%ROWTYPE;
+    n auth_tokens%ROWTYPE;
+    s auth_sessions%ROWTYPE;
+    active boolean;
+BEGIN
+    SELECT * INTO t FROM auth_tokens WHERE refresh_hash = p_refresh_hash FOR UPDATE;
+    IF NOT FOUND THEN
+        RETURN QUERY SELECT 'invalid'::text, NULL::uuid, NULL::uuid;
+        RETURN;
+    END IF;
+    SELECT * INTO s FROM auth_sessions WHERE id = t.session_id FOR UPDATE;
+    SELECT u.status = 'active' AND u.deleted_at IS NULL INTO active FROM users u WHERE u.id = s.user_id;
+    IF t.rotated_at IS NOT NULL THEN
+        IF p_key_hash IS NOT NULL AND t.rotation_key_hash = p_key_hash
+           AND p_at - t.rotated_at <= interval '300 seconds'
+           AND s.revoked_at IS NULL AND s.expires_at > p_at AND coalesce(active, false)
+        THEN
+            SELECT * INTO n FROM auth_tokens WHERE parent_id = t.id AND rotated_at IS NULL FOR UPDATE;
+            IF FOUND THEN
+                UPDATE auth_tokens SET rotated_at = p_at WHERE id = n.id;
+                INSERT INTO auth_tokens (id, session_id, user_id, access_hash, access_expires_at, refresh_hash,
+                                         refresh_expires_at, created_at, parent_id)
+                VALUES (p_token_id, s.id, s.user_id, p_new_access_hash, least(p_access_expires_at, s.expires_at),
+                        p_new_refresh_hash, least(p_refresh_expires_at, s.expires_at), p_at, t.id);
+                UPDATE auth_sessions SET last_used_at = p_at WHERE id = s.id;
+                RETURN QUERY SELECT 'rotated'::text, s.id, s.user_id;
+                RETURN;
+            END IF;
+        END IF;
+        UPDATE auth_sessions SET revoked_at = p_at, revoke_reason = 'refresh_reuse'
+         WHERE id = s.id AND revoked_at IS NULL;
+        RETURN QUERY SELECT 'reused'::text, s.id, s.user_id;
+        RETURN;
+    END IF;
+    IF s.revoked_at IS NOT NULL OR s.expires_at <= p_at OR t.refresh_expires_at <= p_at OR NOT coalesce(active, false)
+    THEN
+        RETURN QUERY SELECT 'invalid'::text, NULL::uuid, NULL::uuid;
+        RETURN;
+    END IF;
+    UPDATE auth_tokens SET rotated_at = p_at, rotation_key_hash = p_key_hash WHERE id = t.id;
+    INSERT INTO auth_tokens (id, session_id, user_id, access_hash, access_expires_at, refresh_hash,
+                             refresh_expires_at, created_at, parent_id)
+    VALUES (p_token_id, s.id, s.user_id, p_new_access_hash, least(p_access_expires_at, s.expires_at),
+            p_new_refresh_hash, least(p_refresh_expires_at, s.expires_at), p_at, t.id);
+    UPDATE auth_sessions SET last_used_at = p_at WHERE id = s.id;
+    RETURN QUERY SELECT 'rotated'::text, s.id, s.user_id;
+END;
+$$;
+
+DO $$
+DECLARE
+    f text;
+BEGIN
+    FOREACH f IN ARRAY ARRAY['towhom_auth_redeem_code(bytea, text, text, uuid, timestamptz, bytea)',
+                             'towhom_auth_rotate_refresh(bytea, uuid, bytea, timestamptz, bytea, timestamptz, timestamptz, bytea)']
+    LOOP
+        EXECUTE format('ALTER FUNCTION %s OWNER TO towhom_auth_resolver', f);
+        EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC', f);
+        EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO towhom_app', f);
+    END LOOP;
+END;
+$$;

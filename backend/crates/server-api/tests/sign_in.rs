@@ -380,9 +380,22 @@ async fn callback(
     .await
 }
 
+/// A fresh `Idempotency-Key` per call, as the client sends (`tokenEndpoint.ts`).
+fn fresh_key() -> String {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    format!(
+        "tok-{}",
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    )
+}
+
 fn code_grant(code: &str, verifier: &str, redirect: &str) -> wire::Request {
+    code_grant_with_key(&fresh_key(), code, verifier, redirect)
+}
+
+fn code_grant_with_key(key: &str, code: &str, verifier: &str, redirect: &str) -> wire::Request {
     wire::request_token_request(
-        "tok-1",
+        key,
         None,
         &wire::TokenRequest {
             grant_type: wire::TokenGrantType::AuthorizationCode,
@@ -395,8 +408,12 @@ fn code_grant(code: &str, verifier: &str, redirect: &str) -> wire::Request {
 }
 
 fn refresh_grant(refresh: &str) -> wire::Request {
+    refresh_grant_with_key(&fresh_key(), refresh)
+}
+
+fn refresh_grant_with_key(key: &str, refresh: &str) -> wire::Request {
     wire::request_token_request(
-        "tok-2",
+        key,
         None,
         &wire::TokenRequest {
             grant_type: wire::TokenGrantType::RefreshToken,
@@ -602,6 +619,194 @@ async fn sign_in_end_to_end_with_a_mock_identity_provider() {
     assert_eq!(after.status, 401, "refresh reuse revokes the whole session");
     let dead = send(&app, refresh_grant(&b.refresh_token), None).await;
     assert_eq!(dead.status, 401);
+}
+
+/// P6 review r1: a token request retried with the same `Idempotency-Key` after the client lost a committed answer
+/// is a retry (a fresh pair in the same session, the lost pair dies), not reuse that revokes the session. The same
+/// token under another key — what a thief or a second, unserialized refresh sends — is still reuse.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_token_request_retried_with_the_same_key_is_not_reuse() {
+    let f = ApiFixture::start().await.expect("fixture");
+    let idp = MockIdp::start().await;
+    let service = f
+        .service
+        .clone()
+        .with_sign_in(idp.config(true), Arc::new(idp.transport()));
+    let app = router(service, InstanceConfig::default());
+    let me = |token: String| {
+        let app = app.clone();
+        async move {
+            send(&app, wire::get_me_request(None, None), Some(&token))
+                .await
+                .status
+        }
+    };
+
+    let idp_url = start_login(&app).await;
+    let q = query(&idp_url);
+    idp.approve(
+        &idp_url,
+        "idp-code-r",
+        idp.id_token(&q["nonce"], "rita", &[]),
+    );
+    let cb = callback(&app, &idp_url, Some("idp-code-r"), Some(&idp.issuer), None).await;
+    let bq = query(&cb.location.expect("Location"));
+
+    // Code redemption: the first answer is lost; the retry with the same key and payload gets a working pair.
+    let lost = tokens(
+        &send(
+            &app,
+            code_grant_with_key("redeem-1", &bq["code"], VERIFIER, CLIENT_REDIRECT),
+            None,
+        )
+        .await,
+    );
+    let got = tokens(
+        &send(
+            &app,
+            code_grant_with_key("redeem-1", &bq["code"], VERIFIER, CLIENT_REDIRECT),
+            None,
+        )
+        .await,
+    );
+    assert_ne!(got.refresh_token, lost.refresh_token);
+    assert_eq!(
+        me(got.access_token.clone()).await,
+        200,
+        "the retry's pair works"
+    );
+    assert_eq!(
+        me(lost.access_token.clone()).await,
+        401,
+        "the lost pair dies"
+    );
+    // A retry must still carry the verifier: the same key with a wrong one is reuse.
+    let forged = send(
+        &app,
+        code_grant_with_key(
+            "redeem-1",
+            &bq["code"],
+            "wrong-verifier-0123456789-0123456789-01234",
+            CLIENT_REDIRECT,
+        ),
+        None,
+    )
+    .await;
+    assert_eq!(forged.status, 400);
+    assert_eq!(
+        me(got.access_token.clone()).await,
+        401,
+        "code reuse revokes the session"
+    );
+
+    // A fresh session for the refresh leg.
+    let idp_url = start_login(&app).await;
+    let q = query(&idp_url);
+    idp.approve(
+        &idp_url,
+        "idp-code-s",
+        idp.id_token(&q["nonce"], "rita", &[]),
+    );
+    let cb = callback(&app, &idp_url, Some("idp-code-s"), Some(&idp.issuer), None).await;
+    let bq = query(&cb.location.expect("Location"));
+    let a = tokens(
+        &send(
+            &app,
+            code_grant(&bq["code"], VERIFIER, CLIENT_REDIRECT),
+            None,
+        )
+        .await,
+    );
+
+    // Refresh: the rotation commits but the answer is lost; the retry with the same key and token gets a pair.
+    let lost = tokens(
+        &send(
+            &app,
+            refresh_grant_with_key("refresh-1", &a.refresh_token),
+            None,
+        )
+        .await,
+    );
+    let retried = send(
+        &app,
+        refresh_grant_with_key("refresh-1", &a.refresh_token),
+        None,
+    )
+    .await;
+    let b = tokens(&retried);
+    assert_ne!(b.refresh_token, lost.refresh_token);
+    assert_eq!(
+        me(b.access_token.clone()).await,
+        200,
+        "the session survives the retry"
+    );
+    assert_eq!(
+        me(lost.access_token.clone()).await,
+        401,
+        "the lost pair dies"
+    );
+    let c = tokens(&send(&app, refresh_grant(&b.refresh_token), None).await);
+    assert_eq!(me(c.access_token.clone()).await, 200);
+
+    // Once the retried pair was itself rotated, the same key is no longer a retry: reuse ends the session.
+    let late = send(
+        &app,
+        refresh_grant_with_key("refresh-1", &a.refresh_token),
+        None,
+    )
+    .await;
+    assert_eq!(
+        (late.status, late.error_code().as_str()),
+        (401, "unauthorized")
+    );
+    assert_eq!(
+        me(c.access_token.clone()).await,
+        401,
+        "reuse revokes the whole session"
+    );
+
+    // The same rotated token under another key is reuse at once.
+    let idp_url = start_login(&app).await;
+    let q = query(&idp_url);
+    idp.approve(
+        &idp_url,
+        "idp-code-t",
+        idp.id_token(&q["nonce"], "rita", &[]),
+    );
+    let cb = callback(&app, &idp_url, Some("idp-code-t"), Some(&idp.issuer), None).await;
+    let bq = query(&cb.location.expect("Location"));
+    let a = tokens(
+        &send(
+            &app,
+            code_grant(&bq["code"], VERIFIER, CLIENT_REDIRECT),
+            None,
+        )
+        .await,
+    );
+    let b = tokens(
+        &send(
+            &app,
+            refresh_grant_with_key("refresh-2", &a.refresh_token),
+            None,
+        )
+        .await,
+    );
+    let thief = send(
+        &app,
+        refresh_grant_with_key("other-key", &a.refresh_token),
+        None,
+    )
+    .await;
+    assert_eq!(thief.status, 401);
+    assert_eq!(me(b.access_token.clone()).await, 401);
+
+    // No key text is stored, only its hash.
+    let stored = f
+        .count(
+            "SELECT count(*) FROM auth_tokens WHERE rotation_key_hash = sha256('refresh-1'::bytea)",
+        )
+        .await;
+    assert_eq!(stored, 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]

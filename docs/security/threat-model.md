@@ -130,6 +130,9 @@ Crate [`auth`](../../backend/crates/auth/src/lib.rs) (P5.07), two legs:
   second redemption revokes the session the first created. Access tokens live 10 min; refresh tokens rotate on
   every use (30 days, capped by the 90-day absolute session) and a rotated refresh token presented again revokes
   the whole session — clients serialize refreshes (single-flight). Lifetimes are operator-configurable defaults.
+  A retry of a lost answer is not reuse (P6 review r1, migration `20261209000014_token_retry`): the same grant with
+  the same `Idempotency-Key` within 300 s, while the lost pair is unused, kills that pair and issues a fresh one in
+  the same session. Only the SHA-256 of the key is stored; a thief without the key still trips reuse detection.
 - **Client leg (P6.06):** the client opens the backend authorization URL in the system browser with its own PKCE S256
   verifier and a 256-bit `state`, accepts the callback once (pending login consumed first, 10-minute expiry, exact
   redirect URI, constant-time `state`), keeps tokens in memory and serializes refreshes; a custom server is never

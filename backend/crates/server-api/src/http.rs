@@ -664,8 +664,8 @@ async fn request_token(
     body: Result<Json<wire::TokenRequest>, JsonRejection>,
 ) -> Reply<Json<wire::TokenResponse>> {
     let run = async {
-        // Required by the mutation convention; never replays: every grant issues fresh secrets.
-        idempotency_key(&headers)?;
+        // The same grant retried with the same key after a lost answer is a retry, not reuse (P6 review r1).
+        let key = idempotency_key(&headers)?;
         let Json(body) = body.map_err(|_| ServiceError::BadRequest("malformed JSON body"))?;
         let missing = ServiceError::BadRequest("missing grant parameter");
         let grant = match body.grant_type {
@@ -678,7 +678,7 @@ async fn request_token(
                 refresh_token: body.refresh_token.as_deref().ok_or(missing)?,
             },
         };
-        let t = state.service.token(grant).await?;
+        let t = state.service.token(grant, &key).await?;
         Ok::<_, ServiceError>(wire::TokenResponse {
             access_token: t.access_token.expose().to_owned(),
             token_type: wire::TokenType::Bearer,

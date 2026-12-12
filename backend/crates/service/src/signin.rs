@@ -60,6 +60,8 @@ pub const IDP_TIMEOUT: Duration = Duration::from_secs(10);
 pub const MAX_TOKEN_RESPONSE: usize = 64 * 1024;
 /// Largest JWKS document read (bytes).
 pub const MAX_JWKS: usize = 256 * 1024;
+/// Longest `Idempotency-Key` (the contract's limit).
+pub const MAX_IDEMPOTENCY_KEY: usize = 255;
 /// Largest client `state` accepted (characters; the contract's limit).
 pub const MAX_CLIENT_STATE: usize = 512;
 
@@ -364,9 +366,21 @@ impl Service {
         }
     }
 
-    /// `POST /v1/auth/token`: redeems a one-time code or rotates a refresh token.
-    pub async fn token(&self, grant: TokenGrant<'_>) -> Result<IssuedTokens, ServiceError> {
+    /// `POST /v1/auth/token`: redeems a one-time code or rotates a refresh token. `idempotency_key` is the
+    /// request's `Idempotency-Key`: the same grant retried with the same key after a lost answer (within
+    /// `auth::session::RETRY_WINDOW_S`, while the lost pair is unused) gets a fresh pair in the same session instead
+    /// of tripping reuse detection; the lost pair dies.
+    pub async fn token(
+        &self,
+        grant: TokenGrant<'_>,
+        idempotency_key: &str,
+    ) -> Result<IssuedTokens, ServiceError> {
         let state = self.sign_in_state()?;
+        if idempotency_key.is_empty() || idempotency_key.len() > MAX_IDEMPOTENCY_KEY {
+            return Err(ServiceError::BadRequest(
+                "Idempotency-Key must be 1-255 characters",
+            ));
+        }
         let policy = &state.config.policy;
         let now = now_s();
         let pair = match grant {
@@ -384,13 +398,22 @@ impl Service {
                         code_verifier,
                         session_id: new_id()?,
                         token_id: new_id()?,
+                        idempotency_key: Some(idempotency_key),
                         now,
                     },
                 )
                 .await
             }
             TokenGrant::RefreshToken { refresh_token } => {
-                session::refresh(&self.pool, policy, refresh_token, new_id()?, now).await
+                session::refresh_with_key(
+                    &self.pool,
+                    policy,
+                    refresh_token,
+                    Some(idempotency_key),
+                    new_id()?,
+                    now,
+                )
+                .await
             }
         }
         .map_err(session_error)?;

@@ -2,8 +2,8 @@
 // The production TokenEndpoint (P6.11): `POST /v1/auth/token` through the generated contract client, so it runs
 // over the backend-only network layer (I-03, I-16). authorization_code redeems the one-time code with the PKCE
 // verifier and the exact redirect URI; refresh_token rotates the pair. Every call carries a fresh Idempotency-Key
-// (the convention for mutations; the backend never replays a token answer). An answer that does not have the
-// contract's shape is refused, so SessionTokens never stores a malformed token.
+// (the convention for mutations; a retry of a lost answer with the same key is a retry on the backend, not reuse).
+// An answer that does not have the contract's shape is refused, so SessionTokens never stores a malformed token.
 import type { ApiClient, TokenRequest, TokenResponse as WireTokenResponse } from '../generated/api';
 import type { TokenEndpoint, TokenResponse } from './signIn';
 
