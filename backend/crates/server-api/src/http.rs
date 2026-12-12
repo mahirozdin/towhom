@@ -33,6 +33,9 @@
 //! * **Drafts and send** (P8.16) — `POST /v1/drafts`, `GET`/`PATCH /v1/drafts/{id}` (draft content up to
 //!   [`MAX_DRAFT_BODY`], passed to the service and never kept), `POST /v1/drafts/{id}/send` (optional RFC 3339
 //!   `send_at`) and `POST /v1/operations/{id}/cancel`; operations of sends carry their §8.5 send state.
+//! * **Remote content** (P8.20) — `GET …/messages/{id}/remote-images/{index}` answers one proxied image under its
+//!   sniffed type with `nosniff`, a sandbox CSP and same-origin resource policy; `POST …/messages/{id}/unsubscribe`
+//!   makes the RFC 8058 one-click POST for a qualifying message (`service::remote`). The client never sends a URL.
 //! * **Nothing is logged** here: no path, header, query or body (I-06, I-15).
 
 use std::sync::Arc;
@@ -1068,6 +1071,57 @@ async fn attachment(
     run.await.map_err(|e| fail(&rid, e))
 }
 
+async fn remote_image(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path((account, message, index)): Path<(String, String, String)>,
+) -> Result<Response, ApiError> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let account: MailboxAccountId = path_id(&account)?;
+        let message: MessageId = path_id(&message)?;
+        let image = state
+            .service
+            .remote_image(&c, account, message, &index)
+            .await?;
+        let headers = image.response_headers();
+        let mut res = image.bytes.into_response();
+        for (name, value) in headers {
+            let name = HeaderName::from_bytes(name.as_bytes())
+                .map_err(|_| ServiceError::Internal("response_header"))?;
+            let value = HeaderValue::from_str(&value)
+                .map_err(|_| ServiceError::Internal("response_header"))?;
+            res.headers_mut().insert(name, value);
+        }
+        Ok::<_, ServiceError>(res)
+    };
+    run.await.map_err(|e| fail(&rid, e))
+}
+
+async fn unsubscribe(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path((account, message)): Path<(String, String)>,
+) -> Reply<Json<wire::UnsubscribeResult>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let key = idempotency_key(&headers)?;
+        let account: MailboxAccountId = path_id(&account)?;
+        let message: MessageId = path_id(&message)?;
+        let done = state
+            .service
+            .unsubscribe(&c, account, message, &key)
+            .await?;
+        Ok::<_, ServiceError>(wire::UnsubscribeResult {
+            status: wire::UnsubscribeResultStatus::Accepted,
+            host: done.host,
+        })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
 #[derive(Deserialize)]
 struct LiveQuery {
     organization_id: Option<String>,
@@ -1172,6 +1226,14 @@ pub fn router(service: Service, instance: InstanceConfig) -> Router {
         .route(
             "/v1/accounts/{account_id}/messages/{message_id}/attachments/{part_id}",
             get(attachment),
+        )
+        .route(
+            "/v1/accounts/{account_id}/messages/{message_id}/remote-images/{image_index}",
+            get(remote_image),
+        )
+        .route(
+            "/v1/accounts/{account_id}/messages/{message_id}/unsubscribe",
+            post(unsubscribe),
         )
         .route("/v1/actions", post(create_action))
         .route("/v1/operations/{operation_id}", get(get_operation))

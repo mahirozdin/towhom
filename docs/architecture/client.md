@@ -250,7 +250,8 @@ a `text` body in the same frame. Header values, addresses and snippets render on
 action through `RemoteImageSource` (indices only, 4 in parallel, at most 100 per message), sniffs the bytes and
 builds bounded `data:` URLs; the sanitizer (`remote` option) fills only `<img data-towhom-remote>` placeholders with
 such URLs and counts the rest as blocked. `reader/unsubscribe.ts` decides the RFC 8058 offer; `UnsubscribeSource`
-sends the message ID only. Production sources: TODO P8.20.
+sends the message ID only. Production sources (P8.20): `sync/remoteContent.ts` (`createRemoteImageSource`,
+`createUnsubscribeSource`; a 409 is "not available").
 
 <sub>Blueprint §6.5</sub>
 

@@ -29,6 +29,10 @@ tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring
 url = "2.5.9"
 webpki-roots = "1.0.12"
 domain = { path = "../domain" }
+# P8.20: the image proxy and the one-click unsubscribe POST open user-chosen (mail-chosen) URLs only through the
+# SSRF egress guard; the image URLs come from the server HTML pass of the message (`mime`).
+egress = { path = "../egress" }
+mime = { path = "../mime" }
 events = { path = "../events" }
 getrandom = "0.4.4"
 # The §7.2 preset table: protocols and MVP auth method a connect may use (P8.04).
@@ -46,8 +50,10 @@ tenancy = { path = "../tenancy" }
 zeroize = "1.9.2"
 
 [dev-dependencies]
+# P8.20: the guarded fetch tests run loopback HTTP and HTTPS servers with a per-run self-signed certificate.
+rcgen = { version = "0.14.10", default-features = false, features = ["ring", "pem", "crypto"] }
 service = { path = ".", features = ["harness"] }
-tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "time"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "time", "io-util"] }
 
 [lints]
 workspace = true

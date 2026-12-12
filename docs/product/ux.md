@@ -162,13 +162,25 @@ is offered only for exactly one `List-Unsubscribe` with a safe HTTPS URI, exactl
 `List-Unsubscribe-Post: List-Unsubscribe=One-Click` and a DKIM signature covering both; never for mail in a junk
 folder, flagged `phishing_suspected` or with a spoofed display name (a notice says why), and never before the
 account's folders are known. A confirm step names the target host; the backend makes the POST from the message ID
-alone. No mailto unsubscribe (it would send mail, I-08). The proxy and unsubscribe endpoints are TODO P8.20; until
-then both report "not available yet". P8.20 scope: contract + backend; the proxy fetches by message + placeholder index
+alone. No mailto unsubscribe (it would send mail, I-08). P8.20 scope: contract + backend; the proxy fetches by message + placeholder index
 from the server pass's `remote_images` list (never a client URL) through the P7.04 egress guard, forwards no cookies,
 referrer, client IP or user agent, enforces size/time/type limits with sniffing and keeps no cache (I-06); the
 unsubscribe POST (`List-Unsubscribe=One-Click`) re-reads and re-checks the headers from the provider (DKIM through the
 provider's trusted `Authentication-Results`, never for junk/phishing-flagged mail), goes through the egress guard and
 is rate-limited and audited; SSRF and cross-tenant negative tests.
+
+**Image proxy and unsubscribe endpoints (P8.20):** `GET /v1/accounts/{id}/messages/{mid}/remote-images/{n}` and
+`POST …/messages/{mid}/unsubscribe` (`backend/crates/service/src/remote.rs`; outbound
+`service/src/remote_http.rs`, every hop through the egress guard; client sources `apps/client/src/sync/remoteContent.ts`).
+Images: http(s), at most 3 redirects, 1 MiB, 10 s, fixed `User-Agent: ToWhom`, served only as sniffed PNG/GIF/JPEG/WebP
+with `nosniff`, sandbox CSP, `Cross-Origin-Resource-Policy: same-origin`; unknown index, refused target or non-image
+→ 404, over the limit → 413, remote failure → 503. Unsubscribe needs a `manage` grant; the POST is HTTPS only, follows
+no redirect, is limited to 30 per user and 30 per account per hour (engineering defaults) and audited as
+`mail.unsubscribe` (succeeded/denied/failed). The "trusted `Authentication-Results`" is the topmost one, and only when
+its authserv-id is in the deployment's `trusted_authserv_ids` list; with an empty list nothing qualifies (fail closed),
+and a message that does not qualify is 409 `conflict` (the client shows "not available"). The production wiring of
+the account adapters and the authserv-id list per provider follows with TODO P8.22; until then the endpoints answer
+503.
 
 Invariants behind specific rows: UX-10 never mutates the provider (I-07, [ADR-0019](../adr/0019-virtual-boxes-never-mutate-provider.md)); UX-11 keeps no attachment copies on the server (I-06); UX-16 is the human approval point of the draft-only MVP (I-08, [automation](../architecture/automation.md)). Box semantics behind UX-01, UX-02, UX-07, UX-08: [smart boxes](smart-boxes.md).
 

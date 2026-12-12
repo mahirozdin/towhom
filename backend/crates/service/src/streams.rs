@@ -26,7 +26,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use domain::id::{MailboxAccountId, MessageId};
-use provider_core::{AccountRef, ProviderAdapter, ProviderRef};
+use provider_core::{AccountRef, FetchFields, ProviderAdapter, ProviderRef};
 use provider_sync::key::parse_key;
 use provider_sync::stream::{
     self, AttachmentStream, BodyKind, BodyStream, StreamError, StreamKeyring, StreamScope,
@@ -37,6 +37,7 @@ use tenancy::authz::{Authorized, Permission};
 /// Stream size and archive limits (re-exported for the façades and their tests).
 pub use provider_sync::stream::StreamLimits;
 
+use crate::remote::{HeaderField, header_fields, remote_image_urls};
 use crate::{Caller, Service, ServiceError, now_ms, require_read};
 
 /// A boxed, sendable future (the stream port is object-safe).
@@ -59,6 +60,34 @@ pub trait StreamSource: Send + Sync {
         part_id: &'a str,
         limits: &'a StreamLimits,
     ) -> StreamFuture<'a, AttachmentStream>;
+
+    /// The remote image URLs of `message`'s body, indexed like its placeholders (P8.20,
+    /// [`crate::remote::remote_image_urls`]).
+    fn open_remote_images<'a>(
+        &'a self,
+        message: &'a ProviderRef,
+        limits: &'a StreamLimits,
+    ) -> StreamFuture<'a, Vec<String>>;
+
+    /// The top-level header fields of `message` (P8.20, [`crate::remote::header_fields`]); none when the header
+    /// block is over its bound.
+    fn open_header_fields<'a>(
+        &'a self,
+        message: &'a ProviderRef,
+        limits: &'a StreamLimits,
+    ) -> StreamFuture<'a, Vec<HeaderField>>;
+}
+
+/// The raw message, transiently, after the same size checks as the streams.
+async fn fetch_raw<A: ProviderAdapter>(
+    adapter: &A,
+    message: &ProviderRef,
+    limits: &StreamLimits,
+) -> Result<Vec<u8>, StreamError> {
+    let payload = adapter.fetch_message(message, FetchFields::Full).await?;
+    let raw = payload.raw();
+    admit_size(raw.len() as u64, limits)?;
+    Ok(raw.to_vec())
 }
 
 /// A [`StreamSource`] over one adapter that serves every account it knows (the reference names its account; the
@@ -95,6 +124,28 @@ impl<A: ProviderAdapter + Send + Sync> StreamSource for AdapterStreams<A> {
             part_id,
             limits,
         ))
+    }
+
+    fn open_remote_images<'a>(
+        &'a self,
+        message: &'a ProviderRef,
+        limits: &'a StreamLimits,
+    ) -> StreamFuture<'a, Vec<String>> {
+        Box::pin(async move {
+            let raw = fetch_raw(&*self.adapter, message, limits).await?;
+            remote_image_urls(&raw, limits)
+        })
+    }
+
+    fn open_header_fields<'a>(
+        &'a self,
+        message: &'a ProviderRef,
+        limits: &'a StreamLimits,
+    ) -> StreamFuture<'a, Vec<HeaderField>> {
+        Box::pin(async move {
+            let raw = fetch_raw(&*self.adapter, message, limits).await?;
+            Ok(header_fields(&raw).unwrap_or_default())
+        })
     }
 }
 
@@ -203,7 +254,7 @@ impl fmt::Debug for AttachmentDownload {
     }
 }
 
-fn stream_error(e: StreamError) -> ServiceError {
+pub(crate) fn stream_error(e: StreamError) -> ServiceError {
     match e {
         StreamError::Provider(_) => ServiceError::Unavailable,
         StreamError::TooLarge { .. } => ServiceError::TooLarge,

@@ -172,11 +172,36 @@ fn create_draft_body(account: &str, draft: &str) -> wire::CreateDraftRequest {
 
 /// A two-part message (text + PDF attachment) the fake provider serves as `MSG_A[0]`.
 fn stream_message() -> Vec<u8> {
-    b"From: a@example.test\r\nTo: b@example.test\r\nSubject: s\r\nMIME-Version: 1.0\r\n\
+    b"Authentication-Results: mx.provider.test; dkim=pass header.d=news.example\r\n\
+DKIM-Signature: v=1; d=news.example; h=from:list-unsubscribe:list-unsubscribe-post; b=x\r\n\
+List-Unsubscribe: <https://news.example/u>\r\nList-Unsubscribe-Post: List-Unsubscribe=One-Click\r\n\
+From: a@example.test\r\nTo: b@example.test\r\nSubject: s\r\nMIME-Version: 1.0\r\n\
 Content-Type: multipart/mixed; boundary=\"b\"\r\n\r\n--b\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n\
 Hello\r\n--b\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename=\"a.pdf\"\r\n\
-Content-Transfer-Encoding: base64\r\n\r\nJVBERi0xLjQK\r\n--b--\r\n"
+Content-Transfer-Encoding: base64\r\n\r\nJVBERi0xLjQK\r\n\
+--b\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p>Hello</p><img src=\"https://cdn.example/a.png\">\r\n--b--\r\n"
         .to_vec()
+}
+
+/// P8.20: an outbound port that answers every image with a PNG and accepts every one-click POST.
+struct StubRemote;
+
+impl service::remote::RemoteFetch for StubRemote {
+    fn fetch_image<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a service::remote::RemoteLimits,
+    ) -> service::remote::FetchFuture<'a, Vec<u8>> {
+        Box::pin(async { Ok(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR".to_vec()) })
+    }
+
+    fn one_click<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a service::remote::RemoteLimits,
+    ) -> service::remote::FetchFuture<'a, ()> {
+        Box::pin(async { Ok(()) })
+    }
 }
 
 /// A request for operation `op_id` in organization `org` on account `account`, or `None` for an operation this
@@ -233,6 +258,10 @@ fn request_for(
         }
         "getAttachment" => {
             wire::get_attachment_request(account, MSG_A[0], "2", &grants.part, None, org)
+        }
+        "getRemoteImage" => wire::get_remote_image_request(account, MSG_A[0], "0", None, org),
+        "unsubscribeMessage" => {
+            wire::unsubscribe_message_request(account, MSG_A[0], key, None, org)
         }
         "connectAccount" => wire::connect_account_request(
             key,
@@ -305,7 +334,12 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
         .service
         .clone()
         .with_streams(mail.streams(Default::default()))
-        .with_drafts(mail.drafts(f.app_pool().clone()));
+        .with_drafts(mail.drafts(f.app_pool().clone()))
+        .with_remote(service::remote::RemoteConfig::new(
+            Box::new(StubRemote),
+            service::remote::RemoteLimits::default(),
+            vec!["mx.provider.test".to_owned()],
+        ));
     let app = router(service, InstanceConfig::default());
     let owner = token(U_OWNER_A);
 
@@ -544,6 +578,8 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                 | "getStreamGrant"
                 | "getMessageBody"
                 | "getAttachment"
+                | "getRemoteImage"
+                | "unsubscribeMessage"
                 | "createDraft"
         ) {
             for account in [ACCT_B, ACCT_P, ACCT_UNKNOWN, "not-a-uuid"] {

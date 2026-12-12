@@ -67,6 +67,8 @@ Contract choices (P4.06, [`contracts/openapi.yaml`](../../contracts/openapi.yaml
 | GET /v1/messages, GET /v1/messages/{id} | Scoped list; representations metadata/clean/relevant/raw | mail:metadata / body / raw |
 | GET /v1/messages/{id}/attachments/{aid} | Stream attachment | mail:attachments |
 | GET /v1/accounts/{id}/messages/{mid}/stream-grant, …/body, …/attachments/{part} | Short-lived stream grant; body and attachment streams (P8.15) | mail:body / mail:attachments |
+| GET /v1/accounts/{id}/messages/{mid}/remote-images/{n} | Image proxy by placeholder index (P8.20) | mail:body |
+| POST /v1/accounts/{id}/messages/{mid}/unsubscribe | RFC 8058 one-click unsubscribe, backend-checked (P8.20) | mail:modify |
 | GET /v1/threads/{id} | Conversation, paged | mail:metadata / body |
 | POST /v1/search | Scoped provider-side search | mail:search |
 | POST /v1/context | Token-budgeted representation | mail:context + body scope |

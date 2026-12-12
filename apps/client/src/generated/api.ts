@@ -339,6 +339,14 @@ export interface StreamGrant {
   expires_at: string;
 }
 
+/** A one-click unsubscribe the list endpoint accepted (it may take the list a while to apply it). */
+export interface UnsubscribeResult {
+  /** The list endpoint answered the one-click POST with a 2xx status. */
+  status: 'accepted';
+  /** Host of the list endpoint the POST went to (the one the client's confirm step named). */
+  host: string;
+}
+
 /** Sanitized HTML fragment (the client sanitizes again and renders it sandboxed) or plain text. */
 export type BodyKind = 'html' | 'text';
 
@@ -817,6 +825,38 @@ export interface GetAttachmentOptions {
   signal?: AbortSignal;
 }
 
+/** Options of getRemoteImage. */
+export interface GetRemoteImageOptions {
+  /** Mailbox account ID (UUID). An ungranted or foreign account is not_found. */
+  accountId: string;
+  /** ToWhom message ID (UUID). A message of an ungranted or foreign account is not_found. */
+  messageId: string;
+  /** Remote image placeholder index (`data-towhom-remote` in the sanitized body): decimal digits, below 100 (the reader loads at most 100 remote images of a message). */
+  imageIndex: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of unsubscribeMessage. */
+export interface UnsubscribeMessageOptions {
+  /** Mailbox account ID (UUID). An ungranted or foreign account is not_found. */
+  accountId: string;
+  /** ToWhom message ID (UUID). A message of an ungranted or foreign account is not_found. */
+  messageId: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
 /** Options of authorizeAccountOAuth. */
 export interface AuthorizeAccountOAuthOptions {
   /** Mailbox account ID (UUID). An ungranted or foreign account is not_found. */
@@ -940,6 +980,10 @@ export interface ApiClient {
   getMessageBody(options: GetMessageBodyOptions): Promise<MessageBodyContent>;
   /** Stream one attachment part as a download. `GET /v1/accounts/{account_id}/messages/{message_id}/attachments/{part_id}` · scope `mail:attachments`. */
   getAttachment(options: GetAttachmentOptions): Promise<BinaryResponse>;
+  /** Load one remote image of a message through the backend image proxy (user action only). `GET /v1/accounts/{account_id}/messages/{message_id}/remote-images/{image_index}` · scope `mail:body`. */
+  getRemoteImage(options: GetRemoteImageOptions): Promise<BinaryResponse>;
+  /** RFC 8058 one-click unsubscribe from the list that sent a message. `POST /v1/accounts/{account_id}/messages/{message_id}/unsubscribe` · scope `mail:modify`. */
+  unsubscribeMessage(options: UnsubscribeMessageOptions): Promise<UnsubscribeResult>;
   /** Start a mailbox OAuth connect or reconnect; returns the provider's authorization URL. `POST /v1/accounts/{account_id}/oauth/authorize` · scope `accounts:write`. */
   authorizeAccountOAuth(options: AuthorizeAccountOAuthOptions): Promise<AccountOAuthAuthorization>;
   /** Token endpoint (code redemption, refresh rotation). `POST /v1/auth/token` · scope `public`. */
@@ -1072,6 +1116,21 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       };
       if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
       return callBinary(options, 'GET', `/v1/accounts/${encodeURIComponent(opts.accountId)}/messages/${encodeURIComponent(opts.messageId)}/attachments/${encodeURIComponent(opts.partId)}` + query([['grant', opts.grant]]), headers, true, opts.signal);
+    },
+    getRemoteImage(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return callBinary(options, 'GET', `/v1/accounts/${encodeURIComponent(opts.accountId)}/messages/${encodeURIComponent(opts.messageId)}/remote-images/${encodeURIComponent(opts.imageIndex)}`, headers, true, opts.signal);
+    },
+    unsubscribeMessage(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<UnsubscribeResult>(options, 'POST', `/v1/accounts/${encodeURIComponent(opts.accountId)}/messages/${encodeURIComponent(opts.messageId)}/unsubscribe`, headers, true, opts.signal, undefined);
     },
     authorizeAccountOAuth(opts) {
       const headers: Record<string, string> = {

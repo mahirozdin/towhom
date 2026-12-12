@@ -82,6 +82,16 @@ pub const ROUTES: &[Declared] = &[
         id: "getAttachment",
         access: Access::Member(Permission::MailboxRead),
     },
+    // P8.20: the image proxy reads mail like a stream (any scope); one-click unsubscribe acts for the mailbox
+    // owner at the list, so the service also needs a live `manage` grant on the account.
+    Declared {
+        id: "getRemoteImage",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "unsubscribeMessage",
+        access: Access::Member(Permission::MailboxModify),
+    },
     Declared {
         id: "createAction",
         access: Access::Member(Permission::MailboxModify),

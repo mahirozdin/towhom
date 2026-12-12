@@ -989,6 +989,15 @@ pub struct StreamGrant {
     pub expires_at: String,
 }
 
+/// A one-click unsubscribe the list endpoint accepted (it may take the list a while to apply it).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UnsubscribeResult {
+    /// The list endpoint answered the one-click POST with a 2xx status.
+    pub status: UnsubscribeResultStatus,
+    /// Host of the list endpoint the POST went to (the one the client's confirm step named).
+    pub host: String,
+}
+
 /// Sanitized HTML fragment (the client sanitizes again and renders it sandboxed) or plain text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum BodyKind {
@@ -1054,6 +1063,23 @@ impl HealthStatus {
     pub const fn as_str(self) -> &'static str {
         match self {
             HealthStatus::Ok => "ok",
+        }
+    }
+}
+
+/// The list endpoint answered the one-click POST with a 2xx status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum UnsubscribeResultStatus {
+    /// `accepted`
+    #[serde(rename = "accepted")]
+    Accepted,
+}
+
+impl UnsubscribeResultStatus {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            UnsubscribeResultStatus::Accepted => "accepted",
         }
     }
 }
@@ -1396,6 +1422,20 @@ pub const OPERATIONS: &[OperationSpec] = &[
         method: "GET",
         path: "/v1/accounts/{account_id}/messages/{message_id}/attachments/{part_id}",
         scope: "mail:attachments",
+        public: false,
+    },
+    OperationSpec {
+        id: "getRemoteImage",
+        method: "GET",
+        path: "/v1/accounts/{account_id}/messages/{message_id}/remote-images/{image_index}",
+        scope: "mail:body",
+        public: false,
+    },
+    OperationSpec {
+        id: "unsubscribeMessage",
+        method: "POST",
+        path: "/v1/accounts/{account_id}/messages/{message_id}/unsubscribe",
+        scope: "mail:modify",
         public: false,
     },
     OperationSpec {
@@ -1945,6 +1985,76 @@ pub fn get_attachment_request(
 /// Decodes the response of [`get_attachment_request`].
 pub fn get_attachment_decode(response: &Response<'_>) -> Result<Vec<u8>, ClientError> {
     decode_binary(response)
+}
+
+/// Load one remote image of a message through the backend image proxy (user action only). `GET /v1/accounts/{account_id}/messages/{message_id}/remote-images/{image_index}` · scope `mail:body`.
+pub fn get_remote_image_request(
+    account_id: &str,
+    message_id: &str,
+    image_index: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "GET",
+        path: format!(
+            "/v1/accounts/{}/messages/{}/remote-images/{}",
+            encode_component(account_id),
+            encode_component(message_id),
+            encode_component(image_index)
+        ),
+        headers: hdrs,
+        body: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`get_remote_image_request`].
+pub fn get_remote_image_decode(response: &Response<'_>) -> Result<Vec<u8>, ClientError> {
+    decode_binary(response)
+}
+
+/// RFC 8058 one-click unsubscribe from the list that sent a message. `POST /v1/accounts/{account_id}/messages/{message_id}/unsubscribe` · scope `mail:modify`.
+pub fn unsubscribe_message_request(
+    account_id: &str,
+    message_id: &str,
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "POST",
+        path: format!(
+            "/v1/accounts/{}/messages/{}/unsubscribe",
+            encode_component(account_id),
+            encode_component(message_id)
+        ),
+        headers: hdrs,
+        body: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`unsubscribe_message_request`].
+pub fn unsubscribe_message_decode(
+    response: &Response<'_>,
+) -> Result<UnsubscribeResult, ClientError> {
+    decode(response)
 }
 
 /// Start a mailbox OAuth connect or reconnect; returns the provider's authorization URL. `POST /v1/accounts/{account_id}/oauth/authorize` · scope `accounts:write`.

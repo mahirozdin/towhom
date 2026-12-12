@@ -717,6 +717,104 @@ paths:
           $ref: '#/components/responses/ProviderUnavailable'
         default:
           $ref: '#/components/responses/Error'
+  /v1/accounts/{account_id}/messages/{message_id}/remote-images/{image_index}:
+    get:
+      operationId: getRemoteImage
+      summary: Load one remote image of a message through the backend image proxy (user action only).
+      description: >-
+        P8.20 (ADR-0003 step 3). The image is named by its placeholder index (`data-towhom-remote`) in the
+        server-sanitized body, never by a URL: the backend fetches the message transiently, takes the URL from its
+        own sanitizer pass's remote image list (tracking pixels are not listed) and fetches it through the SSRF
+        egress guard (http or https, every redirect hop re-checked, at most 3). The fetch carries no cookie,
+        referrer, authorization, client IP or client user agent; the answer is bounded in size (1 MiB) and time,
+        sniffed, and served only as PNG, GIF, JPEG or WebP (the declared type is ignored) with `nosniff`,
+        `no-store`, a sandbox CSP and `Cross-Origin-Resource-Policy: same-origin`. Nothing is cached or stored
+        (I-06). Needs a live grant on the account (any scope reads). An unknown index, a refused target (private,
+        metadata or malformed) and a non-image answer are not_found; an image over the limit is too_large; a
+        remote failure or timeout is provider_unavailable (retryable).
+      tags: [mail]
+      x-scope: mail:body
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/AccountId'
+        - $ref: '#/components/parameters/MessageIdPath'
+        - $ref: '#/components/parameters/RemoteImageIndexPath'
+      responses:
+        '200':
+          description: The image bytes, served under their sniffed type.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/accounts/{account_id}/messages/{message_id}/unsubscribe:
+    post:
+      operationId: unsubscribeMessage
+      summary: RFC 8058 one-click unsubscribe from the list that sent a message.
+      description: >-
+        P8.20. The client sends only the message; the backend re-reads its headers from the provider and makes the
+        one-click POST (`List-Unsubscribe=One-Click`, no cookie, referrer or credentials, redirects not followed)
+        through the SSRF egress guard only when the message carries exactly one `List-Unsubscribe` with an HTTPS
+        URI (no IP literal, no credentials), exactly one `List-Unsubscribe-Post: List-Unsubscribe=One-Click`, and
+        a DKIM signature covering both headers whose domain the provider's trusted `Authentication-Results` (the
+        topmost one, from an authserv-id this instance trusts) reports as dkim=pass. Never for a message in a junk
+        folder or flagged phishing_suspected. A message that does not qualify is 409 conflict; nothing is sent.
+        No mailto unsubscribe (it would send mail, I-08). Needs a manage grant on the account (read-only 403;
+        ungranted, foreign or unknown not_found). Rate-limited per user and account; every attempt is audited
+        (`mail.unsubscribe`). The one-click POST is idempotent at the list, so a retry (Idempotency-Key required
+        like every mutation) repeats it. A list endpoint failure is provider_unavailable (retryable).
+      tags: [mail]
+      x-scope: mail:modify
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/AccountId'
+        - $ref: '#/components/parameters/MessageIdPath'
+      responses:
+        '200':
+          description: The list endpoint accepted the one-click unsubscribe.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UnsubscribeResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
   /v1/accounts/{account_id}/oauth/authorize:
     post:
       operationId: authorizeAccountOAuth
@@ -1006,6 +1104,16 @@ components:
       schema:
         type: string
         maxLength: 64
+    RemoteImageIndexPath:
+      name: image_index
+      in: path
+      required: true
+      description: >-
+        Remote image placeholder index (`data-towhom-remote` in the sanitized body): decimal digits, below 100
+        (the reader loads at most 100 remote images of a message).
+      schema:
+        type: string
+        maxLength: 6
     StreamTargetQuery:
       name: target
       in: query
@@ -1224,7 +1332,9 @@ components:
           schema:
             $ref: '#/components/schemas/Error'
     Conflict:
-      description: Idempotency key reused with a different payload, or a stale conditional revision.
+      description: >-
+        Idempotency key reused with a different payload, a stale conditional revision, or a state that does not
+        allow the operation (for example a message without a verified one-click unsubscribe).
       x-error-code: conflict
       headers:
         X-Request-Id:
@@ -2027,6 +2137,18 @@ components:
           type: string
           format: date-time
           description: RFC 3339 UTC; the stream refuses the grant from then on.
+    UnsubscribeResult:
+      type: object
+      description: A one-click unsubscribe the list endpoint accepted (it may take the list a while to apply it).
+      required: [status, host]
+      properties:
+        status:
+          type: string
+          enum: [accepted]
+          description: The list endpoint answered the one-click POST with a 2xx status.
+        host:
+          type: string
+          description: Host of the list endpoint the POST went to (the one the client's confirm step named).
     BodyKind:
       type: string
       description: Sanitized HTML fragment (the client sanitizes again and renders it sandboxed) or plain text.
