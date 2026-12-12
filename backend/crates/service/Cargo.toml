@@ -17,6 +17,17 @@ harness = ["storage/harness"]
 auth = { path = "../auth" }
 base64 = "0.22.1"
 billing = { path = "../billing" }
+# P6.11: HTTPS to the identity provider (token endpoint, JWKS) — the same TLS/HTTP stack as provider-jmap, all
+# already in the graph (MIT / Apache-2.0 / ISC): HTTP/1.1 client over our own rustls socket, Mozilla roots.
+bytes = "1.12.2"
+http-body-util = "0.1.5"
+hyper = { version = "1.13.1", default-features = false, features = ["client", "http1"] }
+hyper-util = { version = "0.1.21", default-features = false, features = ["tokio"] }
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+tokio = { version = "1.54.1", features = ["net", "time", "rt"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
+url = "2.5.9"
+webpki-roots = "1.0.12"
 domain = { path = "../domain" }
 events = { path = "../events" }
 getrandom = "0.4.4"

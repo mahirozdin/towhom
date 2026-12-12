@@ -28,11 +28,19 @@ tenancy = { path = "../tenancy" }
 tokio = { version = "1.54.1", features = ["net", "rt"] }
 
 [dev-dependencies]
+# Sign-in e2e (P6.11): PKCE helpers, and a mock identity provider over TLS signing Ed25519 ID tokens with a
+# throwaway certificate. All already in the graph (MIT / Apache-2.0 / ISC); test-only.
+auth = { path = "../auth" }
+base64 = "0.22.1"
+rcgen = { version = "0.14.10", default-features = false, features = ["ring", "pem", "crypto"] }
+ring = "0.17.14"
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
 http-body-util = "0.1.3"
 service = { path = "../service", features = ["harness"] }
 tenancy = { path = "../tenancy", features = ["harness"] }
-tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "time"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "time", "io-util"] }
 tokio-tungstenite = { version = "0.29.0", default-features = false, features = ["connect"] }
 tower = { version = "0.5.3", default-features = false, features = ["util"] }
 # No-body gate (P5.14): a capturing subscriber records every trace event and span (sqlx included) for the canary

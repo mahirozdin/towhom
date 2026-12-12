@@ -5,6 +5,7 @@
 // redirect URI and redeems it with the verifier at the backend's token endpoint. Tokens: the access token is
 // short-lived; the refresh token rotates on every use, so refreshes are serialized (single-flight) — a rotated
 // refresh token presented twice revokes the whole session on the backend.
+import { authorizeSignInUrl } from '../generated/api';
 import type { KeyValueStorage } from './serverAddress';
 import type { ServerIdentity } from './handshake';
 
@@ -69,7 +70,7 @@ export interface TokenResponse {
   refresh_expires_in: number;
 }
 
-/** The backend's token endpoint: code redemption and refresh rotation. */
+/** The backend's token endpoint: code redemption and refresh rotation (production: `tokenEndpoint.ts`). */
 export interface TokenEndpoint {
   exchangeCode(request: { code: string; codeVerifier: string; redirectUri: string }): Promise<TokenResponse>;
   refresh(refreshToken: string): Promise<TokenResponse>;
@@ -94,16 +95,16 @@ export function authorizationUrl(
   server: ServerIdentity,
   p: { redirectUri: string; challenge: string; state: string; device: Device },
 ): string {
-  const q = new URLSearchParams({
-    response_type: 'code',
-    redirect_uri: p.redirectUri,
-    code_challenge: p.challenge,
-    code_challenge_method: 'S256',
+  // Built by the generated contract client (operation authorizeSignIn, a browser navigation; P6.11).
+  return authorizeSignInUrl(server.endpoint.httpBase, {
+    responseType: 'code',
+    redirectUri: p.redirectUri,
+    codeChallenge: p.challenge,
+    codeChallengeMethod: 'S256',
     state: p.state,
-    device_id: p.device.id,
+    deviceId: p.device.id,
     platform: p.device.platform,
   });
-  return `${server.endpoint.httpBase}${AUTHORIZE_PATH}?${q.toString()}`;
 }
 
 /** Starts a sign-in: stores a fresh pending login (replacing any older one) and opens the system browser. */

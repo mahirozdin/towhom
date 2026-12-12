@@ -105,7 +105,16 @@ Implemented in P8.04 (`service::accounts`, contract operations `connectAccount` 
 - Webhooks and events: [webhooks](webhooks.md).
 - Privacy export/deletion: [privacy and compliance](../security/privacy-compliance.md).
 - Capabilities (instance identity, push support): [deployment](../self-hosting/deployment.md) for custom server addresses.
-- Product sign-in endpoints (`GET /v1/auth/authorize` opened in the system browser, the token endpoint for code redemption and refresh) are not in the contract yet: TODO P6.11. The client leg (P6.06) already sends `response_type=code`, `redirect_uri`, `code_challenge` (S256), `state`, `device_id` and `platform` ([client → sign-in](../architecture/client.md#client-rules)).
+- Product sign-in: [Product sign-in](#product-sign-in) below.
+
+### Product sign-in
+
+Implemented in P6.11 (`service::signin` over `auth::oidc` / `auth::session`; contract operations `authorizeSignIn`, `signInCallback`, `requestToken`; all public — they run before a session exists and return no tenant data):
+
+- **`GET /v1/auth/authorize`** — a browser navigation, never fetched (the generated TypeScript client builds it with `authorizeSignInUrl`). Query: `response_type=code`, `redirect_uri`, `code_challenge` + `code_challenge_method=S256`, the client's `state` (1–512 printable ASCII), `device_id`, `platform`. The client request is checked first (exact registered redirect URI — loopback `http://127.0.0.1/<path>` any port —, S256, device); a refusal is the typed `400` and never redirects. Otherwise `302` to the identity provider with the backend's own PKCE S256, `state` and `nonce`; the pending login is single-use, 10 minutes, held in the API process (at most 10 000; `503` beyond). `503 provider_unavailable` when no identity provider is configured.
+- **`GET /v1/auth/callback`** — the identity provider's redirect. The pending login named by `state` is taken out first (an unknown, used or expired `state` is `400`: no client to return to); `state`, RFC 9207 `iss` and age are checked; the code is redeemed at the provider's token endpoint (`client_secret_basic` when a secret is configured) and the ID token verified against the provider's JWKS, both over HTTPS with verified certificates (Mozilla roots or an operator-supplied private CA; 10 s, 64 KiB / 256 KiB bounds). Success: `302` to the client's exact redirect URI with a 60 s one-time `code` and the client's `state`; a refusal: `302` there with `error=access_denied` (provider refused, login expired, inactive user) or `error=server_error` (any other failure, no detail) and the client's `state`. Nothing is created for a refused login.
+- **`POST /v1/auth/token`** (JSON `TokenRequest`, `Idempotency-Key` per the mutation convention, never replayed) — `authorization_code` with `code`, `code_verifier`, `redirect_uri` opens a session; `refresh_token` rotates the pair. Answer `TokenResponse` (`access_token`, `token_type: Bearer`, `expires_in`, `refresh_token`, `refresh_expires_in`). A refused code (unknown, expired, wrong verifier or redirect URI — which burns it —, or reused — which revokes the session it opened) is `400 bad_request`; an unknown, expired, revoked or reused refresh token is `401 unauthorized` (reuse revokes the whole session).
+- **Limits:** pending logins are per process, so several API replicas need sticky routing of the callback until a shared store exists; step-up re-authentication over HTTP, discovery-document loading and the composition-root configuration of the identity provider are not built yet.
 
 <sub>Blueprint §13.2</sub>
 

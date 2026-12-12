@@ -733,6 +733,78 @@ pub struct AccountDisconnected {
     pub webhook_endpoints_changed: i64,
 }
 
+/// authorization_code redeems a one-time code; refresh_token rotates a refresh token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum TokenGrantType {
+    /// `authorization_code`
+    #[serde(rename = "authorization_code")]
+    AuthorizationCode,
+    /// `refresh_token`
+    #[serde(rename = "refresh_token")]
+    RefreshToken,
+}
+
+impl TokenGrantType {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            TokenGrantType::AuthorizationCode => "authorization_code",
+            TokenGrantType::RefreshToken => "refresh_token",
+        }
+    }
+}
+
+/// authorization_code needs code, code_verifier and redirect_uri; refresh_token needs refresh_token. Secrets are never logged or echoed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TokenRequest {
+    /// `grant_type`
+    pub grant_type: TokenGrantType,
+    /// `code`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    /// `code_verifier`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code_verifier: Option<String>,
+    /// `redirect_uri`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redirect_uri: Option<String>,
+    /// `refresh_token`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refresh_token: Option<String>,
+}
+
+/// `TokenType` enumeration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum TokenType {
+    /// `Bearer`
+    #[serde(rename = "Bearer")]
+    Bearer,
+}
+
+impl TokenType {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            TokenType::Bearer => "Bearer",
+        }
+    }
+}
+
+/// A token pair. The access token is short-lived; the refresh token rotates on every use.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TokenResponse {
+    /// `access_token`
+    pub access_token: String,
+    /// `token_type`
+    pub token_type: TokenType,
+    /// Seconds until the access token expires.
+    pub expires_in: i64,
+    /// `refresh_token`
+    pub refresh_token: String,
+    /// Seconds until the refresh token expires (never beyond the session's absolute expiry).
+    pub refresh_expires_in: i64,
+}
+
 /// `HealthStatus` enumeration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum HealthStatus {
@@ -923,6 +995,28 @@ fn decode<T: DeserializeOwned>(response: &Response<'_>) -> Result<T, ClientError
     }
 }
 
+/// The `Location` of a `302` answer (a browser-navigation operation); any other answer is an error.
+#[allow(dead_code)]
+fn decode_redirect(response: &Response<'_>) -> Result<String, ClientError> {
+    let status = response.status;
+    if status == 302 {
+        return response
+            .header("Location")
+            .map(str::to_owned)
+            .ok_or(ClientError::Unexpected {
+                status,
+                reason: "redirect without Location".to_string(),
+            });
+    }
+    if (200..400).contains(&status) {
+        return Err(ClientError::Unexpected {
+            status,
+            reason: "expected a 302 redirect".to_string(),
+        });
+    }
+    decode::<serde::de::IgnoredAny>(response).map(|_| String::new())
+}
+
 /// The typed JSON error with an open `code`, read when the closed [`ErrorCode`] does not know the code.
 #[derive(Deserialize)]
 struct OpenError {
@@ -1002,6 +1096,27 @@ pub const OPERATIONS: &[OperationSpec] = &[
         path: "/v1/operations/{operation_id}",
         scope: "operation:read",
         public: false,
+    },
+    OperationSpec {
+        id: "authorizeSignIn",
+        method: "GET",
+        path: "/v1/auth/authorize",
+        scope: "public",
+        public: true,
+    },
+    OperationSpec {
+        id: "signInCallback",
+        method: "GET",
+        path: "/v1/auth/callback",
+        scope: "public",
+        public: true,
+    },
+    OperationSpec {
+        id: "requestToken",
+        method: "POST",
+        path: "/v1/auth/token",
+        scope: "public",
+        public: true,
     },
 ];
 
@@ -1258,5 +1373,105 @@ pub fn get_operation_request(
 
 /// Decodes the response of [`get_operation_request`].
 pub fn get_operation_decode(response: &Response<'_>) -> Result<Operation, ClientError> {
+    decode(response)
+}
+
+/// Start a product sign-in (opened in the system browser). `GET /v1/auth/authorize` · scope `public`.
+#[allow(clippy::too_many_arguments)]
+pub fn authorize_sign_in_request(
+    response_type: &str,
+    redirect_uri: &str,
+    code_challenge: &str,
+    code_challenge_method: &str,
+    state: &str,
+    device_id: &str,
+    platform: &str,
+    request_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    let q: Vec<(&'static str, String)> = vec![
+        ("response_type", response_type.to_string()),
+        ("redirect_uri", redirect_uri.to_string()),
+        ("code_challenge", code_challenge.to_string()),
+        ("code_challenge_method", code_challenge_method.to_string()),
+        ("state", state.to_string()),
+        ("device_id", device_id.to_string()),
+        ("platform", platform.to_string()),
+    ];
+    Request {
+        method: "GET",
+        path: format!("/v1/auth/authorize{}", query_string(&q)),
+        headers: hdrs,
+        body: None,
+        authenticated: false,
+    }
+}
+
+/// Decodes the response of [`authorize_sign_in_request`].
+pub fn authorize_sign_in_decode(response: &Response<'_>) -> Result<String, ClientError> {
+    decode_redirect(response)
+}
+
+/// Identity-provider redirect back to the backend. `GET /v1/auth/callback` · scope `public`.
+pub fn sign_in_callback_request(
+    state: &str,
+    code: Option<&str>,
+    iss: Option<&str>,
+    error: Option<&str>,
+    request_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    let mut q: Vec<(&'static str, String)> = vec![("state", state.to_string())];
+    if let Some(v) = code {
+        q.push(("code", v.to_string()));
+    }
+    if let Some(v) = iss {
+        q.push(("iss", v.to_string()));
+    }
+    if let Some(v) = error {
+        q.push(("error", v.to_string()));
+    }
+    Request {
+        method: "GET",
+        path: format!("/v1/auth/callback{}", query_string(&q)),
+        headers: hdrs,
+        body: None,
+        authenticated: false,
+    }
+}
+
+/// Decodes the response of [`sign_in_callback_request`].
+pub fn sign_in_callback_decode(response: &Response<'_>) -> Result<String, ClientError> {
+    decode_redirect(response)
+}
+
+/// Token endpoint (code redemption, refresh rotation). `POST /v1/auth/token` · scope `public`.
+pub fn request_token_request(
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    body: &TokenRequest,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    Request {
+        method: "POST",
+        path: "/v1/auth/token".to_string(),
+        headers: hdrs,
+        body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        authenticated: false,
+    }
+}
+
+/// Decodes the response of [`request_token_request`].
+pub fn request_token_decode(response: &Response<'_>) -> Result<TokenResponse, ClientError> {
     decode(response)
 }

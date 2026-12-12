@@ -334,6 +334,26 @@ fn check_device(device: &Device) -> Result<(), SessionError> {
     Ok(())
 }
 
+/// Checks a client's authorization request before any login starts (P6.11: the authorize endpoint refuses it
+/// here, so a bad request never reaches the identity provider): registered redirect URI, PKCE S256 challenge,
+/// device. [`sign_in`] runs the same check again.
+pub fn check_client_request(
+    redirect_uris: &RedirectUris,
+    client: &ClientRequest,
+) -> Result<(), SessionError> {
+    if !redirect_uris.allows(&client.redirect_uri) {
+        return Err(SessionError::InvalidRequest(
+            "redirect URI is not registered",
+        ));
+    }
+    if client.code_challenge_method != pkce::METHOD
+        || !pkce::is_valid_challenge(&client.code_challenge)
+    {
+        return Err(SessionError::InvalidRequest("PKCE S256 challenge required"));
+    }
+    check_device(&client.device)
+}
+
 /// Signs in a verified identity: finds its user (creating user + personal organization on first sign-in) and
 /// issues a one-time code bound to the client's PKCE challenge and redirect URI.
 pub async fn sign_in(
@@ -349,17 +369,7 @@ pub async fn sign_in(
         ids,
         now,
     } = *request;
-    if !redirect_uris.allows(&client.redirect_uri) {
-        return Err(SessionError::InvalidRequest(
-            "redirect URI is not registered",
-        ));
-    }
-    if client.code_challenge_method != pkce::METHOD
-        || !pkce::is_valid_challenge(&client.code_challenge)
-    {
-        return Err(SessionError::InvalidRequest("PKCE S256 challenge required"));
-    }
-    check_device(&client.device)?;
+    check_client_request(redirect_uris, client)?;
     let found: Option<(String, String, bool)> = sqlx::query_as(
         "SELECT user_id::text, status, deleted FROM towhom_auth_user_by_identity($1, $2)",
     )

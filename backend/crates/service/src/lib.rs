@@ -18,7 +18,8 @@
 //! 5. the work itself, in that transaction.
 //!
 //! Modules: [`sync`] (snapshot and change feed), [`actions`] (idempotent actions and operations), [`accounts`]
-//! (connect and disconnect, P8.04). Responses carry
+//! (connect and disconnect, P8.04), [`signin`] (product sign-in: authorize, identity-provider callback and token
+//! endpoint over `auth`, P6.11). Responses carry
 //! IDs, codes, flags, times and counts — never a body, subject or address (I-06, I-15). Errors are
 //! [`ServiceError`]: codes of the contract's `ErrorCode`, never an internal message.
 
@@ -26,6 +27,7 @@ pub mod accounts;
 pub mod actions;
 #[cfg(feature = "harness")]
 pub mod harness;
+pub mod signin;
 pub mod sync;
 
 use std::sync::Arc;
@@ -168,6 +170,7 @@ pub struct Service {
     quota: Arc<Quota>,
     hub: Arc<LiveHub>,
     accounts: Option<Arc<accounts::AccountsConfig>>,
+    sign_in: Option<Arc<signin::SignInState>>,
 }
 
 impl std::fmt::Debug for Service {
@@ -215,6 +218,7 @@ impl Service {
             quota: Arc::new(Quota::new(config.quota)),
             hub: LiveHub::new(),
             accounts: None,
+            sign_in: None,
         }
     }
 
@@ -417,7 +421,7 @@ pub(crate) fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-fn now_s() -> i64 {
+pub(crate) fn now_s() -> i64 {
     now_ms() / 1000
 }
 

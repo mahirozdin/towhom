@@ -61,8 +61,9 @@ fn every_p5_13_operation_needs_a_member() {
 }
 
 #[test]
-fn public_operations_are_the_documented_handshake_only() {
-    // docs/api/rest.md: only GET /health and GET /v1/capabilities are public (no token).
+fn public_operations_are_the_handshake_and_sign_in_only() {
+    // docs/api/rest.md: only GET /health, GET /v1/capabilities (handshake) and the P6.11 sign-in endpoints, which
+    // run before any session exists, are public (no token).
     let mut public: Vec<_> = OPERATIONS
         .iter()
         .filter(|o| o.public)
@@ -71,7 +72,13 @@ fn public_operations_are_the_documented_handshake_only() {
     public.sort();
     assert_eq!(
         public,
-        vec![("GET", "/health"), ("GET", "/v1/capabilities")]
+        vec![
+            ("GET", "/health"),
+            ("GET", "/v1/auth/authorize"),
+            ("GET", "/v1/auth/callback"),
+            ("GET", "/v1/capabilities"),
+            ("POST", "/v1/auth/token"),
+        ]
     );
     for o in OPERATIONS.iter().filter(|o| o.public) {
         assert_eq!(o.scope, "public", "{}", o.id);

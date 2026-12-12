@@ -19,6 +19,10 @@
 //! * **Accounts** (P8.04) — `POST /v1/accounts` moves the credential straight into a zeroizing buffer for the
 //!   service (vault, I-10) and never echoes it; `DELETE /v1/accounts/{id}` passes the session's last
 //!   authentication time to the service for the step-up check (`401 step_up_required`).
+//! * **Sign-in** (P6.11) — `GET /v1/auth/authorize` and the identity provider's `GET /v1/auth/callback` are browser
+//!   navigations answered `302` with `Location` (errors before a client redirect URI is checked stay typed JSON);
+//!   `POST /v1/auth/token` redeems a code or rotates a refresh token. Tokens are moved out of the service's
+//!   zeroizing secrets into the response body only; nothing here sees the identity provider's answers.
 //! * **Nothing is logged** here: no path, header, query or body (I-06, I-15).
 
 use std::sync::Arc;
@@ -37,6 +41,7 @@ use domain::id::{FolderId, MailboxAccountId, MessageId, OperationId, Organizatio
 use serde::Deserialize;
 use service::accounts::{ConnectNext, ConnectRequest, CredentialMethod, SecretBytes};
 use service::actions::{ActionKind, ActionRequest};
+use service::signin::{AuthorizeRequest, CallbackRequest, TokenGrant};
 use service::{Caller, Service, ServiceError};
 
 use crate::generated as wire;
@@ -579,6 +584,113 @@ async fn get_operation(
 }
 
 #[derive(Deserialize)]
+struct AuthorizeQuery {
+    response_type: Option<String>,
+    redirect_uri: Option<String>,
+    code_challenge: Option<String>,
+    code_challenge_method: Option<String>,
+    state: Option<String>,
+    device_id: Option<String>,
+    platform: Option<String>,
+}
+
+/// A `302 Found` to `location`.
+fn redirect(location: &str) -> Result<Response, ServiceError> {
+    let v = HeaderValue::from_str(location).map_err(|_| ServiceError::Internal("redirect"))?;
+    let mut res = StatusCode::FOUND.into_response();
+    res.headers_mut().insert(axum::http::header::LOCATION, v);
+    Ok(res)
+}
+
+async fn authorize(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    query: Result<Query<AuthorizeQuery>, QueryRejection>,
+) -> Result<Response, ApiError> {
+    let run = || {
+        let Query(q) = query.map_err(|_| ServiceError::BadRequest("malformed query"))?;
+        let url = state.service.begin_sign_in(&AuthorizeRequest {
+            response_type: q.response_type.unwrap_or_default(),
+            redirect_uri: q.redirect_uri.unwrap_or_default(),
+            code_challenge: q.code_challenge.unwrap_or_default(),
+            code_challenge_method: q.code_challenge_method.unwrap_or_default(),
+            state: q.state.unwrap_or_default(),
+            device_id: q.device_id.unwrap_or_default(),
+            platform: q.platform.unwrap_or_default(),
+        })?;
+        redirect(&url)
+    };
+    run().map_err(|e| fail(&rid, e))
+}
+
+#[derive(Deserialize)]
+struct CallbackQuery {
+    state: Option<String>,
+    code: Option<String>,
+    iss: Option<String>,
+    error: Option<String>,
+}
+
+async fn sign_in_callback(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    query: Result<Query<CallbackQuery>, QueryRejection>,
+) -> Result<Response, ApiError> {
+    let run = async {
+        let Query(q) = query.map_err(|_| ServiceError::BadRequest("malformed query"))?;
+        let login_state = q
+            .state
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .ok_or(ServiceError::BadRequest("state is required"))?;
+        let url = state
+            .service
+            .complete_sign_in(&CallbackRequest {
+                state: login_state,
+                code: q.code.as_deref(),
+                iss: q.iss.as_deref(),
+                error: q.error.as_deref(),
+            })
+            .await?;
+        redirect(&url)
+    };
+    run.await.map_err(|e| fail(&rid, e))
+}
+
+async fn request_token(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    body: Result<Json<wire::TokenRequest>, JsonRejection>,
+) -> Reply<Json<wire::TokenResponse>> {
+    let run = async {
+        // Required by the mutation convention; never replays: every grant issues fresh secrets.
+        idempotency_key(&headers)?;
+        let Json(body) = body.map_err(|_| ServiceError::BadRequest("malformed JSON body"))?;
+        let missing = ServiceError::BadRequest("missing grant parameter");
+        let grant = match body.grant_type {
+            wire::TokenGrantType::AuthorizationCode => TokenGrant::AuthorizationCode {
+                code: body.code.as_deref().ok_or(missing.clone())?,
+                code_verifier: body.code_verifier.as_deref().ok_or(missing.clone())?,
+                redirect_uri: body.redirect_uri.as_deref().ok_or(missing.clone())?,
+            },
+            wire::TokenGrantType::RefreshToken => TokenGrant::RefreshToken {
+                refresh_token: body.refresh_token.as_deref().ok_or(missing)?,
+            },
+        };
+        let t = state.service.token(grant).await?;
+        Ok::<_, ServiceError>(wire::TokenResponse {
+            access_token: t.access_token.expose().to_owned(),
+            token_type: wire::TokenType::Bearer,
+            expires_in: t.expires_in,
+            refresh_token: t.refresh_token.expose().to_owned(),
+            refresh_expires_in: t.refresh_expires_in,
+        })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+#[derive(Deserialize)]
 struct LiveQuery {
     organization_id: Option<String>,
 }
@@ -669,6 +781,9 @@ pub fn router(service: Service, instance: InstanceConfig) -> Router {
         .route("/v1/actions", post(create_action))
         .route("/v1/operations/{operation_id}", get(get_operation))
         .route("/v1/live", get(live))
+        .route("/v1/auth/authorize", get(authorize))
+        .route("/v1/auth/callback", get(sign_in_callback))
+        .route("/v1/auth/token", post(request_token))
         .fallback(not_found)
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .layer(middleware::from_fn(request_id))

@@ -197,6 +197,49 @@ class ContractLint(unittest.TestCase):
         self.assertIn('  body: MailActionRequest;', ts)
         self.assertIn("call<Operation>(options, 'POST', `/v1/actions`, headers, true, opts.signal, opts.body)", ts)
 
+    # P6.11: product sign-in — two 302 browser navigations and the token endpoint.
+    def test_contract_declares_the_p6_11_sign_in_operations(self):
+        ops = {op['id']: op for op in openapi_gen.operations(SPEC)}
+        expected = {  # docs/api/rest.md "Product sign-in"
+            'authorizeSignIn': ('GET', '/v1/auth/authorize', True),
+            'signInCallback': ('GET', '/v1/auth/callback', True),
+            'requestToken': ('POST', '/v1/auth/token', False),
+        }
+        for op_id, (method, path, redirect) in expected.items():
+            self.assertEqual((ops[op_id]['method'], ops[op_id]['path'], ops[op_id]['redirect']),
+                             (method, path, redirect), op_id)
+            self.assertTrue(ops[op_id]['public'], op_id)
+        self.assertEqual([p['name'] for p in ops['authorizeSignIn']['query']],
+                         ['response_type', 'redirect_uri', 'code_challenge', 'code_challenge_method', 'state',
+                          'device_id', 'platform'])
+        self.assertEqual(ops['requestToken']['body'], 'TokenRequest')
+        self.assertEqual(ops['requestToken']['result'], 'TokenResponse')
+
+    def test_redirect_rules_are_red(self):
+        op = lambda s: s['paths']['/v1/auth/authorize']['get']  # noqa: E731
+        def with_2xx(s):
+            op(s)['responses']['200'] = copy.deepcopy(s['paths']['/health']['get']['responses']['200'])
+        self.assertTrue(has(lint(with_2xx), 'no 2xx'))
+        self.assertTrue(has(lint(lambda s: op(s).update(security=[{'bearer': []}], **{'x-scope': 'x:y'})),
+                            'public GET navigations'))
+        self.assertTrue(has(lint(lambda s: op(s)['responses']['302'].pop('headers')), 'Location'))
+        self.assertTrue(has(lint(lambda s: op(s)['responses']['302'].update(content={'application/json': {}})),
+                            'no content'))
+        def on_post(s):
+            s['paths']['/v1/auth/authorize']['post'] = s['paths']['/v1/auth/authorize'].pop('get')
+        self.assertTrue(has(lint(on_post), 'public GET navigations'))
+
+    def test_redirects_are_url_builders_not_fetches(self):
+        ts = openapi_gen.render_ts(SPEC)
+        self.assertIn('export function authorizeSignInUrl(baseUrl: string, opts: AuthorizeSignInOptions): string {',
+                      ts)
+        api = ts.split('export interface ApiClient {', 1)[1].split('\n}\n', 1)[0]
+        self.assertNotIn('authorizeSignIn(', api)
+        self.assertIn('requestToken(options: RequestTokenOptions): Promise<TokenResponse>;', api)
+        rust = openapi_gen.render_rust(SPEC)
+        self.assertIn("pub fn authorize_sign_in_decode(response: &Response<'_>) -> Result<String, ClientError> {\n"
+                      '    decode_redirect(response)', rust)
+
 
 class Generation(unittest.TestCase):
     def test_committed_clients_match_fresh_generation(self):

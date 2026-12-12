@@ -20,7 +20,10 @@ scope (`x-scope`; `public` ⇔ `security: []`), takes X-Request-Id, mutations ta
 The generator supports a deliberate subset; anything outside it is a lint error ("unsupported"), never
 silently dropped — extend this script in the task that first needs the construct. P5.13 adds path parameters
 (`{name}` in the path, required, string/integer), query parameters (string/integer) and a required JSON request
-body (`requestBody` → application/json schema $ref to an object) on POST/PUT/PATCH.
+body (`requestBody` → application/json schema $ref to an object) on POST/PUT/PATCH. P6.11 adds redirect
+operations: a public GET browser navigation whose only success is `302` with a `Location` header and no content
+(TypeScript: a `<operationId>Url(baseUrl, opts)` builder instead of a fetch method; Rust: `<op>_decode` returns
+the `Location`).
 Requires PyYAML.
 """
 import os
@@ -53,6 +56,8 @@ SCHEMA_KEYS = {'type', 'properties', 'required', 'items', 'enum', '$ref', 'descr
 TYPES = {'object', 'string', 'integer', 'number', 'boolean', 'array'}
 PARAM_LOCATIONS = ('header', 'path', 'query')
 BODY_METHODS = ('post', 'put', 'patch')
+# P6.11: the one non-JSON success — a public GET browser navigation answering `302` + `Location`.
+REDIRECT = 302
 RUST_KEYWORDS = {'type', 'match', 'ref', 'move', 'fn', 'impl', 'mod', 'use', 'self', 'super', 'crate', 'struct',
                  'enum', 'trait', 'where', 'loop', 'async', 'await', 'dyn', 'static', 'const', 'in', 'for'}
 
@@ -257,14 +262,23 @@ def lint(spec):
             if 'default' not in rs:
                 problems.append(f'{where}: missing default error response')
             ok = [k for k in rs if str(k).startswith('2')]
-            if len(ok) != 1:
+            if str(REDIRECT) in {str(k) for k in rs}:
+                # P6.11: a browser navigation (authorization flow) answers `302` with `Location` and no body.
+                r302 = next(v for k, v in rs.items() if str(k) == str(REDIRECT)) or {}
+                if ok:
+                    problems.append(f'{where}: a redirect operation has no 2xx response')
+                if method != 'get' or op.get('security') != []:
+                    problems.append(f'{where}: redirect operations are public GET navigations')
+                if 'content' in r302 or 'Location' not in (r302.get('headers') or {}):
+                    problems.append(f'{where}: the 302 response carries a Location header and no content')
+            elif len(ok) != 1:
                 problems.append(f'{where}: exactly one 2xx response is supported')
             else:
                 sch = ((rs[ok[0]].get('content') or {}).get('application/json') or {}).get('schema') or {}
                 if ref_name(sch.get('$ref'), 'schemas') not in schemas:
                     problems.append(f'{where}: the 2xx response must be application/json with a schema $ref')
             for k, r in rs.items():
-                if str(k).startswith('2'):
+                if str(k).startswith('2') or str(k) == str(REDIRECT):
                     continue
                 n = ref_name(r.get('$ref'), 'responses')
                 if n not in responses:
@@ -324,15 +338,16 @@ def operations(spec):
     comp = spec['components']
     for path, item in spec['paths'].items():
         for method, op in item.items():
-            ok = next(k for k in op['responses'] if str(k).startswith('2'))
-            ref = op['responses'][ok]['content']['application/json']['schema']['$ref']
+            redirect = str(REDIRECT) in {str(k) for k in op['responses']}
+            ok = None if redirect else next(k for k in op['responses'] if str(k).startswith('2'))
+            ref = None if redirect else op['responses'][ok]['content']['application/json']['schema']['$ref']
             allp = [comp['parameters'][ref_name(p['$ref'], 'parameters')] for p in op.get('parameters') or []]
             ordered = [p for p in allp if p.get('required')] + [p for p in allp if not p.get('required')]
             body = op.get('requestBody')
             yield {
                 'path': path, 'method': method.upper(), 'id': op['operationId'], 'scope': op['x-scope'],
                 'summary': one_line(op.get('summary') or op['operationId']), 'public': op.get('security') == [],
-                'result': ref_name(ref, 'schemas'),
+                'result': None if redirect else ref_name(ref, 'schemas'), 'redirect': redirect,
                 'params': [p for p in ordered if p['in'] == 'header'],
                 'path_params': [p for p in allp if p['in'] == 'path'],
                 'query': [p for p in ordered if p['in'] == 'query'],
@@ -406,12 +421,25 @@ def render_ts(spec):
             out += ts_doc(p.get('description'), '  ')
             ty = 'number' if p['schema']['type'] == 'integer' else 'string'
             out.append(f'  {camel(p["name"])}{"" if p.get("required") else "?"}: {ty};')
+        if op['redirect']:
+            out += ['}', '']  # a navigation carries no headers and is not aborted by the client
+            continue
         for p in op['params']:
             out += ts_doc(p.get('description'), '  ')
             out.append(f'  {header_key_ts(p["name"])}{"" if p.get("required") else "?"}: string;')
         if op['body']:
             out += ['  /** JSON request body. */', f'  body: {op["body"]};']
         out += ['  /** Aborts the request. */', '  signal?: AbortSignal;', '}', '']
+    for op, oname, _ in [o for o in opts_names if o[0]['redirect']]:
+        # P6.11: a browser navigation is never fetched — the client opens this URL in the system browser.
+        path = re.sub(r'\{([a-z0-9_]+)\}', lambda m: f'${{encodeURIComponent(opts.{camel(m.group(1))})}}',
+                      op['path'])
+        qs = ', '.join(f"['{p['name']}', opts.{camel(p['name'])}]" for p in op['query'])
+        url = f'`{path}`' + (f' + query([{qs}])' if op['query'] else '')
+        out += [f'/** URL of {op["summary"]} `{op["method"]} {op["path"]}` (opened in the browser, answers 302). */',
+                f'export function {op["id"]}Url(baseUrl: string, opts: {oname}): string {{',
+                f"  return baseUrl.replace(/\\/+$/, '') + {url};", '}', '']
+    opts_names = [o for o in opts_names if not o[0]['redirect']]
     out += ['/** One method per contract operation. */', 'export interface ApiClient {']
     for op, oname, required in opts_names:
         out.append(f'  /** {op["summary"]} `{op["method"]} {op["path"]}` · scope `{op["scope"]}`. */')
@@ -683,8 +711,10 @@ def render_rust(spec):
         sig += [f'{a}: &str' if p.get('required') else f'{a}: Option<&str>' for a, p in args]
         if op['body']:
             sig.append(f'body: &{op["body"]}')
-        out += ['', f'/// {op["summary"]} `{op["method"]} {op["path"]}` · scope `{op["scope"]}`.',
-                f'pub fn {fn}_request({", ".join(sig)}) -> Request {{']
+        out += ['', f'/// {op["summary"]} `{op["method"]} {op["path"]}` · scope `{op["scope"]}`.']
+        if len(sig) > 7:  # one argument per contract parameter (P6.11 authorize has eight)
+            out.append('#[allow(clippy::too_many_arguments)]')
+        out.append(f'pub fn {fn}_request({", ".join(sig)}) -> Request {{')
         req_items = [f'(headers::{header_const_rust(p["name"])}, {a}.to_string())' for a, p in args if p.get('required')]
         opt = [(a, p) for a, p in args if not p.get('required')]
         init = f'vec![{", ".join(req_items)}]' if req_items else 'Vec::new()'
@@ -714,8 +744,8 @@ def render_rust(spec):
                 '        headers: hdrs,', f'        body: {body_expr},',
                 f'        authenticated: {"false" if op["public"] else "true"},', '    }',
                 '}', '', f'/// Decodes the response of [`{fn}_request`].',
-                f'pub fn {fn}_decode(response: &Response<\'_>) -> Result<{op["result"]}, ClientError> {{',
-                '    decode(response)', '}']
+                f'pub fn {fn}_decode(response: &Response<\'_>) -> Result<{op["result"] or "String"}, ClientError> {{',
+                '    decode_redirect(response)' if op['redirect'] else '    decode(response)', '}']
     out.append('')
     return rustfmt('\n'.join(out))
 
@@ -891,6 +921,28 @@ fn decode<T: DeserializeOwned>(response: &Response<'_>) -> Result<T, ClientError
             reason: "error response is not the typed JSON error".to_string(),
         }),
     }
+}
+
+/// The `Location` of a `302` answer (a browser-navigation operation); any other answer is an error.
+#[allow(dead_code)]
+fn decode_redirect(response: &Response<'_>) -> Result<String, ClientError> {
+    let status = response.status;
+    if status == 302 {
+        return response
+            .header("Location")
+            .map(str::to_owned)
+            .ok_or(ClientError::Unexpected {
+                status,
+                reason: "redirect without Location".to_string(),
+            });
+    }
+    if (200..400).contains(&status) {
+        return Err(ClientError::Unexpected {
+            status,
+            reason: "expected a 302 redirect".to_string(),
+        });
+    }
+    decode::<serde::de::IgnoredAny>(response).map(|_| String::new())
 }
 
 /// The typed JSON error with an open `code`, read when the closed [`ErrorCode`] does not know the code.

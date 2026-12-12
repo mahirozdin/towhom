@@ -23,6 +23,20 @@ pub const ROUTES: &[Declared] = &[
         id: "getCapabilities",
         access: Access::Public,
     },
+    // P6.11: product sign-in runs before any session exists: public, no tenant data, nothing beyond the
+    // caller's own login.
+    Declared {
+        id: "authorizeSignIn",
+        access: Access::Public,
+    },
+    Declared {
+        id: "signInCallback",
+        access: Access::Public,
+    },
+    Declared {
+        id: "requestToken",
+        access: Access::Public,
+    },
     Declared {
         id: "getMe",
         access: Access::Member(Permission::OrganizationRead),

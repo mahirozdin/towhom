@@ -241,6 +241,31 @@ export interface AccountDisconnected {
   webhook_endpoints_changed: number;
 }
 
+/** authorization_code redeems a one-time code; refresh_token rotates a refresh token. */
+export type TokenGrantType = 'authorization_code' | 'refresh_token';
+
+/** authorization_code needs code, code_verifier and redirect_uri; refresh_token needs refresh_token. Secrets are never logged or echoed. */
+export interface TokenRequest {
+  grant_type: TokenGrantType;
+  code?: string;
+  code_verifier?: string;
+  redirect_uri?: string;
+  refresh_token?: string;
+}
+
+export type TokenType = 'Bearer';
+
+/** A token pair. The access token is short-lived; the refresh token rotates on every use. */
+export interface TokenResponse {
+  access_token: string;
+  token_type: TokenType;
+  /** Seconds until the access token expires. */
+  expires_in: number;
+  refresh_token: string;
+  /** Seconds until the refresh token expires (never beyond the session's absolute expiry). */
+  refresh_expires_in: number;
+}
+
 /** HTTP status of every error code (blueprint §13.2 status map). */
 export const ERROR_STATUS: Readonly<Record<ErrorCode, number>> = {
   bad_request: 400,
@@ -497,6 +522,58 @@ export interface GetOperationOptions {
   signal?: AbortSignal;
 }
 
+/** Options of authorizeSignIn. */
+export interface AuthorizeSignInOptions {
+  /** Always `code` (authorization-code flow). */
+  responseType: string;
+  /** The client's exact registered redirect URI (a loopback `http://127.0.0.1/<path>` entry matches any port, RFC 8252). */
+  redirectUri: string;
+  /** The client's PKCE S256 challenge (43 base64url characters). */
+  codeChallenge: string;
+  /** Always `S256`; `plain` is refused. */
+  codeChallengeMethod: string;
+  /** Opaque login state: the client's own state on authorize (returned unchanged to its redirect URI), the backend's state on the identity-provider callback. */
+  state: string;
+  /** Client-generated installation ID of the device signing in (1–128 characters). */
+  deviceId: string;
+  /** web, windows, macos, linux, ios or android. */
+  platform: string;
+}
+
+/** Options of signInCallback. */
+export interface SignInCallbackOptions {
+  /** Opaque login state: the client's own state on authorize (returned unchanged to its redirect URI), the backend's state on the identity-provider callback. */
+  state: string;
+  /** The identity provider's authorization code. */
+  code?: string;
+  /** RFC 9207 issuer of the authorization response (required when the provider advertises it). */
+  iss?: string;
+  /** The identity provider's error code when it refused the login. */
+  error?: string;
+}
+
+/** Options of requestToken. */
+export interface RequestTokenOptions {
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** JSON request body. */
+  body: TokenRequest;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** URL of Start a product sign-in (opened in the system browser). `GET /v1/auth/authorize` (opened in the browser, answers 302). */
+export function authorizeSignInUrl(baseUrl: string, opts: AuthorizeSignInOptions): string {
+  return baseUrl.replace(/\/+$/, '') + `/v1/auth/authorize` + query([['response_type', opts.responseType], ['redirect_uri', opts.redirectUri], ['code_challenge', opts.codeChallenge], ['code_challenge_method', opts.codeChallengeMethod], ['state', opts.state], ['device_id', opts.deviceId], ['platform', opts.platform]]);
+}
+
+/** URL of Identity-provider redirect back to the backend. `GET /v1/auth/callback` (opened in the browser, answers 302). */
+export function signInCallbackUrl(baseUrl: string, opts: SignInCallbackOptions): string {
+  return baseUrl.replace(/\/+$/, '') + `/v1/auth/callback` + query([['state', opts.state], ['code', opts.code], ['iss', opts.iss], ['error', opts.error]]);
+}
+
 /** One method per contract operation. */
 export interface ApiClient {
   /** Process liveness. `GET /health` · scope `public`. */
@@ -517,6 +594,8 @@ export interface ApiClient {
   createAction(options: CreateActionOptions): Promise<Operation>;
   /** Status of an asynchronous mutation. `GET /v1/operations/{operation_id}` · scope `operation:read`. */
   getOperation(options: GetOperationOptions): Promise<Operation>;
+  /** Token endpoint (code redemption, refresh rotation). `POST /v1/auth/token` · scope `public`. */
+  requestToken(options: RequestTokenOptions): Promise<TokenResponse>;
 }
 
 /** Creates a client bound to one ToWhom backend (I-03, I-12). */
@@ -585,6 +664,13 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       };
       if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
       return call<Operation>(options, 'GET', `/v1/operations/${encodeURIComponent(opts.operationId)}`, headers, true, opts.signal, undefined);
+    },
+    requestToken(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      return call<TokenResponse>(options, 'POST', `/v1/auth/token`, headers, false, opts.signal, opts.body);
     },
   };
 }

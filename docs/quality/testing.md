@@ -237,6 +237,14 @@ session, device and all-but-current, never across users; suspended users lose ac
 row; RLS shows only the acting user's rows and `towhom_app` cannot change codes/tokens directly. Shown red once
 with the `state`, `nonce` and audience checks removed and with refresh-reuse revocation removed.
 
+Sign-in endpoints (P6.11, `cargo test -p server-api --test sign_in`, PostgreSQL): a mock identity provider over TLS
+(throwaway certificate, Ed25519 ID tokens) drives authorize → callback → token → `GET /v1/me` → refresh through the
+real router: the backend's own PKCE/state/nonce, client authentication and JWKS over HTTPS; client state returned
+unchanged; callback and code single use; refresh reuse ends the session; bad client requests are `400` without a
+redirect; a denied login, mix-up `iss`, foreign nonce/audience/issuer, expired or forged ID token, a refused
+provider code and an untrusted certificate sign nobody in. Client leg: `apps/client/tests/token-endpoint.test.ts`.
+Shown red once with the client-request check removed and with the backend's state returned instead of the client's.
+
 <sub>Blueprint §17.1</sub>
 
 ## Where these run

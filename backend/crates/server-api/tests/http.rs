@@ -165,6 +165,31 @@ fn request_for(
             None,
             org,
         ),
+        // P6.11: sign-in is public; this fixture has no identity provider (tests/sign_in.rs has one).
+        "authorizeSignIn" => wire::authorize_sign_in_request(
+            "code",
+            "https://app.towhom.test/auth/callback",
+            "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+            "S256",
+            "client-state",
+            "device-1",
+            "web",
+            None,
+        ),
+        "signInCallback" => {
+            wire::sign_in_callback_request("idp-state", Some("c"), None, None, None)
+        }
+        "requestToken" => wire::request_token_request(
+            key,
+            None,
+            &wire::TokenRequest {
+                grant_type: wire::TokenGrantType::RefreshToken,
+                code: None,
+                code_verifier: None,
+                redirect_uri: None,
+                refresh_token: Some("twr_unknown".to_owned()),
+            },
+        ),
         _ => return None,
     })
 }
@@ -233,7 +258,17 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
         );
         if spec.public {
             let r = send(&app, allowed, None).await;
-            assert_eq!(r.status, 200, "{} is public", spec.id);
+            if spec.path.starts_with("/v1/auth/") {
+                // Served without a token; without a configured identity provider the typed 503.
+                assert_eq!(
+                    (r.status, r.error_code().as_str()),
+                    (503, "provider_unavailable"),
+                    "{} is public",
+                    spec.id
+                );
+            } else {
+                assert_eq!(r.status, 200, "{} is public", spec.id);
+            }
             continue;
         }
         // No token, a malformed token, an unknown token: 401 with the typed error.

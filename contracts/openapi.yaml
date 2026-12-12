@@ -6,7 +6,8 @@
 # check with `npm run contracts:check`.
 # Skeleton (P4.06): capabilities, health, the error shape, §13.2 headers and status map. P5.13: me, the sync
 # endpoints (account snapshot and changes), idempotent actions and operations. P8.04: connect and disconnect a
-# mailbox account (credential → vault, OAuth start; disconnect cascade behind step-up). Further endpoints of the map in
+# mailbox account (credential → vault, OAuth start; disconnect cascade behind step-up). P6.11: product sign-in
+# (authorize and the identity-provider callback as 302 browser navigations, the token endpoint). Further endpoints of the map in
 # docs/api/rest.md are added here first, additively, by the task that builds them. `WS /v1/live` is not an
 # OpenAPI operation; its frames are specified in docs/architecture/sync.md#live-channel.
 # Generator subset (infra/scripts/openapi_gen.py): GET/POST/PUT/PATCH/DELETE operations with header, path and
@@ -34,6 +35,8 @@ tags:
     description: Backend → client metadata sync (snapshot, change feed) and mailbox actions.
   - name: accounts
     description: Connecting and disconnecting mailbox accounts.
+  - name: auth
+    description: Product sign-in (system-browser authorization-code flow with PKCE) and the token endpoint.
 paths:
   /health:
     get:
@@ -359,6 +362,123 @@ paths:
           $ref: '#/components/responses/RateLimited'
         default:
           $ref: '#/components/responses/Error'
+  /v1/auth/authorize:
+    get:
+      operationId: authorizeSignIn
+      summary: Start a product sign-in (opened in the system browser).
+      description: >-
+        P6.11. The client opens this URL in the system browser, never fetches it. The backend checks the client's
+        request (exact registered redirect URI, PKCE S256 challenge, device), keeps a single-use 10-minute pending
+        login and answers 302 to the identity provider with its own PKCE S256, state and nonce. A refused request
+        is the typed 400 and never redirects to an unchecked URI; 503 when this instance has no identity provider
+        configured.
+      tags: [auth]
+      security: []
+      x-scope: public
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/ResponseType'
+        - $ref: '#/components/parameters/RedirectUri'
+        - $ref: '#/components/parameters/CodeChallenge'
+        - $ref: '#/components/parameters/CodeChallengeMethod'
+        - $ref: '#/components/parameters/AuthState'
+        - $ref: '#/components/parameters/DeviceId'
+        - $ref: '#/components/parameters/Platform'
+      responses:
+        '302':
+          description: To the identity provider's authorization endpoint.
+          headers:
+            Location:
+              description: The identity provider's authorization URL.
+              schema:
+                type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/auth/callback:
+    get:
+      operationId: signInCallback
+      summary: Identity-provider redirect back to the backend.
+      description: >-
+        P6.11. The identity provider's redirect. The pending login named by state is consumed (single use); the
+        callback is checked (state, RFC 9207 iss, age), the code is redeemed at the provider's token endpoint and
+        the ID token verified against its JWKS (both over HTTPS). Then a one-time code bound to the client's PKCE
+        challenge and redirect URI is issued and the answer is 302 to the client's redirect URI with code and the
+        client's state; a refused login is 302 there with error (access_denied, server_error) and the client's
+        state. An unknown, used or expired state is the typed 400 (no client to return to).
+      tags: [auth]
+      security: []
+      x-scope: public
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/AuthState'
+        - $ref: '#/components/parameters/AuthCode'
+        - $ref: '#/components/parameters/AuthIssuer'
+        - $ref: '#/components/parameters/AuthError'
+      responses:
+        '302':
+          description: To the client's redirect URI with code and state, or with error and state.
+          headers:
+            Location:
+              description: The client's exact redirect URI with the result.
+              schema:
+                type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/auth/token:
+    post:
+      operationId: requestToken
+      summary: Token endpoint (code redemption, refresh rotation).
+      description: >-
+        P6.11. authorization_code redeems the one-time code once with the exact redirect URI and the PKCE
+        verifier (a wrong one burns the code; a second redemption revokes the session the first created) and
+        opens a session. refresh_token rotates the pair (the presented pair dies); a rotated refresh token
+        presented again revokes the whole session (401), so clients refresh single-flight. A refused grant is
+        400 bad_request, an unknown, expired or revoked refresh token 401. Every call issues fresh secrets, so
+        Idempotency-Key is required by the convention but never replays an answer.
+      tags: [auth]
+      security: []
+      x-scope: public
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TokenRequest'
+      responses:
+        '200':
+          description: A fresh token pair.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
 components:
   securitySchemes:
     bearer:
@@ -437,6 +557,93 @@ components:
         type: integer
         minimum: 1
         maximum: 1000
+    ResponseType:
+      name: response_type
+      in: query
+      required: true
+      description: Always `code` (authorization-code flow).
+      schema:
+        type: string
+        maxLength: 16
+    RedirectUri:
+      name: redirect_uri
+      in: query
+      required: true
+      description: >-
+        The client's exact registered redirect URI (a loopback `http://127.0.0.1/<path>` entry matches any port,
+        RFC 8252).
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 2048
+    CodeChallenge:
+      name: code_challenge
+      in: query
+      required: true
+      description: The client's PKCE S256 challenge (43 base64url characters).
+      schema:
+        type: string
+        maxLength: 128
+    CodeChallengeMethod:
+      name: code_challenge_method
+      in: query
+      required: true
+      description: Always `S256`; `plain` is refused.
+      schema:
+        type: string
+        maxLength: 16
+    AuthState:
+      name: state
+      in: query
+      required: true
+      description: >-
+        Opaque login state: the client's own state on authorize (returned unchanged to its redirect URI), the
+        backend's state on the identity-provider callback.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 512
+    DeviceId:
+      name: device_id
+      in: query
+      required: true
+      description: Client-generated installation ID of the device signing in (1–128 characters).
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 128
+    Platform:
+      name: platform
+      in: query
+      required: true
+      description: web, windows, macos, linux, ios or android.
+      schema:
+        type: string
+        maxLength: 16
+    AuthCode:
+      name: code
+      in: query
+      required: false
+      description: The identity provider's authorization code.
+      schema:
+        type: string
+        maxLength: 2048
+    AuthIssuer:
+      name: iss
+      in: query
+      required: false
+      description: RFC 9207 issuer of the authorization response (required when the provider advertises it).
+      schema:
+        type: string
+        maxLength: 2048
+    AuthError:
+      name: error
+      in: query
+      required: false
+      description: The identity provider's error code when it refused the login.
+      schema:
+        type: string
+        maxLength: 256
     IfMatch:
       name: If-Match
       in: header
@@ -1078,3 +1285,53 @@ components:
           type: integer
           minimum: 0
           description: Webhook endpoints that lost the account (disabled when it was their only account).
+    TokenGrantType:
+      type: string
+      description: authorization_code redeems a one-time code; refresh_token rotates a refresh token.
+      enum:
+        - authorization_code
+        - refresh_token
+    TokenRequest:
+      type: object
+      description: >-
+        authorization_code needs code, code_verifier and redirect_uri; refresh_token needs refresh_token. Secrets
+        are never logged or echoed.
+      required: [grant_type]
+      properties:
+        grant_type:
+          $ref: '#/components/schemas/TokenGrantType'
+        code:
+          type: string
+          maxLength: 2048
+        code_verifier:
+          type: string
+          maxLength: 128
+        redirect_uri:
+          type: string
+          maxLength: 2048
+        refresh_token:
+          type: string
+          maxLength: 2048
+    TokenType:
+      type: string
+      enum:
+        - Bearer
+    TokenResponse:
+      type: object
+      description: A token pair. The access token is short-lived; the refresh token rotates on every use.
+      required: [access_token, token_type, expires_in, refresh_token, refresh_expires_in]
+      properties:
+        access_token:
+          type: string
+        token_type:
+          $ref: '#/components/schemas/TokenType'
+        expires_in:
+          type: integer
+          minimum: 0
+          description: Seconds until the access token expires.
+        refresh_token:
+          type: string
+        refresh_expires_in:
+          type: integer
+          minimum: 0
+          description: Seconds until the refresh token expires (never beyond the session's absolute expiry).

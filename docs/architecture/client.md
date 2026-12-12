@@ -89,7 +89,9 @@ The mobile shell choice (Capacitor) and the local store on mobile web views rema
   login in per-tab storage, callback checked for exact redirect URI and constant-time `state` before the code is
   redeemed with the verifier; `SessionTokens` keeps tokens in memory and refreshes single-flight 30 s before expiry, a
   refused refresh signs out. The screen is `src/features/signin/SignInScreen.tsx` (no password field; EN/TR).
-  The backend authorize/token HTTP endpoints and the production `TokenEndpoint` are TODO P6.11; the screen is
+  P6.11: the authorize URL comes from the generated `authorizeSignInUrl`, and the production `TokenEndpoint` is
+  `src/session/tokenEndpoint.ts` (`POST /v1/auth/token` on the generated client, fresh `Idempotency-Key`, the
+  answer's shape checked) over the backend endpoints ([REST → product sign-in](../api/rest.md#product-sign-in)); the screen is
   mounted by the app shell (`src/app/AppShell.tsx`, P6.07), which shows it until a session exists.
 - **Basic mail screen (P6.07):** `src/features/mail/` — `InboxList` renders only the visible window
   (`virtualList.ts`: viewport + 5 rows overscan, 64 px rows) of a cursor-paged list from the query/state layer

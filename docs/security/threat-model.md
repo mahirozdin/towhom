@@ -133,7 +133,13 @@ Crate [`auth`](../../backend/crates/auth/src/lib.rs) (P5.07), two legs:
 - **Client leg (P6.06):** the client opens the backend authorization URL in the system browser with its own PKCE S256
   verifier and a 256-bit `state`, accepts the callback once (pending login consumed first, 10-minute expiry, exact
   redirect URI, constant-time `state`), keeps tokens in memory and serializes refreshes; a custom server is never
-  shown as official ([client → sign-in](../architecture/client.md#client-rules)). HTTP endpoints: TODO P6.11.
+  shown as official ([client → sign-in](../architecture/client.md#client-rules)).
+- **HTTP endpoints (P6.11):** `GET /v1/auth/authorize` refuses a bad client request with `400` before anything
+  reaches the identity provider (no open redirect); the callback consumes the pending login first, fetches the
+  provider's token endpoint and JWKS only over HTTPS with verified certificates, and returns to the client's exact
+  redirect URI with the code and the client's own `state` (failures as `error`, no detail); `POST /v1/auth/token`
+  redeems and rotates ([REST → product sign-in](../api/rest.md#product-sign-in)). Pending logins are held in the
+  API process (sticky routing with several replicas).
 - **Step-up:** high-risk actions call `require_recent_auth` (last provider authentication ≤ 5 min); a step-up login
   sends `prompt=login&max_age=0`, needs an `auth_time` after it started and the session's own issuer + subject.
 - **Revocation:** per session, per device (every session with that installation ID) and all-but-current; a
