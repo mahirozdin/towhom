@@ -19,7 +19,7 @@
 | P3 | BLOCKED | Feasibility: external gates, exit | P3.01 (⏸M05), P3.04 (⏸M07,M08,M09), P3.07 (⏸M04) |
 | P4 | IN_PROGRESS | Foundation: monorepo, gates | P4.16, P4.17 |
 | P5 | IN_PROGRESS | Foundation: backend core | P5.18, P5.19 |
-| P6 | IN_PROGRESS | Foundation: client core | P6.11, P6.12 |
+| P6 | IN_PROGRESS | Foundation: client core | P6.13, P6.14, P6.15 |
 | P7 | IN_PROGRESS | Providers: MIME, IMAP/SMTP | P7.09, P7.10 |
 | P8 | IN_PROGRESS | Providers: JMAP, sync, send | P8.12 (⏸M05,M06), P8.13 |
 | P9 | IN_PROGRESS | Smart mail: decision engine | P9.08 (⏸M15), P9.10 (⏸M12,M15), P9.11–14 |
@@ -140,7 +140,7 @@ P7–P9 use the chosen crates, model, runtime.
 - [x] **P3.06 — G-10 contributor agreement options.** CLA vs DCO vs none under AGPL-3.0-only; consequences for separate commercial licensing; recommendation in ADR-0014 for M04.
 - [ ] ⏸M04 **P3.07 — G-10 apply contributor agreement.** `CLA.md` or DCO check, CONTRIBUTING update, G-10 verdict in ADR-0014.
 - [x] **P3.08 — Feasibility exit.** All G-01…G-10 ADRs carry pass, fail + fallback or "pending M.."; gate table in `docs/reference/implementation-plan.md` updated.
-- [x] **P3.09 — Preflight per-platform loggingBehavior.** `spikes/G-09/lib/preflight.mjs:23` reads only top-level `loggingBehavior`; `{"android": {"loggingBehavior": "debug"}}` (or under `ios`) gives no cap-debug-logging blocker, so sign.mjs exit 6 is skipped and a release build ships debug bridge logging. Check per platform like `webContentsDebuggingEnabled` and `allowMixedContent`; add a regression test first. Kaynak: P3 faz review.
+- [x] **P3.09 — Preflight per-platform loggingBehavior.** `spikes/G-09/lib/preflight.mjs:23` read only top-level `loggingBehavior`, so `android`/`ios` debug logging skipped the exit-6 blocker; check per platform, regression test. Kaynak: P3 faz review.
 
 ### Kabul kriterleri
 - Blueprint P0 exit gate: ADRs with pass/fail evidence, no hidden blocker; each fallback is an ADR decision.
@@ -181,9 +181,9 @@ Foundation starts on the decided stack.
 - [x] **P4.10 — License and supply-chain gates (I-13).** License audit, INV-LICENSE, frozen lockfiles, secret/vuln scans, bundle budget (§16.1); each proven red once.
 - [x] **P4.11 — Architecture gates (I-05, I-11).** `decision-engine` ↛ `ai-gateway`; REST/MCP only via service layer; features ↛ network/DB; each proven red once.
 - [x] **P4.12 — Bootstrap and CI jobs.** extend `infra/scripts/bootstrap.sh` (deps, Postgres + Stalwart, `.env` template, idempotent) + real `ci.yml` jobs; `ci:guard` green.
-- [x] **P4.13 — bootstrap.sh `tool()` fails on a missing tool.** `infra/scripts/bootstrap.sh:34` judged a tool by `head`'s exit status; check `command -v` and the tool's own status, with a planted-missing-tool test in `test_bootstrap.py`. Kaynak: P4 faz review (P4-R0-1, minor).
-- [x] **P4.14 — Rust client keeps the error envelope on an unknown ErrorCode.** `decode()` in `infra/scripts/openapi_gen.py:709` dropped message/retryable/request_id for an additive code; follow the TS client rule, test in `generated_client.rs`. Kaynak: P4 faz review (P4-R0-2, minor).
-- [x] **P4.15 — towhom-api stub: P4.06 error envelope and X-Request-Id.** `backend/bin/api/src/lib.rs:82` answered flat error bodies without `X-Request-Id`, against `contracts/openapi.yaml`; align the stub and `health.rs`, add a contract test. Kaynak: P4 faz review (P4-R0-3, minor).
+- [x] **P4.13 — bootstrap.sh `tool()` fails on a missing tool.** `infra/scripts/bootstrap.sh:34` judged a tool by `head`'s exit status; check `command -v` and the tool's own status, planted-tool test. Kaynak: P4 faz review.
+- [x] **P4.14 — Rust client keeps the error envelope on an unknown ErrorCode.** `decode()` in `infra/scripts/openapi_gen.py:709` dropped message/retryable/request_id for an additive code; follow the TS rule, test it. Kaynak: P4 faz review.
+- [x] **P4.15 — towhom-api stub: P4.06 error envelope and X-Request-Id.** `backend/bin/api/src/lib.rs:82` answered flat error bodies without `X-Request-Id`, against `contracts/openapi.yaml`; align stub, contract test. Kaynak: P4 faz review.
 - [ ] **P4.16 — Rust client: reject a JSON array as an error envelope.** `infra/scripts/openapi_gen.py:880`: a 429 body `{"error":["quota_exceeded","msg",true,"req_q1"]}` is accepted positionally as `UnknownCode`; it must stay `ClientError::Unexpected`. Test in `generated_client.rs`. Kaynak: P4 faz review (P4-R1-1, minor).
 - [ ] **P4.17 — towhom-api stub: echo X-Request-Id past a non-UTF-8 header.** `backend/bin/api/src/lib.rs:150`: the UTF-8 line reader stops at a header with byte 0xE9, so `GET /health` returns a generated ID instead of echoing `req_123`. Read header lines as bytes; test in `contract.rs`. Kaynak: P4 faz review (P4-R1-2, minor).
 
@@ -272,8 +272,11 @@ P6 uses sync endpoints; P7 implements `ProviderAdapter`.
 - [x] **P6.08 — Electron shell.** contextIsolation, sandbox, no nodeIntegration, IPC allowlist, locked navigation, bundled app, `safeStorage`; INV-SHELL green. Kritik yol.
 - [x] **P6.09 — Capacitor shell.** Bundled app, locked navigation, Keychain/Keystore + push plugins; Android debug build, iOS project generated; INV-SHELL green. Kritik yol.
 - [x] ⛓P6.07 **P6.10 — Offline round-trip e2e (E04).** Offline archive + compose → restart → reconciled exactly once (fake provider, web + Electron) in `verify:smoke`. Kritik yol.
-- [x] **P6.11 — Backend sign-in endpoints.** `GET /v1/auth/authorize` (→ IdP, PKCE/state/nonce) + IdP callback (token endpoint, JWKS over HTTPS) + token endpoint (code redemption, refresh rotation) in the contract and `server-api` over `auth`; client `TokenEndpoint` on the generated client, mock-IdP e2e. Kritik yol.
-- [x] **P6.12 — Ignore stale server handshake in SignInScreen.** `apps/client/src/features/signin/SignInScreen.tsx:96`: a `connect()` still in flight when the address input is edited resolves later and sets `step: 'verified'` for the old server, so Verified + Continue show server A while the input shows server B (e.g. connect a.example.org, edit to b.example.org, A resolves). Guard the result with a request token or compare against the current address; add a regression test. Kaynak: P6 faz review.
+- [x] **P6.11 — Backend sign-in endpoints.** `GET /v1/auth/authorize`, IdP callback and token endpoint (code redemption, refresh rotation) in the contract and `server-api` over `auth`; client `TokenEndpoint`, mock-IdP e2e. Kritik yol.
+- [x] **P6.12 — Ignore stale server handshake in SignInScreen.** `SignInScreen.tsx:96`: a late `connect()` for an edited-away address set `verified`; request token + regression test. Kaynak: P6 faz review.
+- [ ] **P6.13 — Save the server only for the latest handshake.** `apps/client/src/session/connect.ts:23`: stale handshake A still saves A after B won; persist only the latest, regression test. Kaynak: P6 faz review.
+- [ ] **P6.14 — Keep an in-flight sign-in valid after the shared server changes.** `apps/client/src/app/App.tsx:91`: an old pending login (no `address`) falls back to current server B and the callback is rejected; use its `instanceId`, regression test. Kaynak: P6 faz review.
+- [ ] **P6.15 — Do not revoke the winning session on a superseded retry pair.** `backend/migrations/20261209000014_token_retry.up.sql:157` (regression): refreshing both same-key retry pairs hits the reuse branch and revokes the session; allow one use, two-pair test. Kaynak: P6 faz review.
 
 ### Kabul kriterleri
 - Blueprint P1 exit gate: offline round-trip with fake provider in `verify:smoke`; boundary (I-03, CSP) and cross-tenant tests green; I-01/I-02 gates green.
@@ -346,7 +349,7 @@ P8 adds JMAP, presets, sync.
 - [x] **P8.04 — Connect and disconnect.** `POST /v1/accounts` (credential → vault, OAuth start); `DELETE` + step-up runs the §9.2 disconnect cascade. Kritik yol.
 - [x] **P8.05 — XOAUTH2 flow.** PKCE S256, state/nonce, exact redirects, single-flight refresh, reconnect; admin-consent/IMAP/SMTP-off errors; mock IdP. Kritik yol.
 - [x] **P8.06 — Initial sync (E05).** §8.2 watermark, newest pages first, scoped bodies, replay of snapshot-time changes, duplicate-safe resume; race test. Kritik yol.
-- [x] **P8.07 — Delta sync, backfill, batch.** §8.1–8.3 delta pipeline, atomic cursor commit, reconciliation, scoped resync; staged backfill; per-mailbox batch; PostgreSQL `SyncStore` for the P8.06 engine (folder map from mailbox enumeration, messages + change_log + sync_states in one transaction). Kritik yol.
+- [x] **P8.07 — Delta sync, backfill, batch.** §8.1–8.3 delta pipeline, atomic cursor commit, reconciliation, scoped resync; staged backfill; per-mailbox batch; PostgreSQL `SyncStore` for the P8.06 engine. Kritik yol.
 - [x] **P8.08 — Threading and streaming.** §8.6 threading, never cross-account; short-lived scoped body/attachment streams with limits. Kritik yol.
 - [x] **P8.09 — Drafts and send state machine.** `/v1/drafts` → APPEND/`Email/set`; §8.5 send states + `operation_dedupe`; property test: no automatic duplicate send. Kritik yol.
 - [x] **P8.10 — Scheduled send.** §8.5 rules: `waiting_for_sync`, transient fetch or native scheduling, external-edit pause, atomic cancel, revoke cancels. Kritik yol.
@@ -354,7 +357,7 @@ P8 adds JMAP, presets, sync.
 - [ ] ⏸M05,M06 **P8.12 — Live contract suites (E02).** Opt-in runs for every §7.2 launch preset; no unsolicited mail; limits in ADR-0009. Kritik yol.
 - [ ] **P8.13 — Mailbox OAuth endpoints.** Contract + `server-api`/`service` over `auth::mailbox_oauth`: authorize (`next=oauth_authorization` → URL; reconnect for `refresh_status=revoked`), pending authorizations kept server-side single use, provider callback (token endpoint over HTTPS with client auth, JWKS) → vault + account state; mock-IdP e2e. Kaynak: P8.05 (engine done; endpoints split out). Kritik yol.
 - [ ] **P8.14 — Sync worker wiring.** `bin/worker` runs the P8.07 pieces per claimed lease; scope in [sync.md](docs/architecture/sync.md#sync-worker-wiring-todo-p814). Kaynak: P8.07 (engine + store done; process wiring split out). Kritik yol.
-- [ ] **P8.15 — Body and attachment stream endpoints.** Contract + `server-api`/`service` over `provider_sync::stream`: grant issue for a granted `read` message (body / attachment part) → short-lived URL, stream GET verifying the grant against the caller, `admit_size` from the stored size, provider fetch through the account's adapter, the `AttachmentStream` headers; error codes for too-large; client production `BodySource` + attachment download; cross-tenant negative tests. Kaynak: P8.08 (engine done; endpoints split out). Kritik yol.
+- [ ] **P8.15 — Body and attachment stream endpoints.** Contract + `server-api`/`service` over `provider_sync::stream`: grant issue for a granted `read` message (body / attachment part) → short-lived URL, stream GET verifying the grant against the caller, `admit_size` from the stored size, provider fetch through the account's adapter, the `AttachmentStream` headers; too-large errors; client production `BodySource` + attachment download; cross-tenant negative tests. Kaynak: P8.08 (engine done; endpoints split out). Kritik yol.
 - [ ] **P8.16 — Draft and send endpoints.** Contract + `server-api`/`service` over `provider_sync::send`: draft create/update, send with optional `send_at`, cancel, send state in `GET /v1/operations/{id}`, client dispatch of `pending_send` drafts, cross-tenant negative tests; scopes, idempotency and approval details in [sync.md](docs/architecture/sync.md#p816-draft-and-send-endpoints). Kaynak: P8.09 (engine done; endpoints split out). Kritik yol.
 - [ ] **P8.17 — Concurrent idempotent send retry replays.** `PgSendStore::insert_send` (`backend/crates/provider-sync/src/send_pg.rs:196`): two concurrent requests with the same idempotency key and payload digest both miss `send_by_key`, the second waits on the draft `FOR UPDATE`, then `held_in` sees the first's committed row and returns `Busy` (409) instead of replaying through the `ON CONFLICT` path (lines 221-230); re-check the key after taking the draft lock and replay, with a concurrent PG test. Kaynak: P8 faz review.
 - [ ] **P8.18 — Message location flags follow the message.** `set_locations` (`backend/crates/provider-sync/src/pg.rs:707`) uses `ON CONFLICT (folder_id, message_id) DO NOTHING`, so a message marked read while staying in its folder leaves `message_locations.flags` stale (0) while `messages.flags` updates (line 807); update flags on conflict, with a test. Kaynak: P8 faz review.
