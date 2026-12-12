@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use domain::command::SendState;
+use domain::id::OperationId;
 use domain::mail::Timestamp;
 use provider_core::{AccountRef, ProviderAdapter, ProviderKey, RemoteChange, RemoteMessage};
 use provider_sync::backfill::{Backfill, BackfillStatus};
@@ -98,6 +99,8 @@ pub struct CycleReport {
     pub backfilled: u64,
     /// Sends submitted (whatever their outcome).
     pub submitted: Vec<SendRecord>,
+    /// Accepted sends whose copy was found in Sent (`sent_reconciled`).
+    pub confirmed: Vec<SendRecord>,
 }
 
 /// The sync store, recording the provider keys that vanished in committed change pages (the draft keys a
@@ -338,7 +341,7 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
                 .pause_changed_drafts(&account, &vanished)
                 .await?;
             for p in &paused {
-                self.notify(p, DRAFT_CHANGED).await?;
+                self.notify(p, Some(DRAFT_CHANGED)).await?;
             }
             report.paused.extend(paused);
         }
@@ -377,6 +380,7 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
             }
         }
         self.keep_lease().await?;
+        report.confirmed = self.reconcile_sent().await?;
         report.actions = self.run_actions().await?;
         report.backfilled = self.run_backfill().await?;
         report.submitted = self.run_sends().await?;
@@ -572,6 +576,48 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
         Ok(out)
     }
 
+    /// Accepted sends whose copy the sync has stored in a Sent mailbox become `sent_reconciled`, and the user's
+    /// clients get an `operation.updated`. The copy is matched by the keyed `Message-ID` hash (threading keys, never
+    /// the id itself, I-06) of the provider draft the send submitted: a live message located in a folder with the
+    /// `sent` role holding that hash (the moved draft itself on JMAP, the Sent copy on IMAP). A match anywhere else
+    /// proves nothing. A draft synced without its `Message-ID` cannot be matched and stays `accepted`.
+    pub async fn reconcile_sent(&self) -> Result<Vec<SendRecord>, WorkerError> {
+        let account = self.account();
+        let mut tx = tenant_tx(&self.pool, self.lease.organization).await?;
+        let found: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT o.id::text FROM operation_dedupe o
+               JOIN messages dm ON dm.mailbox_account_id = o.mailbox_account_id AND dm.provider_key = o.provider_ref
+               JOIN message_thread_keys dk ON dk.message_id = dm.id AND dk.kind = 'id'
+               JOIN message_thread_keys sk ON sk.mailbox_account_id = o.mailbox_account_id AND sk.kind = 'id'
+                                          AND sk.key_hash = dk.key_hash AND sk.key_version = dk.key_version
+               JOIN messages sm ON sm.id = sk.message_id AND sm.deleted_at IS NULL
+               JOIN message_locations l ON l.message_id = sm.id
+               JOIN folders f ON f.id = l.folder_id AND f.role = 'sent' AND f.deleted_at IS NULL
+              WHERE o.mailbox_account_id = $1::uuid AND o.action = 'send' AND o.send_state = 'accepted'
+              LIMIT $2",
+        )
+        .bind(self.lease.account.to_string())
+        .bind(i64::from(self.config.send_limit))
+        .fetch_all(&mut *tx)
+        .await?;
+        tx.rollback().await?;
+        let mut out = Vec::with_capacity(found.len());
+        for id in found {
+            let op = OperationId::from_uuid(id.parse().map_err(|_| WorkerError::Database)?);
+            self.keep_lease().await?;
+            match self.engine().reconcile_sent(&account, op).await {
+                Ok(r) if r.state == SendState::SentReconciled => {
+                    self.notify(&r, None).await?;
+                    out.push(r);
+                }
+                // Changed meanwhile (cancelled, recovered): that state stands.
+                Ok(_) | Err(provider_sync::send::SendError::Conflict) => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Ok(out)
+    }
+
     /// The credential was revoked: the account's scheduled sends are cancelled and the user is told.
     pub async fn revoked(&self) -> Result<Vec<SendRecord>, WorkerError> {
         revoke(
@@ -585,7 +631,11 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
         .await
     }
 
-    async fn notify(&self, send: &SendRecord, code: &'static str) -> Result<(), WorkerError> {
+    async fn notify(
+        &self,
+        send: &SendRecord,
+        code: Option<&'static str>,
+    ) -> Result<(), WorkerError> {
         notify(&self.pool, &self.owner, &self.lease, send, code, self.now()).await
     }
 
@@ -617,7 +667,7 @@ pub(crate) async fn revoke(
             owner,
             lease,
             c,
-            ScheduleCancel::CredentialsRevoked.as_str(),
+            Some(ScheduleCancel::CredentialsRevoked.as_str()),
             now_ms,
         )
         .await?;
@@ -625,14 +675,14 @@ pub(crate) async fn revoke(
     Ok(cancelled)
 }
 
-/// Appends an `operation.updated` change (operation id, its revision, send state and result code; never content)
+/// Appends an `operation.updated` change (operation id, its revision, send state and any result code; never content)
 /// to the account's feed behind the lease fence, so the user's clients show the paused or cancelled send.
 async fn notify(
     pool: &PgPool,
     owner: &str,
     lease: &AccountLease,
     send: &SendRecord,
-    code: &'static str,
+    code: Option<&'static str>,
     now_ms: i64,
 ) -> Result<(), WorkerError> {
     let mut tx = tenant_tx(pool, lease.organization).await?;
@@ -648,6 +698,10 @@ async fn notify(
         return Ok(());
     };
     let state: SendState = send.state;
+    let mut payload = SafePayload::new().with("send_state", send_state_code(state));
+    if let Some(code) = code {
+        payload = payload.with("result_code", code);
+    }
     changes::append(
         &mut tx,
         &NewChange {
@@ -657,9 +711,7 @@ async fn notify(
             kind: OPERATION_UPDATED,
             entity_id: send.operation.uuid(),
             entity_revision: revision.max(1),
-            payload: SafePayload::new()
-                .with("send_state", send_state_code(state))
-                .with("result_code", code),
+            payload,
         },
     )
     .await

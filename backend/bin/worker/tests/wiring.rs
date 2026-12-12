@@ -219,6 +219,7 @@ struct Env {
     map: Arc<Mutex<Option<FolderMap>>>,
     notice: Arc<Notify>,
     on_submit: Arc<Mutex<Option<SubmitHook>>>,
+    extra: Vec<RemoteFolder>,
 }
 
 impl Env {
@@ -228,7 +229,13 @@ impl Env {
             map: Arc::new(Mutex::new(None)),
             notice: Arc::new(Notify::new()),
             on_submit: Arc::new(Mutex::new(None)),
+            extra: Vec::new(),
         }
+    }
+    /// The account also has a Sent mailbox.
+    fn with_sent(mut self) -> Self {
+        self.extra.push(remote("sent", "Sent", FolderRole::Sent));
+        self
     }
     fn adapter(&self) -> TestAdapter {
         TestAdapter {
@@ -237,7 +244,10 @@ impl Env {
                 remote("inbox", "Inbox", FolderRole::Inbox),
                 remote("trash", "Trash", FolderRole::Trash),
                 remote("drafts", "Drafts", FolderRole::Drafts),
-            ],
+            ]
+            .into_iter()
+            .chain(self.extra.iter().cloned())
+            .collect(),
             map: self.map.clone(),
             notice: self.notice.clone(),
             on_submit: self.on_submit.clone(),
@@ -1154,4 +1164,65 @@ async fn a_worker_that_lost_its_lease_mid_cycle_submits_nothing_more() {
         1,
         "no submission after the takeover"
     );
+}
+
+#[tokio::test]
+async fn an_accepted_send_is_reconciled_when_its_copy_shows_up_in_sent() {
+    // P8 review r1: after the submission the next sync sees the copy in Sent (same Message-ID as the provider
+    // draft): the send becomes `sent_reconciled` (GET /v1/operations: reconciled, provider_confirmed) and the clients
+    // get an `operation.updated`. A Message-ID match outside Sent proves nothing.
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new().with_sent();
+    let mut w = synced(&pool, &env, &now, 0).await;
+    let store = PgSendStore::new(pool.clone());
+    let a = account();
+    let ops = [
+        immediate_send(&pool, &env, 1, T0).await,
+        immediate_send(&pool, &env, 2, T0).await,
+    ];
+    // The adapter reads the drafts' Message-IDs when it syncs them (the fake stores drafts without headers).
+    for (n, op) in [(1u32, ops[0]), (2, ops[1])] {
+        let send = store.send(&a, op).await.unwrap().unwrap();
+        let mut meta = env.msg(n);
+        meta.key = send.draft_key.clone();
+        meta.locations = vec![env.folder("drafts")];
+        meta.flags = MessageFlags {
+            seen: true,
+            draft: true,
+            ..MessageFlags::default()
+        };
+        meta.headers.message_id = Some(format!("m{n}@example.test"));
+        env.fake.deliver(&a, meta, b"x".to_vec());
+    }
+    w.hint();
+    w.cycle().await.unwrap();
+    now.store(T0 + 11_000, Ordering::SeqCst);
+    let r = w.cycle().await.unwrap();
+    assert_eq!(r.submitted.len(), 2);
+    assert!(r.submitted.iter().all(|s| s.state == SendState::Accepted));
+
+    // The copy of send 1 lands in Sent; a message with send 2's Message-ID lands in the Inbox only.
+    let mut copy = env.msg(31);
+    copy.locations = vec![env.folder("sent")];
+    copy.headers.message_id = Some("m1@example.test".to_owned());
+    env.fake.deliver(&a, copy, b"x".to_vec());
+    let mut other = env.msg(32);
+    other.headers.message_id = Some("m2@example.test".to_owned());
+    env.fake.deliver(&a, other, b"x".to_vec());
+    let before = events(&db, "operation.updated").await;
+    w.hint();
+    w.cycle().await.unwrap();
+    let s1 = store.send(&a, ops[0]).await.unwrap().unwrap();
+    let s2 = store.send(&a, ops[1]).await.unwrap().unwrap();
+    assert_eq!(s1.state, SendState::SentReconciled);
+    assert_eq!(s2.state, SendState::Accepted);
+    assert_eq!(events(&db, "operation.updated").await, before + 1);
+    // Idempotent: another cycle changes nothing.
+    w.hint();
+    w.cycle().await.unwrap();
+    assert_eq!(events(&db, "operation.updated").await, before + 1);
 }
