@@ -165,6 +165,25 @@ fn request_for(
             None,
             org,
         ),
+        // P8.13: this fixture has no mail OAuth provider (tests/mailbox_oauth.rs has one): the owner gets 503.
+        "authorizeAccountOAuth" => wire::authorize_account_o_auth_request(
+            account,
+            key,
+            None,
+            org,
+            &wire::AccountOAuthAuthorizeRequest {
+                redirect_uri: "https://app.towhom.test/accounts/oauth".to_owned(),
+                state: "client-state".to_owned(),
+            },
+        ),
+        "accountOAuthCallback" => wire::account_o_auth_callback_request(
+            "provider-state",
+            Some("c"),
+            None,
+            None,
+            None,
+            None,
+        ),
         // P6.11: sign-in is public; this fixture has no identity provider (tests/sign_in.rs has one).
         "authorizeSignIn" => wire::authorize_sign_in_request(
             "code",
@@ -258,8 +277,8 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
         );
         if spec.public {
             let r = send(&app, allowed, None).await;
-            if spec.path.starts_with("/v1/auth/") {
-                // Served without a token; without a configured identity provider the typed 503.
+            if spec.path.starts_with("/v1/auth/") || spec.id == "accountOAuthCallback" {
+                // Served without a token; without a configured identity or mail OAuth provider the typed 503.
                 assert_eq!(
                     (r.status, r.error_code().as_str()),
                     (503, "provider_unavailable"),
@@ -288,13 +307,21 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
         }
         // The owner of A is allowed.
         let r = send(&app, allowed, Some(&owner)).await;
-        assert!(
-            (200..300).contains(&r.status),
-            "{}: {} {}",
-            spec.id,
-            r.status,
-            String::from_utf8_lossy(&r.body)
-        );
+        if spec.id == "authorizeAccountOAuth" {
+            // Authorized, then refused: no mail OAuth provider in this fixture.
+            assert_eq!(
+                (r.status, r.error_code().as_str()),
+                (503, "provider_unavailable")
+            );
+        } else {
+            assert!(
+                (200..300).contains(&r.status),
+                "{}: {} {}",
+                spec.id,
+                r.status,
+                String::from_utf8_lossy(&r.body)
+            );
+        }
         // Everyone denied gets the same 404, whatever the reason.
         for (user, org) in denied {
             if spec.id == "getMe" && *user == U_PERSONAL {

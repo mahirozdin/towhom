@@ -7,7 +7,8 @@
 # Skeleton (P4.06): capabilities, health, the error shape, §13.2 headers and status map. P5.13: me, the sync
 # endpoints (account snapshot and changes), idempotent actions and operations. P8.04: connect and disconnect a
 # mailbox account (credential → vault, OAuth start; disconnect cascade behind step-up). P6.11: product sign-in
-# (authorize and the identity-provider callback as 302 browser navigations, the token endpoint). Further endpoints of the map in
+# (authorize and the identity-provider callback as 302 browser navigations, the token endpoint). P8.13: mailbox
+# OAuth authorize and the mail provider's callback. Further endpoints of the map in
 # docs/api/rest.md are added here first, additively, by the task that builds them. `WS /v1/live` is not an
 # OpenAPI operation; its frames are specified in docs/architecture/sync.md#live-channel.
 # Generator subset (infra/scripts/openapi_gen.py): GET/POST/PUT/PATCH/DELETE operations with header, path and
@@ -131,7 +132,7 @@ paths:
         vault (I-10) and is never returned, logged or echoed; the account starts `pending` until the connection
         manager signs in. With `oauth2` (presets that sign in with OAuth only) no credential is accepted: the
         account starts `auth_required` and `next` is `oauth_authorization` (the authorization flow is
-        P8.05). The same Idempotency-Key with the same payload replays the first result (the credential is not
+        P8.13, authorizeAccountOAuth). The same Idempotency-Key with the same payload replays the first result (the credential is not
         part of the compared payload and is not stored again); another payload is 409 conflict. An address
         already connected in the organization for the protocol is 409 conflict.
       tags: [accounts]
@@ -360,6 +361,99 @@ paths:
           $ref: '#/components/responses/NotFound'
         '429':
           $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/accounts/{account_id}/oauth/authorize:
+    post:
+      operationId: authorizeAccountOAuth
+      summary: Start a mailbox OAuth connect or reconnect; returns the provider's authorization URL.
+      description: >-
+        P8.13. For an account whose preset signs in with OAuth (after connectAccount answered next =
+        oauth_authorization, or when its grant died). Needs a manage grant on the account (read-only 403;
+        ungranted, foreign or unknown not_found). The redirect_uri must be one of ToWhom's registered client
+        redirect URIs; the provider callback returns there with account_id, the client's state and result or
+        error. No OAuth credential yet is a connect; a credential whose refresh state is revoked is a reconnect
+        of the same mailbox; a usable credential is 409 conflict. The backend keeps a single-use 10-minute pending
+        authorization (PKCE S256, state, nonce) and answers the URL the client opens in the system browser. A
+        preset without OAuth is 400; 503 when the provider is not configured on this instance. Nothing is changed
+        before the callback, so a retry (Idempotency-Key required like every mutation) starts a fresh
+        authorization and an unused one simply expires.
+      tags: [accounts]
+      x-scope: accounts:write
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/AccountId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AccountOAuthAuthorizeRequest'
+      responses:
+        '200':
+          description: The provider's authorization URL.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccountOAuthAuthorization'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/accounts/oauth/callback:
+    get:
+      operationId: accountOAuthCallback
+      summary: Mail provider's OAuth redirect back to the backend.
+      description: >-
+        P8.13. The mail provider's redirect (browser navigation). The pending authorization named by state is
+        consumed (single use); the callback is checked (state, RFC 9207 iss, age, provider error), the code is
+        redeemed at the provider's token endpoint with client authentication and the ID token verified against
+        its JWKS (both over HTTPS). The signed-in mailbox must be the account's address. The token set goes only
+        to the encrypted vault (I-10) and the account moves from auth_required to pending. The answer is 302 to the
+        client's redirect URI with account_id, the client's state and result=authorized, or error with a stable
+        code (oauth_admin_consent_required, oauth_access_denied, oauth_reconnect_required, oauth_mailbox_mismatch,
+        oauth_transient, server_error, …). An unknown, used or expired state is the typed 400.
+      tags: [accounts]
+      security: []
+      x-scope: public
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/AuthState'
+        - $ref: '#/components/parameters/AuthCode'
+        - $ref: '#/components/parameters/AuthIssuer'
+        - $ref: '#/components/parameters/AuthError'
+        - $ref: '#/components/parameters/AuthErrorDescription'
+      responses:
+        '302':
+          description: To the client's redirect URI with account_id, state and result or error.
+          headers:
+            Location:
+              description: The client's exact redirect URI with the result.
+              schema:
+                type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
         default:
           $ref: '#/components/responses/Error'
   /v1/auth/authorize:
@@ -648,6 +742,14 @@ components:
       schema:
         type: string
         maxLength: 256
+    AuthErrorDescription:
+      name: error_description
+      in: query
+      required: false
+      description: The provider's error description; only Microsoft AADSTS codes in it are read (P8.13).
+      schema:
+        type: string
+        maxLength: 2048
     IfMatch:
       name: If-Match
       in: header
@@ -1289,6 +1391,39 @@ components:
           type: integer
           minimum: 0
           description: Webhook endpoints that lost the account (disabled when it was their only account).
+    AccountOAuthAuthorizeRequest:
+      type: object
+      required: [redirect_uri, state]
+      properties:
+        redirect_uri:
+          type: string
+          minLength: 1
+          maxLength: 2048
+          description: The client's exact registered redirect URI the callback returns to (loopback any port).
+        state:
+          type: string
+          minLength: 1
+          maxLength: 512
+          description: The client's own opaque state, returned unchanged with the result.
+    OAuthPurpose:
+      type: string
+      description: connect = first authorization; reconnect = the grant died, sign in the same mailbox again.
+      enum:
+        - connect
+        - reconnect
+    AccountOAuthAuthorization:
+      type: object
+      required: [authorization_url, purpose, expires_in]
+      properties:
+        authorization_url:
+          type: string
+          description: The provider's authorization URL; open it in the system browser.
+        purpose:
+          $ref: '#/components/schemas/OAuthPurpose'
+        expires_in:
+          type: integer
+          minimum: 0
+          description: Seconds the authorization stays usable.
     TokenGrantType:
       type: string
       description: authorization_code redeems a one-time code; refresh_token rotates a refresh token.

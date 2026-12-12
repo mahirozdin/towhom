@@ -599,6 +599,31 @@ impl HttpsIdentityProvider {
     }
 }
 
+impl HttpsIdentityProvider {
+    /// POSTs `form` to the token endpoint with client authentication; the status and at most `max` body bytes,
+    /// whatever the status (mailbox OAuth classifies error answers, P8.13).
+    pub(crate) async fn post_form(
+        &self,
+        form: Zeroizing<String>,
+        max: usize,
+    ) -> Result<(u16, Bytes), IdpError> {
+        self.exchange(
+            &self.token_endpoint,
+            hyper::Method::POST,
+            self.basic_auth(),
+            Some(form),
+            max,
+        )
+        .await
+    }
+
+    /// GETs the JWKS URI; the status and at most `max` body bytes.
+    pub(crate) async fn get_jwks(&self, max: usize) -> Result<(u16, Bytes), IdpError> {
+        self.exchange(&self.jwks_uri, hyper::Method::GET, None, None, max)
+            .await
+    }
+}
+
 impl IdentityProviderTransport for HttpsIdentityProvider {
     fn redeem(&self, form: Zeroizing<String>) -> IdpFuture<'_, Zeroizing<String>> {
         Box::pin(async move {

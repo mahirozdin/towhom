@@ -156,8 +156,11 @@ once however many callers send it), stores rotated refresh tokens, and sets `pro
 (`refreshing` → `ok` / `failed` / `revoked`; `revoked` = reconnect). The IMAP and SMTP adapters log in with
 `AUTHENTICATE XOAUTH2` / `AUTH XOAUTH2` (initial response when offered, RFC 7628 error challenge answered empty):
 `imap_token_rejected` / `smtp_token_rejected` → refresh once; `imap_disabled` ("authenticated but not connected") and
-`smtp_auth_disabled` (`5.7.139`) → an admin must enable the protocol. The REST authorize/callback endpoints are TODO
-P8.13; live Microsoft sign-in waits for M05/M06 (P8.12).
+`smtp_auth_disabled` (`5.7.139`) → an admin must enable the protocol. The REST endpoints (P8.13,
+[`service::mailbox_oauth`](../../backend/crates/service/src/mailbox_oauth.rs); [REST](../api/rest.md#connect-and-disconnect))
+start a connect, or a reconnect when the vault's `refresh_status` is `revoked`, and take the provider's callback
+(token endpoint with client authentication and JWKS over HTTPS; the signed-in mailbox must be the account's) into the
+vault; live Microsoft sign-in waits for M05/M06 (P8.12).
 
 <sub>Blueprint §7.3</sub>
 

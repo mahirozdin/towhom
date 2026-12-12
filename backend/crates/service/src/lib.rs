@@ -18,7 +18,8 @@
 //! 5. the work itself, in that transaction.
 //!
 //! Modules: [`sync`] (snapshot and change feed), [`actions`] (idempotent actions and operations), [`accounts`]
-//! (connect and disconnect, P8.04), [`signin`] (product sign-in: authorize, identity-provider callback and token
+//! (connect and disconnect, P8.04), [`mailbox_oauth`] (mailbox OAuth authorize and provider callback over
+//! `auth::mailbox_oauth`, P8.13), [`signin`] (product sign-in: authorize, identity-provider callback and token
 //! endpoint over `auth`, P6.11). Responses carry
 //! IDs, codes, flags, times and counts — never a body, subject or address (I-06, I-15). Errors are
 //! [`ServiceError`]: codes of the contract's `ErrorCode`, never an internal message.
@@ -27,6 +28,7 @@ pub mod accounts;
 pub mod actions;
 #[cfg(feature = "harness")]
 pub mod harness;
+pub mod mailbox_oauth;
 pub mod signin;
 pub mod sync;
 
@@ -171,6 +173,7 @@ pub struct Service {
     hub: Arc<LiveHub>,
     accounts: Option<Arc<accounts::AccountsConfig>>,
     sign_in: Option<Arc<signin::SignInState>>,
+    mailbox_oauth: Option<Arc<mailbox_oauth::MailboxOAuthState>>,
 }
 
 impl std::fmt::Debug for Service {
@@ -219,6 +222,7 @@ impl Service {
             hub: LiveHub::new(),
             accounts: None,
             sign_in: None,
+            mailbox_oauth: None,
         }
     }
 

@@ -49,6 +49,17 @@ pub const ROUTES: &[Declared] = &[
         id: "disconnectAccount",
         access: Access::Member(Permission::MailboxModify),
     },
+    // P8.13: starting a mailbox OAuth needs what connecting needs, plus a live `manage` grant on the account
+    // (checked by the service). The provider's callback carries no session (a browser navigation from the
+    // provider): public, bound to the pending authorization its single-use `state` names.
+    Declared {
+        id: "authorizeAccountOAuth",
+        access: Access::Member(Permission::MailboxModify),
+    },
+    Declared {
+        id: "accountOAuthCallback",
+        access: Access::Public,
+    },
     Declared {
         id: "getAccountSnapshot",
         access: Access::Member(Permission::MailboxRead),

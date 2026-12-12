@@ -241,6 +241,24 @@ export interface AccountDisconnected {
   webhook_endpoints_changed: number;
 }
 
+export interface AccountOAuthAuthorizeRequest {
+  /** The client's exact registered redirect URI the callback returns to (loopback any port). */
+  redirect_uri: string;
+  /** The client's own opaque state, returned unchanged with the result. */
+  state: string;
+}
+
+/** connect = first authorization; reconnect = the grant died, sign in the same mailbox again. */
+export type OAuthPurpose = 'connect' | 'reconnect';
+
+export interface AccountOAuthAuthorization {
+  /** The provider's authorization URL; open it in the system browser. */
+  authorization_url: string;
+  purpose: OAuthPurpose;
+  /** Seconds the authorization stays usable. */
+  expires_in: number;
+}
+
 /** authorization_code redeems a one-time code; refresh_token rotates a refresh token. */
 export type TokenGrantType = 'authorization_code' | 'refresh_token';
 
@@ -522,6 +540,36 @@ export interface GetOperationOptions {
   signal?: AbortSignal;
 }
 
+/** Options of authorizeAccountOAuth. */
+export interface AuthorizeAccountOAuthOptions {
+  /** Mailbox account ID (UUID). An ungranted or foreign account is not_found. */
+  accountId: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: AccountOAuthAuthorizeRequest;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of accountOAuthCallback. */
+export interface AccountOAuthCallbackOptions {
+  /** Opaque login state: the client's own state on authorize (returned unchanged to its redirect URI), the backend's state on the identity-provider callback. */
+  state: string;
+  /** The identity provider's authorization code. */
+  code?: string;
+  /** RFC 9207 issuer of the authorization response (required when the provider advertises it). */
+  iss?: string;
+  /** The identity provider's error code when it refused the login. */
+  error?: string;
+  /** The provider's error description; only Microsoft AADSTS codes in it are read (P8.13). */
+  errorDescription?: string;
+}
+
 /** Options of authorizeSignIn. */
 export interface AuthorizeSignInOptions {
   /** Always `code` (authorization-code flow). */
@@ -564,6 +612,11 @@ export interface RequestTokenOptions {
   signal?: AbortSignal;
 }
 
+/** URL of Mail provider's OAuth redirect back to the backend. `GET /v1/accounts/oauth/callback` (opened in the browser, answers 302). */
+export function accountOAuthCallbackUrl(baseUrl: string, opts: AccountOAuthCallbackOptions): string {
+  return baseUrl.replace(/\/+$/, '') + `/v1/accounts/oauth/callback` + query([['state', opts.state], ['code', opts.code], ['iss', opts.iss], ['error', opts.error], ['error_description', opts.errorDescription]]);
+}
+
 /** URL of Start a product sign-in (opened in the system browser). `GET /v1/auth/authorize` (opened in the browser, answers 302). */
 export function authorizeSignInUrl(baseUrl: string, opts: AuthorizeSignInOptions): string {
   return baseUrl.replace(/\/+$/, '') + `/v1/auth/authorize` + query([['response_type', opts.responseType], ['redirect_uri', opts.redirectUri], ['code_challenge', opts.codeChallenge], ['code_challenge_method', opts.codeChallengeMethod], ['state', opts.state], ['device_id', opts.deviceId], ['platform', opts.platform]]);
@@ -594,6 +647,8 @@ export interface ApiClient {
   createAction(options: CreateActionOptions): Promise<Operation>;
   /** Status of an asynchronous mutation. `GET /v1/operations/{operation_id}` · scope `operation:read`. */
   getOperation(options: GetOperationOptions): Promise<Operation>;
+  /** Start a mailbox OAuth connect or reconnect; returns the provider's authorization URL. `POST /v1/accounts/{account_id}/oauth/authorize` · scope `accounts:write`. */
+  authorizeAccountOAuth(options: AuthorizeAccountOAuthOptions): Promise<AccountOAuthAuthorization>;
   /** Token endpoint (code redemption, refresh rotation). `POST /v1/auth/token` · scope `public`. */
   requestToken(options: RequestTokenOptions): Promise<TokenResponse>;
 }
@@ -664,6 +719,14 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       };
       if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
       return call<Operation>(options, 'GET', `/v1/operations/${encodeURIComponent(opts.operationId)}`, headers, true, opts.signal, undefined);
+    },
+    authorizeAccountOAuth(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<AccountOAuthAuthorization>(options, 'POST', `/v1/accounts/${encodeURIComponent(opts.accountId)}/oauth/authorize`, headers, true, opts.signal, opts.body);
     },
     requestToken(opts) {
       const headers: Record<string, string> = {

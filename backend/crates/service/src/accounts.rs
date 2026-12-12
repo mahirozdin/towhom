@@ -47,7 +47,7 @@ use storage::field::{FieldContext, FieldKeyring, HashPurpose, normalize};
 /// Credential bytes held in a zeroizing buffer, never printed (re-exported for the façades, which have no storage
 /// dependency of their own).
 pub use storage::vault::SecretBytes;
-use storage::vault::{AuthMethod, KeyEncryptionKey, VaultError, VaultWriter};
+use storage::vault::{AuthMethod, KeyEncryptionKey, RefreshStatus, VaultError, VaultWriter};
 use tenancy::authz::{Authorized, Permission};
 use zeroize::Zeroizing;
 
@@ -87,6 +87,17 @@ pub trait CredentialVault: Send + Sync {
         organization: OrganizationId,
         account: MailboxAccountId,
     ) -> VaultFuture<'_, bool>;
+
+    /// The refresh state of the account's OAuth credential; `None` when it has none (P8.13). A vault that cannot
+    /// read it refuses, so no authorization is started on a guess.
+    fn oauth_status(
+        &self,
+        organization: OrganizationId,
+        account: MailboxAccountId,
+    ) -> VaultFuture<'_, Option<RefreshStatus>> {
+        let _ = (organization, account);
+        Box::pin(async { Err(VaultError::PermissionDenied) })
+    }
 }
 
 impl<K: KeyEncryptionKey + 'static> CredentialVault for VaultWriter<K> {
@@ -110,6 +121,14 @@ impl<K: KeyEncryptionKey + 'static> CredentialVault for VaultWriter<K> {
         account: MailboxAccountId,
     ) -> VaultFuture<'_, bool> {
         Box::pin(VaultWriter::delete(self, organization, account))
+    }
+
+    fn oauth_status(
+        &self,
+        organization: OrganizationId,
+        account: MailboxAccountId,
+    ) -> VaultFuture<'_, Option<RefreshStatus>> {
+        Box::pin(VaultWriter::oauth_status(self, organization, account))
     }
 }
 
@@ -135,7 +154,10 @@ impl std::fmt::Debug for AccountsConfig {
 }
 
 impl AccountsConfig {
-    fn keyring(&self, organization: OrganizationId) -> Result<FieldKeyring, ServiceError> {
+    pub(crate) fn keyring(
+        &self,
+        organization: OrganizationId,
+    ) -> Result<FieldKeyring, ServiceError> {
         let roots: Vec<(u32, &[u8])> = self
             .field_roots
             .iter()
@@ -378,7 +400,7 @@ impl Service {
         self
     }
 
-    fn accounts_config(&self) -> Result<std::sync::Arc<AccountsConfig>, ServiceError> {
+    pub(crate) fn accounts_config(&self) -> Result<std::sync::Arc<AccountsConfig>, ServiceError> {
         self.accounts.clone().ok_or(ServiceError::Unavailable)
     }
 

@@ -23,6 +23,9 @@
 //!   navigations answered `302` with `Location` (errors before a client redirect URI is checked stay typed JSON);
 //!   `POST /v1/auth/token` redeems a code or rotates a refresh token. Tokens are moved out of the service's
 //!   zeroizing secrets into the response body only; nothing here sees the identity provider's answers.
+//! * **Mailbox OAuth** (P8.13) — `POST /v1/accounts/{id}/oauth/authorize` answers the provider's authorization URL
+//!   as JSON (the client opens it in the system browser); the provider's `GET /v1/accounts/oauth/callback` is a
+//!   browser navigation answered `302` to the client's redirect URI (an unknown `state` stays typed JSON).
 //! * **Nothing is logged** here: no path, header, query or body (I-06, I-15).
 
 use std::sync::Arc;
@@ -41,6 +44,7 @@ use domain::id::{FolderId, MailboxAccountId, MessageId, OperationId, Organizatio
 use serde::Deserialize;
 use service::accounts::{ConnectNext, ConnectRequest, CredentialMethod, SecretBytes};
 use service::actions::{ActionKind, ActionRequest};
+use service::mailbox_oauth::{MailboxCallback, OAuthPurpose};
 use service::signin::{AuthorizeRequest, CallbackRequest, TokenGrant};
 use service::{Caller, Service, ServiceError};
 
@@ -690,6 +694,73 @@ async fn request_token(
     run.await.map(Json).map_err(|e| fail(&rid, e))
 }
 
+async fn authorize_account_oauth(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path(account): Path<String>,
+    body: Result<Json<wire::AccountOAuthAuthorizeRequest>, JsonRejection>,
+) -> Reply<Json<wire::AccountOAuthAuthorization>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let key = idempotency_key(&headers)?;
+        let account: MailboxAccountId = path_id(&account)?;
+        let Json(body) = body.map_err(|_| ServiceError::BadRequest("malformed JSON body"))?;
+        let a = state
+            .service
+            .begin_mailbox_oauth(&c, &key, account, &body.redirect_uri, &body.state)
+            .await?;
+        Ok::<_, ServiceError>(wire::AccountOAuthAuthorization {
+            authorization_url: a.authorization_url,
+            purpose: match a.purpose {
+                OAuthPurpose::Connect => wire::OAuthPurpose::Connect,
+                OAuthPurpose::Reconnect => wire::OAuthPurpose::Reconnect,
+            },
+            expires_in: a.expires_in,
+        })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+#[derive(Deserialize)]
+struct MailboxCallbackQuery {
+    state: Option<String>,
+    code: Option<String>,
+    iss: Option<String>,
+    error: Option<String>,
+    error_description: Option<String>,
+}
+
+async fn account_oauth_callback(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    query: Result<Query<MailboxCallbackQuery>, QueryRejection>,
+) -> Result<Response, ApiError> {
+    let run = async {
+        let Query(q) = query.map_err(|_| ServiceError::BadRequest("malformed query"))?;
+        let oauth_state = q
+            .state
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .ok_or(ServiceError::BadRequest("state is required"))?;
+        let url = state
+            .service
+            .complete_mailbox_oauth(
+                &MailboxCallback {
+                    state: oauth_state,
+                    code: q.code.as_deref(),
+                    iss: q.iss.as_deref(),
+                    error: q.error.as_deref(),
+                    error_description: q.error_description.as_deref(),
+                },
+                Some(&rid.0),
+            )
+            .await?;
+        redirect(&url)
+    };
+    run.await.map_err(|e| fail(&rid, e))
+}
+
 #[derive(Deserialize)]
 struct LiveQuery {
     organization_id: Option<String>,
@@ -776,6 +847,11 @@ pub fn router(service: Service, instance: InstanceConfig) -> Router {
         .route("/v1/me", get(me))
         .route("/v1/accounts", post(connect_account))
         .route("/v1/accounts/{account_id}", delete(disconnect_account))
+        .route(
+            "/v1/accounts/{account_id}/oauth/authorize",
+            post(authorize_account_oauth),
+        )
+        .route("/v1/accounts/oauth/callback", get(account_oauth_callback))
         .route("/v1/accounts/{account_id}/snapshot", get(snapshot))
         .route("/v1/accounts/{account_id}/changes", get(changes))
         .route("/v1/actions", post(create_action))

@@ -733,6 +733,47 @@ pub struct AccountDisconnected {
     pub webhook_endpoints_changed: i64,
 }
 
+/// `AccountOAuthAuthorizeRequest` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AccountOAuthAuthorizeRequest {
+    /// The client's exact registered redirect URI the callback returns to (loopback any port).
+    pub redirect_uri: String,
+    /// The client's own opaque state, returned unchanged with the result.
+    pub state: String,
+}
+
+/// connect = first authorization; reconnect = the grant died, sign in the same mailbox again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum OAuthPurpose {
+    /// `connect`
+    #[serde(rename = "connect")]
+    Connect,
+    /// `reconnect`
+    #[serde(rename = "reconnect")]
+    Reconnect,
+}
+
+impl OAuthPurpose {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            OAuthPurpose::Connect => "connect",
+            OAuthPurpose::Reconnect => "reconnect",
+        }
+    }
+}
+
+/// `AccountOAuthAuthorization` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AccountOAuthAuthorization {
+    /// The provider's authorization URL; open it in the system browser.
+    pub authorization_url: String,
+    /// `purpose`
+    pub purpose: OAuthPurpose,
+    /// Seconds the authorization stays usable.
+    pub expires_in: i64,
+}
+
 /// authorization_code redeems a one-time code; refresh_token rotates a refresh token.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum TokenGrantType {
@@ -1098,6 +1139,20 @@ pub const OPERATIONS: &[OperationSpec] = &[
         public: false,
     },
     OperationSpec {
+        id: "authorizeAccountOAuth",
+        method: "POST",
+        path: "/v1/accounts/{account_id}/oauth/authorize",
+        scope: "accounts:write",
+        public: false,
+    },
+    OperationSpec {
+        id: "accountOAuthCallback",
+        method: "GET",
+        path: "/v1/accounts/oauth/callback",
+        scope: "public",
+        public: true,
+    },
+    OperationSpec {
         id: "authorizeSignIn",
         method: "GET",
         path: "/v1/auth/authorize",
@@ -1374,6 +1429,81 @@ pub fn get_operation_request(
 /// Decodes the response of [`get_operation_request`].
 pub fn get_operation_decode(response: &Response<'_>) -> Result<Operation, ClientError> {
     decode(response)
+}
+
+/// Start a mailbox OAuth connect or reconnect; returns the provider's authorization URL. `POST /v1/accounts/{account_id}/oauth/authorize` · scope `accounts:write`.
+pub fn authorize_account_o_auth_request(
+    account_id: &str,
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+    body: &AccountOAuthAuthorizeRequest,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "POST",
+        path: format!(
+            "/v1/accounts/{}/oauth/authorize",
+            encode_component(account_id)
+        ),
+        headers: hdrs,
+        body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`authorize_account_o_auth_request`].
+pub fn authorize_account_o_auth_decode(
+    response: &Response<'_>,
+) -> Result<AccountOAuthAuthorization, ClientError> {
+    decode(response)
+}
+
+/// Mail provider's OAuth redirect back to the backend. `GET /v1/accounts/oauth/callback` · scope `public`.
+pub fn account_o_auth_callback_request(
+    state: &str,
+    code: Option<&str>,
+    iss: Option<&str>,
+    error: Option<&str>,
+    error_description: Option<&str>,
+    request_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    let mut q: Vec<(&'static str, String)> = vec![("state", state.to_string())];
+    if let Some(v) = code {
+        q.push(("code", v.to_string()));
+    }
+    if let Some(v) = iss {
+        q.push(("iss", v.to_string()));
+    }
+    if let Some(v) = error {
+        q.push(("error", v.to_string()));
+    }
+    if let Some(v) = error_description {
+        q.push(("error_description", v.to_string()));
+    }
+    Request {
+        method: "GET",
+        path: format!("/v1/accounts/oauth/callback{}", query_string(&q)),
+        headers: hdrs,
+        body: None,
+        authenticated: false,
+    }
+}
+
+/// Decodes the response of [`account_o_auth_callback_request`].
+pub fn account_o_auth_callback_decode(response: &Response<'_>) -> Result<String, ClientError> {
+    decode_redirect(response)
 }
 
 /// Start a product sign-in (opened in the system browser). `GET /v1/auth/authorize` · scope `public`.
