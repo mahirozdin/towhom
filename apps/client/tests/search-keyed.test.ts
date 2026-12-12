@@ -18,7 +18,7 @@ import { LocalStore } from '../src/store/localStore';
 import type { LocalProfile } from '../src/store/profile';
 import type { SearchQuery } from '../src/store/search';
 import type { SqlDb } from '../src/store/sql';
-import { account, folder, memDb, message, type MemDb } from './store-support';
+import { account, folder, memDb, message, wrapDb, type MemDb } from './store-support';
 
 const P: LocalProfile = { instanceId: 'https://mail.example.org', organizationId: 'org-1' };
 
@@ -191,6 +191,32 @@ describe('newest-first search through time-keyed IDs (P11.11)', { timeout: 60_00
     expect(base.selectArrays('PRAGMA foreign_key_check')).toEqual([]);
     expect(await ids(again, { text: 'invoice', limit: 3 })).toEqual(expected(now, (r) => has('invoice')(r) || r.id === 'm010', 3));
     expect(await ids(again, { text: 'quarterly' })).toEqual({ ids: ['m010'], truncated: false });
+    await again.close();
+    base.close();
+  });
+
+  it('re-keys a stale row sitting at ID 0 while another stale row takes ID 0, and the store still opens (P11 review r1)', async () => {
+    // An epoch-dated message is the first of its second, so it gets ID 0. Sync later moves it to 2026 and moves another
+    // message to the epoch; with enough stale rows the next open re-keys and hands ID 0 to that other message.
+    const base = await memDb();
+    const db = wrapDb(base, { close: () => undefined });
+    const rows = corpus();
+    const m1 = rows.find((r) => r.id === 'm001') as Row;
+    const epoch = { id: 'e000', at: '1970-01-01T00:00:00Z', account: 'acc-a', folder: 'acc-a-in', seen: false, text: 'invoice epoch' };
+    const store = await storeWith([...rows, epoch], db);
+    expect(db.selectValue("SELECT id FROM messages WHERE message_id = 'e000'")).toBe(0);
+    await store.upsertMessages('acc-a', [message('e000', '2026-12-03T00:00:00Z', ['acc-a-in'], { revision: 2 })]);
+    await store.upsertMessages(m1.account, [message('m001', '1970-01-01T00:00:00Z', [m1.folder], { revision: 2 })]);
+    db.exec("UPDATE messages SET key_stale = 1 WHERE message_id IN (SELECT message_id FROM messages ORDER BY message_id LIMIT 80)");
+    await store.close();
+    const again = await LocalStore.open({ db, profile: P, keyStore: (store as unknown as { keyStore: MemoryKeyStore }).keyStore });
+    expect(db.selectValue('SELECT count(*) FROM messages WHERE key_stale = 1')).toBe(0);
+    expect(db.selectArrays('PRAGMA foreign_key_check')).toEqual([]);
+    expect(db.selectValue("SELECT id FROM messages WHERE message_id = 'm001'")).toBe(0);
+    expect(db.selectValue("SELECT count(*) FROM messages WHERE id / 1048576 IS NOT CAST(strftime('%s', received_at) AS INTEGER)")).toBe(0);
+    const now = [...rows.map((r) => (r.id === 'm001' ? { ...r, at: '1970-01-01T00:00:00Z' } : r)), { ...epoch, at: '2026-12-03T00:00:00Z' }];
+    for (const limit of [1, 3, 50, 500]) expect(await ids(again, { text: 'invoice', limit })).toEqual(expected(now, has('invoice'), limit));
+    expect(await ids(again, { text: 'notes', limit: 500 })).toEqual(expected(now, has('notes'), 500));
     await again.close();
     base.close();
   });

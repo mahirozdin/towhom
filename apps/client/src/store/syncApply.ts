@@ -160,8 +160,8 @@ const MESSAGE_CHILDREN = [
 /**
  * Inside a transaction (P11 review r1): gives every stale-keyed row whose received_at has a key (timeKey rules) a
  * time-ordered ID, so a cache from before the time keys (migration v8 marks every row stale) or one whose instants
- * drifted leaves the full-sort search path. Child rows follow their message; IDs move through negative values so no
- * old and new ID ever collide. The FTS index is contentless (its rows cannot be moved), so the caller re-derives it:
+ * drifted leaves the full-sort search path. Child rows follow their message; IDs move through negative values (-id - 1,
+ * so a row at ID 0 moves too) so no old and new ID ever collide. The FTS index is contentless (its rows cannot be moved), so the caller re-derives it:
  * this sets `_fts_reindex` when a row moved. Returns the number of rows re-keyed.
  */
 export function rekeyStaleTx(db: SqlDb, reindexKey: string): number {
@@ -183,11 +183,11 @@ export function rekeyStaleTx(db: SqlDb, reindexKey: string): number {
   if (moved > 0) {
     for (const t of ['messages', ...MESSAGE_CHILDREN]) {
       const col = t === 'messages' ? 'id' : 'message';
-      run(db, `UPDATE ${t} SET ${col} = -${col} WHERE ${col} IN (SELECT old FROM temp.rekey)`);
+      run(db, `UPDATE ${t} SET ${col} = -${col} - 1 WHERE ${col} IN (SELECT old FROM temp.rekey)`);
     }
     for (const t of ['messages', ...MESSAGE_CHILDREN]) {
       const col = t === 'messages' ? 'id' : 'message';
-      run(db, `UPDATE ${t} SET ${col} = (SELECT new FROM temp.rekey WHERE old = -${t}.${col})${t === 'messages' ? ', key_stale = 0' : ''}
+      run(db, `UPDATE ${t} SET ${col} = (SELECT new FROM temp.rekey WHERE old = -${t}.${col} - 1)${t === 'messages' ? ', key_stale = 0' : ''}
         WHERE ${col} < 0`);
     }
     run(db, `INSERT INTO settings (k, v) VALUES (?, X'01') ON CONFLICT (k) DO UPDATE SET v = excluded.v`, [reindexKey]);
