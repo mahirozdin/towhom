@@ -82,7 +82,7 @@ impl Recorder {
 const NEWSLETTER_HEADERS: &str = "Authentication-Results: mx.provider.test;\r\n\
 \tdkim=pass header.d=news.example header.b=abc; spf=pass smtp.mailfrom=news.example\r\n\
 DKIM-Signature: v=1; a=rsa-sha256; d=news.example; s=s1;\r\n\
-\th=from:subject:list-unsubscribe:list-unsubscribe-post; bh=x; b=y\r\n\
+\th=from:subject:list-unsubscribe:list-unsubscribe-post; bh=x; b=abcdef\r\n\
 List-Unsubscribe: <mailto:u@news.example>, <https://news.example/u?t=1>\r\n\
 List-Unsubscribe-Post: List-Unsubscribe=One-Click\r\n";
 

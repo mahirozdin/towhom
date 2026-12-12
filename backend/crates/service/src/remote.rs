@@ -15,8 +15,9 @@
 //!   `404`), the quota and a dedicated per-user and per-account unsubscribe limit. Never for a message in a junk
 //!   folder or flagged `phishing_suspected`. The headers are re-read from the provider ([`header_fields`]) and
 //!   [`one_click_target`] decides: exactly one `List-Unsubscribe` whose first HTTPS URI is a safe target, exactly
-//!   one `List-Unsubscribe-Post: List-Unsubscribe=One-Click`, and a `DKIM-Signature` covering both whose domain the
-//!   provider's trusted `Authentication-Results` reports as `dkim=pass`. "Trusted" is the topmost
+//!   one `List-Unsubscribe-Post: List-Unsubscribe=One-Click`, and a `DKIM-Signature` covering both that the
+//!   provider's trusted `Authentication-Results` reports as `dkim=pass` — that signature itself: the result's
+//!   `header.b` prefix names it, or without `header.b` it is the only signature of the result's domain. "Trusted" is the topmost
 //!   `Authentication-Results` field (RFC 8601 §5: the receiving MTA adds it on top and removes copies claiming its
 //!   own authserv-id) and only when its authserv-id is one the deployment configured
 //!   ([`RemoteConfig::trusted_authserv_ids`]); with none configured nothing qualifies (fail closed). Then the
@@ -354,9 +355,16 @@ fn domain_of(value: &str) -> String {
     v.trim_end_matches('.').to_ascii_lowercase()
 }
 
-/// Domains the topmost `Authentication-Results` (from a trusted authserv-id) reports as `dkim=pass`
-/// (`header.d`, or the domain of `header.i`).
-fn trusted_dkim_pass(fields: &[HeaderField], trusted: &[String]) -> Vec<String> {
+/// One `dkim=pass` result of the trusted `Authentication-Results`: the signing domain and, when reported, the
+/// RFC 6008 `header.b` prefix of the signature that passed.
+struct DkimPass {
+    domain: String,
+    b_prefix: Option<String>,
+}
+
+/// The `dkim=pass` results of the topmost `Authentication-Results` from a trusted authserv-id (`header.d`, or the
+/// domain of `header.i`; plus `header.b`).
+fn trusted_dkim_pass(fields: &[HeaderField], trusted: &[String]) -> Vec<DkimPass> {
     let Some(top) = fields.iter().find(|f| f.is("authentication-results")) else {
         return Vec::new();
     };
@@ -383,23 +391,43 @@ fn trusted_dkim_pass(fields: &[HeaderField], trusted: &[String]) -> Vec<String> 
         if !name.eq_ignore_ascii_case("dkim") || !result.eq_ignore_ascii_case("pass") {
             continue;
         }
+        let mut domain = None;
+        let mut b_prefix = None;
         for prop in tokens {
-            if let Some((key, val)) = prop.split_once('=')
-                && (key.eq_ignore_ascii_case("header.d") || key.eq_ignore_ascii_case("header.i"))
+            let Some((key, val)) = prop.split_once('=') else {
+                continue;
+            };
+            if key.eq_ignore_ascii_case("header.d")
+                || (key.eq_ignore_ascii_case("header.i") && domain.is_none())
             {
                 let d = domain_of(val);
                 if !d.is_empty() {
-                    out.push(d);
+                    domain = Some(d);
+                }
+            } else if key.eq_ignore_ascii_case("header.b") {
+                let b = val.trim().trim_matches('"');
+                if !b.is_empty() {
+                    b_prefix = Some(b.to_owned());
                 }
             }
+        }
+        if let Some(domain) = domain {
+            out.push(DkimPass { domain, b_prefix });
         }
     }
     out
 }
 
-/// The `d=` domain of a `DKIM-Signature` whose `h=` covers both list headers.
-fn covering_signature_domain(sig: &HeaderField) -> Option<String> {
+/// A `DKIM-Signature`'s `d=` domain, `b=` value (whitespace removed) and whether its `h=` covers both list headers.
+struct Signature {
+    domain: String,
+    b: String,
+    covers: bool,
+}
+
+fn signature(sig: &HeaderField) -> Option<Signature> {
     let mut domain = None;
+    let mut b = String::new();
     let mut covers = false;
     for tag in sig.value.split(';') {
         let Some((k, v)) = tag.split_once('=') else {
@@ -408,6 +436,7 @@ fn covering_signature_domain(sig: &HeaderField) -> Option<String> {
         let v: String = v.chars().filter(|c| !c.is_whitespace()).collect();
         match k.trim().to_ascii_lowercase().as_str() {
             "d" => domain = Some(domain_of(&v)),
+            "b" => b = v,
             "h" => {
                 let signed: Vec<String> = v.split(':').map(str::to_ascii_lowercase).collect();
                 covers = signed.iter().any(|h| h == "list-unsubscribe")
@@ -416,13 +445,16 @@ fn covering_signature_domain(sig: &HeaderField) -> Option<String> {
             _ => {}
         }
     }
-    domain.filter(|d| covers && !d.is_empty())
+    domain
+        .filter(|d| !d.is_empty())
+        .map(|domain| Signature { domain, b, covers })
 }
 
 /// The RFC 8058 one-click target of a message, or `None` when it does not qualify: exactly one `List-Unsubscribe`
 /// whose first HTTPS URI in angle brackets is safe, exactly one `List-Unsubscribe-Post` equal to
-/// `List-Unsubscribe=One-Click`, and a `DKIM-Signature` covering both whose `d=` domain the topmost, trusted
-/// `Authentication-Results` reports as `dkim=pass` (`trusted` holds lower-case authserv-ids).
+/// `List-Unsubscribe=One-Click`, and a `DKIM-Signature` covering both that the topmost, trusted
+/// `Authentication-Results` reports as `dkim=pass` (its `d=` domain, and its `b=` named by `header.b` or the only
+/// signature of that domain; `trusted` holds lower-case authserv-ids).
 pub fn one_click_target(fields: &[HeaderField], trusted: &[String]) -> Option<url::Url> {
     let list: Vec<&HeaderField> = fields.iter().filter(|f| f.is("list-unsubscribe")).collect();
     let post: Vec<&HeaderField> = fields
@@ -447,11 +479,23 @@ pub fn one_click_target(fields: &[HeaderField], trusted: &[String]) -> Option<ur
         })?;
     let target = safe_https(first_https)?;
     let passed = trusted_dkim_pass(fields, trusted);
-    let covered = fields
+    let signatures: Vec<Signature> = fields
         .iter()
         .filter(|f| f.is("dkim-signature"))
-        .filter_map(covering_signature_domain)
-        .any(|d| passed.contains(&d));
+        .filter_map(signature)
+        .collect();
+    // A pass belongs to one signature: the one its `header.b` prefix names, or, without `header.b`, the only
+    // signature of its domain. A covering signature never borrows the pass of another one.
+    let verified = |sig: &Signature| {
+        passed.iter().any(|p| {
+            p.domain == sig.domain
+                && match &p.b_prefix {
+                    Some(prefix) => !sig.b.is_empty() && sig.b.starts_with(prefix.as_str()),
+                    None => signatures.iter().filter(|s| s.domain == sig.domain).count() == 1,
+                }
+        })
+    };
+    let covered = signatures.iter().any(|sig| sig.covers && verified(sig));
     covered.then_some(target)
 }
 
@@ -701,7 +745,7 @@ mod tests {
     }
 
     const GOOD: &str = "Authentication-Results: mx.provider.test;\r\n\
-\tdkim=pass (2048-bit key) header.d=news.example header.i=@news.example header.b=abc;\r\n\
+\tdkim=pass (2048-bit key) header.d=news.example header.i=@news.example header.b=xyz;\r\n\
 \tspf=pass smtp.mailfrom=news.example\r\n\
 DKIM-Signature: v=1; a=rsa-sha256; d=news.example; s=s1;\r\n\
 \th=from:subject:list-unsubscribe:\r\n\
@@ -761,6 +805,48 @@ Authentication-Results: mx.provider.test;\r\n\tdkim=pass",
             1,
         );
         assert!(one_click_target(&fields(&comment_only), &trusted()).is_none());
+    }
+
+    /// Two signatures from the same domain: `s1` covers ordinary headers only, `s2` covers both list headers.
+    const TWO_SIGS: &str = "Authentication-Results: mx.provider.test;\r\n\
+\tdkim=pass header.d=news.example header.b=AAAAaaaa1111;\r\n\
+\tdkim=fail header.d=news.example header.b=BBBBbbbb2222\r\n\
+DKIM-Signature: v=1; a=rsa-sha256; d=news.example; s=s1; h=from:subject;\r\n\
+\t b=AAAAaaaa1111zzzz\r\n\
+DKIM-Signature: v=1; a=rsa-sha256; d=news.example; s=s2;\r\n\
+\th=from:list-unsubscribe:list-unsubscribe-post; b=BBBBbbbb2222zzzz\r\n\
+List-Unsubscribe: <https://news.example/u?t=1>\r\n\
+List-Unsubscribe-Post: List-Unsubscribe=One-Click\r\n\
+Subject: Hi\r\n\r\nbody\r\n";
+
+    #[test]
+    fn a_covering_signature_never_borrows_another_signatures_pass() {
+        // P8 review r1: the pass belongs to `s1` (header.b), the covering `s2` failed.
+        assert!(one_click_target(&fields(TWO_SIGS), &trusted()).is_none());
+        // Without header.b the pass cannot be tied to one of two same-domain signatures.
+        let ambiguous = TWO_SIGS.replacen(" header.b=AAAAaaaa1111", "", 1).replacen(
+            "\tdkim=fail header.d=news.example header.b=BBBBbbbb2222",
+            "\tspf=pass",
+            1,
+        );
+        assert!(one_click_target(&fields(&ambiguous), &trusted()).is_none());
+        // When the pass names the covering signature, it qualifies.
+        let covering = TWO_SIGS
+            .replacen(
+                "dkim=pass header.d=news.example header.b=AAAAaaaa1111",
+                "dkim=pass header.d=news.example header.b=BBBBbbbb2222",
+                1,
+            )
+            .replacen(
+                "dkim=fail header.d=news.example header.b=BBBBbbbb2222",
+                "dkim=fail header.d=news.example header.b=AAAAaaaa1111",
+                1,
+            );
+        let t = one_click_target(&fields(&covering), &trusted()).expect("qualifies");
+        assert_eq!(t.as_str(), "https://news.example/u?t=1");
+        // A header.b that matches no signature never qualifies.
+        let other = GOOD.replacen("header.b=xyz", "header.b=nomatch", 1);
+        assert!(one_click_target(&fields(&other), &trusted()).is_none());
     }
 
     #[test]
