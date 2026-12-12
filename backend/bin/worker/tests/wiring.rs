@@ -1,0 +1,951 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! P8.14 acceptance: the sync worker wiring against PostgreSQL (blueprint §8.1–§8.5, ADR-0007, I-06, I-07, I-09;
+//! `.claude/rules/sync-send.md`, `.claude/rules/credentials.md`).
+//!
+//! Expected behaviour comes from docs/architecture/sync.md ("Sync worker wiring") and the sync/send rule:
+//!
+//! * a claimed account gets its folder map from the provider's mailboxes, then provider mail lands in `messages`
+//!   with one `message.created` event each; a later notice brings flag changes and expunges;
+//! * a `mail.action` job (desired state recorded by `POST /v1/actions`) is applied at the provider and its operation
+//!   becomes `applied`; an account-level refusal (`rate_limited` + `Retry-After`) leaves the operation `pending`
+//!   and retries the job no earlier than the provider asked; a message that no longer exists fails the operation
+//!   (`not_found`) without touching the rest;
+//! * a refused provider cursor re-snapshots the account and converges to the provider's state;
+//! * a worker whose account lease was taken over writes nothing more and cannot claim the account's jobs; the new
+//!   holder runs them;
+//! * a scheduled send whose provider draft vanished (edited by another client) is paused (`draft_changed`) and the
+//!   user's clients get an `operation.updated` change; a revoked credential cancels scheduled sends
+//!   (`credentials_revoked`);
+//! * a backfill job steps through stored metadata, keeps its state only field-encrypted in the job record (no
+//!   content, I-06) and completes;
+//! * the process loop claims, syncs, and releases the lease on shutdown.
+//!
+//! Needs PostgreSQL: `TOWHOM_TEST_DATABASE_URL`, else a throwaway `postgres:18.6` container through Docker.
+
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use domain::capability::Capabilities;
+use domain::command::SendState;
+use domain::error::ProviderErrorKind;
+use domain::id::{
+    DraftId, FolderId, MailboxAccountId, MembershipId, OperationId, OrganizationId, Uuid,
+};
+use domain::mail::{MessageFlags, Timestamp};
+use domain::provider::{JmapKey, OpaqueId, ProviderKey};
+use provider_core::fake::{FakeAccount, FakeProvider, Op, ScriptedFailure};
+use provider_core::{
+    AccountRef, ChangePage, CommandOutcome, DraftMessage, FetchFields, MessagePayload,
+    OpaqueCursor, ProviderAdapter, ProviderCommand, ProviderDraftRef, ProviderError, ProviderQuery,
+    ProviderRef, RemoteMessage, SearchPage, SnapshotPage, SubmissionOutcome, ThreadHeaders,
+};
+use provider_sync::BodySink;
+use provider_sync::backfill::{BackfillPlan, BackfillState, BackfillStatus, Position};
+use provider_sync::folders::{FolderMap, FolderRole, RemoteFolder};
+use provider_sync::pg::PgSendStore;
+use provider_sync::send::{SendConfig, SendEngine, SendRequest, SendStore};
+use sqlx::postgres::{PgPool, PgPoolOptions};
+use sqlx::{AssertSqlSafe, Executor, Row};
+use storage::APP_ROLE;
+use storage::harness::{self, TestServer};
+use storage::jobs::{self, Lane, NewJob};
+use tokio::sync::{Notify, watch};
+use worker::WorkerError;
+use worker::account::{AccountConfig, AccountWorker, Clock};
+use worker::actions::ActionResult;
+use worker::connector::{ConnectError, Connector, MailboxAdapter};
+use worker::jobs::{decode_backfill, encode_backfill, enqueue_backfill};
+use worker::keys::FieldRoots;
+use worker::process::{Ended, Worker, WorkerConfig};
+
+const ORG_A: &str = "01900000-0000-7000-8000-0000000000a0";
+const ACCT_A: &str = "01900000-0000-7000-8000-0000000000a1";
+const MEMBER_A: &str = "01900000-0000-7000-8000-0000000000a3";
+/// 2026-12-09T08:00:00Z.
+const T0: i64 = 1_796_803_200_000;
+const ROOT: &[u8] = b"p8.14-test-field-root-secret-0123456789abcdef";
+const CANARY: &str = "CANARY-WORKER-9d2e";
+
+fn org() -> OrganizationId {
+    ORG_A.parse().unwrap()
+}
+fn acct() -> MailboxAccountId {
+    ACCT_A.parse().unwrap()
+}
+fn account() -> AccountRef {
+    AccountRef::new(org(), acct())
+}
+fn roots() -> FieldRoots {
+    FieldRoots::new(vec![(1, ROOT.to_vec())], 1).expect("roots")
+}
+fn uuid(n: u64) -> Uuid {
+    format!("01900000-0000-7000-8000-{n:012x}").parse().unwrap()
+}
+
+fn key(n: u32) -> ProviderKey {
+    ProviderKey::Jmap(JmapKey {
+        account: acct(),
+        email_id: OpaqueId::new(format!("e{n}")).unwrap(),
+    })
+}
+
+fn remote(id: &str, name: &str, role: FolderRole) -> RemoteFolder {
+    RemoteFolder {
+        provider_id: OpaqueId::new(id).unwrap(),
+        name: name.to_owned(),
+        role: Some(role),
+        uidvalidity: None,
+    }
+}
+
+// ---------------------------------------------------------------- test adapter and connector
+
+/// The fake provider behind the worker's ports: the fake account is registered with the folder ids the worker's
+/// folder map assigned (as a real adapter maps provider mailbox ids to ToWhom folder ids).
+struct TestAdapter {
+    fake: Arc<FakeProvider>,
+    folders: Vec<RemoteFolder>,
+    map: Arc<Mutex<Option<FolderMap>>>,
+    notice: Arc<Notify>,
+}
+
+impl ProviderAdapter for TestAdapter {
+    fn capabilities(
+        &self,
+        a: &AccountRef,
+    ) -> impl Future<Output = provider_core::Result<Capabilities>> + Send {
+        self.fake.capabilities(a)
+    }
+    fn bootstrap(
+        &self,
+        a: &AccountRef,
+        p: Option<OpaqueCursor>,
+    ) -> impl Future<Output = provider_core::Result<SnapshotPage>> + Send {
+        self.fake.bootstrap(a, p)
+    }
+    fn changes(
+        &self,
+        a: &AccountRef,
+        c: OpaqueCursor,
+    ) -> impl Future<Output = provider_core::Result<ChangePage>> + Send {
+        self.fake.changes(a, c)
+    }
+    fn fetch_message(
+        &self,
+        m: &ProviderRef,
+        f: FetchFields,
+    ) -> impl Future<Output = provider_core::Result<MessagePayload>> + Send {
+        self.fake.fetch_message(m, f)
+    }
+    fn search(
+        &self,
+        a: &AccountRef,
+        q: ProviderQuery,
+    ) -> impl Future<Output = provider_core::Result<SearchPage>> + Send {
+        self.fake.search(a, q)
+    }
+    fn apply(
+        &self,
+        c: &ProviderCommand,
+    ) -> impl Future<Output = provider_core::Result<CommandOutcome>> + Send {
+        self.fake.apply(c)
+    }
+    fn save_draft(
+        &self,
+        a: &AccountRef,
+        d: &DraftMessage,
+        r: Option<&ProviderKey>,
+    ) -> impl Future<Output = provider_core::Result<ProviderKey>> + Send {
+        self.fake.save_draft(a, d, r)
+    }
+    fn submit(
+        &self,
+        d: &ProviderDraftRef,
+        k: OperationId,
+    ) -> impl Future<Output = provider_core::Result<SubmissionOutcome>> + Send {
+        self.fake.submit(d, k)
+    }
+}
+
+impl MailboxAdapter for TestAdapter {
+    async fn list_folders(&self, _: &AccountRef) -> Result<Vec<RemoteFolder>, ProviderError> {
+        Ok(self.folders.clone())
+    }
+
+    fn use_folder_map(&self, map: &FolderMap) {
+        let mut held = self.map.lock().unwrap();
+        if held.is_none() {
+            let id = |p: &str| map.get(p).expect("mapped folder");
+            self.fake.add_account(
+                FakeAccount::new(
+                    org(),
+                    acct(),
+                    Capabilities {
+                        drafts: true,
+                        ..Capabilities::default()
+                    },
+                    id("inbox"),
+                    id("trash"),
+                )
+                .with_drafts(id("drafts")),
+            );
+        }
+        *held = Some(map.clone());
+    }
+
+    async fn wait_for_change(&self, max: Duration) -> bool {
+        tokio::time::timeout(max, self.notice.notified())
+            .await
+            .is_ok()
+    }
+}
+
+#[derive(Clone)]
+struct Env {
+    fake: Arc<FakeProvider>,
+    map: Arc<Mutex<Option<FolderMap>>>,
+    notice: Arc<Notify>,
+}
+
+impl Env {
+    fn new() -> Self {
+        Self {
+            fake: Arc::new(FakeProvider::new(4)),
+            map: Arc::new(Mutex::new(None)),
+            notice: Arc::new(Notify::new()),
+        }
+    }
+    fn adapter(&self) -> TestAdapter {
+        TestAdapter {
+            fake: self.fake.clone(),
+            folders: vec![
+                remote("inbox", "Inbox", FolderRole::Inbox),
+                remote("trash", "Trash", FolderRole::Trash),
+                remote("drafts", "Drafts", FolderRole::Drafts),
+            ],
+            map: self.map.clone(),
+            notice: self.notice.clone(),
+        }
+    }
+    fn folder(&self, p: &str) -> FolderId {
+        self.map.lock().unwrap().as_ref().unwrap().get(p).unwrap()
+    }
+    fn msg(&self, n: u32) -> RemoteMessage {
+        RemoteMessage {
+            key: key(n),
+            thread: Some(OpaqueId::new(format!("t{n}")).unwrap()),
+            locations: vec![self.folder("inbox")],
+            flags: MessageFlags::default(),
+            received_at: Timestamp(T0 - 3_600_000 * i64::from(n)),
+            size: 500 + u64::from(n),
+            headers: ThreadHeaders::default(),
+        }
+    }
+    fn deliver(&self, n: u32) {
+        self.fake.deliver(
+            &account(),
+            self.msg(n),
+            format!("Subject: s{n}\r\n\r\n{CANARY} {n} İşçi 日本\r\n").into_bytes(),
+        );
+    }
+}
+
+struct TestConnector {
+    env: Env,
+    revoked: AtomicBool,
+}
+
+impl Connector for TestConnector {
+    type Adapter = TestAdapter;
+    async fn connect(&self, _: &AccountRef) -> Result<TestAdapter, ConnectError> {
+        if self.revoked.load(Ordering::SeqCst) {
+            Err(ConnectError::Revoked)
+        } else {
+            Ok(self.env.adapter())
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+struct CountingBodies(Arc<AtomicU64>);
+
+impl BodySink for CountingBodies {
+    fn accept(&self, _: &ProviderRef, _: MessagePayload) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+// ---------------------------------------------------------------- database
+
+async fn setup(db: &PgPool) {
+    storage::migrate(db).await.expect("migrate");
+    let sql = format!(
+        "INSERT INTO organizations (id, kind, name, data_region) VALUES ('{ORG_A}', 'company', 'Org', 'eu');
+         INSERT INTO users (id, identity_issuer, identity_subject, locale)
+         VALUES ('01900000-0000-7000-8000-000000000001', 'https://id.example.test', 'u1', 'en');
+         INSERT INTO memberships (id, organization_id, user_id, role, status)
+         VALUES ('{MEMBER_A}', '{ORG_A}', '01900000-0000-7000-8000-000000000001', 'owner', 'active');
+         INSERT INTO mailbox_accounts (id, organization_id, kind, provider_preset, protocol,
+             external_identity_hash, identity_key_version, email_enc, connection_state)
+         VALUES ('{ACCT_A}', '{ORG_A}', 'personal', 'fastmail', 'jmap', decode(lpad(to_hex(1), 64, '0'), 'hex'), 1,
+                 decode('01' || repeat('ab', 48), 'hex'), 'connected');"
+    );
+    db.execute(AssertSqlSafe(sql)).await.expect("fixture");
+}
+
+async fn app_pool(db: &PgPool) -> PgPool {
+    let login = harness::login_pool(db, APP_ROLE).await.expect("app login");
+    let pool = PgPoolOptions::new()
+        .max_connections(8)
+        .after_connect(|conn, _| {
+            Box::pin(async move {
+                conn.execute(AssertSqlSafe(format!("SET ROLE {APP_ROLE}")))
+                    .await
+                    .map(|_| ())
+            })
+        })
+        .connect_with(login.connect_options().as_ref().clone())
+        .await
+        .expect("app pool");
+    login.close().await;
+    pool
+}
+
+fn clock(at: &Arc<AtomicI64>) -> Clock {
+    let at = at.clone();
+    Arc::new(move || at.load(Ordering::SeqCst))
+}
+
+fn config() -> AccountConfig {
+    AccountConfig {
+        send: SendConfig {
+            undo_window_ms: 10_000,
+            max_attempts: 3,
+            retry_base_ms: 1_000,
+            retry_max_ms: 8_000,
+        },
+        backfill_steps: 1,
+        ..AccountConfig::default()
+    }
+}
+
+async fn claim(pool: &PgPool, owner: &str, now: i64) -> connection_manager::lease::AccountLease {
+    let m = connection_manager::lease::LeaseManager::new(pool.clone(), owner).unwrap();
+    m.claim(10, 600_000, now)
+        .await
+        .unwrap()
+        .pop()
+        .expect("lease")
+}
+
+fn account_worker(
+    pool: &PgPool,
+    owner: &str,
+    lease: connection_manager::lease::AccountLease,
+    env: &Env,
+    bodies: CountingBodies,
+    clock: Clock,
+) -> AccountWorker<TestAdapter, CountingBodies> {
+    let r = roots();
+    AccountWorker::new(
+        pool.clone(),
+        owner,
+        lease,
+        env.adapter(),
+        bodies,
+        r.keyring(org()).unwrap(),
+        r.keyring(org()).unwrap(),
+        config(),
+        clock,
+    )
+    .expect("worker")
+}
+
+/// Records a desired-state action and its `mail.action` job the way `POST /v1/actions` does.
+async fn record_action(
+    pool: &PgPool,
+    op: Uuid,
+    action: &str,
+    messages: &[Uuid],
+    value: Option<bool>,
+    now: i64,
+) -> Uuid {
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SELECT set_config('towhom.organization_id', $1, true)")
+        .bind(ORG_A)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let ids: Vec<String> = messages.iter().map(|m| m.to_string()).collect();
+    sqlx::query(
+        "INSERT INTO operation_dedupe (id, organization_id, mailbox_account_id, dedupe_key, payload_digest, action,
+                                       message_ids, desired_value, requested_by_membership_id)
+         VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7::uuid[], $8, $9::uuid)",
+    )
+    .bind(op.to_string())
+    .bind(ORG_A)
+    .bind(ACCT_A)
+    .bind(format!("k-{op}"))
+    .bind(vec![7u8; 32])
+    .bind(action)
+    .bind(&ids)
+    .bind(value)
+    .bind(MEMBER_A)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    let mut job = NewJob::new(org(), "mail.action", Lane::Interactive);
+    job.account = Some(acct());
+    job.ref_id = Some(op);
+    let id = jobs::enqueue(&mut tx, &job, now).await.unwrap().id;
+    tx.commit().await.unwrap();
+    id
+}
+
+async fn message_id(db: &PgPool, n: u32) -> Uuid {
+    let id: String = sqlx::query_scalar("SELECT id::text FROM messages WHERE provider_key = $1")
+        .bind(format!("jmap:e{n}"))
+        .fetch_one(db)
+        .await
+        .unwrap();
+    id.parse().unwrap()
+}
+
+async fn op_state(db: &PgPool, op: Uuid) -> (String, Option<String>) {
+    let r = sqlx::query("SELECT state, result_code FROM operation_dedupe WHERE id = $1::uuid")
+        .bind(op.to_string())
+        .fetch_one(db)
+        .await
+        .unwrap();
+    (r.get(0), r.get(1))
+}
+
+async fn job_row(db: &PgPool, id: Uuid) -> (String, i64) {
+    let r = sqlx::query(
+        "SELECT status, (extract(epoch FROM next_run_at) * 1000)::bigint FROM jobs WHERE id = $1::uuid",
+    )
+    .bind(id.to_string())
+    .fetch_one(db)
+    .await
+    .unwrap();
+    (r.get(0), r.get(1))
+}
+
+async fn live_keys(db: &PgPool) -> Vec<(String, i16)> {
+    sqlx::query(
+        "SELECT provider_key, flags FROM messages
+          WHERE mailbox_account_id = $1::uuid AND deleted_at IS NULL AND provider_key LIKE 'jmap:%' ORDER BY 1",
+    )
+    .bind(ACCT_A)
+    .fetch_all(db)
+    .await
+    .unwrap()
+    .iter()
+    .map(|r| (r.get(0), r.get(1)))
+    .collect()
+}
+
+async fn events(db: &PgPool, kind: &str) -> i64 {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM change_log WHERE mailbox_account_id = $1::uuid AND kind = $2",
+    )
+    .bind(ACCT_A)
+    .bind(kind)
+    .fetch_one(db)
+    .await
+    .unwrap()
+}
+
+// ---------------------------------------------------------------- tests
+
+#[test]
+fn backfill_record_round_trips_and_refuses_garbage() {
+    let plan = BackfillPlan {
+        recent_since: Timestamp(T0 - 86_400_000),
+        history_since: Some(Timestamp(T0 - 10 * 86_400_000)),
+        full_archive: true,
+        batch: 7,
+    };
+    let state = BackfillState {
+        stage: 2,
+        after: Some(Position {
+            received_at: Timestamp(-5),
+            key: "jmap:a:b|c İş".to_owned(),
+        }),
+        stage_done: 3,
+        fetched: 9,
+        skipped: 1,
+        status: BackfillStatus::Paused,
+    };
+    let text = encode_backfill(&plan, &state);
+    assert!(!text.contains("İş"), "key text is hex-encoded: {text}");
+    assert_eq!(decode_backfill(&text), Some((plan, state)));
+    let fresh = BackfillState::start();
+    let p2 = BackfillPlan::new(Timestamp(T0));
+    assert_eq!(
+        decode_backfill(&encode_backfill(&p2, &fresh)),
+        Some((p2, fresh))
+    );
+    for bad in [
+        "",
+        "bf1",
+        "bf2|1|-|0|50|0|-|-|0|0|0|running",
+        "bf1|x|-|0|50|0|-|-|0|0|0|running",
+        "bf1|1|-|2|50|0|-|-|0|0|0|running",
+        "bf1|1|-|0|50|0|-|zz|0|0|0|running",
+        "bf1|1|-|0|50|0|-|-|0|0|0|sleeping",
+    ] {
+        assert_eq!(decode_backfill(bad), None, "{bad}");
+    }
+}
+
+#[tokio::test]
+async fn claimed_account_syncs_folders_delta_actions_and_reconciles() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new();
+    let lease = claim(&pool, "worker-a", T0).await;
+    let mut w = account_worker(
+        &pool,
+        "worker-a",
+        lease,
+        &env,
+        CountingBodies::default(),
+        clock(&now),
+    );
+
+    // Taking the account: folder map from the provider's mailboxes.
+    w.start().await.expect("start");
+    let folders: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM folders WHERE mailbox_account_id = $1::uuid AND deleted_at IS NULL",
+    )
+    .bind(ACCT_A)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(folders, 3);
+
+    // First run: the snapshot of what the provider holds.
+    for n in 1..=6 {
+        env.deliver(n);
+    }
+    assert!(w.hint());
+    let r = w.cycle().await.expect("cycle");
+    assert!(r.delta.expect("delta ran").caught_up);
+    assert_eq!(live_keys(&db).await.len(), 6);
+    assert_eq!(events(&db, "message.created").await, 6);
+
+    // A notice with nothing new: no new event.
+    w.hint();
+    w.cycle().await.unwrap();
+    assert_eq!(events(&db, "message.created").await, 6);
+    // No hint: no delta run at all.
+    assert_eq!(w.cycle().await.unwrap().delta, None);
+
+    // Provider-side change and expunge come in with the next hint.
+    let mut m2 = env.msg(2);
+    m2.flags.flagged = true;
+    env.fake.deliver(&account(), m2, b"x".to_vec());
+    env.fake.vanish(&account(), &key(6));
+    w.hint();
+    w.cycle().await.unwrap();
+    let rows = live_keys(&db).await;
+    assert_eq!(rows.len(), 5);
+    assert!(rows.contains(&("jmap:e2".to_owned(), 2)), "{rows:?}");
+    assert_eq!(events(&db, "message.deleted").await, 1);
+
+    // mail.action: applied at the provider, operation applied, job done; the next delta shows the flag.
+    let m1 = message_id(&db, 1).await;
+    let op1 = uuid(0xa001);
+    let job1 = record_action(&pool, op1, "set_read", &[m1], Some(true), T0).await;
+    let r = w.cycle().await.unwrap();
+    assert_eq!(r.actions, vec![ActionResult::Applied]);
+    assert_eq!(op_state(&db, op1).await, ("applied".to_owned(), None));
+    assert_eq!(job_row(&db, job1).await.0, "done");
+    w.hint();
+    w.cycle().await.unwrap();
+    assert!(live_keys(&db).await.contains(&("jmap:e1".to_owned(), 1)));
+
+    // Rate limited: the operation stays pending and the job waits at least the provider's Retry-After.
+    let m3 = message_id(&db, 3).await;
+    let op2 = uuid(0xa002);
+    env.fake.script(
+        &account(),
+        Op::Apply,
+        ScriptedFailure::new(ProviderErrorKind::RateLimited).retry_after(Duration::from_secs(120)),
+    );
+    let job2 = record_action(&pool, op2, "set_flagged", &[m3], Some(true), T0).await;
+    let r = w.cycle().await.unwrap();
+    assert_eq!(
+        r.actions,
+        vec![ActionResult::Deferred {
+            code: "rate_limited",
+            retry_after_ms: Some(120_000)
+        }]
+    );
+    assert_eq!(op_state(&db, op2).await.0, "pending");
+    let (status, due) = job_row(&db, job2).await;
+    assert_eq!(status, "retry");
+    assert!(due >= T0 + 120_000, "due {due}");
+    // Not due yet: nothing runs. Once due: applied (replaying desired state is safe).
+    assert!(w.cycle().await.unwrap().actions.is_empty());
+    now.store(due, Ordering::SeqCst);
+    assert_eq!(
+        w.cycle().await.unwrap().actions,
+        vec![ActionResult::Applied]
+    );
+    assert_eq!(op_state(&db, op2).await.0, "applied");
+
+    // A message gone locally fails the operation (`not_found`); the other message is still applied.
+    let m4 = message_id(&db, 4).await;
+    let op3 = uuid(0xa003);
+    record_action(&pool, op3, "set_read", &[uuid(0xdead), m4], Some(true), due).await;
+    assert_eq!(
+        w.cycle().await.unwrap().actions,
+        vec![ActionResult::Failed("not_found")]
+    );
+    assert_eq!(
+        op_state(&db, op3).await,
+        ("failed".to_owned(), Some("not_found".to_owned()))
+    );
+    w.hint();
+    w.cycle().await.unwrap();
+    assert!(live_keys(&db).await.contains(&("jmap:e4".to_owned(), 1)));
+
+    // A refused cursor: scoped re-snapshot, converging to the provider (e5 vanished meanwhile).
+    env.fake.vanish(&account(), &key(5));
+    env.fake.invalidate_cursors(&account());
+    w.hint();
+    let r = w.cycle().await.unwrap();
+    assert!(r.delta.unwrap().restarted);
+    let keys: Vec<String> = live_keys(&db).await.into_iter().map(|(k, _)| k).collect();
+    assert_eq!(keys, ["jmap:e1", "jmap:e2", "jmap:e3", "jmap:e4"]);
+
+    // Nothing stored holds content (I-06).
+    let leaked: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM (SELECT row_to_json(t)::text AS j FROM messages t UNION ALL
+                               SELECT row_to_json(t)::text FROM change_log t UNION ALL
+                               SELECT row_to_json(t)::text FROM jobs t UNION ALL
+                               SELECT row_to_json(t)::text FROM sync_states t) x WHERE strpos(j, $1) > 0",
+    )
+    .bind(CANARY)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(leaked, 0);
+}
+
+#[tokio::test]
+async fn a_taken_over_worker_is_fenced_and_never_claims_the_account_jobs() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new();
+    let lease_a = claim(&pool, "worker-a", T0).await;
+    let mut a = account_worker(
+        &pool,
+        "worker-a",
+        lease_a,
+        &env,
+        CountingBodies::default(),
+        clock(&now),
+    );
+    a.start().await.unwrap();
+    env.deliver(1);
+    a.hint();
+    a.cycle().await.unwrap();
+
+    // A's lease expires and B takes the account over.
+    now.store(T0 + 601_000, Ordering::SeqCst);
+    let lease_b = claim(&pool, "worker-b", T0 + 601_000).await;
+    assert!(lease_b.epoch > a.lease().epoch);
+    let m1 = message_id(&db, 1).await;
+    let op = uuid(0xb001);
+    record_action(&pool, op, "set_read", &[m1], Some(true), T0 + 601_000).await;
+    env.deliver(2);
+    a.hint();
+    assert_eq!(a.cycle().await.unwrap_err(), WorkerError::LeaseLost);
+    assert_eq!(a.run_actions().await.unwrap_err(), WorkerError::LeaseLost);
+    assert_eq!(
+        live_keys(&db).await.len(),
+        1,
+        "the fenced worker wrote nothing"
+    );
+    assert_eq!(op_state(&db, op).await.0, "pending");
+
+    let mut b = account_worker(
+        &pool,
+        "worker-b",
+        lease_b,
+        &env,
+        CountingBodies::default(),
+        clock(&now),
+    );
+    b.start().await.unwrap();
+    b.hint();
+    let r = b.cycle().await.unwrap();
+    assert_eq!(r.actions, vec![ActionResult::Applied]);
+    assert_eq!(live_keys(&db).await.len(), 2);
+}
+
+#[tokio::test]
+async fn vanished_scheduled_draft_pauses_and_notifies_and_revocation_cancels() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new();
+    let lease = claim(&pool, "worker-a", T0).await;
+    let mut w = account_worker(
+        &pool,
+        "worker-a",
+        lease.clone(),
+        &env,
+        CountingBodies::default(),
+        clock(&now),
+    );
+    w.start().await.unwrap();
+    w.hint();
+    w.cycle().await.unwrap();
+
+    let store = PgSendStore::new(pool.clone());
+    let adapter = env.adapter();
+    let engine = SendEngine::new(&adapter, &store, config().send);
+    let a = account();
+    let member: MembershipId = MEMBER_A.parse().unwrap();
+    let at = T0 + 3_600_000;
+    let mut scheduled = Vec::new();
+    for n in 1..=2u64 {
+        let draft = DraftId::from_uuid(uuid(0xd000 + n));
+        engine
+            .create_draft(
+                &a,
+                draft,
+                member,
+                &DraftMessage::new(format!("Subject: d{n}\r\n\r\n{CANARY}\r\n").into_bytes()),
+            )
+            .await
+            .unwrap();
+        let req = SendRequest {
+            operation: OperationId::from_uuid(uuid(0xe000 + n)),
+            draft,
+            draft_revision: 1,
+            idempotency_key: format!("s{n}"),
+            digest: [n as u8; 32],
+            requested_by: member,
+        };
+        scheduled.push(
+            engine
+                .schedule_send(&a, &req, Timestamp(at), Timestamp(T0))
+                .await
+                .unwrap(),
+        );
+    }
+    w.hint();
+    w.cycle().await.unwrap();
+
+    // Another client replaced draft 1: its copy vanishes; the delta pauses that send and tells the clients.
+    env.fake.vanish(&a, &scheduled[0].draft_key);
+    w.hint();
+    let r = w.cycle().await.unwrap();
+    assert_eq!(r.paused.len(), 1);
+    assert_eq!(r.paused[0].operation, scheduled[0].operation);
+    assert_eq!(r.paused[0].state, SendState::ProviderDraft);
+    let note = sqlx::query(
+        "SELECT entity_id::text, safe_payload->>'result_code', safe_payload->>'send_state' FROM change_log
+          WHERE kind = 'operation.updated'",
+    )
+    .fetch_all(&db)
+    .await
+    .unwrap();
+    assert_eq!(note.len(), 1);
+    assert_eq!(
+        note[0].get::<String, _>(0),
+        scheduled[0].operation.to_string()
+    );
+    assert_eq!(
+        note[0].get::<Option<String>, _>(1).as_deref(),
+        Some("draft_changed")
+    );
+    assert_eq!(env.fake.sent_count(&a), 0);
+
+    // The credential is revoked: the process cancels the remaining scheduled send and lets go of the account.
+    let connector = TestConnector {
+        env: env.clone(),
+        revoked: AtomicBool::new(true),
+    };
+    let process = Worker::new(
+        pool.clone(),
+        "worker-a",
+        connector,
+        CountingBodies::default(),
+        roots(),
+        WorkerConfig::default(),
+        clock(&now),
+    )
+    .unwrap();
+    let (_tx, rx) = watch::channel(false);
+    assert_eq!(process.drive(lease, rx).await, Ended::Revoked);
+    let s2 = store
+        .send(&a, scheduled[1].operation)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (s2.state, s2.result_code.as_deref()),
+        (SendState::Cancelled, Some("credentials_revoked"))
+    );
+    // The paused send is cancelled as well (a paused scheduled send is cancellable on revoke): one change for the
+    // pause, one per cancelled send.
+    assert_eq!(events(&db, "operation.updated").await, 3);
+    let s1 = store
+        .send(&a, scheduled[0].operation)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(s1.state, SendState::Cancelled);
+    assert_eq!(env.fake.sent_count(&a), 0);
+    let owner: Option<String> = sqlx::query_scalar(
+        "SELECT lease_owner FROM connection_leases WHERE mailbox_account_id = $1::uuid",
+    )
+    .bind(ACCT_A)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(owner, None, "lease released");
+}
+
+#[tokio::test]
+async fn backfill_job_steps_with_sealed_state_and_completes() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new();
+    let lease = claim(&pool, "worker-a", T0).await;
+    let bodies = CountingBodies::default();
+    let mut w = account_worker(&pool, "worker-a", lease, &env, bodies.clone(), clock(&now));
+    w.start().await.unwrap();
+    for n in 1..=5 {
+        env.deliver(n);
+    }
+    w.hint();
+    w.cycle().await.unwrap();
+    let before = bodies.0.load(Ordering::SeqCst);
+
+    let keys = roots().keyring(org()).unwrap();
+    let mut plan = BackfillPlan::new(Timestamp(T0 - 2 * 3_600_000 - 1));
+    plan.batch = 2;
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SELECT set_config('towhom.organization_id', $1, true)")
+        .bind(ORG_A)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let job = enqueue_backfill(&mut tx, &keys, acct(), &plan, T0)
+        .await
+        .unwrap()
+        .id;
+    tx.commit().await.unwrap();
+
+    // One step per cycle: two recent messages, state kept sealed in the job record, job back in the queue.
+    assert_eq!(w.cycle().await.unwrap().backfilled, 2);
+    assert_eq!(job_row(&db, job).await.0, "ready");
+    let sealed: Vec<u8> =
+        sqlx::query_scalar("SELECT cursor_hint_enc FROM jobs WHERE id = $1::uuid")
+            .bind(job.to_string())
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert!(
+        !String::from_utf8_lossy(&sealed).contains("bf1"),
+        "state is encrypted"
+    );
+    let mut total = 2;
+    for _ in 0..10 {
+        total += w.cycle().await.unwrap().backfilled;
+        if job_row(&db, job).await.0 == "done" {
+            break;
+        }
+    }
+    assert_eq!(job_row(&db, job).await.0, "done");
+    // Recent stage: e1 and e2 (newer than the window start); the flagged stage holds nothing.
+    assert_eq!(total, 2);
+    assert_eq!(bodies.0.load(Ordering::SeqCst) - before, 2);
+}
+
+#[tokio::test]
+async fn process_claims_syncs_and_releases_on_shutdown() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let env = Env::new();
+    let connector = TestConnector {
+        env: env.clone(),
+        revoked: AtomicBool::new(false),
+    };
+    let wall: Clock = Arc::new(storage::jobs::now_ms);
+    let config = WorkerConfig {
+        claim_every: Duration::from_millis(50),
+        poll: Duration::from_millis(100),
+        ..WorkerConfig::default()
+    };
+    let process = Arc::new(
+        Worker::new(
+            pool.clone(),
+            "worker-p",
+            connector,
+            CountingBodies::default(),
+            roots(),
+            config,
+            wall,
+        )
+        .unwrap(),
+    );
+    let (tx, rx) = watch::channel(false);
+    let p = process.clone();
+    let run = tokio::spawn(async move { p.run(rx).await });
+
+    // Wait for the folder map, then deliver; the poll brings the mail in.
+    for _ in 0..100 {
+        if env.map.lock().unwrap().is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    env.deliver(1);
+    env.deliver(2);
+    env.notice.notify_one();
+    let mut synced = 0;
+    for _ in 0..100 {
+        synced = live_keys(&db).await.len();
+        if synced == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(synced, 2);
+    tx.send(true).unwrap();
+    tokio::time::timeout(Duration::from_secs(10), run)
+        .await
+        .expect("stops")
+        .unwrap()
+        .unwrap();
+    let owner: Option<String> = sqlx::query_scalar(
+        "SELECT lease_owner FROM connection_leases WHERE mailbox_account_id = $1::uuid",
+    )
+    .bind(ACCT_A)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(owner, None, "lease released on shutdown");
+}

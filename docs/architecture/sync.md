@@ -1,6 +1,6 @@
 # Sync and message operations
 
-> Last updated: 2026-12-09 — P11.08
+> Last updated: 2026-12-12 — P8.14
 > Source: blueprint §8.1–§8.6 · Owner of: the two sync planes, initial and delta sync, jobs/idempotency, offline commands and conflicts, sending/scheduled send/snooze, local cache/search/threading/attachments
 
 Related decisions: [ADR-0006 canonical IDs, threading, draft and sync protocol](../adr/0006-canonical-ids-threading-sync-protocol.md) ·
@@ -77,9 +77,30 @@ All in [`provider-sync`](../../backend/crates/provider-sync/src/lib.rs).
 - **Per-mailbox batch** ([`batch.rs`](../../backend/crates/provider-sync/src/batch.rs), blueprint §3.4): `split_per_mailbox` chunks within the provider limit, keeping per-account order; `run_batch` reports one outcome per item — `rate_limited` / `transient` / `unauthorized` defer the rest of that account (with `Retry-After`), item errors fail that item only.
 - **Tests:** `backend/crates/provider-sync/tests/pg_store.rs` (PostgreSQL: folder map, initial + delta + idempotent re-run, encrypted checkpoint, no body, conflict, reconciliation keeps pending actions, tenant isolation, backfill, lease takeover fences the old worker) and `tests/delta_backfill_batch.rs` (hints, policy, budget, reconcile/resync convergence, backfill order/pause/failures, batch partial success, key text).
 
-#### Sync worker wiring (TODO P8.14)
+#### Sync worker wiring (P8.14)
 
-- Scope (moved from TODO.md): `bin/worker` runs the P8.07 pieces per claimed lease: IMAP/JMAP adapters behind `ProviderAdapter` with the folder map from `PgSyncStore::sync_folders`, IDLE/EventSource/poll hints through `HintGate`, `sync_until_caught_up` in the interactive lane, `ReconcilePolicy` on schedule/reconnect, backfill steps in the backfill lane with `BackfillState` kept in the job record, `run_batch` for `mail.action` jobs; field keys from the secret store; send hooks: `submit_due`/`recover`, `pause_changed_drafts` with vanished draft keys (notify the user), `cancel_scheduled` on revocation/disconnect (P8.10).
+The [`worker`](../../backend/bin/worker/src/lib.rs) library runs the P8.07 pieces per claimed account lease.
+
+- **Process** ([`process.rs`](../../backend/bin/worker/src/process.rs)): `Worker::run` claims free or expired account leases every tick (`LeaseManager::claim`) and runs one task per account: connect → `start` → cycles, each followed by a lease renewal and a wait for a provider notice or the poll interval. A lost lease ends the task without another write; shutdown releases the lease; a failed account backs off while holding the lease, then releases it.
+- **Ports** ([`connector.rs`](../../backend/bin/worker/src/connector.rs)): a `Connector` opens a `MailboxAdapter` (`ProviderAdapter` + mailbox enumeration + change notices). `ConnectError::Revoked` (credential revoked or gone) cancels the account's scheduled sends (`credentials_revoked`). TODO P8.22: `MailboxAdapter` over `provider-imap` / `provider-jmap` (`ProviderAdapter` on the folder map, mailbox enumeration, IDLE/EventSource notices, poll), the production `Connector` (vault credential or XOAUTH2 token through `connection-manager`, `Revoked` on a dead grant), and `towhom-worker` reading its configuration (database, field root secrets, worker id) and running `Worker` with graceful shutdown.
+- **Per account** ([`account.rs`](../../backend/bin/worker/src/account.rs)): taking the account runs `SendEngine::recover`, then `sync_folders` and hands the folder map to the adapter. Notices and poll ticks are hints through `HintGate`. A cycle runs `sync_until_caught_up` while hints are pending, with `ReconcilePolicy` (default every 6 h, and whenever the account is taken). A refused cursor enumerates the mailboxes again. Then come the account's `mail.action` jobs, a few backfill steps and `submit_due`.
+- **Vanished drafts:** the store wrapper records keys that vanished in committed change pages. `pause_changed_drafts` pauses their scheduled sends, and the user's clients get an `operation.updated` change (operation id, revision, `send_state`, `result_code`; no content). A row removed by a reconciliation sweep is not recorded, so the due-time fetch pauses that send instead.
+- **Jobs follow the lease** ([`jobs.rs`](../../backend/bin/worker/src/jobs.rs)): `claim_account_jobs` reaps expired job leases, then leases due jobs of one account in a tenant transaction behind the account fence. A worker that lost the account cannot claim its jobs. Ack and failure use `JobQueue::complete` / `fail`.
+- **`mail.action`** ([`actions.rs`](../../backend/bin/worker/src/actions.rs)): the operation's messages are resolved to stored provider keys and applied with `run_batch`.
+  - All items applied or already in state → `applied`.
+  - An account-level refusal → the job retries after the backoff and `Retry-After`; the operation stays `pending`.
+  - Otherwise the first item failure, or `not_found` for a message gone locally → `failed`. Items that applied stay applied.
+  - The final state is written behind the fence.
+- **Backfill:** a `sync.backfill` job (backfill lane) keeps `BackfillPlan` + `BackfillState` field-encrypted in `jobs.cursor_hint_enc` (positions and counters only, I-06). Each cycle steps it. When the job yields with progress, its attempt count is reset. A failed step or a pause waits `backfill_retry_ms`; done or cancelled completes the job. `enqueue_backfill` exists. TODO P8.23: contract + `server-api`/`service` endpoint for the user's offline-scope choice (recent window, history start, full archive) → `enqueue_backfill`, progress, pause/resume/cancel, cross-tenant negative tests.
+- **Field keys** ([`keys.rs`](../../backend/bin/worker/src/keys.rs)): per-organization keyrings derived from the deployment's root secrets (zeroized, redacted `Debug`).
+- **Tests:** `backend/bin/worker/tests/wiring.rs` (PostgreSQL) covers:
+  - folder map, snapshot and delta, idempotent notice;
+  - `mail.action` applied, rate limited until `Retry-After`, and partial `not_found`;
+  - re-snapshot on a refused cursor, and no content stored;
+  - takeover fencing of writes and job claims;
+  - a vanished scheduled draft paused and notified, and revocation cancelling;
+  - backfill with sealed state to completion;
+  - the process loop claiming, syncing and releasing the lease on shutdown.
 
 <sub>Blueprint §8.2</sub>
 

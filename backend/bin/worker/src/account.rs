@@ -1,0 +1,613 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! One leased account (P8.14; blueprint §8.1–§8.5; `.claude/rules/sync-send.md`).
+//!
+//! [`AccountWorker`] runs the provider-sync pieces for the account of one held lease. Every write goes through the
+//! lease fence (the stores' and [`crate::jobs`]'s), so after a takeover this worker can no longer change anything.
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use domain::command::SendState;
+use domain::mail::Timestamp;
+use provider_core::{AccountRef, ProviderAdapter, ProviderKey, RemoteChange, RemoteMessage};
+use provider_sync::backfill::{Backfill, BackfillStatus};
+use provider_sync::pg::{PgSendStore, PgSyncStore, SyncLease};
+use provider_sync::pipeline::{HintGate, ReconcilePolicy, RunReport, sync_until_caught_up};
+use provider_sync::send::{
+    DRAFT_CHANGED, ScheduleCancel, SendConfig, SendEngine, SendRecord, send_state_code,
+};
+use provider_sync::{
+    Applied, BodySink, Checkpoint, InitialSync, StoreError, SyncConfig, SyncStore,
+};
+use sqlx::postgres::PgPool;
+use storage::changes::{self, NewChange, SafePayload};
+use storage::field::FieldKeyring;
+use storage::jobs::{Backoff, Failure, JobQueue, Lane, LeasedJob};
+
+use crate::WorkerError;
+use crate::actions::{ActionResult, run_action};
+use crate::connector::MailboxAdapter;
+use crate::jobs::{BACKFILL_JOB, fence, open_backfill, seal_backfill, tenant_tx, yield_job};
+use connection_manager::lease::AccountLease;
+
+/// Job type of a recorded action (`service::actions::ACTION_JOB`).
+pub const ACTION_JOB: &str = "mail.action";
+/// Change kind that tells the user's clients an operation changed (a paused or cancelled scheduled send).
+pub const OPERATION_UPDATED: &str = "operation.updated";
+
+/// Time source (Unix ms).
+pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
+
+/// Per-account settings.
+#[derive(Clone, Copy, Debug)]
+pub struct AccountConfig {
+    /// Page budget of one delta run.
+    pub max_pages: u32,
+    /// Periodic reconciliation.
+    pub reconcile: ReconcilePolicy,
+    /// Snapshot body prefetch.
+    pub sync: SyncConfig,
+    /// Send engine settings.
+    pub send: SendConfig,
+    /// Sends submitted per cycle at most.
+    pub send_limit: u32,
+    /// `mail.action` jobs per cycle at most.
+    pub action_limit: u32,
+    /// Provider batch chunk size.
+    pub max_per_chunk: usize,
+    /// Backfill steps per cycle.
+    pub backfill_steps: u32,
+    /// Lease of a claimed job (ms).
+    pub job_lease_ms: u64,
+    /// Delay before a backfill that failed a step or is paused is looked at again (ms).
+    pub backfill_retry_ms: i64,
+}
+
+impl Default for AccountConfig {
+    fn default() -> Self {
+        Self {
+            max_pages: provider_sync::pipeline::DEFAULT_MAX_PAGES,
+            reconcile: ReconcilePolicy::every(6 * 3_600_000),
+            sync: SyncConfig::default(),
+            send: SendConfig::default(),
+            send_limit: 50,
+            action_limit: 20,
+            max_per_chunk: 100,
+            backfill_steps: 4,
+            job_lease_ms: 120_000,
+            backfill_retry_ms: 60_000,
+        }
+    }
+}
+
+/// What one cycle did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CycleReport {
+    /// The delta run, when one ran.
+    pub delta: Option<RunReport>,
+    /// A reconciliation snapshot was started.
+    pub reconciled: bool,
+    /// Scheduled sends paused because their draft vanished.
+    pub paused: Vec<SendRecord>,
+    /// `mail.action` outcomes.
+    pub actions: Vec<ActionResult>,
+    /// Backfill bodies fetched.
+    pub backfilled: u64,
+    /// Sends submitted (whatever their outcome).
+    pub submitted: Vec<SendRecord>,
+}
+
+/// The sync store, recording the provider keys that vanished in committed change pages (the draft keys a
+/// scheduled send may be waiting on).
+struct Recording<'s> {
+    inner: &'s PgSyncStore,
+    vanished: Mutex<Vec<ProviderKey>>,
+}
+
+impl SyncStore for Recording<'_> {
+    async fn checkpoint(&self, account: &AccountRef) -> Result<Option<Checkpoint>, StoreError> {
+        self.inner.checkpoint(account).await
+    }
+
+    async fn commit_snapshot_page(
+        &self,
+        account: &AccountRef,
+        expected: Option<&Checkpoint>,
+        messages: &[RemoteMessage],
+        next: &Checkpoint,
+        sweep: bool,
+    ) -> Result<Applied, StoreError> {
+        self.inner
+            .commit_snapshot_page(account, expected, messages, next, sweep)
+            .await
+    }
+
+    async fn commit_changes(
+        &self,
+        account: &AccountRef,
+        expected: Option<&Checkpoint>,
+        changes: &[RemoteChange],
+        next: &Checkpoint,
+    ) -> Result<Applied, StoreError> {
+        let applied = self
+            .inner
+            .commit_changes(account, expected, changes, next)
+            .await?;
+        let mut v = self.vanished.lock().unwrap_or_else(|e| e.into_inner());
+        v.extend(changes.iter().filter_map(|c| match c {
+            RemoteChange::Vanished(k) => Some(k.clone()),
+            RemoteChange::Upsert(_) => None,
+        }));
+        Ok(applied)
+    }
+}
+
+/// The worker side of one held account lease.
+pub struct AccountWorker<A, B> {
+    pool: PgPool,
+    owner: String,
+    lease: AccountLease,
+    adapter: A,
+    bodies: B,
+    store: PgSyncStore,
+    sends: PgSendStore,
+    queue: JobQueue,
+    keys: FieldKeyring,
+    config: AccountConfig,
+    gate: HintGate,
+    last_reconciled: Option<i64>,
+    reconnected: bool,
+    clock: Clock,
+}
+
+impl<A, B> std::fmt::Debug for AccountWorker<A, B> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AccountWorker")
+            .field("owner", &self.owner)
+            .field("lease", &self.lease)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
+    /// The worker of `lease` held by `owner`, over `adapter`; `keys` are the organization's field keys.
+    /// `reconnected`: the connection was (re-)established, so a reconciliation is due.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        pool: PgPool,
+        owner: &str,
+        lease: AccountLease,
+        adapter: A,
+        bodies: B,
+        keys: FieldKeyring,
+        store_keys: FieldKeyring,
+        config: AccountConfig,
+        clock: Clock,
+    ) -> Result<Self, WorkerError> {
+        let c = clock.clone();
+        let store = PgSyncStore::new(
+            pool.clone(),
+            store_keys,
+            SyncLease {
+                organization: lease.organization,
+                account: lease.account,
+                owner: owner.to_owned(),
+                epoch: lease.epoch,
+            },
+        )
+        .with_clock(move || c());
+        let queue = JobQueue::new(pool.clone(), owner, Backoff::default())
+            .map_err(|_| WorkerError::Invalid)?;
+        Ok(Self {
+            sends: PgSendStore::new(pool.clone()),
+            pool,
+            owner: owner.to_owned(),
+            lease,
+            adapter,
+            bodies,
+            store,
+            queue,
+            keys,
+            config,
+            gate: HintGate::new(),
+            last_reconciled: None,
+            reconnected: true,
+            clock,
+        })
+    }
+
+    /// The account.
+    pub fn account(&self) -> AccountRef {
+        AccountRef::new(self.lease.organization, self.lease.account)
+    }
+
+    /// The held lease.
+    pub fn lease(&self) -> &AccountLease {
+        &self.lease
+    }
+
+    /// The lease after a renewal.
+    pub fn set_lease(&mut self, lease: AccountLease) {
+        self.lease = lease;
+    }
+
+    /// The adapter.
+    pub fn adapter(&self) -> &A {
+        &self.adapter
+    }
+
+    fn now(&self) -> i64 {
+        (self.clock)()
+    }
+
+    fn engine(&self) -> SendEngine<'_, A, PgSendStore> {
+        SendEngine::new(&self.adapter, &self.sends, self.config.send)
+    }
+
+    /// Taking the account: sends a previous holder left mid-submission become `unknown_outcome` (never
+    /// resubmitted), then the folder map is built. Returns how many sends were recovered.
+    pub async fn start(&mut self) -> Result<usize, WorkerError> {
+        let account = self.account();
+        let recovered = self.engine().recover(&account).await?;
+        self.sync_folders().await?;
+        Ok(recovered)
+    }
+
+    /// Mailbox enumeration → folder map → adapter.
+    pub async fn sync_folders(&self) -> Result<(), WorkerError> {
+        let account = self.account();
+        let remote = self
+            .adapter
+            .list_folders(&account)
+            .await
+            .map_err(|e| WorkerError::Provider(e.kind()))?;
+        let (map, _) = self.store.sync_folders(&account, &remote).await?;
+        self.adapter.use_folder_map(&map);
+        Ok(())
+    }
+
+    /// A provider notice or poll tick asks for a delta run. `true`: run now (see [`Self::cycle`]); `false`: a run is
+    /// going on and one follow-up is queued.
+    pub fn hint(&self) -> bool {
+        self.gate.hint()
+    }
+
+    /// One delta run (with a reconciliation snapshot when due); paused sends of vanished drafts are returned.
+    async fn delta(&mut self, report: &mut CycleReport) -> Result<(), WorkerError> {
+        let account = self.account();
+        let now = self.now();
+        let recording = Recording {
+            inner: &self.store,
+            vanished: Mutex::new(Vec::new()),
+        };
+        let mut engine = InitialSync::resume(
+            &self.adapter,
+            &recording,
+            &self.bodies,
+            account,
+            self.config.sync,
+        )
+        .await?;
+        if self
+            .config
+            .reconcile
+            .due(self.last_reconciled, now, self.reconnected)
+        {
+            // A snapshot already under way (a new account) counts as the reconciliation.
+            report.reconciled |= engine.reconcile();
+            self.last_reconciled = Some(now);
+            self.reconnected = false;
+        }
+        let run = sync_until_caught_up(&mut engine, self.config.max_pages).await;
+        drop(engine);
+        let vanished = recording
+            .vanished
+            .into_inner()
+            .unwrap_or_else(|e| e.into_inner());
+        if !vanished.is_empty() {
+            let paused = self
+                .engine()
+                .pause_changed_drafts(&account, &vanished)
+                .await?;
+            for p in &paused {
+                self.notify(p, DRAFT_CHANGED).await?;
+            }
+            report.paused.extend(paused);
+        }
+        let run = run?;
+        if run.restarted {
+            // A refused cursor (UIDVALIDITY change, `cannotCalculateChanges`): enumerate the mailboxes again.
+            self.sync_folders().await?;
+        }
+        let total = report.delta.get_or_insert_with(RunReport::default);
+        total.pages += run.pages;
+        total.restarted |= run.restarted;
+        total.caught_up = run.caught_up;
+        total.applied.created += run.applied.created;
+        total.applied.updated += run.applied.updated;
+        total.applied.removed += run.applied.removed;
+        total.applied.unchanged += run.applied.unchanged;
+        Ok(())
+    }
+
+    /// One cycle: the delta run while hints are pending (each hint during a run is one follow-up), then the
+    /// account's `mail.action` jobs, a few backfill steps and the due sends.
+    pub async fn cycle(&mut self) -> Result<CycleReport, WorkerError> {
+        let mut report = CycleReport::default();
+        if self.gate.running() {
+            loop {
+                let r = self.delta(&mut report).await;
+                if let Err(e) = r {
+                    // Release the gate so the next hint runs again.
+                    while self.gate.finished() {}
+                    return Err(e);
+                }
+                if !self.gate.finished() {
+                    break;
+                }
+            }
+        }
+        report.actions = self.run_actions().await?;
+        report.backfilled = self.run_backfill().await?;
+        report.submitted = self.run_sends().await?;
+        Ok(report)
+    }
+
+    /// Runs the account's due `mail.action` jobs.
+    pub async fn run_actions(&self) -> Result<Vec<ActionResult>, WorkerError> {
+        let now = self.now();
+        let jobs = crate::jobs::claim_account_jobs(
+            &self.pool,
+            &self.owner,
+            &self.lease,
+            &[ACTION_JOB],
+            &[Lane::Interactive],
+            self.config.action_limit,
+            self.config.job_lease_ms,
+            now,
+        )
+        .await?;
+        let mut out = Vec::with_capacity(jobs.len());
+        for job in jobs {
+            let Some(op) = job.ref_id else {
+                self.fail(
+                    &job,
+                    Failure::Permanent {
+                        code: "no_operation",
+                    },
+                )
+                .await?;
+                continue;
+            };
+            let result = run_action(
+                &self.pool,
+                &self.owner,
+                &self.lease,
+                &self.adapter,
+                op,
+                self.config.max_per_chunk,
+                self.now(),
+            )
+            .await?;
+            match result {
+                ActionResult::Deferred {
+                    code,
+                    retry_after_ms,
+                } => {
+                    self.fail(
+                        &job,
+                        Failure::Retryable {
+                            code,
+                            retry_after_ms,
+                        },
+                    )
+                    .await?;
+                }
+                _ => {
+                    self.queue
+                        .complete(&job, self.now())
+                        .await
+                        .map_err(|_| WorkerError::Database)?;
+                }
+            }
+            out.push(result);
+        }
+        Ok(out)
+    }
+
+    async fn fail(&self, job: &LeasedJob, failure: Failure) -> Result<(), WorkerError> {
+        self.queue
+            .fail(job, failure, self.now())
+            .await
+            .map(|_| ())
+            .map_err(|_| WorkerError::Database)
+    }
+
+    /// Steps the account's backfill job, if one is due; its state goes back into the job record. Returns the
+    /// bodies fetched.
+    pub async fn run_backfill(&self) -> Result<u64, WorkerError> {
+        let now = self.now();
+        let Some(job) = crate::jobs::claim_account_jobs(
+            &self.pool,
+            &self.owner,
+            &self.lease,
+            &[BACKFILL_JOB],
+            &[Lane::Backfill],
+            1,
+            self.config.job_lease_ms,
+            now,
+        )
+        .await?
+        .pop() else {
+            return Ok(0);
+        };
+        let opened = job
+            .cursor_hint_enc
+            .as_deref()
+            .map(|s| open_backfill(&self.keys, self.lease.account, s));
+        let Some(Ok((plan, state))) = opened else {
+            self.fail(
+                &job,
+                Failure::Permanent {
+                    code: "backfill_state",
+                },
+            )
+            .await?;
+            return Ok(0);
+        };
+        let account = self.account();
+        let mut backfill = Backfill::new(
+            &self.adapter,
+            &self.store,
+            &self.bodies,
+            account,
+            plan,
+            state,
+        );
+        let before = backfill.state().fetched;
+        let mut failed = false;
+        for _ in 0..self.config.backfill_steps {
+            if backfill.state().status != BackfillStatus::Running {
+                break;
+            }
+            if let Err(e) = backfill.step().await {
+                if let provider_sync::SyncError::Store(StoreError::Fenced) = e {
+                    return Err(WorkerError::LeaseLost);
+                }
+                failed = true;
+                break;
+            }
+        }
+        let state = backfill.state().clone();
+        let fetched = state.fetched - before;
+        match state.status {
+            BackfillStatus::Done | BackfillStatus::Cancelled => {
+                self.queue
+                    .complete(&job, self.now())
+                    .await
+                    .map_err(|_| WorkerError::Database)?;
+            }
+            BackfillStatus::Running | BackfillStatus::Paused => {
+                let sealed = seal_backfill(&self.keys, self.lease.account, &plan, &state)?;
+                let due = if failed || state.status == BackfillStatus::Paused {
+                    now + self.config.backfill_retry_ms
+                } else {
+                    now
+                };
+                yield_job(&self.pool, &job, Some(&sealed), due).await?;
+            }
+        }
+        Ok(fetched)
+    }
+
+    /// Submits the account's due sends (undo window over, scheduled time reached, retry due).
+    pub async fn run_sends(&self) -> Result<Vec<SendRecord>, WorkerError> {
+        let account = self.account();
+        Ok(self
+            .engine()
+            .submit_due(&account, Timestamp(self.now()), self.config.send_limit)
+            .await?)
+    }
+
+    /// The credential was revoked: the account's scheduled sends are cancelled and the user is told.
+    pub async fn revoked(&self) -> Result<Vec<SendRecord>, WorkerError> {
+        revoke(
+            &self.pool,
+            &self.owner,
+            &self.lease,
+            &self.sends,
+            self.config.send,
+            self.now(),
+        )
+        .await
+    }
+
+    async fn notify(&self, send: &SendRecord, code: &'static str) -> Result<(), WorkerError> {
+        notify(&self.pool, &self.owner, &self.lease, send, code, self.now()).await
+    }
+
+    /// Waits for a provider notice or the poll interval (`max`), then hints a run.
+    pub async fn wait(&self, max: Duration) -> bool {
+        let notice = self.adapter.wait_for_change(max).await;
+        self.gate.hint();
+        notice
+    }
+}
+
+/// Cancels the scheduled sends of a revoked account and notifies the user (no provider connection needed).
+pub(crate) async fn revoke(
+    pool: &PgPool,
+    owner: &str,
+    lease: &AccountLease,
+    sends: &PgSendStore,
+    config: SendConfig,
+    now_ms: i64,
+) -> Result<Vec<SendRecord>, WorkerError> {
+    let account = AccountRef::new(lease.organization, lease.account);
+    let offline = crate::offline::Offline;
+    let cancelled = SendEngine::new(&offline, sends, config)
+        .cancel_scheduled(&account, ScheduleCancel::CredentialsRevoked)
+        .await?;
+    for c in &cancelled {
+        notify(
+            pool,
+            owner,
+            lease,
+            c,
+            ScheduleCancel::CredentialsRevoked.as_str(),
+            now_ms,
+        )
+        .await?;
+    }
+    Ok(cancelled)
+}
+
+/// Appends an `operation.updated` change (operation id, its revision, send state and result code; never content)
+/// to the account's feed behind the lease fence, so the user's clients show the paused or cancelled send.
+async fn notify(
+    pool: &PgPool,
+    owner: &str,
+    lease: &AccountLease,
+    send: &SendRecord,
+    code: &'static str,
+    now_ms: i64,
+) -> Result<(), WorkerError> {
+    let mut tx = tenant_tx(pool, lease.organization).await?;
+    fence(&mut tx, owner, lease, now_ms).await?;
+    let row: Option<(i64, String)> = sqlx::query_as(
+        "SELECT revision, uuidv7()::text FROM operation_dedupe WHERE id = $1::uuid AND mailbox_account_id = $2::uuid",
+    )
+    .bind(send.operation.to_string())
+    .bind(lease.account.to_string())
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((revision, event)) = row else {
+        return Ok(());
+    };
+    let state: SendState = send.state;
+    changes::append(
+        &mut tx,
+        &NewChange {
+            organization: lease.organization,
+            account: lease.account,
+            event_id: event.parse().map_err(|_| WorkerError::Database)?,
+            kind: OPERATION_UPDATED,
+            entity_id: send.operation.uuid(),
+            entity_revision: revision.max(1),
+            payload: SafePayload::new()
+                .with("send_state", send_state_code(state))
+                .with("result_code", code),
+        },
+    )
+    .await
+    .map_err(|_| WorkerError::Database)?;
+    tx.commit().await?;
+    Ok(())
+}
+
+impl<A: ProviderAdapter, B> AccountWorker<A, B> {
+    /// The PostgreSQL sync store of this lease (tests, status).
+    pub fn store(&self) -> &PgSyncStore {
+        &self.store
+    }
+}

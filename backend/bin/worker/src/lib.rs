@@ -1,0 +1,107 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! The worker composition root (P8.14; blueprint §5.6, §8.1–§8.5, ADR-0007; docs/architecture/sync.md
+//! "Sync worker wiring").
+//!
+//! One worker process claims account leases ([`connection_manager::lease::LeaseManager`]) and drives every claimed
+//! mailbox with the provider-sync pieces ([`process::Worker`] → [`account::AccountWorker`]):
+//!
+//! * **Folder map:** the provider's mailboxes → `PgSyncStore::sync_folders`, handed to the adapter.
+//! * **Delta:** provider notices (IDLE / EventSource) or the poll interval are hints through `HintGate`;
+//!   `sync_until_caught_up` runs in the interactive lane; `ReconcilePolicy` takes a controlled snapshot on schedule
+//!   and when the account is (re)taken.
+//! * **Actions:** `mail.action` jobs of the account run through `run_batch` ([`actions`]).
+//! * **Backfill:** `sync.backfill` jobs step the staged backfill, its state kept in the job record ([`jobs`]).
+//! * **Send hooks:** `recover` when the account is taken, `submit_due` every cycle, `pause_changed_drafts` with the
+//!   draft keys the delta saw vanish, `cancel_scheduled` when the credential is revoked; the user is told through
+//!   an `operation.updated` change event.
+//!
+//! Every write is fenced by the account lease; jobs of an account are claimed only behind that fence. Field keys
+//! come from the deployment's root secrets ([`keys::FieldRoots`]). The IMAP/JMAP adapters and the production
+//! [`connector::Connector`] are TODO P8.22.
+
+use std::fmt;
+
+pub mod account;
+pub mod actions;
+pub mod connector;
+pub mod jobs;
+pub mod keys;
+mod offline;
+pub mod process;
+
+/// A worker failure. Carries codes only, never row content or provider text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkerError {
+    /// The account lease is gone (expired and taken over, or released): stop driving the account.
+    LeaseLost,
+    /// The provider failed.
+    Provider(domain::error::ProviderErrorKind),
+    /// The database failed or returned something unreadable.
+    Database,
+    /// Field keys could not be derived, or a sealed value did not open.
+    Keys,
+    /// A bad argument.
+    Invalid,
+}
+
+impl fmt::Display for WorkerError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::LeaseLost => f.write_str("account lease lost"),
+            Self::Provider(k) => write!(f, "provider error {}", k.as_str()),
+            Self::Database => f.write_str("database error"),
+            Self::Keys => f.write_str("field keys unavailable"),
+            Self::Invalid => f.write_str("invalid argument"),
+        }
+    }
+}
+
+impl std::error::Error for WorkerError {}
+
+impl From<sqlx::Error> for WorkerError {
+    fn from(_: sqlx::Error) -> Self {
+        Self::Database
+    }
+}
+
+impl From<provider_sync::StoreError> for WorkerError {
+    fn from(e: provider_sync::StoreError) -> Self {
+        match e {
+            provider_sync::StoreError::Fenced => Self::LeaseLost,
+            provider_sync::StoreError::Conflict | provider_sync::StoreError::Unavailable => {
+                Self::Database
+            }
+        }
+    }
+}
+
+impl From<provider_sync::SyncError> for WorkerError {
+    fn from(e: provider_sync::SyncError) -> Self {
+        match e {
+            provider_sync::SyncError::Provider(p) => Self::Provider(p.kind()),
+            provider_sync::SyncError::Store(s) => s.into(),
+            provider_sync::SyncError::Contract => {
+                Self::Provider(domain::error::ProviderErrorKind::Permanent)
+            }
+        }
+    }
+}
+
+impl From<provider_sync::send::SendError> for WorkerError {
+    fn from(e: provider_sync::send::SendError) -> Self {
+        match e {
+            provider_sync::send::SendError::Provider(p) => Self::Provider(p.kind()),
+            _ => Self::Database,
+        }
+    }
+}
+
+impl From<connection_manager::lease::LeaseError> for WorkerError {
+    fn from(e: connection_manager::lease::LeaseError) -> Self {
+        match e {
+            connection_manager::lease::LeaseError::Lost => Self::LeaseLost,
+            connection_manager::lease::LeaseError::Invalid => Self::Invalid,
+            _ => Self::Database,
+        }
+    }
+}

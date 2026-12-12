@@ -1,0 +1,69 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! The provider side of one leased account (P8.14; blueprint §7.1, §8.3; `.claude/rules/sync-send.md`).
+//!
+//! The worker drives a mailbox only through these ports: a [`Connector`] opens a [`MailboxAdapter`] for a leased
+//! account (credential from the vault, decrypted only inside the connection manager, I-10), and the adapter is the
+//! canonical [`ProviderAdapter`] plus what the process loop needs around it: the mailbox enumeration for the folder
+//! map ([`provider_sync::pg::PgSyncStore::sync_folders`]) and the provider's change notices (IMAP IDLE, JMAP
+//! EventSource) or, without them, the poll interval. Notices are hints only: the delta run reads the provider's
+//! own changes from the stored cursor.
+//!
+//! The IMAP and JMAP adapters and the production connector are TODO P8.22; tests use a fake.
+
+use std::fmt;
+use std::future::Future;
+use std::time::Duration;
+
+use provider_core::{AccountRef, ProviderAdapter, ProviderError};
+use provider_sync::folders::{FolderMap, RemoteFolder};
+
+/// One account's provider connection, as the worker drives it.
+pub trait MailboxAdapter: ProviderAdapter + Send + Sync {
+    /// The provider's mailboxes (IMAP `LIST` with special use, JMAP `Mailbox/get`).
+    fn list_folders(
+        &self,
+        account: &AccountRef,
+    ) -> impl Future<Output = Result<Vec<RemoteFolder>, ProviderError>> + Send;
+
+    /// The account's folder map after enumeration: provider mailbox id → ToWhom folder id. Message locations
+    /// the adapter reports use these ids.
+    fn use_folder_map(&self, map: &FolderMap);
+
+    /// Waits at most `max` for a provider change notice (IDLE / EventSource). `true`: a notice came; `false`: the
+    /// wait ran out (poll). A dropped notice channel is `false`: the next poll or reconciliation covers it.
+    fn wait_for_change(&self, max: Duration) -> impl Future<Output = bool> + Send;
+}
+
+/// Why an account could not be opened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConnectError {
+    /// The credential is revoked or gone (OAuth grant withdrawn, vault row deleted): the user must reconnect.
+    /// The worker cancels the account's scheduled sends (blueprint §8.5).
+    Revoked,
+    /// Anything else (network, provider, vault timeout): try again later.
+    Unavailable(ProviderError),
+}
+
+impl fmt::Display for ConnectError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Revoked => f.write_str("credential revoked"),
+            Self::Unavailable(e) => write!(f, "provider unavailable: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for ConnectError {}
+
+/// Opens leased accounts at their provider.
+pub trait Connector: Send + Sync + 'static {
+    /// The adapter of one open account.
+    type Adapter: MailboxAdapter + 'static;
+
+    /// Connects `account` (TLS, SSRF guard and credential handling are the adapter's and the connection
+    /// manager's).
+    fn connect(
+        &self,
+        account: &AccountRef,
+    ) -> impl Future<Output = Result<Self::Adapter, ConnectError>> + Send;
+}
