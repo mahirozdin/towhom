@@ -517,9 +517,10 @@ pub trait ProviderAdapter {
         key: OperationId,
     ) -> impl Future<Output = Result<SubmissionOutcome>> + Send;
 
-    /// Keys of the messages `folder` holds now whose own `Message-ID` header equals `message_id` (compared as
-    /// [`domain::mail::normalize_message_id`] forms: no angle brackets or surrounding whitespace, case ignored, the
-    /// same form the reconciliation's keyed hash is taken of), read at the provider and never from synced state. A Message-ID is not unique:
+    /// Keys of the messages `folder` holds now whose own `Message-ID` header equals `message_id` (the header's
+    /// canonical id — comments and folding whitespace dropped, the parse `mime::message_id` does — compared as
+    /// [`domain::mail::normalize_message_id`] forms: no angle brackets, case ignored; the same form the
+    /// reconciliation's keyed hash is taken of), read at the provider and never from synced state. A Message-ID is not unique:
     /// every match is returned. Read-only (IMAP: `EXAMINE` + `BODY.PEEK` header fetch, never `\Seen`; JMAP:
     /// `Email/query` with `inMailbox` + `header`). The worker asks it of each Sent folder right before a submission:
     /// only a Message-ID that Sent did not hold then makes a later copy in Sent evidence of that submission.

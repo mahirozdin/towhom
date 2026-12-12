@@ -40,8 +40,9 @@ pub enum SentCopyOutcome {
 
 impl ImapSession {
     /// UIDs in `mailbox` (from `since` on, or all) whose `Message-ID` header equals `message_id` (with or without
-    /// angle brackets; compared as [`normalize_message_id`] forms, case ignored, like the reconciliation's keyed
-    /// hash). Opens the mailbox read-only.
+    /// angle brackets). Both sides are read like the reconciliation's keyed hash reads them: the canonical id of
+    /// [`mime::message_id`] (comments and folding whitespace dropped), compared as [`normalize_message_id`] forms
+    /// (case ignored). Opens the mailbox read-only.
     pub async fn find_by_message_id(
         &mut self,
         mailbox: &MailboxName,
@@ -107,16 +108,25 @@ impl ImapSession {
     }
 }
 
-/// Whether a fetched `Message-ID` header value is `wanted` (normalized forms, [`normalize_message_id`]).
+/// Whether a fetched `Message-ID` header value (unfolded) is `wanted`: both read through [`mime::message_id`], the
+/// parse the reconciliation's keyed hash is taken of, then compared as [`normalize_message_id`] forms.
 fn same_message_id(found: Option<&[u8]>, wanted: &str) -> bool {
-    found.is_some_and(|f| {
-        normalize_message_id(&String::from_utf8_lossy(f)) == normalize_message_id(wanted)
-    })
+    let id = |value: &[u8]| {
+        mime::message_id(&[b"Message-ID: ".as_slice(), value, b"\r\n\r\n"].concat())
+            .map(|id| normalize_message_id(&id))
+    };
+    match (found.and_then(id), id(wanted.as_bytes())) {
+        (Some(found), Some(wanted)) => found == wanted,
+        _ => false,
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use domain::mail::normalize_message_id;
+
     use super::same_message_id;
+    use crate::delta::header_message_id;
 
     #[test]
     fn message_ids_differing_only_in_case_or_brackets_match() {
@@ -134,5 +144,41 @@ mod tests {
             "<m8@example.test>"
         ));
         assert!(!same_message_id(None, "<m8@example.test>"));
+    }
+
+    #[test]
+    fn sent_copies_with_a_comment_or_a_folded_id_match_like_the_reconciliation_hash() {
+        // P8 unpark r3: the keyed hash is taken of the parsed, canonical Message-ID (comments and folding
+        // whitespace dropped); the lookup must find the Sent copies that hash matches. The header values are
+        // what the `HEADER.FIELDS (MESSAGE-ID)` fetch yields (unfolded, trimmed).
+        let blocks: [&[u8]; 4] = [
+            b"Message-ID: <m8@example.test> (relay)\r\n\r\n",
+            b"Message-ID: <m8@\r\n example.test>\r\n\r\n",
+            b"Message-ID: (added by relay) <M8@Example.test>\r\n\r\n",
+            b"Message-ID:\r\n <m8@example.test>\r\n  (relay)\r\n\r\n",
+        ];
+        for block in blocks {
+            // The hash side's id: the parsed section's canonical Message-ID, normalized.
+            assert_eq!(
+                mime::message_id(block)
+                    .map(|id| normalize_message_id(&id))
+                    .as_deref(),
+                Some("m8@example.test")
+            );
+            let value = header_message_id(block);
+            assert!(
+                same_message_id(value.as_deref(), "m8@example.test"),
+                "{:?}",
+                String::from_utf8_lossy(block)
+            );
+            assert!(
+                same_message_id(value.as_deref(), "<m8@example.test>"),
+                "{:?}",
+                String::from_utf8_lossy(block)
+            );
+            assert!(!same_message_id(value.as_deref(), "m9@example.test"));
+        }
+        // A comment alone is no id.
+        assert!(!same_message_id(Some(b"(relay)"), "relay"));
     }
 }

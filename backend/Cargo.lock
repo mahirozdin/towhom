@@ -1469,6 +1469,7 @@ dependencies = [
  "base64 0.22.1",
  "domain",
  "egress",
+ "mime 0.0.0",
  "provider-core",
  "provider-imap",
  "rcgen",

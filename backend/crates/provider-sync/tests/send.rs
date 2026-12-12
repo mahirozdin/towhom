@@ -37,12 +37,13 @@ use domain::provider::ProviderKey;
 use provider_core::fake::{Effect, FakeAccount, FakeProvider, Op, ScriptedFailure};
 use provider_core::{
     AccountRef, ChangePage, CommandOutcome, DraftMessage, FetchFields, MessagePayload,
-    OpaqueCursor, ProviderAdapter, ProviderCommand, ProviderDraftRef, ProviderQuery, ProviderRef,
-    Result, SearchPage, SnapshotPage, SubmissionOutcome,
+    OpaqueCursor, ProviderAdapter, ProviderCommand, ProviderDraftRef, ProviderError, ProviderQuery,
+    ProviderRef, Result, SearchPage, SnapshotPage, SubmissionOutcome,
 };
 use provider_sync::pg::PgSendStore;
 use provider_sync::send::{
-    MemorySendStore, SendConfig, SendEngine, SendError, SendRecord, SendRequest, SendStore,
+    DraftRecord, MemorySendStore, SendChange, SendConfig, SendEngine, SendError, SendRecord,
+    SendRequest, SendStore, SendStoreError,
 };
 use sqlx::postgres::{PgPool, PgPoolOptions};
 use sqlx::{AssertSqlSafe, Executor};
@@ -60,6 +61,8 @@ const TRASH: &str = "01900000-0000-7000-8000-0000000000f2";
 const DRAFTS: &str = "01900000-0000-7000-8000-0000000000f3";
 /// 2026-12-09T08:00:00Z.
 const T0: i64 = 1_796_803_200_000;
+/// One hour later: a scheduled time.
+const AT_SCHEDULED: i64 = T0 + 3_600_000;
 const CANARY: &str = "CANARY-DRAFT-9d1e";
 
 fn org(s: &str) -> OrganizationId {
@@ -597,6 +600,144 @@ async fn a_crash_mid_submission_ends_in_unknown_outcome_never_a_resend() {
             1,
             "{crash:?}: submitted exactly once"
         );
+        assert_eq!(e.recover(&a).await, Ok(0));
+    }
+}
+
+/// A [`MemorySendStore`] whose account lease is lost after `transitions` more state changes: every later
+/// change is [`SendStoreError::Fenced`] and changes nothing (the worker died or was taken over between two writes).
+struct LeaseLostAfter<'a> {
+    inner: &'a MemorySendStore,
+    transitions: Mutex<usize>,
+}
+
+impl SendStore for LeaseLostAfter<'_> {
+    fn draft(
+        &self,
+        account: &AccountRef,
+        id: DraftId,
+    ) -> impl Future<Output = std::result::Result<Option<DraftRecord>, SendStoreError>> + Send {
+        self.inner.draft(account, id)
+    }
+    fn insert_draft(
+        &self,
+        record: &DraftRecord,
+    ) -> impl Future<Output = std::result::Result<DraftRecord, SendStoreError>> + Send {
+        self.inner.insert_draft(record)
+    }
+    fn draft_held(
+        &self,
+        account: &AccountRef,
+        id: DraftId,
+    ) -> impl Future<Output = std::result::Result<bool, SendStoreError>> + Send {
+        self.inner.draft_held(account, id)
+    }
+    fn replace_draft_key(
+        &self,
+        account: &AccountRef,
+        id: DraftId,
+        expected: i64,
+        key: &ProviderKey,
+    ) -> impl Future<Output = std::result::Result<DraftRecord, SendStoreError>> + Send {
+        self.inner.replace_draft_key(account, id, expected, key)
+    }
+    fn insert_send(
+        &self,
+        account: &AccountRef,
+        request: &SendRequest,
+        due_at: Timestamp,
+        scheduled: bool,
+    ) -> impl Future<Output = std::result::Result<(SendRecord, bool), SendStoreError>> + Send {
+        self.inner.insert_send(account, request, due_at, scheduled)
+    }
+    fn send(
+        &self,
+        account: &AccountRef,
+        operation: OperationId,
+    ) -> impl Future<Output = std::result::Result<Option<SendRecord>, SendStoreError>> + Send {
+        self.inner.send(account, operation)
+    }
+    async fn transition(
+        &self,
+        account: &AccountRef,
+        operation: OperationId,
+        change: &SendChange,
+    ) -> std::result::Result<Option<SendRecord>, SendStoreError> {
+        {
+            let mut left = self.transitions.lock().unwrap();
+            if *left == 0 {
+                return Err(SendStoreError::Fenced);
+            }
+            *left -= 1;
+        }
+        self.inner.transition(account, operation, change).await
+    }
+    fn due(
+        &self,
+        account: &AccountRef,
+        now: Timestamp,
+        limit: u32,
+    ) -> impl Future<Output = std::result::Result<Vec<OperationId>, SendStoreError>> + Send {
+        self.inner.due(account, now, limit)
+    }
+    fn in_state(
+        &self,
+        account: &AccountRef,
+        state: SendState,
+    ) -> impl Future<Output = std::result::Result<Vec<OperationId>, SendStoreError>> + Send {
+        self.inner.in_state(account, state)
+    }
+}
+
+#[tokio::test]
+async fn a_postponed_send_is_never_left_where_recovery_takes_it_for_submitted() {
+    // P8 unpark r3: a postponed send never reached the provider, so a lease lost (or a crash) while postponing
+    // must never leave it in `submitting`, which recovery turns into `unknown_outcome`.
+    for (n, start) in [(1u64, None), (2, Some(AT_SCHEDULED))] {
+        let p = provider();
+        let w = Watched::new(&p);
+        let store = MemorySendStore::new();
+        let e = SendEngine::new(&w, &store, CONFIG);
+        let a = account();
+        e.create_draft(&a, draft_id(n), member(MEMBER_A), &raw("m"))
+            .await
+            .unwrap();
+        let req = request(n, n, 1, &format!("pp{n}"), 1);
+        let due = match start {
+            None => {
+                e.request_send(&a, &req, Timestamp(T0)).await.unwrap();
+                T0 + CONFIG.undo_window_ms
+            }
+            Some(at) => {
+                e.schedule_send(&a, &req, Timestamp(at), Timestamp(T0))
+                    .await
+                    .unwrap();
+                at
+            }
+        };
+        // The lease is lost right after the first state change of the postponement.
+        let lossy = LeaseLostAfter {
+            inner: &store,
+            transitions: Mutex::new(1),
+        };
+        let dying = SendEngine::new(&w, &lossy, CONFIG);
+        let transient = ProviderError::new(ProviderErrorKind::Transient);
+        let _ = dying.postpone(&a, op(n), Timestamp(due), transient).await;
+        let r = store.send(&a, op(n)).await.unwrap().unwrap();
+        assert_ne!(r.state, SendState::Submitting, "{start:?}: {r:?}");
+        // The next worker takes the account: nothing may be taken for a possibly delivered submission.
+        assert_eq!(e.recover(&a).await, Ok(0), "{start:?}");
+        let r = store.send(&a, op(n)).await.unwrap().unwrap();
+        assert_eq!(r.state, SendState::RetryWait, "{start:?}");
+        assert_eq!(r.attempts, 1);
+        assert_eq!(r.due_at, Timestamp(due + CONFIG.retry_base_ms));
+        assert_eq!(r.result_code.as_deref(), Some("transient"));
+        // Postponed until the attempts run out, then permanent; never submitted, never `unknown_outcome`.
+        let r = e.postpone(&a, op(n), r.due_at, transient).await.unwrap();
+        assert_eq!((r.state, r.attempts), (SendState::RetryWait, 2));
+        let r = e.postpone(&a, op(n), r.due_at, transient).await.unwrap();
+        assert_eq!((r.state, r.attempts), (SendState::Permanent, 3));
+        assert_eq!(*w.submits.lock().unwrap(), 0);
         assert_eq!(e.recover(&a).await, Ok(0));
     }
 }

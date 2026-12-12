@@ -19,6 +19,8 @@ base64 = "0.22.1"
 domain = { path = "../domain" }
 # Every IMAP host is user-supplied: resolve, check and connect to the pinned addresses only (P7.04).
 egress = { path = "../egress" }
+# The canonical Message-ID of a fetched Sent header, the same parse the send reconciliation hashes (P8 unpark r3).
+mime = { path = "../mime" }
 provider-core = { path = "../provider-core" }
 # The XOAUTH2 error challenge is a small JSON object (P8.05). MIT OR Apache-2.0.
 serde_json = "1.0.157"
