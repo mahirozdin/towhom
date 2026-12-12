@@ -18,9 +18,6 @@
 //! * P8.15: the stream grant, body and attachment endpoints are served to a granted member and answer 404 to every
 //!   denied principal and account like the other mailbox endpoints (details in `tests/streams.rs`).
 //!
-//! * P8.21: `POST /v1/search` is served to a granted member and answers 404 to every denied principal and account
-//!   like the other mailbox endpoints (details in `tests/search.rs`).
-//!
 //! * P8.16: the draft, send and cancel endpoints are served to the owner and answer 404 to every denied principal
 //!   and account like the other mailbox endpoints (details in `tests/drafts.rs`).
 //!
@@ -253,24 +250,6 @@ fn request_for(
                 send_at: None,
             },
         ),
-        "searchMail" => wire::search_mail_request(
-            key,
-            None,
-            org,
-            &wire::SearchRequest {
-                account_ids: vec![account.to_owned()],
-                folder_id: None,
-                text: Some("hello".to_owned()),
-                from: None,
-                to: None,
-                subject: None,
-                after: None,
-                before: None,
-                has_attachment: None,
-                unread: None,
-                limit: None,
-            },
-        ),
         "getStreamGrant" => {
             wire::get_stream_grant_request(account, MSG_A[0], "body", None, None, org)
         }
@@ -360,8 +339,7 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
             Box::new(StubRemote),
             service::remote::RemoteLimits::default(),
             vec!["mx.provider.test".to_owned()],
-        ))
-        .with_search(mail.search(Default::default()));
+        ));
     let app = router(service, InstanceConfig::default());
     let owner = token(U_OWNER_A);
 
@@ -603,7 +581,6 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                 | "getRemoteImage"
                 | "unsubscribeMessage"
                 | "createDraft"
-                | "searchMail"
         ) {
             for account in [ACCT_B, ACCT_P, ACCT_UNKNOWN, "not-a-uuid"] {
                 let r = send(
@@ -622,7 +599,7 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                 )
                 .await;
                 let want = if account == "not-a-uuid"
-                    && matches!(spec.id, "createAction" | "createDraft" | "searchMail")
+                    && matches!(spec.id, "createAction" | "createDraft")
                 {
                     (400, "bad_request")
                 } else {
