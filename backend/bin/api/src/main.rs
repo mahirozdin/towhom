@@ -1,18 +1,38 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! `towhom-api` entry point: `towhom-api --fake-provider [--listen 127.0.0.1:8080]` (see `lib.rs`).
+//! `towhom-api` entry point: `towhom-api --fake-provider [--listen 127.0.0.1:8080]`.
+//!
+//! With `DATABASE_URL` or `DATABASE_URL_FILE` set, the process is the composition root (`api::root`): the
+//! `server-api` router on PostgreSQL, the live listener and a graceful shutdown on SIGTERM/SIGINT. Without a database
+//! it is the health-only stub of `lib.rs`. Exit codes: 2 = bad arguments or configuration, 1 = runtime failure.
 
 use std::net::TcpListener;
 use std::process::ExitCode;
+
+const USAGE: &str = "usage: towhom-api --fake-provider [--listen 127.0.0.1:8080]";
 
 fn main() -> ExitCode {
     let config = match api::Config::from_args(std::env::args().skip(1)) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("towhom-api: {e}");
-            eprintln!("usage: towhom-api --fake-provider [--listen 127.0.0.1:8080]");
+            eprintln!("{USAGE}");
             return ExitCode::from(2);
         }
     };
+    let root = match api::root::RootConfig::from_env(|k| std::env::var(k).ok()) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("towhom-api: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    match root {
+        Some(root) => composition_root(config, root),
+        None => stub(config),
+    }
+}
+
+fn stub(config: api::Config) -> ExitCode {
     let listener = match TcpListener::bind(&config.listen) {
         Ok(l) => l,
         Err(e) => {
@@ -21,9 +41,60 @@ fn main() -> ExitCode {
         }
     };
     eprintln!(
-        "towhom-api: listening on {} (provider: fake stub)",
+        "towhom-api: listening on {} (provider: fake stub, no database)",
         config.listen
     );
     api::serve(listener, config.provider);
     ExitCode::SUCCESS
+}
+
+fn composition_root(config: api::Config, root: api::root::RootConfig) -> ExitCode {
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("towhom-api: cannot start the runtime: {e}");
+            return ExitCode::from(1);
+        }
+    };
+    runtime.block_on(async move {
+        let listener = match tokio::net::TcpListener::bind(&config.listen).await {
+            Ok(l) => l,
+            Err(e) => {
+                eprintln!("towhom-api: cannot listen on {}: {e}", config.listen);
+                return ExitCode::from(1);
+            }
+        };
+        eprintln!(
+            "towhom-api: listening on {} (provider: fake, database configured)",
+            config.listen
+        );
+        match api::root::run(root, config.provider, listener, shutdown_signal()).await {
+            Ok(()) => {
+                eprintln!("towhom-api: stopped");
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("towhom-api: {e}");
+                ExitCode::from(1)
+            }
+        }
+    })
+}
+
+/// Resolves on SIGTERM or SIGINT.
+async fn shutdown_signal() {
+    let mut term = match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+        Ok(s) => s,
+        Err(_) => {
+            let _ = tokio::signal::ctrl_c().await;
+            return;
+        }
+    };
+    tokio::select! {
+        _ = term.recv() => {}
+        _ = tokio::signal::ctrl_c() => {}
+    }
 }

@@ -1,0 +1,439 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! P5.16 acceptance: the `towhom-api` process is the API composition root.
+//!
+//! Expected behaviour (TODO P5.16, docs/self-hosting/deployment.md#api-process-configuration):
+//!
+//! * with a database configured, the real binary serves the `server-api` router over PostgreSQL as a production
+//!   login role (member of `towhom_app` only): `GET /health`, authenticated `GET /v1/me`, snapshot and changes;
+//! * the cursor keyring comes from the secret file: the first key signs (a process cursor verifies under it), a
+//!   later key still verifies (rotation), an unknown key is `410 cursor_expired`;
+//! * quota limits come from the environment (`TOWHOM_QUOTA_USER=3/60` → the 4th call is `429` with `Retry-After`);
+//! * the `run_live_listener` task runs: a committed change reaches a `WS /v1/live` subscriber as `changed`;
+//! * SIGTERM shuts it down gracefully (exit 0, socket closed) even with a live WebSocket open;
+//! * configuration errors exit 2 and a dead database exits 1, never printing the URL or a secret.
+//!
+//! Needs PostgreSQL: `TOWHOM_TEST_DATABASE_URL`, else a throwaway `postgres:18.6` container through Docker.
+
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use api::root::{RootConfig, parse_cursor_keys, parse_limit};
+use events::cursor::{CursorKey, CursorKeyring};
+use futures_util::{SinkExt, StreamExt};
+use service::harness::*;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+const PASSWORD: &str = "p516-secret-password-canary";
+/// The fixture keyring's key (id 1, `[7; 32]`) and a previous key (id 2, `[9; 32]`).
+const KEYS: &str = "# cursor keys\n1:0707070707070707070707070707070707070707070707070707070707070707\n\n2:0909090909090909090909090909090909090909090909090909090909090909\n";
+
+fn hex_key(b: u8) -> String {
+    format!("{b:02x}").repeat(32)
+}
+
+fn temp_dir(tag: &str) -> PathBuf {
+    let base = std::env::var_os("TMPDIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    let dir = base.join(format!("towhom-p516-{tag}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    dir
+}
+
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .expect("bind")
+        .local_addr()
+        .expect("addr")
+        .port()
+}
+
+fn api_command(envs: &[(&str, String)]) -> Command {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_towhom-api"));
+    for k in [
+        "DATABASE_URL",
+        "DATABASE_URL_FILE",
+        "TOWHOM_CURSOR_KEYS_FILE",
+        "TOWHOM_DB_MAX_CONNECTIONS",
+        "TOWHOM_QUOTA_ORGANIZATION",
+        "TOWHOM_QUOTA_USER",
+        "TOWHOM_QUOTA_AGENT",
+        "TOWHOM_QUOTA_MAILBOX",
+        "TOWHOM_INSTANCE_NAME",
+    ] {
+        c.env_remove(k);
+    }
+    for (k, v) in envs {
+        c.env(k, v);
+    }
+    c
+}
+
+struct Reply {
+    status: u16,
+    head: String,
+    body: serde_json::Value,
+}
+
+fn http(addr: &str, method: &str, path: &str, headers: &[(&str, &str)]) -> Option<Reply> {
+    let mut s = TcpStream::connect(addr).ok()?;
+    s.set_read_timeout(Some(Duration::from_secs(10))).ok()?;
+    let mut req = format!("{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n");
+    for (k, v) in headers {
+        req.push_str(&format!("{k}: {v}\r\n"));
+    }
+    req.push_str("\r\n");
+    s.write_all(req.as_bytes()).ok()?;
+    let mut out = String::new();
+    s.read_to_string(&mut out).ok()?;
+    let (head, body) = out.split_once("\r\n\r\n")?;
+    let status = head.split(' ').nth(1)?.parse().ok()?;
+    Some(Reply {
+        status,
+        head: head.to_ascii_lowercase(),
+        body: serde_json::from_str(body).unwrap_or(serde_json::Value::Null),
+    })
+}
+
+fn get(addr: &str, path: &str, user: &str) -> Reply {
+    let t = format!("Bearer {}", token(user));
+    http(
+        addr,
+        "GET",
+        path,
+        &[("Authorization", &t), ("X-Organization-Id", ORG_A)],
+    )
+    .unwrap_or_else(|| panic!("no answer to {path}"))
+}
+
+fn wait_health(addr: &str, child: &mut Child) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < deadline {
+        if let Some(status) = child.try_wait().expect("try_wait") {
+            panic!("towhom-api exited early: {status}");
+        }
+        if let Some(r) = http(addr, "GET", "/health", &[])
+            && r.status == 200
+        {
+            assert_eq!(r.body["status"], "ok");
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    panic!("towhom-api did not answer /health within 30 s");
+}
+
+fn wait_exit(child: &mut Child, within: Duration) -> std::process::ExitStatus {
+    let deadline = Instant::now() + within;
+    loop {
+        if let Some(s) = child.try_wait().expect("try_wait") {
+            return s;
+        }
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            panic!("towhom-api did not exit within {within:?}");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+async fn recv(
+    ws: &mut tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+) -> serde_json::Value {
+    loop {
+        let m = tokio::time::timeout(Duration::from_secs(10), ws.next())
+            .await
+            .expect("frame within 10 s")
+            .expect("open")
+            .expect("frame");
+        if let Message::Text(t) = m {
+            return serde_json::from_str(t.as_str()).expect("JSON frame");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn process_serves_the_router_on_postgres_and_shuts_down_gracefully() {
+    let f = ApiFixture::start().await.expect("fixture");
+    // A production-shaped login: NOINHERIT member of towhom_app only, password auth.
+    let opts = f.admin_pool().connect_options();
+    let database = opts.get_database().expect("database").to_owned();
+    let role = format!("{database}_api_proc");
+    f.exec(&format!(
+        "CREATE ROLE \"{role}\" LOGIN NOSUPERUSER NOBYPASSRLS NOINHERIT PASSWORD '{PASSWORD}' IN ROLE {}",
+        storage::APP_ROLE
+    ))
+    .await;
+    let url = format!(
+        "postgres://{role}:{PASSWORD}@{}:{}/{database}",
+        opts.get_host(),
+        opts.get_port()
+    );
+    let dir = temp_dir("ok");
+    let url_file = dir.join("database_url");
+    let keys_file = dir.join("cursor_keys");
+    std::fs::write(&url_file, format!("{url}\n")).expect("write url");
+    std::fs::write(&keys_file, KEYS).expect("write keys");
+
+    let addr = format!("127.0.0.1:{}", free_port());
+    let mut child = api_command(&[
+        ("DATABASE_URL_FILE", url_file.display().to_string()),
+        ("TOWHOM_CURSOR_KEYS_FILE", keys_file.display().to_string()),
+        ("TOWHOM_QUOTA_USER", "3/60".to_owned()),
+        ("TOWHOM_INSTANCE_NAME", "P516 Test".to_owned()),
+        ("TOWHOM_DB_MAX_CONNECTIONS", "4".to_owned()),
+    ])
+    .args(["--fake-provider", "--listen", &addr])
+    .stdout(Stdio::null())
+    .stderr(Stdio::piped())
+    .spawn()
+    .expect("spawn towhom-api");
+    wait_health(&addr, &mut child);
+
+    // The router, not the stub: capabilities from the configuration, authenticated /v1/me.
+    let caps = http(&addr, "GET", "/v1/capabilities", &[]).expect("capabilities");
+    assert_eq!(caps.status, 200);
+    assert_eq!(caps.body["instance"]["name"], "P516 Test");
+    assert_eq!(caps.body["instance"]["official"], false);
+    let me = get(&addr, "/v1/me", U_OWNER_A);
+    assert_eq!(me.status, 200, "{:?}", me.body);
+    assert_eq!(me.body["organization_id"], ORG_A);
+    assert_eq!(
+        http(&addr, "GET", "/v1/me", &[]).expect("me").status,
+        401,
+        "no token"
+    );
+
+    // Cursor keyring from the secret file.
+    let snap = get(&addr, &format!("/v1/accounts/{ACCT_A}/snapshot"), U_OWNER_A);
+    assert_eq!(snap.status, 200, "{:?}", snap.body);
+    let cursor = snap.body["cursor"].as_str().expect("cursor").to_owned();
+    let (org, acct) = (ORG_A.parse().unwrap(), ACCT_A.parse().unwrap());
+    assert!(
+        keyring().verify(&cursor, org, acct).is_ok(),
+        "signed with the first key of the file"
+    );
+    let previous = CursorKeyring::new(CursorKey::new(2, [9u8; 32])).issue(org, acct, 0);
+    let r = get(
+        &addr,
+        &format!("/v1/accounts/{ACCT_A}/changes?cursor={previous}"),
+        U_TEAM_A,
+    );
+    assert_eq!(r.status, 200, "a previous key still verifies: {:?}", r.body);
+    let unknown = CursorKeyring::new(CursorKey::new(3, [5u8; 32])).issue(org, acct, 0);
+    let r = get(
+        &addr,
+        &format!("/v1/accounts/{ACCT_A}/changes?cursor={unknown}"),
+        U_TEAM_A,
+    );
+    assert_eq!(
+        (r.status, r.body["error"]["code"].as_str()),
+        (410, Some("cursor_expired"))
+    );
+
+    // Quota from the environment: 3 per 60 s per user.
+    for _ in 0..3 {
+        assert_eq!(get(&addr, "/v1/me", U_READER_A).status, 200);
+    }
+    let limited = get(&addr, "/v1/me", U_READER_A);
+    assert_eq!(
+        (limited.status, limited.body["error"]["code"].as_str()),
+        (429, Some("rate_limited"))
+    );
+    assert!(
+        limited.head.contains("\r\nretry-after: "),
+        "{}",
+        limited.head
+    );
+
+    // The live listener task: a committed change reaches a subscriber.
+    let mut req = format!("ws://{addr}/v1/live")
+        .into_client_request()
+        .expect("request");
+    req.headers_mut().insert(
+        "authorization",
+        format!("Bearer {}", token(U_OWNER_A)).parse().unwrap(),
+    );
+    req.headers_mut()
+        .insert("x-organization-id", ORG_A.parse().unwrap());
+    let (mut ws, _) = tokio_tungstenite::connect_async(req)
+        .await
+        .expect("upgrade");
+    ws.send(Message::Text(
+        serde_json::json!({"type": "subscribe", "account_id": ACCT_A, "cursor": cursor})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .expect("send");
+    assert_eq!(recv(&mut ws).await["type"], "subscribed");
+    // LISTEN is registered at start; retry the append until a frame arrives (bounded).
+    let mut changed = None;
+    for _ in 0..10 {
+        f.append_change(ORG_A, ACCT_A, MSG_A[0]).await;
+        if let Ok(frame) = tokio::time::timeout(Duration::from_secs(2), recv(&mut ws)).await {
+            changed = Some(frame);
+            break;
+        }
+    }
+    let frame = changed.expect("a `changed` frame from the live listener");
+    assert_eq!(
+        (frame["type"].as_str(), frame["account_id"].as_str()),
+        (Some("changed"), Some(ACCT_A))
+    );
+
+    // Graceful shutdown with the WebSocket still open.
+    let started = Instant::now();
+    let status = Command::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status()
+        .expect("kill");
+    assert!(status.success());
+    let exit = wait_exit(&mut child, Duration::from_secs(20));
+    assert_eq!(exit.code(), Some(0), "graceful exit");
+    assert!(started.elapsed() < Duration::from_secs(15));
+    assert!(
+        TcpStream::connect(&addr).is_err(),
+        "socket closed after shutdown"
+    );
+    let mut stderr = String::new();
+    child
+        .stderr
+        .take()
+        .expect("stderr")
+        .read_to_string(&mut stderr)
+        .expect("stderr");
+    assert!(stderr.contains("stopped"), "{stderr}");
+    assert!(
+        !stderr.contains(PASSWORD) && !stderr.contains("postgres://"),
+        "{stderr}"
+    );
+    drop(ws);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Environment, expected exit code, text stderr must contain.
+type Case = (Vec<(&'static str, String)>, i32, &'static str);
+
+#[test]
+fn configuration_errors_exit_2_and_a_dead_database_exits_1_without_secrets() {
+    let dir = temp_dir("cfg");
+    let keys = dir.join("keys");
+    std::fs::write(&keys, KEYS).expect("keys");
+    let dead = format!("postgres://u:{PASSWORD}@127.0.0.1:1/db");
+    let cases: Vec<Case> = vec![
+        // No cursor keys.
+        (
+            vec![("DATABASE_URL", dead.clone())],
+            2,
+            "TOWHOM_CURSOR_KEYS_FILE",
+        ),
+        // Both URL forms.
+        (
+            vec![
+                ("DATABASE_URL", dead.clone()),
+                ("DATABASE_URL_FILE", "/nonexistent".into()),
+                ("TOWHOM_CURSOR_KEYS_FILE", keys.display().to_string()),
+            ],
+            2,
+            "not both",
+        ),
+        // Unreadable secret file.
+        (
+            vec![
+                (
+                    "DATABASE_URL_FILE",
+                    dir.join("missing").display().to_string(),
+                ),
+                ("TOWHOM_CURSOR_KEYS_FILE", keys.display().to_string()),
+            ],
+            2,
+            "DATABASE_URL_FILE",
+        ),
+        // Bad quota.
+        (
+            vec![
+                ("DATABASE_URL", dead.clone()),
+                ("TOWHOM_CURSOR_KEYS_FILE", keys.display().to_string()),
+                ("TOWHOM_QUOTA_ORGANIZATION", "lots".into()),
+            ],
+            2,
+            "TOWHOM_QUOTA_ORGANIZATION",
+        ),
+        // Unreachable database.
+        (
+            vec![
+                ("DATABASE_URL", dead.clone()),
+                ("TOWHOM_CURSOR_KEYS_FILE", keys.display().to_string()),
+            ],
+            1,
+            "cannot connect to the database",
+        ),
+    ];
+    for (envs, code, says) in cases {
+        let addr = format!("127.0.0.1:{}", free_port());
+        let out = api_command(&envs)
+            .args(["--fake-provider", "--listen", &addr])
+            .output()
+            .expect("run");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(code), "{envs:?}: {stderr}");
+        assert!(stderr.contains(says), "{envs:?}: {stderr}");
+        assert!(!stderr.contains(PASSWORD), "{stderr}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn configuration_parsing() {
+    let env = |pairs: &'static [(&'static str, &'static str)]| {
+        move |k: &str| {
+            pairs
+                .iter()
+                .find(|(n, _)| *n == k)
+                .map(|(_, v)| v.to_string())
+        }
+    };
+    // No database → no composition root (the health-only stub runs instead).
+    assert!(RootConfig::from_env(env(&[])).expect("ok").is_none());
+    // Empty values (an `.env` with optional variables left blank) count as unset.
+    assert!(
+        RootConfig::from_env(env(&[("DATABASE_URL", ""), ("TOWHOM_QUOTA_USER", " ")]))
+            .expect("ok")
+            .is_none()
+    );
+    // A non-postgres URL is refused.
+    assert!(RootConfig::from_env(env(&[("DATABASE_URL", "mysql://x")])).is_err());
+
+    let keys = parse_cursor_keys(KEYS).expect("keys");
+    assert_eq!(keys.iter().map(|k| k.0).collect::<Vec<_>>(), vec![1, 2]);
+    assert_eq!(keys[0].1, [7u8; 32]);
+    for bad in [
+        "",
+        "# only a comment\n",
+        "1:abcd\n",
+        &format!("x:{}\n", hex_key(1)),
+        &format!("256:{}\n", hex_key(1)),
+        &format!("1:{}\n", "zz".repeat(32)),
+        &format!("1:{}\n", hex_key(0)),
+        &format!("1:{}\n1:{}\n", hex_key(1), hex_key(2)),
+    ] {
+        assert!(parse_cursor_keys(bad).is_err(), "{bad:?}");
+    }
+    // A key error never echoes the key material.
+    let err = parse_cursor_keys(&format!("1:{}zz\n", hex_key(0xab))).unwrap_err();
+    assert!(!err.contains("abab"), "{err}");
+
+    let l = parse_limit("600/60", "Q").expect("limit");
+    assert_eq!((l.requests, l.window_ms), (600, 60_000));
+    assert_eq!(parse_limit(" 0 / 1 ", "Q").expect("zero").requests, 0);
+    for bad in ["", "600", "600/0", "-1/60", "600/x", "1/86401"] {
+        assert!(parse_limit(bad, "Q").is_err(), "{bad:?}");
+    }
+}

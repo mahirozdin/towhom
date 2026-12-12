@@ -679,3 +679,15 @@ pub fn router(service: Service, instance: InstanceConfig) -> Router {
 pub async fn serve(listener: tokio::net::TcpListener, router: Router) -> std::io::Result<()> {
     axum::serve(listener, router).await
 }
+
+/// Serves `router` on `listener` until `shutdown` resolves, then stops accepting and waits for in-flight requests
+/// (graceful shutdown of the composition root, P5.16). Upgraded `WS /v1/live` sessions are not waited for.
+pub async fn serve_until(
+    listener: tokio::net::TcpListener,
+    router: Router,
+    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+) -> std::io::Result<()> {
+    axum::serve(listener, router)
+        .with_graceful_shutdown(shutdown)
+        .await
+}

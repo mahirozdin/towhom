@@ -1,6 +1,6 @@
 # Self-hosted deployment and custom server address
 
-> Last updated: 2026-12-09 — P9.02
+> Last updated: 2026-12-12 — P5.16
 > Source: blueprint §15.2–15.3 · Owner of: the self-host deployment bundle, production compose requirements, official apps with a custom server address, self-hosted mobile push options
 
 Self-hosting is allowed by the [license](licensing.md) without feature or usage limits. A backend account is
@@ -68,6 +68,25 @@ Self-hosted AI is BYOK or operator-configured; no official AI subscription is re
 config on self-hosted ([threat model](../security/threat-model.md#threat-model)).
 
 <sub>Blueprint §15.2</sub>
+
+## API process configuration
+
+`towhom-api` is the API composition root (P5.16, [`backend/bin/api/src/root.rs`](../../backend/bin/api/src/root.rs)):
+with a database configured it serves the REST router and `WS /v1/live` over the shared service layer, runs the
+change-feed listener (restarted with backoff) and shuts down gracefully on `SIGTERM`/`SIGINT` (stops accepting,
+drains in-flight requests for at most 10 s). It never runs migrations: those are the one-shot step before start.
+Without a database, `--fake-provider` starts the health-only development stub used by `verify:smoke`.
+
+| Variable | Meaning |
+|---|---|
+| `DATABASE_URL` or `DATABASE_URL_FILE` | `postgres://…` of a login role that is a member of `towhom_app` (each connection runs `SET ROLE towhom_app`: no superuser, no `BYPASSRLS`). `_FILE` names a secret file. Both unset → no composition root |
+| `TOWHOM_CURSOR_KEYS_FILE` | Required. Secret file of change-feed cursor keys, one `<id>:<64 hex>` per line (id 0–255): the first line signs, later lines still verify (rotation: prepend the new key, drop the old one after the cursor lifetime) |
+| `TOWHOM_DB_MAX_CONNECTIONS` | Pool size, 1–1000 (default 16) |
+| `TOWHOM_QUOTA_ORGANIZATION`, `TOWHOM_QUOTA_USER`, `TOWHOM_QUOTA_AGENT`, `TOWHOM_QUOTA_MAILBOX` | `<requests>/<seconds>` per subject; unset = unlimited (plan limits are an open item) |
+| `TOWHOM_INSTANCE_NAME` | Instance name in `GET /v1/capabilities` (default `ToWhom`) |
+
+An empty value counts as unset. A configuration error exits 2, an unreachable database 1; messages name the
+variable, never its value, the URL or a database error (I-10). Process test: `backend/bin/api/tests/root.rs`.
 
 ## Official apps with a custom server address
 

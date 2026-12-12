@@ -12,6 +12,12 @@
 //! every error is the typed envelope `{"error": {code, message, retryable, request_id}}`. A wrong method on
 //! `/health` keeps the HTTP `405` with `Allow: GET`; the contract's `ErrorCode` has no method code, so its body
 //! carries the closest typed code, `bad_request`.
+//!
+//! P5.16: with a database configured (`DATABASE_URL` / `DATABASE_URL_FILE`), the process is the composition root
+//! ([`root`]): it serves the `server-api` router over the shared service layer instead of this stub. Without one,
+//! `--fake-provider` still starts the health-only stub above (used by `verify:smoke`, which runs without PostgreSQL).
+
+pub mod root;
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
