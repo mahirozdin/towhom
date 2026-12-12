@@ -594,6 +594,28 @@ async fn reapply(
     Ok(Some((applied, score)))
 }
 
+/// Orders a user's override changes against the classification commits of the same user: a transaction-level
+/// advisory lock per user, exclusive for [`change_override`], shared for `commit_classification` (commits never
+/// wait for each other). A commit therefore reads the overrides either before an override change starts (and the
+/// change re-applies its row afterwards) or after it committed, never in between with a stale result written
+/// last. Held until the transaction ends.
+pub(crate) async fn lock_user_overrides(
+    conn: &mut PgConnection,
+    user: UserId,
+    exclusive: bool,
+) -> Result<(), sqlx::Error> {
+    let sql = if exclusive {
+        "SELECT pg_advisory_xact_lock(hashtextextended('towhom.user_overrides:' || $1, 0))"
+    } else {
+        "SELECT pg_advisory_xact_lock_shared(hashtextextended('towhom.user_overrides:' || $1, 0))"
+    };
+    sqlx::query(sql)
+        .bind(user.to_string())
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}
+
 /// The user's current priority of `target.message` with their overrides applied, read only (nothing is written):
 /// the answer to a replayed override request. `MessageGone` when the message is gone or has no priority row.
 pub async fn priority_view(
@@ -646,6 +668,7 @@ pub async fn change_override(
     {
         v.check(*k)?;
     }
+    lock_user_overrides(conn, target.user, true).await?;
     let sender = sender_of(conn, target).await?;
     let org = target.organization.to_string();
     let user = target.user.to_string();

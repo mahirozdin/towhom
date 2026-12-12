@@ -268,6 +268,11 @@ The `sender_context` table is defined in [data-model.md](data-model.md#postgresq
 - *Immediate, per user.* `change_override` writes the choice and re-applies it to every priority row of that user it
   touches (a sender kind: all the sender's messages); the named message gets a visible `pending` row when the model
   has not decided it yet. Other members and tenants are untouched; no provider state is written (I-07).
+- *Ordered against commits.* A per-user transaction advisory lock (exclusive for `change_override`, shared for
+  `commit_classification`) makes a commit read the overrides before a change starts (the change re-applies its
+  row) or after it committed, so a result computed without a newer choice is never written last (review P10-R0-7).
+  Commit one user per transaction; a deadlock error is retried like any other failed commit.
+- *Retries.* The API records the `Idempotency-Key` per user: a retry is a replay, never a newer choice.
 - *Per-user shift input.* `corrections_from` counts only `message_correction`s against the model.
 - *API.* `POST /v1/classifications/{message_id}/override` ([REST](../api/rest.md)). Acceptance:
   [`tests/overrides.rs`](../../backend/crates/decision-engine/tests/overrides.rs),

@@ -661,3 +661,45 @@ async fn overrides_apply_at_once_newest_wins_and_survive_upgrades() {
     // I-07: nothing the provider sees has changed.
     assert_eq!(provider_state(&db).await, before);
 }
+
+/// Review P10-R0-7: a classification commit that runs while an override of the same user is being set must not
+/// write a result computed without that override. The override transaction sets VIP on 60's sender and is still
+/// open when the model commits "not important" for 62 (same sender, no priority row yet); once both are done, 62
+/// shows the VIP, not the stale model-only decision.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_concurrent_classification_does_not_overwrite_a_newer_override() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    storage::migrate(&db).await.expect("migrate");
+    db.execute(AssertSqlSafe(fixture('a')))
+        .await
+        .expect("fixture");
+    let app = app_pool(&db).await;
+    let u = rid('a', "01");
+
+    let mut over = tenancy::scoped(&app, org('a'), None).await.expect("scope");
+    change_override(
+        &mut over,
+        &override_target('a', "60"),
+        &OverrideChange::Set(OverrideKind::Vip, OverrideValue::Empty),
+    )
+    .await
+    .expect("vip");
+
+    let classify = {
+        let app = app.clone();
+        tokio::spawn(async move {
+            commit(&app, &commit_target('a', "01", "62"), &scored(V1, 0.1), V1).await;
+        })
+    };
+    // Let the classification reach its commit while the override is still open.
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    over.commit().await.expect("override commit");
+    classify.await.expect("classification task");
+
+    assert_eq!(
+        shown(&db, &u, &rid('a', "62")).await,
+        s("important", &[VIP_REASON], "user_override"),
+        "the VIP set meanwhile applies to the newly classified message"
+    );
+}

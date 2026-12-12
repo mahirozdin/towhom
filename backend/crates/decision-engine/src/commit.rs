@@ -227,6 +227,8 @@ pub async fn commit_classification(
     };
     // Step H (P10.01): the user's overrides are applied last. The model's own decision and codes are kept beside
     // what the user sees, so a later override change or model upgrade re-applies without re-running the model.
+    // Waits for an override change of this user that is in flight, so its choice is read here (or re-applied by it).
+    crate::overrides::lock_user_overrides(&mut *conn, target.user, false).await?;
     let overrides = overrides_for_message(&mut *conn, target.user, target.message).await?;
     let applied = apply_overrides(result.decision, &reasons, &overrides);
     let model_reasons: Vec<String> = if result.decision == Decision::NotImportant {
