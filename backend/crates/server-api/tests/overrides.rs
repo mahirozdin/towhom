@@ -88,9 +88,26 @@ async fn post(
     message: &str,
     b: &wire::OverrideRequest,
 ) -> Reply {
+    // A fresh Idempotency-Key per request: each post is a new user choice, not a retry.
+    static KEYS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let key = format!(
+        "k-{}",
+        KEYS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    );
+    keyed(app, user, org, message, &key, b).await
+}
+
+async fn keyed(
+    app: &Router,
+    user: &str,
+    org: &str,
+    message: &str,
+    key: &str,
+    b: &wire::OverrideRequest,
+) -> Reply {
     call(
         app,
-        wire::change_classification_override_request(message, "k-1", None, Some(org), b),
+        wire::change_classification_override_request(message, key, None, Some(org), b),
         user,
     )
     .await
@@ -327,4 +344,78 @@ async fn overrides_over_http() {
 
     // I-07: nothing went to the provider.
     assert_eq!(provider_side(&f).await, before);
+}
+
+/// Review P10-R0-8: the `Idempotency-Key` makes a retry a replay. A Screener Allow whose answer was lost and that is
+/// retried after a newer Deny must not undo the Deny; the same key with another payload is a conflict (409); the
+/// key belongs to the caller (another member may use the same string).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retried_override_does_not_undo_a_newer_choice() {
+    let f = ApiFixture::start().await.expect("fixture");
+    f.exec(&format!(
+        "INSERT INTO participants (id, organization_id, mailbox_account_id, message_id, role, position, address_enc,
+                                   keyed_lookup_hash, lookup_key_version)
+         VALUES (uuidv7(), '{ORG_A}', '{ACCT_A}', '{m}', 'from', 0, {ENVELOPE}, decode(repeat('5a', 32), 'hex'), 1);
+         INSERT INTO priorities (id, organization_id, user_id, mailbox_account_id, message_id, decision, reason_codes,
+                                 model_decision, model_reason_codes, message_revision)
+         VALUES (uuidv7(), '{ORG_A}', '{U_OWNER_A}', '{ACCT_A}', '{m}', 'needs_review', '{{deadline}}',
+                 'needs_review', '{{deadline}}', 1)",
+        m = MSG_A[0]
+    ))
+    .await;
+    let app = router(f.service.clone(), InstanceConfig::default());
+    let allow = body(wire::OverrideKind::ScreenerAllow);
+    let deny = body(wire::OverrideKind::ScreenerDeny);
+    let screener = |r: Reply| r.priority().screener;
+
+    // Allow commits (its answer is lost), then Deny from another device.
+    let first = screener(keyed(&app, U_OWNER_A, ORG_A, MSG_A[0], "allow-1", &allow).await);
+    assert_eq!(first, Some(wire::MessagePriorityScreener::Allow));
+    let denied = screener(keyed(&app, U_OWNER_A, ORG_A, MSG_A[0], "deny-1", &deny).await);
+    assert_eq!(denied, Some(wire::MessagePriorityScreener::Deny));
+    // The retried Allow answers without applying again: the newer Deny stays.
+    let r = keyed(&app, U_OWNER_A, ORG_A, MSG_A[0], "allow-1", &allow).await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    assert_eq!(
+        f.count(&format!(
+            "SELECT count(*) FROM user_overrides WHERE user_id = '{U_OWNER_A}' AND kind = 'screener_deny'"
+        ))
+        .await,
+        1,
+        "the retry undid the newer Deny"
+    );
+    assert_eq!(
+        f.count(&format!(
+            "SELECT count(*) FROM user_overrides WHERE user_id = '{U_OWNER_A}' AND kind = 'screener_allow'"
+        ))
+        .await,
+        0
+    );
+    // The same key with another payload is a conflict and changes nothing.
+    let r = keyed(&app, U_OWNER_A, ORG_A, MSG_A[0], "allow-1", &deny).await;
+    assert_eq!((r.status, r.code().as_str()), (409, "conflict"));
+    let r = keyed(
+        &app,
+        U_OWNER_A,
+        ORG_A,
+        MSG_A[1],
+        "allow-1",
+        &body(wire::OverrideKind::Vip),
+    )
+    .await;
+    assert_eq!((r.status, r.code().as_str()), (409, "conflict"));
+    // Keys are the caller's own: the reader may use the same string for their own choice.
+    f.exec(&format!(
+        "INSERT INTO priorities (id, organization_id, user_id, mailbox_account_id, message_id, decision, reason_codes,
+                                 model_decision, model_reason_codes, message_revision)
+         VALUES (uuidv7(), '{ORG_A}', '{U_READER_A}', '{ACCT_A}', '{m}', 'needs_review', '{{deadline}}',
+                 'needs_review', '{{deadline}}', 1)",
+        m = MSG_A[0]
+    ))
+    .await;
+    let r = keyed(&app, U_READER_A, ORG_A, MSG_A[0], "allow-1", &deny).await;
+    assert_eq!(
+        r.priority().screener,
+        Some(wire::MessagePriorityScreener::Deny)
+    );
 }

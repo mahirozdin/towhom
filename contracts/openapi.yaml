@@ -1005,8 +1005,10 @@ paths:
         `clear: true` removes the kind's choice. The change applies at once to every message of the caller it
         touches and survives model upgrades. It is the caller's own view state: it never changes provider
         folders, labels or flags (I-07) and never another member's view. Needs a live grant (any scope) on the
-        message's account; an unknown, foreign or ungranted message is not_found. A repeat sets the same choice
-        again. The answer is the caller's priority of the message.
+        message's account; an unknown, foreign or ungranted message is not_found. A retry with the same
+        Idempotency-Key and request is a replay: it answers the caller's current priority and does not apply the
+        choice again, so it never undoes a newer choice; the same key with another request is conflict. The answer
+        is the caller's priority of the message.
       tags: [mail]
       x-scope: boxes:write
       parameters:
@@ -1036,6 +1038,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '429':
           $ref: '#/components/responses/RateLimited'
         default:

@@ -146,6 +146,7 @@ Migration draft. All tenant-owned tables carry `organization_id` (invariant **I-
 | classifications | message_id, message_revision, model_version, taxonomy_version, task_outputs (JSONB), sender_type, confidence, reason_codes, updated_at |
 | priorities | user_id, message_id, score, decision, reason_codes, policy_version, message_revision (P9.12), model_decision + model_reason_codes + provenance (P10.01: the model's own result beside the shown one); unique (user, message) |
 | user_overrides | user_id, message_id or sender_key, kind (vip/never/screener_allow/screener_deny/correction), value, updated_at; one row per user, target and family (P10.01: sender importance, sender Screener, each message kind) |
+| override_requests | organization_id, user_id (FK to memberships), key_hash (SHA-256 of the Idempotency-Key), request_digest (SHA-256 of message + request); unique (user, key): a retried override is a replay, never a newer choice; same key + other request → 409 (P10 review r1); hashes only |
 | sender_context | user_id, mailbox_account_id, sender_lookup_hash, reply_count, last_contact, decayed counters; **no body** |
 | smart_boxes | id, owner_scope, owner_id, name, definition (semantic + filters), version, sort_config, visibility; status `draft`/`active`, create_key + create_digest (per-member create idempotency) (P10.04) |
 | semantic_box_matches | box_id, box_version, message_id, message_revision, score, model_version; label_scores (calibrated, per label), matched (P10.04); valid only for the whole key |

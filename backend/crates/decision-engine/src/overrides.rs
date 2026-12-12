@@ -594,6 +594,40 @@ async fn reapply(
     Ok(Some((applied, score)))
 }
 
+/// The user's current priority of `target.message` with their overrides applied, read only (nothing is written):
+/// the answer to a replayed override request. `MessageGone` when the message is gone or has no priority row.
+pub async fn priority_view(
+    conn: &mut PgConnection,
+    target: &OverrideTarget,
+) -> Result<PriorityView, OverrideError> {
+    sender_of(conn, target).await?;
+    let row = sqlx::query(
+        "SELECT COALESCE(model_decision, decision), model_reason_codes, reason_codes, model_decision IS NULL, score
+           FROM priorities WHERE user_id = $1::uuid AND message_id = $2::uuid",
+    )
+    .bind(target.user.to_string())
+    .bind(target.message.to_string())
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some(row) = row else {
+        return Err(OverrideError::MessageGone);
+    };
+    let model = parse_decision(&row.get::<String, _>(0)).unwrap_or(Decision::Pending);
+    let legacy: bool = row.get(3);
+    let model_reasons: Vec<String> = if legacy { row.get(2) } else { row.get(1) };
+    let overrides = overrides_for_message(conn, target.user, target.message).await?;
+    let applied = apply_overrides(model, &model_reasons, &overrides);
+    Ok(PriorityView {
+        decision: applied.decision,
+        reason_codes: applied.reason_codes,
+        provenance: applied.provenance,
+        score: row.get(4),
+        screener: applied.screener,
+        categories: applied.categories,
+        reapplied: 0,
+    })
+}
+
 /// Sets or clears one override of `target.user` and applies it at once to every priority row of that user it
 /// touches (the named message, and for a sender kind every message of that sender), inside the caller's tenant
 /// transaction (`tenancy::scoped`, RLS, I-09). The named message gets a visible `pending` priority row when the model

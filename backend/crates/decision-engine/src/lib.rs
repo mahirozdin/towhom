@@ -84,7 +84,7 @@ pub use overrides::{
     Applied, MAX_PRIORITY_REASONS, OverrideChange, OverrideError, OverrideFamily, OverrideKind,
     OverrideTarget, OverrideValue, PriorityView, Provenance, ScreenerChoice, UserOverride,
     VIP_REASON, apply_overrides, category_labels, change_override, corrections_from,
-    overrides_for_message, parse_decision, user_corrections,
+    overrides_for_message, parse_decision, priority_view, user_corrections,
 };
 pub use preprocess::{
     PreprocessConfig, PreprocessError, PreprocessInput, TRUNCATION_MARKER, preprocess,
