@@ -28,6 +28,7 @@ const R2_DOWN: &str = include_str!("fixtures/send_reconcile_r2.down.sql");
 const R3_UP: &str = include_str!("fixtures/send_reconcile_r3.up.sql");
 
 const V15: i64 = 20_261_209_000_015;
+const V16: i64 = 20_261_209_000_016;
 const SEND: &str = "01900000-0000-7000-8000-0000000f1201";
 
 /// The real migrations before 15, then `up` / `down` as migration 15.
@@ -142,9 +143,17 @@ async fn send_reconcile_migrations_upgrade_from_the_r2_schema_to_the_r3_shape() 
         "upgrade = fresh"
     );
 
-    // The whole chain reaches exactly the schema of the rewritten migration 15.
+    // The whole chain reaches exactly the schema of the rewritten migration 15 (which stands for 15 + 16), with the
+    // later migrations (after 16) applied on top of both.
     let target = server.fresh_db().await.expect("db");
-    chain_with_15(R3_UP, "")
+    let mut r3: Vec<Migration> = chain_with_15(R3_UP, "").iter().cloned().collect();
+    r3.extend(
+        storage::MIGRATOR
+            .iter()
+            .filter(|m| m.version > V16)
+            .cloned(),
+    );
+    Migrator::with_migrations(r3)
         .run(&target)
         .await
         .expect("r3 chain");

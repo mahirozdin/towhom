@@ -1,6 +1,6 @@
 # Decision Model Engine (classification)
 
-> Last updated: 2026-12-12 — P9.11, P9.13
+> Last updated: 2026-12-12 — P9.11, P9.12, P9.13
 > Source: blueprint §10.1–§10.6 · Owner of: how messages are classified — decisions and constraints, candidate models, the pipeline, personalization, user overrides, and the training/evaluation plan
 
 Related decisions: [ADR-0008 decision model](../adr/0008-decision-model.md) (constraints accepted; model choice pending gate G-06).
@@ -157,8 +157,12 @@ No `DecisionBackend` binding to a real model ships yet: the interim GLiNER2 sche
 - *Commit* ([sync rule](sync.md#cursor-and-commit-rules)) inside the caller's `tenancy::scoped` transaction: model and
   task set must equal the active ones (else discarded without a query), the live message row is share-locked and
   its `revision` must equal the result's `message_revision` (else `MessageRevision`; deleted or other tenant →
-  `MessageGone`), then `classifications` is upserted (newer revision wins; `pending` never replaces a classified
-  row of the same revision → `Superseded`) and the user's `priorities` row written. Probabilities rounded to 4
+  `MessageGone`), then `classifications` (one row per message, shared by every member) is upserted (newer revision
+  wins; at the same revision only a classified result replaces a `pending` row or another model's row, so another
+  member's classified row is never overwritten by this user's calibration) and the user's `priorities` row is
+  written separately with its `message_revision` (P9.12): another member's classified result never discards this
+  user's decision or visible `pending`, and a `pending` never replaces the user's own classified priority of the
+  same revision → `Superseded`. Probabilities rounded to 4
   places, labels and reason codes only (I-06). Not built yet: applying user overrides (pipeline step H), the
   change-feed event for a commit, and the semantic box score cache.
 
