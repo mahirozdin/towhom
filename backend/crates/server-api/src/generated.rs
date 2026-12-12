@@ -168,7 +168,7 @@ impl OperationStatus {
     }
 }
 
-/// Returned by asynchronous mutations and GET /v1/operations/{id}. A send also carries its send_state (P8.16): reconciled only once seen in Sent; unknown_outcome when the provider may have delivered it.
+/// Returned by asynchronous mutations and GET /v1/operations/{id}. A send also carries its send_state (P8.16): reconciled only once seen in Sent; unknown_outcome when the provider may have delivered it (it becomes reconciled if its copy later shows up in Sent).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Operation {
     /// `operation_id`
@@ -865,7 +865,7 @@ pub struct TokenResponse {
     pub refresh_expires_in: i64,
 }
 
-/// §8.5 send state. cancelled is reachable only before submitting; unknown_outcome (the provider may have delivered it) is final and never resubmitted; provider_draft is a scheduled send paused because its draft changed elsewhere (result_code draft_changed).
+/// §8.5 send state. cancelled is reachable only before submitting; unknown_outcome (the provider may have delivered it) is never resubmitted, and becomes sent_reconciled only if its copy shows up in Sent; provider_draft is a scheduled send paused because its draft changed elsewhere (result_code draft_changed).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum SendState {
     /// `local_draft`

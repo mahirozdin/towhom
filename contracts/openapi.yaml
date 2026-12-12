@@ -1560,7 +1560,8 @@ components:
       type: object
       description: >-
         Returned by asynchronous mutations and GET /v1/operations/{id}. A send also carries its send_state
-        (P8.16): reconciled only once seen in Sent; unknown_outcome when the provider may have delivered it.
+        (P8.16): reconciled only once seen in Sent; unknown_outcome when the provider may have delivered it (it
+        becomes reconciled if its copy later shows up in Sent).
       required: [operation_id, status, provider_confirmed, revision, request_id]
       properties:
         operation_id:
@@ -2082,7 +2083,7 @@ components:
       type: string
       description: >-
         §8.5 send state. cancelled is reachable only before submitting; unknown_outcome (the provider may have
-        delivered it) is final and never resubmitted; provider_draft is a scheduled send paused because its
+        delivered it) is never resubmitted, and becomes sent_reconciled only if its copy shows up in Sent; provider_draft is a scheduled send paused because its
         draft changed elsewhere (result_code draft_changed).
       enum:
         - local_draft

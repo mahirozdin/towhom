@@ -205,6 +205,17 @@ impl PgSyncStore {
         }
     }
 
+    /// The keyed hash (this store's keys, purpose `message-id`, current key version) of the own `Message-ID` in a
+    /// raw header block (a transient `FetchFields::Headers` fetch; nothing is kept). `None` without a usable one.
+    pub fn message_id_hash(&self, header_block: &[u8]) -> Option<storage::field::KeyedHash> {
+        let parsed = mime::parse(header_block, &mime::Limits::default()).ok()?;
+        ThreadKeys::derive(
+            &self.keys,
+            &crate::threading::thread_headers(&parsed.headers),
+        )
+        .own
+    }
+
     /// Replaces the clock (Unix ms) used for the lease fence and `last_ok_at` (tests).
     pub fn with_clock(mut self, clock: impl Fn() -> i64 + Send + Sync + 'static) -> Self {
         self.clock = Arc::new(clock);

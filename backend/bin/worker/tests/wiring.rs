@@ -1342,11 +1342,18 @@ async fn a_scheduled_send_is_not_submitted_after_the_lease_is_lost_during_its_dr
         .unwrap();
     now.store(at, Ordering::SeqCst);
     let (pool_b, now_b) = (pool.clone(), now.clone());
-    *env.on_fetch.lock().unwrap() = Some(Box::new(move || {
+    let stall: SubmitHook = Box::new(move || {
         Box::pin(async move {
             now_b.store(T0 + 700_000, Ordering::SeqCst);
             claim(&pool_b, "worker-b", T0 + 700_000).await;
         })
+    });
+    // The first header fetch reads the draft's Message-ID; the second is the scheduled send's draft check, which
+    // stalls past the lease.
+    let next = env.on_fetch.clone();
+    *env.on_fetch.lock().unwrap() = Some(Box::new(move || {
+        *next.lock().unwrap() = Some(stall);
+        Box::pin(async {})
     }));
     assert_eq!(w.run_sends().await.unwrap_err(), WorkerError::LeaseLost);
     assert_eq!(
@@ -1360,4 +1367,111 @@ async fn a_scheduled_send_is_not_submitted_after_the_lease_is_lost_during_its_dr
         .unwrap()
         .unwrap();
     assert_eq!(s.state, SendState::Scheduled);
+}
+
+/// A message `n` in the Sent mailbox carrying `Message-ID: <m{id}@example.test>`.
+fn sent_copy(env: &Env, n: u32, id: u64) {
+    let mut copy = env.msg(n);
+    copy.locations = vec![env.folder("sent")];
+    copy.headers.message_id = Some(format!("m{id}@example.test"));
+    env.fake.deliver(&account(), copy, b"x".to_vec());
+}
+
+#[tokio::test]
+async fn a_sent_copy_reconciles_an_unsynced_draft_and_an_unknown_outcome() {
+    // P8 review r2: (1) the draft is submitted without the sync ever storing its Message-ID, the provider removes it
+    // and files a copy in Sent under another key: the copy alone must reconcile the send. (2) The SMTP reply after
+    // DATA is lost (`unknown_outcome`); a later sync finds the copy in Sent: the send was delivered after all.
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new().with_sent();
+    let mut w = synced(&pool, &env, &now, 0).await;
+    let store = PgSendStore::new(pool.clone());
+    let a = account();
+
+    let unsynced = immediate_send(&pool, &env, 1, T0).await;
+    now.store(T0 + 11_000, Ordering::SeqCst);
+    let r = w.cycle().await.unwrap();
+    assert_eq!(r.submitted.len(), 1);
+    assert_eq!(r.submitted[0].state, SendState::Accepted);
+    let draft_key = store.send(&a, unsynced).await.unwrap().unwrap().draft_key;
+    env.fake.vanish(&a, &draft_key);
+    sent_copy(&env, 41, 1);
+    w.hint();
+    w.cycle().await.unwrap();
+    assert_eq!(
+        store.send(&a, unsynced).await.unwrap().unwrap().state,
+        SendState::SentReconciled
+    );
+
+    let ambiguous = immediate_send(&pool, &env, 2, T0 + 11_000).await;
+    env.fake.script(
+        &a,
+        Op::Submit,
+        ScriptedFailure::new(ProviderErrorKind::AmbiguousSubmission),
+    );
+    now.store(T0 + 22_000, Ordering::SeqCst);
+    let r = w.cycle().await.unwrap();
+    assert_eq!(r.submitted[0].state, SendState::UnknownOutcome);
+    sent_copy(&env, 42, 2);
+    let before = events(&db, "operation.updated").await;
+    w.hint();
+    let r = w.cycle().await.unwrap();
+    assert_eq!(r.confirmed.len(), 1);
+    assert_eq!(
+        store.send(&a, ambiguous).await.unwrap().unwrap().state,
+        SendState::SentReconciled
+    );
+    assert_eq!(events(&db, "operation.updated").await, before + 1);
+}
+
+#[tokio::test]
+async fn an_older_sent_message_with_the_same_message_id_never_confirms_a_send() {
+    // P8 review r2: Sent already holds a message with the draft's Message-ID (an earlier send of the same message,
+    // a client-made copy). It is no evidence of this submission: the send stays `accepted` until a copy that showed
+    // up in Sent after the submission is synced.
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new().with_sent();
+    let mut w = synced(&pool, &env, &now, 0).await;
+    let store = PgSendStore::new(pool.clone());
+    let a = account();
+    sent_copy(&env, 43, 3);
+    w.hint();
+    w.cycle().await.unwrap();
+
+    let op = immediate_send(&pool, &env, 3, T0).await;
+    // The sync stores the draft with its Message-ID (the adapter reads it; the fake stores drafts without headers).
+    let mut meta = env.msg(3);
+    meta.key = store.send(&a, op).await.unwrap().unwrap().draft_key;
+    meta.locations = vec![env.folder("drafts")];
+    meta.headers.message_id = Some("m3@example.test".to_owned());
+    env.fake.deliver(&a, meta, b"x".to_vec());
+    w.hint();
+    w.cycle().await.unwrap();
+    now.store(T0 + 11_000, Ordering::SeqCst);
+    let r = w.cycle().await.unwrap();
+    assert_eq!(r.submitted[0].state, SendState::Accepted);
+    w.hint();
+    let r = w.cycle().await.unwrap();
+    assert!(r.confirmed.is_empty());
+    assert_eq!(
+        store.send(&a, op).await.unwrap().unwrap().state,
+        SendState::Accepted
+    );
+
+    sent_copy(&env, 44, 3);
+    w.hint();
+    let r = w.cycle().await.unwrap();
+    assert_eq!(r.confirmed.len(), 1);
+    assert_eq!(
+        store.send(&a, op).await.unwrap().unwrap().state,
+        SendState::SentReconciled
+    );
 }

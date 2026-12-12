@@ -16,8 +16,8 @@
 //! * **Submission** ([`SendEngine::submit_one`], [`SendEngine::submit_due`]): an atomic claim moves a due
 //!   `pending_undo` / `retry_wait` send to `submitting` (cancel is impossible from then on), then the adapter
 //!   submits the draft under the operation key. A definite accept is `accepted`; a lost final reply after
-//!   `DATA` (`ambiguous_submission`) is `unknown_outcome` — terminal, reconciled against Sent, **never
-//!   resubmitted**; a failure before `DATA` that may heal is `retry_wait` with backoff (bounded attempts); the
+//!   `DATA` (`ambiguous_submission`) is `unknown_outcome` — reconciled against Sent (its only exit is
+//!   `sent_reconciled`, once its copy shows up there), **never resubmitted**; a failure before `DATA` that may heal is `retry_wait` with backoff (bounded attempts); the
 //!   rest is `permanent`.
 //! * **Cancel** ([`SendEngine::cancel`]) is the same atomic claim towards `cancelled`, so a cancel and a
 //!   submission of one send never both win.
@@ -743,13 +743,16 @@ impl<'a, A: ProviderAdapter + Sync, S: SendStore + Sync> SendEngine<'a, A, S> {
         Ok(n)
     }
 
-    /// The accepted send was found in Sent.
+    /// The accepted (or `unknown_outcome`: delivered after all) send was found in Sent.
     pub async fn reconcile_sent(
         &self,
         account: &AccountRef,
         operation: OperationId,
     ) -> Result<SendRecord, SendError> {
-        let change = SendChange::new(&[SendState::Accepted], SendState::SentReconciled);
+        let change = SendChange::new(
+            &[SendState::Accepted, SendState::UnknownOutcome],
+            SendState::SentReconciled,
+        );
         if let Some(r) = self.store.transition(account, operation, &change).await? {
             return Ok(r);
         }

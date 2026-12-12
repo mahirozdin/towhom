@@ -36,7 +36,7 @@ export interface Error {
 /** Server-side state of an asynchronous mutation. accepted never means delivered (provider_confirmed stays false until reconciled). */
 export type OperationStatus = 'accepted' | 'reconciled' | 'conflict' | 'failed' | 'unknown_outcome';
 
-/** Returned by asynchronous mutations and GET /v1/operations/{id}. A send also carries its send_state (P8.16): reconciled only once seen in Sent; unknown_outcome when the provider may have delivered it. */
+/** Returned by asynchronous mutations and GET /v1/operations/{id}. A send also carries its send_state (P8.16): reconciled only once seen in Sent; unknown_outcome when the provider may have delivered it (it becomes reconciled if its copy later shows up in Sent). */
 export interface Operation {
   operation_id: string;
   status: OperationStatus;
@@ -289,7 +289,7 @@ export interface TokenResponse {
   refresh_expires_in: number;
 }
 
-/** §8.5 send state. cancelled is reachable only before submitting; unknown_outcome (the provider may have delivered it) is final and never resubmitted; provider_draft is a scheduled send paused because its draft changed elsewhere (result_code draft_changed). */
+/** §8.5 send state. cancelled is reachable only before submitting; unknown_outcome (the provider may have delivered it) is never resubmitted, and becomes sent_reconciled only if its copy shows up in Sent; provider_draft is a scheduled send paused because its draft changed elsewhere (result_code draft_changed). */
 export type SendState = 'local_draft' | 'provider_draft' | 'scheduled' | 'pending_undo' | 'submitting' | 'accepted' | 'sent_reconciled' | 'retry_wait' | 'permanent' | 'unknown_outcome' | 'cancelled';
 
 /** A provider search. Terms are user content: used for the request only, never stored or logged (I-06). */

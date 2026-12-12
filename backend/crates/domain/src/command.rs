@@ -403,12 +403,13 @@ impl SendState {
     pub fn is_terminal(self) -> bool {
         matches!(
             self,
-            Self::SentReconciled | Self::Permanent | Self::UnknownOutcome | Self::Cancelled
+            Self::SentReconciled | Self::Permanent | Self::Cancelled
         )
     }
 
     /// Whether `self → to` is legal. Cancel is only possible before `Submitting` (atomic claim);
-    /// nothing leaves `UnknownOutcome` towards another submission.
+    /// nothing leaves `UnknownOutcome` towards another submission: its only exit is `SentReconciled`, once its copy
+    /// shows up in Sent (the ambiguous submission was delivered after all).
     pub fn can_transition(self, to: Self) -> bool {
         use SendState::*;
         matches!(
@@ -424,7 +425,7 @@ impl SendState {
                     Accepted | RetryWait | Permanent | UnknownOutcome
                 )
                 | (RetryWait, Submitting | Permanent | Cancelled)
-                | (Accepted, SentReconciled)
+                | (Accepted | UnknownOutcome, SentReconciled)
         )
     }
 
