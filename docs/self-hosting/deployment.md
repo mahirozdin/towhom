@@ -81,7 +81,7 @@ Without a database, `--fake-provider` starts the health-only development stub us
 |---|---|
 | `DATABASE_URL` or `DATABASE_URL_FILE` | `postgres://…` of a login role that is a member of `towhom_app` (each connection runs `SET ROLE towhom_app`: no superuser, no `BYPASSRLS`). `_FILE` names a secret file. Both unset → no composition root |
 | `TOWHOM_CURSOR_KEYS_FILE` | Required. Secret file of change-feed cursor keys, one `<id>:<64 hex>` per line (id 0–255): the first line signs, later lines still verify (rotation: prepend the new key, drop the old one after the cursor lifetime) |
-| `TOWHOM_DB_MAX_CONNECTIONS` | Pool size, 1–1000 (default 16) |
+| `TOWHOM_DB_MAX_CONNECTIONS` | Request pool size, 1–1000 (default 16); the change-feed listener uses one more, dedicated connection (plan `max_connections` + 1 per process) |
 | `TOWHOM_QUOTA_ORGANIZATION`, `TOWHOM_QUOTA_USER`, `TOWHOM_QUOTA_AGENT`, `TOWHOM_QUOTA_MAILBOX` | `<requests>/<seconds>` per subject; unset = unlimited (plan limits are an open item) |
 | `TOWHOM_INSTANCE_NAME` | Instance name in `GET /v1/capabilities` (default `ToWhom`) |
 

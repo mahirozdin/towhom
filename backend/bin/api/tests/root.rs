@@ -158,13 +158,11 @@ async fn recv(
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn process_serves_the_router_on_postgres_and_shuts_down_gracefully() {
-    let f = ApiFixture::start().await.expect("fixture");
-    // A production-shaped login: NOINHERIT member of towhom_app only, password auth.
+/// A production-shaped login: NOINHERIT member of towhom_app only, password auth. Returns (role, URL).
+async fn login_role(f: &ApiFixture, suffix: &str) -> (String, String) {
     let opts = f.admin_pool().connect_options();
     let database = opts.get_database().expect("database").to_owned();
-    let role = format!("{database}_api_proc");
+    let role = format!("{database}_{suffix}");
     f.exec(&format!(
         "CREATE ROLE \"{role}\" LOGIN NOSUPERUSER NOBYPASSRLS NOINHERIT PASSWORD '{PASSWORD}' IN ROLE {}",
         storage::APP_ROLE
@@ -175,6 +173,13 @@ async fn process_serves_the_router_on_postgres_and_shuts_down_gracefully() {
         opts.get_host(),
         opts.get_port()
     );
+    (role, url)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn process_serves_the_router_on_postgres_and_shuts_down_gracefully() {
+    let f = ApiFixture::start().await.expect("fixture");
+    let (_, url) = login_role(&f, "api_proc").await;
     let dir = temp_dir("ok");
     let url_file = dir.join("database_url");
     let keys_file = dir.join("cursor_keys");
@@ -316,6 +321,79 @@ async fn process_serves_the_router_on_postgres_and_shuts_down_gracefully() {
     );
     drop(ws);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// P5 review r1: the live listener's `LISTEN` connection is not taken from the request pool. With the documented
+/// minimum `TOWHOM_DB_MAX_CONNECTIONS=1`, an authenticated request is still served while the listener is running
+/// (before the fix the listener held the only pool connection and `GET /v1/me` waited 10 s, then failed with 500).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_one_connection_pool_still_serves_requests_while_the_live_listener_runs() {
+    let f = ApiFixture::start().await.expect("fixture");
+    let (role, url) = login_role(&f, "api_one").await;
+    let dir = temp_dir("one");
+    let keys_file = dir.join("cursor_keys");
+    std::fs::write(&keys_file, KEYS).expect("write keys");
+
+    let addr = format!("127.0.0.1:{}", free_port());
+    let mut child = api_command(&[
+        ("DATABASE_URL", url),
+        ("TOWHOM_CURSOR_KEYS_FILE", keys_file.display().to_string()),
+        ("TOWHOM_DB_MAX_CONNECTIONS", "1".to_owned()),
+    ])
+    .args(["--fake-provider", "--listen", &addr])
+    .stdout(Stdio::null())
+    .stderr(Stdio::null())
+    .spawn()
+    .expect("spawn towhom-api");
+    wait_health(&addr, &mut child);
+
+    // Wait until the listener's `LISTEN` session of this login role is up (bounded).
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let listening: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_stat_activity WHERE usename = $1 AND query ILIKE 'LISTEN%'",
+        )
+        .bind(&role)
+        .fetch_one(f.admin_pool())
+        .await
+        .expect("pg_stat_activity");
+        if listening > 0 {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the live listener did not LISTEN within 15 s"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    let started = Instant::now();
+    let me = tokio::task::spawn_blocking({
+        let addr = addr.clone();
+        move || {
+            http(
+                &addr,
+                "GET",
+                "/v1/me",
+                &[
+                    ("Authorization", &format!("Bearer {}", token(U_OWNER_A))),
+                    ("X-Organization-Id", ORG_A),
+                ],
+            )
+        }
+    })
+    .await
+    .expect("join");
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = std::fs::remove_dir_all(&dir);
+    let me = me.expect("an answer to GET /v1/me with a one-connection pool");
+    assert_eq!(me.status, 200, "{:?}", me.body);
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "served without waiting for the pool: {:?}",
+        started.elapsed()
+    );
 }
 
 /// Environment, expected exit code, text stderr must contain.

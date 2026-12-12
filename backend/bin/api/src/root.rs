@@ -14,7 +14,7 @@
 //! |---|---|
 //! | `DATABASE_URL` or `DATABASE_URL_FILE` | `postgres://…` of a login role that is a member of `towhom_app` (the pool acts as it with `SET ROLE`); the file form is a secret file. Unset → no composition root |
 //! | `TOWHOM_CURSOR_KEYS_FILE` | secret file of cursor signing keys, one `<id>:<64 hex>` per line; the first signs, the others still verify (rotation); `#` comments and blank lines ignored |
-//! | `TOWHOM_DB_MAX_CONNECTIONS` | pool size (default [`DEFAULT_MAX_CONNECTIONS`]) |
+//! | `TOWHOM_DB_MAX_CONNECTIONS` | request pool size (default [`DEFAULT_MAX_CONNECTIONS`]); the live listener has one more, dedicated connection |
 //! | `TOWHOM_QUOTA_ORGANIZATION`, `_USER`, `_AGENT`, `_MAILBOX` | `<requests>/<seconds>` per subject; unset = unlimited (plan limits are an open item) |
 //! | `TOWHOM_INSTANCE_NAME` | name shown by `GET /v1/capabilities` (default `ToWhom`) |
 //!
@@ -228,19 +228,25 @@ pub async fn run(
         .map_err(|_| RootError::Database)?;
     // The login role is a NOINHERIT member of towhom_app: every connection acts as that role (no superuser, no
     // BYPASSRLS), so row-level security and the explicit check are both live (I-09).
-    let pool = PgPoolOptions::new()
-        .max_connections(config.max_connections)
-        .acquire_timeout(CONNECT_TIMEOUT)
-        .after_connect(|conn, _| {
-            Box::pin(async move {
-                conn.execute(AssertSqlSafe(format!("SET ROLE {}", storage::APP_ROLE)))
-                    .await
-                    .map(|_| ())
+    let pool_options = |max_connections: u32| {
+        PgPoolOptions::new()
+            .max_connections(max_connections)
+            .acquire_timeout(CONNECT_TIMEOUT)
+            .after_connect(|conn, _| {
+                Box::pin(async move {
+                    conn.execute(AssertSqlSafe(format!("SET ROLE {}", storage::APP_ROLE)))
+                        .await
+                        .map(|_| ())
+                })
             })
-        })
-        .connect_with(options)
+    };
+    let pool = pool_options(config.max_connections)
+        .connect_with(options.clone())
         .await
         .map_err(|_| RootError::Database)?;
+    // The `LISTEN` session holds its connection for its whole life: it gets its own one-connection pool, so request
+    // handlers never wait for it (with `TOWHOM_DB_MAX_CONNECTIONS=1` it would otherwise take the only connection).
+    let listen_pool = pool_options(1).connect_lazy_with(options);
 
     let service = Service::new(
         pool.clone(),
@@ -256,7 +262,11 @@ pub async fn run(
     };
 
     let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
-    let listener_task = tokio::spawn(live_listener(service.clone(), stop_rx.clone()));
+    let listener_task = tokio::spawn(live_listener(
+        service.clone(),
+        listen_pool.clone(),
+        stop_rx.clone(),
+    ));
     let mut drain = stop_rx;
     let mut server = tokio::spawn(server_api::http::serve_until(
         listener,
@@ -288,18 +298,24 @@ pub async fn run(
     };
     let _ = stop_tx.send(true);
     let _ = tokio::time::timeout(SHUTDOWN_GRACE, listener_task).await;
+    let _ = tokio::time::timeout(SHUTDOWN_GRACE, listen_pool.close()).await;
     let _ = tokio::time::timeout(SHUTDOWN_GRACE, pool.close()).await;
     result
 }
 
-/// Runs the change-feed `LISTEN` loop until `stop`, restarting it with exponential backoff after a failure.
-async fn live_listener(service: Service, mut stop: tokio::sync::watch::Receiver<bool>) {
+/// Runs the change-feed `LISTEN` loop on `pool` (its own connection) until `stop`, restarting it with exponential
+/// backoff after a failure.
+async fn live_listener(
+    service: Service,
+    pool: sqlx::PgPool,
+    mut stop: tokio::sync::watch::Receiver<bool>,
+) {
     let mut backoff = LISTENER_BACKOFF.0;
     loop {
         let started = Instant::now();
         tokio::select! {
             _ = stop.wait_for(|s| *s) => return,
-            _ = service.run_live_listener() => {}
+            _ = service.run_live_listener_on(&pool) => {}
         }
         if started.elapsed() >= LISTENER_HEALTHY {
             backoff = LISTENER_BACKOFF.0;

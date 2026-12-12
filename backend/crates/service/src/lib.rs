@@ -345,7 +345,13 @@ impl Service {
     /// Forwards committed change-feed appends to this process's live sessions until the connection fails
     /// (`events::live::listen`). The composition root runs it once and restarts it on error.
     pub async fn run_live_listener(&self) -> Result<(), ServiceError> {
-        events::live::listen(&self.pool, self.hub.clone())
+        self.run_live_listener_on(&self.pool).await
+    }
+
+    /// [`Service::run_live_listener`] on a dedicated `pool`: the `LISTEN` session holds one connection for its whole
+    /// life, so the composition root gives it its own pool and request handlers never wait for that connection.
+    pub async fn run_live_listener_on(&self, pool: &PgPool) -> Result<(), ServiceError> {
+        events::live::listen(pool, self.hub.clone())
             .await
             .map_err(|_| ServiceError::Internal("live_listener"))
     }
