@@ -5,7 +5,8 @@
 DROP FUNCTION towhom_auth_rotate_refresh(bytea, uuid, bytea, timestamptz, bytea, timestamptz, timestamptz, bytea);
 DROP FUNCTION towhom_auth_redeem_code(bytea, text, text, uuid, timestamptz, bytea);
 DROP INDEX auth_tokens_parent_idx;
-ALTER TABLE auth_tokens DROP COLUMN rotation_key_hash, DROP COLUMN parent_id;
+ALTER TABLE auth_tokens DROP COLUMN superseded_use_at, DROP COLUMN superseded_at, DROP COLUMN rotation_key_hash,
+    DROP COLUMN parent_id;
 ALTER TABLE auth_codes DROP COLUMN redeem_key_hash;
 
 -- Redeems a one-time code. Outcomes: 'ok' (code burned, `p_session_id` linked; the caller creates that session in

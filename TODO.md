@@ -280,7 +280,7 @@ P6 uses sync endpoints; P7 implements `ProviderAdapter`.
 - [x] **P6.12 — Ignore stale server handshake in SignInScreen.** `SignInScreen.tsx:96`: a late `connect()` for an edited-away address set `verified`; request token + regression test. Kaynak: P6 faz review.
 - [x] **P6.13 — Save the server only for the latest handshake.** `apps/client/src/session/connect.ts:23`: stale handshake A still saves A after B won; persist only the latest, regression test. Kaynak: P6 faz review.
 - [x] **P6.14 — Keep an in-flight sign-in valid after the shared server changes.** `apps/client/src/app/App.tsx:91`: an old pending login (no `address`) falls back to current server B and the callback is rejected; use its `instanceId`, regression test. Kaynak: P6 faz review.
-- [ ] **P6.15 — Do not revoke the winning session on a superseded retry pair.** `backend/migrations/20261209000014_token_retry.up.sql:157` (regression): refreshing both same-key retry pairs hits the reuse branch and revokes the session; allow one use, two-pair test. Kaynak: P6 faz review.
+- [x] **P6.15 — Do not revoke the winning session on a superseded retry pair.** `backend/migrations/20261209000014_token_retry.up.sql:157` (regression): refreshing both same-key retry pairs hits the reuse branch and revokes the session; allow one use, two-pair test. Kaynak: P6 faz review.
 
 ### Kabul kriterleri
 - Blueprint P1 exit gate: offline round-trip with fake provider in `verify:smoke`; boundary (I-03, CSP) and cross-tenant tests green; I-01/I-02 gates green.

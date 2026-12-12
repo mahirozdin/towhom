@@ -18,10 +18,21 @@
 --   * One lock order for every path: the session row first, then token rows. A refresh finds its session without
 --     a lock and locks session, then token; a redemption retry locks code, then session, and only inserts a token.
 --     So a redemption retry and a refresh on one session never deadlock.
+-- P6.15:
+--   * auth_tokens.superseded_at: when the first use of a sibling ended this unused pair (not a rotation of it);
+--     auth_tokens.superseded_use_at: when this superseded pair was presented. Its first presentation (and a retry of
+--     that request with the same key within RETRY_WINDOW) is refused as 'stale' without revoking the session: both
+--     sibling answers may have reached the client. A further presentation is reuse and revokes the session.
 
 ALTER TABLE auth_tokens
     ADD COLUMN parent_id uuid,
-    ADD COLUMN rotation_key_hash bytea CHECK (rotation_key_hash IS NULL OR length(rotation_key_hash) = 32);
+    ADD COLUMN rotation_key_hash bytea CHECK (rotation_key_hash IS NULL OR length(rotation_key_hash) = 32),
+    ADD COLUMN superseded_at timestamptz,
+    ADD COLUMN superseded_use_at timestamptz,
+    ADD CONSTRAINT auth_tokens_superseded_check
+        CHECK (superseded_at IS NULL OR rotated_at IS NOT NULL),
+    ADD CONSTRAINT auth_tokens_superseded_use_check
+        CHECK (superseded_use_at IS NULL OR superseded_at IS NOT NULL);
 CREATE INDEX auth_tokens_parent_idx ON auth_tokens (parent_id) WHERE parent_id IS NOT NULL;
 ALTER TABLE auth_codes
     ADD COLUMN redeem_key_hash bytea CHECK (redeem_key_hash IS NULL OR length(redeem_key_hash) = 32);
@@ -100,7 +111,8 @@ $$;
 -- already-rotated refresh token: the whole session is revoked), 'stale' (see below). A rotated token presented
 -- again with the key that rotated it, within the retry window, is a retry: a sibling pair is issued ('rotated')
 -- while the pairs earlier answers carried stay valid; if one of them was already refreshed it is 'stale' (refused,
--- session kept). The session row lock serializes concurrent rotations of one session.
+-- session kept). A pair superseded by its sibling's first use is 'stale' once (P6.15), then reuse. The session row
+-- lock serializes concurrent rotations of one session.
 CREATE FUNCTION towhom_auth_rotate_refresh(p_refresh_hash bytea, p_token_id uuid, p_new_access_hash bytea,
                                            p_access_expires_at timestamptz, p_new_refresh_hash bytea,
                                            p_refresh_expires_at timestamptz, p_at timestamptz, p_key_hash bytea)
@@ -122,8 +134,21 @@ BEGIN
     SELECT * INTO s FROM auth_sessions WHERE id = sid FOR UPDATE;
     SELECT * INTO t FROM auth_tokens WHERE refresh_hash = p_refresh_hash FOR UPDATE;
     SELECT u.status = 'active' AND u.deleted_at IS NULL INTO active FROM users u WHERE u.id = s.user_id;
+    IF t.superseded_at IS NOT NULL AND s.revoked_at IS NULL AND s.expires_at > p_at AND coalesce(active, false)
+       AND (t.superseded_use_at IS NULL
+            OR (p_key_hash IS NOT NULL AND t.rotation_key_hash = p_key_hash
+                AND p_at - t.superseded_use_at <= interval '300 seconds'))
+    THEN
+        -- A sibling's first use ended this pair, which was never used itself: both retry answers may have reached
+        -- the client, so its first presentation (or a same-key retry of that request) is refused, session kept.
+        UPDATE auth_tokens SET superseded_use_at = coalesce(superseded_use_at, p_at),
+                               rotation_key_hash = coalesce(rotation_key_hash, p_key_hash)
+         WHERE id = t.id;
+        RETURN QUERY SELECT 'stale'::text, NULL::uuid, NULL::uuid;
+        RETURN;
+    END IF;
     IF t.rotated_at IS NOT NULL THEN
-        IF p_key_hash IS NOT NULL AND t.rotation_key_hash = p_key_hash
+        IF t.superseded_at IS NULL AND p_key_hash IS NOT NULL AND t.rotation_key_hash = p_key_hash
            AND p_at - t.rotated_at <= interval '300 seconds'
            AND s.revoked_at IS NULL AND s.expires_at > p_at AND coalesce(active, false)
         THEN
@@ -154,7 +179,8 @@ BEGIN
     END IF;
     UPDATE auth_tokens SET rotated_at = p_at, rotation_key_hash = p_key_hash WHERE id = t.id;
     -- The first use of a pair ends its retry siblings (the only other live pairs of a session).
-    UPDATE auth_tokens SET rotated_at = p_at WHERE session_id = s.id AND rotated_at IS NULL AND id <> t.id;
+    UPDATE auth_tokens SET rotated_at = p_at, superseded_at = p_at
+     WHERE session_id = s.id AND rotated_at IS NULL AND id <> t.id;
     INSERT INTO auth_tokens (id, session_id, user_id, access_hash, access_expires_at, refresh_hash,
                              refresh_expires_at, created_at, parent_id)
     VALUES (p_token_id, s.id, s.user_id, p_new_access_hash, least(p_access_expires_at, s.expires_at),

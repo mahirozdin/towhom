@@ -219,6 +219,7 @@ async fn sessions() {
     concurrent_double_refresh_is_reuse(&mut ctx).await;
     a_retry_with_the_same_key_is_not_reuse_within_the_window(&mut ctx).await;
     a_duplicate_code_redemption_keeps_the_first_answer(&mut ctx).await;
+    a_superseded_sibling_is_refused_once_without_revocation(&mut ctx).await;
     refresh_and_redemption_retry_share_one_lock_order(&mut ctx).await;
     session_lifetime_caps_refresh(&mut ctx).await;
     step_up(&mut ctx).await;
@@ -682,6 +683,108 @@ async fn a_duplicate_code_redemption_keeps_the_first_answer(ctx: &mut Ctx) {
         SessionError::CodeReused
     );
     assert!(ctx.auth(&next, NOW + 9).await.is_err());
+}
+
+/// P6.15: both pairs of a same-key retry reach the client (or two of its tasks); it refreshes with one, then the
+/// other. The second is a pair the first use superseded, not a stolen rotated token: it is refused and the session
+/// (the winning branch) lives. One such use is allowed (plus a same-key retry of it within the window); presenting
+/// the superseded pair again is reuse and revokes the session.
+async fn a_superseded_sibling_is_refused_once_without_revocation(ctx: &mut Ctx) {
+    let keyed = |ctx: &mut Ctx, token: String, key: Option<&'static str>, now: i64| {
+        let (app, policy, id) = (ctx.app.clone(), ctx.policy.clone(), ctx.ids.next());
+        async move { session::refresh_with_key(&app, &policy, &token, key, id, now).await }
+    };
+    // A refresh retried with the same key: two sibling pairs.
+    let start = ctx.login("tara", "phone", NOW).await;
+    let t = start.refresh_token.expose().to_owned();
+    let a = keyed(ctx, t.clone(), Some("s-1"), NOW + 10)
+        .await
+        .expect("rotate");
+    let b = keyed(ctx, t.clone(), Some("s-1"), NOW + 11)
+        .await
+        .expect("retry");
+    let next = keyed(
+        ctx,
+        a.refresh_token.expose().to_owned(),
+        Some("s-a"),
+        NOW + 20,
+    )
+    .await
+    .expect("the first sibling refreshes");
+    let b_token = b.refresh_token.expose().to_owned();
+    assert_eq!(
+        keyed(ctx, b_token.clone(), Some("s-b"), NOW + 21)
+            .await
+            .unwrap_err(),
+        SessionError::Unauthenticated,
+        "the superseded sibling is refused, not reuse"
+    );
+    assert!(
+        ctx.auth(&next, NOW + 22).await.is_ok(),
+        "the winning branch survives the superseded sibling"
+    );
+    // The client retries that refused request with its key: still refused, the session lives.
+    assert_eq!(
+        keyed(ctx, b_token.clone(), Some("s-b"), NOW + 23)
+            .await
+            .unwrap_err(),
+        SessionError::Unauthenticated
+    );
+    let after = keyed(
+        ctx,
+        next.refresh_token.expose().to_owned(),
+        Some("s-n"),
+        NOW + 24,
+    )
+    .await
+    .expect("the winning branch keeps rotating");
+    assert!(ctx.auth(&after, NOW + 25).await.is_ok());
+    // A second use of the superseded pair (another key) is reuse: the session ends.
+    assert_eq!(
+        keyed(ctx, b_token, Some("s-x"), NOW + 26)
+            .await
+            .unwrap_err(),
+        SessionError::RefreshReused
+    );
+    assert_eq!(
+        ctx.auth(&after, NOW + 27).await.unwrap_err(),
+        SessionError::Unauthenticated
+    );
+
+    // The same for the two first pairs of a same-key code redemption; the uses carry no key.
+    let c = client("tablet", MOBILE);
+    let (_, code) = ctx.code(&identity("tara", NOW - 2), &c, NOW).await;
+    let first = ctx
+        .redeem_keyed(&code, &c.verifier, Some("s-code"), NOW + 1)
+        .await
+        .expect("redeem");
+    let duplicate = ctx
+        .redeem_keyed(&code, &c.verifier, Some("s-code"), NOW + 2)
+        .await
+        .expect("a retry");
+    let next = ctx
+        .refresh(duplicate.refresh_token.expose(), NOW + 3)
+        .await
+        .expect("the duplicate's pair refreshes");
+    assert_eq!(
+        ctx.refresh(first.refresh_token.expose(), NOW + 4)
+            .await
+            .unwrap_err(),
+        SessionError::Unauthenticated,
+        "the superseded first pair is refused, not reuse"
+    );
+    assert!(ctx.auth(&next, NOW + 5).await.is_ok());
+    assert_eq!(
+        ctx.refresh(first.refresh_token.expose(), NOW + 6)
+            .await
+            .unwrap_err(),
+        SessionError::RefreshReused,
+        "a second use without the same key is reuse"
+    );
+    assert_eq!(
+        ctx.auth(&next, NOW + 7).await.unwrap_err(),
+        SessionError::Unauthenticated
+    );
 }
 
 /// Waits until a backend running `function` is blocked on a lock.

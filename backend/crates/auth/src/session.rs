@@ -623,7 +623,8 @@ pub async fn refresh(
 /// rotated it, within [`RETRY_WINDOW_S`], is a retry of a possibly lost answer — a sibling pair is issued and the
 /// pairs earlier answers carried stay valid until the client uses one (its first refresh kills the others); if
 /// one was already refreshed the duplicate is refused ([`SessionError::Unauthenticated`]) without revoking the
-/// session. Anything else is reuse.
+/// session. A pair that a sibling's first use superseded is refused the same way once (and on a same-key retry of
+/// that request within the window); presented again it is reuse. Anything else is reuse.
 pub async fn refresh_with_key(
     pool: &PgPool,
     policy: &SessionPolicy,
@@ -679,6 +680,11 @@ pub async fn refresh_with_key(
         ("reused", ..) => {
             tx.commit().await?;
             Err(SessionError::RefreshReused)
+        }
+        // A superseded sibling's tolerated use is recorded, so the next one is reuse (P6.15).
+        ("stale", ..) => {
+            tx.commit().await?;
+            Err(SessionError::Unauthenticated)
         }
         _ => Err(SessionError::Unauthenticated),
     }

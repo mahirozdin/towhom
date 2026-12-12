@@ -135,7 +135,9 @@ Crate [`auth`](../../backend/crates/auth/src/lib.rs) (P5.07), two legs:
   the same `Idempotency-Key` within 300 s issues a fresh sibling pair in the same session. The first answer's pair
   stays valid (a duplicate request must not kill an answer that arrived); the first refresh with any sibling ends
   the others, so a session has one live branch again, and a duplicate arriving after that is refused without
-  revocation (P6 review r2). Token paths lock the session row before token rows, so a redemption retry and a
+  revocation (P6 review r2). A sibling pair superseded that way is refused once without revocation (both answers
+  may have reached the client; a same-key retry of that request too), and presented again it is reuse (P6.15).
+  Token paths lock the session row before token rows, so a redemption retry and a
   refresh cannot deadlock. Only the SHA-256 of the key is stored; a thief without the key still trips reuse
   detection.
 - **Client leg (P6.06):** the client opens the backend authorization URL in the system browser with its own PKCE S256
