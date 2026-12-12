@@ -21,6 +21,9 @@
 //! P8.22: [`adapters`] — the worker's port over `provider_imap::ImapAdapter` and `provider_jmap::JmapAdapter`;
 //! [`production`] — the production [`connector::Connector`] (account row, preset servers, vault credential or OAuth
 //! token); [`config`] — the `towhom-worker` process configuration.
+//!
+//! P8 review r1: [`routing`] — the same connector as the API process's provider port (one adapter that opens
+//! every account on demand) for the streams, search, drafts and remote-content services.
 
 use std::fmt;
 
@@ -34,6 +37,7 @@ pub mod keys;
 mod offline;
 pub mod process;
 pub mod production;
+pub mod routing;
 
 /// A worker failure. Carries codes only, never row content or provider text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

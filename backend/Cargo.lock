@@ -35,8 +35,11 @@ name = "api"
 version = "0.0.0"
 dependencies = [
  "auth",
+ "connection-manager",
+ "egress",
  "events",
  "futures-util",
+ "provider-sync",
  "serde_json",
  "server-api",
  "service",
@@ -44,6 +47,8 @@ dependencies = [
  "storage",
  "tokio",
  "tokio-tungstenite",
+ "worker",
+ "zeroize",
 ]
 
 [[package]]

@@ -17,6 +17,7 @@
 //! ([`root`]): it serves the `server-api` router over the shared service layer instead of this stub. Without one,
 //! `--fake-provider` still starts the health-only stub above (used by `verify:smoke`, which runs without PostgreSQL).
 
+pub mod mail;
 pub mod root;
 
 use std::io::{BufRead, BufReader, Read, Write};
@@ -35,12 +36,15 @@ const MAX_LINE: usize = 8 * 1024;
 pub enum ProviderMode {
     /// Fake-provider stub for development and the run test; never talks to a real mail server.
     Fake,
+    /// The real IMAP + SMTP and JMAP providers through the mailbox services ([`mail`]; needs a database).
+    Real,
 }
 
 impl ProviderMode {
     fn name(self) -> &'static str {
         match self {
             ProviderMode::Fake => "fake",
+            ProviderMode::Real => "real",
         }
     }
 }
@@ -55,7 +59,7 @@ pub struct Config {
 }
 
 impl Config {
-    /// Parses `--fake-provider` (required: no real provider exists yet) and `--listen <addr>`.
+    /// Parses `--fake-provider` or `--real-providers` (one is required) and `--listen <addr>`.
     pub fn from_args<I, S>(args: I) -> Result<Config, String>
     where
         I: IntoIterator<Item = S>,
@@ -66,14 +70,25 @@ impl Config {
         let mut it = args.into_iter().map(Into::into);
         while let Some(arg) = it.next() {
             match arg.as_str() {
-                "--fake-provider" => provider = Some(ProviderMode::Fake),
+                "--fake-provider" | "--real-providers" => {
+                    let mode = if arg == "--fake-provider" {
+                        ProviderMode::Fake
+                    } else {
+                        ProviderMode::Real
+                    };
+                    if provider.is_some_and(|p| p != mode) {
+                        return Err(
+                            "--fake-provider and --real-providers exclude each other".into()
+                        );
+                    }
+                    provider = Some(mode);
+                }
                 "--listen" => listen = it.next().ok_or("--listen needs an address")?,
                 other => return Err(format!("unknown argument: {other}")),
             }
         }
-        let provider = provider.ok_or(
-            "no provider configured: only the fake-provider stub exists (--fake-provider)",
-        )?;
+        let provider =
+            provider.ok_or("no provider configured: --fake-provider (stub) or --real-providers")?;
         Ok(Config { listen, provider })
     }
 }

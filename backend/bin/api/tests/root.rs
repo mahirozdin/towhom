@@ -76,6 +76,20 @@ fn api_command(envs: &[(&str, String)]) -> Command {
         "TOWHOM_SIGNIN_DATA_REGION",
         "TOWHOM_SIGNIN_LOCALE",
         "TOWHOM_SIGNIN_ORGANIZATION_NAME",
+        "TOWHOM_VAULT_DATABASE_URL_FILE",
+        "TOWHOM_KEK_FILE",
+        "TOWHOM_FIELD_ROOTS_FILE",
+        "TOWHOM_STREAM_KEYS_FILE",
+        "TOWHOM_EGRESS",
+        "TOWHOM_TRUSTED_AUTHSERV_IDS",
+        "TOWHOM_MAILBOX_OAUTH_CLIENT_REDIRECT_URIS",
+        "TOWHOM_MAILBOX_OAUTH_MICROSOFT_CLIENT_ID",
+        "TOWHOM_MAILBOX_OAUTH_MICROSOFT_CLIENT_SECRET_FILE",
+        "TOWHOM_MAILBOX_OAUTH_MICROSOFT_ISSUER",
+        "TOWHOM_MAILBOX_OAUTH_MICROSOFT_AUTHORIZATION_ENDPOINT",
+        "TOWHOM_MAILBOX_OAUTH_MICROSOFT_TOKEN_ENDPOINT",
+        "TOWHOM_MAILBOX_OAUTH_MICROSOFT_JWKS_URI",
+        "TOWHOM_MAILBOX_OAUTH_MICROSOFT_REDIRECT_URI",
     ] {
         c.env_remove(k);
     }
@@ -579,6 +593,220 @@ fn the_api_negotiates_tls_with_postgres_when_the_url_requires_it() {
         got.ok().map(|n| (n, first[0])),
         Some((1, 0x16)),
         "a TLS ClientHello after the server accepted TLS; stderr: {stderr}"
+    );
+}
+
+/// One request with a JSON body (`POST`), authenticated as `user` of organization A.
+fn send_json(addr: &str, method: &str, path: &str, user: &str, body: &str) -> Reply {
+    let mut s = TcpStream::connect(addr).expect("connect");
+    s.set_read_timeout(Some(Duration::from_secs(20))).ok();
+    let req = format!(
+        "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nAuthorization: Bearer {}\r\n\
+         X-Organization-Id: {ORG_A}\r\nIdempotency-Key: key-{}\r\nContent-Type: application/json\r\n\
+         Content-Length: {}\r\n\r\n{body}",
+        token(user),
+        body.len(),
+        body.len()
+    );
+    s.write_all(req.as_bytes()).expect("write");
+    let mut out = String::new();
+    s.read_to_string(&mut out).expect("read");
+    let (head, body) = out.split_once("\r\n\r\n").expect("response");
+    Reply {
+        status: head
+            .split(' ')
+            .nth(1)
+            .and_then(|c| c.parse().ok())
+            .expect("status"),
+        head: head.to_ascii_lowercase(),
+        body: serde_json::from_str(body).unwrap_or(serde_json::Value::Null),
+    }
+}
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// The mailbox configuration of `--real-providers` for a process whose vault login is `vault_url`.
+fn mail_env(dir: &std::path::Path, vault_url: &str) -> Vec<(&'static str, String)> {
+    let file = |name: &str, text: &str| {
+        let p = dir.join(name);
+        std::fs::write(&p, text).expect("write");
+        p.display().to_string()
+    };
+    vec![
+        (
+            "TOWHOM_VAULT_DATABASE_URL_FILE",
+            file("vault_url", vault_url),
+        ),
+        (
+            "TOWHOM_KEK_FILE",
+            file("kek", &format!("v1 = {}\n", hex(VAULT_ROOT))),
+        ),
+        (
+            "TOWHOM_FIELD_ROOTS_FILE",
+            file("roots", &format!("v1 = {}\n", hex(FIELD_ROOT))),
+        ),
+        (
+            "TOWHOM_STREAM_KEYS_FILE",
+            file("stream_keys", &format!("1:{}\n", hex_key(0x5a))),
+        ),
+        ("TOWHOM_TRUSTED_AUTHSERV_IDS", "mx.provider.test".to_owned()),
+        (
+            "TOWHOM_MAILBOX_OAUTH_MICROSOFT_CLIENT_ID",
+            "towhom-mail".to_owned(),
+        ),
+        (
+            "TOWHOM_MAILBOX_OAUTH_MICROSOFT_ISSUER",
+            "https://login.microsoftonline.test/{tenantid}/v2.0".to_owned(),
+        ),
+        (
+            "TOWHOM_MAILBOX_OAUTH_MICROSOFT_AUTHORIZATION_ENDPOINT",
+            "https://login.microsoftonline.test/authorize".to_owned(),
+        ),
+        (
+            "TOWHOM_MAILBOX_OAUTH_MICROSOFT_TOKEN_ENDPOINT",
+            "https://login.microsoftonline.test/token".to_owned(),
+        ),
+        (
+            "TOWHOM_MAILBOX_OAUTH_MICROSOFT_JWKS_URI",
+            "https://login.microsoftonline.test/keys".to_owned(),
+        ),
+        (
+            "TOWHOM_MAILBOX_OAUTH_MICROSOFT_REDIRECT_URI",
+            "https://api.towhom.test/v1/accounts/oauth/callback".to_owned(),
+        ),
+        (
+            "TOWHOM_MAILBOX_OAUTH_CLIENT_REDIRECT_URIS",
+            "https://app.towhom.test/accounts/callback".to_owned(),
+        ),
+    ]
+}
+
+/// P8 review r1 (TODO P8.24): the shipped API enables the mailbox services. Before, `run` built the service with
+/// product sign-in only, so drafts, streams, search and mailbox OAuth answered `503` before reaching a provider.
+/// With `--real-providers` and the mailbox configuration they are wired: an unknown draft is `404`, a stream grant
+/// is issued, a search without a provider term answers from the synced metadata, and mailbox OAuth refuses a
+/// preset that does not sign in with OAuth (`400`) instead of `503`.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_real_provider_process_enables_the_mailbox_services() {
+    let f = ApiFixture::start().await.expect("fixture");
+    let (_, url) = login_role(&f, "api_mail").await;
+    let opts = f.admin_pool().connect_options();
+    let database = opts.get_database().expect("database").to_owned();
+    let vault_role = format!("{database}_api_vault");
+    f.exec(&format!(
+        "CREATE ROLE \"{vault_role}\" LOGIN NOSUPERUSER NOBYPASSRLS NOINHERIT PASSWORD '{PASSWORD}' IN ROLE {}",
+        storage::VAULT_ROLE
+    ))
+    .await;
+    let vault_url = format!(
+        "postgres://{vault_role}:{PASSWORD}@{}:{}/{database}",
+        opts.get_host(),
+        opts.get_port()
+    );
+    let dir = temp_dir("mail");
+    let keys_file = dir.join("cursor_keys");
+    std::fs::write(&keys_file, KEYS).expect("write keys");
+    let mut envs = vec![
+        ("DATABASE_URL", url.clone()),
+        ("TOWHOM_CURSOR_KEYS_FILE", keys_file.display().to_string()),
+    ];
+    envs.extend(mail_env(&dir, &vault_url));
+
+    // The provider mode and the mailbox configuration go together.
+    for (mode, extra) in [("--fake-provider", true), ("--real-providers", false)] {
+        let e: Vec<_> = if extra {
+            envs.clone()
+        } else {
+            envs[..2].to_vec()
+        };
+        let out = api_command(&e)
+            .args([mode, "--listen", &format!("127.0.0.1:{}", free_port())])
+            .output()
+            .expect("run");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{mode}: {stderr}");
+        assert!(
+            stderr.contains("TOWHOM_VAULT_DATABASE_URL_FILE"),
+            "{stderr}"
+        );
+        assert!(!stderr.contains(PASSWORD), "{stderr}");
+    }
+
+    let addr = format!("127.0.0.1:{}", free_port());
+    let mut child = api_command(&envs)
+        .args(["--real-providers", "--listen", &addr])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn towhom-api");
+    wait_health(&addr, &mut child);
+    let health = http(&addr, "GET", "/health", &[]).expect("health");
+    let draft = get(
+        &addr,
+        "/v1/drafts/01900000-0000-7000-8000-0000000d0001",
+        U_OWNER_A,
+    );
+    let grant = get(
+        &addr,
+        &format!(
+            "/v1/accounts/{ACCT_A}/messages/{}/stream-grant?target=body",
+            MSG_A[0]
+        ),
+        U_OWNER_A,
+    );
+    let search = send_json(
+        &addr,
+        "POST",
+        "/v1/search",
+        U_OWNER_A,
+        &format!(r#"{{"account_ids":["{ACCT_A}"],"unread":true}}"#),
+    );
+    let oauth = send_json(
+        &addr,
+        "POST",
+        &format!("/v1/accounts/{ACCT_A}/oauth/authorize"),
+        U_OWNER_A,
+        r#"{"redirect_uri":"https://app.towhom.test/accounts/callback","state":"s1"}"#,
+    );
+    let _ = child.kill();
+    let _ = child.wait();
+    let mut stderr = String::new();
+    child
+        .stderr
+        .take()
+        .expect("stderr")
+        .read_to_string(&mut stderr)
+        .expect("stderr");
+    let _ = std::fs::remove_dir_all(&dir);
+
+    assert_eq!(health.body["provider"], "real");
+    assert_eq!(
+        (draft.status, draft.body["error"]["code"].as_str()),
+        (404, Some("not_found")),
+        "drafts are configured: {:?}",
+        draft.body
+    );
+    assert_eq!(
+        grant.status, 200,
+        "streams are configured: {:?}",
+        grant.body
+    );
+    assert!(grant.body["grant"].as_str().is_some_and(|g| !g.is_empty()));
+    assert_eq!(
+        search.status, 200,
+        "search is configured: {:?}",
+        search.body
+    );
+    assert_eq!(
+        oauth.status, 400,
+        "mailbox OAuth is configured: {:?}",
+        oauth.body
+    );
+    assert!(
+        !stderr.contains(PASSWORD) && !stderr.contains("postgres://"),
+        "{stderr}"
     );
 }
 

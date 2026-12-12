@@ -20,6 +20,13 @@ path = "src/main.rs"
 # Composition root (P5.16): wires the layers; holds no request handler of its own.
 # Product sign-in configuration types (P6 review r1: the root enables sign-in from the environment).
 auth = { path = "../../crates/auth" }
+# P8 review r1: the mailbox services of `--real-providers` — the vault credential source, the SSRF guard, the
+# stream keyring and send store, and the worker's production connector behind one per-account provider port.
+connection-manager = { path = "../../crates/connection-manager" }
+egress = { path = "../../crates/egress" }
+provider-sync = { path = "../../crates/provider-sync" }
+worker = { path = "../worker" }
+zeroize = "1.9.2"
 events = { path = "../../crates/events" }
 server-api = { path = "../../crates/server-api" }
 service = { path = "../../crates/service" }

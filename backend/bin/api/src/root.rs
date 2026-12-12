@@ -25,6 +25,7 @@
 //! | `TOWHOM_SIGNIN_REDIRECT_URIS` | the exact redirect URIs of ToWhom's own clients, separated by spaces or commas (web `https://<app>/auth/callback`, shells `towhom://auth/callback`, desktop loopback `http://127.0.0.1/<path>`) |
 //! | `TOWHOM_SIGNIN_DATA_REGION` | data region of a first sign-in's personal organization (required with sign-in) |
 //! | `TOWHOM_SIGNIN_LOCALE`, `TOWHOM_SIGNIN_ORGANIZATION_NAME` | a first sign-in's locale (default `en`) and personal organization name (default `Personal`) |
+//! | `TOWHOM_VAULT_DATABASE_URL_FILE` and the other mailbox variables | the mailbox services of `--real-providers` ([`crate::mail`]); refused with `--fake-provider` |
 //!
 //! TLS to PostgreSQL follows the URL's `sslmode` (rustls, Mozilla roots; `sslrootcert` names a private CA).
 //! An empty variable counts as unset. Nothing secret is ever printed: errors name the variable, never its value, the URL or a database message
@@ -45,6 +46,7 @@ use sqlx::postgres::PgPoolOptions;
 use sqlx::{AssertSqlSafe, Executor};
 
 use crate::ProviderMode;
+use crate::mail::{MailSettings, parse_mail, with_mail};
 
 /// Pool size when `TOWHOM_DB_MAX_CONNECTIONS` is not set.
 pub const DEFAULT_MAX_CONNECTIONS: u32 = 16;
@@ -69,6 +71,9 @@ pub struct RootConfig {
     pub instance_name: String,
     /// Product sign-in (P6.11); `None` = not configured (the sign-in endpoints answer `503`).
     pub sign_in: Option<SignInSettings>,
+    /// The mailbox services (accounts, streams, search, drafts, remote content, mailbox OAuth) of
+    /// `--real-providers`; `None` with `--fake-provider`.
+    pub mail: Option<MailSettings>,
 }
 
 /// Product sign-in as configured: the login and its identity-provider transport. `Debug` never shows the client
@@ -202,6 +207,7 @@ impl std::fmt::Debug for RootConfig {
             .field("quota", &self.quota)
             .field("instance_name", &self.instance_name)
             .field("sign_in", &self.sign_in)
+            .field("mail", &self.mail)
             .finish()
     }
 }
@@ -248,6 +254,7 @@ impl RootConfig {
             .filter(|n| !n.is_empty())
             .unwrap_or_else(|| InstanceConfig::default().name);
         let sign_in = parse_sign_in(var)?;
+        let mail = parse_mail(var)?;
         Ok(Some(RootConfig {
             database_url,
             max_connections,
@@ -255,7 +262,23 @@ impl RootConfig {
             quota,
             instance_name,
             sign_in,
+            mail,
         }))
+    }
+
+    /// Checks the configuration against the provider mode: `--real-providers` needs the mailbox services
+    /// (`TOWHOM_VAULT_DATABASE_URL_FILE` …), `--fake-provider` refuses them (it never reaches a mail provider).
+    pub fn check_provider(&self, provider: ProviderMode) -> Result<(), String> {
+        match (provider, &self.mail) {
+            (ProviderMode::Real, None) => Err(
+                "--real-providers needs the mailbox services: TOWHOM_VAULT_DATABASE_URL_FILE is required".to_owned(),
+            ),
+            (ProviderMode::Fake, Some(_)) => Err(
+                "TOWHOM_VAULT_DATABASE_URL_FILE is set but the process runs --fake-provider: use --real-providers"
+                    .to_owned(),
+            ),
+            _ => Ok(()),
+        }
     }
 
     /// The cursor key IDs, signing key first.
@@ -275,24 +298,25 @@ impl RootConfig {
     }
 }
 
-fn read_secret(path: &str, var: &str) -> Result<String, String> {
+pub(crate) fn read_secret(path: &str, var: &str) -> Result<String, String> {
     std::fs::read_to_string(path).map_err(|_| format!("{var}: cannot read the file it names"))
 }
 
 /// Parses a cursor key file: one `<id>:<64 hex>` per line (`id` 0–255), first = signing key, no duplicate IDs.
 pub fn parse_cursor_keys(text: &str) -> Result<Vec<(u8, [u8; 32])>, String> {
+    parse_keys(text, "TOWHOM_CURSOR_KEYS_FILE")
+}
+
+/// Parses a signing key file of `var` (cursor or stream grant keys): one `<id>:<64 hex>` per line (`id` 0–255),
+/// first = signing key, no duplicate IDs, no all-zero key.
+pub fn parse_keys(text: &str, var: &str) -> Result<Vec<(u8, [u8; 32])>, String> {
     let mut keys: Vec<(u8, [u8; 32])> = Vec::new();
     for (n, line) in text.lines().enumerate() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let bad = || {
-            format!(
-                "TOWHOM_CURSOR_KEYS_FILE line {}: expected <id>:<64 hex>",
-                n + 1
-            )
-        };
+        let bad = || format!("{var} line {}: expected <id>:<64 hex>", n + 1);
         let (id, hex) = line.split_once(':').ok_or_else(bad)?;
         let id: u8 = id.trim().parse().map_err(|_| bad())?;
         let hex = hex.trim().as_bytes();
@@ -305,20 +329,15 @@ pub fn parse_cursor_keys(text: &str) -> Result<Vec<(u8, [u8; 32])>, String> {
             secret[i] = u8::from_str_radix(s, 16).map_err(|_| bad())?;
         }
         if secret.iter().all(|b| *b == 0) {
-            return Err(format!(
-                "TOWHOM_CURSOR_KEYS_FILE line {}: an all-zero key",
-                n + 1
-            ));
+            return Err(format!("{var} line {}: an all-zero key", n + 1));
         }
         if keys.iter().any(|(k, _)| *k == id) {
-            return Err(format!(
-                "TOWHOM_CURSOR_KEYS_FILE: key id {id} appears twice"
-            ));
+            return Err(format!("{var}: key id {id} appears twice"));
         }
         keys.push((id, secret));
     }
     if keys.is_empty() {
-        return Err("TOWHOM_CURSOR_KEYS_FILE holds no key".to_owned());
+        return Err(format!("{var} holds no key"));
     }
     Ok(keys)
 }
@@ -399,6 +418,13 @@ pub async fn run(
     if let Some(sign_in) = config.sign_in.clone() {
         service = service.with_sign_in(sign_in.config, Arc::new(sign_in.transport));
     }
+    let (service, vault_pool) = match &config.mail {
+        Some(mail) if provider == ProviderMode::Real => {
+            let (service, vault) = with_mail(service, mail, pool.clone()).await?;
+            (service, Some(vault))
+        }
+        _ => (service, None),
+    };
     let instance = InstanceConfig {
         name: config.instance_name.clone(),
         provider_mode: provider.name().to_owned(),
@@ -444,6 +470,9 @@ pub async fn run(
     let _ = tokio::time::timeout(SHUTDOWN_GRACE, listener_task).await;
     let _ = tokio::time::timeout(SHUTDOWN_GRACE, listen_pool.close()).await;
     let _ = tokio::time::timeout(SHUTDOWN_GRACE, pool.close()).await;
+    if let Some(vault) = vault_pool {
+        let _ = tokio::time::timeout(SHUTDOWN_GRACE, vault.close()).await;
+    }
     result
 }
 

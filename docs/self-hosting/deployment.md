@@ -76,6 +76,10 @@ with a database configured it serves the REST router and `WS /v1/live` over the 
 change-feed listener (restarted with backoff) and shuts down gracefully on `SIGTERM`/`SIGINT` (stops accepting,
 drains in-flight requests for at most 10 s). It never runs migrations: those are the one-shot step before start.
 Without a database, `--fake-provider` starts the health-only development stub used by `verify:smoke`.
+`--real-providers` (database required) also enables the mailbox services ([`mail.rs`](../../backend/bin/api/src/mail.rs)):
+accounts, body/attachment streams, provider search, drafts and sends over one provider port that opens each account
+through the worker's production connector, remote content through the public-only SSRF guard, and mailbox OAuth when
+its client is configured. `--fake-provider` refuses the mailbox variables; `--real-providers` requires them.
 
 | Variable | Meaning |
 |---|---|
@@ -92,6 +96,10 @@ Without a database, `--fake-provider` starts the health-only development stub us
 | `TOWHOM_SIGNIN_REDIRECT_URIS` | Exact redirect URIs of the ToWhom clients, space or comma separated: web `https://<app>/auth/callback`, shells `towhom://auth/callback`, desktop loopback `http://127.0.0.1/<path>` (any port) |
 | `TOWHOM_SIGNIN_DATA_REGION` | Data region of a first sign-in's personal organization (required with sign-in) |
 | `TOWHOM_SIGNIN_LOCALE`, `TOWHOM_SIGNIN_ORGANIZATION_NAME` | A first sign-in's locale (default `en`) and personal organization name (default `Personal`) |
+| `TOWHOM_VAULT_DATABASE_URL_FILE`, `TOWHOM_KEK_FILE`, `TOWHOM_FIELD_ROOTS_FILE`, `TOWHOM_EGRESS` | `--real-providers` only, the worker's values (below): vault login, KEK and field roots, provider egress policy |
+| `TOWHOM_STREAM_KEYS_FILE` | `--real-providers`: secret file of stream grant keys, cursor key format (first signs) |
+| `TOWHOM_TRUSTED_AUTHSERV_IDS` | `--real-providers`: authserv-ids whose topmost `Authentication-Results` the one-click unsubscribe trusts, space or comma separated (unset: none, fail closed) |
+| `TOWHOM_MAILBOX_OAUTH_MICROSOFT_*`, `TOWHOM_MAILBOX_OAUTH_CLIENT_REDIRECT_URIS` | Mailbox OAuth client (the worker's variables below) and the ToWhom clients' exact return addresses after an authorization; unset → the mailbox OAuth endpoints answer `503` |
 
 TLS to PostgreSQL follows the URL's `sslmode` (e.g. `?sslmode=verify-full`; rustls with the Mozilla roots, `sslrootcert=<path>` for a private CA).
 An empty value counts as unset. A configuration error exits 2, an unreachable database 1; messages name the

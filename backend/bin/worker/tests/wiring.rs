@@ -1718,3 +1718,106 @@ async fn an_older_sent_copy_whose_message_id_differs_only_in_case_never_confirms
         "an older Sent copy is no evidence of this submission"
     );
 }
+
+// ---------------------------------------------------------------- API provider port (P8 review r1)
+
+struct CountingConnector {
+    env: Env,
+    connects: Arc<AtomicU64>,
+    revoked: AtomicBool,
+}
+
+impl Connector for CountingConnector {
+    type Adapter = TestAdapter;
+    async fn connect(&self, _: &AccountRef) -> Result<TestAdapter, ConnectError> {
+        self.connects.fetch_add(1, Ordering::SeqCst);
+        if self.revoked.load(Ordering::SeqCst) {
+            Err(ConnectError::Revoked)
+        } else {
+            Ok(self.env.adapter())
+        }
+    }
+}
+
+/// P8 review r1 (TODO P8.24): the API process's provider port opens an account through the connector, hands it the
+/// folder map the worker stored (live folders only), so a draft lands in the stored Drafts folder; an open account
+/// is reused, a failed call drops it (the next call connects again), and a revoked credential is `unauthorized`.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_api_provider_port_opens_accounts_with_the_stored_folder_map() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let ids = [
+        ("inbox", "01900000-0000-7000-8000-0000000000f1", "NULL"),
+        ("trash", "01900000-0000-7000-8000-0000000000f2", "NULL"),
+        ("drafts", "01900000-0000-7000-8000-0000000000f3", "NULL"),
+        ("old", "01900000-0000-7000-8000-0000000000f4", "now()"),
+    ];
+    for (provider_id, id, deleted) in ids {
+        db.execute(AssertSqlSafe(format!(
+            "INSERT INTO folders (id, organization_id, mailbox_account_id, provider_id, name, deleted_at)
+             VALUES ('{id}', '{ORG_A}', '{ACCT_A}', '{provider_id}', '{provider_id}', {deleted})"
+        )))
+        .await
+        .expect("folder");
+    }
+    let pool = app_pool(&db).await;
+    let env = Env::new();
+    let connects = Arc::new(AtomicU64::new(0));
+    let port = worker::routing::ConnectedAccounts::new(
+        CountingConnector {
+            env: env.clone(),
+            connects: connects.clone(),
+            revoked: AtomicBool::new(false),
+        },
+        pool.clone(),
+    );
+
+    port.save_draft(
+        &account(),
+        &DraftMessage::new(b"Subject: d\r\n\r\nx\r\n".to_vec()),
+        None,
+    )
+    .await
+    .expect("draft saved through the stored folder map");
+    let folder = |id: &str| FolderId::from_uuid(id.parse::<Uuid>().unwrap());
+    assert_eq!(env.folder("drafts"), folder(ids[2].1));
+    assert_eq!(env.folder("inbox"), folder(ids[0].1));
+    assert_eq!(
+        env.map.lock().unwrap().as_ref().unwrap().len(),
+        3,
+        "a deleted folder is not in the map"
+    );
+    assert_eq!(env.fake.draft_count(&account()), 1);
+    port.capabilities(&account()).await.expect("capabilities");
+    assert_eq!(
+        connects.load(Ordering::SeqCst),
+        1,
+        "the open account is reused"
+    );
+    assert_eq!(port.open_count(), 1);
+
+    // A failed call drops the open account; the next call connects again.
+    let missing = ProviderRef::new(account(), key(999));
+    assert!(
+        port.fetch_message(&missing, FetchFields::Full)
+            .await
+            .is_err()
+    );
+    assert_eq!(port.open_count(), 0);
+    port.capabilities(&account()).await.expect("reopened");
+    assert_eq!(connects.load(Ordering::SeqCst), 2);
+
+    // Revoked credential → unauthorized.
+    let revoked = worker::routing::ConnectedAccounts::new(
+        CountingConnector {
+            env: Env::new(),
+            connects: Arc::new(AtomicU64::new(0)),
+            revoked: AtomicBool::new(true),
+        },
+        pool,
+    );
+    let e = revoked.capabilities(&account()).await.unwrap_err();
+    assert_eq!(e.kind(), ProviderErrorKind::Unauthorized);
+    assert_eq!(revoked.open_count(), 0);
+}
