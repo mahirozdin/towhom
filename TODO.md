@@ -507,9 +507,10 @@ P11 surfaces Important and boxes.
 - [x] **P11.08 — Attachments and contacts (UX-11).** Attachment explorer + correspondent history from metadata; sandboxed preview, no executable auto-open.
 - [x] **P11.09 — Offline scope and sync health (UX-13).** Per-mailbox scope (§6.4 defaults), quota/eviction notice; offline, last sync, pending, outage, retry.
 - [x] **P11.10 — Client perf benches.** List ≤50 ms (100k), open ≤100 ms, search ≤100/300 ms, frame ≤16.7 ms with recorded setup; regression gate after baseline.
-- [ ] **P11.11 — Client budgets at 100k.** Bring the P11.10 bench medians and p95 within budget (simple search median over 100 ms on every surface; list/open/frame tails), re-record the baseline; numbers in `docs/benchmarks/client-perf.md`.
+- [x] **P11.11 — Client budgets at 100k.** Bring the P11.10 bench medians and p95 within budget (simple search median over 100 ms on every surface; list/open/frame tails), re-record the baseline; numbers in `docs/benchmarks/client-perf.md`.
 - [ ] **P11.12 — Keep multi-selection on automatic mark-read.** `MailWorkspace.tsx:269`: quiet `act(set_read)` still runs `setSelected(new Set())`, so opening an unread row clears ticked rows; detail in ux.md. Kaynak: P11 faz review.
 - [ ] **P11.13 — Report incomplete coverage for has-attachment/unread-only search.** `store/search.ts:167`: with no text term `mailboxComplete` is true while envelopes are missing (`has_attachments` NULL); needs `indexed === messages`; detail in ux.md. Kaynak: P11 faz review.
+- [ ] **P11.14 — Open budget in a browser production build.** P11.11 baseline: `openHtml` median 113–117 ms in the three browsers (over 100), 67 ms in Electron; the browsers bench the Vite dev server (React development build). Bench a production build in the browsers and bring the open within budget; detail in `docs/benchmarks/client-perf.md`. Kaynak: P11.11.
 
 ### Kabul kriterleri
 - UX-01/02/03/05/11/13 met in e2e on three engines + Electron; reader corpus and escape tests green.

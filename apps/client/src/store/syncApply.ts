@@ -13,6 +13,7 @@
 // location set) marks the account for a scoped resync (snapshot) instead of guessing. Unknown kinds are ignored
 // (kind codes are additive).
 import type { AccountSummary, Change, ChangePage, ConnectionState, FolderMeta, MessageMeta, Snapshot } from '../generated/api';
+import { KEY_MAX_SECOND, KEY_SLOTS } from './search';
 import { run, type SqlDb, type SqlValue } from './sql';
 
 export type SyncPhase = 'live' | 'snapshot' | 'resync';
@@ -124,13 +125,30 @@ export function writeMessage(db: SqlDb, accountId: string, m: MessageMeta, gen: 
     run(db, `UPDATE messages SET thread_id = ?, received_at = ?, seen = ?, flagged = ?, answered = ?, draft = ?,
       size = ?, revision = ? WHERE id = ?`, [...vals, id]);
   } else {
-    run(db, `INSERT INTO messages (message_id, account_id, thread_id, received_at, seen, flagged, answered, draft,
-      size, revision, snapshot_gen) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [m.message_id, accountId, ...vals, gen ?? 0]);
+    const key = timeKey(db, m.received_at);
+    run(db, `INSERT INTO messages (id, message_id, account_id, thread_id, received_at, seen, flagged, answered, draft,
+      size, revision, snapshot_gen, key_stale) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [key, m.message_id, accountId, ...vals, gen ?? 0, key === null ? 1 : 0]);
     id = Number(db.selectValue('SELECT last_insert_rowid()'));
   }
   replaceLocations(db, id, accountId, m.folder_ids);
   touchThread(db, accountId, m.thread_id, m.received_at);
   return true;
+}
+
+/**
+ * Time-ordered row ID of a new message (P11.11, docs/architecture/sync.md#local-full-text-search): the Unix second of
+ * `received_at` × 2^20 plus a free slot of that second, so the FTS rowid order is newest-first order and a search can
+ * read the newest hits without sorting every hit. Null (SQLite assigns the ID; the row is marked `key_stale`) when the
+ * instant does not parse, is before 1970 or past 2^32 s (IDs stay exact JS numbers), or the second is full.
+ */
+export function timeKey(db: SqlDb, receivedAt: string): number | null {
+  const sec = db.selectValue("SELECT CAST(strftime('%s', ?) AS INTEGER)", [receivedAt]);
+  if (typeof sec !== 'number' || !Number.isInteger(sec) || sec < 0 || sec >= KEY_MAX_SECOND) return null;
+  const base = sec * KEY_SLOTS;
+  const last = db.selectValue('SELECT max(id) FROM messages WHERE id >= ? AND id < ?', [base, base + KEY_SLOTS]);
+  const key = last === null || last === undefined ? base : Number(last) + 1;
+  return key < base + KEY_SLOTS ? key : null;
 }
 
 function deleteMessageRow(db: SqlDb, id: number): void {

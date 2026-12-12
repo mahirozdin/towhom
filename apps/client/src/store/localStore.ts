@@ -18,7 +18,7 @@ import { DATA_TABLES, migrate } from './migrations';
 import { profileKey, type LocalProfile } from './profile';
 import { queryTokenGroups, phraseMatch } from './searchText';
 import {
-  FTS_FIELDS, buildCoverage, checkSearchQuery, fieldMatch, searchWhere, type LocalSearchResult, type MailboxCoverage,
+  FTS_FIELDS, MAX_STALE_KEYS, buildCoverage, checkSearchQuery, fieldMatch, keyRange, searchWhere, windowLow, type LocalSearchResult, type MailboxCoverage,
   type SearchQuery,
 } from './search';
 import { asBytes, run, transaction, type SqlDb, type SqlValue } from './sql';
@@ -434,31 +434,67 @@ export class LocalStore {
         })));
       const match = fieldMatch(parts);
       const { where, bind } = searchWhere(q);
-      if (match !== null) {
-        where.unshift('m.id IN (SELECT rowid FROM fts_messages WHERE fts_messages MATCH ?)');
-        bind.unshift(match);
+      const order = 'ORDER BY m.received_at DESC, m.message_id DESC LIMIT ?';
+      let rows: unknown[][];
+      const candidates = match === null ? null : this.keyedCandidates(match, q, where, bind, limit);
+      if (candidates !== null) {
+        rows = this.db.selectArrays(`SELECT ${MSG_COLS} FROM ${MSG_FROM} JOIN accounts a ON a.account_id = m.account_id
+          WHERE m.id IN (SELECT value FROM json_each(?)) AND ${where.join(' AND ')} ${order}`,
+        [JSON.stringify(candidates), ...bind, limit + 1]);
+      } else {
+        if (match !== null) {
+          where.unshift('m.id IN (SELECT rowid FROM fts_messages WHERE fts_messages MATCH ?)');
+          bind.unshift(match);
+        }
+        rows = this.db.selectArrays(`SELECT ${MSG_COLS} FROM ${MSG_FROM} JOIN accounts a ON a.account_id = m.account_id
+          WHERE ${where.join(' AND ')} ${order}`, [...bind, limit + 1]);
       }
-      const rows = this.db.selectArrays(`SELECT ${MSG_COLS} FROM ${MSG_FROM} JOIN accounts a ON a.account_id = m.account_id
-        WHERE ${where.join(' AND ')} ORDER BY m.received_at DESC, m.message_id DESC LIMIT ?`, [...bind, limit + 1]);
       const messages = await Promise.all(rows.slice(0, limit).map((r) => this.toMessage(r)));
       return { messages, truncated: rows.length > limit, coverage: buildCoverage(this.mailboxCoverage(q.accountId), q) };
     });
   }
 
+  /**
+   * P11.11: the IDs that can hold the newest `limit + 1` matches, without sorting every hit. The FTS index is read in
+   * descending rowid (= time key) order with the filters until `limit + 1` keyed rows match; then every hit from two
+   * days below the oldest of them (KEY_ORDER_MARGIN_SECONDS) plus every stale-keyed hit is a candidate, and the caller
+   * sorts the candidates exactly. Null when too many rows are stale-keyed (a store from before P11.11): sort every hit.
+   */
+  private keyedCandidates(match: string, q: SearchQuery, where: string[], bind: SqlValue[], limit: number): number[] | null {
+    const stale = Number(this.db.selectValue('SELECT count(*) FROM (SELECT 1 FROM messages WHERE key_stale = 1 LIMIT ?)', [MAX_STALE_KEYS + 1]));
+    if (stale > MAX_STALE_KEYS) return null;
+    const { low, high } = keyRange(q);
+    // CROSS JOIN keeps the FTS scan outside, so its descending rowid order is the result order and the LIMIT stops it
+    const keyed = this.db.selectArrays(`SELECT m.id FROM fts_messages f CROSS JOIN messages m ON m.id = f.rowid
+      LEFT JOIN message_overlay o ON o.message = m.id JOIN accounts a ON a.account_id = m.account_id
+      WHERE fts_messages MATCH ? AND f.rowid >= ? AND f.rowid < ? AND m.key_stale = 0 AND ${where.join(' AND ')}
+      ORDER BY f.rowid DESC LIMIT ?`, [match, low, high, ...bind, limit + 1]).map(([id]) => Number(id));
+    const boundary = keyed.length > limit ? keyed[keyed.length - 1] : undefined;
+    const out = boundary === undefined ? keyed
+      : this.db.selectArrays('SELECT rowid FROM fts_messages WHERE fts_messages MATCH ? AND rowid >= ?', [match, windowLow(boundary)])
+        .map(([id]) => Number(id));
+    if (stale > 0) {
+      for (const [id] of this.db.selectArrays(`SELECT m.id FROM messages m WHERE m.key_stale = 1
+        AND EXISTS (SELECT 1 FROM fts_messages f WHERE f.rowid = m.id AND fts_messages MATCH ?)`, [match])) out.push(Number(id));
+    }
+    return out;
+  }
+
   private mailboxCoverage(accountId: string | undefined): MailboxCoverage[] {
+    // body_cache drives its count (CROSS JOIN): far fewer bodies than messages; the unindexed rows have a partial index
     const rows = this.db.selectArrays(`SELECT a.account_id, s.phase,
         (SELECT count(*) FROM messages m WHERE m.account_id = a.account_id),
-        (SELECT count(*) FROM messages m WHERE m.account_id = a.account_id AND m.envelope IS NOT NULL),
-        (SELECT count(*) FROM messages m JOIN body_cache b ON b.message = m.id WHERE m.account_id = a.account_id),
+        (SELECT count(*) FROM messages m INDEXED BY messages_unindexed_idx WHERE m.account_id = a.account_id AND m.envelope IS NULL),
+        (SELECT count(*) FROM body_cache b CROSS JOIN messages m ON m.id = b.message WHERE m.account_id = a.account_id),
         (SELECT min(m.received_at) FROM messages m WHERE m.account_id = a.account_id)
       FROM accounts a LEFT JOIN sync_cursors s ON s.account_id = a.account_id
       WHERE a.connection_state <> 'disabled' ${accountId === undefined ? '' : 'AND a.account_id = ?'} ORDER BY a.account_id`,
     accountId === undefined ? [] : [accountId]);
-    return rows.map(([id, phase, messages, indexed, bodies, oldest]) => ({
+    return rows.map(([id, phase, messages, unindexed, bodies, oldest]) => ({
       accountId: String(id),
       sync: phase === null || phase === undefined ? 'not_synced' : phase === 'live' ? 'live' : 'syncing',
       messages: Number(messages),
-      indexed: Number(indexed),
+      indexed: Number(messages) - Number(unindexed),
       bodies: Number(bodies),
       oldest: oldest === null || oldest === undefined ? null : String(oldest),
     }));

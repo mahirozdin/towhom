@@ -271,6 +271,27 @@ CREATE TABLE sync_health (
   problem TEXT
 ) WITHOUT ROWID;`,
   },
+  {
+    version: 8,
+    name: 'time-keyed message IDs for newest-first search (P11.11)',
+    // A new message's ID is the Unix second of received_at × 2^20 plus a slot (syncApply.timeKey), so the FTS rowid
+    // order is time order and a search reads the newest hits without sorting all of them. `key_stale` = 1 marks a row
+    // whose ID says nothing about its time: every row from before this version, a row whose instant has no key, and
+    // (trigger) a row whose received_at moved to another second; search re-checks those rows one by one. The partial
+    // index on unindexed rows lets the search coverage count them without reading every row; the received_at index
+    // lets the views across every mailbox (All Inbox, Important) read their newest page without sorting every row.
+    sql: `
+ALTER TABLE messages ADD COLUMN key_stale INTEGER NOT NULL DEFAULT 0;
+UPDATE messages SET key_stale = 1;
+CREATE INDEX messages_key_stale_idx ON messages (id) WHERE key_stale = 1;
+CREATE INDEX messages_unindexed_idx ON messages (account_id) WHERE envelope IS NULL;
+CREATE INDEX messages_received_idx ON messages (received_at DESC, message_id DESC);
+CREATE TRIGGER messages_key_moved AFTER UPDATE OF received_at ON messages
+WHEN new.key_stale = 0 AND (new.id / 1048576) IS NOT CAST(strftime('%s', new.received_at) AS INTEGER)
+BEGIN
+  UPDATE messages SET key_stale = 1 WHERE id = new.id;
+END;`,
+  },
 ];
 
 /** Every table of the client schema, in an order that deletes children before parents. */

@@ -1,7 +1,7 @@
 # Client performance benches
 
-> Last updated: 2026-12-10 — P11.10
-> Source: [performance budget](performance-budget.md) (blueprint §16.1), TODO P11.10, E19 in the [acceptance matrix](../quality/acceptance-matrix.md) · Owner of: the client bench scenarios, their setup, the regression gate and its baseline, and the bench numbers measured on the development host
+> Last updated: 2026-12-12 — P11.11
+> Source: [performance budget](performance-budget.md) (blueprint §16.1), TODO P11.10/P11.11, E19 in the [acceptance matrix](../quality/acceptance-matrix.md) · Owner of: the client bench scenarios, their setup, the regression gate and its baseline, and the bench numbers measured on the development host
 
 **Question:** with 100,000 messages in the local store, how fast are the warm inbox list, opening a cached and an
 uncached message, a simple and a complex local search, and one scroll frame of the list, on every surface — and does a
@@ -74,14 +74,45 @@ Each run writes `perf-<surface>.json` (setup + median/p95/max + verdicts) to its
 |---|---|
 | Host | Intel Xeon W-2295 (20 logical CPUs), 40 GB RAM, Linux 7.0.0-38 (Ubuntu), mains power (no battery reported) |
 | Runtimes | Chrome for Testing 156.0.8078.4 headless; Firefox 157.0 headless; WebKit 27.2 (Playwright build, headless); Electron 45.6.1 under Xvfb (`--no-sandbox`) |
-| Build | P11.10 working tree on 668b91f; Vite dev server for the browsers, Vite test build for Electron |
+| Build | P11.11 working tree on 0efb70d (P11.10 baseline: 668b91f); Vite dev server for the browsers (React development build), Vite test build for Electron |
 | Corpus / cache | as in Setup; warm in-memory store |
 | Network | none |
-| Background work | shared host, not controlled: load average 40–65 during the baseline and gate runs |
+| Background work | shared host, not controlled: load average 40–65 during the P11.10 runs, 5–9 (1-min) during the P11.11 baseline |
+
+## Results (2026-12-12, P11.11 baseline, development host, not a reference device)
+
+What changed (P11.11, [local full-text search](../architecture/sync.md#local-full-text-search)): message IDs are
+time-keyed, so the search reads the FTS index newest first and stops at the page instead of sorting every hit (a
+one-word query matches ~36k of the 100k messages); the coverage counts unindexed rows through a partial index and
+body rows from `body_cache`; All Inbox and Important across mailboxes walk a new `received_at` index instead of
+sorting every inbox row. Profiled first in Node (same SQLite WASM, synthetic 100k rows, host load ~56): search query
+48 → 0.6 ms for the keyed read, coverage 40 → ~10 ms, unified All Inbox page 123 → 2 ms.
+
+Baseline run (`PERF_RECORD_BASELINE=1`, now in `perf-baseline.json`), median / p95 in ms, **bold** = over the [TARGET]
+budget. Electron was recorded in a second run (the first failed to launch: Chromium's singleton socket path under the
+slot's long `TMPDIR` exceeded the Unix socket limit; re-run with a short `TMPDIR`).
+
+| Surface | `list` (50) | `openCached` (100) | `openHtml` (100) | `searchSimple` (100) | `searchComplex` (300) | `frame` (16.7) | Calibration | Load avg (1-min) | Seed |
+|---|---|---|---|---|---|---|---|---|---|
+| Chromium 156 | 18.5 / 20.7 | 66.8 / 67 | **116.9 / 119.5** | 23.6 / 25.6 | 30 / 56.7 | 2.9 / 3.5 | 27.7 ms | 4.6 | 99 s |
+| Firefox 157 | 17 / 22 | 83 / 84 | **117 / 134** | 33 / 36 | 38 / 65 | 5 / 7 | 34 ms | 4.8 | 135 s |
+| WebKit 27.2 | 16 / 32 | 64 / 65 | **113 / 113** | 32 / 33 | 34 / 65 | 4 / 5 | 35 ms | 9.4 | 102 s |
+| Electron 45 | 19.1 / 20.3 | 16.8 / 17.9 | 66.9 / 68.7 | 19.1 / 20.4 | 25.9 / 53.3 | 2.7 / 3.7 | 30.2 ms | 8.3 | 98 s |
+
+A gated Chromium run of the same code earlier, at load average 19–60, gave `searchSimple` 25.7 / 31.3, `searchComplex`
+33.7 / 62, `list` 20.7 / **206** (the tail still follows the host load), `frame` 3.1 / 3.6.
+
+**Reading.** The simple-search median is now 19–33 ms on every surface (was 117–178 ms) and every search, list and
+frame number is within budget on this host at low load. Over budget: `openHtml` in the three browsers (113–117 ms
+median); `openCached` is 64–83 ms there but 17 ms in Electron, and `openHtml` 67 ms in Electron. Electron runs a
+Vite production build, the browsers the Vite dev server with React's development build, so the browser open numbers
+carry development-mode overhead; whether a production build in the browsers is within the open budget is TODO
+P11.14. Earlier load-driven tails (P11.10 below) were not reproduced at low load; on a loaded host the tails still
+grow, which is why the gate compares medians. Reference devices: TODO P17.02.
 
 ## Results (2026-12-10, development host, not a reference device)
 
-Baseline run (`PERF_RECORD_BASELINE=1`, the numbers in `perf-baseline.json`), median / p95 in ms. **Bold** = p95 over
+P11.10 baseline run (replaced by the P11.11 baseline above), median / p95 in ms. **Bold** = p95 over
 the [TARGET] budget. Calibration = median of the CPU calibration workload.
 
 | Surface | `list` (50) | `openCached` (100) | `openHtml` (100) | `searchSimple` (100) | `searchComplex` (300) | `frame` (16.7) | Calibration | Load avg | Seed |
@@ -105,6 +136,6 @@ factor existed, a gated run at load average 57–123 failed unchanged code on Fi
 
 **Reading.** On this loaded host most p95 values are over budget, and the simple-search **median** is over the 100 ms
 budget on every surface (117–178 ms) — that part grows with the corpus, not with the host load (a 10k-message
-Chromium run: 35 ms). Not yet profiled; candidates are the FTS match feeding a newest-first sort over all hits and
-the per-mailbox coverage counts that each search reads over the whole mailbox. The budget work (search query and
-coverage counts, list/open tails, scroll-frame tail in the browsers) is TODO P11.11; whether the budgets hold on reference devices is TODO P17.02.
+Chromium run: 35 ms). Profiled in P11.11: it was the FTS match feeding a newest-first sort over all hits and
+the per-mailbox coverage counts that each search read over the whole mailbox. The budget work (search query and
+coverage counts, list/open tails, scroll-frame tail in the browsers) was TODO P11.11 (results above); whether the budgets hold on reference devices is TODO P17.02.

@@ -69,6 +69,39 @@ export interface LocalSearchResult<M> {
   coverage: SearchCoverage;
 }
 
+/**
+ * Time-keyed message IDs (P11.11): `id = unix second of received_at × KEY_SLOTS + slot` for every row with
+ * `key_stale = 0` (syncApply.timeKey; a trigger marks a row stale when its received_at moves to another second). The
+ * FTS rowid is the message ID, so reading the hash index in descending rowid order is reading hits newest first.
+ */
+export const KEY_SLOTS = 2 ** 20;
+/** Seconds at or past this get no key: 2^32 × 2^20 stays below 2^53, so every ID is an exact JS number. */
+export const KEY_MAX_SECOND = 2 ** 32;
+/**
+ * The result is ordered by the received_at text (newest first). A text and a UTC instant can disagree by up to the
+ * span of UTC offsets (±14 h) plus sub-second spelling, so the exact re-sort reads every hit down to two days below the
+ * oldest key of the first `limit + 1` keyed hits: any hit older than that sorts after all of them.
+ */
+export const KEY_ORDER_MARGIN_SECONDS = 2 * 86_400;
+/** Over this many stale-keyed rows the keyed read is not worth it: the search sorts every hit as before. */
+export const MAX_STALE_KEYS = 64;
+
+/** Key bounds a query's date range allows (inclusive low, exclusive high), with one second of rounding slack. */
+export function keyRange(q: SearchQuery): { low: number; high: number } {
+  const sec = (s: string | undefined) => (s === undefined ? null : Math.floor(Date.parse(s) / 1000));
+  const after = sec(q.after);
+  const before = sec(q.before);
+  return {
+    low: after === null ? 0 : Math.max(0, after - 1) * KEY_SLOTS,
+    high: before === null ? KEY_MAX_SECOND * KEY_SLOTS : Math.min(KEY_MAX_SECOND, Math.max(0, before + 1)) * KEY_SLOTS,
+  };
+}
+
+/** Lowest key the exact re-sort must read, given the key of the (limit + 1)-th keyed hit. */
+export function windowLow(boundaryKey: number): number {
+  return Math.max(0, Math.floor(boundaryKey / KEY_SLOTS) - KEY_ORDER_MARGIN_SECONDS) * KEY_SLOTS;
+}
+
 export const SEARCH_LIMIT = 50;
 export const MAX_SEARCH_LIMIT = 500;
 const MAX_TERM = 500;

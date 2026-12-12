@@ -1,117 +1,117 @@
 {
   "chromium": {
-    "calibrationMs": 61.2,
+    "calibrationMs": 27.7,
     "metrics": {
       "list": {
-        "median": 65.6,
-        "p95": 210
+        "median": 18.5,
+        "p95": 20.7
       },
       "openCached": {
-        "median": 111.2,
-        "p95": 184
+        "median": 66.8,
+        "p95": 67
       },
       "openHtml": {
-        "median": 135.4,
-        "p95": 285.9
+        "median": 116.9,
+        "p95": 119.5
       },
       "searchSimple": {
-        "median": 175.9,
-        "p95": 263.2
+        "median": 23.6,
+        "p95": 25.6
       },
       "searchComplex": {
-        "median": 133.8,
-        "p95": 332.6
+        "median": 30,
+        "p95": 56.7
       },
       "frame": {
-        "median": 10.5,
-        "p95": 61.7
+        "median": 2.9,
+        "p95": 3.5
       }
     }
   },
   "firefox": {
-    "calibrationMs": 54,
+    "calibrationMs": 34,
     "metrics": {
       "list": {
-        "median": 45,
-        "p95": 183
+        "median": 17,
+        "p95": 22
       },
       "openCached": {
-        "median": 133,
-        "p95": 408
+        "median": 83,
+        "p95": 84
       },
       "openHtml": {
-        "median": 181,
-        "p95": 1560
+        "median": 117,
+        "p95": 134
       },
       "searchSimple": {
-        "median": 117,
-        "p95": 263
+        "median": 33,
+        "p95": 36
       },
       "searchComplex": {
-        "median": 151,
-        "p95": 406
+        "median": 38,
+        "p95": 65
       },
       "frame": {
-        "median": 10,
-        "p95": 35
+        "median": 5,
+        "p95": 7
       }
     }
   },
   "webkit": {
-    "calibrationMs": 49,
+    "calibrationMs": 35,
     "metrics": {
       "list": {
-        "median": 24,
-        "p95": 161
+        "median": 16,
+        "p95": 32
       },
       "openCached": {
-        "median": 51,
-        "p95": 105
+        "median": 64,
+        "p95": 65
       },
       "openHtml": {
-        "median": 83,
-        "p95": 140
+        "median": 113,
+        "p95": 113
       },
       "searchSimple": {
-        "median": 159,
-        "p95": 367
+        "median": 32,
+        "p95": 33
       },
       "searchComplex": {
-        "median": 85,
-        "p95": 154
+        "median": 34,
+        "p95": 65
       },
       "frame": {
-        "median": 10,
-        "p95": 43
+        "median": 4,
+        "p95": 5
       }
     }
   },
   "electron": {
-    "calibrationMs": 74,
+    "calibrationMs": 30.2,
     "metrics": {
       "list": {
-        "median": 40.9,
-        "p95": 236.1
+        "median": 19.1,
+        "p95": 20.3
       },
       "openCached": {
-        "median": 83.4,
-        "p95": 167.2
+        "median": 16.8,
+        "p95": 17.9
       },
       "openHtml": {
-        "median": 120.6,
-        "p95": 204.3
+        "median": 66.9,
+        "p95": 68.7
       },
       "searchSimple": {
-        "median": 177.6,
-        "p95": 511.3
+        "median": 19.1,
+        "p95": 20.4
       },
       "searchComplex": {
-        "median": 128.4,
-        "p95": 866.9
+        "median": 25.9,
+        "p95": 53.3
       },
       "frame": {
-        "median": 5.7,
-        "p95": 14.6
+        "median": 2.7,
+        "p95": 3.7
       }
     }
   }

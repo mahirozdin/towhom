@@ -1,0 +1,195 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// P11.11 acceptance — newest-first local search at 100k without sorting every hit (docs/benchmarks/client-perf.md:
+// "the simple-search median is over the 100 ms budget on every surface … candidates are the FTS match feeding a
+// newest-first sort over all hits and the per-mailbox coverage counts"). The speed-up must not change a result, so the
+// expected values come from the UX-05 contract, computed here independently of the store:
+//   * the result is every match, ordered newest first by received_at then message ID (descending), capped at `limit`,
+//     `truncated` when more match — also with many hits in one second, sub-second and offset spellings, sparse hits
+//     over years, filters (unread, date range, mailbox, folder), messages whose received_at changed after they were
+//     stored, instants that have no time key, and a store whose rows all predate the time keys;
+//   * coverage counts (messages, indexed, bodies, oldest) stay exact;
+//   * no search statement sorts every FTS hit: none plans an FTS scan together with a temp B-tree ORDER BY;
+//   * the views across every mailbox (All Inbox, Important) read their newest page in index order (no temp B-tree
+//     sort of every message) and still list exactly the newest inbox messages.
+import { describe, expect, it } from 'vitest';
+import type { MessageMeta } from '../src/generated/api';
+import { MemoryKeyStore } from '../src/store/keyStore';
+import { LocalStore } from '../src/store/localStore';
+import type { LocalProfile } from '../src/store/profile';
+import type { SearchQuery } from '../src/store/search';
+import type { SqlDb } from '../src/store/sql';
+import { account, folder, memDb, message, type MemDb } from './store-support';
+
+const P: LocalProfile = { instanceId: 'https://mail.example.org', organizationId: 'org-1' };
+
+interface Row { id: string; at: string; account: string; folder: string; seen: boolean; text: string }
+
+/** Newest first by the received_at text, then message ID, both descending (the UX-05 list order). */
+const newestFirst = (a: Row, b: Row) => (a.at === b.at ? (a.id < b.id ? 1 : a.id > b.id ? -1 : 0) : a.at < b.at ? 1 : -1);
+
+function expected(rows: Row[], keep: (r: Row) => boolean, limit: number) {
+  const all = rows.filter(keep).sort(newestFirst);
+  return { ids: all.slice(0, limit).map((r) => r.id), truncated: all.length > limit };
+}
+
+async function storeWith(rows: Row[], db?: SqlDb) {
+  const store = await LocalStore.open({ db: db ?? (await memDb()), profile: P, keyStore: new MemoryKeyStore() });
+  for (const a of ['acc-a', 'acc-b']) {
+    await store.upsertAccount(account(a));
+    await store.upsertFolders(a, [folder(`${a}-in`, 'INBOX', 'inbox'), folder(`${a}-ar`, 'Archive', 'archive')]);
+  }
+  for (const a of ['acc-a', 'acc-b']) {
+    const metas: MessageMeta[] = rows.filter((r) => r.account === a).map((r) => message(r.id, r.at, [r.folder],
+      { flags: { seen: r.seen, flagged: false, answered: false, draft: false } }));
+    await store.upsertMessages(a, metas);
+  }
+  for (const r of rows) await store.putEnvelope(r.id, { sender: 'Ayşe Yılmaz', subject: r.text, snippet: '' });
+  for (const a of ['acc-a', 'acc-b']) await store.setCursor(a, 'c-1', '2026-12-09T00:00:00Z');
+  return store;
+}
+
+/** 360 messages over ~70 days, newest last inserted first; bursts of six in one second; 1 in 3 says "invoice". */
+function corpus(): Row[] {
+  const rows: Row[] = [];
+  const t0 = Date.parse('2026-12-01T12:00:00Z');
+  for (let i = 0; i < 360; i++) {
+    const burst = Math.floor(i / 6);
+    const at = new Date(t0 - burst * 4 * 3_600_000).toISOString().replace('.000Z', 'Z');
+    const acct = i % 4 === 3 ? 'acc-b' : 'acc-a';
+    rows.push({
+      id: `m${String((i * 37) % 360).padStart(3, '0')}`, at, account: acct, folder: `${acct}-${i % 5 === 4 ? 'ar' : 'in'}`,
+      seen: i % 3 === 1, text: i % 3 === 0 ? `invoice ${i}` : `notes ${i}`,
+    });
+  }
+  return rows;
+}
+
+const ids = async (store: LocalStore, q: SearchQuery) => {
+  const r = await store.searchMail(q);
+  return { ids: r.messages.map((m) => m.messageId), truncated: r.truncated };
+};
+const has = (w: string) => (r: Row) => r.text.split(' ').includes(w);
+
+describe('newest-first search through time-keyed IDs (P11.11)', { timeout: 60_000 }, () => {
+  it('returns exactly the newest matches in list order, with bursts in one second and every filter', async () => {
+    const rows = corpus();
+    const store = await storeWith(rows);
+    expect(await ids(store, { text: 'invoice' })).toEqual(expected(rows, has('invoice'), 50));
+    expect(await ids(store, { text: 'invoice', limit: 7 })).toEqual(expected(rows, has('invoice'), 7));
+    expect(await ids(store, { text: 'notes', limit: 200 })).toEqual(expected(rows, has('notes'), 200));
+    expect(await ids(store, { text: 'invoice', unread: true, limit: 10 })).toEqual(expected(rows, (r) => has('invoice')(r) && !r.seen, 10));
+    expect(await ids(store, { text: 'notes', accountId: 'acc-b', folderId: 'acc-b-ar', limit: 3 }))
+      .toEqual(expected(rows, (r) => has('notes')(r) && r.folder === 'acc-b-ar', 3));
+    const after = '2026-10-20T00:00:00Z';
+    const before = '2026-11-05T08:00:00Z';
+    expect(await ids(store, { text: 'invoice', after, before, limit: 5 }))
+      .toEqual(expected(rows, (r) => has('invoice')(r) && r.at >= after && r.at < before, 5));
+    expect(await ids(store, { text: 'invoice 333' })).toEqual(expected(rows, (r) => r.text === 'invoice 333', 50));
+    store.close();
+  });
+
+  it('keeps the text order for sub-second and offset spellings, sparse hits over years, and moved or keyless instants', async () => {
+    const rows: Row[] = [
+      { id: 'a1', at: '2026-12-01T10:00:00Z', account: 'acc-a', folder: 'acc-a-in', seen: false, text: 'rapor' },
+      { id: 'a2', at: '2026-12-01T10:00:00.500Z', account: 'acc-a', folder: 'acc-a-in', seen: false, text: 'rapor' },
+      { id: 'a3', at: '2026-12-01T20:00:00+12:00', account: 'acc-a', folder: 'acc-a-in', seen: false, text: 'rapor' },
+      { id: 'a4', at: '2026-12-01T03:00:00-11:00', account: 'acc-a', folder: 'acc-a-in', seen: false, text: 'rapor' },
+      { id: 'a5', at: '2019-03-01T00:00:00Z', account: 'acc-a', folder: 'acc-a-in', seen: false, text: 'rapor' },
+      { id: 'a6', at: '1969-07-20T20:17:00Z', account: 'acc-a', folder: 'acc-a-in', seen: false, text: 'rapor' },
+      { id: 'a7', at: '2026-12-01T09:59:59Z', account: 'acc-b', folder: 'acc-b-in', seen: false, text: 'rapor' },
+      { id: 'a8', at: 'not a date', account: 'acc-b', folder: 'acc-b-in', seen: false, text: 'rapor' },
+    ];
+    for (let i = 0; i < 40; i++) {
+      rows.push({ id: `f${i}`, at: new Date(Date.parse('2026-11-30T00:00:00Z') - i * 86_400_000).toISOString(), account: 'acc-a', folder: 'acc-a-in', seen: false, text: 'filler' });
+    }
+    const store = await storeWith(rows);
+    for (const limit of [1, 2, 3, 4, 5, 8, 50]) expect(await ids(store, { text: 'rapor', limit })).toEqual(expected(rows, has('rapor'), limit));
+    // a5 moves to the newest instant and f39 to the oldest (higher revisions): their IDs no longer say their time
+    const moved = [{ ...rows.find((r) => r.id === 'a5') as Row, at: '2026-12-02T00:00:00Z' }];
+    await store.upsertMessages('acc-a', moved.map((r) => message(r.id, r.at, [r.folder], { revision: 2 })));
+    await store.upsertMessages('acc-a', [message('f39', '2020-01-01T00:00:00Z', ['acc-a-in'], { revision: 2 })]);
+    const now = rows.map((r) => (r.id === 'a5' ? { ...r, at: '2026-12-02T00:00:00Z' } : r.id === 'f39' ? { ...r, at: '2020-01-01T00:00:00Z' } : r));
+    for (const limit of [1, 3, 50]) expect(await ids(store, { text: 'rapor', limit })).toEqual(expected(now, has('rapor'), limit));
+    expect(await ids(store, { text: 'filler', limit: 40 })).toEqual(expected(now, has('filler'), 40));
+    store.close();
+  });
+
+  it('stays exact on a store whose rows predate the time keys (all stale) and states the same coverage', async () => {
+    const rows = corpus();
+    const db = await memDb();
+    const store = await storeWith(rows, db);
+    const fresh = await store.searchMail({ text: 'invoice' });
+    db.exec('UPDATE messages SET key_stale = 1');
+    expect(await ids(store, { text: 'invoice' })).toEqual(expected(rows, has('invoice'), 50));
+    expect(await ids(store, { text: 'notes', unread: true, limit: 9 })).toEqual(expected(rows, (r) => has('notes')(r) && !r.seen, 9));
+    const coverage = (await store.searchMail({ text: 'invoice' })).coverage;
+    expect(coverage).toEqual(fresh.coverage);
+    expect(coverage.mailboxes.map((m) => [m.accountId, m.messages, m.indexed, m.bodies, m.oldest])).toEqual([
+      ['acc-a', 270, 270, 0, rows.filter((r) => r.account === 'acc-a').map((r) => r.at).sort()[0]],
+      ['acc-b', 90, 90, 0, rows.filter((r) => r.account === 'acc-b').map((r) => r.at).sort()[0]],
+    ]);
+    store.close();
+  });
+
+  it('no search statement sorts every FTS hit', async () => {
+    const base = await memDb();
+    const plans: string[][] = [];
+    const spy: MemDb = {
+      raw: base.raw,
+      exec: (sql, opts) => (opts ? base.exec(sql, opts) : base.exec(sql)),
+      selectValue: (sql, bind) => base.selectValue(sql, bind),
+      selectArrays: (sql, bind) => {
+        if (/fts_messages MATCH/.test(sql) && !sql.startsWith('EXPLAIN')) {
+          plans.push(base.selectArrays(`EXPLAIN QUERY PLAN ${sql}`, bind).map((r) => String(r[3])));
+        }
+        return base.selectArrays(sql, bind);
+      },
+      close: () => base.close(),
+    };
+    const rows = corpus();
+    const store = await storeWith(rows, spy);
+    await store.upsertMessages('acc-a', [message('m000', '2027-01-01T00:00:00Z', ['acc-a-in'], { revision: 5 })]); // one stale row
+    plans.length = 0;
+    await store.searchMail({ text: 'invoice' });
+    await store.searchMail({ text: 'notes', unread: true, accountId: 'acc-a', folderId: 'acc-a-in', after: '2026-10-01T00:00:00Z' });
+    expect(plans.length).toBeGreaterThanOrEqual(2);
+    for (const plan of plans) {
+      const ftsScan = plan.some((d) => /^SCAN (fts_messages|f)\b.*VIRTUAL TABLE/.test(d) && !/INDEX \d+:=/.test(d));
+      const sorts = plan.some((d) => d.includes('TEMP B-TREE FOR ORDER BY'));
+      expect(ftsScan && sorts, plan.join(' | ')).toBe(false);
+    }
+    store.close();
+  });
+
+  it('All Inbox and Important across mailboxes read the newest page in index order, with the same rows', async () => {
+    const base = await memDb();
+    const plans: string[][] = [];
+    const spy: MemDb = {
+      raw: base.raw,
+      exec: (sql, opts) => (opts ? base.exec(sql, opts) : base.exec(sql)),
+      selectValue: (sql, bind) => base.selectValue(sql, bind),
+      selectArrays: (sql, bind) => {
+        if (sql.includes("f.role = 'inbox'") && sql.includes('ORDER BY m.received_at DESC') && !sql.startsWith('EXPLAIN')) {
+          plans.push(base.selectArrays(`EXPLAIN QUERY PLAN ${sql}`, bind).map((r) => String(r[3])));
+        }
+        return base.selectArrays(sql, bind);
+      },
+      close: () => base.close(),
+    };
+    const rows = corpus();
+    const store = await storeWith(rows, spy);
+    await store.applyClassifications('acc-a', rows.filter((r) => r.account === 'acc-a').map((r, k) => ({
+      messageId: r.id, decision: k % 2 === 0 ? 'important' : 'not_important', reasons: [], score: 0.9, modelVersion: 'dm', revision: 1,
+    })));
+    const important = new Set(rows.filter((r) => r.account === 'acc-a').filter((_, k) => k % 2 === 0).map((r) => r.id));
+    const inbox = (r: Row) => r.folder.endsWith('-in');
+    plans.length = 0;
+    const all = (await store.listInbox({ view: 'all', limit: 30 })).map((m) => m.messageId);
+    const imp = (await store.listInbox({ view: 'important', limit: 30 })).map((m) => m.messageId);
+    expect(all).toEqual(expected(rows, inbox, 30).ids);
+    expect(imp).toEqual(expected(rows, (r) => inbox(r) && important.has(r.id), 30).ids);
+    expect(plans).toHaveLength(2);
+    for (const plan of plans) expect(plan.some((d) => d.includes('TEMP B-TREE FOR ORDER BY')), plan.join(' | ')).toBe(false);
+    store.close();
+  });
+});

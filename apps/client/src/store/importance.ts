@@ -113,7 +113,9 @@ export const ACTIVE_ACCOUNT = `EXISTS (SELECT 1 FROM accounts a WHERE a.account_
 export const IN_PROVIDER_INBOX = `(CASE WHEN o.has_locations = 1
   THEN EXISTS (SELECT 1 FROM overlay_locations l JOIN folders f ON f.folder_id = l.folder_id WHERE l.message = m.id AND f.role = 'inbox')
   ELSE EXISTS (SELECT 1 FROM message_locations l JOIN folders f ON f.folder_id = l.folder_id WHERE l.message = m.id AND f.role = 'inbox') END)`;
-export const IS_IMPORTANT = `c.decision = 'important'`;
+// The unary + keeps SQLite off the decision index (half the rows are Important): the view walks the newest-first
+// received_at index and stops at the page size instead of sorting every Important message (P11.11).
+export const IS_IMPORTANT = `+c.decision = 'important'`;
 export const IS_REVIEW = `(c.decision IS NULL OR c.decision IN ('needs_review', 'pending'))`;
 
 /** WHERE clause + bindings of an inbox view (without the view predicate when `view` is null: the counts). */
