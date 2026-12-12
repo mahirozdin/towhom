@@ -19,8 +19,7 @@
 //!
 //! Modules: [`sync`] (snapshot and change feed), [`actions`] (idempotent actions and operations), [`accounts`]
 //! (connect and disconnect, P8.04), [`mailbox_oauth`] (mailbox OAuth authorize and provider callback over
-//! `auth::mailbox_oauth`, P8.13), [`streams`] (body and attachment streams through short-lived grants over
-//! `provider_sync::stream`, P8.15), [`signin`] (product sign-in: authorize, identity-provider callback and token
+//! `auth::mailbox_oauth`, P8.13), [`signin`] (product sign-in: authorize, identity-provider callback and token
 //! endpoint over `auth`, P6.11). Responses carry
 //! IDs, codes, flags, times and counts — never a body, subject or address (I-06, I-15). Errors are
 //! [`ServiceError`]: codes of the contract's `ErrorCode`, never an internal message.
@@ -31,7 +30,6 @@ pub mod actions;
 pub mod harness;
 pub mod mailbox_oauth;
 pub mod signin;
-pub mod streams;
 pub mod sync;
 
 use std::sync::Arc;
@@ -74,8 +72,6 @@ pub enum ServiceError {
     AlreadyConnected,
     /// A backend dependency this call needs is not configured or not reachable (503).
     Unavailable,
-    /// The message or attachment is over the stream size limit (413).
-    TooLarge,
 }
 
 impl ServiceError {
@@ -93,7 +89,6 @@ impl ServiceError {
             Self::StepUpRequired => ApiErrorCode::StepUpRequired,
             Self::AlreadyConnected => ApiErrorCode::Conflict,
             Self::Unavailable => ApiErrorCode::ProviderUnavailable,
-            Self::TooLarge => ApiErrorCode::TooLarge,
         }
     }
 
@@ -119,7 +114,6 @@ impl ServiceError {
             Self::StepUpRequired => "Recent authentication required; re-authenticate and retry",
             Self::AlreadyConnected => "This mailbox is already connected",
             Self::Unavailable => "Service unavailable; try again later",
-            Self::TooLarge => "The message or attachment is too large to stream",
         }
     }
 }
@@ -180,7 +174,6 @@ pub struct Service {
     accounts: Option<Arc<accounts::AccountsConfig>>,
     sign_in: Option<Arc<signin::SignInState>>,
     mailbox_oauth: Option<Arc<mailbox_oauth::MailboxOAuthState>>,
-    streams: Option<Arc<streams::StreamsConfig>>,
 }
 
 impl std::fmt::Debug for Service {
@@ -230,7 +223,6 @@ impl Service {
             accounts: None,
             sign_in: None,
             mailbox_oauth: None,
-            streams: None,
         }
     }
 
