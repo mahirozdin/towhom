@@ -235,7 +235,7 @@ P5/P6 build inside this skeleton.
 - [x] **P5.16 — API composition root.** `bin/api` serves the `server-api` router: pool, cursor keyring, quota limits, `run_live_listener`, graceful shutdown; Postgres process smoke test. Bağımlılık: P5.13.
 - [x] **P5.17 — Reject malformed snapshot `page_token` timestamps with 400.** Was 500; see [sync.md](docs/architecture/sync.md#p517-snapshot-page-token). Kaynak: P5 faz review.
 - [x] **P5.18 — Accept the largest page token the server emits.** Years 10000–294276 accepted; see [sync.md](docs/architecture/sync.md#p517-snapshot-page-token). Kaynak: P5 faz review.
-- [ ] **P5.19 — Reap the API child on listener-wait timeout.** `backend/bin/api/tests/root.rs:363` panics before `child.kill()`, leaving the API running. Kaynak: P5 faz review.
+- [x] **P5.19 — Reap the API child on listener-wait timeout.** `backend/bin/api/tests/root.rs:363` panics before `child.kill()`, leaving the API running. Kaynak: P5 faz review.
 
 ### Kabul kriterleri
 - Cross-tenant negatives pass for every endpoint (blueprint P1 exit gate, security part).

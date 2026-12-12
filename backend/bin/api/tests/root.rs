@@ -99,6 +99,70 @@ fn api_command(envs: &[(&str, String)]) -> Command {
     c
 }
 
+/// A spawned `towhom-api` that is killed and reaped when it goes out of scope, so a panicking assertion (a timed-out
+/// wait, a failed `assert!`) never leaves the API process running (P5.19).
+struct ApiChild(Option<Child>);
+
+impl ApiChild {
+    fn spawn(c: &mut Command) -> Self {
+        Self(Some(c.spawn().expect("spawn towhom-api")))
+    }
+
+    /// Kills the process (if still running) and collects its output, disarming the guard.
+    fn kill_and_output(mut self) -> std::process::Output {
+        let mut child = self.0.take().expect("child");
+        let _ = child.kill();
+        child.wait_with_output().expect("wait")
+    }
+}
+
+impl std::ops::Deref for ApiChild {
+    type Target = Child;
+    fn deref(&self) -> &Child {
+        self.0.as_ref().expect("child")
+    }
+}
+
+impl std::ops::DerefMut for ApiChild {
+    fn deref_mut(&mut self) -> &mut Child {
+        self.0.as_mut().expect("child")
+    }
+}
+
+impl Drop for ApiChild {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+/// P5.19: a panic while an `ApiChild` is alive kills and reaps the process (before, a timed-out listener wait
+/// panicked before `child.kill()` and left the API running). A plain long-running process stands in for the API.
+#[test]
+fn a_panic_kills_and_reaps_the_api_child() {
+    let mut sleeper = Command::new("sleep");
+    sleeper.arg("300");
+    let child = ApiChild::spawn(&mut sleeper);
+    let pid = child.id();
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        let _child = child;
+        panic!("a timed-out wait");
+    }));
+    assert!(panicked.is_err());
+    let alive = Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .stderr(Stdio::null())
+        .status()
+        .expect("kill -0")
+        .success();
+    assert!(
+        !alive,
+        "the child {pid} is still running (or an unreaped zombie) after the panic"
+    );
+}
+
 struct Reply {
     status: u16,
     head: String,
@@ -213,18 +277,18 @@ async fn process_serves_the_router_on_postgres_and_shuts_down_gracefully() {
     std::fs::write(&keys_file, KEYS).expect("write keys");
 
     let addr = format!("127.0.0.1:{}", free_port());
-    let mut child = api_command(&[
-        ("DATABASE_URL_FILE", url_file.display().to_string()),
-        ("TOWHOM_CURSOR_KEYS_FILE", keys_file.display().to_string()),
-        ("TOWHOM_QUOTA_USER", "3/60".to_owned()),
-        ("TOWHOM_INSTANCE_NAME", "P516 Test".to_owned()),
-        ("TOWHOM_DB_MAX_CONNECTIONS", "4".to_owned()),
-    ])
-    .args(["--fake-provider", "--listen", &addr])
-    .stdout(Stdio::null())
-    .stderr(Stdio::piped())
-    .spawn()
-    .expect("spawn towhom-api");
+    let mut child = ApiChild::spawn(
+        api_command(&[
+            ("DATABASE_URL_FILE", url_file.display().to_string()),
+            ("TOWHOM_CURSOR_KEYS_FILE", keys_file.display().to_string()),
+            ("TOWHOM_QUOTA_USER", "3/60".to_owned()),
+            ("TOWHOM_INSTANCE_NAME", "P516 Test".to_owned()),
+            ("TOWHOM_DB_MAX_CONNECTIONS", "4".to_owned()),
+        ])
+        .args(["--fake-provider", "--listen", &addr])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped()),
+    );
     wait_health(&addr, &mut child);
 
     // The router, not the stub: capabilities from the configuration, authenticated /v1/me.
@@ -361,16 +425,16 @@ async fn a_one_connection_pool_still_serves_requests_while_the_live_listener_run
     std::fs::write(&keys_file, KEYS).expect("write keys");
 
     let addr = format!("127.0.0.1:{}", free_port());
-    let mut child = api_command(&[
-        ("DATABASE_URL", url),
-        ("TOWHOM_CURSOR_KEYS_FILE", keys_file.display().to_string()),
-        ("TOWHOM_DB_MAX_CONNECTIONS", "1".to_owned()),
-    ])
-    .args(["--fake-provider", "--listen", &addr])
-    .stdout(Stdio::null())
-    .stderr(Stdio::null())
-    .spawn()
-    .expect("spawn towhom-api");
+    let mut child = ApiChild::spawn(
+        api_command(&[
+            ("DATABASE_URL", url),
+            ("TOWHOM_CURSOR_KEYS_FILE", keys_file.display().to_string()),
+            ("TOWHOM_DB_MAX_CONNECTIONS", "1".to_owned()),
+        ])
+        .args(["--fake-provider", "--listen", &addr])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null()),
+    );
     wait_health(&addr, &mut child);
 
     // Wait until the listener's `LISTEN` session of this login role is up (bounded).
@@ -477,12 +541,12 @@ async fn the_process_enables_product_sign_in_from_its_environment() {
         ("TOWHOM_CURSOR_KEYS_FILE", keys_file.display().to_string()),
     ];
     envs.extend(sign_in_env(&secret_file));
-    let mut child = api_command(&envs)
-        .args(["--fake-provider", "--listen", &addr])
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn towhom-api");
+    let mut child = ApiChild::spawn(
+        api_command(&envs)
+            .args(["--fake-provider", "--listen", &addr])
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped()),
+    );
     wait_health(&addr, &mut child);
 
     let challenge = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
@@ -542,21 +606,21 @@ fn the_api_negotiates_tls_with_postgres_when_the_url_requires_it() {
     let server = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
     let pg = server.local_addr().expect("addr");
     let addr = format!("127.0.0.1:{}", free_port());
-    let mut child = api_command(&[
-        (
-            "DATABASE_URL",
-            format!(
-                "postgres://u:{PASSWORD}@127.0.0.1:{}/db?sslmode=require",
-                pg.port()
+    let child = ApiChild::spawn(
+        api_command(&[
+            (
+                "DATABASE_URL",
+                format!(
+                    "postgres://u:{PASSWORD}@127.0.0.1:{}/db?sslmode=require",
+                    pg.port()
+                ),
             ),
-        ),
-        ("TOWHOM_CURSOR_KEYS_FILE", keys.display().to_string()),
-    ])
-    .args(["--fake-provider", "--listen", &addr])
-    .stdout(Stdio::null())
-    .stderr(Stdio::piped())
-    .spawn()
-    .expect("spawn towhom-api");
+            ("TOWHOM_CURSOR_KEYS_FILE", keys.display().to_string()),
+        ])
+        .args(["--fake-provider", "--listen", &addr])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped()),
+    );
 
     server.set_nonblocking(true).expect("nonblocking");
     let deadline = Instant::now() + Duration::from_secs(20);
@@ -565,7 +629,6 @@ fn the_api_negotiates_tls_with_postgres_when_the_url_requires_it() {
             Ok((c, _)) => break c,
             Err(_) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
             Err(e) => {
-                let _ = child.kill();
                 panic!("towhom-api never connected to the database address: {e}");
             }
         }
@@ -584,8 +647,7 @@ fn the_api_negotiates_tls_with_postgres_when_the_url_requires_it() {
     conn.write_all(b"S").expect("accept TLS");
     let mut first = [0u8; 1];
     let got = conn.read(&mut first);
-    let _ = child.kill();
-    let out = child.wait_with_output().expect("wait");
+    let out = child.kill_and_output();
     let _ = std::fs::remove_dir_all(&dir);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(!stderr.contains(PASSWORD), "{stderr}");
@@ -735,12 +797,12 @@ async fn the_real_provider_process_enables_the_mailbox_services() {
     }
 
     let addr = format!("127.0.0.1:{}", free_port());
-    let mut child = api_command(&envs)
-        .args(["--real-providers", "--listen", &addr])
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn towhom-api");
+    let mut child = ApiChild::spawn(
+        api_command(&envs)
+            .args(["--real-providers", "--listen", &addr])
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped()),
+    );
     wait_health(&addr, &mut child);
     let health = http(&addr, "GET", "/health", &[]).expect("health");
     let draft = get(
