@@ -327,3 +327,40 @@ describe('a send request that may have reached the backend cannot be cancelled l
     expect(b.sends.size).toBe(0);
   });
 });
+
+describe('a claim left by a closed or crashed app does not hold the queued send after a restart (P6 review r1)', () => {
+  async function reopened(dieAfterPin: boolean) {
+    const db = await memDb();
+    const keyStore = new MemoryKeyStore();
+    const profile = { instanceId: BASE, organizationId: ORG };
+    const first = await LocalStore.open({ db, profile, keyStore });
+    await first.upsertAccount(account(ACC));
+    await first.saveDraft({ draftId: D1, accountId: ACC, to: ['ayşe@örnek.tr'], cc: [], subject: 'Teklif: çğıöşü', body: 'Çevrimdışı yazıldı' });
+    const { sendKey } = await first.queueSend(D1);
+    // the dispatcher of the first session claims the send and dies before releasing it (app closed mid-request)
+    expect(await first.claimSend(D1, sendKey as string)).not.toBeNull();
+    if (dieAfterPin) expect(await first.pinSendRevision(D1, sendKey as string, 1)).toBe(1);
+    return { store: await LocalStore.open({ db, profile, keyStore }), sendKey: sendKey as string };
+  }
+
+  it('the next run right after the restart sends it once under its unchanged key', async () => {
+    const { store, sendKey } = await reopened(false);
+    const b = backend();
+    const out = await dispatchPendingSends(store, b.api);
+    expect(out).toEqual([{ draftId: D1, outcome: 'sent', operation: expect.objectContaining({ operation_id: 'op-1' }) }]);
+    expect(b.calls.filter((c) => c.key === sendKey)).toHaveLength(1);
+    expect(b.sends.size).toBe(1);
+    expect(await store.getDraft(D1)).toBeNull();
+  });
+
+  it('a send that may have left before the crash stays uncancellable and is replayed with its pinned revision', async () => {
+    const { store, sendKey } = await reopened(true);
+    await expect(store.cancelSend(D1)).rejects.toThrow('draft: not_editable');
+    const b = backend();
+    b.drafts.set(D1, { revision: 1, held: false, account: ACC, content: {} }); // the create reached the backend
+    const out = await dispatchPendingSends(store, b.api);
+    expect(out.at(0)?.outcome).toBe('sent');
+    expect(b.calls.at(-1)).toMatchObject({ key: sendKey, body: { draft_revision: 1 } });
+    expect(b.sends.size).toBe(1);
+  });
+});

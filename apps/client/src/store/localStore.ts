@@ -188,8 +188,24 @@ export class LocalStore {
     // A previous session that died mid-send left IN_FLIGHT actions: resend them with the same idempotency key.
     transaction(db, () => recoverInFlightTx(db, new Date().toISOString()));
     const store = new LocalStore(db, key, keyStore, keys, outcome);
+    await store.releaseEarlierClaims();
     if (readSetting(db, FTS_REINDEX_KEY) !== null) await store.reindexSearch();
     return store;
+  }
+
+  /**
+   * Ends the send claims of an earlier session (P6 review r1). One open store is held by one session (the OPFS pool
+   * admits one connection), so a claim found at open belongs to a dispatcher that closed or crashed mid-dispatch;
+   * left alone it would hold the queued send back for SEND_CLAIM_MS after the restart. A pinned revision stays: the
+   * send request may have left, so the local cancel remains refused and the next run replays it under the same key.
+   */
+  private releaseEarlierClaims(): Promise<void> {
+    return this.serial(async () => {
+      for (const [id] of this.db.selectArrays('SELECT draft_id FROM local_drafts ORDER BY draft_id')) {
+        const d = await this.readDraft(String(id));
+        if (d?.claimedAt) await this.writeDraft({ ...d, claimedAt: null });
+      }
+    });
   }
 
   /** Rebuilds the whole search index from the sealed rows (after a schema change of the index, P11.07). */
