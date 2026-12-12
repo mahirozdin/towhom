@@ -108,7 +108,11 @@ struct TestAdapter {
     folders: Vec<RemoteFolder>,
     map: Arc<Mutex<Option<FolderMap>>>,
     notice: Arc<Notify>,
+    on_submit: Arc<Mutex<Option<SubmitHook>>>,
 }
+
+/// Runs once, when the next submission reaches the provider (before it is accepted).
+type SubmitHook = Box<dyn FnOnce() -> std::pin::Pin<Box<dyn Future<Output = ()> + Send>> + Send>;
 
 impl ProviderAdapter for TestAdapter {
     fn capabilities(
@@ -164,7 +168,15 @@ impl ProviderAdapter for TestAdapter {
         d: &ProviderDraftRef,
         k: OperationId,
     ) -> impl Future<Output = provider_core::Result<SubmissionOutcome>> + Send {
-        self.fake.submit(d, k)
+        let hook = self.on_submit.lock().unwrap().take();
+        let fake = self.fake.clone();
+        let d = d.clone();
+        async move {
+            if let Some(hook) = hook {
+                hook().await;
+            }
+            fake.submit(&d, k).await
+        }
     }
 }
 
@@ -206,6 +218,7 @@ struct Env {
     fake: Arc<FakeProvider>,
     map: Arc<Mutex<Option<FolderMap>>>,
     notice: Arc<Notify>,
+    on_submit: Arc<Mutex<Option<SubmitHook>>>,
 }
 
 impl Env {
@@ -214,6 +227,7 @@ impl Env {
             fake: Arc::new(FakeProvider::new(4)),
             map: Arc::new(Mutex::new(None)),
             notice: Arc::new(Notify::new()),
+            on_submit: Arc::new(Mutex::new(None)),
         }
     }
     fn adapter(&self) -> TestAdapter {
@@ -226,6 +240,7 @@ impl Env {
             ],
             map: self.map.clone(),
             notice: self.notice.clone(),
+            on_submit: self.on_submit.clone(),
         }
     }
     fn folder(&self, p: &str) -> FolderId {
@@ -1075,4 +1090,68 @@ async fn a_newer_action_never_overtakes_an_older_one_waiting_to_retry() {
     let rows = live_keys(&db).await;
     assert!(rows.contains(&("jmap:e1".to_owned(), 0)), "{rows:?}");
     assert!(rows.contains(&("jmap:e2".to_owned(), 2)), "{rows:?}");
+}
+
+/// Queues an immediate send of a fresh draft `n` (undo window from `now`), the way `POST /v1/drafts/{id}/send` does.
+async fn immediate_send(pool: &PgPool, env: &Env, n: u64, now: i64) -> OperationId {
+    let store = PgSendStore::new(pool.clone());
+    let adapter = env.adapter();
+    let engine = SendEngine::new(&adapter, &store, config().send);
+    let member: MembershipId = MEMBER_A.parse().unwrap();
+    let draft = DraftId::from_uuid(uuid(0xf000 + n));
+    engine
+        .create_draft(
+            &account(),
+            draft,
+            member,
+            &DraftMessage::new(
+                format!("Message-ID: <m{n}@example.test>\r\nSubject: d{n}\r\n\r\n{CANARY}\r\n")
+                    .into_bytes(),
+            ),
+        )
+        .await
+        .unwrap();
+    let req = SendRequest {
+        operation: OperationId::from_uuid(uuid(0xf100 + n)),
+        draft,
+        draft_revision: 1,
+        idempotency_key: format!("now{n}"),
+        digest: [n as u8; 32],
+        requested_by: member,
+    };
+    engine
+        .request_send(&account(), &req, Timestamp(now))
+        .await
+        .unwrap()
+        .operation
+}
+
+#[tokio::test]
+async fn a_worker_that_lost_its_lease_mid_cycle_submits_nothing_more() {
+    // P8 review r1: the lease expires while a submission is in flight and worker B takes the account. A must stop
+    // before the next provider call: one mailbox is never driven by two workers.
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new();
+    let mut a = synced(&pool, &env, &now, 0).await;
+    for n in 1..=3 {
+        immediate_send(&pool, &env, n, T0).await;
+    }
+    now.store(T0 + 11_000, Ordering::SeqCst);
+    let (pool_b, now_b) = (pool.clone(), now.clone());
+    *env.on_submit.lock().unwrap() = Some(Box::new(move || {
+        Box::pin(async move {
+            now_b.store(T0 + 601_000, Ordering::SeqCst);
+            claim(&pool_b, "worker-b", T0 + 601_000).await;
+        })
+    }));
+    assert_eq!(a.cycle().await.unwrap_err(), WorkerError::LeaseLost);
+    assert_eq!(
+        env.fake.sent_count(&account()),
+        1,
+        "no submission after the takeover"
+    );
 }

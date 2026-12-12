@@ -3,6 +3,9 @@
 //!
 //! [`AccountWorker`] runs the provider-sync pieces for the account of one held lease. Every write goes through the
 //! lease fence (the stores' and [`crate::jobs`]'s), so after a takeover this worker can no longer change anything.
+//! Provider calls are fenced too ([`AccountWorker::keep_lease`]): before each phase of a cycle, each action job, each
+//! backfill step and each submission the lease is renewed (or, without a renewal setting, checked), so a worker whose
+//! lease expired or was taken over stops before its next provider call instead of at the end of the cycle.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -14,7 +17,7 @@ use provider_sync::backfill::{Backfill, BackfillStatus};
 use provider_sync::pg::{PgSendStore, PgSyncStore, SyncLease};
 use provider_sync::pipeline::{HintGate, ReconcilePolicy, RunReport, sync_until_caught_up};
 use provider_sync::send::{
-    DRAFT_CHANGED, ScheduleCancel, SendConfig, SendEngine, SendRecord, send_state_code,
+    DRAFT_CHANGED, ScheduleCancel, SendConfig, SendEngine, SendRecord, SendStore, send_state_code,
 };
 use provider_sync::{
     Applied, BodySink, Checkpoint, InitialSync, StoreError, SyncConfig, SyncStore,
@@ -28,7 +31,7 @@ use crate::WorkerError;
 use crate::actions::{ActionResult, run_action};
 use crate::connector::MailboxAdapter;
 use crate::jobs::{BACKFILL_JOB, fence, open_backfill, seal_backfill, tenant_tx, yield_job};
-use connection_manager::lease::AccountLease;
+use connection_manager::lease::{AccountLease, LeaseManager};
 
 /// Job type of a recorded action (`service::actions::ACTION_JOB`).
 pub const ACTION_JOB: &str = "mail.action";
@@ -158,6 +161,7 @@ pub struct AccountWorker<A, B> {
     last_reconciled: Option<i64>,
     reconnected: bool,
     clock: Clock,
+    renewal: Option<(Arc<LeaseManager>, u64)>,
 }
 
 impl<A, B> std::fmt::Debug for AccountWorker<A, B> {
@@ -213,7 +217,31 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
             last_reconciled: None,
             reconnected: true,
             clock,
+            renewal: None,
         })
+    }
+
+    /// Renews the lease (for `lease_ms` through `leases`) at every [`Self::keep_lease`] point; without it the lease is
+    /// only checked there.
+    pub fn with_lease_renewal(mut self, leases: Arc<LeaseManager>, lease_ms: u64) -> Self {
+        self.renewal = Some((leases, lease_ms));
+        self
+    }
+
+    /// The lease is still held at `now`: renewed when a renewal is configured, else checked against the fence.
+    /// `Err(LeaseLost)` once it expired or another worker took the account; nothing may call the provider then.
+    pub async fn keep_lease(&self) -> Result<(), WorkerError> {
+        let now = self.now();
+        if let Some((leases, lease_ms)) = &self.renewal {
+            // Only the expiry changes; the fence uses owner and epoch, so the held copy stays valid.
+            let mut lease = self.lease.clone();
+            leases.renew(&mut lease, *lease_ms, now).await?;
+            return Ok(());
+        }
+        let mut tx = tenant_tx(&self.pool, self.lease.organization).await?;
+        fence(&mut tx, &self.owner, &self.lease, now).await?;
+        tx.rollback().await?;
+        Ok(())
     }
 
     /// The account.
@@ -334,6 +362,7 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
     /// account's `mail.action` jobs, a few backfill steps and the due sends.
     pub async fn cycle(&mut self) -> Result<CycleReport, WorkerError> {
         let mut report = CycleReport::default();
+        self.keep_lease().await?;
         if self.gate.running() {
             loop {
                 let r = self.delta(&mut report).await;
@@ -347,6 +376,7 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
                 }
             }
         }
+        self.keep_lease().await?;
         report.actions = self.run_actions().await?;
         report.backfilled = self.run_backfill().await?;
         report.submitted = self.run_sends().await?;
@@ -375,6 +405,7 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
                 crate::jobs::return_job(&self.pool, &job).await?;
                 continue;
             }
+            self.keep_lease().await?;
             let Some(op) = job.ref_id else {
                 self.fail(
                     &job,
@@ -492,6 +523,7 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
             if backfill.state().status != BackfillStatus::Running {
                 break;
             }
+            self.keep_lease().await?;
             if let Err(e) = backfill.step().await {
                 if let provider_sync::SyncError::Store(StoreError::Fenced) = e {
                     return Err(WorkerError::LeaseLost);
@@ -522,13 +554,22 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
         Ok(fetched)
     }
 
-    /// Submits the account's due sends (undo window over, scheduled time reached, retry due).
+    /// Submits the account's due sends (undo window over, scheduled time reached, retry due), oldest first; the
+    /// lease is kept before each submission.
     pub async fn run_sends(&self) -> Result<Vec<SendRecord>, WorkerError> {
         let account = self.account();
-        Ok(self
-            .engine()
-            .submit_due(&account, Timestamp(self.now()), self.config.send_limit)
-            .await?)
+        let now = Timestamp(self.now());
+        let due = self
+            .sends
+            .due(&account, now, self.config.send_limit)
+            .await
+            .map_err(|_| WorkerError::Database)?;
+        let mut out = Vec::with_capacity(due.len());
+        for op in due {
+            self.keep_lease().await?;
+            out.push(self.engine().submit_one(&account, op, now).await?);
+        }
+        Ok(out)
     }
 
     /// The credential was revoked: the account's scheduled sends are cancelled and the user is told.

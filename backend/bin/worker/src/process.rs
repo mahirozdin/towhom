@@ -3,7 +3,9 @@
 //!
 //! [`Worker::run`] claims free or expired account leases on every tick and runs one task per claimed account
 //! ([`Worker::drive`]): connect → [`AccountWorker::start`] → cycles, each followed by a lease renewal and a wait for
-//! a provider notice or the poll interval. A lost lease ends the task without another write (every write is
+//! a provider notice or the poll interval. Inside a cycle the account worker renews the lease before every phase,
+//! action job, backfill step and submission ([`AccountWorker::keep_lease`]), so a cycle longer than the lease never
+//! keeps calling the provider after another worker took the account. A lost lease ends the task without another write (every write is
 //! fenced); a revoked credential cancels the account's scheduled sends; a shutdown releases the lease so another
 //! worker can take the account at once.
 
@@ -241,7 +243,7 @@ impl<C: Connector, B: BodySink + Send + Sync + 'static> Worker<C, B> {
             self.config.account,
             self.clock.clone(),
         ) {
-            Ok(w) => w,
+            Ok(w) => w.with_lease_renewal(self.leases.clone(), self.config.lease_ms),
             Err(e) => return Ended::Failed(e),
         };
         let outcome = async {
