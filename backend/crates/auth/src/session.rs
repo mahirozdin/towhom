@@ -237,8 +237,9 @@ pub struct CodeRedemption<'a> {
     pub session_id: Uuid,
     /// ID of the first token pair.
     pub token_id: Uuid,
-    /// The request's `Idempotency-Key`: the same key on the same redemption within [`RETRY_WINDOW_S`], while the
-    /// session's first pair is unused, is a retry (that pair dies, a fresh one is issued in the same session).
+    /// The request's `Idempotency-Key`: the same key on the same redemption within [`RETRY_WINDOW_S`], while no
+    /// pair of the session was refreshed yet, is a retry (a sibling pair is issued in the same session; the pair an
+    /// earlier answer carried stays valid until one of them is used); after a refresh it is refused, session kept.
     pub idempotency_key: Option<&'a str>,
     /// Now (Unix seconds).
     pub now: i64,
@@ -534,7 +535,7 @@ pub async fn exchange_code(
     let user = UserId::from_uuid(parse_uuid(&user)?);
     bind_user(&mut tx, user).await?;
     if outcome == "retry" {
-        // The lost answer's pair died in the function; a fresh pair in the same session.
+        // A sibling of the first pair in the same session; the earlier answer's pair stays valid until one is used.
         let session = parse_uuid(&session)?;
         let (expires_at,): (f64,) = sqlx::query_as(
             "SELECT extract(epoch FROM expires_at)::float8 FROM auth_sessions WHERE id = $1::uuid",
@@ -619,8 +620,10 @@ pub async fn refresh(
 }
 
 /// [`refresh`] for a request carrying `idempotency_key`: the rotated token presented again with the key that
-/// rotated it, within [`RETRY_WINDOW_S`], while the pair that rotation issued is still unused, is a retry of a
-/// lost answer — that pair dies and a fresh pair is issued; anything else is reuse.
+/// rotated it, within [`RETRY_WINDOW_S`], is a retry of a possibly lost answer — a sibling pair is issued and the
+/// pairs earlier answers carried stay valid until the client uses one (its first refresh kills the others); if
+/// one was already refreshed the duplicate is refused ([`SessionError::Unauthenticated`]) without revoking the
+/// session. Anything else is reuse.
 pub async fn refresh_with_key(
     pool: &PgPool,
     policy: &SessionPolicy,

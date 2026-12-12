@@ -446,10 +446,11 @@ paths:
         opens a session. refresh_token rotates the pair (the presented pair dies); a rotated refresh token
         presented again revokes the whole session (401), so clients refresh single-flight. A refused grant is
         400 bad_request, an unknown, expired or revoked refresh token 401. A grant retried with the same
-        Idempotency-Key and payload within 300 s of the first answer, while the pair that answer carried is still
-        unused, is a retry, not reuse: it answers 200 with a fresh pair in the same session and the pair of the
-        lost answer dies (secrets are never stored, so the first answer itself is not replayed). The same grant
-        under another key, or after the window, is reuse.
+        Idempotency-Key and payload within 300 s of the first answer is a retry, not reuse: it answers 200 with a
+        fresh sibling pair in the same session (secrets are never stored, so the first answer itself is not
+        replayed); the pair the first answer carried stays valid, and the first refresh with either pair ends the
+        others. Once the client has refreshed, a late duplicate is refused with 401 (400 for a code) without
+        revoking the session. The same grant under another key, or after the window, is reuse.
       tags: [auth]
       security: []
       x-scope: public

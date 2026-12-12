@@ -138,6 +138,30 @@ impl Ctx {
         .await
     }
 
+    async fn redeem_keyed(
+        &mut self,
+        code: &str,
+        verifier: &str,
+        key: Option<&str>,
+        now: i64,
+    ) -> Result<TokenPair, SessionError> {
+        let (session_id, token_id) = (self.ids.next(), self.ids.next());
+        session::exchange_code(
+            &self.app,
+            &self.policy,
+            &CodeRedemption {
+                code,
+                redirect_uri: MOBILE,
+                code_verifier: verifier,
+                session_id,
+                token_id,
+                idempotency_key: key,
+                now,
+            },
+        )
+        .await
+    }
+
     async fn login(&mut self, subject: &str, device: &str, now: i64) -> TokenPair {
         let c = client(device, MOBILE);
         let (_, code) = self.code(&identity(subject, now - 2), &c, now).await;
@@ -194,6 +218,8 @@ async fn sessions() {
     refresh_rotates_and_reuse_revokes(&mut ctx).await;
     concurrent_double_refresh_is_reuse(&mut ctx).await;
     a_retry_with_the_same_key_is_not_reuse_within_the_window(&mut ctx).await;
+    a_duplicate_code_redemption_keeps_the_first_answer(&mut ctx).await;
+    refresh_and_redemption_retry_share_one_lock_order(&mut ctx).await;
     session_lifetime_caps_refresh(&mut ctx).await;
     step_up(&mut ctx).await;
     revocation(&mut ctx).await;
@@ -519,6 +545,10 @@ async fn concurrent_double_refresh_is_reuse(ctx: &mut Ctx) {
 
 /// P6 review r1: the same refresh retried with the same `Idempotency-Key` after a lost answer is a retry within
 /// `RETRY_WINDOW_S`; after the window, or under another key, it is reuse.
+/// P6 review r2: a retry never invalidates an answer that may have arrived (a duplicate of a request whose first
+/// answer the client did receive): the pairs both answers carried stay valid until the client uses one of them;
+/// the first refresh of either kills the others. A duplicate that arrives after the client has moved on is refused
+/// without ending the session.
 async fn a_retry_with_the_same_key_is_not_reuse_within_the_window(ctx: &mut Ctx) {
     let keyed = |ctx: &mut Ctx, token: String, key: &'static str, now: i64| {
         let (app, policy, id) = (ctx.app.clone(), ctx.policy.clone(), ctx.ids.next());
@@ -526,18 +556,41 @@ async fn a_retry_with_the_same_key_is_not_reuse_within_the_window(ctx: &mut Ctx)
     };
     let first = ctx.login("rhea", "phone", NOW).await;
     let t1 = first.refresh_token.expose().to_owned();
-    let lost = keyed(ctx, t1.clone(), "k-1", NOW + 10)
+    let answered = keyed(ctx, t1.clone(), "k-1", NOW + 10)
         .await
         .expect("rotate");
-    let retry = keyed(ctx, t1.clone(), "k-1", NOW + 10 + session::RETRY_WINDOW_S)
+    let duplicate = keyed(ctx, t1.clone(), "k-1", NOW + 10 + session::RETRY_WINDOW_S)
         .await
         .expect("a retry within the window");
-    assert_eq!(retry.session, first.session);
-    assert!(ctx.auth(&retry, NOW + 20).await.is_ok());
+    assert_eq!(duplicate.session, first.session);
+    assert!(ctx.auth(&duplicate, NOW + 20).await.is_ok());
+    assert!(
+        ctx.auth(&answered, NOW + 20).await.is_ok(),
+        "the first answer may have arrived: its pair stays valid"
+    );
+    // The client got the first answer and refreshes with it: the duplicate's pair dies, the session lives.
+    let next = keyed(
+        ctx,
+        answered.refresh_token.expose().to_owned(),
+        "k-1b",
+        NOW + 30,
+    )
+    .await
+    .expect("the first answer's refresh token works after a duplicate");
+    assert!(ctx.auth(&next, NOW + 31).await.is_ok());
     assert_eq!(
-        ctx.auth(&lost, NOW + 20).await.unwrap_err(),
+        ctx.auth(&duplicate, NOW + 31).await.unwrap_err(),
         SessionError::Unauthenticated,
-        "the lost pair dies"
+        "the unused sibling dies once one pair is used"
+    );
+    // Another copy of the original request after the client moved on: refused, the session survives.
+    assert_eq!(
+        keyed(ctx, t1.clone(), "k-1", NOW + 40).await.unwrap_err(),
+        SessionError::Unauthenticated
+    );
+    assert!(
+        ctx.auth(&next, NOW + 41).await.is_ok(),
+        "a late duplicate within the window does not revoke the session"
     );
     // Past the window the same key is reuse.
     assert_eq!(
@@ -547,9 +600,23 @@ async fn a_retry_with_the_same_key_is_not_reuse_within_the_window(ctx: &mut Ctx)
         SessionError::RefreshReused
     );
     assert_eq!(
-        ctx.auth(&retry, NOW + 20).await.unwrap_err(),
+        ctx.auth(&next, NOW + 42).await.unwrap_err(),
         SessionError::Unauthenticated
     );
+    // The duplicate's pair, used first, wins the same way.
+    let fourth = ctx.login("rhea", "watch", NOW).await;
+    let t4 = fourth.refresh_token.expose().to_owned();
+    let a = keyed(ctx, t4.clone(), "k-4", NOW + 10)
+        .await
+        .expect("rotate");
+    let b = keyed(ctx, t4.clone(), "k-4", NOW + 11)
+        .await
+        .expect("retry");
+    let b2 = keyed(ctx, b.refresh_token.expose().to_owned(), "k-4b", NOW + 12)
+        .await
+        .expect("the retry's refresh token works");
+    assert!(ctx.auth(&a, NOW + 13).await.is_err());
+    assert!(ctx.auth(&b2, NOW + 13).await.is_ok());
     // Another key is reuse at once; no key (the old call) too.
     let second = ctx.login("rhea", "tablet", NOW).await;
     let t2 = second.refresh_token.expose().to_owned();
@@ -568,6 +635,134 @@ async fn a_retry_with_the_same_key_is_not_reuse_within_the_window(ctx: &mut Ctx)
         ctx.refresh(&t3, NOW + 11).await.unwrap_err(),
         SessionError::RefreshReused
     );
+}
+
+/// P6 review r2: the same for a code redemption — a duplicate redemption with the same key keeps the first
+/// answer's pair valid; once the client has refreshed, a late duplicate is refused without revoking the session.
+async fn a_duplicate_code_redemption_keeps_the_first_answer(ctx: &mut Ctx) {
+    let c = client("phone", MOBILE);
+    let (_, code) = ctx.code(&identity("sami", NOW - 2), &c, NOW).await;
+    let first = ctx
+        .redeem_keyed(&code, &c.verifier, Some("redeem-k"), NOW + 1)
+        .await
+        .expect("redeem");
+    let duplicate = ctx
+        .redeem_keyed(&code, &c.verifier, Some("redeem-k"), NOW + 2)
+        .await
+        .expect("a retry");
+    assert_eq!(duplicate.session, first.session);
+    assert!(
+        ctx.auth(&first, NOW + 3).await.is_ok(),
+        "the first answer stays valid"
+    );
+    assert!(ctx.auth(&duplicate, NOW + 3).await.is_ok());
+    let next = ctx
+        .refresh(first.refresh_token.expose(), NOW + 4)
+        .await
+        .expect("the first answer's refresh token works");
+    assert!(
+        ctx.auth(&duplicate, NOW + 5).await.is_err(),
+        "the sibling dies"
+    );
+    assert_eq!(
+        ctx.redeem_keyed(&code, &c.verifier, Some("redeem-k"), NOW + 6)
+            .await
+            .unwrap_err(),
+        SessionError::InvalidGrant
+    );
+    assert!(
+        ctx.auth(&next, NOW + 7).await.is_ok(),
+        "a late duplicate does not revoke the session"
+    );
+    // Another key is still reuse.
+    assert_eq!(
+        ctx.redeem_keyed(&code, &c.verifier, Some("other"), NOW + 8)
+            .await
+            .unwrap_err(),
+        SessionError::CodeReused
+    );
+    assert!(ctx.auth(&next, NOW + 9).await.is_err());
+}
+
+/// Waits until a backend running `function` is blocked on a lock.
+async fn wait_blocked(admin: &PgPool, function: &str) {
+    for _ in 0..200 {
+        let (n,): (i64,) = sqlx::query_as(
+            "SELECT count(*) FROM pg_stat_activity
+              WHERE wait_event_type = 'Lock' AND query LIKE '%' || $1 || '%'",
+        )
+        .bind(function)
+        .fetch_one(admin)
+        .await
+        .expect("pg_stat_activity");
+        if n > 0 {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    panic!("{function} never blocked");
+}
+
+/// P6 review r2: one lock order (session, then token rows) for a refresh and a code-redemption retry, so the two
+/// racing on one session never deadlock (a deadlock aborts one valid token request with HTTP 500).
+async fn refresh_and_redemption_retry_share_one_lock_order(ctx: &mut Ctx) {
+    let c = client("phone", MOBILE);
+    let (_, code) = ctx.code(&identity("tara", NOW - 2), &c, NOW).await;
+    let first = ctx
+        .redeem_keyed(&code, &c.verifier, Some("lock-k"), NOW + 1)
+        .await
+        .expect("redeem");
+    let session_id = first.session.to_string();
+
+    // A refresh waiting for its session holds no token row lock yet.
+    let mut hold = ctx.admin.begin().await.expect("tx");
+    sqlx::query("SELECT 1 FROM auth_sessions WHERE id = $1::uuid FOR UPDATE")
+        .bind(&session_id)
+        .execute(&mut *hold)
+        .await
+        .expect("lock session");
+    let (app, policy, id) = (ctx.app.clone(), ctx.policy.clone(), ctx.ids.next());
+    let token = first.refresh_token.expose().to_owned();
+    let refresh = tokio::spawn(async move {
+        session::refresh_with_key(&app, &policy, &token, Some("lock-r"), id, NOW + 2).await
+    });
+    wait_blocked(&ctx.admin, "towhom_auth_rotate_refresh").await;
+    let free = sqlx::query(
+        "SELECT 1 FROM auth_tokens WHERE session_id = $1::uuid AND rotated_at IS NULL FOR UPDATE NOWAIT",
+    )
+    .bind(&session_id)
+    .execute(&mut *hold)
+    .await;
+    assert!(
+        free.is_ok(),
+        "a refresh must lock the session before the token row: {free:?}"
+    );
+    hold.rollback().await.expect("rollback");
+    let rotated = refresh.await.expect("join").expect("the refresh completes");
+
+    // A redemption retry waiting on the session never holds a token row another transaction waits for: with the
+    // session's token rows locked elsewhere, it still completes.
+    let c = client("phone", MOBILE);
+    let (_, code) = ctx.code(&identity("tara", NOW - 2), &c, NOW).await;
+    let first = ctx
+        .redeem_keyed(&code, &c.verifier, Some("lock-k2"), NOW + 1)
+        .await
+        .expect("redeem");
+    let mut hold = ctx.admin.begin().await.expect("tx");
+    sqlx::query("SELECT 1 FROM auth_tokens WHERE session_id = $1::uuid FOR UPDATE")
+        .bind(first.session.to_string())
+        .execute(&mut *hold)
+        .await
+        .expect("lock tokens");
+    let retry = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        ctx.redeem_keyed(&code, &c.verifier, Some("lock-k2"), NOW + 2),
+    )
+    .await;
+    hold.rollback().await.expect("rollback");
+    let retry = retry.expect("a redemption retry must not wait for the session's token rows");
+    assert!(retry.is_ok(), "{retry:?}");
+    assert!(ctx.auth(&rotated, NOW + 3).await.is_ok());
 }
 
 async fn session_lifetime_caps_refresh(ctx: &mut Ctx) {

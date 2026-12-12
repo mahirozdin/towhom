@@ -622,8 +622,11 @@ async fn sign_in_end_to_end_with_a_mock_identity_provider() {
 }
 
 /// P6 review r1: a token request retried with the same `Idempotency-Key` after the client lost a committed answer
-/// is a retry (a fresh pair in the same session, the lost pair dies), not reuse that revokes the session. The same
-/// token under another key — what a thief or a second, unserialized refresh sends — is still reuse.
+/// is a retry (a fresh pair in the same session), not reuse that revokes the session. The same token under another
+/// key — what a thief or a second, unserialized refresh sends — is still reuse.
+/// P6 review r2: the retry may be a duplicate of a request whose first answer arrived, so the first answer's pair
+/// stays valid until the client uses one of the pairs (that refresh kills the others); a duplicate that arrives
+/// after the client moved on is refused without revoking the session.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_token_request_retried_with_the_same_key_is_not_reuse() {
     let f = ApiFixture::start().await.expect("fixture");
@@ -677,8 +680,8 @@ async fn a_token_request_retried_with_the_same_key_is_not_reuse() {
     );
     assert_eq!(
         me(lost.access_token.clone()).await,
-        401,
-        "the lost pair dies"
+        200,
+        "the first answer's pair stays valid (it may have arrived)"
     );
     // A retry must still carry the verifier: the same key with a wrong one is reuse.
     let forged = send(
@@ -742,13 +745,18 @@ async fn a_token_request_retried_with_the_same_key_is_not_reuse() {
     );
     assert_eq!(
         me(lost.access_token.clone()).await,
-        401,
-        "the lost pair dies"
+        200,
+        "the first answer's pair stays valid (it may have arrived)"
     );
     let c = tokens(&send(&app, refresh_grant(&b.refresh_token), None).await);
     assert_eq!(me(c.access_token.clone()).await, 200);
+    assert_eq!(
+        me(lost.access_token.clone()).await,
+        401,
+        "using one pair ends its unused sibling"
+    );
 
-    // Once the retried pair was itself rotated, the same key is no longer a retry: reuse ends the session.
+    // Once a pair was used, the same key is a late duplicate: refused, the session lives on.
     let late = send(
         &app,
         refresh_grant_with_key("refresh-1", &a.refresh_token),
@@ -761,8 +769,8 @@ async fn a_token_request_retried_with_the_same_key_is_not_reuse() {
     );
     assert_eq!(
         me(c.access_token.clone()).await,
-        401,
-        "reuse revokes the whole session"
+        200,
+        "a late duplicate within the window does not revoke the session"
     );
 
     // The same rotated token under another key is reuse at once.
