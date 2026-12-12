@@ -470,7 +470,7 @@ P10 builds on classification events.
 - [x] **P10.01 — Importance, overrides, virtual boxes.** Reason codes, §10.5 override API (newest wins, survives upgrades), §4.1 box groups with consistent counts. Box groups split to P10.11.
 - [x] **P10.02 — Provider-immutability test (I-07, E09).** Mutation spy over classification, overrides, Screener, snooze in K2; deliberate flag write fails.
 - [x] **P10.03 — Custom box contract.** `contracts/box-schema`: typed allowlisted filter AST, limits, no SQL/regex/code, tenant isolation, `view_only`; fuzz tests. Kritik yol.
-- [ ] **P10.04 — Custom box scoring and API.** Label as model task, versioned score cache, low-priority rescoring with partial coverage, `/v1/smart-boxes`, clarification step.
+- [x] **P10.04 — Custom box scoring and API.** Label as model task, versioned score cache, low-priority rescoring with partial coverage, `/v1/smart-boxes`, clarification step.
 - [ ] **P10.05 — Smart boxes UI (UX-07, E10).** Create from natural language, preview on existing mail, explanation, correction, drag reorder; e2e.
 - [ ] **P10.06 — Screener (UX-10).** Default off; first-time senders wait for allow/deny stored as override; nothing deleted or moved; e2e.
 - [ ] **P10.07 — Action views and safety net (UX-08).** Action Required / Awaiting Reply (date filter, one-action correction, uncertain shown); "possibly missed" list.

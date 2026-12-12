@@ -146,8 +146,8 @@ Migration draft. All tenant-owned tables carry `organization_id` (invariant **I-
 | priorities | user_id, message_id, score, decision, reason_codes, policy_version, message_revision (P9.12), model_decision + model_reason_codes + provenance (P10.01: the model's own result beside the shown one); unique (user, message) |
 | user_overrides | user_id, message_id or sender_key, kind (vip/never/screener_allow/screener_deny/correction), value, updated_at; one row per user, target and family (P10.01: sender importance, sender Screener, each message kind) |
 | sender_context | user_id, mailbox_account_id, sender_lookup_hash, reply_count, last_contact, decayed counters; **no body** |
-| smart_boxes | id, owner_scope, owner_id, name, definition (semantic + filters), version, sort_config, visibility |
-| semantic_box_matches | box_id, box_version, message_id, message_revision, score, model_version |
+| smart_boxes | id, owner_scope, owner_id, name, definition (semantic + filters), version, sort_config, visibility; status `draft`/`active`, create_key + create_digest (per-member create idempotency) (P10.04) |
+| semantic_box_matches | box_id, box_version, message_id, message_revision, score, model_version; label_scores (calibrated, per label), matched (P10.04); valid only for the whole key |
 | sync_states | mailbox_account_id, folder_scope, cursor_enc, lease_epoch, generation, last_ok; scope `account` = the field-encrypted sync checkpoint of the PostgreSQL `SyncStore` (P8.07) |
 | change_log | mailbox_account_id, seq, event_id, kind, entity_id, revision, safe_payload; index (account, seq) |
 | change_feed_heads | mailbox_account_id, last_seq, floor_seq; one row per account, the `change_seq` allocator |

@@ -23,6 +23,8 @@
 //!
 //! * P8.23: the backfill plan, progress and control endpoints are served to the owner and answer 404 to every
 //!   denied principal and account like the other mailbox endpoints (details in `tests/backfill.rs`).
+//! * P10.04: the smart box endpoints are served to the owner and answer 404 to every denied principal and to a
+//!   member without any grant (details in `tests/smart_boxes.rs`).
 //! * P10.01: the classification override endpoint is served to the owner and answers 404 to every denied principal
 //!   (details in `tests/overrides.rs`).
 //!
@@ -152,6 +154,16 @@ struct Grants {
     body: String,
     part: String,
     send_op: String,
+    /// P10.04: the owner's box for the get/patch/preview calls, and another one for deleteSmartBox.
+    smart_box: String,
+    smart_box_del: String,
+}
+
+/// P10.04: a minimal custom box definition (contracts/box-schema).
+fn box_definition(name: &str) -> String {
+    format!(
+        r#"{{"name":"{name}","version":1,"semantic":[{{"label":"a customer asks for payment","min_score":0.8}}],"action":"view_only"}}"#
+    )
 }
 
 /// P8.16 drafts of ACCT_A: created by the allowed createDraft call, edited by updateDraft, sent by sendDraft, and
@@ -381,6 +393,29 @@ fn request_for(
                 refresh_token: Some("twr_unknown".to_owned()),
             },
         ),
+        // P10.04: the owner's boxes (a box is view state: no account in the path; foreign callers see nothing).
+        "listSmartBoxes" => wire::list_smart_boxes_request(None, org),
+        "createSmartBox" => wire::create_smart_box_request(
+            key,
+            None,
+            org,
+            &wire::SmartBoxCreate {
+                definition: box_definition("new"),
+            },
+        ),
+        "getSmartBox" => wire::get_smart_box_request(&grants.smart_box, None, org),
+        "updateSmartBox" => wire::update_smart_box_request(
+            &grants.smart_box,
+            key,
+            None,
+            org,
+            &wire::SmartBoxUpdate {
+                definition: None,
+                confirm: Some(true),
+            },
+        ),
+        "deleteSmartBox" => wire::delete_smart_box_request(&grants.smart_box_del, key, None, org),
+        "previewSmartBox" => wire::preview_smart_box_request(&grants.smart_box, None, org),
         _ => return None,
     })
 }
@@ -410,7 +445,32 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
         body: String::new(),
         part: String::new(),
         send_op: String::new(),
+        smart_box: String::new(),
+        smart_box_del: String::new(),
     };
+    // P10.04: the owner's boxes for the box endpoints.
+    for (n, slot) in [("keep", 0), ("delete", 1)] {
+        let r = send(
+            &app,
+            wire::create_smart_box_request(
+                &format!("seed-box-{n}"),
+                None,
+                Some(ORG_A),
+                &wire::SmartBoxCreate {
+                    definition: box_definition(n),
+                },
+            ),
+            Some(&owner),
+        )
+        .await;
+        assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+        let id = r.decode_as(wire::create_smart_box_decode).expect("box").id;
+        if slot == 0 {
+            grants.smart_box = id;
+        } else {
+            grants.smart_box_del = id;
+        }
+    }
     // Drafts for the draft endpoints and a send to cancel (P8.16).
     for d in [EDIT_DRAFT, SEND_DRAFT, CANCEL_DRAFT] {
         let r = send(
@@ -583,6 +643,12 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                     || (*user == U_OWNER_B && *org == Some(ORG_B)))
             {
                 continue; // connecting into one's own organization is allowed
+            }
+            if matches!(spec.id, "listSmartBoxes" | "createSmartBox")
+                && ((*user == U_PERSONAL && org.is_none())
+                    || (*user == U_OWNER_B && *org == Some(ORG_B)))
+            {
+                continue; // one's own boxes in one's own organization (P10.04; never A's boxes)
             }
             let r = send(
                 &app,

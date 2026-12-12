@@ -164,7 +164,24 @@ No `DecisionBackend` binding to a real model ships yet: the interim GLiNER2 sche
   user's decision or visible `pending`, and a `pending` never replaces the user's own classified priority of the
   same revision → `Superseded`. Probabilities rounded to 4
   places, labels and reason codes only (I-06). Overrides are applied by the commit (step H, P10.01; [User overrides](#user-overrides)). Not built yet: the
-  change-feed event for a commit, and the semantic box score cache.
+  change-feed event for a commit. The semantic box score cache is built (P10.04, [Custom box scoring](#custom-box-scoring)).
+
+### Custom box scoring
+
+**As built (P10.04, [`boxes.rs`](../../backend/crates/decision-engine/src/boxes.rs)):** pipeline step F. A saved box
+becomes a `BoxTask`: its labels as `CustomLabel`s (cleaned like every custom label; a label left empty by cleaning
+is refused at save) and their `min_score`s. `custom_labels` lays the user's boxes out as one request's custom
+labels, box after box; `box_scores` reads the calibrated answers back per box (`pending` → nothing cached). A message
+matches when **any** label reaches its own `min_score` (the labels are alternative descriptions); the box score is
+the highest label score; scores are kept to four places and the match is decided on the kept value. Malformed output
+(count, range, NaN) is refused, never read as zero. The cache (`semantic_box_matches`) holds one row per box and
+message, valid only for `box_id + box_version + model_version + message_revision` (`cached_score` answers only the
+whole key). `commit_box_score` writes inside the tenant transaction only while the message is live at the scored
+revision, the scoring model is the active one and the box is live at the scored version (rows share-locked);
+otherwise `BoxStale` and nothing is written; an equal or older key never replaces a newer one. An edit that keeps the
+labels (`same_labels`) runs `rekey_box_scores`: the rows move to the new version and `matched` is re-decided from the
+stored label scores, without a model run. Rescoring runs in the background lane ([smart boxes](../product/smart-boxes.md#scoring-and-api-p1004)).
+Acceptance: [`tests/boxes.rs`](../../backend/crates/decision-engine/tests/boxes.rs).
 
 ### Availability and overload
 

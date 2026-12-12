@@ -98,6 +98,32 @@ pub const ROUTES: &[Declared] = &[
         id: "changeClassificationOverride",
         access: Access::Member(Permission::MailboxRead),
     },
+    // P10.04: custom smart boxes are the caller's own view state (never a provider change, I-07); every member may
+    // keep boxes, and the service limits their filters to the caller's live grants.
+    Declared {
+        id: "listSmartBoxes",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "createSmartBox",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "getSmartBox",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "updateSmartBox",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "deleteSmartBox",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "previewSmartBox",
+        access: Access::Member(Permission::MailboxRead),
+    },
     // P8.23: the backfill's progress is read like the change feed (any grant); setting the plan or pausing, resuming
     // or cancelling it changes the account's sync, so the service also needs a live `manage` grant.
     Declared {

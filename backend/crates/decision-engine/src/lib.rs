@@ -34,8 +34,13 @@
 //!
 //! P10.01 adds user overrides ([`apply_overrides`], pipeline step H): VIP, never-important, Screener and corrections
 //! stored apart from model outputs, newest wins, applied last by the commit and at once by [`change_override`].
+//!
+//! P10.04 adds custom box scoring ([`BoxTask`], pipeline step F): a box's labels as custom model labels, the box
+//! score (any label at its `min_score`), and the versioned semantic score cache ([`commit_box_score`],
+//! [`cached_score`], [`rekey_box_scores`]) keyed by `box_id + box_version + model_version + message_revision`.
 
 mod artifact;
+mod boxes;
 mod calibration;
 mod capacity;
 mod commit;
@@ -52,6 +57,10 @@ pub use artifact::{
     ArtifactError, ArtifactLicense, ArtifactSource, ArtifactStatus, FileRole, MANIFEST_FILE,
     MANIFEST_SCHEMA, ModelArtifact, ModelManifest, PERMISSIVE_LICENSES, PinnedFile,
     TokenizerRecord,
+};
+pub use boxes::{
+    BoxCommit, BoxScore, BoxScoreError, BoxScoreTarget, BoxStale, BoxTask, ScoreKey, box_scores,
+    cached_score, commit_box_score, custom_labels, rekey_box_scores,
 };
 pub use calibration::{
     CALIBRATION_SCHEMA, CUSTOM_KEY, CalibratedResult, Calibration, CalibrationError,

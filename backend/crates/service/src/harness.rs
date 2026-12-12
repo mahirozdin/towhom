@@ -424,6 +424,38 @@ impl ApiFixture {
         .await;
     }
 
+    /// Stores `address` as the From participant of `message` (field-encrypted with the fixture's key, with its keyed
+    /// lookup hash), like sync does (P10.04 sender filters).
+    pub async fn store_sender(
+        &self,
+        organization: &str,
+        account: &str,
+        message: &str,
+        address: &str,
+    ) {
+        let org: OrganizationId = organization.parse().expect("org");
+        let keys = FieldKeyring::derive(org, &[(1, FIELD_ROOT)], 1).expect("keyring");
+        let id = crate::new_id().expect("id");
+        let enc = keys
+            .encrypt(
+                &FieldContext::new("participants.address_enc", id),
+                address.as_bytes(),
+            )
+            .expect("encrypt");
+        let hash = keys.lookup_hash(storage::field::HashPurpose::Address, address);
+        let hex = |b: &[u8]| b.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        self.exec(&format!(
+            "INSERT INTO participants (id, organization_id, mailbox_account_id, message_id, role, position,
+                                       address_enc, keyed_lookup_hash, lookup_key_version)
+             VALUES ('{id}', '{organization}', '{account}', '{message}', 'from', 0, decode('{}', 'hex'),
+                     decode('{}', 'hex'), {})",
+            hex(&enc),
+            hex(&hash.digest),
+            hash.key_version
+        ))
+        .await;
+    }
+
     /// Runs one worker pass on the application pool: claims every due job of every lane and fails each with the
     /// permanent `code`, so it becomes a dead letter (P5.14). Returns how many jobs died.
     pub async fn dead_letter_all(&self, code: &'static str) -> usize {

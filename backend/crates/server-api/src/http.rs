@@ -45,6 +45,10 @@
 //! * **Overrides** (P10.01) — `POST /v1/classifications/{message_id}/override` sets or clears one of the caller's
 //!   VIP / never-important / Screener / correction choices and answers their priority of the message
 //!   (`service::overrides`); provider state is never touched (I-07).
+//! * **Smart boxes** (P10.04) — `GET`/`POST /v1/smart-boxes`, `GET`/`PATCH`/`DELETE /v1/smart-boxes/{box_id}` and
+//!   `GET /v1/smart-boxes/{box_id}/preview` keep the caller's custom boxes (draft, confirm, edit, delete) and preview
+//!   them from the versioned score cache with coverage and the clarification step (`service::smart_boxes`); provider
+//!   state is never touched (I-07).
 //! * **Nothing is logged** here: no path, header, query or body (I-06, I-15).
 
 use std::sync::Arc;
@@ -69,6 +73,7 @@ use service::mailbox_oauth::{MailboxCallback, OAuthPurpose};
 use service::overrides::OverrideRequest;
 use service::search::SearchRequest;
 use service::signin::{AuthorizeRequest, CallbackRequest, TokenGrant};
+use service::smart_boxes::{BoxPreview, BoxUpdate, SmartBoxView};
 use service::streams::GrantTarget;
 use service::{Caller, Service, ServiceError};
 
@@ -1352,6 +1357,145 @@ async fn change_override(
     run.await.map(Json).map_err(|e| fail(&rid, e))
 }
 
+fn smart_box(v: SmartBoxView) -> Result<wire::SmartBox, ServiceError> {
+    Ok(wire::SmartBox {
+        id: v.id.to_string(),
+        name: v.name,
+        version: i64::from(v.version),
+        status: wire_enum(v.status.as_str())?,
+        definition: v.definition,
+    })
+}
+
+fn box_preview(p: BoxPreview) -> Result<wire::SmartBoxPreview, ServiceError> {
+    Ok(wire::SmartBoxPreview {
+        box_id: p.id.to_string(),
+        version: i64::from(p.version),
+        status: wire_enum(p.status.as_str())?,
+        model_version: p.model_version,
+        coverage: wire::SmartBoxCoverage {
+            candidates: i64::try_from(p.coverage.candidates).unwrap_or(i64::MAX),
+            scored: i64::try_from(p.coverage.scored).unwrap_or(i64::MAX),
+            complete: p.coverage.complete,
+            window_complete: p.coverage.window_complete,
+        },
+        matches: p
+            .matches
+            .into_iter()
+            .map(|m| wire::SmartBoxMatch {
+                message_id: m.message.to_string(),
+                account_id: m.account.to_string(),
+                received_at: service::streams::rfc3339_ms(m.received_at_ms),
+                score: f64::from(m.score),
+            })
+            .collect(),
+        clarification: p.clarification.map(|c| wire_enum(c.as_str())).transpose()?,
+    })
+}
+
+async fn list_smart_boxes(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+) -> Reply<Json<wire::SmartBoxList>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let boxes = state.service.list_smart_boxes(&c).await?;
+        Ok::<_, ServiceError>(wire::SmartBoxList {
+            boxes: boxes.into_iter().map(smart_box).collect::<Result<_, _>>()?,
+        })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+async fn create_smart_box(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    body: Result<Json<wire::SmartBoxCreate>, JsonRejection>,
+) -> Reply<Json<wire::SmartBox>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let key = idempotency_key(&headers)?;
+        let Json(body) = body.map_err(|_| ServiceError::BadRequest("malformed JSON body"))?;
+        smart_box(
+            state
+                .service
+                .create_smart_box(&c, &key, &body.definition)
+                .await?,
+        )
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+async fn get_smart_box(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Reply<Json<wire::SmartBox>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        smart_box(state.service.get_smart_box(&c, path_id(&id)?).await?)
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+async fn update_smart_box(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    body: Result<Json<wire::SmartBoxUpdate>, JsonRejection>,
+) -> Reply<Json<wire::SmartBox>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let key = idempotency_key(&headers)?;
+        let id = path_id(&id)?;
+        let Json(body) = body.map_err(|_| ServiceError::BadRequest("malformed JSON body"))?;
+        let update = BoxUpdate {
+            definition: body.definition,
+            confirm: body.confirm,
+        };
+        smart_box(
+            state
+                .service
+                .update_smart_box(&c, id, &key, &update)
+                .await?,
+        )
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+async fn delete_smart_box(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Reply<Json<wire::SmartBoxDeleted>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let key = idempotency_key(&headers)?;
+        let id: domain::id::Uuid = path_id(&id)?;
+        state.service.delete_smart_box(&c, id, &key).await?;
+        Ok::<_, ServiceError>(wire::SmartBoxDeleted { id: id.to_string() })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+async fn preview_smart_box(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Reply<Json<wire::SmartBoxPreview>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        box_preview(state.service.preview_smart_box(&c, path_id(&id)?).await?)
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
 #[derive(Deserialize)]
 struct LiveQuery {
     organization_id: Option<String>,
@@ -1475,6 +1619,17 @@ pub fn router(service: Service, instance: InstanceConfig) -> Router {
             "/v1/classifications/{message_id}/override",
             post(change_override),
         )
+        .route(
+            "/v1/smart-boxes",
+            get(list_smart_boxes).post(create_smart_box),
+        )
+        .route(
+            "/v1/smart-boxes/{box_id}",
+            get(get_smart_box)
+                .patch(update_smart_box)
+                .delete(delete_smart_box),
+        )
+        .route("/v1/smart-boxes/{box_id}/preview", get(preview_smart_box))
         .route("/v1/actions", post(create_action))
         .route("/v1/search", post(search_mail))
         .route("/v1/operations/{operation_id}", get(get_operation))

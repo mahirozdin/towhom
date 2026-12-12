@@ -1,6 +1,6 @@
 # Smart boxes and views
 
-> Last updated: 2026-12-12 — P10.03
+> Last updated: 2026-12-12 — P10.04
 > Source: blueprint §4.1–§4.4 · Owner of: virtual boxes vs provider folders, box groups, classification taxonomy as the user sees it, importance policy and natural-language custom boxes
 
 The model that answers every question on this page: [decision engine](../architecture/decision-engine.md) (I-05). Storage of model outputs, overrides and box definitions: [data model](../architecture/data-model.md).
@@ -81,6 +81,16 @@ Example (the contract's own, checked by the tests): [`contracts/box-schema/examp
 - **Limits** (`x-towhom-limits`): 16 KiB text, JSON nesting 16, 4 nested combinators, 32 predicates, 50 values per list.
 - **Decoder:** [`domain::smart_box`](../../backend/crates/domain/src/smart_box.rs) — its own strict JSON reader (duplicate keys rejected, so no last-key-wins smuggling of `action`), typed AST, canonical JSON for storage. Unknown keys, fields and operators are errors (`unknown_key`, `unknown_field`, `unknown_operator`, …); error paths name schema keys and indices only, never user text.
 - **Tenant isolation (I-09):** the definition carries no owner; the owner and the granted accounts come from the caller. An `account_id` outside the caller's grants fails as `account_not_granted`, the same as an unknown or malformed ID.
-- **Tests:** `backend/crates/domain/tests/smart_box.rs` — schema ↔ Rust allowlist drift, every forbidden shape, multilingual values, and deterministic fuzz (generated definitions and byte mutations: no panic, bounded time, accepted ⇒ valid JSON, round trip, granted accounts only). The REST surface (`/v1/smart-boxes`) and scoring are P10.04.
+- **Tests:** `backend/crates/domain/tests/smart_box.rs` — schema ↔ Rust allowlist drift, every forbidden shape, multilingual values, and deterministic fuzz (generated definitions and byte mutations: no panic, bounded time, accepted ⇒ valid JSON, round trip, granted accounts only). The REST surface (`/v1/smart-boxes`) and scoring are P10.04 (below).
+
+### Scoring and API (P10.04)
+
+- **Label as model task:** a box's labels are custom labels of the decision model ([decision engine — custom box scoring](../architecture/decision-engine.md#custom-box-scoring)). A message matches when **any** label reaches its own `min_score` (labels are alternative descriptions, e.g. the same question in English and Turkish); the box score is the highest label score. Assumption recorded in P10.04 (the blueprint example has one label).
+- **Lifecycle:** `POST /v1/smart-boxes` stores a **draft** and enqueues a background-lane `box.rescore` job per granted account; `GET …/{id}/preview` shows it on existing mail; `PATCH {confirm: true}` makes it **active** (explicit confirmation). An edit carries version + 1 (stale edit → `409`).
+- **Preview and partial coverage:** in-scope mail = the newest 2,000 live messages of the caller's granted accounts that pass the query filters (`window_complete: false` when the caller has more). `coverage.scored` counts those whose cached key is current (box version, active model, message revision); pending ones are counted, never guessed. Matches come best first (at most 50), IDs and scores only.
+- **Clarification step:** once coverage is complete, a description matching **none** (`no_matches`) or **all** (`matches_everything`, at least two messages) of the scored mail does not tell mail apart, and the client asks the user to rephrase with localized examples (P10.05). A label the model cannot take after cleaning (e.g. invisible characters only) is refused at save as `label_unusable`. No other heuristic decides ambiguity: the model's scores on the user's own mail are the signal.
+- **Rescoring only affected data:** the job (`Service::rescore_smart_box`) asks the model only for in-scope messages whose key is not current and commits through the versioned commit (stale results discarded). A threshold, filter, sort or name edit re-keys the cached label scores without a model run; a label change leaves them stale. Query filters run on metadata (account, receive time, unread, attachment, sender address/domain — the From address is decrypted transiently for the comparison).
+- **Not built yet:** the worker does not run `box.rescore` jobs: the production `BoxScorer` (transient body fetch → state → model pool background lane → calibration) is wired together with the classification worker; until then coverage stays partial and preview shows pending. Plan count limits (Free 3 custom boxes, [PROPOSED], M11) are not enforced; an engineering bound of 200 boxes per member applies. Team/organization-shared boxes are not exposed.
+- **Tests:** `backend/crates/decision-engine/tests/boxes.rs` (task, score, versioned cache, stale discards, re-key, tenant isolation), `backend/crates/server-api/tests/smart_boxes.rs` (HTTP lifecycle, coverage, clarification, filters, isolation, I-07).
 
 <sub>Blueprint §4.4</sub>

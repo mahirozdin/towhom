@@ -455,6 +455,71 @@ export interface MessagePriority {
   categories?: string[];
 }
 
+/** A draft is scored and previewed; an active box is confirmed by the user. */
+export type SmartBoxStatus = 'draft' | 'active';
+
+/** One of the caller's custom smart boxes; view_only is its only action. */
+export interface SmartBox {
+  id: string;
+  name: string;
+  version: number;
+  status: SmartBoxStatus;
+  /** Canonical JSON text of the definition (contracts/box-schema box-definition.v1). */
+  definition: string;
+}
+
+export interface SmartBoxList {
+  boxes: SmartBox[];
+}
+
+export interface SmartBoxCreate {
+  /** JSON text of a box definition (contracts/box-schema box-definition.v1), version 1. */
+  definition: string;
+}
+
+export interface SmartBoxUpdate {
+  /** JSON text of the new definition; its version must be the stored version + 1. */
+  definition?: string;
+  /** true confirms a draft (false is bad_request). */
+  confirm?: boolean;
+}
+
+export interface SmartBoxDeleted {
+  id: string;
+}
+
+/** How much of the box's in-scope mail is scored for the current box version, model and revision. */
+export interface SmartBoxCoverage {
+  candidates: number;
+  scored: number;
+  complete: boolean;
+  /** false when the caller has more live mail than the scanned window; older mail is not covered. */
+  window_complete: boolean;
+}
+
+/** A matching message, by ID only (I-06). */
+export interface SmartBoxMatch {
+  message_id: string;
+  account_id: string;
+  received_at: string;
+  score: number;
+}
+
+/** Why the user is asked to rephrase: the description matches none or all of the scored mail. The client shows localized example descriptions. */
+export type SmartBoxClarification = 'no_matches' | 'matches_everything';
+
+export interface SmartBoxPreview {
+  box_id: string;
+  version: number;
+  status: SmartBoxStatus;
+  /** The model whose scores count; absent when no decision model is configured (nothing scored). */
+  model_version?: string;
+  coverage: SmartBoxCoverage;
+  /** At most 50, best score first. */
+  matches: SmartBoxMatch[];
+  clarification?: SmartBoxClarification;
+}
+
 /** Sanitized HTML fragment (the client sanitizes again and renders it sandboxed) or plain text. */
 export type BodyKind = 'html' | 'text';
 
@@ -1039,6 +1104,84 @@ export interface ChangeClassificationOverrideOptions {
   signal?: AbortSignal;
 }
 
+/** Options of listSmartBoxes. */
+export interface ListSmartBoxesOptions {
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of createSmartBox. */
+export interface CreateSmartBoxOptions {
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: SmartBoxCreate;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of getSmartBox. */
+export interface GetSmartBoxOptions {
+  /** Smart box ID (UUID). Another member's or tenant's box is not_found. */
+  boxId: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of updateSmartBox. */
+export interface UpdateSmartBoxOptions {
+  /** Smart box ID (UUID). Another member's or tenant's box is not_found. */
+  boxId: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: SmartBoxUpdate;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of deleteSmartBox. */
+export interface DeleteSmartBoxOptions {
+  /** Smart box ID (UUID). Another member's or tenant's box is not_found. */
+  boxId: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of previewSmartBox. */
+export interface PreviewSmartBoxOptions {
+  /** Smart box ID (UUID). Another member's or tenant's box is not_found. */
+  boxId: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
 /** Options of authorizeAccountOAuth. */
 export interface AuthorizeAccountOAuthOptions {
   /** Mailbox account ID (UUID). An ungranted or foreign account is not_found. */
@@ -1176,6 +1319,18 @@ export interface ApiClient {
   unsubscribeMessage(options: UnsubscribeMessageOptions): Promise<UnsubscribeResult>;
   /** Set or clear one of the caller's classification overrides (VIP, never important, Screener, correction). `POST /v1/classifications/{message_id}/override` · scope `boxes:write`. */
   changeClassificationOverride(options: ChangeClassificationOverrideOptions): Promise<MessagePriority>;
+  /** List the caller's custom smart boxes. `GET /v1/smart-boxes` · scope `boxes:read`. */
+  listSmartBoxes(options?: ListSmartBoxesOptions): Promise<SmartBoxList>;
+  /** Create a custom smart box as a draft and start scoring it. `POST /v1/smart-boxes` · scope `boxes:write`. */
+  createSmartBox(options: CreateSmartBoxOptions): Promise<SmartBox>;
+  /** Read one of the caller's custom smart boxes. `GET /v1/smart-boxes/{box_id}` · scope `boxes:read`. */
+  getSmartBox(options: GetSmartBoxOptions): Promise<SmartBox>;
+  /** Confirm a draft box and/or replace its definition. `PATCH /v1/smart-boxes/{box_id}` · scope `boxes:write`. */
+  updateSmartBox(options: UpdateSmartBoxOptions): Promise<SmartBox>;
+  /** Delete one of the caller's custom smart boxes. `DELETE /v1/smart-boxes/{box_id}` · scope `boxes:write`. */
+  deleteSmartBox(options: DeleteSmartBoxOptions): Promise<SmartBoxDeleted>;
+  /** Preview a box on existing mail, with coverage and the clarification step. `GET /v1/smart-boxes/{box_id}/preview` · scope `boxes:read`. */
+  previewSmartBox(options: PreviewSmartBoxOptions): Promise<SmartBoxPreview>;
   /** Start a mailbox OAuth connect or reconnect; returns the provider's authorization URL. `POST /v1/accounts/{account_id}/oauth/authorize` · scope `accounts:write`. */
   authorizeAccountOAuth(options: AuthorizeAccountOAuthOptions): Promise<AccountOAuthAuthorization>;
   /** Token endpoint (code redemption, refresh rotation). `POST /v1/auth/token` · scope `public`. */
@@ -1362,6 +1517,51 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
       if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
       return call<MessagePriority>(options, 'POST', `/v1/classifications/${encodeURIComponent(opts.messageId)}/override`, headers, true, opts.signal, opts.body);
+    },
+    listSmartBoxes(opts = {}) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<SmartBoxList>(options, 'GET', `/v1/smart-boxes`, headers, true, opts.signal, undefined);
+    },
+    createSmartBox(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<SmartBox>(options, 'POST', `/v1/smart-boxes`, headers, true, opts.signal, opts.body);
+    },
+    getSmartBox(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<SmartBox>(options, 'GET', `/v1/smart-boxes/${encodeURIComponent(opts.boxId)}`, headers, true, opts.signal, undefined);
+    },
+    updateSmartBox(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<SmartBox>(options, 'PATCH', `/v1/smart-boxes/${encodeURIComponent(opts.boxId)}`, headers, true, opts.signal, opts.body);
+    },
+    deleteSmartBox(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<SmartBoxDeleted>(options, 'DELETE', `/v1/smart-boxes/${encodeURIComponent(opts.boxId)}`, headers, true, opts.signal, undefined);
+    },
+    previewSmartBox(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<SmartBoxPreview>(options, 'GET', `/v1/smart-boxes/${encodeURIComponent(opts.boxId)}/preview`, headers, true, opts.signal, undefined);
     },
     authorizeAccountOAuth(opts) {
       const headers: Record<string, string> = {

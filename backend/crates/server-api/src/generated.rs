@@ -1240,6 +1240,142 @@ pub struct MessagePriority {
     pub categories: Option<Vec<String>>,
 }
 
+/// A draft is scored and previewed; an active box is confirmed by the user.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SmartBoxStatus {
+    /// `draft`
+    #[serde(rename = "draft")]
+    Draft,
+    /// `active`
+    #[serde(rename = "active")]
+    Active,
+}
+
+impl SmartBoxStatus {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            SmartBoxStatus::Draft => "draft",
+            SmartBoxStatus::Active => "active",
+        }
+    }
+}
+
+/// One of the caller's custom smart boxes; view_only is its only action.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SmartBox {
+    /// `id`
+    pub id: String,
+    /// `name`
+    pub name: String,
+    /// `version`
+    pub version: i64,
+    /// `status`
+    pub status: SmartBoxStatus,
+    /// Canonical JSON text of the definition (contracts/box-schema box-definition.v1).
+    pub definition: String,
+}
+
+/// `SmartBoxList` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SmartBoxList {
+    /// `boxes`
+    pub boxes: Vec<SmartBox>,
+}
+
+/// `SmartBoxCreate` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SmartBoxCreate {
+    /// JSON text of a box definition (contracts/box-schema box-definition.v1), version 1.
+    pub definition: String,
+}
+
+/// `SmartBoxUpdate` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SmartBoxUpdate {
+    /// JSON text of the new definition; its version must be the stored version + 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub definition: Option<String>,
+    /// true confirms a draft (false is bad_request).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm: Option<bool>,
+}
+
+/// `SmartBoxDeleted` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SmartBoxDeleted {
+    /// `id`
+    pub id: String,
+}
+
+/// How much of the box's in-scope mail is scored for the current box version, model and revision.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SmartBoxCoverage {
+    /// `candidates`
+    pub candidates: i64,
+    /// `scored`
+    pub scored: i64,
+    /// `complete`
+    pub complete: bool,
+    /// false when the caller has more live mail than the scanned window; older mail is not covered.
+    pub window_complete: bool,
+}
+
+/// A matching message, by ID only (I-06).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SmartBoxMatch {
+    /// `message_id`
+    pub message_id: String,
+    /// `account_id`
+    pub account_id: String,
+    /// `received_at`
+    pub received_at: String,
+    /// `score`
+    pub score: f64,
+}
+
+/// Why the user is asked to rephrase: the description matches none or all of the scored mail. The client shows localized example descriptions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SmartBoxClarification {
+    /// `no_matches`
+    #[serde(rename = "no_matches")]
+    NoMatches,
+    /// `matches_everything`
+    #[serde(rename = "matches_everything")]
+    MatchesEverything,
+}
+
+impl SmartBoxClarification {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            SmartBoxClarification::NoMatches => "no_matches",
+            SmartBoxClarification::MatchesEverything => "matches_everything",
+        }
+    }
+}
+
+/// `SmartBoxPreview` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SmartBoxPreview {
+    /// `box_id`
+    pub box_id: String,
+    /// `version`
+    pub version: i64,
+    /// `status`
+    pub status: SmartBoxStatus,
+    /// The model whose scores count; absent when no decision model is configured (nothing scored).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_version: Option<String>,
+    /// `coverage`
+    pub coverage: SmartBoxCoverage,
+    /// At most 50, best score first.
+    pub matches: Vec<SmartBoxMatch>,
+    /// `clarification`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clarification: Option<SmartBoxClarification>,
+}
+
 /// Sanitized HTML fragment (the client sanitizes again and renders it sandboxed) or plain text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum BodyKind {
@@ -1914,6 +2050,48 @@ pub const OPERATIONS: &[OperationSpec] = &[
         method: "POST",
         path: "/v1/classifications/{message_id}/override",
         scope: "boxes:write",
+        public: false,
+    },
+    OperationSpec {
+        id: "listSmartBoxes",
+        method: "GET",
+        path: "/v1/smart-boxes",
+        scope: "boxes:read",
+        public: false,
+    },
+    OperationSpec {
+        id: "createSmartBox",
+        method: "POST",
+        path: "/v1/smart-boxes",
+        scope: "boxes:write",
+        public: false,
+    },
+    OperationSpec {
+        id: "getSmartBox",
+        method: "GET",
+        path: "/v1/smart-boxes/{box_id}",
+        scope: "boxes:read",
+        public: false,
+    },
+    OperationSpec {
+        id: "updateSmartBox",
+        method: "PATCH",
+        path: "/v1/smart-boxes/{box_id}",
+        scope: "boxes:write",
+        public: false,
+    },
+    OperationSpec {
+        id: "deleteSmartBox",
+        method: "DELETE",
+        path: "/v1/smart-boxes/{box_id}",
+        scope: "boxes:write",
+        public: false,
+    },
+    OperationSpec {
+        id: "previewSmartBox",
+        method: "GET",
+        path: "/v1/smart-boxes/{box_id}/preview",
+        scope: "boxes:read",
         public: false,
     },
     OperationSpec {
@@ -2683,6 +2861,174 @@ pub fn change_classification_override_request(
 pub fn change_classification_override_decode(
     response: &Response<'_>,
 ) -> Result<MessagePriority, ClientError> {
+    decode(response)
+}
+
+/// List the caller's custom smart boxes. `GET /v1/smart-boxes` · scope `boxes:read`.
+pub fn list_smart_boxes_request(
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "GET",
+        path: "/v1/smart-boxes".to_string(),
+        headers: hdrs,
+        body: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`list_smart_boxes_request`].
+pub fn list_smart_boxes_decode(response: &Response<'_>) -> Result<SmartBoxList, ClientError> {
+    decode(response)
+}
+
+/// Create a custom smart box as a draft and start scoring it. `POST /v1/smart-boxes` · scope `boxes:write`.
+pub fn create_smart_box_request(
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+    body: &SmartBoxCreate,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "POST",
+        path: "/v1/smart-boxes".to_string(),
+        headers: hdrs,
+        body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`create_smart_box_request`].
+pub fn create_smart_box_decode(response: &Response<'_>) -> Result<SmartBox, ClientError> {
+    decode(response)
+}
+
+/// Read one of the caller's custom smart boxes. `GET /v1/smart-boxes/{box_id}` · scope `boxes:read`.
+pub fn get_smart_box_request(
+    box_id: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "GET",
+        path: format!("/v1/smart-boxes/{}", encode_component(box_id)),
+        headers: hdrs,
+        body: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`get_smart_box_request`].
+pub fn get_smart_box_decode(response: &Response<'_>) -> Result<SmartBox, ClientError> {
+    decode(response)
+}
+
+/// Confirm a draft box and/or replace its definition. `PATCH /v1/smart-boxes/{box_id}` · scope `boxes:write`.
+pub fn update_smart_box_request(
+    box_id: &str,
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+    body: &SmartBoxUpdate,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "PATCH",
+        path: format!("/v1/smart-boxes/{}", encode_component(box_id)),
+        headers: hdrs,
+        body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`update_smart_box_request`].
+pub fn update_smart_box_decode(response: &Response<'_>) -> Result<SmartBox, ClientError> {
+    decode(response)
+}
+
+/// Delete one of the caller's custom smart boxes. `DELETE /v1/smart-boxes/{box_id}` · scope `boxes:write`.
+pub fn delete_smart_box_request(
+    box_id: &str,
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "DELETE",
+        path: format!("/v1/smart-boxes/{}", encode_component(box_id)),
+        headers: hdrs,
+        body: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`delete_smart_box_request`].
+pub fn delete_smart_box_decode(response: &Response<'_>) -> Result<SmartBoxDeleted, ClientError> {
+    decode(response)
+}
+
+/// Preview a box on existing mail, with coverage and the clarification step. `GET /v1/smart-boxes/{box_id}/preview` · scope `boxes:read`.
+pub fn preview_smart_box_request(
+    box_id: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "GET",
+        path: format!("/v1/smart-boxes/{}/preview", encode_component(box_id)),
+        headers: hdrs,
+        body: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`preview_smart_box_request`].
+pub fn preview_smart_box_decode(response: &Response<'_>) -> Result<SmartBoxPreview, ClientError> {
     decode(response)
 }
 
