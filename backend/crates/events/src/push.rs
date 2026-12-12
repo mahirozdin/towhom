@@ -29,7 +29,9 @@
 //!   (`unavailable`). `gone` (unregistered endpoint/token) clears the device's subscription; `failed` is not retried
 //!   (a wake-up is a hint; the change feed carries the truth). [`MockGateway`] records what would be sent (tests,
 //!   and the default until the APNs/FCM credentials exist, M07/M08). Network I/O runs after the event rows commit,
-//!   outside any transaction.
+//!   outside any transaction. Right before each device's delivery the device's subscription and the user's preview
+//!   consent are read again: a device unregistered meanwhile gets nothing (`withdrawn`), and a withdrawn consent
+//!   drops the preview for every delivery not yet started.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -613,6 +615,8 @@ pub enum AttemptOutcome {
     Unavailable,
     /// The stored subscription did not decrypt (left in place; the client registers again).
     Undecryptable,
+    /// The device was unregistered, revoked or registered again while the dispatch ran: nothing was sent.
+    Withdrawn,
 }
 
 /// The future a gateway returns.
@@ -802,6 +806,35 @@ async fn load_preview(
     Ok(Some(Preview::new(&sender, &subject)))
 }
 
+/// Whether `device` still holds the subscription `enc` (not revoked, not removed, not replaced) and, when
+/// `preview` is asked, whether `user` still allows previews (own consent and organization policy).
+async fn still_current(
+    pool: &PgPool,
+    organization: OrganizationId,
+    user: UserId,
+    device: Uuid,
+    enc: &[u8],
+    preview: bool,
+) -> Result<(bool, bool), PushError> {
+    let mut tx = tenancy::scoped(pool, organization, None).await?;
+    let live: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM devices
+                         WHERE id = $1::uuid AND organization_id = $2::uuid AND user_id = $3::uuid
+                           AND revoked_at IS NULL AND push_token_enc = $4)",
+    )
+    .bind(device.to_string())
+    .bind(organization.to_string())
+    .bind(user.to_string())
+    .bind(enc)
+    .fetch_one(&mut *tx)
+    .await?;
+    let previews = preview
+        && previews_allowed_by_policy(&mut tx, organization).await?
+        && previews_granted(&mut tx, organization, user).await?;
+    tx.commit().await?;
+    Ok((live, previews))
+}
+
 /// Pushes `message` of `account` to every member whose decision for it is `important` and who still holds a live
 /// grant on the account, on all of their live devices (see the module docs). Runs as the system in the
 /// organization's scope (RLS); `keys` must be the organization's field keyring. Network I/O happens after the event
@@ -894,7 +927,7 @@ pub async fn dispatch(
     let mut gone = Vec::new();
     let mut counts = Vec::with_capacity(planned.len());
     for p in &planned {
-        let wake = WakeUp {
+        let mut wake = WakeUp {
             event: p.event,
             kind: PushKind::Mail,
             preview: p.preview.clone(),
@@ -908,7 +941,24 @@ pub async fn dispatch(
                 (None, _) => AttemptOutcome::Unavailable,
                 (Some(_), Err(_)) => AttemptOutcome::Undecryptable,
                 (Some(_), Ok(sub)) if sub.channel() != *channel => AttemptOutcome::Undecryptable,
-                (Some(g), Ok(sub)) => {
+                (Some(g), Ok(sub)) => 'deliver: {
+                    // Gateway calls take time: a withdrawal or unregistration made meanwhile applies to every
+                    // delivery that has not started yet (checked again right before each one).
+                    let (live, previews) = still_current(
+                        pool,
+                        organization,
+                        p.user,
+                        *device,
+                        enc,
+                        wake.preview.is_some(),
+                    )
+                    .await?;
+                    if !previews {
+                        wake.preview = None;
+                    }
+                    if !live {
+                        break 'deliver AttemptOutcome::Withdrawn;
+                    }
                     attempted += 1;
                     let d = g.deliver(&sub, &wake.encode(*channel)).await;
                     match d {

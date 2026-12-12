@@ -680,3 +680,133 @@ async fn push_reaches_devices_while_all_clients_are_off() {
         Err(ServiceError::NotFound)
     );
 }
+
+type Hook = Box<
+    dyn FnOnce(Subscription) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>
+        + Send,
+>;
+
+/// A gateway that runs a one-shot hook (shared across gateways) while its first delivery is pending, then records
+/// the delivery like [`MockGateway`]: models a user acting while a gateway call is in flight.
+struct PendingGateway {
+    inner: std::sync::Arc<MockGateway>,
+    hook: std::sync::Arc<std::sync::Mutex<Option<Hook>>>,
+}
+
+impl events::push::PushGateway for PendingGateway {
+    fn deliver<'a>(
+        &'a self,
+        subscription: &'a Subscription,
+        payload: &'a [u8],
+    ) -> events::push::DeliverFuture<'a> {
+        Box::pin(async move {
+            let hook = self.hook.lock().expect("hook").take();
+            if let Some(hook) = hook {
+                hook(subscription.clone()).await;
+            }
+            self.inner.deliver(subscription, payload).await
+        })
+    }
+}
+
+/// Review P10-R0-1: consent withdrawal and unregistration take effect for the remaining devices of a dispatch that
+/// is already under way (blueprint §6.6: previews only while opted in; an unregistered device gets nothing).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dispatch_in_flight_honours_withdrawn_consent_and_unregistered_devices() {
+    let f = ApiFixture::start().await.expect("fixture");
+    let web_gw = MockGateway::new();
+    let apns_gw = MockGateway::new();
+    let hook: std::sync::Arc<std::sync::Mutex<Option<Hook>>> = Default::default();
+    let gateways = PushGateways {
+        web_push: Some(std::sync::Arc::new(PendingGateway {
+            inner: web_gw.clone(),
+            hook: hook.clone(),
+        })),
+        apns: Some(std::sync::Arc::new(PendingGateway {
+            inner: apns_gw.clone(),
+            hook: hook.clone(),
+        })),
+        fcm: None,
+    };
+    let s: Service = f.service.clone().with_push(PushConfig { gateways });
+    let owner = caller(U_OWNER_A, ORG_A);
+    let acct: MailboxAccountId = id(ACCT_A);
+    s.register_push(&owner, "owner-browser", "web", &web(1))
+        .await
+        .expect("web");
+    s.register_push(&owner, "owner-phone", "ios", &apns(2))
+        .await
+        .expect("ios");
+    s.set_push_previews(&owner, true).await.expect("opt in");
+    for m in [MSG_A[0], MSG_A[1]] {
+        f.store_subject(ORG_A, m, "Salary review").await;
+        f.store_sender(ORG_A, ACCT_A, m, "hr@alpha.example").await;
+        classify(&f, ORG_A, ACCT_A, U_OWNER_A, m, 0.95).await;
+    }
+    let sent = |gw: &MockGateway| gw.sent();
+    let all = || {
+        let mut v = sent(&web_gw);
+        v.extend(sent(&apns_gw));
+        v
+    };
+    let has_preview = |payload: &[u8]| {
+        let v = json(payload);
+        v.get("p").is_some() || v["aps"].get("alert").is_some()
+    };
+
+    // 1. Consent is withdrawn while the first device's delivery is pending: the second device gets no preview.
+    let svc = s.clone();
+    let who = owner;
+    *hook.lock().expect("hook") = Some(Box::new(move |_| {
+        Box::pin(async move {
+            svc.set_push_previews(&who, false).await.expect("opt out");
+        })
+    }));
+    let r = s
+        .dispatch_push(id(ORG_A), acct, id(MSG_A[0]))
+        .await
+        .expect("dispatch");
+    assert_eq!(r.attempts.len(), 2);
+    let out = all();
+    assert_eq!(out.len(), 2, "both devices are still registered");
+    let with_preview = out.iter().filter(|(_, p)| has_preview(p)).count();
+    assert_eq!(
+        with_preview, 1,
+        "only the delivery that started before the withdrawal carries the preview"
+    );
+
+    // 2. The other device is unregistered while the first delivery is pending: it gets nothing.
+    s.set_push_previews(&owner, true)
+        .await
+        .expect("opt in again");
+    let svc = s.clone();
+    let who = owner;
+    *hook.lock().expect("hook") = Some(Box::new(move |first| {
+        Box::pin(async move {
+            let other = if first == web(1) {
+                "owner-phone"
+            } else {
+                "owner-browser"
+            };
+            svc.unregister_push(&who, other).await.expect("unregister");
+        })
+    }));
+    let before = all().len();
+    let r = s
+        .dispatch_push(id(ORG_A), acct, id(MSG_A[1]))
+        .await
+        .expect("dispatch");
+    assert_eq!(
+        all().len(),
+        before + 1,
+        "the unregistered device is not sent to: {:?}",
+        r.attempts
+    );
+    assert_eq!(
+        r.attempts
+            .iter()
+            .filter(|a| matches!(a.outcome, events::push::AttemptOutcome::Delivered(_)))
+            .count(),
+        1
+    );
+}
