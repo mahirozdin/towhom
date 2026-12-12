@@ -230,7 +230,7 @@ P5/P6 build inside this skeleton.
 - [x] **P5.14 — No-body gates (I-06, E08).** Schema scan (no body/MIME/prompt/embedding column or backend FTS) + canary leak scan of DB, jobs, logs, traces; red once. Kritik yol.
 - [x] **P5.15 — Audit writer.** Immutable `audit_events` (§9.3 fields, never body/prompt), append-only test; audited least-privilege operator access.
 - [x] **P5.16 — API composition root.** `bin/api` serves the `server-api` router: database pool, cursor keyring and quota limits from config/secrets, `run_live_listener` task, graceful shutdown; process smoke test against Postgres. Bağımlılık: P5.13.
-- [ ] **P5.17 — Reject malformed snapshot `page_token` timestamps with 400.** `PageToken::decode` (`service/src/sync.rs:212-219`) accepts an invalid `received_at`, so Postgres fails the bind and the API returns 500 `internal` instead of 400 `bad_request`; parse it as a real timestamp, red-first regression test; detail in [sync.md](docs/architecture/sync.md#p517-snapshot-page-token). Kaynak: P5 faz review.
+- [x] **P5.17 — Reject malformed snapshot `page_token` timestamps with 400.** `PageToken::decode` (`service/src/sync.rs:212-219`) accepts an invalid `received_at`, so Postgres fails the bind and the API returns 500 `internal` instead of 400 `bad_request`; parse it as a real timestamp, red-first regression test; detail in [sync.md](docs/architecture/sync.md#p517-snapshot-page-token). Kaynak: P5 faz review.
 
 ### Kabul kriterleri
 - Cross-tenant negatives pass for every endpoint (blueprint P1 exit gate, security part).

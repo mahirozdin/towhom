@@ -181,6 +181,23 @@ async fn snapshot_pages_and_watermark(f: &ApiFixture) {
     assert!(p2.folders.is_empty(), "folders on the first page only");
     assert_eq!(p2.next_page_token, None);
     assert_eq!(p2.cursor, p1.cursor, "every page carries the watermark");
+    // P5.17: a page token with the snapshot's own cursor but an impossible `received_at` is 400, not 500.
+    let forged = {
+        use base64::Engine;
+        let cursor = &p1.cursor;
+        let msg = MSG_A[0];
+        base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(format!("s1|{cursor}|2026-99-99T00:00:00Z|{msg}"))
+    };
+    assert!(
+        matches!(
+            f.service
+                .snapshot(&owner, acct(ACCT_A), Some(&forged), Some(2))
+                .await,
+            Err(ServiceError::BadRequest(_))
+        ),
+        "malformed page_token timestamp is bad_request"
+    );
     let page = f
         .service
         .changes(&owner, acct(ACCT_A), &p1.cursor, None)

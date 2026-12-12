@@ -208,13 +208,8 @@ impl PageToken {
         else {
             return Err(bad());
         };
-        // `received_at` is our own RFC 3339 text: digits, '-', ':', 'T', '.', 'Z' only.
-        if received_at.is_empty()
-            || received_at.len() > 40
-            || !received_at
-                .bytes()
-                .all(|b| b.is_ascii_digit() || matches!(b, b'-' | b':' | b'T' | b'.' | b'Z'))
-        {
+        // `received_at` is our own UTC text and is bound as `timestamptz`: a value Postgres refuses would be a 500.
+        if !is_utc_timestamp(received_at) {
             return Err(bad());
         }
         Ok(PageToken {
@@ -223,6 +218,56 @@ impl PageToken {
             message: message.parse().map_err(|_| bad())?,
         })
     }
+}
+
+/// `YYYY-MM-DDTHH:MM:SS[.f{1,6}]Z` naming a real instant (year 0001–9999, calendar day checked, no leap second):
+/// the form the snapshot emits, and nothing Postgres would refuse as `timestamptz` (P5.17).
+fn is_utc_timestamp(s: &str) -> bool {
+    let b = s.as_bytes();
+    let num = |r: std::ops::Range<usize>| -> Option<u32> {
+        let d = b.get(r)?;
+        d.iter()
+            .all(u8::is_ascii_digit)
+            .then(|| d.iter().fold(0, |n, c| n * 10 + u32::from(c - b'0')))
+    };
+    let shape = b.len() >= 20
+        && b[4] == b'-'
+        && b[7] == b'-'
+        && b[10] == b'T'
+        && b[13] == b':'
+        && b[16] == b':';
+    let tail = match b.get(19..) {
+        Some(b"Z") => true,
+        Some([b'.', frac @ .., b'Z']) => {
+            (1..=6).contains(&frac.len()) && frac.iter().all(u8::is_ascii_digit)
+        }
+        _ => false,
+    };
+    let (Some(year), Some(month), Some(day), Some(hour), Some(minute), Some(second)) = (
+        num(0..4),
+        num(5..7),
+        num(8..10),
+        num(11..13),
+        num(14..16),
+        num(17..19),
+    ) else {
+        return false;
+    };
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return false,
+    };
+    shape
+        && tail
+        && year >= 1
+        && (1..=days).contains(&day)
+        && hour < 24
+        && minute < 60
+        && second < 60
 }
 
 fn parse_id<T: std::str::FromStr>(s: &str) -> Result<T, ServiceError> {
@@ -471,6 +516,51 @@ mod tests {
             &URL_SAFE_NO_PAD.encode("s1|c|2026|01900000-0000-7000-8000-0000000a0006|x"),
         ] {
             assert!(PageToken::decode(bad).is_err(), "{bad}");
+        }
+    }
+
+    /// P5.17: `received_at` must be a real UTC timestamp, else Postgres fails the `timestamptz` bind (500).
+    #[test]
+    fn page_token_received_at_is_a_real_timestamp() {
+        let token = |at: &str| {
+            URL_SAFE_NO_PAD.encode(format!("s1|c|{at}|01900000-0000-7000-8000-0000000a0006"))
+        };
+        for good in [
+            "2026-12-09T08:00:00.000000Z",
+            "2026-12-09T08:00:00Z",
+            "2024-02-29T23:59:59.999999Z",
+            "0001-01-01T00:00:00.0Z",
+        ] {
+            let t = PageToken::decode(&token(good)).unwrap_or_else(|_| panic!("{good}"));
+            assert_eq!(t.received_at, good);
+        }
+        for bad in [
+            "2026-99-99T00:00:00Z",
+            "2026-00-10T00:00:00Z",
+            "2026-12-00T00:00:00Z",
+            "2026-12-32T00:00:00Z",
+            "2026-04-31T00:00:00Z",
+            "2025-02-29T00:00:00Z",
+            "1900-02-29T00:00:00Z",
+            "0000-01-01T00:00:00Z",
+            "2026-12-09T24:00:00Z",
+            "2026-12-09T08:60:00Z",
+            "2026-12-09T08:00:60Z",
+            "2026-12-09T08:00:00",
+            "2026-12-09 08:00:00Z",
+            "2026-12-09T08:00:00.Z",
+            "2026-12-09T08:00:00.0000000Z",
+            "2026-12-09T08:00:00.000000ZZ",
+            "2026-12-9T08:00:00Z",
+            "20261-12-09T08:00:00Z",
+            "2026-12-09T8:00:00Z",
+            "2026-12-09T08:00Z",
+            "2026-12-09",
+            "--::TZ",
+            "2026",
+            "",
+        ] {
+            assert!(PageToken::decode(&token(bad)).is_err(), "{bad}");
         }
     }
 
