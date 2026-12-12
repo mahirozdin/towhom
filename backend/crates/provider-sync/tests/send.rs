@@ -15,7 +15,8 @@
 //!   restarts: no send operation is ever submitted again after a submission that may have delivered it, at most
 //!   one send per draft may be delivered, and a possibly delivered send is never reported as cancelled, failed
 //!   before delivery or waiting to retry;
-//! * the PostgreSQL store keeps the same rules (dedupe, conflict, busy draft, one winner of concurrent claims),
+//! * the PostgreSQL store keeps the same rules (dedupe, conflict, busy draft, one winner of concurrent claims;
+//!   P8.17: concurrent retries of one key that queue on the draft lock replay instead of reporting a busy draft),
 //!   stores no draft content (I-06) and shows nothing to another organization (I-09).
 //!
 //! The PostgreSQL part needs `TOWHOM_TEST_DATABASE_URL`, else a throwaway `postgres:18.6` container (Docker).
@@ -1027,4 +1028,92 @@ async fn tenancy_tx(
         .await
         .unwrap();
     tx
+}
+
+/// Holds the draft row lock in its own transaction until both concurrent requests wait on it, then releases it.
+async fn release_after_waiters(db: &PgPool, draft: DraftId, waiters: i64) {
+    let mut holder = db.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM provider_drafts WHERE id = $1::uuid FOR UPDATE")
+        .bind(draft.to_string())
+        .fetch_one(&mut *holder)
+        .await
+        .unwrap();
+    let mut waiting = 0;
+    for _ in 0..500 {
+        waiting = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_stat_activity
+              WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%FROM provider_drafts%FOR UPDATE%'",
+        )
+        .fetch_one(db)
+        .await
+        .unwrap();
+        if waiting >= waiters {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(waiting, waiters, "both requests wait on the draft lock");
+    holder.commit().await.unwrap();
+}
+
+/// P8.17 acceptance: two concurrent retries of one Send (same idempotency key) that both miss the key lookup and
+/// queue on the draft lock: the same payload replays the first's send (never `DraftBusy`), another payload is a
+/// conflict (409, the dedupe rule), and exactly one send row exists.
+#[tokio::test]
+async fn postgres_concurrent_send_retries_replay_through_the_draft_lock() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let (s1, s2) = (
+        PgSendStore::new(pool.clone()),
+        PgSendStore::new(pool.clone()),
+    );
+    let p = provider();
+    let (e1, e2) = (
+        SendEngine::new(&p, &s1, CONFIG),
+        SendEngine::new(&p, &s2, CONFIG),
+    );
+    let a = account();
+
+    for (n, other_digest) in [(1u64, false), (2, false), (3, true)] {
+        e1.create_draft(&a, draft_id(n), member(MEMBER_A), &raw("c"))
+            .await
+            .expect("create");
+        let key = format!("retry-{n}");
+        let first = request(10 * n, n, 1, &key, 1);
+        let retry = request(10 * n + 1, n, 1, &key, if other_digest { 2 } else { 1 });
+        let (r1, r2, ()) = tokio::join!(
+            e1.request_send(&a, &first, Timestamp(T0)),
+            e2.request_send(&a, &retry, Timestamp(T0)),
+            release_after_waiters(&db, draft_id(n), 2),
+        );
+        let rows: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM operation_dedupe WHERE action = 'send' AND draft_id = $1::uuid",
+        )
+        .bind(draft_id(n).to_string())
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(rows, 1, "one send row for the key");
+        if other_digest {
+            let mut r = [
+                r1.clone().map(|s| s.operation),
+                r2.clone().map(|s| s.operation),
+            ];
+            r.sort_by_key(|x| x.is_err());
+            assert!(
+                matches!(r, [Ok(_), Err(SendError::Conflict)]),
+                "same key + other payload is a conflict: {r1:?} {r2:?}"
+            );
+        } else {
+            let (r1, r2) = (
+                r1.expect("first"),
+                r2.expect("retry replays, not DraftBusy"),
+            );
+            assert_eq!(r1, r2, "both return the one recorded send");
+            assert_eq!(r1.state, SendState::PendingUndo);
+            assert!([op(10 * n), op(10 * n + 1)].contains(&r1.operation));
+        }
+    }
 }

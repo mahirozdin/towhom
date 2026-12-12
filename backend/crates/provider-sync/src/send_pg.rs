@@ -190,6 +190,17 @@ impl PgSendStore {
         let draft = Self::load_draft(&mut tx, account, request.draft, true)
             .await?
             .ok_or(SendStoreError::NotFound)?;
+        // A concurrent request with the same key may have committed while this one waited on the draft lock
+        // (P8.17): the next statement sees it (READ COMMITTED), so replay or conflict before the busy check.
+        if let Some((existing, _)) =
+            Self::send_by_key(&mut tx, account, &request.idempotency_key).await?
+        {
+            return if existing.digest == request.digest {
+                Ok((existing, false))
+            } else {
+                Err(SendStoreError::Conflict)
+            };
+        }
         if draft.revision != request.draft_revision {
             return Err(SendStoreError::Conflict);
         }
