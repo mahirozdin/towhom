@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The signed-in product session of the shipped app (P6 review r1): the device identity a sign-in starts with, and
 // the completion of a sign-in from the redirect the surface delivered (PlatformAdapter.onAuthCallback). The server
-// is verified again by the capability handshake against the saved address (the web page reloaded on the redirect,
-// so nothing of the first check survives), then the one-time code is redeemed at that server's token endpoint over
+// is verified again by the capability handshake against the address the pending login was started with (P6 review
+// r2; the saved address only as fallback) — the web page reloaded on the redirect, so nothing of the first check
+// survives —, then the one-time code is redeemed at that server's token endpoint over
 // the backend-only network layer (I-03) and the tokens live in memory only (SessionTokens).
 import type { DevicePlatform } from '../platform/adapter';
 import type { ServerIdentity } from './handshake';
@@ -43,7 +44,7 @@ export interface SignedIn {
 }
 
 export interface FinishSignInDeps {
-  /** Runs the capability handshake against the saved server address. */
+  /** Runs the capability handshake against the pending login's server address (fallback: the saved one). */
   connect(): Promise<ServerIdentity>;
   /** The token endpoint of that server (production: createTokenEndpoint over createBackendClient). */
   tokenEndpoint(server: ServerIdentity): TokenEndpoint;

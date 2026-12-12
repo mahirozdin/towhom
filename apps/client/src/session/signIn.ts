@@ -6,7 +6,7 @@
 // short-lived; the refresh token rotates on every use, so refreshes are serialized (single-flight) — a rotated
 // refresh token presented twice revokes the whole session on the backend.
 import { authorizeSignInUrl } from '../generated/api';
-import type { KeyValueStorage } from './serverAddress';
+import { type KeyValueStorage, addressText } from './serverAddress';
 import type { ServerIdentity } from './handshake';
 
 /** Path of the backend authorization endpoint (opened in the system browser, never fetched). */
@@ -56,6 +56,11 @@ function sameSecret(a: string, b: string): boolean {
 
 interface PendingSignIn {
   instanceId: string;
+  /**
+   * The server address text the login was started against (P6 review r2): the callback verifies this server, not
+   * the address setting, which every tab of the origin shares and another tab may have changed meanwhile.
+   */
+  address?: string;
   redirectUri: string;
   state: string;
   verifier: string;
@@ -113,6 +118,7 @@ export async function beginSignIn(server: ServerIdentity, deps: SignInDeps): Pro
   const state = randomToken(32);
   const pending: PendingSignIn = {
     instanceId: server.instanceId,
+    address: addressText(server.address),
     redirectUri: deps.redirectUri,
     state,
     verifier,
@@ -122,6 +128,21 @@ export async function beginSignIn(server: ServerIdentity, deps: SignInDeps): Pro
   const url = authorizationUrl(server, { redirectUri: deps.redirectUri, challenge: await pkceChallenge(verifier), state, device: deps.device });
   await deps.openSystemBrowser(url);
   return url;
+}
+
+/**
+ * The server address the pending login was started against, without consuming it; undefined when there is none
+ * (or it predates the field): the caller then falls back to the saved address.
+ */
+export function pendingServerAddress(storage: KeyValueStorage): string | undefined {
+  try {
+    const raw = storage.getItem(PENDING_KEY);
+    if (!raw) return undefined;
+    const p = JSON.parse(raw) as Partial<PendingSignIn>;
+    return typeof p.address === 'string' ? p.address : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function takePending(storage: KeyValueStorage): PendingSignIn | undefined {

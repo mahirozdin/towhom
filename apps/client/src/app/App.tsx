@@ -7,6 +7,8 @@
 // P6 review r1: product sign-in end to end — the authorize request carries this device's ID and platform, the
 // redirect the surface delivers is redeemed at the saved server's token endpoint, and the session's tokens stay in
 // memory; a refused refresh or sign-out returns to the sign-in screen.
+// P6 review r2: the callback verifies the server the pending login was started against (the address setting is
+// shared by every tab of the origin and may have changed meanwhile), without changing that setting.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { I18nProvider } from '../i18n/I18nProvider';
 import { type MessageKey, resolveLocale } from '../i18n';
@@ -15,7 +17,7 @@ import { connectToServer } from '../session/connect';
 import type { ServerIdentity } from '../session/handshake';
 import { type SignedIn, deviceIdentity, finishSignIn, signInProblem } from '../session/productSession';
 import { type KeyValueStorage, ServerAddressStore, addressText } from '../session/serverAddress';
-import { beginSignIn } from '../session/signIn';
+import { beginSignIn, pendingServerAddress } from '../session/signIn';
 import { createTokenEndpoint } from '../session/tokenEndpoint';
 import { createBackendClient } from '../sync/network';
 import { AppShell } from './AppShell';
@@ -84,7 +86,13 @@ export function App({ adapter, fetch: fetchFn }: AppProps = {}) {
     let live = true;
     const stop = surface.onAuthCallback((url) => {
       void finishSignIn(url, {
-        connect: () => connect(addressText(addresses.load())),
+        connect: () =>
+          connectToServer(pendingServerAddress(pending) ?? addressText(addresses.load()), {
+            store: addresses,
+            pageOrigin,
+            remember: false,
+            ...(fetchFn ? { fetch: fetchFn } : {}),
+          }),
         tokenEndpoint: (server: ServerIdentity) =>
           createTokenEndpoint(createBackendClient(server.endpoint, fetchFn ? { fetch: fetchFn } : {})),
         pending,
@@ -112,7 +120,7 @@ export function App({ adapter, fetch: fetchFn }: AppProps = {}) {
       live = false;
       stop();
     };
-  }, [surface, pending, addresses, connect, fetchFn]);
+  }, [surface, pending, addresses, pageOrigin, fetchFn]);
 
   const locale = useMemo(() => resolveLocale(globalThis.navigator?.languages ?? []), []);
   return (

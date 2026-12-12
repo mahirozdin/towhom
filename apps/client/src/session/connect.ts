@@ -12,6 +12,8 @@ export interface ConnectDeps {
   official?: string;
   fetch?: typeof fetch;
   signal?: AbortSignal;
+  /** Remember the address on this device after the handshake (default true; false when only re-verifying). */
+  remember?: boolean;
 }
 
 /** Verifies the typed address (empty = official) and remembers it. Throws ServerAddressError or HandshakeError. */
@@ -20,6 +22,6 @@ export async function connectToServer(input: string, deps: ConnectDeps): Promise
   const endpoint = endpointFor(address, deps.pageOrigin, deps.official ?? officialBackendAddress());
   const client = createBackendClient(endpoint, deps.fetch ? { fetch: deps.fetch } : {});
   const server = await handshake(address, endpoint, client, deps.signal);
-  deps.store.save(address);
+  if (deps.remember ?? true) deps.store.save(address);
   return server;
 }

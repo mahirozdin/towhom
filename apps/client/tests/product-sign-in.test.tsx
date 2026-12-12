@@ -180,6 +180,43 @@ describe('product sign-in in the shipped app (P6 review r1)', () => {
     expect(seen.some((s) => s.url.endsWith('/v1/auth/token'))).toBe(false);
   });
 
+  it('completes against the server the sign-in started with, even if another tab switched servers', async () => {
+    // P6 review r2: the server address setting is shared by every tab of the origin; the pending login is not.
+    const OTHER = 'https://other.example.net';
+    const seen: Seen[] = [];
+    const main = backend(seen);
+    const both = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.startsWith(`${OTHER}/`)) {
+        seen.push({ url, method: init?.method ?? 'GET', body: undefined });
+        return main(url.replace(OTHER, SERVER), init);
+      }
+      return main(input, init);
+    }) as typeof fetch;
+    const start = surface('/');
+    const a = await mount(<App adapter={start.adapter} fetch={both} />);
+    await a.click('Connect');
+    await a.settle();
+    await a.click('Continue in your browser');
+    await a.settle();
+    const state = new URL(start.assigned[0] ?? '').searchParams.get('state') ?? '';
+    await act(async () => root?.unmount());
+    root = undefined;
+
+    // Meanwhile another tab connects to another server.
+    new ServerAddressStore(localStorage).save(parseServerAddress(OTHER));
+
+    const back = surface(`/auth/callback?code=twc_one-time&state=${encodeURIComponent(state)}`);
+    const b = await mount(<App adapter={back.adapter} fetch={both} />);
+    await b.settle();
+    expect(seen.filter((s) => s.url === `${SERVER}/v1/auth/token`)).toHaveLength(1);
+    expect(seen.some((s) => s.url.startsWith(`${OTHER}/v1/auth/`))).toBe(false);
+    expect(b.el.querySelector('[role="alert"]')).toBeNull();
+    expect(b.el.querySelector('[data-session="signed-in"]')).not.toBeNull();
+    // The other tab's choice is left as it was.
+    expect(new ServerAddressStore(localStorage).load()).toEqual(parseServerAddress(OTHER));
+  });
+
   it('every surface reports a platform the backend accepts', () => {
     expect(createWebAdapter({}).devicePlatform()).toBe('web');
     expect(desktopPlatform({ navigator: { platform: 'Win32' } } as WebScope)).toBe('windows');
