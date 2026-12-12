@@ -401,6 +401,10 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
             now,
         )
         .await?;
+        // The claim reaped expired leases: operations whose job is now dead (or died earlier, before its operation
+        // was written) are settled from the dead letter.
+        crate::actions::settle_dead(&self.pool, &self.owner, &self.lease, ACTION_JOB, self.now())
+            .await?;
         let mut out = Vec::with_capacity(jobs.len());
         let mut deferred = false;
         for job in jobs {

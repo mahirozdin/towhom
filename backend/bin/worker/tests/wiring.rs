@@ -1226,3 +1226,66 @@ async fn an_accepted_send_is_reconciled_when_its_copy_shows_up_in_sent() {
     w.cycle().await.unwrap();
     assert_eq!(events(&db, "operation.updated").await, before + 1);
 }
+
+#[tokio::test]
+async fn a_dead_lettered_action_job_never_leaves_its_operation_pending() {
+    // P8 review r2: the job's dead letter and the operation's failure are separate writes. A worker that dies (or
+    // loses the lease) between them, or a final attempt whose job lease expires and is dead-lettered by the reaper,
+    // must still end with a failed operation: the next claim settles it from the dead letter.
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new();
+    let mut w = synced(&pool, &env, &now, 1).await;
+    let m1 = message_id(&db, 1).await;
+    let (crashed, expired) = (uuid(0xc201), uuid(0xc202));
+    let crashed_job =
+        record_action_with(&pool, crashed, "set_read", &[m1], Some(true), T0, 1).await;
+    let expired_job =
+        record_action_with(&pool, expired, "set_flagged", &[m1], Some(true), T0, 1).await;
+
+    // Another worker leases both final attempts: it dead-letters the first and dies before touching the operation;
+    // the lease of the second runs out.
+    let other =
+        storage::jobs::JobQueue::new(pool.clone(), "worker-x", storage::jobs::Backoff::default())
+            .unwrap();
+    let leased = other
+        .claim(&[Lane::Interactive], 10, 1_000, T0)
+        .await
+        .unwrap();
+    assert_eq!(leased.len(), 2);
+    let first = leased.iter().find(|j| j.id == crashed_job).unwrap();
+    other
+        .fail(
+            first,
+            storage::jobs::Failure::Retryable {
+                code: "rate_limited",
+                retry_after_ms: None,
+            },
+            T0,
+        )
+        .await
+        .unwrap();
+    assert_eq!(job_row(&db, crashed_job).await.0, "dead");
+    assert_eq!(op_state(&db, crashed).await.0, "pending");
+
+    now.store(T0 + 5_000, Ordering::SeqCst);
+    w.cycle().await.unwrap();
+    assert_eq!(job_row(&db, expired_job).await.0, "dead");
+    assert_eq!(
+        op_state(&db, crashed).await,
+        ("failed".to_owned(), Some("rate_limited".to_owned()))
+    );
+    assert_eq!(
+        op_state(&db, expired).await,
+        ("failed".to_owned(), Some("lease_expired".to_owned()))
+    );
+    // Idempotent: a later cycle leaves the outcome as it is.
+    w.cycle().await.unwrap();
+    assert_eq!(
+        op_state(&db, crashed).await.1.as_deref(),
+        Some("rate_limited")
+    );
+}

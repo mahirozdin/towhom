@@ -10,7 +10,10 @@
 //! * every item applied or already in state → operation `applied` (`GET /v1/operations` answers `reconciled`);
 //! * an account-level failure (`rate_limited`, `transient`, `unauthorized`) defers the rest → the job retries with
 //!   the provider's `Retry-After`; the operation stays `pending`. Replaying is safe: actions are desired state. When
-//!   the job has no attempt left it is dead-lettered and the operation becomes `failed` with that code;
+//!   the job has no attempt left it is dead-lettered and the operation becomes `failed` with that code. The dead
+//!   letter and the operation are separate writes, so every claim also settles ([`settle_dead`]) the `pending`
+//!   operations of the account whose job is dead (a worker that died or lost the lease between the two, a final
+//!   attempt whose job lease expired and the reaper dead-lettered): `failed` with the dead letter's code;
 //! * otherwise an item failure (a message gone locally or at the provider, a refused action) → operation `failed`
 //!   with the first failing item's error code. Items that did apply stay applied (no rollback, no toggle).
 //!
@@ -156,6 +159,33 @@ pub(crate) async fn exhausted(
     now_ms: i64,
 ) -> Result<ActionResult, WorkerError> {
     finish(pool, owner, lease, operation, Some(code), now_ms).await
+}
+
+/// The account's `pending` action operations whose `mail.action` job was dead-lettered become `failed` with the dead
+/// letter's error code (behind the fence). Returns how many were settled.
+pub(crate) async fn settle_dead(
+    pool: &PgPool,
+    owner: &str,
+    lease: &AccountLease,
+    job_type: &str,
+    now_ms: i64,
+) -> Result<u64, WorkerError> {
+    let mut tx = tenant_tx(pool, lease.organization).await?;
+    fence(&mut tx, owner, lease, now_ms).await?;
+    let done = sqlx::query(
+        "UPDATE operation_dedupe o SET state = 'failed', result_code = d.error_code
+           FROM (SELECT DISTINCT ON (ref_id) ref_id, error_code FROM job_dead_letters
+                  WHERE mailbox_account_id = $1::uuid AND type = $2 AND ref_id IS NOT NULL
+                  ORDER BY ref_id, dead_at DESC) d
+          WHERE o.id = d.ref_id AND o.mailbox_account_id = $1::uuid AND o.state = 'pending'
+            AND o.action IS NOT NULL AND o.action <> 'send'",
+    )
+    .bind(lease.account.to_string())
+    .bind(job_type)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(done.rows_affected())
 }
 
 /// Writes the operation's final state behind the fence.
