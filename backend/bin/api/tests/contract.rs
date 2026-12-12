@@ -43,8 +43,12 @@ impl Reply {
 }
 
 fn send(addr: &str, raw: &str) -> Reply {
+    send_bytes(addr, raw.as_bytes())
+}
+
+fn send_bytes(addr: &str, raw: &[u8]) -> Reply {
     let mut s = TcpStream::connect(addr).expect("connect");
-    s.write_all(raw.as_bytes()).expect("write");
+    s.write_all(raw).expect("write");
     let mut out = String::new();
     s.read_to_string(&mut out).expect("read");
     let (head, body) = out.split_once("\r\n\r\n").expect("header end");
@@ -127,6 +131,28 @@ fn a_valid_request_id_is_echoed_on_success_and_on_errors() {
     assert_eq!(r.status, 404);
     assert_eq!(r.request_id(), "Trace.A-9_z");
     assert_eq!(error_of(&r).request_id, "Trace.A-9_z");
+}
+
+#[test]
+fn a_valid_request_id_is_echoed_past_a_non_utf8_header() {
+    let addr = start();
+    // A header value with a raw Latin-1 byte (0xE9) before or after X-Request-Id must not stop header reading.
+    for raw in [
+        &b"GET /health HTTP/1.1\r\nX-Note: caf\xe9\r\nX-Request-Id: req_123\r\n\r\n"[..],
+        &b"GET /health HTTP/1.1\r\nX-Request-Id: req_123\r\nX-Note: caf\xe9\r\n\r\n"[..],
+    ] {
+        let r = send_bytes(&addr, raw);
+        assert_eq!(r.status, 200);
+        assert_eq!(r.request_id(), "req_123", "{raw:?}");
+    }
+    // A non-UTF-8 X-Request-Id value itself is invalid and replaced with a generated ID.
+    let r = send_bytes(
+        &addr,
+        b"GET /health HTTP/1.1\r\nX-Request-Id: req_\xe9\r\n\r\n",
+    );
+    assert_eq!(r.status, 200);
+    assert!(is_contract_request_id(r.request_id()), "{}", r.request_id());
+    assert!(r.request_id() != "req_", "{}", r.request_id());
 }
 
 #[test]

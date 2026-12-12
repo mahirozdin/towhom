@@ -146,12 +146,14 @@ fn route(
     }
 }
 
-fn read_line<R: BufRead>(reader: &mut R) -> Option<String> {
-    let mut line = String::new();
+/// One line as raw bytes: header values may carry non-UTF-8 bytes (e.g. Latin-1), which must not end header
+/// reading before `X-Request-Id` is seen.
+fn read_line<R: BufRead>(reader: &mut R) -> Option<Vec<u8>> {
+    let mut line = Vec::new();
     let n = Read::take(&mut *reader, MAX_LINE as u64 + 1)
-        .read_line(&mut line)
+        .read_until(b'\n', &mut line)
         .ok()?;
-    (n > 0 && n <= MAX_LINE && line.ends_with('\n')).then_some(line)
+    (n > 0 && n <= MAX_LINE && line.ends_with(b"\n")).then_some(line)
 }
 
 fn handle(stream: TcpStream, provider: ProviderMode) -> std::io::Result<()> {
@@ -159,6 +161,7 @@ fn handle(stream: TcpStream, provider: ProviderMode) -> std::io::Result<()> {
     stream.set_write_timeout(Some(Duration::from_secs(5)))?;
     let mut reader = BufReader::new(stream.try_clone()?);
     let parsed = read_line(&mut reader).and_then(|line| {
+        let line = String::from_utf8(line).ok()?;
         let mut parts = line.split_whitespace();
         let (method, path, version) = (parts.next()?, parts.next()?, parts.next()?);
         (version.starts_with("HTTP/1.") && parts.next().is_none())
@@ -169,14 +172,20 @@ fn handle(stream: TcpStream, provider: ProviderMode) -> std::io::Result<()> {
             // Read the headers; only a valid `X-Request-Id` is used (echoed), nothing is logged.
             let mut echoed = None;
             while let Some(h) = read_line(&mut reader) {
-                if h == "\r\n" || h == "\n" {
+                if h == b"\r\n" || h == b"\n" {
                     break;
                 }
-                if let Some((name, value)) = h.split_once(':')
-                    && name.trim().eq_ignore_ascii_case("x-request-id")
-                {
-                    let value = value.trim();
-                    echoed = valid_request_id(value).then(|| value.to_string());
+                let Some(colon) = h.iter().position(|&b| b == b':') else {
+                    continue;
+                };
+                let (name, value) = (&h[..colon], &h[colon + 1..]);
+                if name.trim_ascii().eq_ignore_ascii_case(b"x-request-id") {
+                    // A non-UTF-8 value is not a valid ID: a generated one replaces it.
+                    echoed = std::str::from_utf8(value)
+                        .ok()
+                        .map(str::trim)
+                        .filter(|v| valid_request_id(v))
+                        .map(str::to_string);
                 }
             }
             let id = echoed.unwrap_or_else(generated_request_id);
