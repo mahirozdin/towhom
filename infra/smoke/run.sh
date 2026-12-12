@@ -76,7 +76,10 @@ fi
 API_PORT=$(free_port) WEB_PORT=$(free_port)
 API_URL="http://127.0.0.1:$API_PORT" WEB_URL="http://127.0.0.1:$WEB_PORT"
 
-start_server towhom-smoke-api -- "$API_BIN" --fake-provider --listen "127.0.0.1:$API_PORT" ||
+# The smoke backend is the database-free stub: a database configuration exported by the caller's shell would select
+# the PostgreSQL composition root instead (P5.16), so it is removed from the process environment.
+start_server towhom-smoke-api -- env -u DATABASE_URL -u DATABASE_URL_FILE \
+  "$API_BIN" --fake-provider --listen "127.0.0.1:$API_PORT" ||
   smoke_fail "could not start towhom-api"
 wait_http "$API_URL/health" 30 '"status":"ok"' || smoke_fail "towhom-api did not answer $API_URL/health within 30 s"
 echo "smoke: backend healthy at $API_URL (fake-provider stub)"
