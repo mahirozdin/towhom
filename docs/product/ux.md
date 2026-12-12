@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-09 — P11.09
+> Last updated: 2026-12-12 — P11.12
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -99,6 +99,7 @@ actions back to the previous state (read/star value, previous inbox folder). A s
 action per mailbox and at most 100 messages per action; messages that cannot change (removed by sync meanwhile, a
 folder of another mailbox) are counted in the notice ("Archived: 2 of 3 messages. 1 could not be changed: …").
 **Mark-read preference** "When I open a message": mark it as read (default), after 3 seconds, or leave it unread.
+The automatic mark-read is quiet: no notice, and it keeps the ticked rows and the selection bar (P11.12).
 Rolled-back actions after the backend answered surface with the pending-operations view of UX-13 (P11.09).
 
 **Search in code (P11.07, UX-05):** a search form over the list (free text plus Filters: From, To, Subject, From date /
@@ -223,5 +224,4 @@ Invariants behind specific rows: UX-10 never mutates the provider (I-07, [ADR-00
 
 ## Known gaps (P11 phase review)
 
-- Automatic mark-read on open (`MailWorkspace.tsx:269`, P11.12): the quiet `act(set_read, [open], quiet=true)` still runs `startTransition(() => setSelected(new Set()))`, so ticking 3 rows and then opening a fourth unread row clears the selection and hides the ActionBar. A quiet automatic action must not touch user-owned state; regression test required.
 - Search coverage (`apps/client/src/store/search.ts:167`, P11.13): a has-attachment-only or unread-only search has no text term, so `mailboxComplete` returns true for a live mailbox whose envelopes have not arrived (`indexed = 0`, `has_attachments` NULL); the UI reports a complete empty result and no server completion runs. The has-attachment filter needs `indexed === messages` like the text filters.

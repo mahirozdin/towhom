@@ -297,11 +297,14 @@ export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width:
         setOpen(optimisticFlags(open, request));
       }
     }
-    // only the rows are urgent; the selection bar and the notice follow in the next render
-    startTransition(() => {
-      setSelected(new Set());
-      if (!quiet) setNotice({ phase: 'saving', request, total: new Set(ids).size });
-    });
+    // only the rows are urgent; the selection bar and the notice follow in the next render. A quiet (automatic) action
+    // leaves user-owned state alone: the automatic mark-read on open keeps the ticked rows (P11.12)
+    if (!quiet) {
+      startTransition(() => {
+        setSelected(new Set());
+        setNotice({ phase: 'saving', request, total: new Set(ids).size });
+      });
+    }
     const settle = (after: () => void) => {
       actions?.onQueued?.();
       setMetaKey((n) => n + 1);
