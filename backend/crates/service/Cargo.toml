@@ -31,6 +31,7 @@ webpki-roots = "1.0.12"
 domain = { path = "../domain" }
 # P8.20: the image proxy and the one-click unsubscribe POST open user-chosen (mail-chosen) URLs only through the
 # SSRF egress guard; the image URLs come from the server HTML pass of the message (`mime`).
+# P8.21: provider search verifies hits against their transiently fetched header block (`mime::parse`).
 egress = { path = "../egress" }
 mime = { path = "../mime" }
 events = { path = "../events" }
@@ -41,8 +42,6 @@ provider-presets = { path = "../provider-presets" }
 # adapter (`provider_core::ProviderAdapter`). The service is the only layer the façades reach mail through (I-11).
 provider-core = { path = "../provider-core" }
 provider-sync = { path = "../provider-sync" }
-# P8.21: provider search verifies hits against their transiently fetched header block (`mime::parse`).
-mime = { path = "../mime" }
 serde_json = "1.0.157"
 sha2 = { version = "0.11.3", default-features = false }
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "postgres"] }
