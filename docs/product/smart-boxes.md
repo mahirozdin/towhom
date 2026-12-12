@@ -1,6 +1,6 @@
 # Smart boxes and views
 
-> Last updated: 2026-12-12 — P10.04
+> Last updated: 2026-12-12 — P10.05
 > Source: blueprint §4.1–§4.4 · Owner of: virtual boxes vs provider folders, box groups, classification taxonomy as the user sees it, importance policy and natural-language custom boxes
 
 The model that answers every question on this page: [decision engine](../architecture/decision-engine.md) (I-05). Storage of model outputs, overrides and box definitions: [data model](../architecture/data-model.md).
@@ -92,5 +92,16 @@ Example (the contract's own, checked by the tests): [`contracts/box-schema/examp
 - **Rescoring only affected data:** the job (`Service::rescore_smart_box`) asks the model only for in-scope messages whose key is not current and commits through the versioned commit (stale results discarded). A threshold, filter, sort or name edit re-keys the cached label scores without a model run; a label change leaves them stale. Query filters run on metadata (account, receive time, unread, attachment, sender address/domain — the From address is decrypted transiently for the comparison).
 - **Not built yet:** the worker does not run `box.rescore` jobs: the production `BoxScorer` (transient body fetch → state → model pool background lane → calibration) is wired together with the classification worker (P10.12); until then coverage stays partial and preview shows pending. Plan count limits (Free 3 custom boxes, [PROPOSED], M11) are not enforced (P15.01, after M11); an engineering bound of 200 boxes per member applies. Team/organization-shared boxes are not exposed.
 - **Tests:** `backend/crates/decision-engine/tests/boxes.rs` (task, score, versioned cache, stale discards, re-key, tenant isolation), `backend/crates/server-api/tests/smart_boxes.rs` (HTTP lifecycle, coverage, clarification, filters, isolation, I-07).
+
+### Smart boxes UI (P10.05, UX-07, E10)
+
+- **Code:** `apps/client/src/features/boxes/SmartBoxes.tsx` (screen), `apps/client/src/sync/smartBoxes.ts` (the only way to `/v1/smart-boxes`, through the generated client), `apps/client/src/store/smartBoxes.ts` (input limits, box order).
+- **Create from natural language:** a name and one sentence; the client sends a version-1 definition with that sentence as the only label, no filters, newest first, `view_only`. Empty or too long text (80 / 300 characters, counted in characters of any script) is refused on the device. The label cut-off sent is `DEFAULT_MIN_SCORE` = 0.8, the contract example's value, **[PROPOSED]** until the calibration record (G-06) gives a measured one; an edit keeps the stored cut-off.
+- **Preview and explanation:** the draft's preview lists the backend's matches best first, by sender and subject from this device (a match not synced here yet is shown as such), with the coverage (`n of m checked so far` while scoring is partial, a note when older mail is outside the window) and a "Check again" button. The box explains itself as "mail the decision model scores as matching your description" and "Why here?" gives a match's score as an estimate, never a certainty. "Save box" is the explicit confirmation (draft → active).
+- **Clarification:** `no_matches` / `matches_everything` show a localized request to rephrase with three example descriptions and a "Rephrase" button into the correction form; `label_unusable` at save says so with an example.
+- **Correction:** "Change description" edits name and first label as version + 1 (other labels, filters, sort kept) and previews again; a stale edit (`409`) reloads the box, a deleted one leaves the screen. Per-message corrections of box membership are not in the P10.04 contract; a box is corrected through its description (assumption recorded in P10.05).
+- **Drag reorder:** boxes reorder by drag and drop and by Move up / Move down (keyboard). The order is the device-local setting `smart_boxes.order` (box IDs; unknown boxes follow in server order). Delete removes the box only.
+- **Not built yet:** filter controls (mailbox, date range, sender/domain, attachment, unread) — the contract accepts them, the UI sends none; the box's place in the Library group of the mail tree and opening a box as a mail list come with box groups (P10.11); the app shell wiring with the other workspace options.
+- **Tests:** `apps/client/tests/smart-boxes.test.tsx` (contract shape, limits, correction, refusal kinds, order, EN/TR preview texts), `apps/client/e2e/boxes.spec.ts` (E10 in a browser: create → partial → complete preview, explanation, confirm, correction, both clarifications, drag + keyboard reorder, delete; the inbox unchanged and no provider action queued, I-07).
 
 <sub>Blueprint §4.4</sub>

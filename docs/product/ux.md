@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-12 — P11.12
+> Last updated: 2026-12-12 — P10.05
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -66,6 +66,12 @@ account filter narrows to one mailbox; "Needs review" holds `needs_review`, `pen
 each marked; the Important tab counts unread Important mail and the review tab its size; every row has "Why important?"
 (reason codes in plain EN/TR words, unknown codes as "another signal", always with the caveat that they are signals,
 not certainties). Results reach the client store through the sync contract of TODO P10.10.
+
+**UX-07 in code (P10.05):** `apps/client/src/features/boxes/SmartBoxes.tsx` over `/v1/smart-boxes`
+(`apps/client/src/sync/smartBoxes.ts`): create from a name and one sentence, preview on existing mail with coverage
+and per-match "Why here?" (model score as an estimate), explicit "Save box", correction as a new box version,
+clarification with EN/TR examples, drag reorder with Move up / Move down as the keyboard alternative (device-local
+order). Details: [smart boxes](smart-boxes.md#smart-boxes-ui-p1005-ux-07-e10).
 
 **UX-10 in code (P10.06):** `apps/client/src/features/mail/Screener.tsx` in the workspace, over
 `apps/client/src/store/screener.ts`. A sidebar switch, **off by default**; switching it on records the moment. While

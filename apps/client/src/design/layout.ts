@@ -194,6 +194,38 @@ const rules: [string, string[]][] = [
   ['.sync-health-details ul', ['display: grid;', 'row-gap: var(--space-1);', 'margin: 0;', 'padding: 0;', 'list-style: none;']],
   ['.mailbox-last, .scope-held, .sync-health-scope-note, .sync-health-eviction', ['font-size: var(--font-size-xs);', 'color: var(--color-text-muted);']],
   ['.sync-health-scopes li', ['display: grid;', 'row-gap: var(--space-1);']],
+  // P10.05 custom smart boxes (UX-07): list with drag reorder, form, preview with coverage and clarification.
+  ['.smart-boxes', ['display: grid;', 'row-gap: var(--space-3);', 'padding-block-end: var(--space-3);']],
+  ['.boxes-intro, .box-explain, .box-coverage, .boxes-empty, .box-why, .box-problem', [
+    'margin: 0;', 'padding-inline: var(--density-row-padding-x);', 'font-size: var(--font-size-sm);', 'overflow-wrap: anywhere;',
+  ]],
+  ['.box-problem', ['color: var(--color-danger);']],
+  ['.boxes-notice, .box-form-actions', [
+    'display: flex;', 'flex-wrap: wrap;', 'align-items: center;', 'gap: var(--space-2);', 'padding-inline: var(--density-row-padding-x);',
+  ]],
+  ['.box-list, .box-matches', ['display: grid;', 'row-gap: var(--space-1);', 'margin: 0;', 'padding-inline: var(--density-row-padding-x);', 'list-style: none;']],
+  ['.box-item, .box-match', [
+    'display: flex;', 'flex-wrap: wrap;', 'align-items: center;', 'gap: var(--space-2);', 'padding: var(--space-2);',
+    'border: 1px solid var(--color-border);', 'border-radius: var(--radius-sm);', 'background: var(--color-surface);',
+  ]],
+  ['.box-item[draggable="true"]', ['cursor: grab;']],
+  ['.box-open', [
+    'display: grid;', 'flex: 1 1 12rem;', 'min-inline-size: 0;', 'text-align: start;', 'font: inherit;', 'color: inherit;',
+    'border: 0;', 'background: transparent;', 'cursor: pointer;',
+  ]],
+  ['.box-open[aria-current="true"] .box-name', ['color: var(--color-accent-text);']],
+  ['.box-name', ['font-weight: var(--font-weight-semibold);', 'overflow-wrap: anywhere;']],
+  ['.box-status', ['font-size: var(--font-size-xs);', 'color: var(--color-text-muted);']],
+  ['.box-form', ['display: grid;', 'row-gap: var(--space-2);', 'padding-inline: var(--density-row-padding-x);']],
+  ['.box-form input, .box-form textarea', ['font: inherit;', 'min-block-size: var(--density-control);']],
+  ['.box-form-title, .box-matches-title', ['margin: 0;', 'font-size: var(--font-size-sm);', 'font-weight: var(--font-weight-semibold);']],
+  ['.box-matches-title', ['padding-inline: var(--density-row-padding-x);']],
+  ['.box-preview', ['display: grid;', 'row-gap: var(--space-2);', 'border-block-start: 1px solid var(--color-border);']],
+  ['.box-clarify', [
+    'margin-inline: var(--density-row-padding-x);', 'padding: var(--space-2);', 'border: 1px solid var(--color-warning);',
+    'border-radius: var(--radius-sm);', 'font-size: var(--font-size-sm);',
+  ]],
+  ['.box-clarify p, .box-clarify ul', ['margin: 0 0 var(--space-2);']],
 ];
 
 export function buildLayoutStylesheet(): string {
