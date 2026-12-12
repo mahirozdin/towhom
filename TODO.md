@@ -478,6 +478,7 @@ P10 builds on classification events.
 - [ ] **P10.09 — EN+TR quality review.** Evaluator + latency run vs [TARGET] thresholds per language; report in `docs/benchmarks/` (E12 classification).
 - [ ] **P10.10 — Classification to client.** Decision + reason codes in sync → `applyClassifications` (P11.01); the caller's Screener choices too → `recordScreenerChoice` (P10.06, so a choice made on another device applies here).
 - [ ] **P10.11 — Box groups with consistent counts (§4.1).** Focus / Smart / Library / System groups with counts from one snapshot; Smart category boxes need the categories and the user's category corrections on the client (after P10.10) and a calibrated category cut-off in the calibration record (G-06), never a guessed threshold; after P10.10.
+- [ ] **P10.12 — Worker runs classification and `box.rescore` jobs.** P10.04 built the service pass (`Service::rescore_smart_box`, bounded, partial coverage) and enqueues low-priority `box.rescore` jobs, but no worker claims them and no production `BoxScorer` exists (transient body fetch → state → model pool background lane → calibration), so coverage stays partial. Wire it with the classification worker: bounded passes re-queued at low priority until coverage is complete, new mail first; test the worker drains a box to full coverage. Kaynak: P10.04 review. Kritik yol.
 
 ### Kabul kriterleri
 - Blueprint P3 exit gate: EN + TR quality/latency review recorded; E09 green (boxes never mutate the provider).
@@ -667,7 +668,7 @@ P16 ships these when self-hosted.
 - **Blueprint:** P6 Hosting + commerce · docs: [commercial model](docs/product/commercial-model.md), [ADR-0012](docs/adr/0012-billing-credits-entitlements.md)
 
 ### Alt işler
-- [ ] **P15.01 — Entitlements.** `GET /v1/entitlements` from config-driven §2.1 matrix; client claims never grant; classifier identical on every plan. Kritik yol.
+- [ ] **P15.01 — Entitlements.** `GET /v1/entitlements` from config-driven §2.1 matrix; client claims never grant; classifier identical on every plan. Includes the custom smart box count (M11; P10.04 keeps only the 200-per-member engineering bound until then). Kritik yol.
 - [ ] **P15.02 — Credit ledger.** Append-only integer units, reserve → settle/release, `GET /v1/credits`, hard caps; concurrent-reservation tests; BYOK never debits. Kritik yol.
 - [ ] **P15.03 — Subscriptions and billing webhooks.** §2.2 state machine from verified, deduplicated events + reconciliation; fake vendor. Kritik yol.
 - [ ] ⏸M10 **P15.04 — Payment vendor.** Web/desktop checkout adapter on the chosen vendor's sandbox; reconciliation test. Kritik yol.
