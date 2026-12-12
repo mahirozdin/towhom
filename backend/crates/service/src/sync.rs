@@ -11,11 +11,21 @@
 //!   organization or account, under a retired key, below the pruned floor or beyond the head is `CursorExpired`
 //!   (410): take a snapshot. The answer is the same in every case, so it never tells whether another tenant's
 //!   account exists.
+//! * **Classification** (P10.10): a snapshot message carries the caller's classification once the caller has a
+//!   priority row for it (decision, reason codes, provenance, score, model and message revision, and the caller's
+//!   current Screener choice for its From sender). The feed's content-free `priority.updated` change names only the
+//!   user whose row moved: another member's change is left out of the caller's page (the cursor still moves past it),
+//!   the caller's own change carries the caller's classification as it is when the page is served. Codes only (I-06);
+//!   one user's decisions never reach another member (I-09).
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use domain::id::{FolderId, MailboxAccountId, MessageId, ThreadId, Uuid};
+use std::collections::HashMap;
+
+use decision_engine::{PRIORITY_CHANGED, PRIORITY_USER_KEY};
+use domain::id::{FolderId, MailboxAccountId, MessageId, ThreadId, UserId, Uuid};
 use sqlx::Row;
+use sqlx::postgres::PgConnection;
 use storage::changes::{self, ChangeError};
 use tenancy::authz::Permission;
 
@@ -87,7 +97,7 @@ impl Flags {
 }
 
 /// Metadata of one live message (no content, I-06).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct MessageMeta {
     /// The message.
     pub message: MessageId,
@@ -103,10 +113,42 @@ pub struct MessageMeta {
     pub revision: i64,
     /// Folders holding the message.
     pub folders: Vec<FolderId>,
+    /// The caller's classification, once the caller has a priority row for the message.
+    pub classification: Option<Classification>,
+}
+
+/// The caller's Screener choice for a message's From sender.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScreenerState {
+    /// Allowed in.
+    Allow,
+    /// Screened out.
+    Deny,
+    /// No choice (none made, or cleared).
+    None,
+}
+
+/// The caller's classification of one message after overrides (P10.10): codes only.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Classification {
+    /// `important`, `not_important`, `needs_review` or `pending`.
+    pub decision: String,
+    /// Reason codes shown.
+    pub reasons: Vec<String>,
+    /// `model` or `user_override`.
+    pub provenance: String,
+    /// Calibrated `important` probability; `None` while pending or uncalibrated.
+    pub score: Option<f32>,
+    /// Model of the shared classification; `None` while no model decided the message.
+    pub model_version: Option<String>,
+    /// Message revision the decision belongs to.
+    pub message_revision: i64,
+    /// The caller's current Screener choice for the From sender.
+    pub screener: ScreenerState,
 }
 
 /// One snapshot page.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Snapshot {
     /// The account.
     pub account: AccountSummary,
@@ -145,7 +187,7 @@ pub struct ChangeField {
 }
 
 /// One change as the client receives it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Change {
     /// Position in the account's feed.
     pub seq: i64,
@@ -159,10 +201,12 @@ pub struct Change {
     pub entity_revision: i64,
     /// Payload fields.
     pub fields: Vec<ChangeField>,
+    /// `priority.updated`: the caller's classification of the message now.
+    pub classification: Option<Classification>,
 }
 
 /// One change page.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ChangePage {
     /// Changes in ascending `seq`.
     pub changes: Vec<Change>,
@@ -339,6 +383,66 @@ fn fields(payload_json: &str) -> Result<Vec<ChangeField>, ServiceError> {
     Ok(out)
 }
 
+/// The caller's classifications of `messages` (P10.10), read in the caller's tenant transaction: the caller's own
+/// priority rows only, with the shared row's model and the newest Screener override of the message's first From sender.
+async fn classifications_of(
+    conn: &mut PgConnection,
+    user: UserId,
+    messages: &[MessageId],
+) -> Result<HashMap<MessageId, Classification>, ServiceError> {
+    if messages.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let ids: Vec<String> = messages.iter().map(ToString::to_string).collect();
+    let rows = sqlx::query(
+        "SELECT p.message_id::text, p.decision, p.reason_codes, p.provenance, p.score,
+                COALESCE(p.message_revision, m.revision), c.model_version,
+                (SELECT o.kind FROM user_overrides o
+                   JOIN participants pa ON pa.keyed_lookup_hash = o.sender_hash
+                                       AND pa.lookup_key_version = o.sender_key_version
+                  WHERE o.user_id = p.user_id AND o.kind IN ('screener_allow', 'screener_deny')
+                    AND pa.message_id = p.message_id AND pa.role = 'from'
+                    AND pa.position = (SELECT min(q.position) FROM participants q
+                                        WHERE q.message_id = p.message_id AND q.role = 'from')
+                  ORDER BY o.updated_at DESC, o.id DESC LIMIT 1)
+           FROM priorities p
+           JOIN messages m ON m.id = p.message_id AND m.deleted_at IS NULL
+           LEFT JOIN classifications c ON c.message_id = p.message_id
+          WHERE p.user_id = $1::uuid AND p.message_id = ANY($2::uuid[])",
+    )
+    .bind(user.to_string())
+    .bind(&ids)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut out = HashMap::with_capacity(rows.len());
+    for r in rows {
+        let screener = match r.get::<Option<String>, _>(7).as_deref() {
+            Some("screener_allow") => ScreenerState::Allow,
+            Some("screener_deny") => ScreenerState::Deny,
+            _ => ScreenerState::None,
+        };
+        out.insert(
+            parse_id(r.get::<&str, _>(0))?,
+            Classification {
+                decision: r.get(1),
+                reasons: r.get(2),
+                provenance: r.get(3),
+                score: r.get(4),
+                message_revision: r.get(5),
+                model_version: r.get(6),
+                screener,
+            },
+        );
+    }
+    Ok(out)
+}
+
+/// The user a stored `priority.updated` payload names, if any.
+fn priority_user(payload_json: &str) -> Option<UserId> {
+    let value: serde_json::Value = serde_json::from_str(payload_json).ok()?;
+    value.get(PRIORITY_USER_KEY)?.as_str()?.parse().ok()
+}
+
 impl Service {
     /// `GET /v1/accounts/{account_id}/snapshot`.
     pub async fn snapshot(
@@ -440,7 +544,13 @@ impl Service {
                     .iter()
                     .map(|f| parse_id(f))
                     .collect::<Result<_, _>>()?,
+                classification: None,
             });
+        }
+        let ids: Vec<MessageId> = messages.iter().map(|m| m.message).collect();
+        let mut found = classifications_of(&mut auth.tx, auth.context.user, &ids).await?;
+        for m in &mut messages {
+            m.classification = found.remove(&m.message);
         }
         let next_page_token = match (more, messages.last()) {
             (true, Some(last)) => Some(
@@ -482,20 +592,38 @@ impl Service {
         let page = changes::changes_after(&mut auth.tx, account, after, limit)
             .await
             .map_err(change_error)?;
-        let changes = page
-            .changes
-            .into_iter()
-            .map(|c| {
-                Ok(Change {
-                    seq: c.seq,
-                    event_id: c.event_id,
-                    kind: c.kind,
-                    entity_id: c.entity_id,
-                    entity_revision: c.entity_revision,
-                    fields: fields(&c.payload_json)?,
-                })
-            })
-            .collect::<Result<Vec<_>, ServiceError>>()?;
+        // P10.10: another member's priority change is left out; the caller's own carries their classification now.
+        let user = auth.context.user;
+        let mut changes = Vec::with_capacity(page.changes.len());
+        let mut wanted = Vec::new();
+        for c in page.changes {
+            let priority = c.kind == PRIORITY_CHANGED;
+            if priority {
+                if priority_user(&c.payload_json) != Some(user) {
+                    continue;
+                }
+                wanted.push(MessageId::from_uuid(c.entity_id));
+            }
+            changes.push(Change {
+                seq: c.seq,
+                event_id: c.event_id,
+                kind: c.kind,
+                entity_id: c.entity_id,
+                entity_revision: c.entity_revision,
+                fields: if priority {
+                    Vec::new()
+                } else {
+                    fields(&c.payload_json)?
+                },
+                classification: None,
+            });
+        }
+        let found = classifications_of(&mut auth.tx, user, &wanted).await?;
+        for c in &mut changes {
+            if c.kind == PRIORITY_CHANGED {
+                c.classification = found.get(&MessageId::from_uuid(c.entity_id)).cloned();
+            }
+        }
         Ok(ChangePage {
             changes,
             next_cursor: self.keyring().issue(organization, account, page.next_seq),

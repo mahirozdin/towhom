@@ -510,7 +510,7 @@ pub struct MessageFlags {
     pub draft: bool,
 }
 
-/// Metadata of one message: IDs, time, flags, size and locations. Never a body, snippet, subject or address (I-06).
+/// Metadata of one message: IDs, time, flags, size and locations, and the caller's classification once there is one. Never a body, snippet, subject or address (I-06).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MessageMeta {
     /// `message_id`
@@ -527,6 +527,31 @@ pub struct MessageMeta {
     pub revision: i64,
     /// `folder_ids`
     pub folder_ids: Vec<String>,
+    /// `classification`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub classification: Option<MessageClassification>,
+}
+
+/// The caller's classification of one message after overrides, as sync delivers it (P10.10): labels and short codes only, never text (I-06). Per caller: another member never receives it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MessageClassification {
+    /// `decision`
+    pub decision: ImportanceDecision,
+    /// At most 16 reason codes; none when not_important.
+    pub reasons: Vec<String>,
+    /// `provenance`
+    pub provenance: Provenance,
+    /// The model's calibrated important probability; absent while pending or uncalibrated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub score: Option<f64>,
+    /// Model that classified the message; absent while no model has decided it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_version: Option<String>,
+    /// Message revision the decision belongs to.
+    pub message_revision: i64,
+    /// The caller's current Screener choice for the message's From sender; none = no choice (a cleared one).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screener: Option<MessageClassificationScreener>,
 }
 
 /// `Snapshot` object.
@@ -592,7 +617,7 @@ pub struct Change {
     pub seq: i64,
     /// Stable event ID; clients ignore duplicates.
     pub event_id: String,
-    /// Kind code, e.g. message.created, message.flags, folder.deleted.
+    /// Kind code, e.g. message.created, message.flags, folder.deleted, priority.updated (the caller's classification of the message `entity_id` moved; it carries `classification`). Clients ignore unknown kinds.
     pub kind: String,
     /// `entity_id`
     pub entity_id: String,
@@ -600,6 +625,9 @@ pub struct Change {
     pub entity_revision: i64,
     /// `fields`
     pub fields: Vec<ChangeField>,
+    /// `classification`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub classification: Option<MessageClassification>,
 }
 
 /// The user's offline-scope choice for one account.
@@ -1441,6 +1469,31 @@ impl HealthStatus {
     pub const fn as_str(self) -> &'static str {
         match self {
             HealthStatus::Ok => "ok",
+        }
+    }
+}
+
+/// The caller's current Screener choice for the message's From sender; none = no choice (a cleared one).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum MessageClassificationScreener {
+    /// `allow`
+    #[serde(rename = "allow")]
+    Allow,
+    /// `deny`
+    #[serde(rename = "deny")]
+    Deny,
+    /// `none`
+    #[serde(rename = "none")]
+    None,
+}
+
+impl MessageClassificationScreener {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            MessageClassificationScreener::Allow => "allow",
+            MessageClassificationScreener::Deny => "deny",
+            MessageClassificationScreener::None => "none",
         }
     }
 }

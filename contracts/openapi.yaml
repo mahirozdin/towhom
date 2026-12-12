@@ -2184,8 +2184,8 @@ components:
     MessageMeta:
       type: object
       description: >-
-        Metadata of one message: IDs, time, flags, size and locations. Never a body, snippet, subject or
-        address (I-06).
+        Metadata of one message: IDs, time, flags, size and locations, and the caller's classification once
+        there is one. Never a body, snippet, subject or address (I-06).
       required: [message_id, thread_id, received_at, flags, size, revision, folder_ids]
       properties:
         message_id:
@@ -2213,6 +2213,43 @@ components:
           items:
             type: string
             format: uuid
+        classification:
+          $ref: '#/components/schemas/MessageClassification'
+    MessageClassification:
+      type: object
+      description: >-
+        The caller's classification of one message after overrides, as sync delivers it (P10.10): labels and
+        short codes only, never text (I-06). Per caller: another member never receives it.
+      required: [decision, reasons, provenance, message_revision]
+      properties:
+        decision:
+          $ref: '#/components/schemas/ImportanceDecision'
+        reasons:
+          type: array
+          description: At most 16 reason codes; none when not_important.
+          items:
+            type: string
+        provenance:
+          $ref: '#/components/schemas/Provenance'
+        score:
+          type: number
+          format: float
+          minimum: 0
+          maximum: 1
+          description: The model's calibrated important probability; absent while pending or uncalibrated.
+        model_version:
+          type: string
+          description: Model that classified the message; absent while no model has decided it.
+        message_revision:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Message revision the decision belongs to.
+        screener:
+          type: string
+          enum: [allow, deny, none]
+          description: >-
+            The caller's current Screener choice for the message's From sender; none = no choice (a cleared one).
     Snapshot:
       type: object
       required: [account, folders, messages, cursor]
@@ -2269,7 +2306,9 @@ components:
           description: Stable event ID; clients ignore duplicates.
         kind:
           type: string
-          description: Kind code, e.g. message.created, message.flags, folder.deleted.
+          description: >-
+            Kind code, e.g. message.created, message.flags, folder.deleted, priority.updated (the caller's
+            classification of the message `entity_id` moved; it carries `classification`). Clients ignore unknown kinds.
         entity_id:
           type: string
           format: uuid
@@ -2281,6 +2320,8 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/ChangeField'
+        classification:
+          $ref: '#/components/schemas/MessageClassification'
     BackfillPlanRequest:
       type: object
       description: The user's offline-scope choice for one account.

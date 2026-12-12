@@ -1,6 +1,6 @@
 # Sync and message operations
 
-> Last updated: 2026-12-12 — P8.14
+> Last updated: 2026-12-12 — P10.10
 > Source: blueprint §8.1–§8.6 · Owner of: the two sync planes, initial and delta sync, jobs/idempotency, offline commands and conflicts, sending/scheduled send/snooze, local cache/search/threading/attachments
 
 Related decisions: [ADR-0006 canonical IDs, threading, draft and sync protocol](../adr/0006-canonical-ids-threading-sync-protocol.md) ·
@@ -161,6 +161,15 @@ Implementation (P5.11): sequence allocation, dedupe and pages are [Change feed](
 - **Change fields the client reads:** `thread_id` (id), `received_at_ms` (count), `size` (count), `seen`/`flagged`/`answered`/`draft` (flag), `folder_id` (id, repeatable) with `folder_count` (count) for the complete location set, `connection_state` (code). The sync worker that emits message changes (P7/P8) must use these keys.
 - **Hints:** one run per account at a time; hints during a run coalesce into one follow-up run. The live-channel frame client is not built yet: `SyncEngine.sync` (a `changed` hint) and `SyncEngine.reset` (`reset_required`) are its entry points.
 - **Tests:** `apps/client/tests/sync-engine.test.ts`, with property runs over random histories, page sizes, duplicated and re-delivered events, pruning, crash injection and incoming races.
+
+### Classification in sync (P10.10)
+
+The user's classification and Screener choices reach every device of that user through the same snapshot and change feed, never another member's (I-09).
+
+- **Feed event:** every write of a user's `priorities` row — the versioned classification commit and each row an override change re-applies — appends `priority.updated` to the message's account feed in the same tenant transaction ([`decision_engine::announce_priority`](../../backend/crates/decision-engine/src/announce.rs)). The stored change is content-free: entity = message, revision = the message revision, payload `user_id` only (no decision, code or text, I-06).
+- **Per caller:** `/changes` leaves another member's `priority.updated` out of the caller's page (the cursor still moves past it) and answers the caller's own with `classification`, read when the page is served: decision, reason codes, provenance, score, the shared row's `model_version`, `message_revision` and the caller's current Screener choice for the From sender (`allow` / `deny` / `none`). Snapshot messages carry the same `classification` once the caller has a priority row ([`service::sync`](../../backend/crates/service/src/sync.rs)). The kind is not a `message.*` kind, so an older client ignores it.
+- **Client:** `syncApply.ts` stores the result like `applyClassifications` (an older message revision never replaces a newer result; a result it cannot validate as codes, or of an unknown message, is skipped without failing the page) and records the Screener state for the sender like `recordScreenerChoice` (`none` clears). The state is kept on the local result (`classifications.screener`, store v10), so a choice whose sender is not known yet applies when the envelope arrives. A choice recorded locally can be cleared by an older envelope-time state until the backend's own `priority.updated` for that message arrives (it always follows the override). View state only: nothing is queued at the provider (I-07).
+- **Tests:** `backend/crates/service/tests/classification_sync.rs` (per-caller delivery, another member left out, Screener allow/deny/none, content-free stored change), `apps/client/tests/classification-sync.test.ts` (snapshot and change pages into Important, review and Screener views; late sender; stale, invalid and unknown results).
 
 ### Reconciliation
 

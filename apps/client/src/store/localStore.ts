@@ -23,8 +23,8 @@ import {
 } from './search';
 import { asBytes, run, transaction, type SqlDb, type SqlValue } from './sql';
 import {
-  applyChangePageTx, applySnapshotPageTx, markResync, readSyncState, rekeyStaleTx, writeAccount, writeFolder, writeMessage,
-  type ChangePageResult, type SnapshotPageResult, type SyncState,
+  applyChangePageTx, applySnapshotPageTx, applySyncedScreenerTx, markResync, readSyncState, rekeyStaleTx, senderKeysOf,
+  setScreenerTx, storeClassificationTx, writeAccount, writeFolder, writeMessage, type ChangePageResult, type SnapshotPageResult, type SyncState,
 } from './syncApply';
 import {
   CANCELLABLE_STATES, ROLLED_BACK_STATES, cancelActionTx, claimNextTx, compensationFor, dismissActionTx, enqueueActionTx,
@@ -327,6 +327,8 @@ export class LocalStore {
         parts.forEach(([role, blob]) => run(this.db, 'INSERT INTO participants (message, role, address) VALUES (?, ?, ?)', [id, role, blob]));
         this.writeFts(id, fts);
         this.writeDerived(id, derived);
+        // P10.10: a Screener choice that arrived with the classification before the sender was known applies now.
+        applySyncedScreenerTx(this.db, id, new Date().toISOString());
         pruneCorrespondents(this.db);
       });
     });
@@ -727,17 +729,10 @@ export class LocalStore {
       if (choice !== null && !isScreenerChoice(choice)) throw new ScreenerError('choice');
       const id = this.db.selectValue('SELECT id FROM messages WHERE message_id = ?', [messageId]);
       if (id === undefined || id === null) throw new ScreenerError('unknown message');
-      const keys = this.db.selectArrays(`SELECT k.addr_key FROM message_correspondents mc JOIN correspondents k ON k.id = mc.correspondent
-        WHERE mc.message = ? AND mc.role = 'from'`, [Number(id)]).map(([k]) => String(k));
+      const keys = senderKeysOf(this.db, Number(id));
       if (keys.length === 0) throw new ScreenerError('message has no known sender');
       return transaction(this.db, () => {
-        for (const k of keys) {
-          if (choice === null) run(this.db, 'DELETE FROM screener_senders WHERE addr_key = ?', [k]);
-          else {
-            run(this.db, `INSERT INTO screener_senders (addr_key, choice, decided_at) VALUES (?, ?, ?)
-              ON CONFLICT (addr_key) DO UPDATE SET choice = excluded.choice, decided_at = excluded.decided_at`, [k, choice, now]);
-          }
-        }
+        setScreenerTx(this.db, keys, choice, now);
         return keys.length;
       });
     });
@@ -756,14 +751,7 @@ export class LocalStore {
         for (const c of clean) {
           const row = this.db.selectArrays('SELECT id, account_id FROM messages WHERE message_id = ?', [c.messageId])[0];
           if (!row || String(row[1]) !== accountId) continue;
-          const id = Number(row[0]);
-          const prev = this.db.selectValue('SELECT revision FROM classifications WHERE message = ?', [id]);
-          if (prev !== undefined && prev !== null && Number(prev) > c.revision) continue;
-          run(this.db, `INSERT INTO classifications (message, decision, score, model_version, revision, reasons) VALUES (?, ?, ?, ?, ?, ?)
-            ON CONFLICT (message) DO UPDATE SET decision = excluded.decision, score = excluded.score,
-              model_version = excluded.model_version, revision = excluded.revision, reasons = excluded.reasons`,
-          [id, c.decision, c.score ?? -1, c.modelVersion, c.revision, JSON.stringify(c.reasons)]);
-          stored++;
+          if (storeClassificationTx(this.db, Number(row[0]), c)) stored++;
         }
         return stored;
       });

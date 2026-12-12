@@ -38,7 +38,11 @@
 //! P10.04 adds custom box scoring ([`BoxTask`], pipeline step F): a box's labels as custom model labels, the box
 //! score (any label at its `min_score`), and the versioned semantic score cache ([`commit_box_score`],
 //! [`cached_score`], [`rekey_box_scores`]) keyed by `box_id + box_version + model_version + message_revision`.
+//!
+//! P10.10 announces every moved priority row on the account's change feed ([`announce_priority`], kind
+//! [`PRIORITY_CHANGED`]) so the client's sync delivers the user's classification and Screener choices.
 
+mod announce;
 mod artifact;
 mod boxes;
 mod calibration;
@@ -53,6 +57,7 @@ mod serving;
 mod state;
 mod tasks;
 
+pub use announce::{PRIORITY_CHANGED, PRIORITY_USER_KEY, announce_priority};
 pub use artifact::{
     ArtifactError, ArtifactLicense, ArtifactSource, ArtifactStatus, FileRole, MANIFEST_FILE,
     MANIFEST_SCHEMA, ModelArtifact, ModelManifest, PERMISSIVE_LICENSES, PinnedFile,

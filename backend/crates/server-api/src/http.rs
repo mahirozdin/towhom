@@ -343,6 +343,25 @@ async fn me(
     run.await.map(Json).map_err(|e| fail(&rid, e))
 }
 
+/// The caller's classification of a message as sync delivers it (P10.10).
+fn classification(
+    c: service::sync::Classification,
+) -> Result<wire::MessageClassification, ServiceError> {
+    Ok(wire::MessageClassification {
+        decision: wire_enum(&c.decision)?,
+        reasons: c.reasons,
+        provenance: wire_enum(&c.provenance)?,
+        score: c.score.map(f64::from),
+        model_version: c.model_version,
+        message_revision: c.message_revision,
+        screener: Some(match c.screener {
+            service::sync::ScreenerState::Allow => wire::MessageClassificationScreener::Allow,
+            service::sync::ScreenerState::Deny => wire::MessageClassificationScreener::Deny,
+            service::sync::ScreenerState::None => wire::MessageClassificationScreener::None,
+        }),
+    })
+}
+
 #[derive(Deserialize)]
 struct SnapshotQuery {
     page_token: Option<String>,
@@ -382,21 +401,24 @@ async fn snapshot(
             messages: s
                 .messages
                 .into_iter()
-                .map(|m| wire::MessageMeta {
-                    message_id: m.message.to_string(),
-                    thread_id: m.thread.to_string(),
-                    received_at: m.received_at,
-                    flags: wire::MessageFlags {
-                        seen: m.flags.seen,
-                        flagged: m.flags.flagged,
-                        answered: m.flags.answered,
-                        draft: m.flags.draft,
-                    },
-                    size: m.size,
-                    revision: m.revision,
-                    folder_ids: m.folders.iter().map(ToString::to_string).collect(),
+                .map(|m| {
+                    Ok(wire::MessageMeta {
+                        message_id: m.message.to_string(),
+                        thread_id: m.thread.to_string(),
+                        received_at: m.received_at,
+                        flags: wire::MessageFlags {
+                            seen: m.flags.seen,
+                            flagged: m.flags.flagged,
+                            answered: m.flags.answered,
+                            draft: m.flags.draft,
+                        },
+                        size: m.size,
+                        revision: m.revision,
+                        folder_ids: m.folders.iter().map(ToString::to_string).collect(),
+                        classification: m.classification.map(classification).transpose()?,
+                    })
                 })
-                .collect(),
+                .collect::<Result<_, ServiceError>>()?,
             cursor: s.cursor,
             next_page_token: s.next_page_token,
         })
@@ -431,28 +453,31 @@ async fn changes(
             changes: page
                 .changes
                 .into_iter()
-                .map(|ch| wire::Change {
-                    seq: ch.seq,
-                    event_id: ch.event_id.to_string(),
-                    kind: ch.kind,
-                    entity_id: ch.entity_id.to_string(),
-                    entity_revision: ch.entity_revision,
-                    fields: ch
-                        .fields
-                        .into_iter()
-                        .map(|f| wire::ChangeField {
-                            key: f.key,
-                            r#type: match f.value_type {
-                                service::sync::ValueType::Id => wire::ChangeValueType::Id,
-                                service::sync::ValueType::Count => wire::ChangeValueType::Count,
-                                service::sync::ValueType::Flag => wire::ChangeValueType::Flag,
-                                service::sync::ValueType::Code => wire::ChangeValueType::Code,
-                            },
-                            value: f.value,
-                        })
-                        .collect(),
+                .map(|ch| {
+                    Ok(wire::Change {
+                        seq: ch.seq,
+                        event_id: ch.event_id.to_string(),
+                        kind: ch.kind,
+                        entity_id: ch.entity_id.to_string(),
+                        entity_revision: ch.entity_revision,
+                        fields: ch
+                            .fields
+                            .into_iter()
+                            .map(|f| wire::ChangeField {
+                                key: f.key,
+                                r#type: match f.value_type {
+                                    service::sync::ValueType::Id => wire::ChangeValueType::Id,
+                                    service::sync::ValueType::Count => wire::ChangeValueType::Count,
+                                    service::sync::ValueType::Flag => wire::ChangeValueType::Flag,
+                                    service::sync::ValueType::Code => wire::ChangeValueType::Code,
+                                },
+                                value: f.value,
+                            })
+                            .collect(),
+                        classification: ch.classification.map(classification).transpose()?,
+                    })
                 })
-                .collect(),
+                .collect::<Result<_, ServiceError>>()?,
             next_cursor: page.next_cursor,
             has_more: page.has_more,
         })

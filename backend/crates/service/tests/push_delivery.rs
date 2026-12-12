@@ -494,14 +494,31 @@ async fn push_reaches_devices_while_all_clients_are_off() {
         3
     );
 
-    // The client comes back: reconnect with the old cursor, the delta gives exactly the change made while off.
+    // The client comes back: reconnect with the old cursor, the delta gives exactly the change made while off, and
+    // (P10.10) the owner's own classification of it; the other members' priority changes are left out.
     let page = s
         .changes(&owner, acct, &cursor, None)
         .await
         .expect("changes");
-    assert_eq!(page.changes.len(), 1);
-    assert_eq!(page.changes[0].seq, seq);
-    assert_eq!(page.changes[0].entity_id.to_string(), new_mail);
+    let mail: Vec<_> = page
+        .changes
+        .iter()
+        .filter(|c| c.kind != "priority.updated")
+        .collect();
+    assert_eq!(mail.len(), 1);
+    assert_eq!(mail[0].seq, seq);
+    assert_eq!(mail[0].entity_id.to_string(), new_mail);
+    let mine: Vec<_> = page
+        .changes
+        .iter()
+        .filter(|c| c.kind == "priority.updated")
+        .collect();
+    assert_eq!(mine.len(), 1, "the owner's own priority change only");
+    assert_eq!(mine[0].entity_id.to_string(), new_mail);
+    assert_eq!(
+        mine[0].classification.as_ref().map(|k| k.decision.as_str()),
+        Some("important")
+    );
     let decision: String = sqlx::query_scalar(
         "SELECT decision FROM priorities WHERE user_id = $1::uuid AND message_id = $2::uuid",
     )

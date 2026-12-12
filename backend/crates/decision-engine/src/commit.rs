@@ -15,12 +15,16 @@
 //!
 //! P10.01: the user's overrides are applied last ([`crate::apply_overrides`]): `priorities` keeps the model's decision
 //! and reason codes beside the shown ones and the `provenance`, so an override survives every later commit.
+//!
+//! P10.10: a committed priority row appends a content-free `priority.updated` change to the account's feed in the
+//! same transaction ([`crate::announce_priority`]).
 
 use std::fmt;
 
 use domain::id::{MailboxAccountId, MessageId, OrganizationId, UserId};
 use sqlx::postgres::PgConnection;
 
+use crate::announce::announce_priority;
 use crate::calibration::{CalibratedResult, ClassificationStatus, Decision};
 use crate::overrides::{apply_overrides, overrides_for_message};
 
@@ -268,5 +272,15 @@ pub async fn commit_classification(
     if decided.is_none() {
         return Ok(CommitOutcome::Discarded(Stale::Superseded));
     }
+    // P10.10: the client learns of the moved row through the account's change feed (same transaction).
+    announce_priority(
+        conn,
+        target.organization,
+        target.mailbox_account,
+        target.message,
+        target.user,
+        revision,
+    )
+    .await?;
     Ok(CommitOutcome::Committed)
 }

@@ -143,7 +143,7 @@ export interface MessageFlags {
   draft: boolean;
 }
 
-/** Metadata of one message: IDs, time, flags, size and locations. Never a body, snippet, subject or address (I-06). */
+/** Metadata of one message: IDs, time, flags, size and locations, and the caller's classification once there is one. Never a body, snippet, subject or address (I-06). */
 export interface MessageMeta {
   message_id: string;
   thread_id: string;
@@ -153,6 +153,23 @@ export interface MessageMeta {
   size: number;
   revision: number;
   folder_ids: string[];
+  classification?: MessageClassification;
+}
+
+/** The caller's classification of one message after overrides, as sync delivers it (P10.10): labels and short codes only, never text (I-06). Per caller: another member never receives it. */
+export interface MessageClassification {
+  decision: ImportanceDecision;
+  /** At most 16 reason codes; none when not_important. */
+  reasons: string[];
+  provenance: Provenance;
+  /** The model's calibrated important probability; absent while pending or uncalibrated. */
+  score?: number;
+  /** Model that classified the message; absent while no model has decided it. */
+  model_version?: string;
+  /** Message revision the decision belongs to. */
+  message_revision: number;
+  /** The caller's current Screener choice for the message's From sender; none = no choice (a cleared one). */
+  screener?: 'allow' | 'deny' | 'none';
 }
 
 export interface Snapshot {
@@ -182,11 +199,12 @@ export interface Change {
   seq: number;
   /** Stable event ID; clients ignore duplicates. */
   event_id: string;
-  /** Kind code, e.g. message.created, message.flags, folder.deleted. */
+  /** Kind code, e.g. message.created, message.flags, folder.deleted, priority.updated (the caller's classification of the message `entity_id` moved; it carries `classification`). Clients ignore unknown kinds. */
   kind: string;
   entity_id: string;
   entity_revision: number;
   fields: ChangeField[];
+  classification?: MessageClassification;
 }
 
 /** The user's offline-scope choice for one account. */

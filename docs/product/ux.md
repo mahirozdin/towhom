@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-12 — P10.05
+> Last updated: 2026-12-12 — P10.10
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -65,7 +65,8 @@ of every active mailbox (all but `disabled`) found in a provider inbox, newest f
 account filter narrows to one mailbox; "Needs review" holds `needs_review`, `pending` and not-yet-classified inbox mail,
 each marked; the Important tab counts unread Important mail and the review tab its size; every row has "Why important?"
 (reason codes in plain EN/TR words, unknown codes as "another signal", always with the caveat that they are signals,
-not certainties). Results reach the client store through the sync contract of TODO P10.10.
+not certainties). Results reach the client store through sync (P10.10: snapshot messages and `priority.updated`
+changes carry the user's classification; [classification in sync](../architecture/sync.md#classification-in-sync-p1010)).
 
 **UX-07 in code (P10.05):** `apps/client/src/features/boxes/SmartBoxes.tsx` over `/v1/smart-boxes`
 (`apps/client/src/sync/smartBoxes.ts`): create from a name and one sentence, preview on existing mail with coverage
@@ -84,7 +85,7 @@ allowed. Allow / Deny on a row sends the override `screener_allow` / `screener_d
 (`POST /v1/classifications/{message_id}/override`, `apps/client/src/sync/screener.ts`) and the local store records
 the backend's answer by the sender's keyed address hash; a failed request says so and changes nothing. Switching it off
 shows everything again and keeps the choices. Nothing is deleted, moved or queued at the provider (I-07). Choices made
-on another device reach this one with the classification sync (P10.10).
+on another device reach this one with the classification sync (P10.10), also when the sender becomes known later.
 
 **UX-02 and the layouts in code (P11.02):** `apps/client/src/features/mail/MailWorkspace.tsx` with the sidebar
 `MailboxTree.tsx` ([client](../architecture/client.md#client-rules)). The tree keeps **Views** (Important, Needs review,

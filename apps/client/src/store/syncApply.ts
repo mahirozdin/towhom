@@ -12,7 +12,20 @@
 // from the change alone (a message it has never seen without full metadata, a folder it does not know, a malformed
 // location set) marks the account for a scoped resync (snapshot) instead of guessing. Unknown kinds are ignored
 // (kind codes are additive).
-import type { AccountSummary, Change, ChangePage, ConnectionState, FolderMeta, MessageMeta, Snapshot } from '../generated/api';
+//
+// Classification (P10.10, docs/architecture/sync.md#classification-in-sync): a snapshot message and a
+// `priority.updated` change carry the user's classification of the message (decision, reason codes, provenance,
+// score, model, message revision) and the user's current Screener choice for its From sender. The result is stored
+// like `applyClassifications` (an older message revision never replaces a newer result); the Screener choice is
+// recorded for the sender like `recordScreenerChoice` (none clears it) and kept on the result, so it also applies
+// once the sender becomes known here (`applySyncedScreenerTx`, when the envelope arrives). A result the client cannot
+// validate is skipped, never applied; a `priority.updated` change of an unknown message is ignored. View state only:
+// nothing is moved, deleted or flagged at the provider (I-07).
+import type {
+  AccountSummary, Change, ChangePage, ConnectionState, FolderMeta, MessageClassification, MessageMeta, Snapshot,
+} from '../generated/api';
+import { checkClassification, ClassificationError, type ClassificationInput } from './importance';
+import { isScreenerChoice, type ScreenerChoice } from './screener';
 import { KEY_MAX_SECOND, KEY_SLOTS } from './search';
 import { run, type SqlDb, type SqlValue } from './sql';
 
@@ -201,6 +214,85 @@ function deleteMessageRow(db: SqlDb, id: number): void {
   run(db, 'DELETE FROM messages WHERE id = ?', [id]);
 }
 
+/** Change kind of a moved classification (the backend's `decision_engine::PRIORITY_CHANGED`). */
+export const PRIORITY_CHANGED = 'priority.updated';
+/** Model version stored for a synced result no model has decided yet (an override before the first classification). */
+export const NO_MODEL = 'none';
+
+/** The Screener state sync delivers: a choice, or none (no choice / cleared). */
+export type SyncedScreener = ScreenerChoice | 'none';
+
+/** Keyed address hashes of the From sender of message row `id` (empty while its envelope is not known). */
+export function senderKeysOf(db: SqlDb, id: number): string[] {
+  return db.selectArrays(`SELECT k.addr_key FROM message_correspondents mc JOIN correspondents k ON k.id = mc.correspondent
+    WHERE mc.message = ? AND mc.role = 'from'`, [id]).map(([k]) => String(k));
+}
+
+/** Records (or with null clears) the Screener choice of each sender key. */
+export function setScreenerTx(db: SqlDb, keys: readonly string[], choice: ScreenerChoice | null, now: string): void {
+  for (const k of keys) {
+    if (choice === null) run(db, 'DELETE FROM screener_senders WHERE addr_key = ?', [k]);
+    else {
+      run(db, `INSERT INTO screener_senders (addr_key, choice, decided_at) VALUES (?, ?, ?)
+        ON CONFLICT (addr_key) DO UPDATE SET choice = excluded.choice, decided_at = excluded.decided_at`, [k, choice, now]);
+    }
+  }
+}
+
+/**
+ * Stores one validated result for message row `id`. A result of an older message revision than the stored one is
+ * ignored. `screener` (from sync) is kept beside it; undefined keeps the stored one. Returns whether it was stored.
+ */
+export function storeClassificationTx(db: SqlDb, id: number, c: ClassificationInput, screener?: SyncedScreener): boolean {
+  const prev = db.selectValue('SELECT revision FROM classifications WHERE message = ?', [id]);
+  if (prev !== undefined && prev !== null && Number(prev) > c.revision) return false;
+  run(db, `INSERT INTO classifications (message, decision, score, model_version, revision, reasons, screener) VALUES (?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT (message) DO UPDATE SET decision = excluded.decision, score = excluded.score,
+      model_version = excluded.model_version, revision = excluded.revision, reasons = excluded.reasons,
+      screener = coalesce(excluded.screener, classifications.screener)`,
+  [id, c.decision, c.score ?? -1, c.modelVersion, c.revision, JSON.stringify(c.reasons), screener ?? null]);
+  return true;
+}
+
+/** Applies the synced Screener state kept on message row `id`'s result to its sender, when both are known. */
+export function applySyncedScreenerTx(db: SqlDb, id: number, now: string): void {
+  const state = db.selectValue('SELECT screener FROM classifications WHERE message = ?', [id]);
+  if (state !== 'none' && !isScreenerChoice(state)) return;
+  setScreenerTx(db, senderKeysOf(db, id), state === 'none' ? null : state, now);
+}
+
+function syncedScreener(v: unknown): SyncedScreener | undefined {
+  return v === 'none' || isScreenerChoice(v) ? v : undefined;
+}
+
+/**
+ * Applies the user's classification of one message of `accountId` as sync delivered it. Unknown messages and other
+ * accounts' messages are skipped; an invalid result is skipped (codes only, I-06). Returns whether it was stored.
+ */
+export function applyClassificationTx(db: SqlDb, accountId: string, messageId: string, k: MessageClassification, now: string): boolean {
+  const row = db.selectArrays('SELECT id, account_id FROM messages WHERE message_id = ?', [messageId])[0];
+  if (!row || String(row[1]) !== accountId) return false;
+  const id = Number(row[0]);
+  let input: ClassificationInput;
+  try {
+    input = checkClassification({
+      messageId, decision: k.decision, reasons: k.reasons, score: k.score ?? null,
+      modelVersion: k.model_version ?? NO_MODEL, revision: k.message_revision,
+    });
+  } catch (e) {
+    if (e instanceof ClassificationError) return false;
+    throw e;
+  }
+  const screener = syncedScreener(k.screener);
+  const stored = storeClassificationTx(db, id, input, screener);
+  // The Screener choice is the user's current one, whatever revision the result belongs to.
+  if (screener !== undefined) {
+    if (!stored) run(db, 'UPDATE classifications SET screener = ? WHERE message = ?', [screener, id]);
+    applySyncedScreenerTx(db, id, now);
+  }
+  return stored;
+}
+
 /**
  * Applies one snapshot page. `first` starts a new snapshot generation: the page's cursor becomes the watermark the
  * account continues from, the remembered event IDs are cleared and the folder set is replaced (folders come on the
@@ -230,7 +322,10 @@ export function applySnapshotPageTx(
     for (const [f, name] of folders) writeFolder(db, accountId, f, name, gen);
     run(db, 'UPDATE sync_cursors SET snapshot_token = ?, updated_at = ? WHERE account_id = ?', [token, updatedAt, accountId]);
   }
-  for (const m of page.messages) writeMessage(db, accountId, m, gen);
+  for (const m of page.messages) {
+    writeMessage(db, accountId, m, gen);
+    if (m.classification) applyClassificationTx(db, accountId, m.message_id, m.classification, updatedAt);
+  }
   if (token !== null) return { done: false };
   run(db, 'DELETE FROM fts_messages WHERE rowid IN (SELECT id FROM messages WHERE account_id = ? AND snapshot_gen < ?)', [accountId, gen]);
   run(db, 'DELETE FROM messages WHERE account_id = ? AND snapshot_gen < ?', [accountId, gen]);
@@ -327,7 +422,10 @@ function applyMessageChange(db: SqlDb, accountId: string, c: Change, f: Fields, 
   return 'applied';
 }
 
-function applyChange(db: SqlDb, accountId: string, c: Change, deletedLater: ReadonlySet<string>): Outcome {
+function applyChange(db: SqlDb, accountId: string, c: Change, deletedLater: ReadonlySet<string>, now: string): Outcome {
+  if (c.kind === PRIORITY_CHANGED) {
+    return c.classification && applyClassificationTx(db, accountId, c.entity_id, c.classification, now) ? 'applied' : 'ignored';
+  }
   const f = decodeFields(c);
   if (c.kind === 'message.deleted') {
     const cur = db.selectArrays('SELECT id, revision, account_id FROM messages WHERE message_id = ?', [c.entity_id])[0];
@@ -378,7 +476,7 @@ export function applyChangePageTx(db: SqlDb, accountId: string, page: ChangePage
     const dup = (lastSeq !== null && c.seq <= lastSeq)
       || db.selectValue('SELECT 1 FROM sync_events WHERE account_id = ? AND event_id = ?', [accountId, c.event_id]) !== undefined;
     if (dup) { skipped++; continue; }
-    const outcome = applyChange(db, accountId, c, deletedLater);
+    const outcome = applyChange(db, accountId, c, deletedLater, updatedAt);
     if (outcome === 'applied') applied++;
     else skipped++;
     if (outcome === 'resync') resync = true;

@@ -22,6 +22,8 @@ sha2 = { version = "0.11.3", default-features = false }
 # Versioned classification commit (P9.04): typed IDs and the conditional write inside a tenant transaction.
 domain = { path = "../domain" }
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "postgres"] }
+# Classification to the client (P10.10): a moved priority row appends a content-free change in the same transaction.
+storage = { path = "../storage" }
 
 [dev-dependencies]
 # Commit tests against PostgreSQL (throwaway container or TOWHOM_TEST_DATABASE_URL) through the app role.

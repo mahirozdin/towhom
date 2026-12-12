@@ -306,6 +306,15 @@ CREATE TABLE screener_senders (
   decided_at TEXT NOT NULL
 ) WITHOUT ROWID;`,
   },
+  {
+    version: 10,
+    name: 'synced Screener state per classification (P10.10)',
+    // The backend's classification of a message arrives through sync with the user's current Screener choice for its
+    // From sender (allow / deny / none). It is kept beside the result so a choice made on another device also applies
+    // once the sender becomes known here (the envelope arrives after the classification). NULL = not from sync.
+    sql: `
+ALTER TABLE classifications ADD COLUMN screener TEXT CHECK (screener IN ('allow', 'deny', 'none'));`,
+  },
 ];
 
 /** Every table of the client schema, in an order that deletes children before parents. */

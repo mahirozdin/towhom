@@ -1,6 +1,6 @@
 # Client architecture — one codebase, six surfaces
 
-> Last updated: 2026-12-12 — P10.08
+> Last updated: 2026-12-12 — P10.10
 > Source: blueprint §6.1–§6.6 · Owner of: ToWhom's single TypeScript/React client, its shells, surface matrix, client rules, local storage/offline, HTML mail rendering and notifications.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model (client SQLite schema)](data-model.md) · [threat model](../security/threat-model.md) · [performance budget](../benchmarks/performance-budget.md)
@@ -114,8 +114,9 @@ The mobile shell choice (Capacitor) and the local store on mobile web views rema
   (`src/store/importance.ts`: `listAccounts`, `listInbox`, `inboxCounts`; `MessagePager` takes `{ inbox }`): active
   mailboxes only, provider-inbox locations only (optimistic moves included), keyset-paged across mailboxes.
   `applyClassifications` stores the backend model's results (decision + reason codes, validated as codes; an older
-  revision never replaces a newer one); the sync delivery of those results is TODO P10.10. No inference on the
-  client (I-02); nothing here writes provider state (I-07).
+  revision never replaces a newer one); sync delivers those results and the user's Screener choices with every
+  snapshot and `priority.updated` change ([classification in sync](sync.md#classification-in-sync-p1010), P10.10).
+  No inference on the client (I-02); nothing here writes provider state (I-07).
 - **Folders and layouts (P11.02, UX-02):** `src/features/mail/MailWorkspace.tsx` (sidebar + list + reader in one
   tree; `layout.ts` picks three/two/one panes from the width at 1024/640 px and follows window resizes),
   `MailboxTree.tsx` (Views vs per-mailbox provider folders, `buildMailboxTree`), `src/design/layout.ts`

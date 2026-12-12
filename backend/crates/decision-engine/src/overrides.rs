@@ -15,7 +15,8 @@
 //!   model's codes; not-important carries none (as from the model). Codes only, never text (I-06).
 //! * **Immediate.** [`change_override`] applies a change to every priority row it touches in the same tenant
 //!   transaction, for this user only. It never touches provider folders, labels or flags (I-07): it writes
-//!   `user_overrides` and `priorities` and nothing else.
+//!   `user_overrides` and `priorities` and nothing else; P10.10 announces each moved row on its account's change
+//!   feed (`priority.updated`, content-free) so the user's other devices follow.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -25,6 +26,7 @@ use serde_json::{Value, json};
 use sqlx::Row;
 use sqlx::postgres::PgConnection;
 
+use crate::announce::announce_priority;
 use crate::calibration::{Decision, UserCorrections};
 use crate::tasks::TaskRegistry;
 
@@ -741,6 +743,26 @@ pub async fn change_override(
         };
         if let Some(r) = reapply(conn, target.user, id).await? {
             reapplied += 1;
+            // P10.10: every moved row reaches the user's other devices through its account's change feed.
+            let live = sqlx::query(
+                "SELECT mailbox_account_id::text, revision FROM messages WHERE id = $1::uuid AND deleted_at IS NULL",
+            )
+            .bind(m)
+            .fetch_optional(&mut *conn)
+            .await?;
+            if let Some(row) = live
+                && let Ok(account) = row.get::<String, _>(0).parse::<MailboxAccountId>()
+            {
+                announce_priority(
+                    conn,
+                    target.organization,
+                    account,
+                    id,
+                    target.user,
+                    row.get::<i64, _>(1),
+                )
+                .await?;
+            }
             if *m == message {
                 named = Some(r);
             }

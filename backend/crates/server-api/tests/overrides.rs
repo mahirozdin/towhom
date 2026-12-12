@@ -124,7 +124,10 @@ async fn provider_side(f: &ApiFixture) -> (i64, i64, i64, i64) {
             .await,
         f.count("SELECT count(*) FROM message_locations").await,
         f.count("SELECT count(*) FROM jobs").await,
-        f.count("SELECT count(*) FROM change_log").await,
+        // P10.10: an override announces the moved priority rows to the user's devices (`priority.updated`); that is
+        // the backend → client feed, not provider state. Every other change kind still counts.
+        f.count("SELECT count(*) FROM change_log WHERE kind <> 'priority.updated'")
+            .await,
     )
 }
 
