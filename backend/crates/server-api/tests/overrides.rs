@@ -1,0 +1,327 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! P10.01 acceptance: the classification override endpoint (`POST /v1/classifications/{message_id}/override`) over
+//! the shared service layer, against PostgreSQL.
+//!
+//! Expected behaviour comes from blueprint §4.3 / §10.5, docs/product/smart-boxes.md ("User overrides are final …
+//! the newest explicit override wins … corrections apply immediately and only to that user"), ADR-0019 (I-07) and
+//! contracts/openapi.yaml — not from the implementation:
+//!
+//! * VIP on one message makes every message of that sender Important for the caller at once, with `vip_sender` and
+//!   `provenance: user_override`; another member keeps the model's decision;
+//! * a read-only grantee may set their own overrides (view state, not a mailbox change);
+//! * clearing restores the model's decision; a category correction is answered back;
+//! * malformed requests (correction without importance, value on a sender kind, sender kind for a message without
+//!   a sender, no Idempotency-Key) are 400; an ungranted member, another tenant, a deleted or foreign message 404;
+//! * nothing reaches the provider (I-07): no action job, no change-feed entry, flags and folders unchanged.
+//!
+//! Needs PostgreSQL: `TOWHOM_TEST_DATABASE_URL`, else a throwaway `postgres:18.6` container through Docker.
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::Request;
+use http_body_util::BodyExt;
+use server_api::generated as wire;
+use server_api::http::{InstanceConfig, router};
+use service::harness::*;
+
+const ENVELOPE: &str = "decode('01' || repeat('00', 60), 'hex')";
+
+struct Reply {
+    status: u16,
+    body: Vec<u8>,
+}
+
+impl Reply {
+    fn code(&self) -> String {
+        serde_json::from_slice::<serde_json::Value>(&self.body).unwrap_or_default()["error"]["code"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned()
+    }
+
+    fn priority(&self) -> wire::MessagePriority {
+        assert_eq!(self.status, 200, "{}", String::from_utf8_lossy(&self.body));
+        serde_json::from_slice(&self.body).expect("priority")
+    }
+}
+
+async fn call(app: &Router, req: wire::Request, user: &str) -> Reply {
+    let mut b = Request::builder().method(req.method).uri(&req.path);
+    for (k, v) in &req.headers {
+        b = b.header(*k, v);
+    }
+    b = b.header("authorization", format!("Bearer {}", token(user)));
+    let body = match req.body {
+        Some(json) => {
+            b = b.header("content-type", "application/json");
+            Body::from(json)
+        }
+        None => Body::empty(),
+    };
+    let res = tower::ServiceExt::oneshot(app.clone(), b.body(body).expect("request"))
+        .await
+        .expect("infallible");
+    let status = res.status().as_u16();
+    let body = res
+        .into_body()
+        .collect()
+        .await
+        .expect("body")
+        .to_bytes()
+        .to_vec();
+    Reply { status, body }
+}
+
+fn body(kind: wire::OverrideKind) -> wire::OverrideRequest {
+    wire::OverrideRequest {
+        kind,
+        clear: None,
+        importance: None,
+        categories: None,
+    }
+}
+
+async fn post(
+    app: &Router,
+    user: &str,
+    org: &str,
+    message: &str,
+    b: &wire::OverrideRequest,
+) -> Reply {
+    call(
+        app,
+        wire::change_classification_override_request(message, "k-1", None, Some(org), b),
+        user,
+    )
+    .await
+}
+
+async fn decision(f: &ApiFixture, user: &str, message: &str) -> (String, String) {
+    for dec in ["important", "not_important", "needs_review", "pending"] {
+        for prov in ["model", "user_override"] {
+            let n = f
+                .count(&format!(
+                    "SELECT count(*) FROM priorities WHERE user_id = '{user}' AND message_id = '{message}'
+                        AND decision = '{dec}' AND provenance = '{prov}'"
+                ))
+                .await;
+            if n == 1 {
+                return d(dec, prov);
+            }
+        }
+    }
+    panic!("no priority row for {user} {message}");
+}
+
+fn d(decision: &str, provenance: &str) -> (String, String) {
+    (decision.to_owned(), provenance.to_owned())
+}
+
+/// Provider-visible state and provider-bound work: flags, folder locations, action jobs, change-feed entries.
+async fn provider_side(f: &ApiFixture) -> (i64, i64, i64, i64) {
+    (
+        f.count("SELECT coalesce(sum(flags), 0)::bigint FROM messages")
+            .await,
+        f.count("SELECT count(*) FROM message_locations").await,
+        f.count("SELECT count(*) FROM jobs").await,
+        f.count("SELECT count(*) FROM change_log").await,
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn overrides_over_http() {
+    let f = ApiFixture::start().await.expect("fixture");
+    // MSG_A[0] and MSG_A[1] come from one sender; MSG_A[2] has none. The model decided "needs review" for the
+    // owner on both and for the reader on MSG_A[1].
+    let mut sql = String::from(
+        "INSERT INTO participants (id, organization_id, mailbox_account_id, message_id, role, position, address_enc,
+                                   keyed_lookup_hash, lookup_key_version) VALUES ",
+    );
+    sql += &[MSG_A[0], MSG_A[1]]
+        .iter()
+        .map(|m| {
+            format!(
+                "(uuidv7(), '{ORG_A}', '{ACCT_A}', '{m}', 'from', 0, {ENVELOPE}, decode(repeat('5a', 32), 'hex'), 1)"
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    sql += ";\nINSERT INTO priorities (id, organization_id, user_id, mailbox_account_id, message_id, decision,
+                                       reason_codes, model_decision, model_reason_codes, message_revision) VALUES ";
+    sql += &[
+        (U_OWNER_A, MSG_A[0]),
+        (U_OWNER_A, MSG_A[1]),
+        (U_READER_A, MSG_A[1]),
+    ]
+    .iter()
+    .map(|(u, m)| {
+        format!(
+            "(uuidv7(), '{ORG_A}', '{u}', '{ACCT_A}', '{m}', 'needs_review', '{{deadline}}', 'needs_review',
+              '{{deadline}}', 1)"
+        )
+    })
+    .collect::<Vec<_>>()
+    .join(", ");
+    f.exec(&sql).await;
+    let before = provider_side(&f).await;
+    let app = router(f.service.clone(), InstanceConfig::default());
+
+    // VIP: the named message and the sender's other message are Important for the owner at once.
+    let p = post(
+        &app,
+        U_OWNER_A,
+        ORG_A,
+        MSG_A[0],
+        &body(wire::OverrideKind::Vip),
+    )
+    .await
+    .priority();
+    assert_eq!(p.message_id, MSG_A[0]);
+    assert_eq!(p.decision, wire::ImportanceDecision::Important);
+    assert_eq!(p.reasons, vec!["vip_sender", "deadline"]);
+    assert_eq!(p.provenance, wire::Provenance::UserOverride);
+    assert_eq!(
+        decision(&f, U_OWNER_A, MSG_A[1]).await,
+        d("important", "user_override")
+    );
+    // The reader's view is theirs: untouched by the owner's choice.
+    assert_eq!(
+        decision(&f, U_READER_A, MSG_A[1]).await,
+        d("needs_review", "model")
+    );
+
+    // A read-only grantee sets their own choice; the owner's stays.
+    let p = post(
+        &app,
+        U_READER_A,
+        ORG_A,
+        MSG_A[1],
+        &body(wire::OverrideKind::NeverImportant),
+    )
+    .await
+    .priority();
+    assert_eq!(
+        (p.decision, p.reasons.len()),
+        (wire::ImportanceDecision::NotImportant, 0)
+    );
+    assert_eq!(
+        decision(&f, U_OWNER_A, MSG_A[1]).await,
+        d("important", "user_override")
+    );
+
+    // Clearing the VIP restores the model's decision for both of the owner's messages.
+    let p = post(
+        &app,
+        U_OWNER_A,
+        ORG_A,
+        MSG_A[1],
+        &wire::OverrideRequest {
+            clear: Some(true),
+            ..body(wire::OverrideKind::Vip)
+        },
+    )
+    .await
+    .priority();
+    assert_eq!(
+        (p.decision, p.provenance, p.reasons),
+        (
+            wire::ImportanceDecision::NeedsReview,
+            wire::Provenance::Model,
+            vec!["deadline".to_owned()]
+        )
+    );
+    assert_eq!(
+        decision(&f, U_OWNER_A, MSG_A[0]).await,
+        d("needs_review", "model")
+    );
+
+    // A message the model has not decided yet: a correction shows at once; a category correction is answered back.
+    let p = post(
+        &app,
+        U_OWNER_A,
+        ORG_A,
+        MSG_A[2],
+        &wire::OverrideRequest {
+            importance: Some(wire::OverrideRequestImportance::Important),
+            ..body(wire::OverrideKind::MessageCorrection)
+        },
+    )
+    .await
+    .priority();
+    assert_eq!(
+        (p.decision, p.provenance, p.score),
+        (
+            wire::ImportanceDecision::Important,
+            wire::Provenance::UserOverride,
+            None
+        )
+    );
+    let p = post(
+        &app,
+        U_OWNER_A,
+        ORG_A,
+        MSG_A[2],
+        &wire::OverrideRequest {
+            categories: Some(vec![wire::OverrideRequestCategoriesItem::Finance]),
+            ..body(wire::OverrideKind::CategoryCorrection)
+        },
+    )
+    .await
+    .priority();
+    assert_eq!(p.categories, Some(vec!["finance".to_owned()]));
+    assert_eq!(p.decision, wire::ImportanceDecision::Important);
+
+    // Bad requests.
+    for (msg, b) in [
+        (MSG_A[2], body(wire::OverrideKind::MessageCorrection)),
+        (
+            MSG_A[0],
+            wire::OverrideRequest {
+                importance: Some(wire::OverrideRequestImportance::Important),
+                ..body(wire::OverrideKind::Vip)
+            },
+        ),
+        (MSG_A[2], body(wire::OverrideKind::ScreenerAllow)),
+    ] {
+        let r = post(&app, U_OWNER_A, ORG_A, msg, &b).await;
+        assert_eq!((r.status, r.code().as_str()), (400, "bad_request"));
+    }
+    let mut no_key = wire::change_classification_override_request(
+        MSG_A[0],
+        "k",
+        None,
+        Some(ORG_A),
+        &body(wire::OverrideKind::Vip),
+    );
+    no_key
+        .headers
+        .retain(|(k, _)| *k != wire::headers::IDEMPOTENCY_KEY);
+    let r = call(&app, no_key, U_OWNER_A).await;
+    assert_eq!(r.status, 400);
+
+    // Not visible: an ungranted member, another tenant, a deleted message, another tenant's message.
+    for (user, org, msg) in [
+        (U_NOGRANT_A, ORG_A, MSG_A[0]),
+        (U_OWNER_B, ORG_B, MSG_A[0]),
+        (U_OWNER_B, ORG_A, MSG_A[0]),
+        (U_OWNER_A, ORG_A, MSG_A_DELETED),
+        (U_OWNER_A, ORG_A, MSG_B),
+    ] {
+        let r = post(&app, user, org, msg, &body(wire::OverrideKind::Vip)).await;
+        assert_eq!(
+            (r.status, r.code().as_str()),
+            (404, "not_found"),
+            "{user} {org} {msg}"
+        );
+    }
+    assert_eq!(
+        f.count(&format!(
+            "SELECT count(*) FROM user_overrides WHERE organization_id <> '{ORG_A}'"
+        ))
+        .await,
+        0
+    );
+
+    // I-07: nothing went to the provider.
+    assert_eq!(provider_side(&f).await, before);
+}

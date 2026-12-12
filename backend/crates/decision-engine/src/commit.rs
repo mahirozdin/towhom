@@ -12,13 +12,17 @@
 //! revision and model is kept (never overwritten by this user's calibration), yet this user's own decision, including
 //! a visible `pending`, is still written. A `pending` never replaces a classified row, shared or this user's own, of
 //! the same revision.
+//!
+//! P10.01: the user's overrides are applied last ([`crate::apply_overrides`]): `priorities` keeps the model's decision
+//! and reason codes beside the shown ones and the `provenance`, so an override survives every later commit.
 
 use std::fmt;
 
 use domain::id::{MailboxAccountId, MessageId, OrganizationId, UserId};
 use sqlx::postgres::PgConnection;
 
-use crate::calibration::{CalibratedResult, ClassificationStatus};
+use crate::calibration::{CalibratedResult, ClassificationStatus, Decision};
+use crate::overrides::{apply_overrides, overrides_for_message};
 
 /// Where a result is committed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -217,21 +221,35 @@ pub async fn commit_classification(
         ClassificationStatus::Classified => result.importance_score,
         ClassificationStatus::Pending => None,
     };
+    // Step H (P10.01): the user's overrides are applied last. The model's own decision and codes are kept beside
+    // what the user sees, so a later override change or model upgrade re-applies without re-running the model.
+    let overrides = overrides_for_message(&mut *conn, target.user, target.message).await?;
+    let applied = apply_overrides(result.decision, &reasons, &overrides);
+    let model_reasons: Vec<String> = if result.decision == Decision::NotImportant {
+        Vec::new()
+    } else {
+        reasons.clone()
+    };
     // This user's row: a newer revision replaces it; a `pending` never replaces this user's own classified
-    // decision of the same revision. NULL revision: decided before revisions were recorded (older).
+    // decision of the same revision. NULL revision: decided before revisions were recorded, or a `pending` row an
+    // override created before the first classification (older).
     let decided: Option<String> = sqlx::query_scalar(
         "INSERT INTO priorities (id, organization_id, user_id, mailbox_account_id, message_id, score, decision,
-                                 reason_codes, message_revision)
-         VALUES (uuidv7(), $1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, $6, $7, $8)
+                                 reason_codes, message_revision, model_decision, model_reason_codes, provenance)
+         VALUES (uuidv7(), $1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, $6, $7, $8, $9, $10, $11)
          ON CONFLICT (user_id, message_id) DO UPDATE SET
              score = EXCLUDED.score,
              decision = EXCLUDED.decision,
              reason_codes = EXCLUDED.reason_codes,
-             message_revision = EXCLUDED.message_revision
+             message_revision = EXCLUDED.message_revision,
+             model_decision = EXCLUDED.model_decision,
+             model_reason_codes = EXCLUDED.model_reason_codes,
+             provenance = EXCLUDED.provenance
          WHERE priorities.message_revision IS NULL
             OR priorities.message_revision < EXCLUDED.message_revision
             OR (priorities.message_revision = EXCLUDED.message_revision
-                AND NOT (priorities.decision <> 'pending' AND EXCLUDED.decision = 'pending'))
+                AND NOT (COALESCE(priorities.model_decision, priorities.decision) <> 'pending'
+                         AND EXCLUDED.model_decision = 'pending'))
          RETURNING id::text",
     )
     .bind(&org)
@@ -239,9 +257,12 @@ pub async fn commit_classification(
     .bind(&account)
     .bind(&message)
     .bind(score)
-    .bind(result.decision.as_str())
-    .bind(&reasons)
+    .bind(applied.decision.as_str())
+    .bind(&applied.reason_codes)
     .bind(revision)
+    .bind(result.decision.as_str())
+    .bind(&model_reasons)
+    .bind(applied.provenance.as_str())
     .fetch_optional(&mut *conn)
     .await?;
     if decided.is_none() {

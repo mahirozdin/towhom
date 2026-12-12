@@ -42,6 +42,9 @@
 //! * **Backfill** (P8.23) — `GET`/`PUT`/`PATCH /v1/accounts/{id}/backfill` read the history backfill's progress, set
 //!   its plan (RFC 3339 `recent_since`, optional `history_since`, `full_archive`) and pause, resume or cancel it
 //!   (`service::backfill`).
+//! * **Overrides** (P10.01) — `POST /v1/classifications/{message_id}/override` sets or clears one of the caller's
+//!   VIP / never-important / Screener / correction choices and answers their priority of the message
+//!   (`service::overrides`); provider state is never touched (I-07).
 //! * **Nothing is logged** here: no path, header, query or body (I-06, I-15).
 
 use std::sync::Arc;
@@ -63,6 +66,7 @@ use service::actions::{ActionKind, ActionRequest};
 use service::backfill::{BackfillChoice, BackfillControl, BackfillView};
 use service::drafts::{DraftContent, DraftView, parse_rfc3339_ms};
 use service::mailbox_oauth::{MailboxCallback, OAuthPurpose};
+use service::overrides::OverrideRequest;
 use service::search::SearchRequest;
 use service::signin::{AuthorizeRequest, CallbackRequest, TokenGrant};
 use service::streams::GrantTarget;
@@ -1292,6 +1296,62 @@ async fn unsubscribe(
     run.await.map(Json).map_err(|e| fail(&rid, e))
 }
 
+fn enum_str<T: serde::Serialize>(v: &T) -> Result<String, ServiceError> {
+    match serde_json::to_value(v) {
+        Ok(serde_json::Value::String(s)) => Ok(s),
+        _ => Err(ServiceError::Internal("unmapped_enum")),
+    }
+}
+
+async fn change_override(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path(message): Path<String>,
+    body: Result<Json<wire::OverrideRequest>, JsonRejection>,
+) -> Reply<Json<wire::MessagePriority>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let key = idempotency_key(&headers)?;
+        let message: MessageId = path_id(&message)?;
+        let Json(body) = body.map_err(|_| ServiceError::BadRequest("malformed JSON body"))?;
+        let request = OverrideRequest {
+            kind: enum_str(&body.kind)?,
+            clear: body.clear.unwrap_or(false),
+            importance: body.importance.as_ref().map(enum_str).transpose()?,
+            categories: body
+                .categories
+                .as_ref()
+                .map(|c| c.iter().map(enum_str).collect::<Result<Vec<_>, _>>())
+                .transpose()?,
+        };
+        let v = state
+            .service
+            .change_override(&c, message, &key, &request)
+            .await?;
+        Ok::<_, ServiceError>(wire::MessagePriority {
+            message_id: message.to_string(),
+            decision: wire_enum(v.decision.as_str())?,
+            reasons: v.reason_codes,
+            provenance: wire_enum(v.provenance.as_str())?,
+            score: v.score.map(f64::from),
+            screener: v
+                .screener
+                .map(|s| {
+                    wire_enum(match s {
+                        service::overrides::ScreenerChoice::Allow => "allow",
+                        service::overrides::ScreenerChoice::Deny => "deny",
+                    })
+                })
+                .transpose()?,
+            categories: v
+                .categories
+                .map(|c| c.into_iter().map(str::to_owned).collect()),
+        })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
 #[derive(Deserialize)]
 struct LiveQuery {
     organization_id: Option<String>,
@@ -1410,6 +1470,10 @@ pub fn router(service: Service, instance: InstanceConfig) -> Router {
         .route(
             "/v1/accounts/{account_id}/messages/{message_id}/unsubscribe",
             post(unsubscribe),
+        )
+        .route(
+            "/v1/classifications/{message_id}/override",
+            post(change_override),
         )
         .route("/v1/actions", post(create_action))
         .route("/v1/search", post(search_mail))

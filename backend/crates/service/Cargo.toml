@@ -29,6 +29,9 @@ tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring
 url = "2.5.9"
 webpki-roots = "1.0.12"
 domain = { path = "../domain" }
+# P10.01: user overrides (VIP, never important, Screener, corrections) stored and applied by the decision engine's
+# override step; no model, no inference on this path.
+decision-engine = { path = "../decision-engine" }
 # P8.20: the image proxy and the one-click unsubscribe POST open user-chosen (mail-chosen) URLs only through the
 # SSRF egress guard; the image URLs come from the server HTML pass of the message (`mime`).
 # P8.21: provider search verifies hits against their transiently fetched header block (`mime::parse`).

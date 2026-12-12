@@ -92,6 +92,12 @@ pub const ROUTES: &[Declared] = &[
         id: "unsubscribeMessage",
         access: Access::Member(Permission::MailboxModify),
     },
+    // P10.01: an override is the caller's own view state (never a provider change, I-07): a live grant of any scope
+    // on the message's account, checked by the service.
+    Declared {
+        id: "changeClassificationOverride",
+        access: Access::Member(Permission::MailboxRead),
+    },
     // P8.23: the backfill's progress is read like the change feed (any grant); setting the plan or pausing, resuming
     // or cancelling it changes the account's sync, so the service also needs a live `manage` grant.
     Declared {

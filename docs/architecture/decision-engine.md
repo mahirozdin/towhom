@@ -1,6 +1,6 @@
 # Decision Model Engine (classification)
 
-> Last updated: 2026-12-12 — P9.11, P9.12, P9.13
+> Last updated: 2026-12-12 — P9.11, P9.12, P9.13, P10.01
 > Source: blueprint §10.1–§10.6 · Owner of: how messages are classified — decisions and constraints, candidate models, the pipeline, personalization, user overrides, and the training/evaluation plan
 
 Related decisions: [ADR-0008 decision model](../adr/0008-decision-model.md) (constraints accepted; model choice pending gate G-06).
@@ -163,7 +163,7 @@ No `DecisionBackend` binding to a real model ships yet: the interim GLiNER2 sche
   written separately with its `message_revision` (P9.12): another member's classified result never discards this
   user's decision or visible `pending`, and a `pending` never replaces the user's own classified priority of the
   same revision → `Superseded`. Probabilities rounded to 4
-  places, labels and reason codes only (I-06). Not built yet: applying user overrides (pipeline step H), the
+  places, labels and reason codes only (I-06). Overrides are applied by the commit (step H, P10.01; [User overrides](#user-overrides)). Not built yet: the
   change-feed event for a commit, and the semantic box score cache.
 
 ### Availability and overload
@@ -233,6 +233,28 @@ The `sender_context` table is defined in [data-model.md](data-model.md#postgresq
 
 - `user_overrides` are stored separately from model outputs, applied last, explained in the UI (`provenance: user_override`), and survive model upgrades.
 - Kinds: `vip`, `never_important`, `screener_allow`, `screener_deny`, `message_correction`, `category_correction`.
+
+**As built (P10.01; [`overrides.rs`](../../backend/crates/decision-engine/src/overrides.rs)):**
+
+- *Targets.* Sender kinds (`vip`, `never_important`, `screener_*`) name the message's `From` sender by its keyed
+  lookup hash (never an address); `message_correction` (`importance`: important / not_important, plus the model's
+  decision at that moment) and `category_correction` (taxonomy categories) name one message.
+- *Newest wins.* One row per user, target and family (sender importance, sender Screener, each message kind;
+  unique indexes): a new choice replaces the family's older one. Among the sender's VIP / never-important and the
+  message's correction, the newest set one decides the message's importance.
+- *Applied last.* `priorities` keeps `model_decision` / `model_reason_codes` beside the shown `decision` /
+  `reason_codes` and `provenance` (`model` / `user_override`). VIP → `important` with `vip_sender` before the
+  model's codes; correction to important keeps the model's codes; never-important / correction to not important →
+  `not_important`, no codes. Screener and category corrections never change importance.
+- *Survives upgrades.* Nothing reads a model version: every commit (any model) re-applies the user's overrides;
+  clearing one shows the newest model decision.
+- *Immediate, per user.* `change_override` writes the choice and re-applies it to every priority row of that user it
+  touches (a sender kind: all the sender's messages); the named message gets a visible `pending` row when the model
+  has not decided it yet. Other members and tenants are untouched; no provider state is written (I-07).
+- *Per-user shift input.* `corrections_from` counts only `message_correction`s against the model.
+- *API.* `POST /v1/classifications/{message_id}/override` ([REST](../api/rest.md)). Acceptance:
+  [`tests/overrides.rs`](../../backend/crates/decision-engine/tests/overrides.rs),
+  `backend/crates/server-api/tests/overrides.rs`.
 
 How overrides surface to the user (importance policy, Screener) is in [smart-boxes.md](../product/smart-boxes.md) and [ux.md](../product/ux.md).
 

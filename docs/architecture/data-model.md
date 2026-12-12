@@ -1,6 +1,6 @@
 # Data model and retention
 
-> Last updated: 2026-12-12 — P9.12
+> Last updated: 2026-12-12 — P9.12, P10.01
 > Source: blueprint §9.1–§9.5 · Owner of: what data lives where (provider/backend/client), retention defaults, the tenancy model, the PostgreSQL logical schema and the client SQLite schema
 
 Related decisions: [ADR-0005 server-side sync, no body persistence, credential vault](../adr/0005-server-side-sync-and-credential-vault.md) ·
@@ -143,8 +143,8 @@ Migration draft. All tenant-owned tables carry `organization_id` (invariant **I-
 | message_thread_keys | message_id, kind (`id` / `ref`), key_hash, key_version; keyed hashes of `Message-ID` / `In-Reply-To` / `References`, never the ids (P8.08) |
 | attachment_meta | message_id, provider_attachment_id, filename_enc?, size, mime_type; **no bytes** |
 | classifications | message_id, message_revision, model_version, taxonomy_version, task_outputs (JSONB), sender_type, confidence, reason_codes, updated_at |
-| priorities | user_id, message_id, score, decision, reason_codes, policy_version, message_revision (P9.12); unique (user, message) |
-| user_overrides | user_id, message_id or sender_key, kind (vip/never/screener_allow/screener_deny/correction), value, updated_at |
+| priorities | user_id, message_id, score, decision, reason_codes, policy_version, message_revision (P9.12), model_decision + model_reason_codes + provenance (P10.01: the model's own result beside the shown one); unique (user, message) |
+| user_overrides | user_id, message_id or sender_key, kind (vip/never/screener_allow/screener_deny/correction), value, updated_at; one row per user, target and family (P10.01: sender importance, sender Screener, each message kind) |
 | sender_context | user_id, mailbox_account_id, sender_lookup_hash, reply_count, last_contact, decayed counters; **no body** |
 | smart_boxes | id, owner_scope, owner_id, name, definition (semantic + filters), version, sort_config, visibility |
 | semantic_box_matches | box_id, box_version, message_id, message_revision, score, model_version |

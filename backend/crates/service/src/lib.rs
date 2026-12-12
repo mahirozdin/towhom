@@ -22,7 +22,8 @@
 //! `auth::mailbox_oauth`, P8.13), [`streams`] (body and attachment streams through short-lived grants over
 //! `provider_sync::stream`, P8.15), [`drafts`] (draft create/edit, send, scheduled send and cancel over
 //! `provider_sync::send`, P8.16), [`search`] (provider search completing the client's local search, P8.21),
-//! [`backfill`] (history backfill plan, progress, pause/resume/cancel, P8.23),
+//! [`backfill`] (history backfill plan, progress, pause/resume/cancel, P8.23), [`overrides`] (VIP, never
+//! important, Screener and corrections applied at once to the caller's priorities, P10.01),
 //! [`signin`] (product sign-in: authorize, identity-provider callback and token endpoint over `auth`, P6.11).
 //! Responses carry IDs, codes, flags, times and counts — never a body, subject or address (I-06, I-15) — except the
 //! transient content a granted reader asks for (stream bodies, search hits' sender and subject). Errors are
@@ -35,6 +36,7 @@ pub mod drafts;
 #[cfg(feature = "harness")]
 pub mod harness;
 pub mod mailbox_oauth;
+pub mod overrides;
 pub mod remote;
 pub mod remote_http;
 pub mod search;

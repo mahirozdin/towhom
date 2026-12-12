@@ -1115,6 +1115,131 @@ pub struct UnsubscribeResult {
     pub host: String,
 }
 
+/// Override kinds (blueprint §10.5). Sender kinds name the message's From sender; the corrections name the message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum OverrideKind {
+    /// `vip`
+    #[serde(rename = "vip")]
+    Vip,
+    /// `never_important`
+    #[serde(rename = "never_important")]
+    NeverImportant,
+    /// `screener_allow`
+    #[serde(rename = "screener_allow")]
+    ScreenerAllow,
+    /// `screener_deny`
+    #[serde(rename = "screener_deny")]
+    ScreenerDeny,
+    /// `message_correction`
+    #[serde(rename = "message_correction")]
+    MessageCorrection,
+    /// `category_correction`
+    #[serde(rename = "category_correction")]
+    CategoryCorrection,
+}
+
+impl OverrideKind {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            OverrideKind::Vip => "vip",
+            OverrideKind::NeverImportant => "never_important",
+            OverrideKind::ScreenerAllow => "screener_allow",
+            OverrideKind::ScreenerDeny => "screener_deny",
+            OverrideKind::MessageCorrection => "message_correction",
+            OverrideKind::CategoryCorrection => "category_correction",
+        }
+    }
+}
+
+/// One override to set (or clear). `importance` only with message_correction (required there unless clearing), `categories` only with category_correction (taxonomy v1 categories, distinct; empty = none).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OverrideRequest {
+    /// `kind`
+    pub kind: OverrideKind,
+    /// Absent or false sets the override; true removes the caller's override of this kind for the message or its sender.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clear: Option<bool>,
+    /// `importance`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub importance: Option<OverrideRequestImportance>,
+    /// `categories`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub categories: Option<Vec<OverrideRequestCategoriesItem>>,
+}
+
+/// important; not_important (confidently routine); needs_review (uncertain, never hidden); pending (the model has not run yet, visible).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ImportanceDecision {
+    /// `important`
+    #[serde(rename = "important")]
+    Important,
+    /// `not_important`
+    #[serde(rename = "not_important")]
+    NotImportant,
+    /// `needs_review`
+    #[serde(rename = "needs_review")]
+    NeedsReview,
+    /// `pending`
+    #[serde(rename = "pending")]
+    Pending,
+}
+
+impl ImportanceDecision {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            ImportanceDecision::Important => "important",
+            ImportanceDecision::NotImportant => "not_important",
+            ImportanceDecision::NeedsReview => "needs_review",
+            ImportanceDecision::Pending => "pending",
+        }
+    }
+}
+
+/// model (the calibrated decision) or user_override (an explicit choice of the user).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Provenance {
+    /// `model`
+    #[serde(rename = "model")]
+    Model,
+    /// `user_override`
+    #[serde(rename = "user_override")]
+    UserOverride,
+}
+
+impl Provenance {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Provenance::Model => "model",
+            Provenance::UserOverride => "user_override",
+        }
+    }
+}
+
+/// The caller's importance of one message after overrides: labels and short reason codes only, never text (I-06).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MessagePriority {
+    /// `message_id`
+    pub message_id: String,
+    /// `decision`
+    pub decision: ImportanceDecision,
+    /// At most 16 reason codes (for example vip_sender, security_alert, deadline); none when not_important.
+    pub reasons: Vec<String>,
+    /// `provenance`
+    pub provenance: Provenance,
+    /// The model's calibrated important probability; absent while pending or uncalibrated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub score: Option<f64>,
+    /// The caller's newest Screener choice for the sender; absent when none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screener: Option<MessagePriorityScreener>,
+    /// The caller's category correction of the message; absent when none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub categories: Option<Vec<String>>,
+}
+
 /// Sanitized HTML fragment (the client sanitizes again and renders it sandboxed) or plain text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum BodyKind {
@@ -1288,6 +1413,105 @@ impl UnsubscribeResultStatus {
     pub const fn as_str(self) -> &'static str {
         match self {
             UnsubscribeResultStatus::Accepted => "accepted",
+        }
+    }
+}
+
+/// `OverrideRequestImportance` enumeration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum OverrideRequestImportance {
+    /// `important`
+    #[serde(rename = "important")]
+    Important,
+    /// `not_important`
+    #[serde(rename = "not_important")]
+    NotImportant,
+}
+
+impl OverrideRequestImportance {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            OverrideRequestImportance::Important => "important",
+            OverrideRequestImportance::NotImportant => "not_important",
+        }
+    }
+}
+
+/// `OverrideRequestCategoriesItem` enumeration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum OverrideRequestCategoriesItem {
+    /// `personal`
+    #[serde(rename = "personal")]
+    Personal,
+    /// `business`
+    #[serde(rename = "business")]
+    Business,
+    /// `finance`
+    #[serde(rename = "finance")]
+    Finance,
+    /// `security`
+    #[serde(rename = "security")]
+    Security,
+    /// `incident`
+    #[serde(rename = "incident")]
+    Incident,
+    /// `receipt`
+    #[serde(rename = "receipt")]
+    Receipt,
+    /// `promotion`
+    #[serde(rename = "promotion")]
+    Promotion,
+    /// `newsletter`
+    #[serde(rename = "newsletter")]
+    Newsletter,
+    /// `social`
+    #[serde(rename = "social")]
+    Social,
+    /// `support`
+    #[serde(rename = "support")]
+    Support,
+    /// `legal`
+    #[serde(rename = "legal")]
+    Legal,
+}
+
+impl OverrideRequestCategoriesItem {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            OverrideRequestCategoriesItem::Personal => "personal",
+            OverrideRequestCategoriesItem::Business => "business",
+            OverrideRequestCategoriesItem::Finance => "finance",
+            OverrideRequestCategoriesItem::Security => "security",
+            OverrideRequestCategoriesItem::Incident => "incident",
+            OverrideRequestCategoriesItem::Receipt => "receipt",
+            OverrideRequestCategoriesItem::Promotion => "promotion",
+            OverrideRequestCategoriesItem::Newsletter => "newsletter",
+            OverrideRequestCategoriesItem::Social => "social",
+            OverrideRequestCategoriesItem::Support => "support",
+            OverrideRequestCategoriesItem::Legal => "legal",
+        }
+    }
+}
+
+/// The caller's newest Screener choice for the sender; absent when none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum MessagePriorityScreener {
+    /// `allow`
+    #[serde(rename = "allow")]
+    Allow,
+    /// `deny`
+    #[serde(rename = "deny")]
+    Deny,
+}
+
+impl MessagePriorityScreener {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            MessagePriorityScreener::Allow => "allow",
+            MessagePriorityScreener::Deny => "deny",
         }
     }
 }
@@ -1683,6 +1907,13 @@ pub const OPERATIONS: &[OperationSpec] = &[
         method: "POST",
         path: "/v1/accounts/{account_id}/messages/{message_id}/unsubscribe",
         scope: "mail:modify",
+        public: false,
+    },
+    OperationSpec {
+        id: "changeClassificationOverride",
+        method: "POST",
+        path: "/v1/classifications/{message_id}/override",
+        scope: "boxes:write",
         public: false,
     },
     OperationSpec {
@@ -2417,6 +2648,41 @@ pub fn unsubscribe_message_request(
 pub fn unsubscribe_message_decode(
     response: &Response<'_>,
 ) -> Result<UnsubscribeResult, ClientError> {
+    decode(response)
+}
+
+/// Set or clear one of the caller's classification overrides (VIP, never important, Screener, correction). `POST /v1/classifications/{message_id}/override` · scope `boxes:write`.
+pub fn change_classification_override_request(
+    message_id: &str,
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+    body: &OverrideRequest,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "POST",
+        path: format!(
+            "/v1/classifications/{}/override",
+            encode_component(message_id)
+        ),
+        headers: hdrs,
+        body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`change_classification_override_request`].
+pub fn change_classification_override_decode(
+    response: &Response<'_>,
+) -> Result<MessagePriority, ClientError> {
     decode(response)
 }
 

@@ -989,6 +989,55 @@ paths:
           $ref: '#/components/responses/ProviderUnavailable'
         default:
           $ref: '#/components/responses/Error'
+  /v1/classifications/{message_id}/override:
+    post:
+      operationId: changeClassificationOverride
+      summary: Set or clear one of the caller's classification overrides (VIP, never important, Screener, correction).
+      description: >-
+        P10.01 (blueprint §4.3, §10.5). An explicit user choice, applied after the decision model and stored apart
+        from its output: `vip` / `never_important` / `screener_allow` / `screener_deny` name the message's sender
+        (its From address, by keyed hash; a message without a sender is bad_request), `message_correction`
+        (`importance`) and `category_correction` (`categories`) name the message. The newest choice wins: it
+        replaces the older choice of its family (a sender's VIP / never important, a sender's Screener allow /
+        deny, a message's correction) and beats an older choice of another family for the same message.
+        `clear: true` removes the kind's choice. The change applies at once to every message of the caller it
+        touches and survives model upgrades. It is the caller's own view state: it never changes provider
+        folders, labels or flags (I-07) and never another member's view. Needs a live grant (any scope) on the
+        message's account; an unknown, foreign or ungranted message is not_found. A repeat sets the same choice
+        again. The answer is the caller's priority of the message.
+      tags: [mail]
+      x-scope: boxes:write
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/MessageIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OverrideRequest'
+      responses:
+        '200':
+          description: The caller's priority of the message with the change applied.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessagePriority'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
   /v1/accounts/{account_id}/oauth/authorize:
     post:
       operationId: authorizeAccountOAuth
@@ -2484,6 +2533,76 @@ components:
         host:
           type: string
           description: Host of the list endpoint the POST went to (the one the client's confirm step named).
+    OverrideKind:
+      type: string
+      description: >-
+        Override kinds (blueprint §10.5). Sender kinds name the message's From sender; the corrections name the
+        message.
+      enum: [vip, never_important, screener_allow, screener_deny, message_correction, category_correction]
+    OverrideRequest:
+      type: object
+      description: >-
+        One override to set (or clear). `importance` only with message_correction (required there unless
+        clearing), `categories` only with category_correction (taxonomy v1 categories, distinct; empty = none).
+      required: [kind]
+      properties:
+        kind:
+          $ref: '#/components/schemas/OverrideKind'
+        clear:
+          type: boolean
+          description: Absent or false sets the override; true removes the caller's override of this kind for the message or its sender.
+        importance:
+          type: string
+          enum: [important, not_important]
+        categories:
+          type: array
+          items:
+            type: string
+            enum: [personal, business, finance, security, incident, receipt, promotion, newsletter, social,
+                   support, legal]
+    ImportanceDecision:
+      type: string
+      description: >-
+        important; not_important (confidently routine); needs_review (uncertain, never hidden); pending (the
+        model has not run yet, visible).
+      enum: [important, not_important, needs_review, pending]
+    Provenance:
+      type: string
+      description: model (the calibrated decision) or user_override (an explicit choice of the user).
+      enum: [model, user_override]
+    MessagePriority:
+      type: object
+      description: >-
+        The caller's importance of one message after overrides: labels and short reason codes only, never text
+        (I-06).
+      required: [message_id, decision, reasons, provenance]
+      properties:
+        message_id:
+          type: string
+        decision:
+          $ref: '#/components/schemas/ImportanceDecision'
+        reasons:
+          type: array
+          description: At most 16 reason codes (for example vip_sender, security_alert, deadline); none when not_important.
+          items:
+            type: string
+        provenance:
+          $ref: '#/components/schemas/Provenance'
+        score:
+          type: number
+          format: float
+          minimum: 0
+          maximum: 1
+          description: The model's calibrated important probability; absent while pending or uncalibrated.
+        screener:
+          type: string
+          enum: [allow, deny]
+          description: The caller's newest Screener choice for the sender; absent when none.
+        categories:
+          type: array
+          description: The caller's category correction of the message; absent when none.
+          items:
+            type: string
     BodyKind:
       type: string
       description: Sanitized HTML fragment (the client sanitizes again and renders it sandboxed) or plain text.

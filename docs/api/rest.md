@@ -1,6 +1,6 @@
 # REST API
 
-> Last updated: 2026-12-12 — P4.15
+> Last updated: 2026-12-12 — P4.15, P10.01
 > Source: blueprint §13.1–13.2 · Owner of: agent-access decisions, REST API conventions (headers, status mapping, errors) and the `/v1` endpoint map
 
 Related: [MCP server](mcp.md) · [webhooks](webhooks.md) · [automation and send safety](../architecture/automation.md) · [AI Gateway](../architecture/ai-gateway.md) · [ADR-0011 API contracts, scopes, approvals](../adr/0011-api-contracts-scopes-approvals.md)
@@ -80,7 +80,7 @@ Contract choices (P4.06, [`contracts/openapi.yaml`](../../contracts/openapi.yaml
 | POST /v1/operations/{id}/cancel | Cancel a send before submission (P8.16) | mail:send |
 | GET /v1/operations/{id} | Async status and reconciliation | operation:read |
 | GET/POST/PATCH/DELETE /v1/smart-boxes | Definition, preview, version | boxes:read/write |
-| POST /v1/classifications/{id}/override | Manual correction, VIP, Screener decision | boxes:write |
+| POST /v1/classifications/{message_id}/override | Manual correction, VIP, Screener decision (P10.01) | boxes:write |
 | GET/POST /v1/approvals, POST /v1/approvals/{id}/decide | Approval queue | approvals:read / decide (first-party only) |
 | GET/POST /v1/automations | Explicit policies (post-MVP send modes) | automation:read/write |
 | POST /v1/ai/requests | Summary, draft, rewrite, translate, search | ai:invoke + mail scopes |
@@ -140,7 +140,7 @@ Implemented in P8.16 (`service::drafts` over `provider_sync::send`; operations `
 
 - Snapshot, changes, actions, drafts, send, operations: [sync and message operations](../architecture/sync.md); `WS /v1/live` frames and reconnect cursor: [live channel](../architecture/sync.md#live-channel).
 - Message representations and `POST /v1/context`: [AI Gateway — token-optimized representations](../architecture/ai-gateway.md).
-- Smart boxes, classification overrides, VIP, Screener: [smart boxes](../product/smart-boxes.md) and [decision engine](../architecture/decision-engine.md).
+- Smart boxes, classification overrides, VIP, Screener: [smart boxes](../product/smart-boxes.md) and [decision engine](../architecture/decision-engine.md#user-overrides). Overrides (P10.01, `service::overrides`, operation `changeClassificationOverride`): `MailboxRead` plus a live grant of any scope on the message's account (an override is the caller's own view state; unknown, foreign, deleted or ungranted message → `404`); `{kind, clear?, importance?, categories?}`; a sender kind for a message without a sender → `400`. Answer: the caller's `MessagePriority` (decision, reason codes, provenance, score, Screener choice, category correction).
 - Approvals (`decide` is first-party only): Approval queue UX-16 in [UX](../product/ux.md); send rules in [automation](../architecture/automation.md). MVP is draft-only (**I-08**): `POST /v1/drafts/{id}/send` by an agent needs the high-risk `mail:send` scope, policy **and** per-action approval.
 - Automations: post-MVP send modes only — [automation](../architecture/automation.md).
 - AI requests, models, credits: [AI Gateway](../architecture/ai-gateway.md), [commercial model](../product/commercial-model.md), [ADR-0012](../adr/0012-billing-credits-entitlements.md).

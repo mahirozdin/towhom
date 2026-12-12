@@ -31,11 +31,15 @@
 //! stable per-account canary, promotion, instant rollback), [`reprocess_lane`] (no forced reprocessing, never in
 //! the new-mail lane), aggregate-only [`RolloutMetrics`], and the [`CapacityRecord`] of throughput, peak RSS and
 //! cost per 1M measured by [`measure_capacity`].
+//!
+//! P10.01 adds user overrides ([`apply_overrides`], pipeline step H): VIP, never-important, Screener and corrections
+//! stored apart from model outputs, newest wins, applied last by the commit and at once by [`change_override`].
 
 mod artifact;
 mod calibration;
 mod capacity;
 mod commit;
+mod overrides;
 mod preprocess;
 mod regression;
 mod rollout;
@@ -61,6 +65,12 @@ pub use capacity::{
 };
 pub use commit::{
     ActiveModel, CommitOutcome, CommitTarget, Stale, check_current, commit_classification,
+};
+pub use overrides::{
+    Applied, MAX_PRIORITY_REASONS, OverrideChange, OverrideError, OverrideFamily, OverrideKind,
+    OverrideTarget, OverrideValue, PriorityView, Provenance, ScreenerChoice, UserOverride,
+    VIP_REASON, apply_overrides, category_labels, change_override, corrections_from,
+    overrides_for_message, parse_decision, user_corrections,
 };
 pub use preprocess::{
     PreprocessConfig, PreprocessError, PreprocessInput, TRUNCATION_MARKER, preprocess,

@@ -23,6 +23,8 @@
 //!
 //! * P8.23: the backfill plan, progress and control endpoints are served to the owner and answer 404 to every
 //!   denied principal and account like the other mailbox endpoints (details in `tests/backfill.rs`).
+//! * P10.01: the classification override endpoint is served to the owner and answers 404 to every denied principal
+//!   (details in `tests/overrides.rs`).
 //!
 //! * P8.16: the draft, send and cancel endpoints are served to the owner and answer 404 to every denied principal
 //!   and account like the other mailbox endpoints (details in `tests/drafts.rs`).
@@ -309,6 +311,19 @@ fn request_for(
         "unsubscribeMessage" => {
             wire::unsubscribe_message_request(account, MSG_A[0], key, None, org)
         }
+        // P10.01: the message names its account; a message correction needs no sender.
+        "changeClassificationOverride" => wire::change_classification_override_request(
+            MSG_A[2],
+            key,
+            None,
+            org,
+            &wire::OverrideRequest {
+                kind: wire::OverrideKind::MessageCorrection,
+                clear: None,
+                importance: Some(wire::OverrideRequestImportance::Important),
+                categories: None,
+            },
+        ),
         "connectAccount" => wire::connect_account_request(
             key,
             None,

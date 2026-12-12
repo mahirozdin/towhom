@@ -422,6 +422,39 @@ export interface UnsubscribeResult {
   host: string;
 }
 
+/** Override kinds (blueprint §10.5). Sender kinds name the message's From sender; the corrections name the message. */
+export type OverrideKind = 'vip' | 'never_important' | 'screener_allow' | 'screener_deny' | 'message_correction' | 'category_correction';
+
+/** One override to set (or clear). `importance` only with message_correction (required there unless clearing), `categories` only with category_correction (taxonomy v1 categories, distinct; empty = none). */
+export interface OverrideRequest {
+  kind: OverrideKind;
+  /** Absent or false sets the override; true removes the caller's override of this kind for the message or its sender. */
+  clear?: boolean;
+  importance?: 'important' | 'not_important';
+  categories?: ('personal' | 'business' | 'finance' | 'security' | 'incident' | 'receipt' | 'promotion' | 'newsletter' | 'social' | 'support' | 'legal')[];
+}
+
+/** important; not_important (confidently routine); needs_review (uncertain, never hidden); pending (the model has not run yet, visible). */
+export type ImportanceDecision = 'important' | 'not_important' | 'needs_review' | 'pending';
+
+/** model (the calibrated decision) or user_override (an explicit choice of the user). */
+export type Provenance = 'model' | 'user_override';
+
+/** The caller's importance of one message after overrides: labels and short reason codes only, never text (I-06). */
+export interface MessagePriority {
+  message_id: string;
+  decision: ImportanceDecision;
+  /** At most 16 reason codes (for example vip_sender, security_alert, deadline); none when not_important. */
+  reasons: string[];
+  provenance: Provenance;
+  /** The model's calibrated important probability; absent while pending or uncalibrated. */
+  score?: number;
+  /** The caller's newest Screener choice for the sender; absent when none. */
+  screener?: 'allow' | 'deny';
+  /** The caller's category correction of the message; absent when none. */
+  categories?: string[];
+}
+
 /** Sanitized HTML fragment (the client sanitizes again and renders it sandboxed) or plain text. */
 export type BodyKind = 'html' | 'text';
 
@@ -990,6 +1023,22 @@ export interface UnsubscribeMessageOptions {
   signal?: AbortSignal;
 }
 
+/** Options of changeClassificationOverride. */
+export interface ChangeClassificationOverrideOptions {
+  /** ToWhom message ID (UUID). A message of an ungranted or foreign account is not_found. */
+  messageId: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: OverrideRequest;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
 /** Options of authorizeAccountOAuth. */
 export interface AuthorizeAccountOAuthOptions {
   /** Mailbox account ID (UUID). An ungranted or foreign account is not_found. */
@@ -1125,6 +1174,8 @@ export interface ApiClient {
   getRemoteImage(options: GetRemoteImageOptions): Promise<BinaryResponse>;
   /** RFC 8058 one-click unsubscribe from the list that sent a message. `POST /v1/accounts/{account_id}/messages/{message_id}/unsubscribe` · scope `mail:modify`. */
   unsubscribeMessage(options: UnsubscribeMessageOptions): Promise<UnsubscribeResult>;
+  /** Set or clear one of the caller's classification overrides (VIP, never important, Screener, correction). `POST /v1/classifications/{message_id}/override` · scope `boxes:write`. */
+  changeClassificationOverride(options: ChangeClassificationOverrideOptions): Promise<MessagePriority>;
   /** Start a mailbox OAuth connect or reconnect; returns the provider's authorization URL. `POST /v1/accounts/{account_id}/oauth/authorize` · scope `accounts:write`. */
   authorizeAccountOAuth(options: AuthorizeAccountOAuthOptions): Promise<AccountOAuthAuthorization>;
   /** Token endpoint (code redemption, refresh rotation). `POST /v1/auth/token` · scope `public`. */
@@ -1303,6 +1354,14 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
       if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
       return call<UnsubscribeResult>(options, 'POST', `/v1/accounts/${encodeURIComponent(opts.accountId)}/messages/${encodeURIComponent(opts.messageId)}/unsubscribe`, headers, true, opts.signal, undefined);
+    },
+    changeClassificationOverride(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<MessagePriority>(options, 'POST', `/v1/classifications/${encodeURIComponent(opts.messageId)}/override`, headers, true, opts.signal, opts.body);
     },
     authorizeAccountOAuth(opts) {
       const headers: Record<string, string> = {

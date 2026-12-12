@@ -1823,6 +1823,7 @@ dependencies = [
  "base64 0.22.1",
  "billing",
  "bytes",
+ "decision-engine",
  "domain",
  "egress",
  "events",
