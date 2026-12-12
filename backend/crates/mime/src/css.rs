@@ -340,14 +340,27 @@ pub(crate) fn hides(css: &str) -> bool {
         || zero_value(&compact, "opacity:")
 }
 
+/// Whether the declaration of `prop` that the browser applies is zero: the last one, unless an earlier one is
+/// `!important` and the later ones are not (`opacity:0;opacity:1` is shown).
 fn zero_value(compact: &str, prop: &str) -> bool {
-    compact.match_indices(prop).any(|(at, _)| {
+    let mut last = None;
+    let mut last_important = None;
+    for (at, _) in compact.match_indices(prop) {
         let before_ok = compact[..at]
             .chars()
             .next_back()
             .is_none_or(|c| !is_ident_char(c));
-        before_ok && is_zero_number(&compact[at + prop.len()..])
-    })
+        if !before_ok {
+            continue;
+        }
+        let value = &compact[at + prop.len()..];
+        let value = &value[..value.find(';').unwrap_or(value.len())];
+        if value.contains("!important") {
+            last_important = Some(value);
+        }
+        last = Some(value);
+    }
+    last_important.or(last).is_some_and(is_zero_number)
 }
 
 /// Whether a CSS value starts with a number that equals zero (`0`, `-0`, `0.0`, `.00`, `000`, `0e3`), followed by

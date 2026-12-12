@@ -20,7 +20,7 @@
 | P4 | IN_PROGRESS | Foundation: monorepo, gates | P4.18, P4.19, P4.20 |
 | P5 | IN_PROGRESS | Foundation: backend core | P5.20 |
 | P6 | IN_PROGRESS | Foundation: client core | P6.16, P6.17, P6.18 |
-| P7 | IN_PROGRESS | Providers: MIME, IMAP/SMTP | P7.11 |
+| P7 | IN_PROGRESS | Providers: MIME, IMAP/SMTP | — |
 | P8 | IN_PROGRESS | Providers: JMAP, sync, send | P8.12 (⏸M05,M06), P8.24–P8.34 (P8.33, P8.34 bilinen sorun) |
 | P9 | IN_PROGRESS | Smart mail: decision engine | P9.08 (⏸M15), P9.10 (⏸M12,M15), P9.11–14 |
 | P10 | NOT_STARTED | Smart mail: boxes, push | P10.01 |
@@ -322,7 +322,7 @@ P11/P12 build only on these interfaces.
 - [x] **P7.08 — SMTP submission.** 587/465 TLS, SMTPUTF8/SIZE, stable Message-ID, BCC envelope-only; lost `DATA` reply → reconcile via Sent, never retry. Kritik yol.
 - [x] **P7.09 — Hide explicit zero values in CSS hiding check.** `backend/crates/mime/src/css.rs:322`: `opacity:0.0`, `font-size:0.0px`, `.0` were not marked hidden, so hidden prompt-injection text reached AI context. Parse numerically; regression test. Kaynak: P7 faz review.
 - [x] **P7.10 — De-duplicate LIST mailboxes with a hash set.** `backend/crates/provider-imap/src/session.rs:534`: `list_mailboxes` was quadratic over up to 100,000 LIST lines. Use a `HashSet`; regression test. Kaynak: P7 faz review.
-- [ ] **P7.11 — Let a later CSS declaration override an earlier zero.** `backend/crates/mime/src/css.rs:336`: `opacity:0.0; opacity:1` is shown by browsers but counts as hidden (first zero wins), so text or a visible image is dropped. Use the last declaration; add a regression test. Kaynak: P7 faz review.
+- [x] **P7.11 — Let a later CSS declaration override an earlier zero.** `backend/crates/mime/src/css.rs:336`: `opacity:0.0; opacity:1` is shown by browsers but counts as hidden (first zero wins), so text or a visible image is dropped. Use the last declaration; add a regression test. Kaynak: P7 faz review.
 
 ### Kabul kriterleri
 - Stalwart IMAP/SMTP contract suite + fuzz smoke green; no plaintext fallback; I-04 and leak scan green.
