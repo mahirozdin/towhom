@@ -9,14 +9,18 @@
 // P11.09 (UX-13): every run ends with a health result — the last successful sync time and, when a run stops early, why
 // (no connection, the ToWhom server unavailable, signed out, another error) — kept in the store per mailbox and shown
 // by the sync health view; after a successful run the offline cache scope is applied (copies that aged out go).
+// P8 review r1: every run also dispatches the account's queued sends (src/sync/drafts.ts) right after the outbox flush,
+// so a Send pressed offline reaches the backend on the first run with a connection; a queued send that is not
+// accepted stays queued with its key for the next run, and `sendResults` keeps the last run's outcomes for the UI.
 import { ApiError } from '../generated/api';
 import type { SyncProblem, SyncResult } from '../store/offlineScope';
 import type { NewAction } from '../store/outboxApply';
+import { dispatchPendingSends, storeClientDraftQueue, type DispatchResult, type DraftApi, type DraftQueueCaller } from './drafts';
 import { SyncEngine, storeClientSyncStore, type StoreCaller, type SyncApi } from './engine';
 import { OutboxDispatcher, storeClientOutboxStore, type OutboxApi, type OutboxOptions, type OutboxStoreCaller } from './outbox';
 
 /** What the runtime needs from the store Worker client (LocalStoreClient.call, or a test double). */
-export type RuntimeStoreCaller = StoreCaller & OutboxStoreCaller & {
+export type RuntimeStoreCaller = StoreCaller & OutboxStoreCaller & DraftQueueCaller & {
   call(method: 'enqueueAction', action: NewAction): Promise<unknown>;
   call(method: 'recordSyncResult', accountId: string, result: SyncResult): Promise<void>;
   call(method: 'enforceOfflineScopes', now: string): Promise<number>;
@@ -56,6 +60,8 @@ export interface RunReport {
   snapshotPages: number;
   /** Accepted actions whose operation settled (reconciled, conflict, failed). */
   settled: number;
+  /** Queued sends the backend accepted in this run (the local draft left the queue). */
+  dispatched: number;
 }
 
 /** Minimal event target for connectivity hints (`window` in the app). */
@@ -65,7 +71,7 @@ export interface ConnectivityEvents {
 }
 
 export interface MailRuntimeOptions {
-  api: SyncApi & OutboxApi;
+  api: SyncApi & OutboxApi & DraftApi;
   store: RuntimeStoreCaller;
   accountId: string;
   organizationId?: string;
@@ -93,6 +99,7 @@ export class MailRuntime {
   private state: RuntimeStatus = 'idle';
   private problem: SyncProblem | null = null;
   private lastSuccessAt: string | null = null;
+  private sends: DispatchResult[] = [];
   private readonly listeners = new Set<() => void>();
   private readonly onOnline = () => void this.kick();
 
@@ -104,6 +111,11 @@ export class MailRuntime {
 
   get status(): RuntimeStatus {
     return this.state;
+  }
+
+  /** The queued sends of the last run that got that far, and what became of each (sent, retry, failed + code). */
+  get sendResults(): readonly DispatchResult[] {
+    return this.sends;
   }
 
   get health(): RuntimeHealth {
@@ -151,7 +163,7 @@ export class MailRuntime {
       return this.running;
     }
     const run = (async () => {
-      const total: RunReport = { online: false, sent: 0, accepted: 0, retrying: 0, rolledBack: 0, applied: 0, snapshotPages: 0, settled: 0 };
+      const total: RunReport = { online: false, sent: 0, accepted: 0, retrying: 0, rolledBack: 0, applied: 0, snapshotPages: 0, settled: 0, dispatched: 0 };
       try {
         do {
           this.again = false;
@@ -165,12 +177,13 @@ export class MailRuntime {
           total.applied += r.applied;
           total.snapshotPages += r.snapshotPages;
           total.settled += r.settled;
+          total.dispatched += r.dispatched;
           this.setState(r.online ? 'online' : 'offline');
         } while (this.again);
       } finally {
         this.running = null;
       }
-      if (total.applied + total.snapshotPages + total.accepted + total.rolledBack + total.settled > 0) this.opts.onChange?.();
+      if (total.applied + total.snapshotPages + total.accepted + total.rolledBack + total.settled + total.dispatched > 0) this.opts.onChange?.();
       return total;
     })();
     this.running = run;
@@ -178,9 +191,12 @@ export class MailRuntime {
   }
 
   private async runOnce(): Promise<RunReport> {
-    const r: RunReport = { online: false, sent: 0, accepted: 0, retrying: 0, rolledBack: 0, applied: 0, snapshotPages: 0, settled: 0 };
+    const r: RunReport = { online: false, sent: 0, accepted: 0, retrying: 0, rolledBack: 0, applied: 0, snapshotPages: 0, settled: 0, dispatched: 0 };
     try {
       Object.assign(r, await this.outbox.flush());
+      const org = this.opts.organizationId === undefined ? {} : { organizationId: this.opts.organizationId };
+      this.sends = await dispatchPendingSends(storeClientDraftQueue(this.opts.store), this.opts.api, { ...org, accountId: this.opts.accountId });
+      r.dispatched = this.sends.filter((x) => x.outcome === 'sent').length;
       const s = await this.engine.sync(this.opts.accountId);
       r.applied = s.applied;
       r.snapshotPages = s.snapshotPages;

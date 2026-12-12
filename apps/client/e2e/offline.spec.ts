@@ -6,7 +6,8 @@
 // Flow: sync online → connection lost → archive a message and send a composed message → restart (reload / relaunch)
 // while still offline → both are still pending, once → connection back, first action response lost → the archive is
 // applied at the provider exactly once (one resend with the same idempotency key, replayed) and leaves the outbox;
-// the queued send is still exactly one, with its send key unchanged (its server leg is the send chain, TODO P8.09).
+// the queued send reaches the backend exactly once, under its unchanged send key, and leaves the local queue (the
+// mail runtime dispatches queued sends on every run, P8 review r1).
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -74,6 +75,7 @@ async function roundTrip(first: Page, fake: E2EBackend, restart: () => Promise<P
   expect(after.actions.map((a) => [a.kind, a.idempotencyKey])).toEqual([['archive', key]]);
   expect(after.drafts.map((d) => [d.status, d.sendKey, d.subject])).toEqual([['pending_send', sendKey, 'Teklif: çğıöşü — 東京']]);
   expect(fake.b.received).toHaveLength(0);
+  expect(fake.sends).toHaveLength(0);
   expect(fake.foldersOf(target as string)).toEqual([fake.inbox]);
 
   // 4. connection back; the first answer to the action is lost after the backend applied it
@@ -88,11 +90,13 @@ async function roundTrip(first: Page, fake: E2EBackend, restart: () => Promise<P
   await expect(page.locator(`.inbox-row[data-message-id="${target}"]`)).toHaveCount(0);
   await expect(page.locator('.inbox-row[data-pending="true"]')).toHaveCount(0);
 
-  // 5. later runs send nothing again; the queued send stays exactly one with its key
+  // 5. the queued send went out once under its send key and left the local queue; later runs send nothing again
+  await expect.poll(async () => (await state(page)).drafts.length, { timeout: 20_000 }).toBe(0);
+  expect(fake.sends.map((x) => x.key)).toEqual([sendKey]);
   const sends = fake.b.received.length;
   await page.waitForTimeout(1500);
   expect(fake.b.received).toHaveLength(sends);
-  expect((await state(page)).drafts.map((d) => [d.status, d.sendKey])).toEqual([['pending_send', sendKey]]);
+  expect(fake.sends).toHaveLength(1);
   expect(errors).toEqual([]);
 }
 

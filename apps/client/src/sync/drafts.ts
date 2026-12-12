@@ -21,6 +21,8 @@
 //      the same key; any other refusal keeps it queued too and is reported with its code for the UI (a definite
 //      refusal of the key's first send request also drops the pin: nothing was recorded, so a local cancel is safe).
 // Nothing here sends without the user's Send: only `pending_send` drafts with a send key are dispatched.
+// The production caller is the mail runtime (src/sync/runtime.ts): every run dispatches its account's queued sends
+// after the outbox flush, so a Send pressed offline leaves when the runtime runs again (tick, `online`, kick).
 import { ApiError, type ApiClient, type DraftContent, type Operation } from '../generated/api';
 import type { LocalDraft } from '../store/drafts';
 
@@ -32,6 +34,26 @@ export interface DraftQueue {
   pinSendRevision(draftId: string, sendKey: string, revision: number): Promise<number | null>;
   releaseSend(draftId: string, sendKey: string, unpin?: boolean): Promise<void>;
   finishSend(draftId: string, sendKey: string): Promise<void>;
+}
+
+/** The store Worker calls behind a {@link DraftQueue} (LocalStoreClient.call, or a test double). */
+export interface DraftQueueCaller {
+  call(method: 'listDrafts', accountId?: string): Promise<LocalDraft[]>;
+  call(method: 'claimSend', draftId: string, sendKey: string): Promise<LocalDraft | null>;
+  call(method: 'pinSendRevision', draftId: string, sendKey: string, revision: number): Promise<number | null>;
+  call(method: 'releaseSend', draftId: string, sendKey: string, unpin?: boolean): Promise<void>;
+  call(method: 'finishSend', draftId: string, sendKey: string): Promise<void>;
+}
+
+/** The local store's send queue over the store Worker protocol. */
+export function storeClientDraftQueue(store: DraftQueueCaller): DraftQueue {
+  return {
+    listDrafts: (accountId) => store.call('listDrafts', accountId),
+    claimSend: (draftId, sendKey) => store.call('claimSend', draftId, sendKey),
+    pinSendRevision: (draftId, sendKey, revision) => store.call('pinSendRevision', draftId, sendKey, revision),
+    releaseSend: (draftId, sendKey, unpin) => store.call('releaseSend', draftId, sendKey, unpin),
+    finishSend: (draftId, sendKey) => store.call('finishSend', draftId, sendKey),
+  };
 }
 
 export interface DispatchOptions {

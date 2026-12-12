@@ -3,7 +3,9 @@
 // snapshot, idempotent POST /v1/actions, operations) answers the browser's /v1/* requests through Playwright request
 // routing, so the page's real network layer, CSP and generated client are exercised. `online = false` makes every
 // request fail as a dropped connection before it arrives; `loseNextActionResponse` lets the next action reach the
-// backend and be applied, then drops the response (the client cannot know it arrived).
+// backend and be applied, then drops the response (the client cannot know it arrived). Drafts and sends (P8.16,
+// P8 review r1): POST/GET/PATCH /v1/drafts and POST /v1/drafts/{id}/send keep the drafts and record every send
+// request once per Idempotency-Key (a replay returns the first operation).
 import type { Route } from '@playwright/test';
 import { ApiError, type MailActionRequest } from '../src/generated/api';
 import { FakeBackend, rng } from '../tests/sync-support';
@@ -16,6 +18,10 @@ export class E2EBackend {
   loseNextActionResponse = false;
   /** Requests that reached the backend, by path (no query). */
   readonly hits: string[] = [];
+  /** Drafts the backend holds (content is not kept). */
+  readonly drafts = new Map<string, { account_id: string; revision: number; held: boolean }>();
+  /** Recorded sends, one per Idempotency-Key. */
+  readonly sends: { draftId: string; key: string; revision: number; operation: string }[] = [];
 
   constructor(accountId: string) {
     this.b = new FakeBackend(accountId, rng(7));
@@ -58,6 +64,34 @@ export class E2EBackend {
         }
         return reply(202, op);
       }
+      if (req.method() === 'POST' && path === '/v1/drafts') {
+        const body = req.postDataJSON() as { draft_id: string; account_id: string };
+        if (this.drafts.has(body.draft_id)) return reply(409, err('conflict', false));
+        this.drafts.set(body.draft_id, { account_id: body.account_id, revision: 1, held: false });
+        return reply(201, this.draftView(body.draft_id));
+      }
+      if ((m = /^\/v1\/drafts\/([^/]+)(\/send)?$/.exec(path))) {
+        const id = decodeURIComponent(m[1] as string);
+        const d = this.drafts.get(id);
+        if (!d) return reply(404, err('not_found', false));
+        if (req.method() === 'GET' && !m[2]) return reply(200, this.draftView(id));
+        if (req.method() === 'PATCH' && !m[2]) {
+          if (d.held) return reply(409, err('conflict', false));
+          d.revision += 1;
+          return reply(200, this.draftView(id));
+        }
+        if (req.method() === 'POST' && m[2]) {
+          const key = req.headers()['idempotency-key'] ?? '';
+          const revision = (req.postDataJSON() as { draft_revision: number }).draft_revision;
+          const prev = this.sends.find((x) => x.key === key);
+          if (prev) return prev.draftId === id && prev.revision === revision ? reply(202, sendOp(prev.operation)) : reply(409, err('conflict', false));
+          if (d.held || revision !== d.revision) return reply(409, err('conflict', false));
+          d.held = true;
+          const operation = `op-send-${this.sends.length + 1}`;
+          this.sends.push({ draftId: id, key, revision, operation });
+          return reply(202, sendOp(operation));
+        }
+      }
       return reply(404, err('not_found', false));
     } catch (e) {
       if (e instanceof ApiError) return reply(e.status, err(e.code, e.retryable));
@@ -65,10 +99,19 @@ export class E2EBackend {
     }
   };
 
+  private draftView(id: string) {
+    const d = this.drafts.get(id) as { account_id: string; revision: number; held: boolean };
+    return { draft_id: id, account_id: d.account_id, revision: d.revision, held: d.held };
+  }
+
   /** Folder IDs of a message at the provider. */
   foldersOf(messageId: string): string[] {
     return [...(this.b.messages.get(messageId)?.folder_ids ?? [])];
   }
 }
+
+const sendOp = (operation: string) => ({
+  operation_id: operation, status: 'accepted', provider_confirmed: false, revision: 1, request_id: 'req_e2e', send_state: 'pending_undo',
+});
 
 const err = (code: string, retryable: boolean) => ({ error: { code, message: code, retryable, request_id: 'req_e2e' } });
