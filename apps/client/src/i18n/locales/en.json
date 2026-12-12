@@ -334,5 +334,20 @@
   "mail.health.scopeConfirmYes": "Remove from this device",
   "mail.health.scopeConfirmNo": "Cancel",
   "mail.health.scopeSaved": "Saved. {count} messages were removed from this device.",
-  "mail.health.scopeFailed": "The offline setting could not be saved on this device."
+  "mail.health.scopeFailed": "The offline setting could not be saved on this device.",
+  "mail.screener.title": "Screener",
+  "mail.screener.outTitle": "Screened out",
+  "mail.screener.waitingCount": "{count} waiting for your decision",
+  "mail.screener.setting": "Screener: first-time senders wait for my decision",
+  "mail.screener.settingHint": "Off by default. Nothing is deleted or moved at your provider.",
+  "mail.screener.hint": "First-time senders wait here until you allow or deny them. Nothing is deleted or moved at your provider.",
+  "mail.screener.outHint": "Mail from senders you denied stays here. Nothing was deleted or moved at your provider.",
+  "mail.screener.allow": "Allow",
+  "mail.screener.deny": "Deny",
+  "mail.screener.empty": "No first-time senders are waiting.",
+  "mail.screener.outEmpty": "No senders are screened out.",
+  "mail.screener.allowed": "Allowed. Mail from this sender now shows in your inbox views.",
+  "mail.screener.denied": "Screened out. Mail from this sender stays in Screened out; nothing was deleted or moved.",
+  "mail.screener.failed": "The decision could not be saved. Nothing changed.",
+  "mail.screener.dismiss": "Dismiss"
 }

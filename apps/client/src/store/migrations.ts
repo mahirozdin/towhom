@@ -293,13 +293,26 @@ BEGIN
   UPDATE messages SET key_stale = 1 WHERE id = new.id;
 END;`,
   },
+  {
+    version: 9,
+    name: 'Screener sender choices (P10.06)',
+    // UX-10: the user's Screener allow / deny per sender, as the backend's override answer recorded it. `addr_key` is
+    // the sender's keyed address hash (correspondents.addr_key), so the table holds no address; the switch itself is
+    // the sealed setting `screener` (screener.ts). Choices are view state only: nothing at the provider changes (I-07).
+    sql: `
+CREATE TABLE screener_senders (
+  addr_key TEXT PRIMARY KEY,
+  choice TEXT NOT NULL CHECK (choice IN ('allow', 'deny')),
+  decided_at TEXT NOT NULL
+) WITHOUT ROWID;`,
+  },
 ];
 
 /** Every table of the client schema, in an order that deletes children before parents. */
 export const DATA_TABLES = [
   'fts_messages', 'body_cache', 'attachment_cache', 'attachments', 'message_correspondents', 'correspondents',
   'classifications', 'user_overrides', 'participants',
-  'overlay_locations', 'message_overlay', 'message_locations', 'messages', 'threads', 'pending_action_messages', 'pending_actions', 'local_drafts', 'sync_events', 'sync_cursors', 'smart_boxes', 'offline_scopes', 'sync_health',
+  'overlay_locations', 'message_overlay', 'message_locations', 'messages', 'threads', 'pending_action_messages', 'pending_actions', 'local_drafts', 'sync_events', 'sync_cursors', 'smart_boxes', 'offline_scopes', 'sync_health', 'screener_senders',
   'folders', 'accounts', 'settings',
 ] as const;
 

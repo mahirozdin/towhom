@@ -67,6 +67,19 @@ each marked; the Important tab counts unread Important mail and the review tab i
 (reason codes in plain EN/TR words, unknown codes as "another signal", always with the caveat that they are signals,
 not certainties). Results reach the client store through the sync contract of TODO P10.10.
 
+**UX-10 in code (P10.06):** `apps/client/src/features/mail/Screener.tsx` in the workspace, over
+`apps/client/src/store/screener.ts`. A sidebar switch, **off by default**; switching it on records the moment. While
+on, a message waits in the **Screener** view (a View, with its count in the tree) when its From sender is new: no
+allow/deny for the sender, no mail from them received before the switch was turned on, and the user never wrote to
+them (To/Cc/Bcc of a message in a Sent folder); the same address is one sender across mailboxes and letter case, and a
+message whose sender is not synced yet is not screened. Waiting mail and mail from denied senders stay out of
+Important, Needs review and All Inbox; denied senders' mail is listed in **Screened out**, where it can still be
+allowed. Allow / Deny on a row sends the override `screener_allow` / `screener_deny`
+(`POST /v1/classifications/{message_id}/override`, `apps/client/src/sync/screener.ts`) and the local store records
+the backend's answer by the sender's keyed address hash; a failed request says so and changes nothing. Switching it off
+shows everything again and keeps the choices. Nothing is deleted, moved or queued at the provider (I-07). Choices made
+on another device reach this one with the classification sync (P10.10).
+
 **UX-02 and the layouts in code (P11.02):** `apps/client/src/features/mail/MailWorkspace.tsx` with the sidebar
 `MailboxTree.tsx` ([client](../architecture/client.md#client-rules)). The tree keeps **Views** (Important, Needs review,
 All Inbox: computed by ToWhom, each marked "View", with the note that they never change mail at the provider) apart

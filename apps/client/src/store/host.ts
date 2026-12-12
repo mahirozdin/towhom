@@ -19,6 +19,7 @@ export const STORE_METHODS = [
   'listAttachments', 'listContacts', 'contactHistory',
   'setOfflineScopeDefault', 'listOfflineScopes', 'previewOfflineScope', 'setOfflineScope', 'enforceOfflineScopes',
   'recordSyncResult', 'listSyncHealth',
+  'getScreener', 'setScreener', 'recordScreenerChoice',
 ] as const;
 export type StoreMethod = (typeof STORE_METHODS)[number];
 export type StoreApi = Pick<LocalStore, StoreMethod>;

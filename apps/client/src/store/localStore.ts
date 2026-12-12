@@ -39,6 +39,10 @@ import {
 } from './importance';
 import { IN_FOLDER, type MailboxFolder, sortFolders } from './mailboxes';
 import {
+  SCREENER_DENIED, SCREENER_OFF, SCREENER_SETTING, SCREENER_WAITING, ScreenerError, isScreenerChoice, screenerSetting,
+  type ScreenerChoice, type ScreenerSetting,
+} from './screener';
+import {
   CORRESPONDENT_ROLES, attachmentKind, checkAttachments, explorerLimit, normalizeAddress, type AttachmentEntry, type AttachmentKind,
   type AttachmentList, type AttachmentMeta, type AttachmentQuery, type ContactList, type ContactQuery, type CorrespondentRole,
 } from './attachments';
@@ -662,22 +666,80 @@ export class LocalStore {
   listInbox(q: InboxQuery): Promise<StoredMessage[]> {
     return this.serial(async () => {
       const limit = Math.min(Math.max(1, Math.floor(q.limit ?? DEFAULT_PAGE)), MAX_PAGE);
-      const { where, bind } = inboxWhere(q, q.view);
+      const { where, bind } = inboxWhere(q, q.view, (await this.readScreener()).since);
       const rows = this.db.selectArrays(`SELECT ${MSG_COLS} FROM ${MSG_FROM} WHERE ${where}
         ORDER BY m.received_at DESC, m.message_id DESC LIMIT ?`, [...bind, limit]);
       return Promise.all(rows.map((r) => this.toMessage(r)));
     });
   }
 
-  /** Unread counter of Important and size of the review surface, from one consistent read. */
+  /**
+   * Unread counter of Important and size of the review surface, from one consistent read; while the Screener is on
+   * (P10.06) those leave out waiting and screened-out mail, and `screener` counts the mail waiting in the Screener.
+   */
   inboxCounts(accountId?: string): Promise<InboxCounts> {
-    return this.serial(() => {
+    return this.serial(async () => {
       const { where, bind } = inboxWhere(accountId === undefined ? {} : { accountId }, null);
+      const { since } = await this.readScreener();
+      if (since !== null) {
+        const [r] = this.db.selectArrays(`SELECT
+            coalesce(sum(CASE WHEN w = 0 AND d = 0 AND decision = 'important' AND seen = 0 THEN 1 ELSE 0 END), 0),
+            coalesce(sum(CASE WHEN w = 0 AND d = 0 AND (decision IS NULL OR decision IN ('needs_review', 'pending')) THEN 1 ELSE 0 END), 0),
+            coalesce(sum(w), 0)
+          FROM (SELECT c.decision AS decision, coalesce(o.seen, m.seen) AS seen, ${SCREENER_WAITING} AS w, ${SCREENER_DENIED} AS d
+            FROM ${MSG_FROM} WHERE ${where})`, [since, ...bind]);
+        return { importantUnread: Number(r?.[0] ?? 0), review: Number(r?.[1] ?? 0), screener: Number(r?.[2] ?? 0) };
+      }
       const [r] = this.db.selectArrays(`SELECT
           coalesce(sum(CASE WHEN c.decision = 'important' AND coalesce(o.seen, m.seen) = 0 THEN 1 ELSE 0 END), 0),
           coalesce(sum(CASE WHEN c.decision IS NULL OR c.decision IN ('needs_review', 'pending') THEN 1 ELSE 0 END), 0)
         FROM ${MSG_FROM} WHERE ${where}`, bind);
       return { importantUnread: Number(r?.[0] ?? 0), review: Number(r?.[1] ?? 0) };
+    });
+  }
+
+  /** The Screener switch (P10.06, UX-10): off by default. */
+  getScreener(): Promise<ScreenerSetting> {
+    return this.serial(() => this.readScreener());
+  }
+
+  /**
+   * Switches the Screener on or off. Switching on records the moment (senders who wrote before it are known); switching
+   * on while on keeps the first moment. Off forgets the moment, never the allow/deny choices.
+   */
+  setScreener(enabled: boolean, now: string = new Date().toISOString()): Promise<ScreenerSetting> {
+    return this.serial(async () => {
+      const current = await this.readScreener();
+      const next: ScreenerSetting = !enabled ? SCREENER_OFF : current.enabled ? current : { enabled: true, since: now };
+      writeSetting(this.db, SCREENER_SETTING, await sealJson(this.keys, `settings:${SCREENER_SETTING}`, next));
+      return next;
+    });
+  }
+
+  /**
+   * Records the user's Screener choice for the From sender of `messageId` — the backend's answer to the
+   * `screener_allow` / `screener_deny` override; null clears it. It applies to every message of that sender, in every
+   * mailbox. Returns the number of senders recorded. Only the local view state changes: nothing is moved or deleted
+   * and no provider action is queued (I-07).
+   */
+  recordScreenerChoice(messageId: string, choice: ScreenerChoice | null, now: string = new Date().toISOString()): Promise<number> {
+    return this.serial(() => {
+      if (choice !== null && !isScreenerChoice(choice)) throw new ScreenerError('choice');
+      const id = this.db.selectValue('SELECT id FROM messages WHERE message_id = ?', [messageId]);
+      if (id === undefined || id === null) throw new ScreenerError('unknown message');
+      const keys = this.db.selectArrays(`SELECT k.addr_key FROM message_correspondents mc JOIN correspondents k ON k.id = mc.correspondent
+        WHERE mc.message = ? AND mc.role = 'from'`, [Number(id)]).map(([k]) => String(k));
+      if (keys.length === 0) throw new ScreenerError('message has no known sender');
+      return transaction(this.db, () => {
+        for (const k of keys) {
+          if (choice === null) run(this.db, 'DELETE FROM screener_senders WHERE addr_key = ?', [k]);
+          else {
+            run(this.db, `INSERT INTO screener_senders (addr_key, choice, decided_at) VALUES (?, ?, ?)
+              ON CONFLICT (addr_key) DO UPDATE SET choice = excluded.choice, decided_at = excluded.decided_at`, [k, choice, now]);
+          }
+        }
+        return keys.length;
+      });
     });
   }
 
@@ -1205,6 +1267,11 @@ export class LocalStore {
     run(this.db, `INSERT INTO local_drafts (draft_id, account_id, content, updated_at) VALUES (?, ?, ?, ?)
       ON CONFLICT (draft_id) DO UPDATE SET content = excluded.content, updated_at = excluded.updated_at`,
     [d.draftId, d.accountId, blob, d.updatedAt]);
+  }
+
+  private async readScreener(): Promise<ScreenerSetting> {
+    const blob = readSetting(this.db, SCREENER_SETTING);
+    return blob === null ? SCREENER_OFF : screenerSetting(await unsealJson<unknown>(this.keys, `settings:${SCREENER_SETTING}`, blob));
   }
 
   private async readEnvelope(id: number, messageId: string): Promise<MessageEnvelope | null> {

@@ -334,5 +334,20 @@
   "mail.health.scopeConfirmYes": "Bu cihazdan kaldır",
   "mail.health.scopeConfirmNo": "Vazgeç",
   "mail.health.scopeSaved": "Kaydedildi. {count} ileti bu cihazdan kaldırıldı.",
-  "mail.health.scopeFailed": "Çevrimdışı ayarı bu cihazda kaydedilemedi."
+  "mail.health.scopeFailed": "Çevrimdışı ayarı bu cihazda kaydedilemedi.",
+  "mail.screener.title": "Ön eleme",
+  "mail.screener.outTitle": "Elenenler",
+  "mail.screener.waitingCount": "{count} ileti kararınızı bekliyor",
+  "mail.screener.setting": "Ön eleme: ilk kez yazanlar kararımı beklesin",
+  "mail.screener.settingHint": "Varsayılan olarak kapalı. Sağlayıcınızda hiçbir şey silinmez ya da taşınmaz.",
+  "mail.screener.hint": "İlk kez yazan gönderenler, siz izin verene ya da reddedene kadar burada bekler. Sağlayıcınızda hiçbir şey silinmez ya da taşınmaz.",
+  "mail.screener.outHint": "Reddettiğiniz gönderenlerin postaları burada kalır. Sağlayıcınızda hiçbir şey silinmedi ya da taşınmadı.",
+  "mail.screener.allow": "İzin ver",
+  "mail.screener.deny": "Reddet",
+  "mail.screener.empty": "Kararınızı bekleyen yeni gönderen yok.",
+  "mail.screener.outEmpty": "Elenen gönderen yok.",
+  "mail.screener.allowed": "İzin verildi. Bu gönderenin postaları artık gelen kutusu görünümlerinizde.",
+  "mail.screener.denied": "Elendi. Bu gönderenin postaları Elenenler'de kalır; hiçbir şey silinmedi ya da taşınmadı.",
+  "mail.screener.failed": "Karar kaydedilemedi. Hiçbir şey değişmedi.",
+  "mail.screener.dismiss": "Kapat"
 }

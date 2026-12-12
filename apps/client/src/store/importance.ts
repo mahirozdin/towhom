@@ -11,6 +11,7 @@
 // How results reach the store (sync of decisions + overrides) is the contract of TODO P10.01; `applyClassifications`
 // is the store side of it.
 import type { ConnectionState } from '../generated/api';
+import { SCREENER_DENIED, SCREENER_WAITING } from './screener';
 import type { SqlValue } from './sql';
 
 export const IMPORTANCE_DECISIONS = ['important', 'not_important', 'needs_review', 'pending'] as const;
@@ -83,8 +84,11 @@ export function isKnownReason(code: string): code is KnownReason {
   return (KNOWN_REASONS as readonly string[]).includes(code);
 }
 
-/** Important and the review surface (UX-01); All Inbox = every provider-inbox message, any decision (UX-02). */
-export type InboxView = 'important' | 'review' | 'all';
+/**
+ * Important and the review surface (UX-01); All Inbox = every provider-inbox message, any decision (UX-02); the
+ * Screener (first-time senders waiting for allow/deny) and Screened out (denied senders), P10.06 / UX-10.
+ */
+export type InboxView = 'important' | 'review' | 'all' | 'screener' | 'screened_out';
 
 export interface InboxQuery {
   view: InboxView;
@@ -99,6 +103,8 @@ export interface InboxCounts {
   importantUnread: number;
   /** Messages waiting on the review surface (needs review or pending classification). */
   review: number;
+  /** Messages waiting in the Screener; present only while the Screener is on (P10.06). */
+  screener?: number;
 }
 
 /** A mailbox as the account filter shows it. */
@@ -118,12 +124,26 @@ export const IN_PROVIDER_INBOX = `(CASE WHEN o.has_locations = 1
 export const IS_IMPORTANT = `+c.decision = 'important'`;
 export const IS_REVIEW = `(c.decision IS NULL OR c.decision IN ('needs_review', 'pending'))`;
 
-/** WHERE clause + bindings of an inbox view (without the view predicate when `view` is null: the counts). */
-export function inboxWhere(q: Pick<InboxQuery, 'accountId' | 'before'>, view: InboxView | null): { where: string; bind: SqlValue[] } {
+/**
+ * WHERE clause + bindings of an inbox view (without the view predicate when `view` is null: the counts).
+ * `screenerSince`: the moment the Screener was switched on, null while it is off (P10.06): then the inbox views leave
+ * out waiting and screened-out mail, and the Screener views list them; off, the Screener views are empty.
+ */
+export function inboxWhere(q: Pick<InboxQuery, 'accountId' | 'before'>, view: InboxView | null, screenerSince: string | null = null): { where: string; bind: SqlValue[] } {
   const parts = [ACTIVE_ACCOUNT, IN_PROVIDER_INBOX];
   const bind: SqlValue[] = [];
   if (view === 'important') parts.push(IS_IMPORTANT);
   if (view === 'review') parts.push(IS_REVIEW);
+  if (view === 'screener' || view === 'screened_out') {
+    if (screenerSince === null) parts.push('0');
+    else if (view === 'screener') {
+      parts.push(SCREENER_WAITING);
+      bind.push(screenerSince);
+    } else parts.push(SCREENER_DENIED);
+  } else if (view !== null && screenerSince !== null) {
+    parts.push(`NOT ${SCREENER_WAITING}`, `NOT ${SCREENER_DENIED}`);
+    bind.push(screenerSince);
+  }
   if (q.accountId !== undefined) {
     parts.push('m.account_id = ?');
     bind.push(q.accountId);

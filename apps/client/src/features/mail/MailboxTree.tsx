@@ -46,6 +46,11 @@ export function buildMailboxTree(
       { view: 'important', count: counts.importantUnread },
       { view: 'review', count: counts.review },
       { view: 'all', count: inboxUnread },
+      // P10.06: the Screener views exist while the Screener is on (the store then counts the waiting mail)
+      ...(counts.screener === undefined ? [] : [
+        { view: 'screener' as const, count: counts.screener },
+        { view: 'screened_out' as const, count: 0 },
+      ]),
     ],
     mailboxes: accounts.map((a) => ({
       accountId: a.accountId,
@@ -64,6 +69,8 @@ export const VIEW_TITLE: Record<InboxView, MessageKey> = {
   important: 'mail.unified.important',
   review: 'mail.unified.review',
   all: 'mail.tree.all',
+  screener: 'mail.screener.title',
+  screened_out: 'mail.screener.outTitle',
 };
 
 export interface MailboxTreeProps {
@@ -75,9 +82,10 @@ export interface MailboxTreeProps {
 export function MailboxTree({ tree, selected, onSelect }: MailboxTreeProps) {
   const t = useT();
   const id = useId();
-  const count = (n: number, kind: string, review: boolean) => n > 0 ? (
-    <span className="tree-count" data-count={kind}
-      aria-label={review ? t('mail.unified.reviewCount', { count: n }) : t('mail.unified.unread', { count: n })}>{n}</span>
+  const label = (n: number, kind: string) => kind === 'review' ? t('mail.unified.reviewCount', { count: n })
+    : kind === 'screener' ? t('mail.screener.waitingCount', { count: n }) : t('mail.unified.unread', { count: n });
+  const count = (n: number, kind: string) => n > 0 ? (
+    <span className="tree-count" data-count={kind} aria-label={label(n, kind)}>{n}</span>
   ) : null;
   return (
     <nav className="mailbox-tree" aria-label={t('mail.tree.label')}>
@@ -94,7 +102,7 @@ export function MailboxTree({ tree, selected, onSelect }: MailboxTreeProps) {
                   onClick={() => onSelect({ kind: 'view', view: v.view })}>
                   <span className="tree-name">{t(VIEW_TITLE[v.view])}</span>
                   <span className="tree-badge" data-badge="view">{t('mail.tree.viewBadge')}</span>
-                  {count(v.count, v.view, v.view === 'review')}
+                  {count(v.count, v.view)}
                 </button>
               </li>
             );
@@ -122,7 +130,7 @@ export function MailboxTree({ tree, selected, onSelect }: MailboxTreeProps) {
                     onClick={() => onSelect({ kind: 'folder', accountId: f.accountId, folderId: f.folderId })}>
                     <span className="tree-name" dir="auto">{f.name}</span>
                     <span className="tree-badge" data-badge="folder">{t('mail.tree.folderBadge')}</span>
-                    {count(f.unread, 'folder', false)}
+                    {count(f.unread, 'folder')}
                   </button>
                 </li>
               );
