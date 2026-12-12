@@ -9,6 +9,9 @@
 //! * REST: content-bearing fields added to an action body, a malformed body made of content, content in a
 //!   change-feed cursor and a snapshot page token (all through the real router, the service layer, quota and
 //!   the transactional outbox);
+//! * AI (P13.05): an AI request over a message whose body, subject and sender are canaries, with a canary in the
+//!   user's instruction, through the whole lifecycle (context, route, credit reservation and settlement, mock model,
+//!   audit record);
 //! * metadata writes: a subject field-encrypted into `messages.subject_enc` the way sync stores it;
 //! * the worker: every queued job (the outbox job of the action included) claimed and dead-lettered.
 //!
@@ -29,7 +32,9 @@ use axum::http::Request;
 use domain::log::{self, Violation, contains_canary, scan_all};
 use server_api::generated as wire;
 use server_api::http::{InstanceConfig, router};
+use service::ai_requests::{AiConfig, FixedAccess, MemoryLedger};
 use service::harness::*;
+use service::streams::StreamLimits;
 use tower::ServiceExt;
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
@@ -230,6 +235,80 @@ async fn canaries_never_reach_the_database_jobs_logs_or_traces() {
         matches!(status, 400 | 410),
         "foreign page token answered {status}"
     );
+
+    // AI: a summary of a message made of canaries, with a canary instruction, on a managed (credit-charged) model.
+    let mail = FakeMail::new();
+    mail.deliver(
+        ORG_A,
+        ACCT_A,
+        "M0",
+        format!(
+            "From: Canary <{SENDER}>\r\nTo: bora@example.test\r\nSubject: {SUBJECT}\r\n\r\n{BODY}\r\n"
+        )
+        .into_bytes(),
+    );
+    let registry = ai_gateway::ModelRegistry::from_json(
+        r#"{"models": [{"id": "m/managed", "provider": "m", "display_name": "Managed", "source": "managed",
+            "capabilities": {"complete": true, "structured_output": false, "rank": false, "stream": false,
+                             "max_context_tokens": 32000, "max_output_tokens": 2000},
+            "pricing": {"pricing_version": "p1", "input_credits_per_1k_tokens": 1, "output_credits_per_1k_tokens": 1}}]}"#,
+    )
+    .expect("registry");
+    registry.register_provider(Arc::new(
+        ai_gateway::mock::MockProvider::new("m").with_model(
+            ai_gateway::ModelId::parse("m/managed").expect("id"),
+            ai_gateway::ModelCapabilities {
+                complete: true,
+                structured_output: false,
+                rank: false,
+                stream: false,
+                max_context_tokens: 32000,
+                max_output_tokens: 2000,
+                languages: vec![],
+            },
+        ),
+    ));
+    let ledger = Arc::new(MemoryLedger::new());
+    ledger.grant(ORG_A, 100);
+    let ai_app = router(
+        f.service
+            .clone()
+            .with_streams(mail.streams(StreamLimits::default()))
+            .with_models(Arc::new(registry))
+            .with_ai(AiConfig {
+                ledger: ledger.clone(),
+                access: Arc::new(FixedAccess(vec![ai_gateway::ModelSource::Managed])),
+                timeout: std::time::Duration::from_secs(10),
+            }),
+        InstanceConfig::default(),
+    );
+    f.exec(&format!(
+        "INSERT INTO consent_records (id, organization_id, user_id, purpose, policy_version, status)
+         VALUES ('01900000-0000-7000-8000-0000000c0a01', '{ORG_A}', '{U_OWNER_A}', 'ai_processing',
+                 'ai-processing/1', 'granted')"
+    ))
+    .await;
+    let req = wire::create_ai_request_request(
+        "nobody-ai-1",
+        None,
+        Some(ORG_A),
+        &wire::AiRequest {
+            task: wire::AiTask::Summary,
+            account_id: ACCT_A.to_owned(),
+            message_ids: Some(vec![MSG_A[0].to_owned()]),
+            draft_text: None,
+            instruction: Some(PROMPT.to_owned()),
+            target_language: None,
+            model_id: None,
+            allow_provider_switch: None,
+            max_output_tokens: None,
+            output_schema: None,
+        },
+    );
+    let headers: Vec<(&str, String)> = req.headers.iter().map(|(k, v)| (*k, v.clone())).collect();
+    let status = send(&ai_app, "POST", &req.path, &headers, req.body).await;
+    assert_eq!(status, 200, "AI request");
+    assert!(ledger.captured(ORG_A) > 0, "the AI request charged nothing");
 
     // Metadata write: the subject and sender as sync stores them (field-encrypted).
     f.store_subject(ORG_A, MSG_A[1], &format!("{SUBJECT} <{SENDER}>"))

@@ -34,6 +34,7 @@
 
 pub mod accounts;
 pub mod actions;
+pub mod ai_requests;
 pub mod backfill;
 pub mod byok;
 pub mod context;
@@ -108,6 +109,14 @@ pub enum ServiceError {
     NoLiveBackfill,
     /// An invalid custom box definition (422 `invalid_policy`); the detail is the box error code.
     InvalidBox(&'static str),
+    /// AI is off, not configured, or no model can serve the request (403 `ai_unavailable`); the detail is static.
+    AiUnavailable(&'static str),
+    /// The user has not consented to AI processing (403 `consent_required`).
+    ConsentRequired,
+    /// The credit balance does not cover the reservation; nothing was sent (402 `insufficient_credits`).
+    InsufficientCredits,
+    /// Continuing needs the user's permission to switch provider or model (409 `needs_permission`).
+    NeedsPermission,
 }
 
 impl ServiceError {
@@ -130,6 +139,10 @@ impl ServiceError {
             Self::WaitingForSync => ApiErrorCode::WaitingForSync,
             Self::NotOffered | Self::NoLiveBackfill => ApiErrorCode::Conflict,
             Self::InvalidBox(_) => ApiErrorCode::InvalidPolicy,
+            Self::AiUnavailable(_) => ApiErrorCode::AiUnavailable,
+            Self::ConsentRequired => ApiErrorCode::ConsentRequired,
+            Self::InsufficientCredits => ApiErrorCode::InsufficientCredits,
+            Self::NeedsPermission => ApiErrorCode::NeedsPermission,
         }
     }
 
@@ -165,6 +178,12 @@ impl ServiceError {
             Self::NotOffered => "The message does not offer a verified one-click unsubscribe",
             Self::NoLiveBackfill => "The account has no running or paused backfill",
             Self::InvalidBox(code) => code,
+            Self::AiUnavailable(detail) => detail,
+            Self::ConsentRequired => "AI processing needs the user's consent",
+            Self::InsufficientCredits => "Not enough AI credits for this request",
+            Self::NeedsPermission => {
+                "Continuing needs permission to send the context to another provider or model"
+            }
         }
     }
 }
@@ -233,6 +252,7 @@ pub struct Service {
     push: Option<Arc<push::PushConfig>>,
     models: Option<Arc<ai_gateway::ModelRegistry>>,
     byok: Option<Arc<byok::ByokConfig>>,
+    ai: Option<Arc<ai_requests::AiConfig>>,
 }
 
 impl std::fmt::Debug for Service {
@@ -290,6 +310,7 @@ impl Service {
             push: None,
             models: None,
             byok: None,
+            ai: None,
         }
     }
 

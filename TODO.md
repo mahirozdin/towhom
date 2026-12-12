@@ -601,7 +601,7 @@ P13 adds AI; P16 packages.
 - [x] **P13.02 — Gateway interface and registry.** §11.1 interface, dynamic model registry + `GET /v1/models`, deterministic mock provider. Kritik yol.
 - [x] **P13.03 — Router and AI policy.** §11.1 auto router, no silent provider switch, org AI policy; prove mail works with AI off. Kritik yol.
 - [x] **P13.04 — BYOK (E13).** Vault key with consent, never logged/echoed, revoke, SSRF-checked custom URLs, no credit use; tests. Kritik yol.
-- [ ] **P13.05 — Request lifecycle.** `POST /v1/ai/requests` per §11.4: checks → context → reserve → invoke → schema → settle; leak scan extended. Kritik yol.
+- [x] **P13.05 — Request lifecycle.** `POST /v1/ai/requests` per §11.4: checks → context → reserve → invoke → schema → settle; leak scan extended. Kritik yol.
 - [ ] **P13.06 — AI features and panel (UX-14).** Summary, reply draft, rewrite, translate with sources; model choice, credit indicator, preview, separately authorized apply.
 - [ ] **P13.07 — AI search.** Lexical candidates + provider search + transient rerank, `searched_scope` + `coverage`; test: no persistent embeddings or vector index.
 - [ ] **P13.08 — Injection defense and red-team gate.** §11.5 controls; `tests/injection-suite` (zero-click exfiltration) in K2, proven by weakening a guard. Kritik yol.

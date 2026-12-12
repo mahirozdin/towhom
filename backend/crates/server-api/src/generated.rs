@@ -31,7 +31,7 @@ pub mod headers {
 /// Opaque correlation ID, e.g. req_123.
 pub type RequestId = String;
 
-/// Machine-readable error code. Status mapping (§13.2): 403 scope_required, 409 conflict, 410 cursor_expired, 422 invalid_policy, 429 rate_limited (with Retry-After), 503 provider_unavailable; plus 400 bad_request, 401 unauthorized, 401 step_up_required (re-authenticate, the session stays valid), 404 not_found, 409 waiting_for_sync (a scheduled send whose draft is not at the provider yet), 413 too_large (stream size limit) and 500 internal. New codes are additive; clients treat an unknown code by its status.
+/// Machine-readable error code. Status mapping (§13.2): 403 scope_required, 409 conflict, 410 cursor_expired, 422 invalid_policy, 429 rate_limited (with Retry-After), 503 provider_unavailable; plus 400 bad_request, 401 unauthorized, 401 step_up_required (re-authenticate, the session stays valid), 404 not_found, 409 waiting_for_sync (a scheduled send whose draft is not at the provider yet), 413 too_large (stream size limit), 500 internal, and for AI requests 403 ai_unavailable (AI off, not configured or no model can serve), 403 consent_required (no AI consent), 402 insufficient_credits and 409 needs_permission (another provider or model needs the user's permission). New codes are additive; clients treat an unknown code by its status.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ErrorCode {
     /// `bad_request`
@@ -73,6 +73,18 @@ pub enum ErrorCode {
     /// `waiting_for_sync`
     #[serde(rename = "waiting_for_sync")]
     WaitingForSync,
+    /// `ai_unavailable`
+    #[serde(rename = "ai_unavailable")]
+    AiUnavailable,
+    /// `consent_required`
+    #[serde(rename = "consent_required")]
+    ConsentRequired,
+    /// `insufficient_credits`
+    #[serde(rename = "insufficient_credits")]
+    InsufficientCredits,
+    /// `needs_permission`
+    #[serde(rename = "needs_permission")]
+    NeedsPermission,
 }
 
 impl ErrorCode {
@@ -92,6 +104,10 @@ impl ErrorCode {
             ErrorCode::StepUpRequired => "step_up_required",
             ErrorCode::TooLarge => "too_large",
             ErrorCode::WaitingForSync => "waiting_for_sync",
+            ErrorCode::AiUnavailable => "ai_unavailable",
+            ErrorCode::ConsentRequired => "consent_required",
+            ErrorCode::InsufficientCredits => "insufficient_credits",
+            ErrorCode::NeedsPermission => "needs_permission",
         }
     }
 
@@ -111,6 +127,10 @@ impl ErrorCode {
             ErrorCode::StepUpRequired => 401,
             ErrorCode::TooLarge => 413,
             ErrorCode::WaitingForSync => 409,
+            ErrorCode::AiUnavailable => 403,
+            ErrorCode::ConsentRequired => 403,
+            ErrorCode::InsufficientCredits => 402,
+            ErrorCode::NeedsPermission => 409,
         }
     }
 }
@@ -1725,6 +1745,166 @@ pub struct ModelList {
     pub models: Vec<Model>,
 }
 
+/// The AI feature (MVP; AI search arrives with P13.07).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AiTask {
+    /// `summary`
+    #[serde(rename = "summary")]
+    Summary,
+    /// `reply_draft`
+    #[serde(rename = "reply_draft")]
+    ReplyDraft,
+    /// `compose`
+    #[serde(rename = "compose")]
+    Compose,
+    /// `translate`
+    #[serde(rename = "translate")]
+    Translate,
+}
+
+impl AiTask {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            AiTask::Summary => "summary",
+            AiTask::ReplyDraft => "reply_draft",
+            AiTask::Compose => "compose",
+            AiTask::Translate => "translate",
+        }
+    }
+}
+
+/// One AI request over messages of one account. `summary`, `reply_draft` and `translate` need at least one message or `draft_text`; `compose` needs an `instruction` or `draft_text`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AiRequest {
+    /// `task`
+    pub task: AiTask,
+    /// `account_id`
+    pub account_id: String,
+    /// Live messages of the account (at most 20, no repeats), in the order given to the model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_ids: Option<Vec<String>>,
+    /// The user's draft (compose/rewrite, translate); treated as untrusted content, source `draft`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft_text: Option<String>,
+    /// The user's own request (trusted instruction).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instruction: Option<String>,
+    /// BCP 47 tag of the output language (translate, reply).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_language: Option<String>,
+    /// Manual model choice; absent = the auto router.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_id: Option<String>,
+    /// The user's explicit permission, for this request, to send the context to another provider or away from the manual choice after a failure. Default false.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_provider_switch: Option<bool>,
+    /// Output limit in tokens (also the credit ceiling); 1024 when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_output_tokens: Option<i64>,
+    /// Optional JSON Schema (as JSON text) of a structured answer, in the supported subset: an object root; type, properties, required, additionalProperties false, items, enum (strings), minLength, maxLength, maxItems, description, title. The answer is then `output_json`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_schema: Option<String>,
+}
+
+/// `AiSelection` enumeration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AiSelection {
+    /// `auto`
+    #[serde(rename = "auto")]
+    Auto,
+    /// `manual`
+    #[serde(rename = "manual")]
+    Manual,
+}
+
+impl AiSelection {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            AiSelection::Auto => "auto",
+            AiSelection::Manual => "manual",
+        }
+    }
+}
+
+/// complete, length (the output limit / credit ceiling was reached) or stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AiFinish {
+    /// `complete`
+    #[serde(rename = "complete")]
+    Complete,
+    /// `length`
+    #[serde(rename = "length")]
+    Length,
+    /// `stopped`
+    #[serde(rename = "stopped")]
+    Stopped,
+}
+
+impl AiFinish {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            AiFinish::Complete => "complete",
+            AiFinish::Length => "length",
+            AiFinish::Stopped => "stopped",
+        }
+    }
+}
+
+/// `AiUsage` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AiUsage {
+    /// `input_tokens`
+    pub input_tokens: i64,
+    /// `output_tokens`
+    pub output_tokens: i64,
+    /// `estimated`
+    pub estimated: bool,
+}
+
+/// Credits of a managed call in integer units (absent for BYOK).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AiCredits {
+    /// Units reserved for the answering call (its ceiling).
+    pub reserved: i64,
+    /// Units charged over all attempts; never more than what was reserved.
+    pub charged: i64,
+    /// Usage was ambiguous or the settlement is pending; reconciled against the provider's figures.
+    pub reconcile: bool,
+}
+
+/// A candidate output: a draft or read-only text (or `output_json` for a structured request). Applying it is a separate, separately authorized step.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AiResult {
+    /// `model_id`
+    pub model_id: String,
+    /// `provider`
+    pub provider: String,
+    /// `source`
+    pub source: ModelSource,
+    /// `selection`
+    pub selection: AiSelection,
+    /// The context reached a provider other than the first one (with the user's permission).
+    pub provider_switched: bool,
+    /// Free-text output.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// Structured output as JSON text, conforming to the request's `output_schema`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_json: Option<String>,
+    /// `finish`
+    pub finish: AiFinish,
+    /// Source IDs of the untrusted content, in prompt order (message IDs and `draft`).
+    pub sources: Vec<String>,
+    /// `usage`
+    pub usage: AiUsage,
+    /// `credits`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credits: Option<AiCredits>,
+}
+
 /// `HealthStatus` enumeration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum HealthStatus {
@@ -2463,6 +2643,13 @@ pub const OPERATIONS: &[OperationSpec] = &[
         method: "GET",
         path: "/v1/models",
         scope: "ai:read",
+        public: false,
+    },
+    OperationSpec {
+        id: "createAiRequest",
+        method: "POST",
+        path: "/v1/ai/requests",
+        scope: "ai:invoke",
         public: false,
     },
 ];
@@ -3592,5 +3779,34 @@ pub fn list_models_request(request_id: Option<&str>, organization_id: Option<&st
 
 /// Decodes the response of [`list_models_request`].
 pub fn list_models_decode(response: &Response<'_>) -> Result<ModelList, ClientError> {
+    decode(response)
+}
+
+/// Run one AI feature (summary, reply draft, compose/rewrite, translate) over granted mail. `POST /v1/ai/requests` · scope `ai:invoke`.
+pub fn create_ai_request_request(
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+    body: &AiRequest,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "POST",
+        path: "/v1/ai/requests".to_string(),
+        headers: hdrs,
+        body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`create_ai_request_request`].
+pub fn create_ai_request_decode(response: &Response<'_>) -> Result<AiResult, ClientError> {
     decode(response)
 }

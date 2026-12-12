@@ -184,6 +184,12 @@ pub const ROUTES: &[Declared] = &[
         id: "listModels",
         access: Access::Member(Permission::OrganizationRead),
     },
+    // P13.05: an AI request reads mail of one account: the service checks a live grant (any scope) on it, the
+    // user's AI consent and the organization AI policy. The answer is a candidate; nothing changes.
+    Declared {
+        id: "createAiRequest",
+        access: Access::Member(Permission::MailboxRead),
+    },
 ];
 
 /// `WS /v1/live` (invalidations with reconnect cursor; frames in docs/architecture/sync.md#live-channel).

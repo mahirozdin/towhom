@@ -17,8 +17,8 @@ export const HEADERS = {
 /** Opaque correlation ID, e.g. req_123. */
 export type RequestId = string;
 
-/** Machine-readable error code. Status mapping (§13.2): 403 scope_required, 409 conflict, 410 cursor_expired, 422 invalid_policy, 429 rate_limited (with Retry-After), 503 provider_unavailable; plus 400 bad_request, 401 unauthorized, 401 step_up_required (re-authenticate, the session stays valid), 404 not_found, 409 waiting_for_sync (a scheduled send whose draft is not at the provider yet), 413 too_large (stream size limit) and 500 internal. New codes are additive; clients treat an unknown code by its status. */
-export type ErrorCode = 'bad_request' | 'unauthorized' | 'scope_required' | 'not_found' | 'conflict' | 'cursor_expired' | 'invalid_policy' | 'rate_limited' | 'internal' | 'provider_unavailable' | 'step_up_required' | 'too_large' | 'waiting_for_sync';
+/** Machine-readable error code. Status mapping (§13.2): 403 scope_required, 409 conflict, 410 cursor_expired, 422 invalid_policy, 429 rate_limited (with Retry-After), 503 provider_unavailable; plus 400 bad_request, 401 unauthorized, 401 step_up_required (re-authenticate, the session stays valid), 404 not_found, 409 waiting_for_sync (a scheduled send whose draft is not at the provider yet), 413 too_large (stream size limit), 500 internal, and for AI requests 403 ai_unavailable (AI off, not configured or no model can serve), 403 consent_required (no AI consent), 402 insufficient_credits and 409 needs_permission (another provider or model needs the user's permission). New codes are additive; clients treat an unknown code by its status. */
+export type ErrorCode = 'bad_request' | 'unauthorized' | 'scope_required' | 'not_found' | 'conflict' | 'cursor_expired' | 'invalid_policy' | 'rate_limited' | 'internal' | 'provider_unavailable' | 'step_up_required' | 'too_large' | 'waiting_for_sync' | 'ai_unavailable' | 'consent_required' | 'insufficient_credits' | 'needs_permission';
 
 export interface ErrorBody {
   code: ErrorCode;
@@ -692,6 +692,71 @@ export interface ModelList {
   models: Model[];
 }
 
+/** The AI feature (MVP; AI search arrives with P13.07). */
+export type AiTask = 'summary' | 'reply_draft' | 'compose' | 'translate';
+
+/** One AI request over messages of one account. `summary`, `reply_draft` and `translate` need at least one message or `draft_text`; `compose` needs an `instruction` or `draft_text`. */
+export interface AiRequest {
+  task: AiTask;
+  account_id: string;
+  /** Live messages of the account (at most 20, no repeats), in the order given to the model. */
+  message_ids?: string[];
+  /** The user's draft (compose/rewrite, translate); treated as untrusted content, source `draft`. */
+  draft_text?: string;
+  /** The user's own request (trusted instruction). */
+  instruction?: string;
+  /** BCP 47 tag of the output language (translate, reply). */
+  target_language?: string;
+  /** Manual model choice; absent = the auto router. */
+  model_id?: string;
+  /** The user's explicit permission, for this request, to send the context to another provider or away from the manual choice after a failure. Default false. */
+  allow_provider_switch?: boolean;
+  /** Output limit in tokens (also the credit ceiling); 1024 when absent. */
+  max_output_tokens?: number;
+  /** Optional JSON Schema (as JSON text) of a structured answer, in the supported subset: an object root; type, properties, required, additionalProperties false, items, enum (strings), minLength, maxLength, maxItems, description, title. The answer is then `output_json`. */
+  output_schema?: string;
+}
+
+export type AiSelection = 'auto' | 'manual';
+
+/** complete, length (the output limit / credit ceiling was reached) or stopped. */
+export type AiFinish = 'complete' | 'length' | 'stopped';
+
+export interface AiUsage {
+  input_tokens: number;
+  output_tokens: number;
+  estimated: boolean;
+}
+
+/** Credits of a managed call in integer units (absent for BYOK). */
+export interface AiCredits {
+  /** Units reserved for the answering call (its ceiling). */
+  reserved: number;
+  /** Units charged over all attempts; never more than what was reserved. */
+  charged: number;
+  /** Usage was ambiguous or the settlement is pending; reconciled against the provider's figures. */
+  reconcile: boolean;
+}
+
+/** A candidate output: a draft or read-only text (or `output_json` for a structured request). Applying it is a separate, separately authorized step. */
+export interface AiResult {
+  model_id: string;
+  provider: string;
+  source: ModelSource;
+  selection: AiSelection;
+  /** The context reached a provider other than the first one (with the user's permission). */
+  provider_switched: boolean;
+  /** Free-text output. */
+  text?: string;
+  /** Structured output as JSON text, conforming to the request's `output_schema`. */
+  output_json?: string;
+  finish: AiFinish;
+  /** Source IDs of the untrusted content, in prompt order (message IDs and `draft`). */
+  sources: string[];
+  usage: AiUsage;
+  credits?: AiCredits;
+}
+
 /** HTTP status of every error code (blueprint §13.2 status map). */
 export const ERROR_STATUS: Readonly<Record<ErrorCode, number>> = {
   bad_request: 400,
@@ -707,6 +772,10 @@ export const ERROR_STATUS: Readonly<Record<ErrorCode, number>> = {
   step_up_required: 401,
   too_large: 413,
   waiting_for_sync: 409,
+  ai_unavailable: 403,
+  consent_required: 403,
+  insufficient_credits: 402,
+  needs_permission: 409,
 };
 
 /** Error code of a response that is not the typed JSON error (or not JSON at all). */
@@ -1423,6 +1492,20 @@ export interface ListModelsOptions {
   signal?: AbortSignal;
 }
 
+/** Options of createAiRequest. */
+export interface CreateAiRequestOptions {
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: AiRequest;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
 /** URL of Mail provider's OAuth redirect back to the backend. `GET /v1/accounts/oauth/callback` (opened in the browser, answers 302). */
 export function accountOAuthCallbackUrl(baseUrl: string, opts: AccountOAuthCallbackOptions): string {
   return baseUrl.replace(/\/+$/, '') + `/v1/accounts/oauth/callback` + query([['state', opts.state], ['code', opts.code], ['iss', opts.iss], ['error', opts.error], ['error_description', opts.errorDescription]]);
@@ -1508,6 +1591,8 @@ export interface ApiClient {
   requestToken(options: RequestTokenOptions): Promise<TokenResponse>;
   /** Models the AI gateway offers. `GET /v1/models` · scope `ai:read`. */
   listModels(options?: ListModelsOptions): Promise<ModelList>;
+  /** Run one AI feature (summary, reply draft, compose/rewrite, translate) over granted mail. `POST /v1/ai/requests` · scope `ai:invoke`. */
+  createAiRequest(options: CreateAiRequestOptions): Promise<AiResult>;
 }
 
 /** Creates a client bound to one ToWhom backend (I-03, I-12). */
@@ -1765,6 +1850,14 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       };
       if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
       return call<ModelList>(options, 'GET', `/v1/models`, headers, true, opts.signal, undefined);
+    },
+    createAiRequest(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<AiResult>(options, 'POST', `/v1/ai/requests`, headers, true, opts.signal, opts.body);
     },
   };
 }

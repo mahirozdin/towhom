@@ -1,6 +1,6 @@
 # REST API
 
-> Last updated: 2026-12-12 — P13.01, P13.02, P13.03
+> Last updated: 2026-12-12 — P13.01, P13.02, P13.03, P13.05
 > Source: blueprint §13.1–13.2 · Owner of: agent-access decisions, REST API conventions (headers, status mapping, errors) and the `/v1` endpoint map
 
 Related: [MCP server](mcp.md) · [webhooks](webhooks.md) · [automation and send safety](../architecture/automation.md) · [AI Gateway](../architecture/ai-gateway.md) · [ADR-0011 API contracts, scopes, approvals](../adr/0011-api-contracts-scopes-approvals.md)
@@ -46,6 +46,9 @@ Related: [MCP server](mcp.md) · [webhooks](webhooks.md) · [automation and send
 | `503` | `provider_unavailable` |
 | `413` | `too_large` (stream size limit, P8.15) |
 | `409` | `waiting_for_sync` (scheduled send of a draft not at the provider yet, P8.16) |
+| `403` | `ai_unavailable`, `consent_required` (AI requests, P13.05) |
+| `402` | `insufficient_credits` (AI requests, P13.05) |
+| `409` | `needs_permission` (AI fallback to another provider or model, P13.05) |
 
 Contract choices (P4.06, [`contracts/openapi.yaml`](../../contracts/openapi.yaml)): the 429 code is `rate_limited`; the remaining codes are `400 bad_request`, `401 unauthorized`, `404 not_found` and `500 internal`; P8.04 adds `401 step_up_required` (a high-risk operation needs a recent authentication; the session stays valid, so a client re-authenticates instead of signing out); P8.15 adds `413 too_large` (a message or attachment over the stream size limit); P8.16 adds `409 waiting_for_sync`. A stale `If-Match` revision and a reused `Idempotency-Key` with a different payload are both `409 conflict`. An ungranted or foreign account answers `404 not_found`, never `403`, so its existence is not revealed. Every operation names its scope in `x-scope`; `GET /v1/capabilities` and `GET /health` are `public` (no token) because the handshake runs before sign-in. Clients treat an unknown future code by its status.
 
@@ -83,7 +86,7 @@ Contract choices (P4.06, [`contracts/openapi.yaml`](../../contracts/openapi.yaml
 | POST /v1/classifications/{message_id}/override | Manual correction, VIP, Screener decision (P10.01) | boxes:write |
 | GET/POST /v1/approvals, POST /v1/approvals/{id}/decide | Approval queue | approvals:read / decide (first-party only) |
 | GET/POST /v1/automations | Explicit policies (post-MVP send modes) | automation:read/write |
-| POST /v1/ai/requests | Summary, draft, rewrite, translate, search | ai:invoke + mail scopes |
+| POST /v1/ai/requests | Summary, draft, rewrite, translate (P13.05; search P13.07) | ai:invoke + mail scopes |
 | GET /v1/models, GET /v1/credits | Registry (`GET /v1/models`, P13.02: every model of the dynamic registry with capabilities, credit price for managed models, availability and the registry `revision`; empty without AI configured; P13.03: only the models the organization AI policy allows, empty with AI off) and ledger | ai:read |
 | GET/POST/DELETE /v1/agent-grants | Issue/revoke scoped agent access | grants:manage |
 | GET/POST/DELETE /v1/webhooks | Endpoint lifecycle | webhooks:manage |
@@ -144,6 +147,26 @@ representations](../architecture/ai-gateway.md#token-optimized-representations))
   through the stream source (`StreamSource::open_raw`) → built in RAM. Provider failure → `503` (retryable); without
   configured streams every call is `503`. Nothing is stored, logged or cached (**I-06**).
 - Tests: `backend/crates/server-api/tests/context.rs`, `backend/crates/ai-gateway/tests/context.rs`.
+
+### AI requests
+
+Implemented in P13.05 (`service::ai_requests`; operation `createAiRequest`; permission `MailboxRead` plus a live grant,
+any scope, on the account). The lifecycle and credit rules are in [AI gateway — request lifecycle and
+credits](../architecture/ai-gateway.md#request-lifecycle-and-credits).
+
+- **Request** (`AiRequest`): `task` (`summary`, `reply_draft`, `compose`, `translate`), `account_id`, optional
+  `message_ids` (at most 20, no repeats, all live under the account), `draft_text`, `instruction` (≤ 2000 characters),
+  `target_language` (BCP 47), `model_id` (manual choice), `allow_provider_switch`, `max_output_tokens` (1–8192,
+  default 1024), `output_schema` (JSON text in the supported subset). Malformed → `400` before anything is read.
+- **Answer** (`AiResult`): a candidate `text` or `output_json`, `model_id`, `provider`, `source`, `selection`,
+  `provider_switched`, `finish`, `sources`, `usage`, and `credits` (`reserved`, `charged`, `reconcile`) for managed
+  models. Nothing is sent or applied (I-08), and nothing is stored (I-06).
+- **Refusals:** foreign, ungranted or cross-account → `404`; no consent → `403 consent_required`; AI off, not
+  configured, no eligible model or a refused manual choice → `403 ai_unavailable`; short balance →
+  `402 insufficient_credits`; the same `Idempotency-Key` again → `409 conflict` (never billed twice); a fallback that
+  needs permission → `409 needs_permission`; provider failure, deadline or invalid output → `503`.
+- Tests: `backend/crates/server-api/tests/ai_requests.rs`, `backend/crates/ai-gateway/tests/lifecycle.rs`,
+  `backend/crates/server-api/tests/no_body.rs`.
 
 ### Provider search
 

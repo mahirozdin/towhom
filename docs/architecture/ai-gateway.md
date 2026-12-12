@@ -1,6 +1,6 @@
 # AI Gateway and Context Engine
 
-> Last updated: 2026-12-12 — P13.01, P13.02, P13.03, P13.04
+> Last updated: 2026-12-12 — P13.01, P13.02, P13.03, P13.04, P13.05
 > Source: blueprint §11.1–11.5 · Owner of: generative AI through the AI Gateway — managed AI and BYOK, AI feature list, token-optimized context representations, AI request lifecycle and credits, prompt-injection defense
 
 Related: [decision engine](decision-engine.md) (classification, never an LLM) · [automation and send safety](automation.md) · [REST API](../api/rest.md) · [MCP server](../api/mcp.md) · [ADR-0012 billing, credits and entitlements](../adr/0012-billing-credits-entitlements.md) · [ADR-0011 API contracts, scopes, approvals](../adr/0011-api-contracts-scopes-approvals.md)
@@ -160,7 +160,8 @@ HTML pass, extraction, quote/forward/signature segmentation), behind `Service::m
   provider-independent `towhom-heuristic-1` estimator (`estimated: true`).
 - `raw`: only on request, at most `max_raw_bytes` (default 64 KiB, at most 1 MiB), cut at a line end; non-UTF-8 bytes
   shown as U+FFFD. `metadata` carries no body text.
-- `structured` is not served yet: it needs a model call, so it arrives with the request lifecycle (P13.05).
+- `structured` is not served by `POST /v1/context`: it needs a model call. A schema-bound answer comes from
+  `POST /v1/ai/requests` with `output_schema` (P13.05).
 
 The same builder serves `POST /v1/context` ([REST API](../api/rest.md)) and `mail.context.get` / `mail.messages.get` ([MCP server](../api/mcp.md)), so first-party AI, REST and MCP see identical representations (**I-11**).
 
@@ -182,6 +183,38 @@ Credit rules:
 - Hard ceilings; long streams stop gracefully at the cap; no surprise overage.
 - Explicit purchase for top-ups.
 - Duplicate-billing prevention on retries.
+
+Implementation (P13.05): `POST /v1/ai/requests` ([REST](../api/rest.md)) → `service::ai_requests` (step 1, context)
+→ `ai_gateway::lifecycle::run` (steps 3–6):
+
+- **Step 1** — authorization `MailboxRead`, a live grant on the account, every message live under it (one account per
+  request, at most 20 messages; else `not_found`), the user's consent (`consent_records` purpose `ai_processing`,
+  newest wins, default not granted → `consent_required`), quota, organization AI policy (AI off → `ai_unavailable`
+  before any mail is fetched). The sources the caller may use come from the `AiAccess` port (managed: AI plan
+  entitlement, P15.01; BYOK: stored key, P13.04). The composition root wires none yet, so a deployed instance answers
+  `ai_unavailable` until those land. A consent-recording endpoint comes with the AI panel (P13.06).
+- **Step 2** — `relevant_text` of each message from the canonical builder (one 32,000-token budget shared by the
+  messages), plus the user's draft as untrusted part `draft`. Trusted instructions are ToWhom's task text plus the
+  user's `instruction` and target language; mail content never goes into them.
+- **Step 3** — managed models only: reserve the price of the input estimate plus the full output limit (default 1024,
+  at most 8192 tokens) under the Idempotency-Key. That reservation is the hard ceiling. A short balance is
+  `insufficient_credits` and nothing is sent. A key the ledger already holds is `conflict`: no second call, no second
+  charge. The ledger is the `CreditLedger` port; `MemoryLedger` is the in-process reference. The database ledger and
+  `GET /v1/credits` are P15.02.
+- **Step 4** — `complete`, `structured_output` (when `output_schema` is given) or `stream` (gateway API; the endpoint
+  answers JSON), with a deadline (60 s default) and a cancel signal: the run is spawned, and a dropped HTTP request
+  cancels it while the reservation is still settled. A stream is stopped at the output limit (`finish: length`).
+  Structured candidates must conform to the schema subset in `ai_gateway::schema` (object root; `type`, `properties`,
+  `required`, `additionalProperties: false`, `items`, string `enum`, `minLength`, `maxLength`, `maxItems`,
+  annotations). Any other keyword is refused before the call.
+- **Step 5** — capture the price of the actual usage, at most the reservation, and release the rest. Ambiguous usage
+  (deadline, cancel, provider timeout, unreadable output) captures the input estimate only and sets
+  `credits.reconcile`. A failure before use releases everything. Each fallback attempt reserves and settles under
+  `<key>#<n>`.
+- **Step 6** — the candidate (`text` or `output_json`), `finish`, usage, credits and the source IDs. Nothing is stored,
+  logged or cached (the no-body canary scan covers an AI request). One `ai.request` audit record per authorized
+  request: actor, account, outcome, highest policy revision. The audit table has no model column, so the model ID is
+  not recorded yet.
 
 The append-only credit ledger contract (reserve → settle or release; BYOK requests never consume credits) is owned by the [commercial model](../product/commercial-model.md) and [ADR-0012](../adr/0012-billing-credits-entitlements.md); the `credit_ledger` table is in the [data model](data-model.md). Managed AI credit amounts, rate limits and fair use are **[TBD]** — *Open item*, see [open items](../reference/open-items.md).
 

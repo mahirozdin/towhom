@@ -27,7 +27,7 @@ http-body-util = "0.1.5"
 hyper = { version = "1.13.1", default-features = false, features = ["client", "http1"] }
 hyper-util = { version = "0.1.21", default-features = false, features = ["tokio"] }
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
-tokio = { version = "1.54.1", features = ["net", "time", "rt"] }
+tokio = { version = "1.54.1", features = ["net", "time", "rt", "sync"] }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
 url = "2.5.9"
 webpki-roots = "1.0.12"

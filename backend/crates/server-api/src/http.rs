@@ -214,6 +214,10 @@ fn wire_code(code: ApiErrorCode) -> wire::ErrorCode {
         ApiErrorCode::StepUpRequired => wire::ErrorCode::StepUpRequired,
         ApiErrorCode::TooLarge => wire::ErrorCode::TooLarge,
         ApiErrorCode::WaitingForSync => wire::ErrorCode::WaitingForSync,
+        ApiErrorCode::AiUnavailable => wire::ErrorCode::AiUnavailable,
+        ApiErrorCode::ConsentRequired => wire::ErrorCode::ConsentRequired,
+        ApiErrorCode::InsufficientCredits => wire::ErrorCode::InsufficientCredits,
+        ApiErrorCode::NeedsPermission => wire::ErrorCode::NeedsPermission,
     }
 }
 
@@ -1550,6 +1554,94 @@ async fn list_models(
     run.await.map(Json).map_err(|e| fail(&rid, e))
 }
 
+async fn create_ai_request(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    body: Result<Json<wire::AiRequest>, JsonRejection>,
+) -> Reply<Json<wire::AiResult>> {
+    use service::ai_requests::{AiOutput, AiTaskRequest};
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let key = idempotency_key(&headers)?;
+        let Json(body) = body.map_err(|_| ServiceError::BadRequest("malformed JSON body"))?;
+        let bad = ServiceError::BadRequest;
+        let account: MailboxAccountId = body
+            .account_id
+            .parse()
+            .map_err(|_| bad("account_id must be an ID"))?;
+        let messages = body
+            .message_ids
+            .unwrap_or_default()
+            .iter()
+            .map(|m| {
+                m.parse::<MessageId>()
+                    .map_err(|_| bad("message_ids must be IDs"))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let task = match body.task {
+            wire::AiTask::Summary => service::models::TaskType::Summary,
+            wire::AiTask::ReplyDraft => service::models::TaskType::ReplyDraft,
+            wire::AiTask::Compose => service::models::TaskType::Compose,
+            wire::AiTask::Translate => service::models::TaskType::Translate,
+        };
+        let max_output_tokens = body
+            .max_output_tokens
+            .map(|n| u32::try_from(n).map_err(|_| bad("max_output_tokens is out of range")))
+            .transpose()?;
+        let request = AiTaskRequest {
+            task,
+            account,
+            messages,
+            draft_text: body.draft_text,
+            instruction: body.instruction,
+            target_language: body.target_language,
+            model: body.model_id,
+            allow_provider_switch: body.allow_provider_switch.unwrap_or(false),
+            max_output_tokens,
+            output_schema: body.output_schema,
+        };
+        let out = state.service.ai_request(&c, &key, &request).await?;
+        let count = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
+        let (text, output_json) = match out.output {
+            AiOutput::Text(t) => (Some(t), None),
+            AiOutput::Value(v) => (None, Some(v.to_string())),
+        };
+        Ok::<_, ServiceError>(wire::AiResult {
+            model_id: out.model.as_str().to_owned(),
+            provider: out.provider,
+            source: match out.source {
+                service::models::ModelSource::Managed => wire::ModelSource::Managed,
+                service::models::ModelSource::Byok => wire::ModelSource::Byok,
+            },
+            selection: match out.mode {
+                service::ai_requests::RouteMode::Auto => wire::AiSelection::Auto,
+                service::ai_requests::RouteMode::Manual => wire::AiSelection::Manual,
+            },
+            provider_switched: out.provider_switched,
+            text,
+            output_json,
+            finish: match out.finish {
+                service::ai_requests::FinishReason::Complete => wire::AiFinish::Complete,
+                service::ai_requests::FinishReason::Length => wire::AiFinish::Length,
+                service::ai_requests::FinishReason::Stopped => wire::AiFinish::Stopped,
+            },
+            sources: out.sources,
+            usage: wire::AiUsage {
+                input_tokens: count(out.usage.input_tokens),
+                output_tokens: count(out.usage.output_tokens),
+                estimated: out.usage.estimated,
+            },
+            credits: out.credits.map(|c| wire::AiCredits {
+                reserved: count(c.reserved),
+                charged: count(c.charged),
+                reconcile: c.reconcile,
+            }),
+        })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
 fn model(m: service::models::ListedModel) -> wire::Model {
     let e = m.entry;
     let c = e.capabilities;
@@ -1821,6 +1913,7 @@ pub fn router(service: Service, instance: InstanceConfig) -> Router {
         .route("/v1/actions", post(create_action))
         .route("/v1/search", post(search_mail))
         .route("/v1/context", post(get_message_context))
+        .route("/v1/ai/requests", post(create_ai_request))
         .route("/v1/operations/{operation_id}", get(get_operation))
         .route(
             "/v1/operations/{operation_id}/cancel",

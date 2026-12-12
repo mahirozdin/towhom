@@ -1573,6 +1573,62 @@ paths:
           $ref: '#/components/responses/RateLimited'
         default:
           $ref: '#/components/responses/Error'
+  /v1/ai/requests:
+    post:
+      operationId: createAiRequest
+      summary: Run one AI feature (summary, reply draft, compose/rewrite, translate) over granted mail.
+      description: >-
+        The AI request lifecycle (docs/architecture/ai-gateway.md#request-lifecycle-and-credits): authorization and
+        a live grant on the account, the user's AI consent (`consent_required`), the organization AI policy
+        (`ai_unavailable` when AI is off), the sources the caller may use (managed with an AI plan, BYOK with a stored
+        key); then the canonical `relevant_text` context of each named message (one account per request, at most 20
+        messages, fetched transiently), the model route (auto or the manual `model_id`), a credit reservation for
+        managed models (the price of the input estimate plus the full output limit: the hard ceiling;
+        `insufficient_credits` sends nothing), the provider call with a deadline, the output-schema check, and the
+        settlement of the actual usage (the rest released; BYOK never consumes credits). Trusted instructions (the
+        task and the user's `instruction`) and untrusted mail content are kept apart in the prompt. The answer is a
+        candidate only — a draft or read-only text, never sent or applied (I-08) — with the source IDs it was built
+        from. Nothing of the request, the context or the output is stored, logged or cached (I-06). The
+        Idempotency-Key is charged at most once: a retry with the same key is `conflict` and never billed twice.
+        After a provider failure the request continues only on a model of a provider that already had the context;
+        another provider, or another model than a manual choice, needs `allow_provider_switch`, else
+        `needs_permission`.
+      tags: [ai]
+      x-scope: ai:invoke
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AiRequest'
+      responses:
+        '200':
+          description: The candidate output (never stored by the server).
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AiResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
 components:
   securitySchemes:
     bearer:
@@ -1996,7 +2052,9 @@ components:
         422 invalid_policy, 429 rate_limited (with Retry-After), 503 provider_unavailable; plus 400 bad_request,
         401 unauthorized, 401 step_up_required (re-authenticate, the session stays valid), 404 not_found, 409
         waiting_for_sync (a scheduled send whose draft is not at the provider yet), 413 too_large (stream size
-        limit) and 500 internal. New codes are additive; clients treat an unknown code by
+        limit), 500 internal, and for AI requests 403 ai_unavailable (AI off, not configured or no model can serve),
+        403 consent_required (no AI consent), 402 insufficient_credits and 409 needs_permission (another provider or
+        model needs the user's permission). New codes are additive; clients treat an unknown code by
         its status.
       enum:
         - bad_request
@@ -2012,6 +2070,10 @@ components:
         - step_up_required
         - too_large
         - waiting_for_sync
+        - ai_unavailable
+        - consent_required
+        - insufficient_credits
+        - needs_permission
       x-status:
         bad_request: 400
         unauthorized: 401
@@ -2026,6 +2088,10 @@ components:
         step_up_required: 401
         too_large: 413
         waiting_for_sync: 409
+        ai_unavailable: 403
+        consent_required: 403
+        insufficient_credits: 402
+        needs_permission: 409
     ErrorBody:
       type: object
       required: [code, message, retryable, request_id]
@@ -3388,3 +3454,141 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/Model'
+    AiTask:
+      type: string
+      description: The AI feature (MVP; AI search arrives with P13.07).
+      enum:
+        - summary
+        - reply_draft
+        - compose
+        - translate
+    AiRequest:
+      type: object
+      description: >-
+        One AI request over messages of one account. `summary`, `reply_draft` and `translate` need at least one
+        message or `draft_text`; `compose` needs an `instruction` or `draft_text`.
+      required: [task, account_id]
+      properties:
+        task:
+          $ref: '#/components/schemas/AiTask'
+        account_id:
+          type: string
+          format: uuid
+        message_ids:
+          type: array
+          description: Live messages of the account (at most 20, no repeats), in the order given to the model.
+          items:
+            type: string
+            format: uuid
+        draft_text:
+          type: string
+          maxLength: 65536
+          description: The user's draft (compose/rewrite, translate); treated as untrusted content, source `draft`.
+        instruction:
+          type: string
+          maxLength: 2000
+          description: The user's own request (trusted instruction).
+        target_language:
+          type: string
+          maxLength: 35
+          description: BCP 47 tag of the output language (translate, reply).
+        model_id:
+          type: string
+          maxLength: 128
+          description: Manual model choice; absent = the auto router.
+        allow_provider_switch:
+          type: boolean
+          description: >-
+            The user's explicit permission, for this request, to send the context to another provider or away from
+            the manual choice after a failure. Default false.
+        max_output_tokens:
+          type: integer
+          minimum: 1
+          maximum: 8192
+          description: Output limit in tokens (also the credit ceiling); 1024 when absent.
+        output_schema:
+          type: string
+          maxLength: 16384
+          description: >-
+            Optional JSON Schema (as JSON text) of a structured answer, in the supported subset: an object root;
+            type, properties, required, additionalProperties false, items, enum (strings), minLength, maxLength,
+            maxItems, description, title. The answer is then `output_json`.
+    AiSelection:
+      type: string
+      enum:
+        - auto
+        - manual
+    AiFinish:
+      type: string
+      description: complete, length (the output limit / credit ceiling was reached) or stopped.
+      enum:
+        - complete
+        - length
+        - stopped
+    AiUsage:
+      type: object
+      required: [input_tokens, output_tokens, estimated]
+      properties:
+        input_tokens:
+          type: integer
+          format: int64
+          minimum: 0
+        output_tokens:
+          type: integer
+          format: int64
+          minimum: 0
+        estimated:
+          type: boolean
+    AiCredits:
+      type: object
+      description: Credits of a managed call in integer units (absent for BYOK).
+      required: [reserved, charged, reconcile]
+      properties:
+        reserved:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Units reserved for the answering call (its ceiling).
+        charged:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Units charged over all attempts; never more than what was reserved.
+        reconcile:
+          type: boolean
+          description: Usage was ambiguous or the settlement is pending; reconciled against the provider's figures.
+    AiResult:
+      type: object
+      description: >-
+        A candidate output: a draft or read-only text (or `output_json` for a structured request). Applying it is a
+        separate, separately authorized step.
+      required: [model_id, provider, source, selection, provider_switched, finish, sources, usage]
+      properties:
+        model_id:
+          type: string
+        provider:
+          type: string
+        source:
+          $ref: '#/components/schemas/ModelSource'
+        selection:
+          $ref: '#/components/schemas/AiSelection'
+        provider_switched:
+          type: boolean
+          description: The context reached a provider other than the first one (with the user's permission).
+        text:
+          type: string
+          description: Free-text output.
+        output_json:
+          type: string
+          description: Structured output as JSON text, conforming to the request's `output_schema`.
+        finish:
+          $ref: '#/components/schemas/AiFinish'
+        sources:
+          type: array
+          description: Source IDs of the untrusted content, in prompt order (message IDs and `draft`).
+          items:
+            type: string
+        usage:
+          $ref: '#/components/schemas/AiUsage'
+        credits:
+          $ref: '#/components/schemas/AiCredits'

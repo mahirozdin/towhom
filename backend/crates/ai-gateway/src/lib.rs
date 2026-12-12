@@ -32,18 +32,26 @@
 //! only in the vault (`storage::vault::byok`), BYOK models never cost credits, and the router serves a BYOK model
 //! only to a caller holding a key for its provider ([`router::route_with_byok_keys`]).
 //!
-//! The request lifecycle (P13.05) and managed
+//! P13.05 (blueprint §11.4):
+//!
+//! * [`lifecycle`] — the request lifecycle: route → reserve (managed only) → invoke with deadline and cancel →
+//!   schema → settle/release → output with sources; the credit-ledger port and an in-memory reference ledger.
+//! * [`schema`] — the typed output-schema subset and the conformance check of structured candidates.
+//!
+//! Managed
 //! vendor adapters (P13.10) build on these. Classification never uses this crate (I-05, `arch:check`
 //! ARCH-DECISION).
 
 pub mod byok;
 pub mod context;
+pub mod lifecycle;
 pub mod mock;
 pub mod model;
 pub mod policy;
 pub mod provider;
 pub mod registry;
 pub mod router;
+pub mod schema;
 
 pub use byok::{ByokConsent, ByokError, ByokProviders};
 pub use model::{
