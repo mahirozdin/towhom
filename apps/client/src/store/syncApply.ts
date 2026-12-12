@@ -151,6 +151,51 @@ export function timeKey(db: SqlDb, receivedAt: string): number | null {
   return key < base + KEY_SLOTS ? key : null;
 }
 
+/** Every client table holding a `message` column that points at `messages.id` (migrations.ts). */
+const MESSAGE_CHILDREN = [
+  'message_locations', 'participants', 'body_cache', 'attachment_cache', 'classifications', 'user_overrides',
+  'message_overlay', 'overlay_locations', 'attachments', 'message_correspondents',
+] as const;
+
+/**
+ * Inside a transaction (P11 review r1): gives every stale-keyed row whose received_at has a key (timeKey rules) a
+ * time-ordered ID, so a cache from before the time keys (migration v8 marks every row stale) or one whose instants
+ * drifted leaves the full-sort search path. Child rows follow their message; IDs move through negative values so no
+ * old and new ID ever collide. The FTS index is contentless (its rows cannot be moved), so the caller re-derives it:
+ * this sets `_fts_reindex` when a row moved. Returns the number of rows re-keyed.
+ */
+export function rekeyStaleTx(db: SqlDb, reindexKey: string): number {
+  run(db, 'PRAGMA defer_foreign_keys = ON');
+  run(db, 'DROP TABLE IF EXISTS temp.rekey');
+  run(db, 'CREATE TEMP TABLE rekey (old INTEGER PRIMARY KEY, sec INTEGER NOT NULL, new INTEGER)');
+  run(db, `INSERT INTO temp.rekey (old, sec) SELECT id, sec FROM (
+      SELECT id, CAST(strftime('%s', received_at) AS INTEGER) AS sec FROM messages WHERE key_stale = 1)
+    WHERE sec >= 0 AND sec < ?`, [KEY_MAX_SECOND]);
+  // slots of a second continue after the highest ID of that second that stays where it is
+  run(db, `UPDATE temp.rekey SET new = r.new FROM (
+      SELECT k.old, k.sec * ?1 + coalesce((SELECT max(m.id) + 1 - k.sec * ?1 FROM messages m
+          WHERE m.id >= k.sec * ?1 AND m.id < (k.sec + 1) * ?1 AND m.id NOT IN (SELECT old FROM temp.rekey)), 0)
+        + row_number() OVER (PARTITION BY k.sec ORDER BY k.old) - 1 AS new
+      FROM temp.rekey k) r
+    WHERE r.old = temp.rekey.old`, [KEY_SLOTS]);
+  run(db, 'DELETE FROM temp.rekey WHERE new >= (sec + 1) * ?', [KEY_SLOTS]);
+  const moved = Number(db.selectValue('SELECT count(*) FROM temp.rekey'));
+  if (moved > 0) {
+    for (const t of ['messages', ...MESSAGE_CHILDREN]) {
+      const col = t === 'messages' ? 'id' : 'message';
+      run(db, `UPDATE ${t} SET ${col} = -${col} WHERE ${col} IN (SELECT old FROM temp.rekey)`);
+    }
+    for (const t of ['messages', ...MESSAGE_CHILDREN]) {
+      const col = t === 'messages' ? 'id' : 'message';
+      run(db, `UPDATE ${t} SET ${col} = (SELECT new FROM temp.rekey WHERE old = -${t}.${col})${t === 'messages' ? ', key_stale = 0' : ''}
+        WHERE ${col} < 0`);
+    }
+    run(db, `INSERT INTO settings (k, v) VALUES (?, X'01') ON CONFLICT (k) DO UPDATE SET v = excluded.v`, [reindexKey]);
+  }
+  run(db, 'DROP TABLE temp.rekey');
+  return moved;
+}
+
 function deleteMessageRow(db: SqlDb, id: number): void {
   run(db, 'DELETE FROM fts_messages WHERE rowid = ?', [id]);
   run(db, 'DELETE FROM messages WHERE id = ?', [id]);

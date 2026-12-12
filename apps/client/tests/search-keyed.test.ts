@@ -131,6 +131,70 @@ describe('newest-first search through time-keyed IDs (P11.11)', { timeout: 60_00
     store.close();
   });
 
+  it('re-keys a cache upgraded from before the time keys at open, so a 100k upgrade leaves the full-sort path (P11 review r1)', async () => {
+    // A v7 cache: SQLite-assigned IDs 1..n (nothing to do with time), every row stale after migration v8, FTS rows at
+    // those IDs, children (locations, classifications, bodies) pointing at them. Over MAX_STALE_KEYS stale rows the
+    // search sorts every hit; the next open must give these rows time keys and keep every result and child row.
+    const base = await memDb();
+    const sqls: string[] = [];
+    const keep: MemDb = {
+      raw: base.raw,
+      exec: (sql, opts) => (opts ? base.exec(sql, opts) : base.exec(sql)),
+      selectValue: (sql, bind) => base.selectValue(sql, bind),
+      selectArrays: (sql, bind) => { sqls.push(sql); return base.selectArrays(sql, bind); },
+      close: () => undefined,
+    };
+    const rows = corpus();
+    const old = await storeWith(rows, keep);
+    await old.putBody('m010', 'quarterly invoice attached', '2026-12-09T00:00:00Z');
+    await old.applyClassifications('acc-a', rows.filter((r) => r.account === 'acc-a').map((r, k) => ({
+      messageId: r.id, decision: k % 2 === 0 ? 'important' : 'not_important', reasons: [], score: 0.9, modelVersion: 'dm', revision: 1,
+    })));
+    const important = new Set(rows.filter((r) => r.account === 'acc-a').filter((_, k) => k % 2 === 0).map((r) => r.id));
+    const children = ['message_locations', 'participants', 'body_cache', 'attachment_cache', 'classifications', 'user_overrides',
+      'message_overlay', 'overlay_locations', 'attachments', 'message_correspondents'];
+    base.exec('BEGIN');
+    base.exec('PRAGMA defer_foreign_keys = ON');
+    base.exec('CREATE TEMP TABLE v7 AS SELECT id AS old, row_number() OVER (ORDER BY message_id) AS new FROM messages');
+    base.exec('UPDATE messages SET id = -id');
+    base.exec('UPDATE messages SET id = (SELECT new FROM v7 WHERE old = -messages.id), key_stale = 1');
+    for (const t of children) base.exec(`UPDATE ${t} SET message = (SELECT new FROM v7 WHERE old = ${t}.message)`);
+    base.exec("INSERT INTO settings (k, v) VALUES ('_fts_reindex', X'01')");
+    base.exec('COMMIT');
+    await (old as unknown as { reindexSearch(): Promise<void> }).reindexSearch(); // FTS rows at the v7 IDs
+    expect(base.selectValue('SELECT max(id) FROM messages')).toBe(rows.length);
+    expect(await ids(old, { text: 'invoice' })).toEqual(expected(rows, (r) => has('invoice')(r) || r.id === 'm010', 50));
+    await old.close();
+
+    const store = await LocalStore.open({ db: keep, profile: P, keyStore: (old as unknown as { keyStore: MemoryKeyStore }).keyStore });
+    expect(base.selectValue('SELECT count(*) FROM messages WHERE key_stale = 1')).toBe(0);
+    expect(base.selectArrays('PRAGMA foreign_key_check')).toEqual([]);
+    sqls.length = 0;
+    expect(await ids(store, { text: 'invoice' })).toEqual(expected(rows, (r) => has('invoice')(r) || r.id === 'm010', 50));
+    expect(sqls.some((s) => s.includes('ORDER BY f.rowid DESC')), 'the keyed newest-first read ran').toBe(true);
+    expect(await ids(store, { text: 'notes', unread: true, limit: 9 })).toEqual(expected(rows, (r) => has('notes')(r) && !r.seen, 9));
+    expect(await ids(store, { text: 'quarterly' })).toEqual({ ids: ['m010'], truncated: false });
+    const imp = (await store.listInbox({ view: 'important', limit: 30 })).map((m) => m.messageId);
+    expect(imp).toEqual(expected(rows, (r) => r.folder.endsWith('-in') && important.has(r.id), 30).ids);
+    // a message synced after the upgrade gets a time key too, and nothing is left stale
+    await store.upsertMessages('acc-a', [message('n001', '2026-12-05T00:00:00Z', ['acc-a-in'])]);
+    await store.putEnvelope('n001', { sender: 'Ayşe Yılmaz', subject: 'invoice new', snippet: '' });
+    const now = [...rows, { id: 'n001', at: '2026-12-05T00:00:00Z', account: 'acc-a', folder: 'acc-a-in', seen: false, text: 'invoice new' }];
+    expect(await ids(store, { text: 'invoice', limit: 3 })).toEqual(expected(now, (r) => has('invoice')(r) || r.id === 'm010', 3));
+    expect(base.selectValue('SELECT count(*) FROM messages WHERE key_stale = 1')).toBe(0);
+    expect(base.selectValue("SELECT count(*) FROM messages WHERE id / 1048576 IS NOT CAST(strftime('%s', received_at) AS INTEGER)")).toBe(0);
+    await store.close();
+    // rows whose IDs already are time keys but are flagged stale (a v8 store): re-keying onto taken IDs stays consistent
+    base.exec('UPDATE messages SET key_stale = 1');
+    const again = await LocalStore.open({ db: keep, profile: P, keyStore: (old as unknown as { keyStore: MemoryKeyStore }).keyStore });
+    expect(base.selectValue('SELECT count(*) FROM messages WHERE key_stale = 1')).toBe(0);
+    expect(base.selectArrays('PRAGMA foreign_key_check')).toEqual([]);
+    expect(await ids(again, { text: 'invoice', limit: 3 })).toEqual(expected(now, (r) => has('invoice')(r) || r.id === 'm010', 3));
+    expect(await ids(again, { text: 'quarterly' })).toEqual({ ids: ['m010'], truncated: false });
+    await again.close();
+    base.close();
+  });
+
   it('no search statement sorts every FTS hit', async () => {
     const base = await memDb();
     const plans: string[][] = [];

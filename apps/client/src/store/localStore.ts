@@ -23,7 +23,7 @@ import {
 } from './search';
 import { asBytes, run, transaction, type SqlDb, type SqlValue } from './sql';
 import {
-  applyChangePageTx, applySnapshotPageTx, markResync, readSyncState, writeAccount, writeFolder, writeMessage,
+  applyChangePageTx, applySnapshotPageTx, markResync, readSyncState, rekeyStaleTx, writeAccount, writeFolder, writeMessage,
   type ChangePageResult, type SnapshotPageResult, type SyncState,
 } from './syncApply';
 import {
@@ -187,6 +187,10 @@ export class LocalStore {
     if (outcome !== 'reused') writeSetting(db, CANARY_KEY, await seal(keys, `settings:${CANARY_KEY}`, CANARY));
     // A previous session that died mid-send left IN_FLIGHT actions: resend them with the same idempotency key.
     transaction(db, () => recoverInFlightTx(db, new Date().toISOString()));
+    // Too many stale-keyed rows (a cache from before the time keys, or drifted instants) send every search down the
+    // full-sort path: give them time keys now; the search index follows through _fts_reindex below (P11 review r1).
+    const stale = Number(db.selectValue('SELECT count(*) FROM (SELECT 1 FROM messages WHERE key_stale = 1 LIMIT ?)', [MAX_STALE_KEYS + 1]));
+    if (stale > MAX_STALE_KEYS) transaction(db, () => rekeyStaleTx(db, FTS_REINDEX_KEY));
     const store = new LocalStore(db, key, keyStore, keys, outcome);
     await store.releaseEarlierClaims();
     if (readSetting(db, FTS_REINDEX_KEY) !== null) await store.reindexSearch();

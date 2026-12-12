@@ -277,7 +277,8 @@ CREATE TABLE sync_health (
     // A new message's ID is the Unix second of received_at × 2^20 plus a slot (syncApply.timeKey), so the FTS rowid
     // order is time order and a search reads the newest hits without sorting all of them. `key_stale` = 1 marks a row
     // whose ID says nothing about its time: every row from before this version, a row whose instant has no key, and
-    // (trigger) a row whose received_at moved to another second; search re-checks those rows one by one. The partial
+    // (trigger) a row whose received_at moved to another second; search re-checks those rows one by one, and over
+    // MAX_STALE_KEYS of them LocalStore.open re-keys them (syncApply.rekeyStaleTx, P11 review r1). The partial
     // index on unindexed rows lets the search coverage count them without reading every row; the received_at index
     // lets the views across every mailbox (All Inbox, Important) read their newest page without sorting every row.
     sql: `
