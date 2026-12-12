@@ -15,6 +15,9 @@
 //!   `401 step_up_required` (typed, the session stays valid) for a stale authentication, 403 to a read-only
 //!   grantee, 200 with the cascade counts to a manager, then 404.
 //!
+//! * P8.15: the stream grant, body and attachment endpoints are served to a granted member and answer 404 to every
+//!   denied principal and account like the other mailbox endpoints (details in `tests/streams.rs`).
+//!
 //! Needs PostgreSQL: `TOWHOM_TEST_DATABASE_URL`, else a throwaway `postgres:18.6` container through Docker.
 
 use std::time::Duration;
@@ -132,6 +135,21 @@ fn connect_body(email: &str) -> wire::ConnectAccountRequest {
     }
 }
 
+/// Stream grants of the owner of A for `MSG_A[0]` of `ACCT_A` (P8.15): the body and attachment part 2.
+struct Grants {
+    body: String,
+    part: String,
+}
+
+/// A two-part message (text + PDF attachment) the fake provider serves as `MSG_A[0]`.
+fn stream_message() -> Vec<u8> {
+    b"From: a@example.test\r\nTo: b@example.test\r\nSubject: s\r\nMIME-Version: 1.0\r\n\
+Content-Type: multipart/mixed; boundary=\"b\"\r\n\r\n--b\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n\
+Hello\r\n--b\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename=\"a.pdf\"\r\n\
+Content-Transfer-Encoding: base64\r\n\r\nJVBERi0xLjQK\r\n--b--\r\n"
+        .to_vec()
+}
+
 /// A request for operation `op_id` in organization `org` on account `account`, or `None` for an operation this
 /// test does not know (which fails the test: every contract operation needs a case).
 fn request_for(
@@ -141,6 +159,7 @@ fn request_for(
     cursor: &str,
     op: &str,
     key: &str,
+    grants: &Grants,
 ) -> Option<wire::Request> {
     Some(match op_id {
         "getHealth" => wire::get_health_request(None),
@@ -152,6 +171,15 @@ fn request_for(
             wire::create_action_request(key, None, org, &action(account, &[MSG_A[0]], true))
         }
         "getOperation" => wire::get_operation_request(op, None, org),
+        "getStreamGrant" => {
+            wire::get_stream_grant_request(account, MSG_A[0], "body", None, None, org)
+        }
+        "getMessageBody" => {
+            wire::get_message_body_request(account, MSG_A[0], &grants.body, None, org)
+        }
+        "getAttachment" => {
+            wire::get_attachment_request(account, MSG_A[0], "2", &grants.part, None, org)
+        }
         "connectAccount" => wire::connect_account_request(
             key,
             None,
@@ -216,8 +244,35 @@ fn request_for(
 #[tokio::test(flavor = "multi_thread")]
 async fn every_operation_is_served_and_cross_tenant_safe() {
     let f = ApiFixture::start().await.expect("fixture");
-    let app = router(f.service.clone(), InstanceConfig::default());
+    let mail = FakeMail::new();
+    mail.deliver(ORG_A, ACCT_A, "M0", stream_message());
+    let service = f
+        .service
+        .clone()
+        .with_streams(mail.streams(Default::default()));
+    let app = router(service, InstanceConfig::default());
     let owner = token(U_OWNER_A);
+
+    // The owner's stream grants for the stream endpoints.
+    let mut grants = Grants {
+        body: String::new(),
+        part: String::new(),
+    };
+    for (target, part) in [("body", None), ("attachment", Some("2"))] {
+        let r = send(
+            &app,
+            wire::get_stream_grant_request(ACCT_A, MSG_A[0], target, part, None, Some(ORG_A)),
+            Some(&owner),
+        )
+        .await;
+        assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+        let g = r.decode_as(wire::get_stream_grant_decode).expect("grant");
+        if part.is_some() {
+            grants.part = g.grant;
+        } else {
+            grants.body = g.grant;
+        }
+    }
 
     // Inputs the allowed calls need: a snapshot cursor and an operation of ACCT_A.
     let snap = send(
@@ -269,6 +324,7 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
             &snapshot.cursor,
             &op,
             &format!("ok-{}", spec.id),
+            &grants,
         )
         .unwrap_or_else(|| panic!("operation {} has no case in this test: add one", spec.id));
         assert_eq!(
@@ -294,7 +350,16 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
         for t in [None, Some("garbage"), Some("twa_unknown")] {
             let r = send(
                 &app,
-                request_for(spec.id, Some(ORG_A), ACCT_A, &snapshot.cursor, &op, "k-401").unwrap(),
+                request_for(
+                    spec.id,
+                    Some(ORG_A),
+                    ACCT_A,
+                    &snapshot.cursor,
+                    &op,
+                    "k-401",
+                    &grants,
+                )
+                .unwrap(),
                 t,
             )
             .await;
@@ -338,7 +403,16 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
             }
             let r = send(
                 &app,
-                request_for(spec.id, *org, ACCT_A, &snapshot.cursor, &op, "k-404").unwrap(),
+                request_for(
+                    spec.id,
+                    *org,
+                    ACCT_A,
+                    &snapshot.cursor,
+                    &op,
+                    "k-404",
+                    &grants,
+                )
+                .unwrap(),
                 Some(&token(user)),
             )
             .await;
@@ -355,7 +429,16 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
         if spec.id != "getMe" && spec.id != "connectAccount" {
             let r = send(
                 &app,
-                request_for(spec.id, Some(ORG_A), ACCT_A, &snapshot.cursor, &op, "k-ng").unwrap(),
+                request_for(
+                    spec.id,
+                    Some(ORG_A),
+                    ACCT_A,
+                    &snapshot.cursor,
+                    &op,
+                    "k-ng",
+                    &grants,
+                )
+                .unwrap(),
                 Some(&token(U_NOGRANT_A)),
             )
             .await;
@@ -368,7 +451,12 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
         }
         if matches!(
             spec.id,
-            "getAccountSnapshot" | "getAccountChanges" | "createAction"
+            "getAccountSnapshot"
+                | "getAccountChanges"
+                | "createAction"
+                | "getStreamGrant"
+                | "getMessageBody"
+                | "getAttachment"
         ) {
             for account in [ACCT_B, ACCT_P, ACCT_UNKNOWN, "not-a-uuid"] {
                 let r = send(
@@ -380,6 +468,7 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                         &snapshot.cursor,
                         &op,
                         "k-acct",
+                        &grants,
                     )
                     .unwrap(),
                     Some(&owner),

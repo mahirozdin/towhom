@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Production body and attachment sources (P8.15; docs/architecture/sync.md#attachments, I-03, I-06). Bytes come only
+// from the backend, never from a provider: each open asks the backend for a short-lived grant bound to this session's
+// user, the account, the message and the target (body or one attachment part), then follows it through the generated
+// client (bearer token attached; the grant alone opens nothing). Nothing here caches bytes: the reader caches body text
+// (store/mailbox.ts fetchBody), attachments are never cached.
+//   - createBodySource: the sanitized body (`kind` html | text); inline `cid:` images are fetched through their own
+//     grants and handed to the reader as data: URLs, only for PNG/JPEG/GIF/WebP served under that type, at most
+//     INLINE_MAX_PARTS parts of at most INLINE_MAX_BYTES each; a failed inline part just stays missing.
+//   - createAttachmentSource: one attachment's bytes and the type the backend served (after its own declared-vs-sniffed
+//     check; executables and mismatches arrive as application/octet-stream).
+// A refused stream (not_found, too_large, provider_unavailable) is "not available" for the UI; anything else fails.
+import { ApiError, type ApiClient } from '../generated/api';
+import { AttachmentUnavailableError, type AttachmentSource } from '../features/mail/attachmentFiles';
+import { BodyUnavailableError, type BodySource, type MessageBody } from '../store/mailbox';
+
+export type StreamApi = Pick<ApiClient, 'getStreamGrant' | 'getMessageBody' | 'getAttachment'>;
+
+export interface StreamOptions {
+  /** Organization the requests act in (`X-Organization-Id`); absent = the personal organization. */
+  organizationId?: string;
+}
+
+export const INLINE_MAX_PARTS = 20;
+export const INLINE_MAX_BYTES = 2 * 1024 * 1024;
+const INLINE_TYPES: ReadonlySet<string> = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
+const UNAVAILABLE: ReadonlySet<string> = new Set(['not_found', 'too_large', 'provider_unavailable']);
+
+function unavailable(e: unknown): boolean {
+  return e instanceof ApiError && UNAVAILABLE.has(e.code);
+}
+
+function base64(bytes: Uint8Array): string {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+
+function common(o: StreamOptions, signal?: AbortSignal) {
+  return { ...(o.organizationId === undefined ? {} : { organizationId: o.organizationId }), ...(signal ? { signal } : {}) };
+}
+
+async function attachmentBytes(
+  api: StreamApi, o: StreamOptions, accountId: string, messageId: string, partId: string, signal?: AbortSignal,
+) {
+  const opt = common(o, signal);
+  const grant = await api.getStreamGrant({ accountId, messageId, target: 'attachment', partId, ...opt });
+  return api.getAttachment({ accountId, messageId, partId, grant: grant.grant, ...opt });
+}
+
+/** The production BodySource over the backend's stream endpoints. */
+export function createBodySource(api: StreamApi, o: StreamOptions = {}): BodySource {
+  return async (accountId, messageId, signal) => {
+    const opt = common(o, signal);
+    let body;
+    try {
+      const grant = await api.getStreamGrant({ accountId, messageId, target: 'body', ...opt });
+      body = await api.getMessageBody({ accountId, messageId, grant: grant.grant, ...opt });
+    } catch (e) {
+      if (unavailable(e)) throw new BodyUnavailableError();
+      throw e;
+    }
+    const out: MessageBody = { kind: body.kind, content: body.content };
+    if (body.kind !== 'html') return out;
+    const inline: Record<string, string> = {};
+    const parts = body.inline
+      .filter((p) => INLINE_TYPES.has(p.content_type) && p.size <= INLINE_MAX_BYTES)
+      .slice(0, INLINE_MAX_PARTS);
+    for (const p of parts) {
+      try {
+        const got = await attachmentBytes(api, o, accountId, messageId, p.part_id, signal);
+        if (!INLINE_TYPES.has(got.contentType) || got.bytes.length > INLINE_MAX_BYTES) continue;
+        inline[p.content_id] = `data:${got.contentType};base64,${base64(got.bytes)}`;
+      } catch (e) {
+        if (signal?.aborted) throw e;
+      }
+    }
+    if (Object.keys(inline).length) out.inline = inline;
+    return out;
+  };
+}
+
+/** The production AttachmentSource over the backend's stream endpoints. */
+export function createAttachmentSource(api: StreamApi, o: StreamOptions = {}): AttachmentSource {
+  return async (ref, signal) => {
+    try {
+      const got = await attachmentBytes(api, o, ref.accountId, ref.messageId, ref.partId, signal);
+      return { bytes: got.bytes, type: got.contentType };
+    } catch (e) {
+      if (unavailable(e)) throw new AttachmentUnavailableError();
+      throw e;
+    }
+  };
+}

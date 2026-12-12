@@ -31,7 +31,7 @@ pub mod headers {
 /// Opaque correlation ID, e.g. req_123.
 pub type RequestId = String;
 
-/// Machine-readable error code. Status mapping (§13.2): 403 scope_required, 409 conflict, 410 cursor_expired, 422 invalid_policy, 429 rate_limited (with Retry-After), 503 provider_unavailable; plus 400 bad_request, 401 unauthorized, 401 step_up_required (re-authenticate, the session stays valid), 404 not_found and 500 internal. New codes are additive; clients treat an unknown code by its status.
+/// Machine-readable error code. Status mapping (§13.2): 403 scope_required, 409 conflict, 410 cursor_expired, 422 invalid_policy, 429 rate_limited (with Retry-After), 503 provider_unavailable; plus 400 bad_request, 401 unauthorized, 401 step_up_required (re-authenticate, the session stays valid), 404 not_found, 413 too_large (stream size limit) and 500 internal. New codes are additive; clients treat an unknown code by its status.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ErrorCode {
     /// `bad_request`
@@ -67,6 +67,9 @@ pub enum ErrorCode {
     /// `step_up_required`
     #[serde(rename = "step_up_required")]
     StepUpRequired,
+    /// `too_large`
+    #[serde(rename = "too_large")]
+    TooLarge,
 }
 
 impl ErrorCode {
@@ -84,6 +87,7 @@ impl ErrorCode {
             ErrorCode::Internal => "internal",
             ErrorCode::ProviderUnavailable => "provider_unavailable",
             ErrorCode::StepUpRequired => "step_up_required",
+            ErrorCode::TooLarge => "too_large",
         }
     }
 
@@ -101,6 +105,7 @@ impl ErrorCode {
             ErrorCode::Internal => 500,
             ErrorCode::ProviderUnavailable => 503,
             ErrorCode::StepUpRequired => 401,
+            ErrorCode::TooLarge => 413,
         }
     }
 }
@@ -846,6 +851,69 @@ pub struct TokenResponse {
     pub refresh_expires_in: i64,
 }
 
+/// A short-lived stream grant. The token is opaque; it is a credential only for its own caller.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StreamGrant {
+    /// Opaque grant (base64url).
+    pub grant: String,
+    /// Path of the stream it opens, below the backend base URL, with the grant in its query.
+    pub url: String,
+    /// RFC 3339 UTC; the stream refuses the grant from then on.
+    pub expires_at: String,
+}
+
+/// Sanitized HTML fragment (the client sanitizes again and renders it sandboxed) or plain text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum BodyKind {
+    /// `html`
+    #[serde(rename = "html")]
+    Html,
+    /// `text`
+    #[serde(rename = "text")]
+    Text,
+}
+
+impl BodyKind {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            BodyKind::Html => "html",
+            BodyKind::Text => "text",
+        }
+    }
+}
+
+/// An inline part (`cid:` target) of a body, by descriptor; its bytes stream through an attachment grant.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InlinePart {
+    /// IMAP section number.
+    pub part_id: String,
+    /// Content-ID without angle brackets.
+    pub content_id: String,
+    /// Declared type (lower case); the attachment stream checks it against the bytes.
+    pub content_type: String,
+    /// `size`
+    pub size: i64,
+    /// Sanitized file name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filename: Option<String>,
+}
+
+/// One message body, transient (never stored by the backend, I-06).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MessageBodyContent {
+    /// `kind`
+    pub kind: BodyKind,
+    /// `content`
+    pub content: String,
+    /// HTML too large or too deep, served in the simplified text mode.
+    pub simplified: bool,
+    /// Remote images left as inert placeholders.
+    pub remote_images: i64,
+    /// `inline`
+    pub inline: Vec<InlinePart>,
+}
+
 /// `HealthStatus` enumeration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum HealthStatus {
@@ -1058,6 +1126,15 @@ fn decode_redirect(response: &Response<'_>) -> Result<String, ClientError> {
     decode::<serde::de::IgnoredAny>(response).map(|_| String::new())
 }
 
+/// The body bytes of a `2xx` binary download; any other answer is decoded as the typed error.
+#[allow(dead_code)]
+fn decode_binary(response: &Response<'_>) -> Result<Vec<u8>, ClientError> {
+    if (200..300).contains(&response.status) {
+        return Ok(response.body.to_vec());
+    }
+    decode::<serde::de::IgnoredAny>(response).map(|_| Vec::new())
+}
+
 /// The typed JSON error with an open `code`, read when the closed [`ErrorCode`] does not know the code.
 #[derive(Deserialize)]
 struct OpenError {
@@ -1136,6 +1213,27 @@ pub const OPERATIONS: &[OperationSpec] = &[
         method: "GET",
         path: "/v1/operations/{operation_id}",
         scope: "operation:read",
+        public: false,
+    },
+    OperationSpec {
+        id: "getStreamGrant",
+        method: "GET",
+        path: "/v1/accounts/{account_id}/messages/{message_id}/stream-grant",
+        scope: "mail:body",
+        public: false,
+    },
+    OperationSpec {
+        id: "getMessageBody",
+        method: "GET",
+        path: "/v1/accounts/{account_id}/messages/{message_id}/body",
+        scope: "mail:body",
+        public: false,
+    },
+    OperationSpec {
+        id: "getAttachment",
+        method: "GET",
+        path: "/v1/accounts/{account_id}/messages/{message_id}/attachments/{part_id}",
+        scope: "mail:attachments",
         public: false,
     },
     OperationSpec {
@@ -1429,6 +1527,117 @@ pub fn get_operation_request(
 /// Decodes the response of [`get_operation_request`].
 pub fn get_operation_decode(response: &Response<'_>) -> Result<Operation, ClientError> {
     decode(response)
+}
+
+/// Short-lived grant for one message body or attachment stream. `GET /v1/accounts/{account_id}/messages/{message_id}/stream-grant` · scope `mail:body`.
+pub fn get_stream_grant_request(
+    account_id: &str,
+    message_id: &str,
+    target: &str,
+    part_id: Option<&str>,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    let mut q: Vec<(&'static str, String)> = vec![("target", target.to_string())];
+    if let Some(v) = part_id {
+        q.push(("part_id", v.to_string()));
+    }
+    Request {
+        method: "GET",
+        path: format!(
+            "/v1/accounts/{}/messages/{}/stream-grant{}",
+            encode_component(account_id),
+            encode_component(message_id),
+            query_string(&q)
+        ),
+        headers: hdrs,
+        body: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`get_stream_grant_request`].
+pub fn get_stream_grant_decode(response: &Response<'_>) -> Result<StreamGrant, ClientError> {
+    decode(response)
+}
+
+/// Stream one message body (sanitized HTML or plain text). `GET /v1/accounts/{account_id}/messages/{message_id}/body` · scope `mail:body`.
+pub fn get_message_body_request(
+    account_id: &str,
+    message_id: &str,
+    grant: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    let q: Vec<(&'static str, String)> = vec![("grant", grant.to_string())];
+    Request {
+        method: "GET",
+        path: format!(
+            "/v1/accounts/{}/messages/{}/body{}",
+            encode_component(account_id),
+            encode_component(message_id),
+            query_string(&q)
+        ),
+        headers: hdrs,
+        body: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`get_message_body_request`].
+pub fn get_message_body_decode(response: &Response<'_>) -> Result<MessageBodyContent, ClientError> {
+    decode(response)
+}
+
+/// Stream one attachment part as a download. `GET /v1/accounts/{account_id}/messages/{message_id}/attachments/{part_id}` · scope `mail:attachments`.
+pub fn get_attachment_request(
+    account_id: &str,
+    message_id: &str,
+    part_id: &str,
+    grant: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    let q: Vec<(&'static str, String)> = vec![("grant", grant.to_string())];
+    Request {
+        method: "GET",
+        path: format!(
+            "/v1/accounts/{}/messages/{}/attachments/{}{}",
+            encode_component(account_id),
+            encode_component(message_id),
+            encode_component(part_id),
+            query_string(&q)
+        ),
+        headers: hdrs,
+        body: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`get_attachment_request`].
+pub fn get_attachment_decode(response: &Response<'_>) -> Result<Vec<u8>, ClientError> {
+    decode_binary(response)
 }
 
 /// Start a mailbox OAuth connect or reconnect; returns the provider's authorization URL. `POST /v1/accounts/{account_id}/oauth/authorize` · scope `accounts:write`.

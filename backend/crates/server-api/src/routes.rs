@@ -68,6 +68,20 @@ pub const ROUTES: &[Declared] = &[
         id: "getAccountChanges",
         access: Access::Member(Permission::MailboxRead),
     },
+    // P8.15: streams read mail: a live grant on the account (any scope) is checked by the service, and the
+    // stream endpoints verify the short-lived grant against the authenticated caller.
+    Declared {
+        id: "getStreamGrant",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "getMessageBody",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "getAttachment",
+        access: Access::Member(Permission::MailboxRead),
+    },
     Declared {
         id: "createAction",
         access: Access::Member(Permission::MailboxModify),

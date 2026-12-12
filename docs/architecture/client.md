@@ -104,7 +104,7 @@ The mobile shell choice (Capacitor) and the local store on mobile web views rema
   de-duplicated, single-flight; the next page loads within 10 rows of the end). `MessageReader` opens from the local
   cache; an uncached body shows a skeleton and is fetched through the backend `BodySource`, then cached sealed as
   text (an HTML body reopens from cache as its simplified text). The production body source is the scoped body
-  stream (engine P8.08, endpoint and `BodySource` TODO P8.15); until then an uncached body reports "not available". `Composer` is the plain composer with
+  stream (engine P8.08; endpoints and the production `createBodySource` in `src/sync/streams.ts`, P8.15: grant, then body, inline `cid:` PNG/JPEG/GIF/WebP as data: URLs); a refused stream (`not_found`, `too_large`, `provider_unavailable`) reports "not available". `Composer` is the plain composer with
   the offline pending send ([sync](sync.md#drafts)); rich compose is P12.01.
 - **Important + Unified Inbox (P11.01, UX-01):** `src/features/mail/ImportantInbox.tsx` (header with the view
   buttons, unread/review counters and the mailbox filter; `WhyImportant` explanation; the rows reuse `InboxList` with
@@ -132,8 +132,8 @@ The mobile shell choice (Capacitor) and the local store on mobile web views rema
 - **Attachments and contacts (P11.08, UX-11):** `src/features/mail/AttachmentExplorer.tsx` (explorer: name words,
   kind, mailbox), `ContactsExplorer.tsx` (correspondents → history with roles, keyset-paged, + the files they sent),
   `Attachments.tsx` (`AttachmentItem`: preview / save / open message; `AttachmentList` in `MessageCard`, inline parts
-  excluded), `attachmentFiles.ts` (`AttachmentSource` — the backend stream, default `unavailableAttachmentSource`
-  until TODO P8.15; `buildPreview`: `previewKind` + signature sniff (PNG/JPEG/GIF/WebP) + size bounds, text without NUL
+  excluded), `attachmentFiles.ts` (`AttachmentSource` — the backend stream, default `unavailableAttachmentSource`;
+  production `createAttachmentSource` in `src/sync/streams.ts`, P8.15; `buildPreview`: `previewKind` + signature sniff (PNG/JPEG/GIF/WebP) + size bounds, text without NUL
   bytes; `previewDocument` = `readerDocument` under `READER_CSP` in an iframe with `READER_SANDBOX`; `downloadSaver`
   saves an `application/octet-stream` Blob under `saveName`). Pure rules: `src/store/attachments.ts`
   (`displayFilename`, `attachmentKind` — executables first —, `previewKind`, `checkAttachments`, `normalizeAddress`).

@@ -406,3 +406,116 @@ impl ApiFixture {
 pub const FIELD_ROOT: &[u8] = b"fixture-field-root-0123456789abcdef";
 /// Deployment root of the fixture's vault KEK (test-only).
 pub const VAULT_ROOT: &[u8] = b"fixture-vault-root-0123456789abcdef";
+
+/// The fixture's stream grant keyring (key ID 1; test-only secret).
+pub fn stream_keyring() -> provider_sync::stream::StreamKeyring {
+    use provider_sync::stream::{StreamKey, StreamKeyring};
+    StreamKeyring::new(StreamKey::new(1, [0x5a; 32]))
+}
+
+/// The mail provider behind the seeded accounts for the body and attachment streams (P8.15): a
+/// [`provider_core::fake::FakeProvider`] that holds raw messages under the seeded JMAP keys (`jmap:<email id>`).
+pub struct FakeMail {
+    provider: std::sync::Arc<provider_core::fake::FakeProvider>,
+}
+
+impl Default for FakeMail {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl FakeMail {
+    /// A provider that knows every seeded account (no messages yet).
+    pub fn new() -> Self {
+        use provider_core::fake::{FakeAccount, FakeProvider};
+        let provider = FakeProvider::new(50);
+        for (i, (org, acct)) in [
+            (ORG_A, ACCT_A),
+            (ORG_A, ACCT_A2),
+            (ORG_B, ACCT_B),
+            (ORG_P, ACCT_P),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let folder = |n: usize| -> domain::id::FolderId {
+                format!("01900000-0000-7000-8000-0000000ff{i}{n:02}")
+                    .parse()
+                    .expect("folder id")
+            };
+            provider.add_account(FakeAccount::new(
+                org.parse().expect("org"),
+                acct.parse().expect("account"),
+                domain::capability::Capabilities::default(),
+                folder(1),
+                folder(2),
+            ));
+        }
+        FakeMail {
+            provider: std::sync::Arc::new(provider),
+        }
+    }
+
+    fn account(org: &str, account: &str) -> provider_core::AccountRef {
+        provider_core::AccountRef::new(org.parse().expect("org"), account.parse().expect("account"))
+    }
+
+    /// Delivers `raw` to `account` of `org` as JMAP Email `email_id` (the seeded `messages.provider_key` is
+    /// `jmap:<email_id>`, e.g. `M0` for [`MSG_A`]`[0]`).
+    pub fn deliver(&self, org: &str, account: &str, email_id: &str, raw: Vec<u8>) {
+        use domain::provider::{JmapKey, OpaqueId, ProviderKey};
+        let acct = Self::account(org, account);
+        let key = ProviderKey::Jmap(JmapKey {
+            account: acct.account(),
+            email_id: OpaqueId::new(email_id).expect("email id"),
+        });
+        self.provider.deliver(
+            &acct,
+            provider_core::RemoteMessage {
+                key,
+                thread: None,
+                locations: Vec::new(),
+                flags: domain::mail::MessageFlags::default(),
+                received_at: domain::mail::Timestamp(0),
+                size: raw.len() as u64,
+                headers: provider_core::ThreadHeaders::default(),
+            },
+            raw,
+        );
+    }
+
+    /// The next fetch of `account` fails with a transient provider error.
+    pub fn fail_next_fetch(&self, org: &str, account: &str) {
+        use provider_core::fake::{Op, ScriptedFailure};
+        self.provider.script(
+            &Self::account(org, account),
+            Op::Fetch,
+            ScriptedFailure::new(domain::error::ProviderErrorKind::Transient),
+        );
+    }
+
+    /// The stream configuration over this provider with [`stream_keyring`] and `limits`.
+    pub fn streams(
+        &self,
+        limits: provider_sync::stream::StreamLimits,
+    ) -> crate::streams::StreamsConfig {
+        crate::streams::StreamsConfig {
+            keyring: stream_keyring(),
+            limits,
+            source: Box::new(crate::streams::AdapterStreams::new(self.provider.clone())),
+        }
+    }
+
+    /// [`FakeMail::streams`] with grants that live `ttl_ms`.
+    pub fn streams_with_ttl_ms(
+        &self,
+        limits: provider_sync::stream::StreamLimits,
+        ttl_ms: i64,
+    ) -> crate::streams::StreamsConfig {
+        crate::streams::StreamsConfig {
+            keyring: stream_keyring().with_ttl_ms(ttl_ms),
+            ..self.streams(limits)
+        }
+    }
+}

@@ -8,11 +8,13 @@
 # endpoints (account snapshot and changes), idempotent actions and operations. P8.04: connect and disconnect a
 # mailbox account (credential → vault, OAuth start; disconnect cascade behind step-up). P6.11: product sign-in
 # (authorize and the identity-provider callback as 302 browser navigations, the token endpoint). P8.13: mailbox
-# OAuth authorize and the mail provider's callback. Further endpoints of the map in
+# OAuth authorize and the mail provider's callback. P8.15: stream grants and the body and attachment streams
+# (attachments as an application/octet-stream download). Further endpoints of the map in
 # docs/api/rest.md are added here first, additively, by the task that builds them. `WS /v1/live` is not an
 # OpenAPI operation; its frames are specified in docs/architecture/sync.md#live-channel.
 # Generator subset (infra/scripts/openapi_gen.py): GET/POST/PUT/PATCH/DELETE operations with header, path and
-# query parameters by $ref, a required JSON request body by $ref and JSON responses by $ref; schemas of
+# query parameters by $ref, a required JSON request body by $ref, JSON responses by $ref and binary GET downloads
+# (application/octet-stream, string/binary); schemas of
 # object/string/integer/boolean/array/enum/$ref.
 openapi: 3.1.1
 info:
@@ -36,6 +38,8 @@ tags:
     description: Backend → client metadata sync (snapshot, change feed) and mailbox actions.
   - name: accounts
     description: Connecting and disconnecting mailbox accounts.
+  - name: mail
+    description: Message bodies and attachments, streamed provider → backend → client through short-lived grants.
   - name: auth
     description: Product sign-in (system-browser authorization-code flow with PKCE) and the token endpoint.
 paths:
@@ -363,6 +367,131 @@ paths:
           $ref: '#/components/responses/RateLimited'
         default:
           $ref: '#/components/responses/Error'
+  /v1/accounts/{account_id}/messages/{message_id}/stream-grant:
+    get:
+      operationId: getStreamGrant
+      summary: Short-lived grant for one message body or attachment stream.
+      description: >-
+        Issues an opaque, HMAC-signed grant bound to the organization, the account, the caller, the message and
+        the target (`body`, or one attachment `part_id` section number such as `2` or `2.1`), valid for at most
+        five minutes (60 s by default). Nothing is fetched or stored: the grant is the short-lived URL's
+        credential, checked again against the caller by the stream endpoint. Needs a live grant on the account
+        (any scope reads); an ungranted, foreign or unknown account or message is not_found.
+      tags: [mail]
+      x-scope: mail:body
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/AccountId'
+        - $ref: '#/components/parameters/MessageIdPath'
+        - $ref: '#/components/parameters/StreamTargetQuery'
+        - $ref: '#/components/parameters/PartIdQuery'
+      responses:
+        '200':
+          description: The grant and the stream URL it opens.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StreamGrant'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/accounts/{account_id}/messages/{message_id}/body:
+    get:
+      operationId: getMessageBody
+      summary: Stream one message body (sanitized HTML or plain text).
+      description: >-
+        Fetches the message from the provider through the account's adapter, transiently (nothing is written to
+        disk, a queue, a log or a cache; I-06), and answers the top-level HTML part after the server sanitizer
+        pass (remote images inert; simplified text when too large or deep), else the plain text. Inline parts
+        are listed by descriptor only; each streams through its own attachment grant. The `grant` must have been
+        issued to the caller for exactly this account, message and the body; any other grant is not_found. A
+        message whose stored size is over the limit is too_large before anything is fetched.
+      tags: [mail]
+      x-scope: mail:body
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/AccountId'
+        - $ref: '#/components/parameters/MessageIdPath'
+        - $ref: '#/components/parameters/StreamGrantQuery'
+      responses:
+        '200':
+          description: The body (never cached by the server; served with no-store caching).
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageBodyContent'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/accounts/{account_id}/messages/{message_id}/attachments/{part_id}:
+    get:
+      operationId: getAttachment
+      summary: Stream one attachment part as a download.
+      description: >-
+        Fetches the message transiently and answers one attachment part, transfer-decoded, byte for byte. The
+        served `Content-Type` is the declared type only when it agrees with the sniffed signature and is safe,
+        else `application/octet-stream` (executables, HTML/SVG, mismatches); `Content-Disposition` is always
+        `attachment` with the sanitized file name (RFC 6266/5987), plus `X-Content-Type-Options: nosniff`,
+        `Cache-Control: no-store`, `Content-Security-Policy: default-src 'none'; sandbox`,
+        `Referrer-Policy: no-referrer` and `Cross-Origin-Resource-Policy: same-origin`. The `grant` must have
+        been issued to the caller for exactly this account, message and part; an unknown part is not_found. A
+        message or attachment over the limit is too_large.
+      tags: [mail]
+      x-scope: mail:attachments
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/AccountId'
+        - $ref: '#/components/parameters/MessageIdPath'
+        - $ref: '#/components/parameters/PartIdPath'
+        - $ref: '#/components/parameters/StreamGrantQuery'
+      responses:
+        '200':
+          description: The attachment bytes.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
   /v1/accounts/{account_id}/oauth/authorize:
     post:
       operationId: authorizeAccountOAuth
@@ -628,6 +757,47 @@ components:
       schema:
         type: string
         maxLength: 64
+    MessageIdPath:
+      name: message_id
+      in: path
+      required: true
+      description: ToWhom message ID (UUID). A message of an ungranted or foreign account is not_found.
+      schema:
+        type: string
+        maxLength: 64
+    PartIdPath:
+      name: part_id
+      in: path
+      required: true
+      description: Attachment part, by IMAP section number (`2`, `2.1`, …; at most 64 characters).
+      schema:
+        type: string
+        maxLength: 64
+    StreamTargetQuery:
+      name: target
+      in: query
+      required: true
+      description: What the grant opens; `attachment` needs `part_id`, `body` must not have one.
+      schema:
+        type: string
+        enum: [body, attachment]
+    PartIdQuery:
+      name: part_id
+      in: query
+      required: false
+      description: Attachment part (section number) for `target=attachment`.
+      schema:
+        type: string
+        maxLength: 64
+    StreamGrantQuery:
+      name: grant
+      in: query
+      required: true
+      description: The opaque grant from getStreamGrant (short-lived; bound to the caller and this target).
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 512
     ChangeCursor:
       name: cursor
       in: query
@@ -884,6 +1054,16 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
+    TooLarge:
+      description: The message or attachment is over the stream size limit (engineering default, not an entitlement).
+      x-error-code: too_large
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
     Error:
       description: >-
         Any other typed error (see ErrorCode). An ungranted or foreign account is not_found, never forbidden, so
@@ -907,8 +1087,8 @@ components:
       description: >-
         Machine-readable error code. Status mapping (§13.2): 403 scope_required, 409 conflict, 410 cursor_expired,
         422 invalid_policy, 429 rate_limited (with Retry-After), 503 provider_unavailable; plus 400 bad_request,
-        401 unauthorized, 401 step_up_required (re-authenticate, the session stays valid), 404 not_found and 500
-        internal. New codes are additive; clients treat an unknown code by
+        401 unauthorized, 401 step_up_required (re-authenticate, the session stays valid), 404 not_found, 413
+        too_large (stream size limit) and 500 internal. New codes are additive; clients treat an unknown code by
         its status.
       enum:
         - bad_request
@@ -922,6 +1102,7 @@ components:
         - internal
         - provider_unavailable
         - step_up_required
+        - too_large
       x-status:
         bad_request: 400
         unauthorized: 401
@@ -934,6 +1115,7 @@ components:
         internal: 500
         provider_unavailable: 503
         step_up_required: 401
+        too_large: 413
     ErrorBody:
       type: object
       required: [code, message, retryable, request_id]
@@ -1474,3 +1656,63 @@ components:
           type: integer
           minimum: 0
           description: Seconds until the refresh token expires (never beyond the session's absolute expiry).
+    StreamGrant:
+      type: object
+      description: A short-lived stream grant. The token is opaque; it is a credential only for its own caller.
+      required: [grant, url, expires_at]
+      properties:
+        grant:
+          type: string
+          description: Opaque grant (base64url).
+        url:
+          type: string
+          description: Path of the stream it opens, below the backend base URL, with the grant in its query.
+        expires_at:
+          type: string
+          format: date-time
+          description: RFC 3339 UTC; the stream refuses the grant from then on.
+    BodyKind:
+      type: string
+      description: Sanitized HTML fragment (the client sanitizes again and renders it sandboxed) or plain text.
+      enum: [html, text]
+    InlinePart:
+      type: object
+      description: An inline part (`cid:` target) of a body, by descriptor; its bytes stream through an attachment grant.
+      required: [part_id, content_id, content_type, size]
+      properties:
+        part_id:
+          type: string
+          description: IMAP section number.
+        content_id:
+          type: string
+          description: Content-ID without angle brackets.
+        content_type:
+          type: string
+          description: Declared type (lower case); the attachment stream checks it against the bytes.
+        size:
+          type: integer
+          format: int64
+          minimum: 0
+        filename:
+          type: string
+          description: Sanitized file name.
+    MessageBodyContent:
+      type: object
+      description: One message body, transient (never stored by the backend, I-06).
+      required: [kind, content, simplified, remote_images, inline]
+      properties:
+        kind:
+          $ref: '#/components/schemas/BodyKind'
+        content:
+          type: string
+        simplified:
+          type: boolean
+          description: HTML too large or too deep, served in the simplified text mode.
+        remote_images:
+          type: integer
+          minimum: 0
+          description: Remote images left as inert placeholders.
+        inline:
+          type: array
+          items:
+            $ref: '#/components/schemas/InlinePart'

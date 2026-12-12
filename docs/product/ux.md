@@ -88,7 +88,7 @@ address always shows next to the display name; a display name showing another ad
 shows whenever replies would not go to the sender. **Quoted history** (`src/reader/quotes.ts`, same markers as the
 server segmentation) is collapsed behind "Show quoted text" and opens in its own sandboxed frame. **Headers** show as
 bounded text and the **source** escaped in the sandboxed frame; both report when this copy has none (the local cache
-keeps body text only). Body, headers and source arrive with the backend body stream (TODO P8.15); the message's
+keeps body text only). The body arrives with the backend body stream (P8.15); headers and source are not served by it yet; the message's
 attachments are listed from its metadata as in UX-11 (P11.08), inline parts excluded.
 
 **Mail actions in code (P11.06):** the workspace action bar acts on the open message or a selection: Archive, Delete
@@ -133,8 +133,8 @@ download and the app never opens any file. **Contacts** lists everyone who sent 
 entry per address, case-insensitive; the last display name seen), most recent contact first with the message count,
 searchable by words of the name or address; a contact shows their messages newest first with the role they had (from
 them / to them / Cc / Bcc; "Show older" pages back) and the files they sent. Everything is read from the local
-store; the attachment bytes come with the backend stream (TODO P8.15): until then preview and save say the file is not
-available from the server. Search matches whole words, not prefixes. Not mounted in the app shell yet (P6.11).
+store; the attachment bytes come with the backend stream (P8.15); a refused stream makes preview and save say the file is
+not available from the server. Search matches whole words, not prefixes. Not mounted in the app shell yet (P6.11).
 
 **Connection and sync health in code (P11.09, UX-13):** `SyncHealth.tsx` over the model in `syncHealth.ts`
 ([client](../architecture/client.md#local-storage-and-offline)), shown over the mail list when the workspace gets

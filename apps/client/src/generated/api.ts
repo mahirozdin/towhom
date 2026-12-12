@@ -17,8 +17,8 @@ export const HEADERS = {
 /** Opaque correlation ID, e.g. req_123. */
 export type RequestId = string;
 
-/** Machine-readable error code. Status mapping (§13.2): 403 scope_required, 409 conflict, 410 cursor_expired, 422 invalid_policy, 429 rate_limited (with Retry-After), 503 provider_unavailable; plus 400 bad_request, 401 unauthorized, 401 step_up_required (re-authenticate, the session stays valid), 404 not_found and 500 internal. New codes are additive; clients treat an unknown code by its status. */
-export type ErrorCode = 'bad_request' | 'unauthorized' | 'scope_required' | 'not_found' | 'conflict' | 'cursor_expired' | 'invalid_policy' | 'rate_limited' | 'internal' | 'provider_unavailable' | 'step_up_required';
+/** Machine-readable error code. Status mapping (§13.2): 403 scope_required, 409 conflict, 410 cursor_expired, 422 invalid_policy, 429 rate_limited (with Retry-After), 503 provider_unavailable; plus 400 bad_request, 401 unauthorized, 401 step_up_required (re-authenticate, the session stays valid), 404 not_found, 413 too_large (stream size limit) and 500 internal. New codes are additive; clients treat an unknown code by its status. */
+export type ErrorCode = 'bad_request' | 'unauthorized' | 'scope_required' | 'not_found' | 'conflict' | 'cursor_expired' | 'invalid_policy' | 'rate_limited' | 'internal' | 'provider_unavailable' | 'step_up_required' | 'too_large';
 
 export interface ErrorBody {
   code: ErrorCode;
@@ -284,6 +284,43 @@ export interface TokenResponse {
   refresh_expires_in: number;
 }
 
+/** A short-lived stream grant. The token is opaque; it is a credential only for its own caller. */
+export interface StreamGrant {
+  /** Opaque grant (base64url). */
+  grant: string;
+  /** Path of the stream it opens, below the backend base URL, with the grant in its query. */
+  url: string;
+  /** RFC 3339 UTC; the stream refuses the grant from then on. */
+  expires_at: string;
+}
+
+/** Sanitized HTML fragment (the client sanitizes again and renders it sandboxed) or plain text. */
+export type BodyKind = 'html' | 'text';
+
+/** An inline part (`cid:` target) of a body, by descriptor; its bytes stream through an attachment grant. */
+export interface InlinePart {
+  /** IMAP section number. */
+  part_id: string;
+  /** Content-ID without angle brackets. */
+  content_id: string;
+  /** Declared type (lower case); the attachment stream checks it against the bytes. */
+  content_type: string;
+  size: number;
+  /** Sanitized file name. */
+  filename?: string;
+}
+
+/** One message body, transient (never stored by the backend, I-06). */
+export interface MessageBodyContent {
+  kind: BodyKind;
+  content: string;
+  /** HTML too large or too deep, served in the simplified text mode. */
+  simplified: boolean;
+  /** Remote images left as inert placeholders. */
+  remote_images: number;
+  inline: InlinePart[];
+}
+
 /** HTTP status of every error code (blueprint §13.2 status map). */
 export const ERROR_STATUS: Readonly<Record<ErrorCode, number>> = {
   bad_request: 400,
@@ -297,6 +334,7 @@ export const ERROR_STATUS: Readonly<Record<ErrorCode, number>> = {
   internal: 500,
   provider_unavailable: 503,
   step_up_required: 401,
+  too_large: 413,
 };
 
 /** Error code of a response that is not the typed JSON error (or not JSON at all). */
@@ -361,6 +399,75 @@ function query(params: ReadonlyArray<readonly [string, string | number | undefin
     .filter((p): p is readonly [string, string | number] => p[1] !== undefined)
     .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(String(v))}`);
   return parts.length ? `?${parts.join('&')}` : '';
+}
+
+/** A binary download: the bytes and the type and disposition the server declared. */
+export interface BinaryResponse {
+  bytes: Uint8Array;
+  /** `Content-Type` as served ('application/octet-stream' when absent). */
+  contentType: string;
+  /** `Content-Disposition` as served, if any. */
+  contentDisposition: string | undefined;
+}
+
+function authorize(options: ApiClientOptions, h: Headers, authenticated: boolean): void {
+  if (!authenticated) return;
+  const token = options.token?.();
+  if (token) h.set('Authorization', `Bearer ${token}`);
+}
+
+async function fail(res: Response, text: string): Promise<never> {
+  let body: unknown;
+  let json = true;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    json = false;
+  }
+  const retryAfter = res.headers.get(HEADERS.retryAfter);
+  const retryAfterSeconds = retryAfter !== null && /^\d+$/.test(retryAfter.trim()) ? Number(retryAfter.trim()) : undefined;
+  const err = json ? asErrorBody(body) : undefined;
+  if (!err) {
+    throw new ApiError({
+      status: res.status,
+      code: 'unexpected_response',
+      message: `Unexpected ${res.status} response`,
+      retryable: false,
+      requestId: res.headers.get(HEADERS.requestId) ?? undefined,
+      retryAfterSeconds,
+    });
+  }
+  throw new ApiError({
+    status: res.status,
+    code: ERROR_CODES.has(err.code) ? err.code : 'unexpected_response',
+    message: err.message,
+    retryable: err.retryable,
+    requestId: err.request_id,
+    retryAfterSeconds,
+  });
+}
+
+async function callBinary(
+  options: ApiClientOptions,
+  method: string,
+  path: string,
+  headers: Record<string, string>,
+  authenticated: boolean,
+  signal: AbortSignal | undefined,
+): Promise<BinaryResponse> {
+  const fetchFn = options.fetch ?? globalThis.fetch.bind(globalThis);
+  const h = new Headers(headers);
+  h.set('Accept', 'application/octet-stream, application/json');
+  authorize(options, h, authenticated);
+  const init: RequestInit = { method, headers: h };
+  if (signal) init.signal = signal;
+  const res = await fetchFn(options.baseUrl.replace(/\/+$/, '') + path, init);
+  if (!res.ok) return fail(res, await res.text());
+  return {
+    bytes: new Uint8Array(await res.arrayBuffer()),
+    contentType: res.headers.get('Content-Type') ?? 'application/octet-stream',
+    contentDisposition: res.headers.get('Content-Disposition') ?? undefined,
+  };
 }
 
 async function call<T>(
@@ -540,6 +647,58 @@ export interface GetOperationOptions {
   signal?: AbortSignal;
 }
 
+/** Options of getStreamGrant. */
+export interface GetStreamGrantOptions {
+  /** Mailbox account ID (UUID). An ungranted or foreign account is not_found. */
+  accountId: string;
+  /** ToWhom message ID (UUID). A message of an ungranted or foreign account is not_found. */
+  messageId: string;
+  /** What the grant opens; `attachment` needs `part_id`, `body` must not have one. */
+  target: string;
+  /** Attachment part (section number) for `target=attachment`. */
+  partId?: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of getMessageBody. */
+export interface GetMessageBodyOptions {
+  /** Mailbox account ID (UUID). An ungranted or foreign account is not_found. */
+  accountId: string;
+  /** ToWhom message ID (UUID). A message of an ungranted or foreign account is not_found. */
+  messageId: string;
+  /** The opaque grant from getStreamGrant (short-lived; bound to the caller and this target). */
+  grant: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of getAttachment. */
+export interface GetAttachmentOptions {
+  /** Mailbox account ID (UUID). An ungranted or foreign account is not_found. */
+  accountId: string;
+  /** ToWhom message ID (UUID). A message of an ungranted or foreign account is not_found. */
+  messageId: string;
+  /** Attachment part, by IMAP section number (`2`, `2.1`, …; at most 64 characters). */
+  partId: string;
+  /** The opaque grant from getStreamGrant (short-lived; bound to the caller and this target). */
+  grant: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
 /** Options of authorizeAccountOAuth. */
 export interface AuthorizeAccountOAuthOptions {
   /** Mailbox account ID (UUID). An ungranted or foreign account is not_found. */
@@ -647,6 +806,12 @@ export interface ApiClient {
   createAction(options: CreateActionOptions): Promise<Operation>;
   /** Status of an asynchronous mutation. `GET /v1/operations/{operation_id}` · scope `operation:read`. */
   getOperation(options: GetOperationOptions): Promise<Operation>;
+  /** Short-lived grant for one message body or attachment stream. `GET /v1/accounts/{account_id}/messages/{message_id}/stream-grant` · scope `mail:body`. */
+  getStreamGrant(options: GetStreamGrantOptions): Promise<StreamGrant>;
+  /** Stream one message body (sanitized HTML or plain text). `GET /v1/accounts/{account_id}/messages/{message_id}/body` · scope `mail:body`. */
+  getMessageBody(options: GetMessageBodyOptions): Promise<MessageBodyContent>;
+  /** Stream one attachment part as a download. `GET /v1/accounts/{account_id}/messages/{message_id}/attachments/{part_id}` · scope `mail:attachments`. */
+  getAttachment(options: GetAttachmentOptions): Promise<BinaryResponse>;
   /** Start a mailbox OAuth connect or reconnect; returns the provider's authorization URL. `POST /v1/accounts/{account_id}/oauth/authorize` · scope `accounts:write`. */
   authorizeAccountOAuth(options: AuthorizeAccountOAuthOptions): Promise<AccountOAuthAuthorization>;
   /** Token endpoint (code redemption, refresh rotation). `POST /v1/auth/token` · scope `public`. */
@@ -719,6 +884,27 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       };
       if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
       return call<Operation>(options, 'GET', `/v1/operations/${encodeURIComponent(opts.operationId)}`, headers, true, opts.signal, undefined);
+    },
+    getStreamGrant(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<StreamGrant>(options, 'GET', `/v1/accounts/${encodeURIComponent(opts.accountId)}/messages/${encodeURIComponent(opts.messageId)}/stream-grant` + query([['target', opts.target], ['part_id', opts.partId]]), headers, true, opts.signal, undefined);
+    },
+    getMessageBody(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<MessageBodyContent>(options, 'GET', `/v1/accounts/${encodeURIComponent(opts.accountId)}/messages/${encodeURIComponent(opts.messageId)}/body` + query([['grant', opts.grant]]), headers, true, opts.signal, undefined);
+    },
+    getAttachment(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return callBinary(options, 'GET', `/v1/accounts/${encodeURIComponent(opts.accountId)}/messages/${encodeURIComponent(opts.messageId)}/attachments/${encodeURIComponent(opts.partId)}` + query([['grant', opts.grant]]), headers, true, opts.signal);
     },
     authorizeAccountOAuth(opts) {
       const headers: Record<string, string> = {

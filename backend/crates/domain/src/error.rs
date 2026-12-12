@@ -169,10 +169,12 @@ pub enum ApiErrorCode {
     ProviderUnavailable,
     /// 401: a high-risk operation needs a recent authentication (step-up); the session stays valid.
     StepUpRequired,
+    /// 413: the message or attachment is over the stream size limit (P8.15).
+    TooLarge,
 }
 
 /// All API error codes, for exhaustive tests.
-pub const API_ERROR_CODES: [ApiErrorCode; 11] = [
+pub const API_ERROR_CODES: [ApiErrorCode; 12] = [
     ApiErrorCode::BadRequest,
     ApiErrorCode::Unauthorized,
     ApiErrorCode::ScopeRequired,
@@ -184,6 +186,7 @@ pub const API_ERROR_CODES: [ApiErrorCode; 11] = [
     ApiErrorCode::Internal,
     ApiErrorCode::ProviderUnavailable,
     ApiErrorCode::StepUpRequired,
+    ApiErrorCode::TooLarge,
 ];
 
 impl ApiErrorCode {
@@ -201,6 +204,7 @@ impl ApiErrorCode {
             Self::Internal => "internal",
             Self::ProviderUnavailable => "provider_unavailable",
             Self::StepUpRequired => "step_up_required",
+            Self::TooLarge => "too_large",
         }
     }
 
@@ -218,6 +222,7 @@ impl ApiErrorCode {
             Self::Internal => 500,
             Self::ProviderUnavailable => 503,
             Self::StepUpRequired => 401,
+            Self::TooLarge => 413,
         }
     }
 }

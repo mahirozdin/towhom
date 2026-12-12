@@ -23,7 +23,9 @@ silently dropped — extend this script in the task that first needs the constru
 body (`requestBody` → application/json schema $ref to an object) on POST/PUT/PATCH. P6.11 adds redirect
 operations: a public GET browser navigation whose only success is `302` with a `Location` header and no content
 (TypeScript: a `<operationId>Url(baseUrl, opts)` builder instead of a fetch method; Rust: `<op>_decode` returns
-the `Location`).
+the `Location`). P8.15 adds binary downloads: a GET whose only 2xx response is `application/octet-stream` with a
+`{type: string, format: binary}` schema (TypeScript: the method resolves to a `BinaryResponse` with the bytes, the
+served type and disposition; Rust: `<op>_decode` returns the body bytes).
 Requires PyYAML.
 """
 import os
@@ -58,6 +60,14 @@ PARAM_LOCATIONS = ('header', 'path', 'query')
 BODY_METHODS = ('post', 'put', 'patch')
 # P6.11: the one non-JSON success — a public GET browser navigation answering `302` + `Location`.
 REDIRECT = 302
+# P8.15: the one non-JSON body — a GET download answered as `application/octet-stream`.
+BINARY = 'application/octet-stream'
+
+
+def binary_content(response):
+    content = (response or {}).get('content') or {}
+    return (set(content) == {BINARY}
+            and (content[BINARY] or {}).get('schema') == {'type': 'string', 'format': 'binary'})
 RUST_KEYWORDS = {'type', 'match', 'ref', 'move', 'fn', 'impl', 'mod', 'use', 'self', 'super', 'crate', 'struct',
                  'enum', 'trait', 'where', 'loop', 'async', 'await', 'dyn', 'static', 'const', 'in', 'for'}
 
@@ -273,6 +283,10 @@ def lint(spec):
                     problems.append(f'{where}: the 302 response carries a Location header and no content')
             elif len(ok) != 1:
                 problems.append(f'{where}: exactly one 2xx response is supported')
+            elif BINARY in (rs[ok[0]].get('content') or {}):
+                if method != 'get' or not binary_content(rs[ok[0]]):
+                    problems.append(f'{where}: a binary response is a GET whose only content is {BINARY} with '
+                                    f'schema {{type: string, format: binary}}')
             else:
                 sch = ((rs[ok[0]].get('content') or {}).get('application/json') or {}).get('schema') or {}
                 if ref_name(sch.get('$ref'), 'schemas') not in schemas:
@@ -340,14 +354,16 @@ def operations(spec):
         for method, op in item.items():
             redirect = str(REDIRECT) in {str(k) for k in op['responses']}
             ok = None if redirect else next(k for k in op['responses'] if str(k).startswith('2'))
-            ref = None if redirect else op['responses'][ok]['content']['application/json']['schema']['$ref']
+            binary = not redirect and binary_content(op['responses'][ok])
+            ref = None if redirect or binary else op['responses'][ok]['content']['application/json']['schema']['$ref']
             allp = [comp['parameters'][ref_name(p['$ref'], 'parameters')] for p in op.get('parameters') or []]
             ordered = [p for p in allp if p.get('required')] + [p for p in allp if not p.get('required')]
             body = op.get('requestBody')
             yield {
                 'path': path, 'method': method.upper(), 'id': op['operationId'], 'scope': op['x-scope'],
                 'summary': one_line(op.get('summary') or op['operationId']), 'public': op.get('security') == [],
-                'result': None if redirect else ref_name(ref, 'schemas'), 'redirect': redirect,
+                'result': None if redirect or binary else ref_name(ref, 'schemas'), 'redirect': redirect,
+                'binary': binary,
                 'params': [p for p in ordered if p['in'] == 'header'],
                 'path_params': [p for p in allp if p['in'] == 'path'],
                 'query': [p for p in ordered if p['in'] == 'query'],
@@ -443,7 +459,8 @@ def render_ts(spec):
     out += ['/** One method per contract operation. */', 'export interface ApiClient {']
     for op, oname, required in opts_names:
         out.append(f'  /** {op["summary"]} `{op["method"]} {op["path"]}` · scope `{op["scope"]}`. */')
-        out.append(f'  {op["id"]}(options{"" if required else "?"}: {oname}): Promise<{op["result"]}>;')
+        result = 'BinaryResponse' if op['binary'] else op['result']
+        out.append(f'  {op["id"]}(options{"" if required else "?"}: {oname}): Promise<{result}>;')
     out += ['}', '', '/** Creates a client bound to one ToWhom backend (I-03, I-12). */',
             'export function createApiClient(options: ApiClientOptions): ApiClient {', '  return {']
     for op, oname, required in opts_names:
@@ -464,8 +481,12 @@ def render_ts(spec):
         qs = ', '.join(f"['{p['name']}', opts.{camel(p['name'])}]" for p in op['query'])
         url = f'`{path}`' + (f' + query([{qs}])' if op['query'] else '')
         body = 'opts.body' if op['body'] else 'undefined'
-        out.append(f"      return call<{op['result']}>(options, '{op['method']}', {url}, headers, "
-                   f"{'false' if op['public'] else 'true'}, opts.signal, {body});")
+        if op['binary']:
+            out.append(f"      return callBinary(options, '{op['method']}', {url}, headers, "
+                       f"{'false' if op['public'] else 'true'}, opts.signal);")
+        else:
+            out.append(f"      return call<{op['result']}>(options, '{op['method']}', {url}, headers, "
+                       f"{'false' if op['public'] else 'true'}, opts.signal, {body});")
         out.append('    },')
     out += ['  };', '}', '']
     return '\n'.join(out)
@@ -533,6 +554,75 @@ function query(params: ReadonlyArray<readonly [string, string | number | undefin
     .filter((p): p is readonly [string, string | number] => p[1] !== undefined)
     .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(String(v))}`);
   return parts.length ? `?${parts.join('&')}` : '';
+}
+
+/** A binary download: the bytes and the type and disposition the server declared. */
+export interface BinaryResponse {
+  bytes: Uint8Array;
+  /** `Content-Type` as served ('application/octet-stream' when absent). */
+  contentType: string;
+  /** `Content-Disposition` as served, if any. */
+  contentDisposition: string | undefined;
+}
+
+function authorize(options: ApiClientOptions, h: Headers, authenticated: boolean): void {
+  if (!authenticated) return;
+  const token = options.token?.();
+  if (token) h.set('Authorization', `Bearer ${token}`);
+}
+
+async function fail(res: Response, text: string): Promise<never> {
+  let body: unknown;
+  let json = true;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    json = false;
+  }
+  const retryAfter = res.headers.get(HEADERS.retryAfter);
+  const retryAfterSeconds = retryAfter !== null && /^\d+$/.test(retryAfter.trim()) ? Number(retryAfter.trim()) : undefined;
+  const err = json ? asErrorBody(body) : undefined;
+  if (!err) {
+    throw new ApiError({
+      status: res.status,
+      code: 'unexpected_response',
+      message: `Unexpected ${res.status} response`,
+      retryable: false,
+      requestId: res.headers.get(HEADERS.requestId) ?? undefined,
+      retryAfterSeconds,
+    });
+  }
+  throw new ApiError({
+    status: res.status,
+    code: ERROR_CODES.has(err.code) ? err.code : 'unexpected_response',
+    message: err.message,
+    retryable: err.retryable,
+    requestId: err.request_id,
+    retryAfterSeconds,
+  });
+}
+
+async function callBinary(
+  options: ApiClientOptions,
+  method: string,
+  path: string,
+  headers: Record<string, string>,
+  authenticated: boolean,
+  signal: AbortSignal | undefined,
+): Promise<BinaryResponse> {
+  const fetchFn = options.fetch ?? globalThis.fetch.bind(globalThis);
+  const h = new Headers(headers);
+  h.set('Accept', 'application/octet-stream, application/json');
+  authorize(options, h, authenticated);
+  const init: RequestInit = { method, headers: h };
+  if (signal) init.signal = signal;
+  const res = await fetchFn(options.baseUrl.replace(/\/+$/, '') + path, init);
+  if (!res.ok) return fail(res, await res.text());
+  return {
+    bytes: new Uint8Array(await res.arrayBuffer()),
+    contentType: res.headers.get('Content-Type') ?? 'application/octet-stream',
+    contentDisposition: res.headers.get('Content-Disposition') ?? undefined,
+  };
 }
 
 async function call<T>(
@@ -642,6 +732,12 @@ def rs_enum(name, s):
     return out
 
 
+def rs_result(op):
+    if op['binary']:
+        return 'Vec<u8>'
+    return op['result'] or 'String'
+
+
 def render_rust(spec):
     schemas = spec['components']['schemas']
     out = [
@@ -744,8 +840,9 @@ def render_rust(spec):
                 '        headers: hdrs,', f'        body: {body_expr},',
                 f'        authenticated: {"false" if op["public"] else "true"},', '    }',
                 '}', '', f'/// Decodes the response of [`{fn}_request`].',
-                f'pub fn {fn}_decode(response: &Response<\'_>) -> Result<{op["result"] or "String"}, ClientError> {{',
-                '    decode_redirect(response)' if op['redirect'] else '    decode(response)', '}']
+                f'pub fn {fn}_decode(response: &Response<\'_>) -> Result<{rs_result(op)}, ClientError> {{',
+                ('    decode_redirect(response)' if op['redirect']
+                 else '    decode_binary(response)' if op['binary'] else '    decode(response)'), '}']
     out.append('')
     return rustfmt('\n'.join(out))
 
@@ -943,6 +1040,15 @@ fn decode_redirect(response: &Response<'_>) -> Result<String, ClientError> {
         });
     }
     decode::<serde::de::IgnoredAny>(response).map(|_| String::new())
+}
+
+/// The body bytes of a `2xx` binary download; any other answer is decoded as the typed error.
+#[allow(dead_code)]
+fn decode_binary(response: &Response<'_>) -> Result<Vec<u8>, ClientError> {
+    if (200..300).contains(&response.status) {
+        return Ok(response.body.to_vec());
+    }
+    decode::<serde::de::IgnoredAny>(response).map(|_| Vec::new())
 }
 
 /// The typed JSON error with an open `code`, read when the closed [`ErrorCode`] does not know the code.

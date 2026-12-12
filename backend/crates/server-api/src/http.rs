@@ -26,6 +26,10 @@
 //! * **Mailbox OAuth** (P8.13) — `POST /v1/accounts/{id}/oauth/authorize` answers the provider's authorization URL
 //!   as JSON (the client opens it in the system browser); the provider's `GET /v1/accounts/oauth/callback` is a
 //!   browser navigation answered `302` to the client's redirect URI (an unknown `state` stays typed JSON).
+//! * **Streams** (P8.15) — `GET …/messages/{id}/stream-grant` issues a short-lived grant for the body or one
+//!   attachment part; `GET …/body?grant=` answers the sanitized body as JSON and `GET …/attachments/{part}?grant=` the
+//!   decoded bytes with the download-only headers of `provider_sync::stream::AttachmentStream`. Both still need the
+//!   bearer token: the grant is checked against the authenticated caller. Bytes pass through memory only (I-06).
 //! * **Nothing is logged** here: no path, header, query or body (I-06, I-15).
 
 use std::sync::Arc;
@@ -46,6 +50,7 @@ use service::accounts::{ConnectNext, ConnectRequest, CredentialMethod, SecretByt
 use service::actions::{ActionKind, ActionRequest};
 use service::mailbox_oauth::{MailboxCallback, OAuthPurpose};
 use service::signin::{AuthorizeRequest, CallbackRequest, TokenGrant};
+use service::streams::GrantTarget;
 use service::{Caller, Service, ServiceError};
 
 use crate::generated as wire;
@@ -179,6 +184,7 @@ fn wire_code(code: ApiErrorCode) -> wire::ErrorCode {
         ApiErrorCode::Internal => wire::ErrorCode::Internal,
         ApiErrorCode::ProviderUnavailable => wire::ErrorCode::ProviderUnavailable,
         ApiErrorCode::StepUpRequired => wire::ErrorCode::StepUpRequired,
+        ApiErrorCode::TooLarge => wire::ErrorCode::TooLarge,
     }
 }
 
@@ -762,6 +768,139 @@ async fn account_oauth_callback(
 }
 
 #[derive(Deserialize)]
+struct GrantQuery {
+    target: Option<String>,
+    part_id: Option<String>,
+}
+
+async fn stream_grant(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path((account, message)): Path<(String, String)>,
+    query: Result<Query<GrantQuery>, QueryRejection>,
+) -> Reply<Json<wire::StreamGrant>> {
+    let run = async {
+        let Query(q) = query.map_err(|_| ServiceError::BadRequest("malformed query"))?;
+        let c = caller(&state, &headers, None, None).await?;
+        let account: MailboxAccountId = path_id(&account)?;
+        let message: MessageId = path_id(&message)?;
+        let target = match (q.target.as_deref(), q.part_id) {
+            (Some("body"), None) => GrantTarget::Body,
+            (Some("attachment"), Some(part)) => GrantTarget::Attachment(part),
+            (Some("body"), Some(_)) => {
+                return Err(ServiceError::BadRequest(
+                    "part_id is only for target=attachment",
+                ));
+            }
+            (Some("attachment"), None) => {
+                return Err(ServiceError::BadRequest("target=attachment needs part_id"));
+            }
+            _ => {
+                return Err(ServiceError::BadRequest(
+                    "target must be body or attachment",
+                ));
+            }
+        };
+        let g = state
+            .service
+            .issue_stream_grant(&c, account, message, &target)
+            .await?;
+        Ok::<_, ServiceError>(wire::StreamGrant {
+            grant: g.grant,
+            url: g.url,
+            expires_at: g.expires_at,
+        })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+#[derive(Deserialize)]
+struct StreamQuery {
+    grant: Option<String>,
+}
+
+/// The grant of a stream request; a missing one is 404 like a wrong one (nothing tells them apart).
+fn stream_grant_param(
+    query: Result<Query<StreamQuery>, QueryRejection>,
+) -> Result<String, ServiceError> {
+    let Query(q) = query.map_err(|_| ServiceError::BadRequest("malformed query"))?;
+    q.grant
+        .filter(|g| !g.is_empty())
+        .ok_or(ServiceError::NotFound)
+}
+
+async fn message_body(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path((account, message)): Path<(String, String)>,
+    query: Result<Query<StreamQuery>, QueryRejection>,
+) -> Reply<Json<wire::MessageBodyContent>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let grant = stream_grant_param(query)?;
+        let account: MailboxAccountId = path_id(&account)?;
+        let message: MessageId = path_id(&message)?;
+        let b = state
+            .service
+            .stream_body(&c, account, message, &grant)
+            .await?;
+        Ok::<_, ServiceError>(wire::MessageBodyContent {
+            kind: if b.html {
+                wire::BodyKind::Html
+            } else {
+                wire::BodyKind::Text
+            },
+            content: b.content,
+            simplified: b.simplified,
+            remote_images: i64::try_from(b.remote_images).unwrap_or(i64::MAX),
+            inline: b
+                .inline
+                .into_iter()
+                .map(|p| wire::InlinePart {
+                    part_id: p.part_id,
+                    content_id: p.content_id,
+                    content_type: p.content_type,
+                    size: i64::try_from(p.size).unwrap_or(i64::MAX),
+                    filename: p.filename,
+                })
+                .collect(),
+        })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+async fn attachment(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path((account, message, part)): Path<(String, String, String)>,
+    query: Result<Query<StreamQuery>, QueryRejection>,
+) -> Result<Response, ApiError> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let grant = stream_grant_param(query)?;
+        let account: MailboxAccountId = path_id(&account)?;
+        let message: MessageId = path_id(&message)?;
+        let download = state
+            .service
+            .stream_attachment(&c, account, message, &part, &grant)
+            .await?;
+        let mut res = download.bytes.into_response();
+        for (name, value) in download.headers {
+            let name = HeaderName::from_bytes(name.as_bytes())
+                .map_err(|_| ServiceError::Internal("response_header"))?;
+            let value = HeaderValue::from_str(&value)
+                .map_err(|_| ServiceError::Internal("response_header"))?;
+            res.headers_mut().insert(name, value);
+        }
+        Ok::<_, ServiceError>(res)
+    };
+    run.await.map_err(|e| fail(&rid, e))
+}
+
+#[derive(Deserialize)]
 struct LiveQuery {
     organization_id: Option<String>,
 }
@@ -854,6 +993,18 @@ pub fn router(service: Service, instance: InstanceConfig) -> Router {
         .route("/v1/accounts/oauth/callback", get(account_oauth_callback))
         .route("/v1/accounts/{account_id}/snapshot", get(snapshot))
         .route("/v1/accounts/{account_id}/changes", get(changes))
+        .route(
+            "/v1/accounts/{account_id}/messages/{message_id}/stream-grant",
+            get(stream_grant),
+        )
+        .route(
+            "/v1/accounts/{account_id}/messages/{message_id}/body",
+            get(message_body),
+        )
+        .route(
+            "/v1/accounts/{account_id}/messages/{message_id}/attachments/{part_id}",
+            get(attachment),
+        )
         .route("/v1/actions", post(create_action))
         .route("/v1/operations/{operation_id}", get(get_operation))
         .route("/v1/live", get(live))
