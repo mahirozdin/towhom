@@ -173,3 +173,139 @@ async fn send_reconcile_migrations_upgrade_from_the_r2_schema_to_the_r3_shape() 
     assert_eq!(send_row(&old).await, (sends, true));
     storage::migrate(&old).await.expect("up again");
 }
+
+/// Verifier finding V-SCHEMA-1: the supported migration role owns the tables and has `CREATEROLE`, but is neither
+/// superuser nor `BYPASSRLS` (`docs/architecture/data-model.md`, role separation). `operation_dedupe` has forced
+/// row-level security, so without a tenant set a data step of migration 16 must still see every row: the up must
+/// clear an r2 hash in every tenant (else the new shape check rejects the row and the upgrade stops), and the down
+/// must carry every check time back to `submitted_at`. Forced RLS is on again afterwards.
+#[tokio::test(flavor = "multi_thread")]
+async fn send_sent_check_migration_sees_every_tenant_as_a_non_superuser_migration_role() {
+    let server = TestServer::start()
+        .await
+        .unwrap_or_else(|e| panic!("database tests need PostgreSQL: {e}"));
+    // The cluster roles exist once some database has been migrated (operations may also create them first).
+    let roles_db = server.fresh_db().await.expect("db");
+    storage::migrate(&roles_db).await.expect("roles");
+
+    // A database owned by a NOSUPERUSER NOBYPASSRLS CREATEROLE login role that can act as the towhom roles.
+    let admin = server.fresh_db().await.expect("db");
+    let opts = admin.connect_options();
+    let database = opts.get_database().expect("database name").to_owned();
+    let migrator_role = format!("{database}_migrator");
+    admin
+        .execute(AssertSqlSafe(format!(
+            "CREATE ROLE \"{migrator_role}\" LOGIN NOSUPERUSER NOBYPASSRLS CREATEROLE PASSWORD 'migrator-pw'"
+        )))
+        .await
+        .expect("migration role");
+    let roles: Vec<String> = sqlx::query_scalar(
+        "SELECT rolname::text FROM pg_roles
+          WHERE rolname LIKE 'towhom\\_%' AND NOT rolcanlogin AND NOT rolsuper ORDER BY 1",
+    )
+    .fetch_all(&admin)
+    .await
+    .expect("roles");
+    assert!(roles.iter().any(|r| r == storage::APP_ROLE), "{roles:?}");
+    for r in &roles {
+        admin
+            .execute(AssertSqlSafe(format!(
+                "GRANT {r} TO \"{migrator_role}\" WITH ADMIN TRUE, INHERIT TRUE, SET TRUE"
+            )))
+            .await
+            .expect("grant role");
+        admin
+            .execute(AssertSqlSafe(format!(
+                "GRANT CREATE, USAGE ON SCHEMA public TO {r}"
+            )))
+            .await
+            .expect("grant schema");
+    }
+    admin
+        .execute(AssertSqlSafe(format!(
+            "ALTER DATABASE \"{database}\" OWNER TO \"{migrator_role}\""
+        )))
+        .await
+        .expect("owner");
+    let mig = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(2)
+        .connect_with((*opts).clone().username(&migrator_role).password("migrator-pw"))
+        .await
+        .expect("migration role pool");
+    let (sup, bypass): (bool, bool) = sqlx::query_as(
+        "SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user",
+    )
+    .fetch_one(&mig)
+    .await
+    .expect("role flags");
+    assert!(!sup && !bypass, "the test must run as a role RLS applies to");
+
+    // The 5d14b88 chain, applied by that role, with one send carrying the r2 record (as the r2 worker wrote it).
+    chain_with_15(R2_UP, R2_DOWN)
+        .run(&mig)
+        .await
+        .expect("5d14b88 chain as the migration role");
+    let mut tx = admin.begin().await.expect("tx");
+    tx.execute("SET LOCAL session_replication_role = replica")
+        .await
+        .expect("replica");
+    tx.execute(AssertSqlSafe(format!(
+        "INSERT INTO operation_dedupe (id, organization_id, mailbox_account_id, dedupe_key, payload_digest, action,
+                requested_by_membership_id, draft_id, provider_ref, send_state, message_id_hash,
+                message_id_key_version, submitted_at)
+         VALUES ('{SEND}', gen_random_uuid(), gen_random_uuid(), 'k1', decode(repeat('00', 32), 'hex'), 'send',
+                 gen_random_uuid(), gen_random_uuid(), 'ref', 'accepted', decode(repeat('ab', 32), 'hex'), 1, now())"
+    )))
+    .await
+    .expect("r2 send");
+    tx.commit().await.expect("commit");
+    let forced = || async {
+        sqlx::query_scalar::<_, bool>(
+            "SELECT relforcerowsecurity FROM pg_class WHERE oid = 'operation_dedupe'::regclass",
+        )
+        .fetch_one(&admin)
+        .await
+        .expect("force flag")
+    };
+
+    storage::migrate(&mig)
+        .await
+        .unwrap_or_else(|e| panic!("the migration role must upgrade a 5d14b88 database: {e}"));
+    assert_eq!(
+        send_row(&admin).await,
+        (1, false),
+        "the r2 hash is cleared in every tenant"
+    );
+    assert!(forced().await, "forced RLS is back on after the up");
+
+    // Undo as the same role: the check time of every tenant's send becomes its submitted_at.
+    admin
+        .execute(AssertSqlSafe(format!(
+            "UPDATE operation_dedupe SET message_id_hash = decode(repeat('cd', 32), 'hex'), message_id_key_version = 1,
+                    sent_checked_at = '2026-12-09T08:00:11Z',
+                    sent_checked_folders = ARRAY['01900000-0000-7000-8000-0000000a0004']::uuid[]
+              WHERE id = '{SEND}'"
+        )))
+        .await
+        .expect("r3 record");
+    storage::MIGRATOR
+        .undo(&mig, V15)
+        .await
+        .expect("undo 16 as the migration role");
+    let submitted: Option<String> = sqlx::query_scalar(
+        "SELECT to_char(submitted_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS')
+           FROM operation_dedupe WHERE id = $1::uuid",
+    )
+    .bind(SEND)
+    .fetch_one(&admin)
+    .await
+    .expect("submitted_at");
+    assert_eq!(
+        submitted.as_deref(),
+        Some("2026-12-09T08:00:11"),
+        "the down keeps the check time"
+    );
+    assert_eq!(send_row(&admin).await, (1, true));
+    assert!(forced().await, "forced RLS is back on after the down");
+    storage::migrate(&mig).await.expect("up again");
+}

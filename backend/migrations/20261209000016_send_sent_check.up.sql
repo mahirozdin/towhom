@@ -12,10 +12,15 @@
 --   * operation_dedupe.sent_checked_folders: the Sent folders the check covered; a Sent folder mapped later was
 --     never checked, so a match there proves nothing either.
 --   No content: one keyed hash, a time and folder ids per send.
+-- The data step must reach every tenant's rows: the migration role owns the table but is neither superuser nor
+-- BYPASSRLS, and forced RLS would hide every row from it (no tenant is set). It lifts FORCE for that one UPDATE,
+-- inside this migration's transaction, and puts it back before the new check validates the rows.
 
 ALTER TABLE operation_dedupe DROP CONSTRAINT operation_dedupe_send_reconcile_shape_check;
+ALTER TABLE operation_dedupe NO FORCE ROW LEVEL SECURITY;
 UPDATE operation_dedupe SET message_id_hash = NULL, message_id_key_version = NULL
  WHERE message_id_hash IS NOT NULL;
+ALTER TABLE operation_dedupe FORCE ROW LEVEL SECURITY;
 ALTER TABLE operation_dedupe
     DROP COLUMN submitted_at,
     ADD COLUMN sent_checked_at        timestamptz,
