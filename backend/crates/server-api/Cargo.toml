@@ -28,6 +28,8 @@ tenancy = { path = "../tenancy" }
 tokio = { version = "1.54.1", features = ["net", "rt"] }
 
 [dev-dependencies]
+# `GET /v1/models` test (P13.02): a registry document and the deterministic mock provider.
+ai-gateway = { path = "../ai-gateway" }
 # Sign-in e2e (P6.11): PKCE helpers, and a mock identity provider over TLS signing Ed25519 ID tokens with a
 # throwaway certificate. All already in the graph (MIT / Apache-2.0 / ISC); test-only.
 auth = { path = "../auth" }

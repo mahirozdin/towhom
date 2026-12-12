@@ -178,6 +178,12 @@ pub const ROUTES: &[Declared] = &[
         id: "cancelOperation",
         access: Access::Member(Permission::MailboxModify),
     },
+    // P13.02: the model registry is instance configuration, not mail: any active member of the request's
+    // organization may read it (organization AI policy narrows it in P13.03).
+    Declared {
+        id: "listModels",
+        access: Access::Member(Permission::OrganizationRead),
+    },
 ];
 
 /// `WS /v1/live` (invalidations with reconnect cursor; frames in docs/architecture/sync.md#live-channel).

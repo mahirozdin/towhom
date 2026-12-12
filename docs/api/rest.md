@@ -1,6 +1,6 @@
 # REST API
 
-> Last updated: 2026-12-12 — P13.01
+> Last updated: 2026-12-12 — P13.01, P13.02
 > Source: blueprint §13.1–13.2 · Owner of: agent-access decisions, REST API conventions (headers, status mapping, errors) and the `/v1` endpoint map
 
 Related: [MCP server](mcp.md) · [webhooks](webhooks.md) · [automation and send safety](../architecture/automation.md) · [AI Gateway](../architecture/ai-gateway.md) · [ADR-0011 API contracts, scopes, approvals](../adr/0011-api-contracts-scopes-approvals.md)
@@ -84,7 +84,7 @@ Contract choices (P4.06, [`contracts/openapi.yaml`](../../contracts/openapi.yaml
 | GET/POST /v1/approvals, POST /v1/approvals/{id}/decide | Approval queue | approvals:read / decide (first-party only) |
 | GET/POST /v1/automations | Explicit policies (post-MVP send modes) | automation:read/write |
 | POST /v1/ai/requests | Summary, draft, rewrite, translate, search | ai:invoke + mail scopes |
-| GET /v1/models, GET /v1/credits | Registry and ledger | ai:read |
+| GET /v1/models, GET /v1/credits | Registry (`GET /v1/models`, P13.02: every model of the dynamic registry with capabilities, credit price for managed models, availability and the registry `revision`; empty without AI configured) and ledger | ai:read |
 | GET/POST/DELETE /v1/agent-grants | Issue/revoke scoped agent access | grants:manage |
 | GET/POST/DELETE /v1/webhooks | Endpoint lifecycle | webhooks:manage |
 | GET /v1/events | Cursor-based replay of safe metadata events | events:read |

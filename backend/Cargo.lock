@@ -25,6 +25,9 @@ name = "ai-gateway"
 version = "0.0.0"
 dependencies = [
  "mime 0.0.0",
+ "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -1800,6 +1803,7 @@ dependencies = [
 name = "server-api"
 version = "0.0.0"
 dependencies = [
+ "ai-gateway",
  "auth",
  "axum",
  "base64 0.22.1",

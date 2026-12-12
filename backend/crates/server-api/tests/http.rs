@@ -239,6 +239,7 @@ fn request_for(
         "getHealth" => wire::get_health_request(None),
         "getCapabilities" => wire::get_capabilities_request(None),
         "getMe" => wire::get_me_request(None, org),
+        "listModels" => wire::list_models_request(None, org),
         "getAccountSnapshot" => wire::get_account_snapshot_request(account, None, None, None, org),
         "getAccountChanges" => wire::get_account_changes_request(account, cursor, None, None, org),
         "createAction" => {
@@ -645,10 +646,13 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
         }
         // Everyone denied gets the same 404, whatever the reason.
         for (user, org) in denied {
-            if spec.id == "getMe" && *user == U_PERSONAL {
-                continue; // the personal owner's own profile is theirs to read
+            if matches!(spec.id, "getMe" | "listModels") && *user == U_PERSONAL {
+                continue; // the personal owner's own profile (and the model registry) is theirs to read
             }
-            if spec.id == "getMe" && *user == U_OWNER_B && *org == Some(ORG_B) {
+            if matches!(spec.id, "getMe" | "listModels")
+                && *user == U_OWNER_B
+                && *org == Some(ORG_B)
+            {
                 continue; // own organization, own profile
             }
             if spec.id == "connectAccount"
@@ -688,7 +692,7 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
         }
         // An ungranted member of A, and an ungranted account for the owner, are 404 on account endpoints.
         // (A member may connect a mailbox of their own into the organization: covered by `accounts_over_http`.)
-        if spec.id != "getMe" && spec.id != "connectAccount" {
+        if !matches!(spec.id, "getMe" | "connectAccount" | "listModels") {
             let r = send(
                 &app,
                 request_for(

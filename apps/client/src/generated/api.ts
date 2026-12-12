@@ -653,6 +653,45 @@ export interface MessageContext {
   language?: string;
 }
 
+/** Who pays — managed (AI plan credits) or byok (the user's own provider key; never credits). */
+export type ModelSource = 'managed' | 'byok';
+
+export interface ModelCapabilities {
+  complete: boolean;
+  structured_output: boolean;
+  /** Transient ranking (never stored). */
+  rank: boolean;
+  stream: boolean;
+  max_context_tokens: number;
+  max_output_tokens: number;
+  /** Languages the model suits (BCP 47); empty means no restriction declared. */
+  languages: string[];
+}
+
+/** Price in fixed-precision integer credit units per started 1,000 tokens, from a versioned pricing config. */
+export interface ModelPricing {
+  pricing_version: string;
+  input_credits_per_1k_tokens: number;
+  output_credits_per_1k_tokens: number;
+}
+
+export interface Model {
+  model_id: string;
+  provider: string;
+  display_name: string;
+  source: ModelSource;
+  capabilities: ModelCapabilities;
+  pricing?: ModelPricing;
+  /** Enabled by the operator and its provider configured on this instance. */
+  available: boolean;
+}
+
+export interface ModelList {
+  /** Registry revision; changes whenever models, prices or availability change. */
+  revision: number;
+  models: Model[];
+}
+
 /** HTTP status of every error code (blueprint §13.2 status map). */
 export const ERROR_STATUS: Readonly<Record<ErrorCode, number>> = {
   bad_request: 400,
@@ -1374,6 +1413,16 @@ export interface RequestTokenOptions {
   signal?: AbortSignal;
 }
 
+/** Options of listModels. */
+export interface ListModelsOptions {
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
 /** URL of Mail provider's OAuth redirect back to the backend. `GET /v1/accounts/oauth/callback` (opened in the browser, answers 302). */
 export function accountOAuthCallbackUrl(baseUrl: string, opts: AccountOAuthCallbackOptions): string {
   return baseUrl.replace(/\/+$/, '') + `/v1/accounts/oauth/callback` + query([['state', opts.state], ['code', opts.code], ['iss', opts.iss], ['error', opts.error], ['error_description', opts.errorDescription]]);
@@ -1457,6 +1506,8 @@ export interface ApiClient {
   authorizeAccountOAuth(options: AuthorizeAccountOAuthOptions): Promise<AccountOAuthAuthorization>;
   /** Token endpoint (code redemption, refresh rotation). `POST /v1/auth/token` · scope `public`. */
   requestToken(options: RequestTokenOptions): Promise<TokenResponse>;
+  /** Models the AI gateway offers. `GET /v1/models` · scope `ai:read`. */
+  listModels(options?: ListModelsOptions): Promise<ModelList>;
 }
 
 /** Creates a client bound to one ToWhom backend (I-03, I-12). */
@@ -1707,6 +1758,13 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       };
       headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
       return call<TokenResponse>(options, 'POST', `/v1/auth/token`, headers, false, opts.signal, opts.body);
+    },
+    listModels(opts = {}) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<ModelList>(options, 'GET', `/v1/models`, headers, true, opts.signal, undefined);
     },
   };
 }

@@ -12,6 +12,13 @@ publish.workspace = true
 # P13.01: the context builder reads one message through the MIME pipeline (parse, server HTML pass, extraction,
 # quote/signature segmentation) in RAM; no model, no network, nothing stored.
 mime = { path = "../mime" }
+# The model registry document (P13.02): model IDs, capabilities and prices are configuration, never code.
+# MIT OR Apache-2.0; already in the graph.
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0.157"
+
+[dev-dependencies]
+tokio = { version = "1.54.1", features = ["rt", "macros"] }
 
 [lints]
 workspace = true

@@ -1,6 +1,6 @@
 # AI Gateway and Context Engine
 
-> Last updated: 2026-12-12 — P13.01
+> Last updated: 2026-12-12 — P13.01, P13.02
 > Source: blueprint §11.1–11.5 · Owner of: generative AI through the AI Gateway — managed AI and BYOK, AI feature list, token-optimized context representations, AI request lifecycle and credits, prompt-injection defense
 
 Related: [decision engine](decision-engine.md) (classification, never an LLM) · [automation and send safety](automation.md) · [REST API](../api/rest.md) · [MCP server](../api/mcp.md) · [ADR-0012 billing, credits and entitlements](../adr/0012-billing-credits-entitlements.md) · [ADR-0011 API contracts, scopes, approvals](../adr/0011-api-contracts-scopes-approvals.md)
@@ -14,6 +14,31 @@ Related: [decision engine](decision-engine.md) (classification, never an LLM) ·
 - Auto router considers task type, language, context size, output schema, latency, cost, policy and availability. If a manually selected model fails, context is never sent to a different provider without explicit permission.
 - Organization policy can restrict providers/models or disable AI. With AI off, every mail function still works.
 - Arbitrary custom model URLs are subject to SSRF policy ([threat model](../security/threat-model.md)).
+
+Implementation (P13.02, `backend/crates/ai-gateway`):
+
+- **Interface** — `ModelProvider` (`src/provider.rs`) has the six operations above; it is object-safe so the registry
+  holds providers as trait objects. A `Prompt` carries trusted `instructions` and untrusted `content` parts (each with
+  a source ID) separately; adapters must keep them apart when rendering (§11.5). Outputs are candidates. `Debug` of
+  prompts, requests and outputs shows sizes and source IDs only, and `ProviderError` is a content-free code (I-06).
+  Without a provider tokenizer, usage is estimated at four characters per token, rounded up, marked `estimated`.
+- **Registry** — `ModelRegistry` (`src/registry.rs`) starts empty. It is filled from an operator document
+  (`{"models": [...]}`: ID, provider, display name, `managed`/`byok`, capabilities and limits, optional language list,
+  price, `enabled`) and changes at runtime (reload, upsert, remove). Every change is validated as a whole first, so an
+  invalid change keeps the old set, and every change bumps `revision`. The document is refused when an ID is malformed
+  or repeated, a managed model has no price, a BYOK model has one, a model offers no operation, its limits are zero or
+  output exceeds context, or a field is unknown. A model is *available* when it is enabled and its provider is
+  registered; `resolve` returns the entry and provider, or why not (unknown, disabled, provider missing).
+- **Price** — fixed-precision integer credits per started 1,000 input/output tokens with a `pricing_version`,
+  saturating instead of wrapping.
+- **Mock** — `mock::MockProvider` is deterministic (FNV-1a digest of model, instructions, sources and text; no
+  clock, network or randomness). It applies each model's capabilities and limits, streams exactly the `complete` text
+  and stops when the consumer stops, ranks by lexical term overlap (ties keep input order), fills an object schema, and
+  can queue failures per model.
+- **`GET /v1/models`** — `service::Service::list_models` (organization, authorization `OrganizationRead`, quota, then
+  the registry). Without a registry (`with_models` not called) it answers an empty list at revision 0. The composition
+  root does not load a registry document yet. That comes with the first real provider (BYOK P13.04, managed
+  vendors P13.10). Organization AI policy narrows the list in P13.03.
 
 <sub>Blueprint §11.1</sub>
 

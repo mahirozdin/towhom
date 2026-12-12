@@ -11,7 +11,7 @@
 # OAuth authorize and the mail provider's callback. P8.15: stream grants and the body and attachment streams
 # (attachments as an application/octet-stream download). P8.16: drafts (create, read, edit), send or schedule, cancel,
 # and the send state on operations. P8.23: the history backfill plan, progress and pause/resume/cancel. P13.01:
-# `POST /v1/context` (canonical context builder).
+# `POST /v1/context` (canonical context builder). P13.02: the AI model registry (`GET /v1/models`).
 # Further endpoints of the map in
 # docs/api/rest.md are added here first, additively, by the task that builds them. `WS /v1/live` is not an
 # OpenAPI operation; its frames are specified in docs/architecture/sync.md#live-channel.
@@ -49,6 +49,8 @@ tags:
     description: Custom smart boxes (view-only virtual boxes scored by the decision model; never a provider change).
   - name: auth
     description: Product sign-in (system-browser authorization-code flow with PKCE) and the token endpoint.
+  - name: ai
+    description: The AI gateway's model registry (generative AI runs only on the backend; I-02).
 paths:
   /health:
     get:
@@ -1533,6 +1535,40 @@ paths:
           $ref: '#/components/responses/RateLimited'
         '503':
           $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/models:
+    get:
+      operationId: listModels
+      summary: Models the AI gateway offers.
+      description: >-
+        Every model of the instance's dynamic model registry (operator configuration; nothing hardcoded) with its
+        capabilities, limits, credit price (managed models only; BYOK never consumes credits) and whether it is
+        available now (enabled and its provider configured), sorted by ID. `revision` changes whenever the registry
+        does. An instance without AI configured answers an empty list; every mail function works without AI.
+      tags: [ai]
+      x-scope: ai:read
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+      responses:
+        '200':
+          description: The model registry.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ModelList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
         default:
           $ref: '#/components/responses/Error'
 components:
@@ -3271,3 +3307,82 @@ components:
         language:
           type: string
           description: BCP 47 tag of the author's text, when detected or declared.
+    ModelSource:
+      type: string
+      description: Who pays — managed (AI plan credits) or byok (the user's own provider key; never credits).
+      enum:
+        - managed
+        - byok
+    ModelCapabilities:
+      type: object
+      required: [complete, structured_output, rank, stream, max_context_tokens, max_output_tokens, languages]
+      properties:
+        complete:
+          type: boolean
+        structured_output:
+          type: boolean
+        rank:
+          type: boolean
+          description: Transient ranking (never stored).
+        stream:
+          type: boolean
+        max_context_tokens:
+          type: integer
+          format: int64
+          minimum: 1
+        max_output_tokens:
+          type: integer
+          format: int64
+          minimum: 1
+        languages:
+          type: array
+          description: Languages the model suits (BCP 47); empty means no restriction declared.
+          items:
+            type: string
+    ModelPricing:
+      type: object
+      description: Price in fixed-precision integer credit units per started 1,000 tokens, from a versioned pricing config.
+      required: [pricing_version, input_credits_per_1k_tokens, output_credits_per_1k_tokens]
+      properties:
+        pricing_version:
+          type: string
+        input_credits_per_1k_tokens:
+          type: integer
+          format: int64
+          minimum: 0
+        output_credits_per_1k_tokens:
+          type: integer
+          format: int64
+          minimum: 0
+    Model:
+      type: object
+      required: [model_id, provider, display_name, source, capabilities, available]
+      properties:
+        model_id:
+          type: string
+        provider:
+          type: string
+        display_name:
+          type: string
+        source:
+          $ref: '#/components/schemas/ModelSource'
+        capabilities:
+          $ref: '#/components/schemas/ModelCapabilities'
+        pricing:
+          $ref: '#/components/schemas/ModelPricing'
+        available:
+          type: boolean
+          description: Enabled by the operator and its provider configured on this instance.
+    ModelList:
+      type: object
+      required: [revision, models]
+      properties:
+        revision:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Registry revision; changes whenever models, prices or availability change.
+        models:
+          type: array
+          items:
+            $ref: '#/components/schemas/Model'

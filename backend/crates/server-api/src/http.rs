@@ -1532,6 +1532,54 @@ fn box_preview(p: BoxPreview) -> Result<wire::SmartBoxPreview, ServiceError> {
     })
 }
 
+/// `GET /v1/models` (P13.02).
+async fn list_models(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+) -> Reply<Json<wire::ModelList>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let listing = state.service.list_models(&c).await?;
+        Ok::<_, ServiceError>(wire::ModelList {
+            revision: i64::try_from(listing.revision)
+                .map_err(|_| ServiceError::Internal("model_revision"))?,
+            models: listing.models.into_iter().map(model).collect(),
+        })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+fn model(m: service::models::ListedModel) -> wire::Model {
+    let e = m.entry;
+    let c = e.capabilities;
+    let clamp = |v: u64| i64::try_from(v).unwrap_or(i64::MAX);
+    wire::Model {
+        model_id: e.id.as_str().to_owned(),
+        provider: e.provider,
+        display_name: e.display_name,
+        source: match e.source {
+            service::models::ModelSource::Managed => wire::ModelSource::Managed,
+            service::models::ModelSource::Byok => wire::ModelSource::Byok,
+        },
+        capabilities: wire::ModelCapabilities {
+            complete: c.complete,
+            structured_output: c.structured_output,
+            rank: c.rank,
+            stream: c.stream,
+            max_context_tokens: i64::from(c.max_context_tokens),
+            max_output_tokens: i64::from(c.max_output_tokens),
+            languages: c.languages,
+        },
+        pricing: e.pricing.map(|p| wire::ModelPricing {
+            pricing_version: p.pricing_version,
+            input_credits_per_1k_tokens: clamp(p.input_credits_per_1k_tokens),
+            output_credits_per_1k_tokens: clamp(p.output_credits_per_1k_tokens),
+        }),
+        available: m.available,
+    }
+}
+
 async fn list_smart_boxes(
     State(state): State<AppState>,
     axum::Extension(rid): axum::Extension<RequestId>,
@@ -1719,6 +1767,7 @@ pub fn router(service: Service, instance: InstanceConfig) -> Router {
         .route("/health", get(health))
         .route("/v1/capabilities", get(capabilities))
         .route("/v1/me", get(me))
+        .route("/v1/models", get(list_models))
         .route("/v1/accounts", post(connect_account))
         .route("/v1/accounts/{account_id}", delete(disconnect_account))
         .route(

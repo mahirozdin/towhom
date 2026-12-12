@@ -1645,6 +1645,86 @@ pub struct MessageContext {
     pub language: Option<String>,
 }
 
+/// Who pays — managed (AI plan credits) or byok (the user's own provider key; never credits).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ModelSource {
+    /// `managed`
+    #[serde(rename = "managed")]
+    Managed,
+    /// `byok`
+    #[serde(rename = "byok")]
+    Byok,
+}
+
+impl ModelSource {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            ModelSource::Managed => "managed",
+            ModelSource::Byok => "byok",
+        }
+    }
+}
+
+/// `ModelCapabilities` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ModelCapabilities {
+    /// `complete`
+    pub complete: bool,
+    /// `structured_output`
+    pub structured_output: bool,
+    /// Transient ranking (never stored).
+    pub rank: bool,
+    /// `stream`
+    pub stream: bool,
+    /// `max_context_tokens`
+    pub max_context_tokens: i64,
+    /// `max_output_tokens`
+    pub max_output_tokens: i64,
+    /// Languages the model suits (BCP 47); empty means no restriction declared.
+    pub languages: Vec<String>,
+}
+
+/// Price in fixed-precision integer credit units per started 1,000 tokens, from a versioned pricing config.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ModelPricing {
+    /// `pricing_version`
+    pub pricing_version: String,
+    /// `input_credits_per_1k_tokens`
+    pub input_credits_per_1k_tokens: i64,
+    /// `output_credits_per_1k_tokens`
+    pub output_credits_per_1k_tokens: i64,
+}
+
+/// `Model` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Model {
+    /// `model_id`
+    pub model_id: String,
+    /// `provider`
+    pub provider: String,
+    /// `display_name`
+    pub display_name: String,
+    /// `source`
+    pub source: ModelSource,
+    /// `capabilities`
+    pub capabilities: ModelCapabilities,
+    /// `pricing`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pricing: Option<ModelPricing>,
+    /// Enabled by the operator and its provider configured on this instance.
+    pub available: bool,
+}
+
+/// `ModelList` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ModelList {
+    /// Registry revision; changes whenever models, prices or availability change.
+    pub revision: i64,
+    /// `models`
+    pub models: Vec<Model>,
+}
+
 /// `HealthStatus` enumeration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum HealthStatus {
@@ -2377,6 +2457,13 @@ pub const OPERATIONS: &[OperationSpec] = &[
         path: "/v1/auth/token",
         scope: "public",
         public: true,
+    },
+    OperationSpec {
+        id: "listModels",
+        method: "GET",
+        path: "/v1/models",
+        scope: "ai:read",
+        public: false,
     },
 ];
 
@@ -3482,5 +3569,28 @@ pub fn request_token_request(
 
 /// Decodes the response of [`request_token_request`].
 pub fn request_token_decode(response: &Response<'_>) -> Result<TokenResponse, ClientError> {
+    decode(response)
+}
+
+/// Models the AI gateway offers. `GET /v1/models` · scope `ai:read`.
+pub fn list_models_request(request_id: Option<&str>, organization_id: Option<&str>) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "GET",
+        path: "/v1/models".to_string(),
+        headers: hdrs,
+        body: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`list_models_request`].
+pub fn list_models_decode(response: &Response<'_>) -> Result<ModelList, ClientError> {
     decode(response)
 }

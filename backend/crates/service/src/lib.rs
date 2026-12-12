@@ -26,7 +26,8 @@
 //! important, Screener and corrections applied at once to the caller's priorities, P10.01), [`smart_boxes`] (custom
 //! smart boxes: draft, preview with coverage and clarification, confirm, versioned score cache, P10.04),
 //! [`signin`] (product sign-in: authorize, identity-provider callback and token endpoint over `auth`, P6.11), [`push`]
-//! (push subscriptions, preview consent and opaque wake-up delivery, P10.08).
+//! (push subscriptions, preview consent and opaque wake-up delivery, P10.08), [`models`] (the AI gateway's model
+//! registry, P13.02).
 //! Responses carry IDs, codes, flags, times and counts — never a body, subject or address (I-06, I-15) — except the
 //! transient content a granted reader asks for (stream bodies, search hits' sender and subject). Errors are
 //! [`ServiceError`]: codes of the contract's `ErrorCode`, never an internal message.
@@ -39,6 +40,7 @@ pub mod drafts;
 #[cfg(feature = "harness")]
 pub mod harness;
 pub mod mailbox_oauth;
+pub mod models;
 pub mod overrides;
 pub mod push;
 pub mod remote;
@@ -228,6 +230,7 @@ pub struct Service {
     search: Option<Arc<search::SearchConfig>>,
     smart_boxes: Option<Arc<smart_boxes::SmartBoxConfig>>,
     push: Option<Arc<push::PushConfig>>,
+    models: Option<Arc<ai_gateway::ModelRegistry>>,
 }
 
 impl std::fmt::Debug for Service {
@@ -283,6 +286,7 @@ impl Service {
             search: None,
             smart_boxes: None,
             push: None,
+            models: None,
         }
     }
 
