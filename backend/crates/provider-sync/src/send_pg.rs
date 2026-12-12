@@ -340,7 +340,8 @@ impl PgSendStore {
             "UPDATE operation_dedupe
                 SET send_state = $3, state = $4,
                     due_at = COALESCE(to_timestamp($5::float8 / 1000), due_at),
-                    attempts = attempts + $6, result_code = COALESCE($7, result_code)
+                    attempts = attempts + $6, result_code = COALESCE($7, result_code),
+                    submitted_at = CASE WHEN $3 = 'submitting' THEN now() ELSE submitted_at END
               WHERE id = $1::uuid AND mailbox_account_id = $2::uuid AND action = 'send'
                 AND send_state = ANY($8)
                 AND ($9::float8 IS NULL OR due_at <= to_timestamp($9::float8 / 1000))
