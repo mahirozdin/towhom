@@ -52,6 +52,7 @@ fn every_p5_13_operation_needs_a_member() {
         "getOperation",
         "connectAccount",
         "disconnectAccount",
+        "authorizeAccountOAuth",
     ] {
         let op = OPERATIONS.iter().find(|o| o.id == id).expect(id);
         assert!(!op.public, "{id}");
@@ -61,9 +62,10 @@ fn every_p5_13_operation_needs_a_member() {
 }
 
 #[test]
-fn public_operations_are_the_handshake_and_sign_in_only() {
-    // docs/api/rest.md: only GET /health, GET /v1/capabilities (handshake) and the P6.11 sign-in endpoints, which
-    // run before any session exists, are public (no token).
+fn public_operations_are_the_handshake_sign_in_and_provider_callback_only() {
+    // docs/api/rest.md: only GET /health, GET /v1/capabilities (handshake), the P6.11 sign-in endpoints, which
+    // run before any session exists, and the mail provider's P8.13 OAuth callback (a browser navigation from the
+    // provider, bound to a single-use pending authorization) are public (no token).
     let mut public: Vec<_> = OPERATIONS
         .iter()
         .filter(|o| o.public)
@@ -74,6 +76,7 @@ fn public_operations_are_the_handshake_and_sign_in_only() {
         public,
         vec![
             ("GET", "/health"),
+            ("GET", "/v1/accounts/oauth/callback"),
             ("GET", "/v1/auth/authorize"),
             ("GET", "/v1/auth/callback"),
             ("GET", "/v1/capabilities"),

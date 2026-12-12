@@ -49,6 +49,17 @@ pub const ROUTES: &[Declared] = &[
         id: "disconnectAccount",
         access: Access::Member(Permission::MailboxModify),
     },
+    // P8.13: starting a mailbox OAuth needs what connecting needs, plus a live `manage` grant on the account
+    // (checked by the service). The provider's callback carries no session (a browser navigation from the
+    // provider): public, bound to the pending authorization its single-use `state` names.
+    Declared {
+        id: "authorizeAccountOAuth",
+        access: Access::Member(Permission::MailboxModify),
+    },
+    Declared {
+        id: "accountOAuthCallback",
+        access: Access::Public,
+    },
     Declared {
         id: "getAccountSnapshot",
         access: Access::Member(Permission::MailboxRead),
@@ -57,6 +68,30 @@ pub const ROUTES: &[Declared] = &[
         id: "getAccountChanges",
         access: Access::Member(Permission::MailboxRead),
     },
+    // P8.15: streams read mail: a live grant on the account (any scope) is checked by the service, and the
+    // stream endpoints verify the short-lived grant against the authenticated caller.
+    Declared {
+        id: "getStreamGrant",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "getMessageBody",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "getAttachment",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    // P8.20: the image proxy reads mail like a stream (any scope); one-click unsubscribe acts for the mailbox
+    // owner at the list, so the service also needs a live `manage` grant on the account.
+    Declared {
+        id: "getRemoteImage",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "unsubscribeMessage",
+        access: Access::Member(Permission::MailboxModify),
+    },
     Declared {
         id: "createAction",
         access: Access::Member(Permission::MailboxModify),
@@ -64,6 +99,33 @@ pub const ROUTES: &[Declared] = &[
     Declared {
         id: "getOperation",
         access: Access::Member(Permission::MailboxRead),
+    },
+    // P8.21: provider search reads mail: the service checks a live grant (any scope) on every named account.
+    Declared {
+        id: "searchMail",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    // P8.16: drafts and sends change mailbox state: the service also needs a live grant with a draft scope
+    // (draft, send_as, send_on_behalf, manage) or a send scope (send_as, send_on_behalf, manage) on the account.
+    Declared {
+        id: "createDraft",
+        access: Access::Member(Permission::MailboxModify),
+    },
+    Declared {
+        id: "getDraft",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "updateDraft",
+        access: Access::Member(Permission::MailboxModify),
+    },
+    Declared {
+        id: "sendDraft",
+        access: Access::Member(Permission::MailboxModify),
+    },
+    Declared {
+        id: "cancelOperation",
+        access: Access::Member(Permission::MailboxModify),
     },
 ];
 

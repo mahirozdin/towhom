@@ -1,0 +1,426 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! P8.15 acceptance: body and attachment stream endpoints over the shared service layer, against PostgreSQL and a
+//! fake mail provider behind the seeded accounts.
+//!
+//! Expected behaviour comes from blueprint §8.6 / docs/architecture/sync.md#attachments ("attachments stream
+//! provider → backend → client through short-lived, scope-bound URLs; sanitized filenames; declared vs sniffed MIME
+//! check; size limits; no auto-open of executables") and contracts/openapi.yaml, not from the implementation:
+//!
+//! * a member with a live grant on the account gets a grant for a live message's body or one attachment part; its
+//!   `url` opens exactly that stream for exactly that caller; the body is sanitized (no script, remote images inert),
+//!   the attachment byte-identical with a download-only disposition, `nosniff`, `no-store` and a sandbox CSP;
+//! * a grant used by another user (even a granted one), on another message, account, target or part, after its
+//!   expiry, altered, or missing is 404 `not_found`, like an unknown message; another tenant cannot get a grant for
+//!   A's message nor use its own grant on A's paths (cross-tenant negatives);
+//! * an executable or a type that disagrees with its bytes is served as `application/octet-stream`;
+//! * a message whose stored size is over the limit is 413 `too_large` before anything is fetched; an attachment over
+//!   the attachment limit is 413 too; a provider failure is 503 `provider_unavailable` (retryable); an unknown part
+//!   is 404; a malformed target is 400.
+//!
+//! Needs PostgreSQL: `TOWHOM_TEST_DATABASE_URL`, else a throwaway `postgres:18.6` container through Docker.
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::{HeaderMap, Request};
+use http_body_util::BodyExt;
+use server_api::generated as wire;
+use server_api::http::{InstanceConfig, router};
+use service::harness::*;
+use service::streams::StreamLimits;
+
+struct Reply {
+    status: u16,
+    headers: HeaderMap,
+    body: Vec<u8>,
+}
+
+impl Reply {
+    fn code(&self) -> String {
+        serde_json::from_slice::<serde_json::Value>(&self.body)
+            .ok()
+            .and_then(|v| v["error"]["code"].as_str().map(str::to_owned))
+            .unwrap_or_default()
+    }
+
+    fn header(&self, name: &str) -> &str {
+        self.headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+    }
+
+    fn decode<T>(&self, f: fn(&wire::Response<'_>) -> Result<T, wire::ClientError>) -> T {
+        let headers: Vec<(String, String)> = self
+            .headers
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_str().unwrap_or("").to_owned()))
+            .collect();
+        f(&wire::Response {
+            status: self.status,
+            headers: &headers,
+            body: &self.body,
+        })
+        .unwrap_or_else(|e| panic!("decode: {e}"))
+    }
+}
+
+async fn get(app: &Router, path: &str, org: Option<&str>, user: Option<&str>) -> Reply {
+    let mut b = Request::builder().method("GET").uri(path);
+    if let Some(o) = org {
+        b = b.header(wire::headers::ORGANIZATION_ID, o);
+    }
+    if let Some(u) = user {
+        b = b.header("authorization", format!("Bearer {}", token(u)));
+    }
+    let res = tower::ServiceExt::oneshot(app.clone(), b.body(Body::empty()).expect("request"))
+        .await
+        .expect("infallible");
+    let status = res.status().as_u16();
+    let headers = res.headers().clone();
+    let body = res
+        .into_body()
+        .collect()
+        .await
+        .expect("body")
+        .to_bytes()
+        .to_vec();
+    Reply {
+        status,
+        headers,
+        body,
+    }
+}
+
+async fn send(app: &Router, req: wire::Request, user: &str) -> Reply {
+    let mut b = Request::builder().method(req.method).uri(&req.path);
+    for (k, v) in &req.headers {
+        b = b.header(*k, v);
+    }
+    b = b.header("authorization", format!("Bearer {}", token(user)));
+    let res = tower::ServiceExt::oneshot(app.clone(), b.body(Body::empty()).expect("request"))
+        .await
+        .expect("infallible");
+    let status = res.status().as_u16();
+    let headers = res.headers().clone();
+    let body = res
+        .into_body()
+        .collect()
+        .await
+        .expect("body")
+        .to_bytes()
+        .to_vec();
+    Reply {
+        status,
+        headers,
+        body,
+    }
+}
+
+const PDF: &[u8] = b"%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n";
+/// A Windows executable (MZ header) declared as a PDF.
+const EXE: &[u8] =
+    b"MZ\x90\x00\x03\x00\x00\x00\x04\x00\x00\x00\xff\xffThis program cannot be run in DOS mode";
+
+fn b64(bytes: &[u8]) -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+/// HTML body with a script and a remote image, an inline image, a PDF (part 3) and an executable disguised as a
+/// PDF (part 4), Turkish text.
+fn message() -> Vec<u8> {
+    let png: &[u8] = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR";
+    format!(
+        "From: a@example.test\r\nTo: b@example.test\r\nSubject: =?UTF-8?Q?=C3=87izelge?=\r\nMIME-Version: 1.0\r\n\
+Content-Type: multipart/mixed; boundary=\"b\"\r\n\r\n\
+--b\r\nContent-Type: text/html; charset=utf-8\r\n\r\n\
+<p>Merhaba Ay\u{15f}e</p><script>alert(1)</script><img src=\"https://tracker.example/p.gif\"><img src=\"cid:logo@x\">\r\n\
+--b\r\nContent-Type: image/png\r\nContent-Disposition: inline\r\nContent-ID: <logo@x>\r\n\
+Content-Transfer-Encoding: base64\r\n\r\n{}\r\n\
+--b\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename=\"../\u{c7}izelge.pdf\"\r\n\
+Content-Transfer-Encoding: base64\r\n\r\n{}\r\n\
+--b\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename=\"fatura.pdf\"\r\n\
+Content-Transfer-Encoding: base64\r\n\r\n{}\r\n\
+--b--\r\n",
+        b64(png),
+        b64(PDF),
+        b64(EXE),
+    )
+    .into_bytes()
+}
+
+async fn grant(
+    app: &Router,
+    user: &str,
+    org: &str,
+    account: &str,
+    message: &str,
+    part: Option<&str>,
+) -> Reply {
+    let target = if part.is_some() { "attachment" } else { "body" };
+    send(
+        app,
+        wire::get_stream_grant_request(account, message, target, part, None, Some(org)),
+        user,
+    )
+    .await
+}
+
+async fn grant_url(
+    app: &Router,
+    user: &str,
+    org: &str,
+    account: &str,
+    message: &str,
+    part: Option<&str>,
+) -> wire::StreamGrant {
+    let r = grant(app, user, org, account, message, part).await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    r.decode(wire::get_stream_grant_decode)
+}
+
+fn app_with(f: &ApiFixture, mail: &FakeMail, limits: impl FnOnce(&mut StreamLimits)) -> Router {
+    let mut l = StreamLimits::default();
+    limits(&mut l);
+    router(
+        f.service.clone().with_streams(mail.streams(l)),
+        InstanceConfig::default(),
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn grants_open_exactly_their_stream_for_their_caller() {
+    let f = ApiFixture::start().await.expect("fixture");
+    let mail = FakeMail::new();
+    mail.deliver(ORG_A, ACCT_A, "M0", message());
+    mail.deliver(ORG_A, ACCT_A, "M1", message());
+    mail.deliver(ORG_B, ACCT_B, "B1", message());
+    let app = app_with(&f, &mail, |_| {});
+
+    // Body: sanitized HTML; the inline image listed by descriptor; no-store.
+    let g = grant_url(&app, U_OWNER_A, ORG_A, ACCT_A, MSG_A[0], None).await;
+    assert!(g.url.starts_with(&format!(
+        "/v1/accounts/{ACCT_A}/messages/{}/body?grant=",
+        MSG_A[0]
+    )));
+    assert!(
+        g.expires_at.ends_with('Z') && g.expires_at.len() == 24,
+        "{}",
+        g.expires_at
+    );
+    let r = get(&app, &g.url, Some(ORG_A), Some(U_OWNER_A)).await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    assert_eq!(r.header("cache-control"), "no-store");
+    let body = r.decode(wire::get_message_body_decode);
+    assert_eq!(body.kind, wire::BodyKind::Html);
+    assert!(body.content.contains("Merhaba Ayşe"), "{}", body.content);
+    assert!(!body.content.contains("<script") && !body.content.contains("alert(1)"));
+    assert!(!body.content.contains("https://tracker.example"));
+    assert!(body.remote_images >= 1);
+    assert_eq!(body.inline.len(), 1);
+    assert_eq!(body.inline[0].content_id, "logo@x");
+    assert_eq!(body.inline[0].content_type, "image/png");
+
+    // Attachment 3: byte-identical PDF, sanitized name, download-only headers.
+    let g = grant_url(&app, U_OWNER_A, ORG_A, ACCT_A, MSG_A[0], Some("3")).await;
+    let r = get(&app, &g.url, Some(ORG_A), Some(U_OWNER_A)).await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    assert_eq!(r.decode(wire::get_attachment_decode), PDF);
+    assert_eq!(r.header("content-type"), "application/pdf");
+    assert_eq!(r.header("content-length"), PDF.len().to_string());
+    let disposition = r.header("content-disposition");
+    assert!(
+        disposition.starts_with("attachment; filename=\""),
+        "{disposition}"
+    );
+    assert!(!disposition.contains(".."), "{disposition}");
+    assert!(
+        disposition.contains("filename*=UTF-8''%C3%87izelge.pdf"),
+        "{disposition}"
+    );
+    assert_eq!(r.header("x-content-type-options"), "nosniff");
+    assert_eq!(r.header("cache-control"), "no-store");
+    assert_eq!(
+        r.header("content-security-policy"),
+        "default-src 'none'; sandbox"
+    );
+    assert_eq!(r.header("referrer-policy"), "no-referrer");
+
+    // Attachment 4: an executable declared as a PDF is never served under its declared type.
+    let g4 = grant_url(&app, U_OWNER_A, ORG_A, ACCT_A, MSG_A[0], Some("4")).await;
+    let r = get(&app, &g4.url, Some(ORG_A), Some(U_OWNER_A)).await;
+    assert_eq!(r.status, 200);
+    assert_eq!(r.header("content-type"), "application/octet-stream");
+    assert_eq!(r.body, EXE);
+
+    // A read-only grantee and a team grantee get their own grants too.
+    for user in [U_READER_A, U_TEAM_A] {
+        let own = grant_url(&app, user, ORG_A, ACCT_A, MSG_A[0], Some("3")).await;
+        let r = get(&app, &own.url, Some(ORG_A), Some(user)).await;
+        assert_eq!(r.status, 200, "{user}");
+        // ... but nobody can use another caller's grant, granted or not.
+        let r = get(&app, &g.url, Some(ORG_A), Some(user)).await;
+        assert_eq!((r.status, r.code().as_str()), (404, "not_found"), "{user}");
+    }
+
+    // The same grant on another message, part, target or account path; altered; missing: all 404.
+    let token = g.grant.clone();
+    let mut altered = token.clone().into_bytes();
+    let last = altered.len() - 2;
+    altered[last] = if altered[last] == b'A' { b'B' } else { b'A' };
+    let altered = String::from_utf8(altered).expect("ascii");
+    let base_a = format!("/v1/accounts/{ACCT_A}/messages");
+    for path in [
+        format!("{base_a}/{}/attachments/3?grant={token}", MSG_A[1]),
+        format!("{base_a}/{}/attachments/4?grant={token}", MSG_A[0]),
+        format!("{base_a}/{}/attachments/3.1?grant={token}", MSG_A[0]),
+        format!("{base_a}/{}/body?grant={token}", MSG_A[0]),
+        format!(
+            "/v1/accounts/{ACCT_A2}/messages/{}/attachments/3?grant={token}",
+            MSG_A[0]
+        ),
+        format!("{base_a}/{}/attachments/3?grant={altered}", MSG_A[0]),
+        format!("{base_a}/{}/attachments/3?grant=", MSG_A[0]),
+        format!("{base_a}/{}/attachments/3", MSG_A[0]),
+        format!("{base_a}/{}/attachments/..%2F3?grant={token}", MSG_A[0]),
+    ] {
+        let r = get(&app, &path, Some(ORG_A), Some(U_OWNER_A)).await;
+        assert_eq!(
+            (r.status, r.code().as_str()),
+            (404, "not_found"),
+            "{path}: {}",
+            String::from_utf8_lossy(&r.body)
+        );
+    }
+    // Without a bearer token the grant alone opens nothing.
+    let r = get(&app, &g.url, Some(ORG_A), None).await;
+    assert_eq!((r.status, r.code().as_str()), (401, "unauthorized"));
+
+    // Cross-tenant: B cannot get a grant for A's message, and B's own grant opens nothing on A's paths, nor
+    // for A's users on B's paths.
+    let r = grant(&app, U_OWNER_B, ORG_B, ACCT_A, MSG_A[0], None).await;
+    assert_eq!((r.status, r.code().as_str()), (404, "not_found"));
+    let r = grant(&app, U_OWNER_B, ORG_A, ACCT_A, MSG_A[0], None).await;
+    assert_eq!((r.status, r.code().as_str()), (404, "not_found"));
+    // A's message under B's account path, and B's message under A's account path.
+    let r = grant(&app, U_OWNER_B, ORG_B, ACCT_B, MSG_A[0], None).await;
+    assert_eq!((r.status, r.code().as_str()), (404, "not_found"));
+    let r = grant(&app, U_OWNER_A, ORG_A, ACCT_A, MSG_B, None).await;
+    assert_eq!((r.status, r.code().as_str()), (404, "not_found"));
+    let gb = grant_url(&app, U_OWNER_B, ORG_B, ACCT_B, MSG_B, Some("3")).await;
+    let r = get(&app, &gb.url, Some(ORG_B), Some(U_OWNER_B)).await;
+    assert_eq!(r.status, 200);
+    for (user, org) in [(U_OWNER_A, ORG_A), (U_OWNER_A, ORG_B), (U_READER_A, ORG_B)] {
+        let r = get(&app, &gb.url, Some(org), Some(user)).await;
+        assert_eq!(
+            (r.status, r.code().as_str()),
+            (404, "not_found"),
+            "{user} in {org}"
+        );
+    }
+    // An ungranted member, a deleted message and an unknown message get no grant.
+    let r = grant(&app, U_NOGRANT_A, ORG_A, ACCT_A, MSG_A[0], None).await;
+    assert_eq!((r.status, r.code().as_str()), (404, "not_found"));
+    let r = grant(&app, U_OWNER_A, ORG_A, ACCT_A, MSG_A_DELETED, None).await;
+    assert_eq!((r.status, r.code().as_str()), (404, "not_found"));
+
+    // Malformed targets are 400 before anything else.
+    for q in [
+        "target=attachment&part_id=..%2F2",
+        "target=attachment",
+        "target=body&part_id=2",
+        "target=raw",
+        "",
+    ] {
+        let path = format!("{base_a}/{}/stream-grant?{q}", MSG_A[0]);
+        let r = get(&app, &path, Some(ORG_A), Some(U_OWNER_A)).await;
+        assert_eq!((r.status, r.code().as_str()), (400, "bad_request"), "{q}");
+    }
+
+    // An unknown part of a real message is 404.
+    let g9 = grant_url(&app, U_OWNER_A, ORG_A, ACCT_A, MSG_A[0], Some("9")).await;
+    let r = get(&app, &g9.url, Some(ORG_A), Some(U_OWNER_A)).await;
+    assert_eq!((r.status, r.code().as_str()), (404, "not_found"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn limits_expiry_and_provider_failures() {
+    let f = ApiFixture::start().await.expect("fixture");
+    let mail = FakeMail::new();
+    mail.deliver(ORG_A, ACCT_A, "M0", message());
+
+    // MSG_A[1] is stored with size 2000: over a 1500-byte limit it is refused before any fetch (the provider does not
+    // even hold it, so a fetch would have answered 404).
+    let small = app_with(&f, &mail, |l| l.max_message_bytes = 1500);
+    let g = grant_url(&small, U_OWNER_A, ORG_A, ACCT_A, MSG_A[1], None).await;
+    let r = get(&small, &g.url, Some(ORG_A), Some(U_OWNER_A)).await;
+    assert_eq!((r.status, r.code().as_str()), (413, "too_large"));
+    let err = wire::get_message_body_decode(&wire::Response {
+        status: r.status,
+        headers: &[],
+        body: &r.body,
+    })
+    .expect_err("413");
+    assert!(
+        matches!(err, wire::ClientError::Api { status: 413, .. }),
+        "{err}"
+    );
+
+    // An attachment over the attachment limit is 413; the body of the same message still opens.
+    let tiny = app_with(&f, &mail, |l| l.max_attachment_bytes = 8);
+    let g = grant_url(&tiny, U_OWNER_A, ORG_A, ACCT_A, MSG_A[0], Some("3")).await;
+    let r = get(&tiny, &g.url, Some(ORG_A), Some(U_OWNER_A)).await;
+    assert_eq!((r.status, r.code().as_str()), (413, "too_large"));
+    let g = grant_url(&tiny, U_OWNER_A, ORG_A, ACCT_A, MSG_A[0], None).await;
+    assert_eq!(
+        get(&tiny, &g.url, Some(ORG_A), Some(U_OWNER_A))
+            .await
+            .status,
+        200
+    );
+
+    // A provider failure is a retryable 503.
+    let app = app_with(&f, &mail, |_| {});
+    let g = grant_url(&app, U_OWNER_A, ORG_A, ACCT_A, MSG_A[0], None).await;
+    mail.fail_next_fetch(ORG_A, ACCT_A);
+    let r = get(&app, &g.url, Some(ORG_A), Some(U_OWNER_A)).await;
+    assert_eq!((r.status, r.code().as_str()), (503, "provider_unavailable"));
+    let retryable =
+        serde_json::from_slice::<serde_json::Value>(&r.body).expect("json")["error"]["retryable"]
+            .as_bool();
+    assert_eq!(retryable, Some(true));
+    // The grant is still good for its lifetime: the retry succeeds.
+    assert_eq!(
+        get(&app, &g.url, Some(ORG_A), Some(U_OWNER_A)).await.status,
+        200
+    );
+
+    // A revoked account grant closes an issued stream grant too.
+    let reader = grant_url(&app, U_READER_A, ORG_A, ACCT_A, MSG_A[0], None).await;
+    f.exec("UPDATE mailbox_grants SET revoked_at = now() WHERE id = '01900000-0000-7000-8000-00000006a003'")
+        .await;
+    let r = get(&app, &reader.url, Some(ORG_A), Some(U_READER_A)).await;
+    assert_eq!((r.status, r.code().as_str()), (404, "not_found"));
+
+    // Without a stream configuration the endpoints are 503.
+    let bare = router(f.service.clone(), InstanceConfig::default());
+    let r = grant(&bare, U_OWNER_A, ORG_A, ACCT_A, MSG_A[0], None).await;
+    assert_eq!((r.status, r.code().as_str()), (503, "provider_unavailable"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn grants_expire() {
+    let f = ApiFixture::start().await.expect("fixture");
+    let mail = FakeMail::new();
+    mail.deliver(ORG_A, ACCT_A, "M0", message());
+    let app = router(
+        f.service
+            .clone()
+            .with_streams(mail.streams_with_ttl_ms(Default::default(), 50)),
+        InstanceConfig::default(),
+    );
+    let g = grant_url(&app, U_OWNER_A, ORG_A, ACCT_A, MSG_A[0], None).await;
+    tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+    let r = get(&app, &g.url, Some(ORG_A), Some(U_OWNER_A)).await;
+    assert_eq!((r.status, r.code().as_str()), (404, "not_found"));
+}

@@ -241,6 +241,17 @@ impl RefreshStatus {
             Self::Revoked => "revoked",
         }
     }
+
+    /// Parses a column value of an OAuth credential (`not_applicable` belongs to passwords: not a refresh state).
+    pub fn parse(s: &str) -> Result<Self, VaultError> {
+        match s {
+            "ok" => Ok(Self::Ok),
+            "refreshing" => Ok(Self::Refreshing),
+            "failed" => Ok(Self::Failed),
+            "revoked" => Ok(Self::Revoked),
+            _ => Err(VaultError::Malformed),
+        }
+    }
 }
 
 /// Credential bytes in memory: zeroized on drop, never printed.
@@ -886,6 +897,25 @@ impl<K: KeyEncryptionKey> VaultWriter<K> {
         .rows_affected();
         tx.commit().await?;
         Ok(n > 0)
+    }
+
+    /// The refresh state of the OAuth credential of `account` (P8.13: authorize decides connect or reconnect).
+    /// `None` when the account has no OAuth credential in this organization. Reads no secret material.
+    pub async fn oauth_status(
+        &self,
+        organization: OrganizationId,
+        account: MailboxAccountId,
+    ) -> Result<Option<RefreshStatus>, VaultError> {
+        let mut tx = vault_tx(&self.pool, organization).await?;
+        let status: Option<String> = sqlx::query_scalar(
+            "SELECT refresh_status FROM provider_secrets
+              WHERE mailbox_account_id = $1::uuid AND auth_method = 'oauth2'",
+        )
+        .bind(account.to_string())
+        .fetch_optional(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        status.as_deref().map(RefreshStatus::parse).transpose()
     }
 
     /// Re-wraps the DEK of `account` under the KEK's current version (rotation); the sealed credential itself is

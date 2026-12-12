@@ -7,11 +7,15 @@
 # Skeleton (P4.06): capabilities, health, the error shape, §13.2 headers and status map. P5.13: me, the sync
 # endpoints (account snapshot and changes), idempotent actions and operations. P8.04: connect and disconnect a
 # mailbox account (credential → vault, OAuth start; disconnect cascade behind step-up). P6.11: product sign-in
-# (authorize and the identity-provider callback as 302 browser navigations, the token endpoint). Further endpoints of the map in
+# (authorize and the identity-provider callback as 302 browser navigations, the token endpoint). P8.13: mailbox
+# OAuth authorize and the mail provider's callback. P8.15: stream grants and the body and attachment streams
+# (attachments as an application/octet-stream download). P8.16: drafts (create, read, edit), send or schedule, cancel,
+# and the send state on operations. Further endpoints of the map in
 # docs/api/rest.md are added here first, additively, by the task that builds them. `WS /v1/live` is not an
 # OpenAPI operation; its frames are specified in docs/architecture/sync.md#live-channel.
 # Generator subset (infra/scripts/openapi_gen.py): GET/POST/PUT/PATCH/DELETE operations with header, path and
-# query parameters by $ref, a required JSON request body by $ref and JSON responses by $ref; schemas of
+# query parameters by $ref, a required JSON request body by $ref, JSON responses by $ref and binary GET downloads
+# (application/octet-stream, string/binary); schemas of
 # object/string/integer/boolean/array/enum/$ref.
 openapi: 3.1.1
 info:
@@ -35,6 +39,10 @@ tags:
     description: Backend → client metadata sync (snapshot, change feed) and mailbox actions.
   - name: accounts
     description: Connecting and disconnecting mailbox accounts.
+  - name: drafts
+    description: Provider drafts, send, scheduled send and cancel.
+  - name: mail
+    description: Message bodies and attachments, streamed provider → backend → client through short-lived grants.
   - name: auth
     description: Product sign-in (system-browser authorization-code flow with PKCE) and the token endpoint.
 paths:
@@ -131,7 +139,7 @@ paths:
         vault (I-10) and is never returned, logged or echoed; the account starts `pending` until the connection
         manager signs in. With `oauth2` (presets that sign in with OAuth only) no credential is accepted: the
         account starts `auth_required` and `next` is `oauth_authorization` (the authorization flow is
-        P8.05). The same Idempotency-Key with the same payload replays the first result (the credential is not
+        P8.13, authorizeAccountOAuth). The same Idempotency-Key with the same payload replays the first result (the credential is not
         part of the compared payload and is not stored again); another payload is 409 conflict. An address
         already connected in the organization for the protocol is 409 conflict.
       tags: [accounts]
@@ -362,6 +370,595 @@ paths:
           $ref: '#/components/responses/RateLimited'
         default:
           $ref: '#/components/responses/Error'
+  /v1/operations/{operation_id}/cancel:
+    post:
+      operationId: cancelOperation
+      summary: Cancel a send before it starts submitting (atomic claim).
+      description: >-
+        Cancels a send (undo window, scheduled, paused or waiting to retry) with the same atomic claim the
+        submission uses, so exactly one of them wins. A cancelled send stays cancelled (a repeat answers the
+        same operation); a send that is submitting or finished is 409 conflict (too late). Only sends can be
+        cancelled: any other operation, or one of an ungranted or foreign account, is not_found. Needs a send
+        grant (send_as, send_on_behalf or manage) on the account; a read or draft grantee is 403.
+      tags: [drafts]
+      x-scope: mail:send
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/OperationIdPath'
+      responses:
+        '200':
+          description: The cancelled send.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Operation'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/drafts:
+    post:
+      operationId: createDraft
+      summary: Save a new draft to the provider's Drafts.
+      description: >-
+        Composes a plain-text RFC 5322 message (From is the account's own address) and saves it to the
+        provider's Drafts through the account's adapter (IMAP APPEND, JMAP Email/import). The message is
+        transient: the backend keeps only the provider reference and a revision, never the content (I-06). The
+        draft ID is chosen by the client (its local draft ID); an ID that already exists is 409 conflict (read
+        it with getDraft and continue with updateDraft). Needs a draft grant (draft, send_as, send_on_behalf or
+        manage) on the account; a read-only grantee is 403, an ungranted or foreign account not_found.
+      tags: [drafts]
+      x-scope: mail:draft
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateDraftRequest'
+      responses:
+        '201':
+          description: The draft is saved at the provider.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Draft'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/drafts/{draft_id}:
+    get:
+      operationId: getDraft
+      summary: A draft's reference, revision and whether a send holds it.
+      description: >-
+        The backend's reference to a provider draft: its account, current revision and whether a send that is
+        live or may have been delivered holds it (read-only until that send is cancelled). No content. A draft
+        of an ungranted or foreign account is not_found.
+      tags: [drafts]
+      x-scope: mail:draft
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/DraftIdPath'
+      responses:
+        '200':
+          description: The draft.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Draft'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+    patch:
+      operationId: updateDraft
+      summary: Replace a draft with an edit made from a known revision.
+      description: >-
+        Saves the edit as a new provider copy and removes exactly the old one. `base_revision` names the revision
+        the edit was made from: a stale revision is 409 conflict before the provider is touched, so a draft is
+        never silently overwritten; a draft held by a send is 409 conflict too (cancel the send first). Same
+        grants as createDraft.
+      tags: [drafts]
+      x-scope: mail:draft
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/DraftIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateDraftRequest'
+      responses:
+        '200':
+          description: The draft at its next revision.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Draft'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/drafts/{draft_id}/send:
+    post:
+      operationId: sendDraft
+      summary: Send a draft after the undo window, or schedule it (human action).
+      description: >-
+        Records the Send of `draft_revision` as one operation: without `send_at` it waits in `pending_undo`
+        for the undo window, with `send_at` it is `scheduled` for that time (a past time is due at once). The
+        worker submits it later; `accepted` never means delivered. The same Idempotency-Key with the same payload
+        replays the first operation; another payload, or a draft revision that moved, is 409 conflict; a draft
+        that already has a live or possibly delivered send is 409 conflict. A scheduled send of a draft the
+        backend does not hold yet is 409 waiting_for_sync (nothing recorded; create the draft, then retry). MVP
+        is draft-only for agents (I-08): an agent send needs the high-risk mail:send scope, a policy and a
+        per-action approval; this endpoint serves human callers. Needs a send grant (send_as, send_on_behalf or
+        manage); a read or draft grantee is 403.
+      tags: [drafts]
+      x-scope: mail:send
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/DraftIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SendDraftRequest'
+      responses:
+        '202':
+          description: The send is recorded (or replayed); follow it with getOperation.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Operation'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/search:
+    post:
+      operationId: searchMail
+      summary: Provider-side search completing the client's local search.
+      description: >-
+        Searches the named mailboxes at the provider for the mailboxes the client's local index cannot answer
+        (UX-05). With a term (`text`, else `subject`, `from`, `to`) the account's adapter runs a server-side search;
+        without one the candidates are the account's synced messages. Hits are matched to synced messages, filtered
+        by date (after inclusive, before exclusive), unread and folder, and verified against their transiently
+        fetched header block (`from`: From name or address, `to`: To/Cc/Bcc, `subject`; case-insensitive, Turkish
+        I folded); `has_attachment` fetches the message and needs a non-inline part. Newest first, at most `limit`.
+        Nothing is stored (I-06). `complete` is false when a mailbox could not be searched, a hit is not synced
+        yet, a fetch failed or the result was cut. A term or filter is required; `folder_id` needs exactly one
+        account. Searching changes nothing, so the Idempotency-Key is only checked for presence. Needs a live grant
+        (any scope) on every named account: one ungranted, foreign or unknown account (or a folder of another
+        account) is not_found. When no account could be searched and one failed at the provider the answer is 503
+        provider_unavailable.
+      tags: [mail]
+      x-scope: mail:search
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SearchRequest'
+      responses:
+        '200':
+          description: The hits and whether the search covered everything asked for.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SearchResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/accounts/{account_id}/messages/{message_id}/stream-grant:
+    get:
+      operationId: getStreamGrant
+      summary: Short-lived grant for one message body or attachment stream.
+      description: >-
+        Issues an opaque, HMAC-signed grant bound to the organization, the account, the caller, the message and
+        the target (`body`, or one attachment `part_id` section number such as `2` or `2.1`), valid for at most
+        five minutes (60 s by default). Nothing is fetched or stored: the grant is the short-lived URL's
+        credential, checked again against the caller by the stream endpoint. Needs a live grant on the account
+        (any scope reads); an ungranted, foreign or unknown account or message is not_found.
+      tags: [mail]
+      x-scope: mail:body
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/AccountId'
+        - $ref: '#/components/parameters/MessageIdPath'
+        - $ref: '#/components/parameters/StreamTargetQuery'
+        - $ref: '#/components/parameters/PartIdQuery'
+      responses:
+        '200':
+          description: The grant and the stream URL it opens.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StreamGrant'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/accounts/{account_id}/messages/{message_id}/body:
+    get:
+      operationId: getMessageBody
+      summary: Stream one message body (sanitized HTML or plain text).
+      description: >-
+        Fetches the message from the provider through the account's adapter, transiently (nothing is written to
+        disk, a queue, a log or a cache; I-06), and answers the top-level HTML part after the server sanitizer
+        pass (remote images inert; simplified text when too large or deep), else the plain text. Inline parts
+        are listed by descriptor only; each streams through its own attachment grant. The `grant` must have been
+        issued to the caller for exactly this account, message and the body; any other grant is not_found. A
+        message whose stored size is over the limit is too_large before anything is fetched.
+      tags: [mail]
+      x-scope: mail:body
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/AccountId'
+        - $ref: '#/components/parameters/MessageIdPath'
+        - $ref: '#/components/parameters/StreamGrantQuery'
+      responses:
+        '200':
+          description: The body (never cached by the server; served with no-store caching).
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageBodyContent'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/accounts/{account_id}/messages/{message_id}/attachments/{part_id}:
+    get:
+      operationId: getAttachment
+      summary: Stream one attachment part as a download.
+      description: >-
+        Fetches the message transiently and answers one attachment part, transfer-decoded, byte for byte. The
+        served `Content-Type` is the declared type only when it agrees with the sniffed signature and is safe,
+        else `application/octet-stream` (executables, HTML/SVG, mismatches); `Content-Disposition` is always
+        `attachment` with the sanitized file name (RFC 6266/5987), plus `X-Content-Type-Options: nosniff`,
+        `Cache-Control: no-store`, `Content-Security-Policy: default-src 'none'; sandbox`,
+        `Referrer-Policy: no-referrer` and `Cross-Origin-Resource-Policy: same-origin`. The `grant` must have
+        been issued to the caller for exactly this account, message and part; an unknown part is not_found. A
+        message or attachment over the limit is too_large.
+      tags: [mail]
+      x-scope: mail:attachments
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/AccountId'
+        - $ref: '#/components/parameters/MessageIdPath'
+        - $ref: '#/components/parameters/PartIdPath'
+        - $ref: '#/components/parameters/StreamGrantQuery'
+      responses:
+        '200':
+          description: The attachment bytes.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/accounts/{account_id}/messages/{message_id}/remote-images/{image_index}:
+    get:
+      operationId: getRemoteImage
+      summary: Load one remote image of a message through the backend image proxy (user action only).
+      description: >-
+        P8.20 (ADR-0003 step 3). The image is named by its placeholder index (`data-towhom-remote`) in the
+        server-sanitized body, never by a URL: the backend fetches the message transiently, takes the URL from its
+        own sanitizer pass's remote image list (tracking pixels are not listed) and fetches it through the SSRF
+        egress guard (http or https, every redirect hop re-checked, at most 3). The fetch carries no cookie,
+        referrer, authorization, client IP or client user agent; the answer is bounded in size (1 MiB) and time,
+        sniffed, and served only as PNG, GIF, JPEG or WebP (the declared type is ignored) with `nosniff`,
+        `no-store`, a sandbox CSP and `Cross-Origin-Resource-Policy: same-origin`. Nothing is cached or stored
+        (I-06). Needs a live grant on the account (any scope reads). An unknown index, a refused target (private,
+        metadata or malformed) and a non-image answer are not_found; an image over the limit is too_large; a
+        remote failure or timeout is provider_unavailable (retryable).
+      tags: [mail]
+      x-scope: mail:body
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/AccountId'
+        - $ref: '#/components/parameters/MessageIdPath'
+        - $ref: '#/components/parameters/RemoteImageIndexPath'
+      responses:
+        '200':
+          description: The image bytes, served under their sniffed type.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/accounts/{account_id}/messages/{message_id}/unsubscribe:
+    post:
+      operationId: unsubscribeMessage
+      summary: RFC 8058 one-click unsubscribe from the list that sent a message.
+      description: >-
+        P8.20. The client sends only the message; the backend re-reads its headers from the provider and makes the
+        one-click POST (`List-Unsubscribe=One-Click`, no cookie, referrer or credentials, redirects not followed)
+        through the SSRF egress guard only when the message carries exactly one `List-Unsubscribe` with an HTTPS
+        URI (no IP literal, no credentials), exactly one `List-Unsubscribe-Post: List-Unsubscribe=One-Click`, and
+        a DKIM signature covering both headers whose domain the provider's trusted `Authentication-Results` (the
+        topmost one, from an authserv-id this instance trusts) reports as dkim=pass. Never for a message in a junk
+        folder or flagged phishing_suspected. A message that does not qualify is 409 conflict; nothing is sent.
+        No mailto unsubscribe (it would send mail, I-08). Needs a manage grant on the account (read-only 403;
+        ungranted, foreign or unknown not_found). Rate-limited per user and account; every attempt is audited
+        (`mail.unsubscribe`). The one-click POST is idempotent at the list, so a retry (Idempotency-Key required
+        like every mutation) repeats it. A list endpoint failure is provider_unavailable (retryable).
+      tags: [mail]
+      x-scope: mail:modify
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/AccountId'
+        - $ref: '#/components/parameters/MessageIdPath'
+      responses:
+        '200':
+          description: The list endpoint accepted the one-click unsubscribe.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UnsubscribeResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/accounts/{account_id}/oauth/authorize:
+    post:
+      operationId: authorizeAccountOAuth
+      summary: Start a mailbox OAuth connect or reconnect; returns the provider's authorization URL.
+      description: >-
+        P8.13. For an account whose preset signs in with OAuth (after connectAccount answered next =
+        oauth_authorization, or when its grant died). Needs a manage grant on the account (read-only 403;
+        ungranted, foreign or unknown not_found). The redirect_uri must be one of ToWhom's registered client
+        redirect URIs; the provider callback returns there with account_id, the client's state and result or
+        error. No OAuth credential yet is a connect; a credential whose refresh state is revoked is a reconnect
+        of the same mailbox; a usable credential is 409 conflict. The backend keeps a single-use 10-minute pending
+        authorization (PKCE S256, state, nonce) and answers the URL the client opens in the system browser. A
+        preset without OAuth is 400; 503 when the provider is not configured on this instance. Nothing is changed
+        before the callback, so a retry (Idempotency-Key required like every mutation) starts a fresh
+        authorization and an unused one simply expires.
+      tags: [accounts]
+      x-scope: accounts:write
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/AccountId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AccountOAuthAuthorizeRequest'
+      responses:
+        '200':
+          description: The provider's authorization URL.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccountOAuthAuthorization'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/accounts/oauth/callback:
+    get:
+      operationId: accountOAuthCallback
+      summary: Mail provider's OAuth redirect back to the backend.
+      description: >-
+        P8.13. The mail provider's redirect (browser navigation). The pending authorization named by state is
+        consumed (single use); the callback is checked (state, RFC 9207 iss, age, provider error), the code is
+        redeemed at the provider's token endpoint with client authentication and the ID token verified against
+        its JWKS (both over HTTPS). The signed-in mailbox must be the account's address. The token set goes only
+        to the encrypted vault (I-10) and the account moves from auth_required to pending. The answer is 302 to the
+        client's redirect URI with account_id, the client's state and result=authorized, or error with a stable
+        code (oauth_admin_consent_required, oauth_access_denied, oauth_reconnect_required, oauth_mailbox_mismatch,
+        oauth_transient, server_error, …). An unknown, used or expired state is the typed 400.
+      tags: [accounts]
+      security: []
+      x-scope: public
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/AuthState'
+        - $ref: '#/components/parameters/AuthCode'
+        - $ref: '#/components/parameters/AuthIssuer'
+        - $ref: '#/components/parameters/AuthError'
+        - $ref: '#/components/parameters/AuthErrorDescription'
+      responses:
+        '302':
+          description: To the client's redirect URI with account_id, state and result or error.
+          headers:
+            Location:
+              description: The client's exact redirect URI with the result.
+              schema:
+                type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
   /v1/auth/authorize:
     get:
       operationId: authorizeSignIn
@@ -534,6 +1131,65 @@ components:
       schema:
         type: string
         maxLength: 64
+    DraftIdPath:
+      name: draft_id
+      in: path
+      required: true
+      description: Draft ID (UUID, chosen by the client). A draft of an ungranted or foreign account is not_found.
+      schema:
+        type: string
+        maxLength: 64
+    MessageIdPath:
+      name: message_id
+      in: path
+      required: true
+      description: ToWhom message ID (UUID). A message of an ungranted or foreign account is not_found.
+      schema:
+        type: string
+        maxLength: 64
+    PartIdPath:
+      name: part_id
+      in: path
+      required: true
+      description: Attachment part, by IMAP section number (`2`, `2.1`, …; at most 64 characters).
+      schema:
+        type: string
+        maxLength: 64
+    RemoteImageIndexPath:
+      name: image_index
+      in: path
+      required: true
+      description: >-
+        Remote image placeholder index (`data-towhom-remote` in the sanitized body): decimal digits, below 100
+        (the reader loads at most 100 remote images of a message).
+      schema:
+        type: string
+        maxLength: 6
+    StreamTargetQuery:
+      name: target
+      in: query
+      required: true
+      description: What the grant opens; `attachment` needs `part_id`, `body` must not have one.
+      schema:
+        type: string
+        enum: [body, attachment]
+    PartIdQuery:
+      name: part_id
+      in: query
+      required: false
+      description: Attachment part (section number) for `target=attachment`.
+      schema:
+        type: string
+        maxLength: 64
+    StreamGrantQuery:
+      name: grant
+      in: query
+      required: true
+      description: The opaque grant from getStreamGrant (short-lived; bound to the caller and this target).
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 512
     ChangeCursor:
       name: cursor
       in: query
@@ -648,6 +1304,14 @@ components:
       schema:
         type: string
         maxLength: 256
+    AuthErrorDescription:
+      name: error_description
+      in: query
+      required: false
+      description: The provider's error description; only Microsoft AADSTS codes in it are read (P8.13).
+      schema:
+        type: string
+        maxLength: 2048
     IfMatch:
       name: If-Match
       in: header
@@ -719,7 +1383,9 @@ components:
           schema:
             $ref: '#/components/schemas/Error'
     Conflict:
-      description: Idempotency key reused with a different payload, or a stale conditional revision.
+      description: >-
+        Idempotency key reused with a different payload, a stale conditional revision, or a state that does not
+        allow the operation (for example a message without a verified one-click unsubscribe).
       x-error-code: conflict
       headers:
         X-Request-Id:
@@ -782,6 +1448,28 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
+    TooLarge:
+      description: The message or attachment is over the stream size limit (engineering default, not an entitlement).
+      x-error-code: too_large
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    WaitingForSync:
+      description: >-
+        A scheduled send of a draft the backend does not hold yet: nothing is recorded; save the draft at the
+        provider first, then retry.
+      x-error-code: waiting_for_sync
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
     Error:
       description: >-
         Any other typed error (see ErrorCode). An ungranted or foreign account is not_found, never forbidden, so
@@ -805,8 +1493,9 @@ components:
       description: >-
         Machine-readable error code. Status mapping (§13.2): 403 scope_required, 409 conflict, 410 cursor_expired,
         422 invalid_policy, 429 rate_limited (with Retry-After), 503 provider_unavailable; plus 400 bad_request,
-        401 unauthorized, 401 step_up_required (re-authenticate, the session stays valid), 404 not_found and 500
-        internal. New codes are additive; clients treat an unknown code by
+        401 unauthorized, 401 step_up_required (re-authenticate, the session stays valid), 404 not_found, 409
+        waiting_for_sync (a scheduled send whose draft is not at the provider yet), 413 too_large (stream size
+        limit) and 500 internal. New codes are additive; clients treat an unknown code by
         its status.
       enum:
         - bad_request
@@ -820,6 +1509,8 @@ components:
         - internal
         - provider_unavailable
         - step_up_required
+        - too_large
+        - waiting_for_sync
       x-status:
         bad_request: 400
         unauthorized: 401
@@ -832,6 +1523,8 @@ components:
         internal: 500
         provider_unavailable: 503
         step_up_required: 401
+        too_large: 413
+        waiting_for_sync: 409
     ErrorBody:
       type: object
       required: [code, message, retryable, request_id]
@@ -865,7 +1558,10 @@ components:
         - unknown_outcome
     Operation:
       type: object
-      description: Returned by asynchronous mutations and GET /v1/operations/{id}.
+      description: >-
+        Returned by asynchronous mutations and GET /v1/operations/{id}. A send also carries its send_state
+        (P8.16): reconciled only once seen in Sent; unknown_outcome when the provider may have delivered it (it
+        becomes reconciled if its copy later shows up in Sent).
       required: [operation_id, status, provider_confirmed, revision, request_id]
       properties:
         operation_id:
@@ -881,6 +1577,17 @@ components:
           minimum: 0
         request_id:
           $ref: '#/components/schemas/RequestId'
+        send_state:
+          $ref: '#/components/schemas/SendState'
+        send_at:
+          type: string
+          format: date-time
+          description: A scheduled send's chosen time (RFC 3339 UTC).
+        result_code:
+          type: string
+          description: >-
+            Machine code of a send's last failure or pause: a provider error kind, draft_changed, or the reason a
+            scheduled send was cancelled (plan_downgraded, credentials_revoked, account_disconnected).
     Health:
       type: object
       required: [status, provider]
@@ -1289,6 +1996,39 @@ components:
           type: integer
           minimum: 0
           description: Webhook endpoints that lost the account (disabled when it was their only account).
+    AccountOAuthAuthorizeRequest:
+      type: object
+      required: [redirect_uri, state]
+      properties:
+        redirect_uri:
+          type: string
+          minLength: 1
+          maxLength: 2048
+          description: The client's exact registered redirect URI the callback returns to (loopback any port).
+        state:
+          type: string
+          minLength: 1
+          maxLength: 512
+          description: The client's own opaque state, returned unchanged with the result.
+    OAuthPurpose:
+      type: string
+      description: connect = first authorization; reconnect = the grant died, sign in the same mailbox again.
+      enum:
+        - connect
+        - reconnect
+    AccountOAuthAuthorization:
+      type: object
+      required: [authorization_url, purpose, expires_in]
+      properties:
+        authorization_url:
+          type: string
+          description: The provider's authorization URL; open it in the system browser.
+        purpose:
+          $ref: '#/components/schemas/OAuthPurpose'
+        expires_in:
+          type: integer
+          minimum: 0
+          description: Seconds the authorization stays usable.
     TokenGrantType:
       type: string
       description: authorization_code redeems a one-time code; refresh_token rotates a refresh token.
@@ -1339,3 +2079,247 @@ components:
           type: integer
           minimum: 0
           description: Seconds until the refresh token expires (never beyond the session's absolute expiry).
+    SendState:
+      type: string
+      description: >-
+        §8.5 send state. cancelled is reachable only before submitting; unknown_outcome (the provider may have
+        delivered it) is never resubmitted, and becomes sent_reconciled only if its copy shows up in Sent; provider_draft is a scheduled send paused because its
+        draft changed elsewhere (result_code draft_changed).
+      enum:
+        - local_draft
+        - provider_draft
+        - scheduled
+        - pending_undo
+        - submitting
+        - accepted
+        - sent_reconciled
+        - retry_wait
+        - permanent
+        - unknown_outcome
+        - cancelled
+    SearchRequest:
+      type: object
+      description: >-
+        A provider search. Terms are user content: used for the request only, never stored or logged (I-06).
+      required: [account_ids]
+      properties:
+        account_ids:
+          type: array
+          description: 1 to 50 accounts, each once.
+          items:
+            type: string
+            format: uuid
+        folder_id:
+          type: string
+          format: uuid
+        text:
+          type: string
+          maxLength: 256
+        from:
+          type: string
+          maxLength: 256
+        to:
+          type: string
+          maxLength: 256
+        subject:
+          type: string
+          maxLength: 256
+        after:
+          type: string
+          format: date-time
+        before:
+          type: string
+          format: date-time
+        has_attachment:
+          type: boolean
+        unread:
+          type: boolean
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 500
+    SearchHit:
+      type: object
+      description: One synced message the provider search found. Sender and subject are transient (I-06).
+      required: [account_id, message_id, thread_id, received_at, sender, subject, seen]
+      properties:
+        account_id:
+          type: string
+          format: uuid
+        message_id:
+          type: string
+          format: uuid
+        thread_id:
+          type: string
+          format: uuid
+        received_at:
+          type: string
+          format: date-time
+          description: RFC 3339 UTC.
+        sender:
+          type: string
+          description: From display name, else address.
+        subject:
+          type: string
+        seen:
+          type: boolean
+    SearchResult:
+      type: object
+      required: [hits, complete]
+      properties:
+        hits:
+          type: array
+          items:
+            $ref: '#/components/schemas/SearchHit'
+        complete:
+          type: boolean
+          description: Every mailbox asked for was searched and nothing was cut.
+    DraftContent:
+      type: object
+      description: >-
+        A plain-text draft. Transient: composed into the provider copy and never stored by the backend (I-06).
+        Addresses are bare mailboxes (internationalized parts allowed); at most 100 recipients in all; subject
+        plus body at most 1 MiB (UTF-8).
+      required: [to, cc, subject, body_text]
+      properties:
+        to:
+          type: array
+          items:
+            type: string
+            maxLength: 320
+        cc:
+          type: array
+          items:
+            type: string
+            maxLength: 320
+        subject:
+          type: string
+        body_text:
+          type: string
+    CreateDraftRequest:
+      type: object
+      required: [draft_id, account_id, content]
+      properties:
+        draft_id:
+          type: string
+          format: uuid
+          description: The client's draft ID (its local draft), kept across edits.
+        account_id:
+          type: string
+          format: uuid
+        content:
+          $ref: '#/components/schemas/DraftContent'
+    UpdateDraftRequest:
+      type: object
+      required: [base_revision, content]
+      properties:
+        base_revision:
+          type: integer
+          format: int64
+          minimum: 1
+          description: The revision the edit was made from.
+        content:
+          $ref: '#/components/schemas/DraftContent'
+    Draft:
+      type: object
+      description: The backend's reference to a provider draft (no content).
+      required: [draft_id, account_id, revision, held]
+      properties:
+        draft_id:
+          type: string
+          format: uuid
+        account_id:
+          type: string
+          format: uuid
+        revision:
+          type: integer
+          format: int64
+          minimum: 1
+        held:
+          type: boolean
+          description: A send that is live or may have been delivered holds the draft (read-only until cancelled).
+    SendDraftRequest:
+      type: object
+      required: [draft_revision]
+      properties:
+        draft_revision:
+          type: integer
+          format: int64
+          minimum: 1
+          description: The draft revision the user saw when pressing Send.
+        send_at:
+          type: string
+          format: date-time
+          description: Scheduled send time (RFC 3339); absent = send after the undo window.
+    StreamGrant:
+      type: object
+      description: A short-lived stream grant. The token is opaque; it is a credential only for its own caller.
+      required: [grant, url, expires_at]
+      properties:
+        grant:
+          type: string
+          description: Opaque grant (base64url).
+        url:
+          type: string
+          description: Path of the stream it opens, below the backend base URL, with the grant in its query.
+        expires_at:
+          type: string
+          format: date-time
+          description: RFC 3339 UTC; the stream refuses the grant from then on.
+    UnsubscribeResult:
+      type: object
+      description: A one-click unsubscribe the list endpoint accepted (it may take the list a while to apply it).
+      required: [status, host]
+      properties:
+        status:
+          type: string
+          enum: [accepted]
+          description: The list endpoint answered the one-click POST with a 2xx status.
+        host:
+          type: string
+          description: Host of the list endpoint the POST went to (the one the client's confirm step named).
+    BodyKind:
+      type: string
+      description: Sanitized HTML fragment (the client sanitizes again and renders it sandboxed) or plain text.
+      enum: [html, text]
+    InlinePart:
+      type: object
+      description: An inline part (`cid:` target) of a body, by descriptor; its bytes stream through an attachment grant.
+      required: [part_id, content_id, content_type, size]
+      properties:
+        part_id:
+          type: string
+          description: IMAP section number.
+        content_id:
+          type: string
+          description: Content-ID without angle brackets.
+        content_type:
+          type: string
+          description: Declared type (lower case); the attachment stream checks it against the bytes.
+        size:
+          type: integer
+          format: int64
+          minimum: 0
+        filename:
+          type: string
+          description: Sanitized file name.
+    MessageBodyContent:
+      type: object
+      description: One message body, transient (never stored by the backend, I-06).
+      required: [kind, content, simplified, remote_images, inline]
+      properties:
+        kind:
+          $ref: '#/components/schemas/BodyKind'
+        content:
+          type: string
+        simplified:
+          type: boolean
+          description: HTML too large or too deep, served in the simplified text mode.
+        remote_images:
+          type: integer
+          minimum: 0
+          description: Remote images left as inert placeholders.
+        inline:
+          type: array
+          items:
+            $ref: '#/components/schemas/InlinePart'

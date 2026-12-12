@@ -495,6 +495,14 @@ impl ProviderAdapter for Counting<'_> {
     ) -> impl Future<Output = Result<SubmissionOutcome>> + Send {
         self.inner.submit(draft, key)
     }
+    fn find_by_message_id(
+        &self,
+        account: &AccountRef,
+        folder: FolderId,
+        message_id: &str,
+    ) -> impl Future<Output = Result<Vec<ProviderKey>>> + Send {
+        self.inner.find_by_message_id(account, folder, message_id)
+    }
 }
 
 fn counting(p: &FakeProvider) -> Counting<'_> {

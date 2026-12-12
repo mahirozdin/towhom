@@ -343,6 +343,25 @@ impl ApiFixture {
         tx.commit().await.expect("commit");
     }
 
+    /// Stores `email` as the field-encrypted `mailbox_accounts.email_enc` of `account` in `organization` (the
+    /// seeded value is an opaque placeholder), as connect writes it (P8.16: the draft `From`).
+    pub async fn store_email(&self, organization: &str, account: &str, email: &str) {
+        let org: OrganizationId = organization.parse().expect("org");
+        let row: Uuid = account.parse().expect("account");
+        let keys = FieldKeyring::derive(org, &[(1, FIELD_ROOT)], 1).expect("keyring");
+        let enc = keys
+            .encrypt(
+                &FieldContext::new("mailbox_accounts.email_enc", row),
+                email.as_bytes(),
+            )
+            .expect("encrypt");
+        self.exec(&format!(
+            "UPDATE mailbox_accounts SET email_enc = decode('{}', 'hex') WHERE id = '{account}'",
+            enc.iter().map(|b| format!("{b:02x}")).collect::<String>()
+        ))
+        .await;
+    }
+
     /// Runs one worker pass on the application pool: claims every due job of every lane and fails each with the
     /// permanent `code`, so it becomes a dead letter (P5.14). Returns how many jobs died.
     pub async fn dead_letter_all(&self, code: &'static str) -> usize {
@@ -385,6 +404,15 @@ impl ApiFixture {
             .unwrap_or_else(|e| panic!("fixture count failed: {e}"))
     }
 
+    /// `provider_drafts.provider_key` of `draft`, read as the owner (inspection only; P8.16).
+    pub async fn draft_key(&self, draft: &str) -> String {
+        sqlx::query_scalar("SELECT provider_key FROM provider_drafts WHERE id = $1::uuid")
+            .bind(draft)
+            .fetch_one(&self.admin)
+            .await
+            .expect("read provider_key")
+    }
+
     /// `messages.subject_enc` of `message`, read as the owner (inspection only).
     pub async fn subject_enc(&self, message: &str) -> Option<Vec<u8>> {
         sqlx::query_scalar("SELECT subject_enc FROM messages WHERE id = $1::uuid")
@@ -406,3 +434,183 @@ impl ApiFixture {
 pub const FIELD_ROOT: &[u8] = b"fixture-field-root-0123456789abcdef";
 /// Deployment root of the fixture's vault KEK (test-only).
 pub const VAULT_ROOT: &[u8] = b"fixture-vault-root-0123456789abcdef";
+
+/// The fixture's stream grant keyring (key ID 1; test-only secret).
+pub fn stream_keyring() -> provider_sync::stream::StreamKeyring {
+    use provider_sync::stream::{StreamKey, StreamKeyring};
+    StreamKeyring::new(StreamKey::new(1, [0x5a; 32]))
+}
+
+/// The mail provider behind the seeded accounts for the body and attachment streams (P8.15): a
+/// [`provider_core::fake::FakeProvider`] that holds raw messages under the seeded JMAP keys (`jmap:<email id>`).
+pub struct FakeMail {
+    provider: std::sync::Arc<provider_core::fake::FakeProvider>,
+}
+
+impl Default for FakeMail {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl FakeMail {
+    /// A provider that knows every seeded account (no messages yet).
+    pub fn new() -> Self {
+        use provider_core::fake::{FakeAccount, FakeProvider};
+        let provider = FakeProvider::new(50);
+        for (i, (org, acct)) in [
+            (ORG_A, ACCT_A),
+            (ORG_A, ACCT_A2),
+            (ORG_B, ACCT_B),
+            (ORG_P, ACCT_P),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let folder = |n: usize| -> domain::id::FolderId {
+                format!("01900000-0000-7000-8000-0000000ff{i}{n:02}")
+                    .parse()
+                    .expect("folder id")
+            };
+            provider.add_account(
+                FakeAccount::new(
+                    org.parse().expect("org"),
+                    acct.parse().expect("account"),
+                    // P8.21: every account but ACCT_A2 offers server search.
+                    domain::capability::Capabilities {
+                        server_search: *acct != ACCT_A2,
+                        ..domain::capability::Capabilities::default()
+                    },
+                    folder(1),
+                    folder(2),
+                )
+                .with_drafts(folder(3)),
+            );
+        }
+        FakeMail {
+            provider: std::sync::Arc::new(provider),
+        }
+    }
+
+    fn account(org: &str, account: &str) -> provider_core::AccountRef {
+        provider_core::AccountRef::new(org.parse().expect("org"), account.parse().expect("account"))
+    }
+
+    /// Delivers `raw` to `account` of `org` as JMAP Email `email_id` (the seeded `messages.provider_key` is
+    /// `jmap:<email_id>`, e.g. `M0` for [`MSG_A`]`[0]`).
+    pub fn deliver(&self, org: &str, account: &str, email_id: &str, raw: Vec<u8>) {
+        use domain::provider::{JmapKey, OpaqueId, ProviderKey};
+        let acct = Self::account(org, account);
+        let key = ProviderKey::Jmap(JmapKey {
+            account: acct.account(),
+            email_id: OpaqueId::new(email_id).expect("email id"),
+        });
+        self.provider.deliver(
+            &acct,
+            provider_core::RemoteMessage {
+                key,
+                thread: None,
+                locations: Vec::new(),
+                flags: domain::mail::MessageFlags::default(),
+                received_at: domain::mail::Timestamp(0),
+                size: raw.len() as u64,
+                headers: provider_core::ThreadHeaders::default(),
+            },
+            raw,
+        );
+    }
+
+    /// The next fetch of `account` fails with a transient provider error.
+    pub fn fail_next_fetch(&self, org: &str, account: &str) {
+        use provider_core::fake::{Op, ScriptedFailure};
+        self.provider.script(
+            &Self::account(org, account),
+            Op::Fetch,
+            ScriptedFailure::new(domain::error::ProviderErrorKind::Transient),
+        );
+    }
+
+    /// The stream configuration over this provider with [`stream_keyring`] and `limits`.
+    pub fn streams(
+        &self,
+        limits: provider_sync::stream::StreamLimits,
+    ) -> crate::streams::StreamsConfig {
+        crate::streams::StreamsConfig {
+            keyring: stream_keyring(),
+            limits,
+            source: Box::new(crate::streams::AdapterStreams::new(self.provider.clone())),
+        }
+    }
+
+    /// The draft and send configuration over this provider (P8.16): the send engine on the PostgreSQL send store
+    /// of `pool` (the application pool) with the default engine settings.
+    pub fn drafts(&self, pool: PgPool) -> crate::drafts::DraftsConfig {
+        crate::drafts::DraftsConfig {
+            port: Box::new(crate::drafts::EngineDrafts::new(
+                self.provider.clone(),
+                provider_sync::pg::PgSendStore::new(pool),
+                provider_sync::send::SendConfig::default(),
+            )),
+        }
+    }
+
+    /// Drafts held in the Drafts folder of `account` of `org`.
+    pub fn draft_count(&self, org: &str, account: &str) -> usize {
+        self.provider.draft_count(&Self::account(org, account))
+    }
+
+    /// The next draft save of `account` fails with a transient provider error.
+    pub fn fail_next_save(&self, org: &str, account: &str) {
+        use provider_core::fake::{Op, ScriptedFailure};
+        self.provider.script(
+            &Self::account(org, account),
+            Op::SaveDraft,
+            ScriptedFailure::new(domain::error::ProviderErrorKind::Transient),
+        );
+    }
+
+    /// The raw provider copy of the message stored under `key` (`provider_drafts.provider_key` text).
+    pub async fn raw(&self, org: &str, account: &str, key: &str) -> Option<Vec<u8>> {
+        use provider_core::ProviderAdapter as _;
+        let acct = Self::account(org, account);
+        let key = provider_sync::key::parse_key(acct.account(), key)?;
+        self.provider
+            .fetch_message(
+                &provider_core::ProviderRef::new(acct, key),
+                provider_core::FetchFields::Full,
+            )
+            .await
+            .ok()
+            .map(|m| m.raw().to_vec())
+    }
+
+    /// The search configuration over this provider (P8.21) with `limits`.
+    pub fn search(&self, limits: crate::search::SearchLimits) -> crate::search::SearchConfig {
+        crate::search::SearchConfig {
+            source: Box::new(crate::search::AdapterSearch::new(self.provider.clone())),
+            limits,
+        }
+    }
+
+    /// The next search of `account` fails with a transient provider error.
+    pub fn fail_next_search(&self, org: &str, account: &str) {
+        use provider_core::fake::{Op, ScriptedFailure};
+        self.provider.script(
+            &Self::account(org, account),
+            Op::Search,
+            ScriptedFailure::new(domain::error::ProviderErrorKind::Transient),
+        );
+    }
+
+    /// [`FakeMail::streams`] with grants that live `ttl_ms`.
+    pub fn streams_with_ttl_ms(
+        &self,
+        limits: provider_sync::stream::StreamLimits,
+        ttl_ms: i64,
+    ) -> crate::streams::StreamsConfig {
+        crate::streams::StreamsConfig {
+            keyring: stream_keyring().with_ttl_ms(ttl_ms),
+            ..self.streams(limits)
+        }
+    }
+}

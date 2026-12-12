@@ -240,6 +240,38 @@ class ContractLint(unittest.TestCase):
         self.assertIn("pub fn authorize_sign_in_decode(response: &Response<'_>) -> Result<String, ClientError> {\n"
                       '    decode_redirect(response)', rust)
 
+    def test_binary_download_rules_are_red(self):
+        # P8.15: the attachment stream is the one binary response — a GET whose only content is
+        # application/octet-stream with a string/binary schema.
+        path = '/v1/accounts/{account_id}/messages/{message_id}/attachments/{part_id}'
+        op = lambda s: s['paths'][path]['get']  # noqa: E731
+        self.assertEqual(lint(lambda s: None), [])
+        def as_json_too(s):
+            op(s)['responses']['200']['content']['application/json'] = {
+                'schema': {'$ref': '#/components/schemas/Operation'}}
+        self.assertTrue(has(lint(as_json_too), 'binary response'))
+        def wrong_schema(s):
+            op(s)['responses']['200']['content']['application/octet-stream']['schema'] = {'type': 'string'}
+        self.assertTrue(has(lint(wrong_schema), 'binary response'))
+        def on_post(s):
+            moved = s['paths'][path].pop('get')
+            moved['parameters'].append({'$ref': '#/components/parameters/IdempotencyKey'})
+            s['paths'][path]['post'] = moved
+        self.assertTrue(has(lint(on_post), 'binary response'))
+
+    def test_binary_downloads_return_bytes(self):
+        ops = {o['id']: o for o in openapi_gen.operations(SPEC)}
+        self.assertTrue(ops['getAttachment']['binary'])
+        self.assertFalse(ops['getMessageBody']['binary'])
+        ts = openapi_gen.render_ts(SPEC)
+        api = ts.split('export interface ApiClient {', 1)[1].split('\n}\n', 1)[0]
+        self.assertIn('getAttachment(options: GetAttachmentOptions): Promise<BinaryResponse>;', api)
+        self.assertIn('getMessageBody(options: GetMessageBodyOptions): Promise<MessageBodyContent>;', api)
+        self.assertIn('return callBinary(options, ', ts)
+        rust = openapi_gen.render_rust(SPEC)
+        self.assertIn("pub fn get_attachment_decode(response: &Response<'_>) -> Result<Vec<u8>, ClientError> {\n"
+                      '    decode_binary(response)', rust)
+
 
 class Generation(unittest.TestCase):
     def test_committed_clients_match_fresh_generation(self):

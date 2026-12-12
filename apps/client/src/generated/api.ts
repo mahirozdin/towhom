@@ -17,8 +17,8 @@ export const HEADERS = {
 /** Opaque correlation ID, e.g. req_123. */
 export type RequestId = string;
 
-/** Machine-readable error code. Status mapping (§13.2): 403 scope_required, 409 conflict, 410 cursor_expired, 422 invalid_policy, 429 rate_limited (with Retry-After), 503 provider_unavailable; plus 400 bad_request, 401 unauthorized, 401 step_up_required (re-authenticate, the session stays valid), 404 not_found and 500 internal. New codes are additive; clients treat an unknown code by its status. */
-export type ErrorCode = 'bad_request' | 'unauthorized' | 'scope_required' | 'not_found' | 'conflict' | 'cursor_expired' | 'invalid_policy' | 'rate_limited' | 'internal' | 'provider_unavailable' | 'step_up_required';
+/** Machine-readable error code. Status mapping (§13.2): 403 scope_required, 409 conflict, 410 cursor_expired, 422 invalid_policy, 429 rate_limited (with Retry-After), 503 provider_unavailable; plus 400 bad_request, 401 unauthorized, 401 step_up_required (re-authenticate, the session stays valid), 404 not_found, 409 waiting_for_sync (a scheduled send whose draft is not at the provider yet), 413 too_large (stream size limit) and 500 internal. New codes are additive; clients treat an unknown code by its status. */
+export type ErrorCode = 'bad_request' | 'unauthorized' | 'scope_required' | 'not_found' | 'conflict' | 'cursor_expired' | 'invalid_policy' | 'rate_limited' | 'internal' | 'provider_unavailable' | 'step_up_required' | 'too_large' | 'waiting_for_sync';
 
 export interface ErrorBody {
   code: ErrorCode;
@@ -36,13 +36,18 @@ export interface Error {
 /** Server-side state of an asynchronous mutation. accepted never means delivered (provider_confirmed stays false until reconciled). */
 export type OperationStatus = 'accepted' | 'reconciled' | 'conflict' | 'failed' | 'unknown_outcome';
 
-/** Returned by asynchronous mutations and GET /v1/operations/{id}. */
+/** Returned by asynchronous mutations and GET /v1/operations/{id}. A send also carries its send_state (P8.16): reconciled only once seen in Sent; unknown_outcome when the provider may have delivered it (it becomes reconciled if its copy later shows up in Sent). */
 export interface Operation {
   operation_id: string;
   status: OperationStatus;
   provider_confirmed: boolean;
   revision: number;
   request_id: RequestId;
+  send_state?: SendState;
+  /** A scheduled send's chosen time (RFC 3339 UTC). */
+  send_at?: string;
+  /** Machine code of a send's last failure or pause: a provider error kind, draft_changed, or the reason a scheduled send was cancelled (plan_downgraded, credentials_revoked, account_disconnected). */
+  result_code?: string;
 }
 
 export interface Health {
@@ -241,6 +246,24 @@ export interface AccountDisconnected {
   webhook_endpoints_changed: number;
 }
 
+export interface AccountOAuthAuthorizeRequest {
+  /** The client's exact registered redirect URI the callback returns to (loopback any port). */
+  redirect_uri: string;
+  /** The client's own opaque state, returned unchanged with the result. */
+  state: string;
+}
+
+/** connect = first authorization; reconnect = the grant died, sign in the same mailbox again. */
+export type OAuthPurpose = 'connect' | 'reconnect';
+
+export interface AccountOAuthAuthorization {
+  /** The provider's authorization URL; open it in the system browser. */
+  authorization_url: string;
+  purpose: OAuthPurpose;
+  /** Seconds the authorization stays usable. */
+  expires_in: number;
+}
+
 /** authorization_code redeems a one-time code; refresh_token rotates a refresh token. */
 export type TokenGrantType = 'authorization_code' | 'refresh_token';
 
@@ -266,6 +289,126 @@ export interface TokenResponse {
   refresh_expires_in: number;
 }
 
+/** §8.5 send state. cancelled is reachable only before submitting; unknown_outcome (the provider may have delivered it) is never resubmitted, and becomes sent_reconciled only if its copy shows up in Sent; provider_draft is a scheduled send paused because its draft changed elsewhere (result_code draft_changed). */
+export type SendState = 'local_draft' | 'provider_draft' | 'scheduled' | 'pending_undo' | 'submitting' | 'accepted' | 'sent_reconciled' | 'retry_wait' | 'permanent' | 'unknown_outcome' | 'cancelled';
+
+/** A provider search. Terms are user content: used for the request only, never stored or logged (I-06). */
+export interface SearchRequest {
+  /** 1 to 50 accounts, each once. */
+  account_ids: string[];
+  folder_id?: string;
+  text?: string;
+  from?: string;
+  to?: string;
+  subject?: string;
+  after?: string;
+  before?: string;
+  has_attachment?: boolean;
+  unread?: boolean;
+  limit?: number;
+}
+
+/** One synced message the provider search found. Sender and subject are transient (I-06). */
+export interface SearchHit {
+  account_id: string;
+  message_id: string;
+  thread_id: string;
+  /** RFC 3339 UTC. */
+  received_at: string;
+  /** From display name, else address. */
+  sender: string;
+  subject: string;
+  seen: boolean;
+}
+
+export interface SearchResult {
+  hits: SearchHit[];
+  /** Every mailbox asked for was searched and nothing was cut. */
+  complete: boolean;
+}
+
+/** A plain-text draft. Transient: composed into the provider copy and never stored by the backend (I-06). Addresses are bare mailboxes (internationalized parts allowed); at most 100 recipients in all; subject plus body at most 1 MiB (UTF-8). */
+export interface DraftContent {
+  to: string[];
+  cc: string[];
+  subject: string;
+  body_text: string;
+}
+
+export interface CreateDraftRequest {
+  /** The client's draft ID (its local draft), kept across edits. */
+  draft_id: string;
+  account_id: string;
+  content: DraftContent;
+}
+
+export interface UpdateDraftRequest {
+  /** The revision the edit was made from. */
+  base_revision: number;
+  content: DraftContent;
+}
+
+/** The backend's reference to a provider draft (no content). */
+export interface Draft {
+  draft_id: string;
+  account_id: string;
+  revision: number;
+  /** A send that is live or may have been delivered holds the draft (read-only until cancelled). */
+  held: boolean;
+}
+
+export interface SendDraftRequest {
+  /** The draft revision the user saw when pressing Send. */
+  draft_revision: number;
+  /** Scheduled send time (RFC 3339); absent = send after the undo window. */
+  send_at?: string;
+}
+
+/** A short-lived stream grant. The token is opaque; it is a credential only for its own caller. */
+export interface StreamGrant {
+  /** Opaque grant (base64url). */
+  grant: string;
+  /** Path of the stream it opens, below the backend base URL, with the grant in its query. */
+  url: string;
+  /** RFC 3339 UTC; the stream refuses the grant from then on. */
+  expires_at: string;
+}
+
+/** A one-click unsubscribe the list endpoint accepted (it may take the list a while to apply it). */
+export interface UnsubscribeResult {
+  /** The list endpoint answered the one-click POST with a 2xx status. */
+  status: 'accepted';
+  /** Host of the list endpoint the POST went to (the one the client's confirm step named). */
+  host: string;
+}
+
+/** Sanitized HTML fragment (the client sanitizes again and renders it sandboxed) or plain text. */
+export type BodyKind = 'html' | 'text';
+
+/** An inline part (`cid:` target) of a body, by descriptor; its bytes stream through an attachment grant. */
+export interface InlinePart {
+  /** IMAP section number. */
+  part_id: string;
+  /** Content-ID without angle brackets. */
+  content_id: string;
+  /** Declared type (lower case); the attachment stream checks it against the bytes. */
+  content_type: string;
+  size: number;
+  /** Sanitized file name. */
+  filename?: string;
+}
+
+/** One message body, transient (never stored by the backend, I-06). */
+export interface MessageBodyContent {
+  kind: BodyKind;
+  content: string;
+  /** HTML too large or too deep, served in the simplified text mode. */
+  simplified: boolean;
+  /** Remote images left as inert placeholders. */
+  remote_images: number;
+  inline: InlinePart[];
+}
+
 /** HTTP status of every error code (blueprint §13.2 status map). */
 export const ERROR_STATUS: Readonly<Record<ErrorCode, number>> = {
   bad_request: 400,
@@ -279,6 +422,8 @@ export const ERROR_STATUS: Readonly<Record<ErrorCode, number>> = {
   internal: 500,
   provider_unavailable: 503,
   step_up_required: 401,
+  too_large: 413,
+  waiting_for_sync: 409,
 };
 
 /** Error code of a response that is not the typed JSON error (or not JSON at all). */
@@ -343,6 +488,75 @@ function query(params: ReadonlyArray<readonly [string, string | number | undefin
     .filter((p): p is readonly [string, string | number] => p[1] !== undefined)
     .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(String(v))}`);
   return parts.length ? `?${parts.join('&')}` : '';
+}
+
+/** A binary download: the bytes and the type and disposition the server declared. */
+export interface BinaryResponse {
+  bytes: Uint8Array;
+  /** `Content-Type` as served ('application/octet-stream' when absent). */
+  contentType: string;
+  /** `Content-Disposition` as served, if any. */
+  contentDisposition: string | undefined;
+}
+
+function authorize(options: ApiClientOptions, h: Headers, authenticated: boolean): void {
+  if (!authenticated) return;
+  const token = options.token?.();
+  if (token) h.set('Authorization', `Bearer ${token}`);
+}
+
+async function fail(res: Response, text: string): Promise<never> {
+  let body: unknown;
+  let json = true;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    json = false;
+  }
+  const retryAfter = res.headers.get(HEADERS.retryAfter);
+  const retryAfterSeconds = retryAfter !== null && /^\d+$/.test(retryAfter.trim()) ? Number(retryAfter.trim()) : undefined;
+  const err = json ? asErrorBody(body) : undefined;
+  if (!err) {
+    throw new ApiError({
+      status: res.status,
+      code: 'unexpected_response',
+      message: `Unexpected ${res.status} response`,
+      retryable: false,
+      requestId: res.headers.get(HEADERS.requestId) ?? undefined,
+      retryAfterSeconds,
+    });
+  }
+  throw new ApiError({
+    status: res.status,
+    code: ERROR_CODES.has(err.code) ? err.code : 'unexpected_response',
+    message: err.message,
+    retryable: err.retryable,
+    requestId: err.request_id,
+    retryAfterSeconds,
+  });
+}
+
+async function callBinary(
+  options: ApiClientOptions,
+  method: string,
+  path: string,
+  headers: Record<string, string>,
+  authenticated: boolean,
+  signal: AbortSignal | undefined,
+): Promise<BinaryResponse> {
+  const fetchFn = options.fetch ?? globalThis.fetch.bind(globalThis);
+  const h = new Headers(headers);
+  h.set('Accept', 'application/octet-stream, application/json');
+  authorize(options, h, authenticated);
+  const init: RequestInit = { method, headers: h };
+  if (signal) init.signal = signal;
+  const res = await fetchFn(options.baseUrl.replace(/\/+$/, '') + path, init);
+  if (!res.ok) return fail(res, await res.text());
+  return {
+    bytes: new Uint8Array(await res.arrayBuffer()),
+    contentType: res.headers.get('Content-Type') ?? 'application/octet-stream',
+    contentDisposition: res.headers.get('Content-Disposition') ?? undefined,
+  };
 }
 
 async function call<T>(
@@ -522,6 +736,206 @@ export interface GetOperationOptions {
   signal?: AbortSignal;
 }
 
+/** Options of cancelOperation. */
+export interface CancelOperationOptions {
+  /** Operation ID (UUID) returned by a mutation. */
+  operationId: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of createDraft. */
+export interface CreateDraftOptions {
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: CreateDraftRequest;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of getDraft. */
+export interface GetDraftOptions {
+  /** Draft ID (UUID, chosen by the client). A draft of an ungranted or foreign account is not_found. */
+  draftId: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of updateDraft. */
+export interface UpdateDraftOptions {
+  /** Draft ID (UUID, chosen by the client). A draft of an ungranted or foreign account is not_found. */
+  draftId: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: UpdateDraftRequest;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of sendDraft. */
+export interface SendDraftOptions {
+  /** Draft ID (UUID, chosen by the client). A draft of an ungranted or foreign account is not_found. */
+  draftId: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: SendDraftRequest;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of searchMail. */
+export interface SearchMailOptions {
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: SearchRequest;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of getStreamGrant. */
+export interface GetStreamGrantOptions {
+  /** Mailbox account ID (UUID). An ungranted or foreign account is not_found. */
+  accountId: string;
+  /** ToWhom message ID (UUID). A message of an ungranted or foreign account is not_found. */
+  messageId: string;
+  /** What the grant opens; `attachment` needs `part_id`, `body` must not have one. */
+  target: string;
+  /** Attachment part (section number) for `target=attachment`. */
+  partId?: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of getMessageBody. */
+export interface GetMessageBodyOptions {
+  /** Mailbox account ID (UUID). An ungranted or foreign account is not_found. */
+  accountId: string;
+  /** ToWhom message ID (UUID). A message of an ungranted or foreign account is not_found. */
+  messageId: string;
+  /** The opaque grant from getStreamGrant (short-lived; bound to the caller and this target). */
+  grant: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of getAttachment. */
+export interface GetAttachmentOptions {
+  /** Mailbox account ID (UUID). An ungranted or foreign account is not_found. */
+  accountId: string;
+  /** ToWhom message ID (UUID). A message of an ungranted or foreign account is not_found. */
+  messageId: string;
+  /** Attachment part, by IMAP section number (`2`, `2.1`, …; at most 64 characters). */
+  partId: string;
+  /** The opaque grant from getStreamGrant (short-lived; bound to the caller and this target). */
+  grant: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of getRemoteImage. */
+export interface GetRemoteImageOptions {
+  /** Mailbox account ID (UUID). An ungranted or foreign account is not_found. */
+  accountId: string;
+  /** ToWhom message ID (UUID). A message of an ungranted or foreign account is not_found. */
+  messageId: string;
+  /** Remote image placeholder index (`data-towhom-remote` in the sanitized body): decimal digits, below 100 (the reader loads at most 100 remote images of a message). */
+  imageIndex: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of unsubscribeMessage. */
+export interface UnsubscribeMessageOptions {
+  /** Mailbox account ID (UUID). An ungranted or foreign account is not_found. */
+  accountId: string;
+  /** ToWhom message ID (UUID). A message of an ungranted or foreign account is not_found. */
+  messageId: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of authorizeAccountOAuth. */
+export interface AuthorizeAccountOAuthOptions {
+  /** Mailbox account ID (UUID). An ungranted or foreign account is not_found. */
+  accountId: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: AccountOAuthAuthorizeRequest;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of accountOAuthCallback. */
+export interface AccountOAuthCallbackOptions {
+  /** Opaque login state: the client's own state on authorize (returned unchanged to its redirect URI), the backend's state on the identity-provider callback. */
+  state: string;
+  /** The identity provider's authorization code. */
+  code?: string;
+  /** RFC 9207 issuer of the authorization response (required when the provider advertises it). */
+  iss?: string;
+  /** The identity provider's error code when it refused the login. */
+  error?: string;
+  /** The provider's error description; only Microsoft AADSTS codes in it are read (P8.13). */
+  errorDescription?: string;
+}
+
 /** Options of authorizeSignIn. */
 export interface AuthorizeSignInOptions {
   /** Always `code` (authorization-code flow). */
@@ -564,6 +978,11 @@ export interface RequestTokenOptions {
   signal?: AbortSignal;
 }
 
+/** URL of Mail provider's OAuth redirect back to the backend. `GET /v1/accounts/oauth/callback` (opened in the browser, answers 302). */
+export function accountOAuthCallbackUrl(baseUrl: string, opts: AccountOAuthCallbackOptions): string {
+  return baseUrl.replace(/\/+$/, '') + `/v1/accounts/oauth/callback` + query([['state', opts.state], ['code', opts.code], ['iss', opts.iss], ['error', opts.error], ['error_description', opts.errorDescription]]);
+}
+
 /** URL of Start a product sign-in (opened in the system browser). `GET /v1/auth/authorize` (opened in the browser, answers 302). */
 export function authorizeSignInUrl(baseUrl: string, opts: AuthorizeSignInOptions): string {
   return baseUrl.replace(/\/+$/, '') + `/v1/auth/authorize` + query([['response_type', opts.responseType], ['redirect_uri', opts.redirectUri], ['code_challenge', opts.codeChallenge], ['code_challenge_method', opts.codeChallengeMethod], ['state', opts.state], ['device_id', opts.deviceId], ['platform', opts.platform]]);
@@ -594,6 +1013,30 @@ export interface ApiClient {
   createAction(options: CreateActionOptions): Promise<Operation>;
   /** Status of an asynchronous mutation. `GET /v1/operations/{operation_id}` · scope `operation:read`. */
   getOperation(options: GetOperationOptions): Promise<Operation>;
+  /** Cancel a send before it starts submitting (atomic claim). `POST /v1/operations/{operation_id}/cancel` · scope `mail:send`. */
+  cancelOperation(options: CancelOperationOptions): Promise<Operation>;
+  /** Save a new draft to the provider's Drafts. `POST /v1/drafts` · scope `mail:draft`. */
+  createDraft(options: CreateDraftOptions): Promise<Draft>;
+  /** A draft's reference, revision and whether a send holds it. `GET /v1/drafts/{draft_id}` · scope `mail:draft`. */
+  getDraft(options: GetDraftOptions): Promise<Draft>;
+  /** Replace a draft with an edit made from a known revision. `PATCH /v1/drafts/{draft_id}` · scope `mail:draft`. */
+  updateDraft(options: UpdateDraftOptions): Promise<Draft>;
+  /** Send a draft after the undo window, or schedule it (human action). `POST /v1/drafts/{draft_id}/send` · scope `mail:send`. */
+  sendDraft(options: SendDraftOptions): Promise<Operation>;
+  /** Provider-side search completing the client's local search. `POST /v1/search` · scope `mail:search`. */
+  searchMail(options: SearchMailOptions): Promise<SearchResult>;
+  /** Short-lived grant for one message body or attachment stream. `GET /v1/accounts/{account_id}/messages/{message_id}/stream-grant` · scope `mail:body`. */
+  getStreamGrant(options: GetStreamGrantOptions): Promise<StreamGrant>;
+  /** Stream one message body (sanitized HTML or plain text). `GET /v1/accounts/{account_id}/messages/{message_id}/body` · scope `mail:body`. */
+  getMessageBody(options: GetMessageBodyOptions): Promise<MessageBodyContent>;
+  /** Stream one attachment part as a download. `GET /v1/accounts/{account_id}/messages/{message_id}/attachments/{part_id}` · scope `mail:attachments`. */
+  getAttachment(options: GetAttachmentOptions): Promise<BinaryResponse>;
+  /** Load one remote image of a message through the backend image proxy (user action only). `GET /v1/accounts/{account_id}/messages/{message_id}/remote-images/{image_index}` · scope `mail:body`. */
+  getRemoteImage(options: GetRemoteImageOptions): Promise<BinaryResponse>;
+  /** RFC 8058 one-click unsubscribe from the list that sent a message. `POST /v1/accounts/{account_id}/messages/{message_id}/unsubscribe` · scope `mail:modify`. */
+  unsubscribeMessage(options: UnsubscribeMessageOptions): Promise<UnsubscribeResult>;
+  /** Start a mailbox OAuth connect or reconnect; returns the provider's authorization URL. `POST /v1/accounts/{account_id}/oauth/authorize` · scope `accounts:write`. */
+  authorizeAccountOAuth(options: AuthorizeAccountOAuthOptions): Promise<AccountOAuthAuthorization>;
   /** Token endpoint (code redemption, refresh rotation). `POST /v1/auth/token` · scope `public`. */
   requestToken(options: RequestTokenOptions): Promise<TokenResponse>;
 }
@@ -664,6 +1107,97 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       };
       if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
       return call<Operation>(options, 'GET', `/v1/operations/${encodeURIComponent(opts.operationId)}`, headers, true, opts.signal, undefined);
+    },
+    cancelOperation(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<Operation>(options, 'POST', `/v1/operations/${encodeURIComponent(opts.operationId)}/cancel`, headers, true, opts.signal, undefined);
+    },
+    createDraft(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<Draft>(options, 'POST', `/v1/drafts`, headers, true, opts.signal, opts.body);
+    },
+    getDraft(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<Draft>(options, 'GET', `/v1/drafts/${encodeURIComponent(opts.draftId)}`, headers, true, opts.signal, undefined);
+    },
+    updateDraft(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<Draft>(options, 'PATCH', `/v1/drafts/${encodeURIComponent(opts.draftId)}`, headers, true, opts.signal, opts.body);
+    },
+    sendDraft(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<Operation>(options, 'POST', `/v1/drafts/${encodeURIComponent(opts.draftId)}/send`, headers, true, opts.signal, opts.body);
+    },
+    searchMail(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<SearchResult>(options, 'POST', `/v1/search`, headers, true, opts.signal, opts.body);
+    },
+    getStreamGrant(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<StreamGrant>(options, 'GET', `/v1/accounts/${encodeURIComponent(opts.accountId)}/messages/${encodeURIComponent(opts.messageId)}/stream-grant` + query([['target', opts.target], ['part_id', opts.partId]]), headers, true, opts.signal, undefined);
+    },
+    getMessageBody(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<MessageBodyContent>(options, 'GET', `/v1/accounts/${encodeURIComponent(opts.accountId)}/messages/${encodeURIComponent(opts.messageId)}/body` + query([['grant', opts.grant]]), headers, true, opts.signal, undefined);
+    },
+    getAttachment(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return callBinary(options, 'GET', `/v1/accounts/${encodeURIComponent(opts.accountId)}/messages/${encodeURIComponent(opts.messageId)}/attachments/${encodeURIComponent(opts.partId)}` + query([['grant', opts.grant]]), headers, true, opts.signal);
+    },
+    getRemoteImage(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return callBinary(options, 'GET', `/v1/accounts/${encodeURIComponent(opts.accountId)}/messages/${encodeURIComponent(opts.messageId)}/remote-images/${encodeURIComponent(opts.imageIndex)}`, headers, true, opts.signal);
+    },
+    unsubscribeMessage(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<UnsubscribeResult>(options, 'POST', `/v1/accounts/${encodeURIComponent(opts.accountId)}/messages/${encodeURIComponent(opts.messageId)}/unsubscribe`, headers, true, opts.signal, undefined);
+    },
+    authorizeAccountOAuth(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<AccountOAuthAuthorization>(options, 'POST', `/v1/accounts/${encodeURIComponent(opts.accountId)}/oauth/authorize`, headers, true, opts.signal, opts.body);
     },
     requestToken(opts) {
       const headers: Record<string, string> = {

@@ -654,9 +654,13 @@ fn send_state_machine_never_resends_after_unknown_outcome() {
     ] {
         s = s.transition(next).unwrap();
     }
-    assert!(UnknownOutcome.is_terminal());
-    assert!(
-        !UnknownOutcome.can_transition(Submitting),
+    // P8 review r2: an ambiguous submission is never resent; its only exit is the reconciliation against Sent.
+    assert_eq!(
+        SEND_STATES
+            .iter()
+            .filter(|&&n| UnknownOutcome.can_transition(n))
+            .collect::<Vec<_>>(),
+        vec![&SentReconciled],
         "ambiguous submission is never resent"
     );
     assert!(
@@ -678,7 +682,8 @@ fn send_state_machine_never_resends_after_unknown_outcome() {
                 if n == Cancelled {
                     assert_ne!(s, Submitting);
                 }
-                assert!(s != UnknownOutcome && s != SentReconciled);
+                assert!(s != SentReconciled);
+                assert!(s != UnknownOutcome || n == SentReconciled);
                 s = n;
             }
         }

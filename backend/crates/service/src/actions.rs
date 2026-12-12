@@ -17,9 +17,13 @@
 //!   per-action approval, I-08) arrive with the agent API (P14).
 //! * **Never** touches classification, virtual boxes or snooze (I-07): those are not provider actions.
 //!
-//! `GET /v1/operations/{id}` reads an operation of an account the caller can read (else `404`).
+//! `GET /v1/operations/{id}` reads an operation of an account the caller can read (else `404`). A send (P8.16,
+//! [`crate::drafts`]) also shows its §8.5 [`SendInfo`]: `reconciled` (provider confirmed) only once seen in
+//! Sent, `unknown_outcome` when the provider may have delivered it, `failed` when cancelled or refused.
 
+use domain::command::SendState;
 use domain::id::{FolderId, MailboxAccountId, MessageId, OperationId};
+use provider_sync::send::parse_send_state;
 use sha2::{Digest, Sha256};
 use sqlx::Row;
 use storage::jobs::{self, Lane, NewJob};
@@ -132,10 +136,23 @@ pub enum OperationStatus {
     Reconciled,
     /// Failed.
     Failed,
+    /// A send whose submission may or may not have been delivered (never resubmitted; reconciled against Sent).
+    UnknownOutcome,
+}
+
+/// The send part of an operation (P8.16).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SendInfo {
+    /// §8.5 state.
+    pub state: SendState,
+    /// A scheduled send's chosen time (Unix ms).
+    pub send_at_ms: Option<i64>,
+    /// Machine code of the last failure, pause or cancel reason.
+    pub result_code: Option<String>,
 }
 
 /// An operation as returned to the caller.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Operation {
     /// The operation.
     pub id: OperationId,
@@ -145,6 +162,73 @@ pub struct Operation {
     pub provider_confirmed: bool,
     /// Row revision.
     pub revision: i64,
+    /// The send state, for a send.
+    pub send: Option<SendInfo>,
+}
+
+fn send_operation(
+    id: &str,
+    send_state: &str,
+    revision: i64,
+    send_at_ms: Option<i64>,
+    result_code: Option<String>,
+) -> Result<Operation, ServiceError> {
+    let state =
+        parse_send_state(send_state).ok_or(ServiceError::Internal("unreadable_send_state"))?;
+    let status = match state {
+        SendState::SentReconciled => OperationStatus::Reconciled,
+        SendState::UnknownOutcome => OperationStatus::UnknownOutcome,
+        SendState::Permanent | SendState::Cancelled => OperationStatus::Failed,
+        _ => OperationStatus::Accepted,
+    };
+    Ok(Operation {
+        id: id
+            .parse()
+            .map_err(|_| ServiceError::Internal("unreadable_id"))?,
+        status,
+        provider_confirmed: status == OperationStatus::Reconciled,
+        revision,
+        send: Some(SendInfo {
+            state,
+            send_at_ms,
+            result_code,
+        }),
+    })
+}
+
+/// Reads operation `id` (RLS-scoped `conn`): its account and the caller's view of it.
+pub(crate) async fn load_operation(
+    conn: &mut sqlx::PgConnection,
+    id: OperationId,
+) -> Result<Option<(MailboxAccountId, Operation)>, ServiceError> {
+    let Some(row) = sqlx::query(
+        "SELECT id::text, mailbox_account_id::text, state, revision, action, send_state,
+                (extract(epoch FROM scheduled_for) * 1000)::int8, result_code
+           FROM operation_dedupe WHERE id = $1::uuid",
+    )
+    .bind(id.to_string())
+    .fetch_optional(&mut *conn)
+    .await?
+    else {
+        return Ok(None);
+    };
+    let account: MailboxAccountId = row
+        .get::<&str, _>(1)
+        .parse()
+        .map_err(|_| ServiceError::Internal("unreadable_id"))?;
+    let op = if row.get::<Option<&str>, _>(4) == Some("send") {
+        send_operation(
+            row.get(0),
+            row.get::<Option<&str>, _>(5)
+                .ok_or(ServiceError::Internal("unreadable_send_state"))?,
+            row.get(3),
+            row.get(6),
+            row.get(7),
+        )?
+    } else {
+        operation(row.get(0), row.get(2), row.get(3))?
+    };
+    Ok(Some((account, op)))
 }
 
 fn operation(id: &str, state: &str, revision: i64) -> Result<Operation, ServiceError> {
@@ -161,6 +245,7 @@ fn operation(id: &str, state: &str, revision: i64) -> Result<Operation, ServiceE
         status,
         provider_confirmed: status == OperationStatus::Reconciled,
         revision,
+        send: None,
     })
 }
 
@@ -290,6 +375,7 @@ impl Service {
             status: OperationStatus::Accepted,
             provider_confirmed: false,
             revision: 1,
+            send: None,
         })
     }
 
@@ -300,20 +386,12 @@ impl Service {
         id: OperationId,
     ) -> Result<Operation, ServiceError> {
         let mut auth = self.begin(caller, Permission::MailboxRead).await?;
-        let row = sqlx::query(
-            "SELECT id::text, mailbox_account_id::text, state, revision FROM operation_dedupe WHERE id = $1::uuid",
-        )
-        .bind(id.to_string())
-        .fetch_optional(&mut *auth.tx)
-        .await?
-        .ok_or(ServiceError::NotFound)?;
-        let account: MailboxAccountId = row
-            .get::<&str, _>(1)
-            .parse()
-            .map_err(|_| ServiceError::Internal("unreadable_id"))?;
+        let (account, op) = load_operation(&mut auth.tx, id)
+            .await?
+            .ok_or(ServiceError::NotFound)?;
         require_read(&mut auth, account).await?;
         self.charge(&auth, Some(account))?;
-        operation(row.get(0), row.get(2), row.get(3))
+        Ok(op)
     }
 }
 

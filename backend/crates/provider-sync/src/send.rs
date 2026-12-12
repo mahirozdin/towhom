@@ -16,8 +16,8 @@
 //! * **Submission** ([`SendEngine::submit_one`], [`SendEngine::submit_due`]): an atomic claim moves a due
 //!   `pending_undo` / `retry_wait` send to `submitting` (cancel is impossible from then on), then the adapter
 //!   submits the draft under the operation key. A definite accept is `accepted`; a lost final reply after
-//!   `DATA` (`ambiguous_submission`) is `unknown_outcome` — terminal, reconciled against Sent, **never
-//!   resubmitted**; a failure before `DATA` that may heal is `retry_wait` with backoff (bounded attempts); the
+//!   `DATA` (`ambiguous_submission`) is `unknown_outcome` — reconciled against Sent (its only exit is
+//!   `sent_reconciled`, once its copy shows up there), **never resubmitted**; a failure before `DATA` that may heal is `retry_wait` with backoff (bounded attempts); the
 //!   rest is `permanent`.
 //! * **Cancel** ([`SendEngine::cancel`]) is the same atomic claim towards `cancelled`, so a cancel and a
 //!   submission of one send never both win.
@@ -217,6 +217,8 @@ pub enum SendStoreError {
     NotFound,
     /// The store could not be reached; nothing is known to have changed.
     Unavailable,
+    /// The store writes behind an account lease that is no longer held (expired or taken over): nothing changed.
+    Fenced,
 }
 
 /// The persistence port of the send engine. Every method is scoped to the account (and its organization,
@@ -312,6 +314,8 @@ pub enum SendError {
     Provider(ProviderError),
     /// The store could not be reached.
     Unavailable,
+    /// The account lease the store writes behind is no longer held: nothing changed, nothing may reach the provider.
+    Fenced,
 }
 
 impl From<SendStoreError> for SendError {
@@ -321,6 +325,7 @@ impl From<SendStoreError> for SendError {
             SendStoreError::Busy => Self::DraftBusy,
             SendStoreError::NotFound => Self::NotFound,
             SendStoreError::Unavailable => Self::Unavailable,
+            SendStoreError::Fenced => Self::Fenced,
         }
     }
 }
@@ -335,6 +340,7 @@ impl fmt::Display for SendError {
             Self::WaitingForSync => f.write_str("draft not at the provider yet"),
             Self::Provider(e) => write!(f, "provider: {e}"),
             Self::Unavailable => f.write_str("send store unavailable"),
+            Self::Fenced => f.write_str("account lease lost"),
         }
     }
 }
@@ -737,13 +743,16 @@ impl<'a, A: ProviderAdapter + Sync, S: SendStore + Sync> SendEngine<'a, A, S> {
         Ok(n)
     }
 
-    /// The accepted send was found in Sent.
+    /// The accepted (or `unknown_outcome`: delivered after all) send was found in Sent.
     pub async fn reconcile_sent(
         &self,
         account: &AccountRef,
         operation: OperationId,
     ) -> Result<SendRecord, SendError> {
-        let change = SendChange::new(&[SendState::Accepted], SendState::SentReconciled);
+        let change = SendChange::new(
+            &[SendState::Accepted, SendState::UnknownOutcome],
+            SendState::SentReconciled,
+        );
         if let Some(r) = self.store.transition(account, operation, &change).await? {
             return Ok(r);
         }

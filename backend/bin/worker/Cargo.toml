@@ -8,9 +8,27 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[lib]
+name = "worker"
+path = "src/lib.rs"
+
 [[bin]]
 name = "towhom-worker"
 path = "src/main.rs"
+
+[dependencies]
+# Composition root (P8.14): runs the provider-sync pieces per claimed account lease; holds no handler of its own.
+connection-manager = { path = "../../crates/connection-manager" }
+domain = { path = "../../crates/domain" }
+provider-core = { path = "../../crates/provider-core" }
+provider-sync = { path = "../../crates/provider-sync" }
+storage = { path = "../../crates/storage" }
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "postgres"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+zeroize = "1.9.2"
+
+[dev-dependencies]
+storage = { path = "../../crates/storage", features = ["harness"] }
 
 [lints]
 workspace = true

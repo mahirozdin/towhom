@@ -205,6 +205,20 @@ impl PgSyncStore {
         }
     }
 
+    /// The own `Message-ID` of a raw header block (a transient `FetchFields::Headers` fetch; nothing is kept), without
+    /// angle brackets, and its keyed hash (this store's keys, purpose `message-id`, current key version). The id is
+    /// transient input for a provider lookup only; only the hash may be stored (I-06). `None` without a usable one.
+    pub fn own_message_id(
+        &self,
+        header_block: &[u8],
+    ) -> Option<(String, storage::field::KeyedHash)> {
+        let parsed = mime::parse(header_block, &mime::Limits::default()).ok()?;
+        let headers = crate::threading::thread_headers(&parsed.headers);
+        let id = headers.message_id.clone()?;
+        let hash = ThreadKeys::derive(&self.keys, &headers).own?;
+        Some((id, hash))
+    }
+
     /// Replaces the clock (Unix ms) used for the lease fence and `last_ok_at` (tests).
     pub fn with_clock(mut self, clock: impl Fn() -> i64 + Send + Sync + 'static) -> Self {
         self.clock = Arc::new(clock);
@@ -694,6 +708,7 @@ impl PgSyncStore {
         .execute(&mut *conn)
         .await
         .map_err(unavailable)?;
+        // A kept location takes the message's current flags (a read/flag change without a move, P8.18).
         let bits = flag_bits(meta.flags);
         for folder in folders {
             let uid = match &meta.key {
@@ -704,7 +719,8 @@ impl PgSyncStore {
                 "INSERT INTO message_locations (id, organization_id, mailbox_account_id, message_id, folder_id,
                                                 provider_uid, flags)
                  VALUES (uuidv7(), $1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, $6)
-                 ON CONFLICT (folder_id, message_id) DO NOTHING",
+                 ON CONFLICT (folder_id, message_id) DO UPDATE SET flags = EXCLUDED.flags
+                  WHERE message_locations.flags IS DISTINCT FROM EXCLUDED.flags",
             )
             .bind(self.lease.organization.to_string())
             .bind(self.lease.account.to_string())

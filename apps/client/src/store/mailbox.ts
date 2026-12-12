@@ -35,7 +35,7 @@ export interface MessageHeader {
   value: string;
 }
 
-/** Fetches one message body through the backend (I-03). Production: the scoped body stream of P8.08. */
+/** Fetches one message body through the backend (I-03). Production: `createBodySource` (src/sync/streams.ts, P8.15). */
 export type BodySource = (accountId: string, messageId: string, signal?: AbortSignal) => Promise<MessageBody>;
 
 export class BodyUnavailableError extends Error {
@@ -45,7 +45,7 @@ export class BodyUnavailableError extends Error {
   }
 }
 
-/** Body source used until the backend serves message bodies (TODO P8.08): every uncached open reports unavailable. */
+/** Body source without a backend session: every uncached open reports unavailable. */
 export const unavailableBodySource: BodySource = () => Promise.reject(new BodyUnavailableError());
 
 export interface PagerState {

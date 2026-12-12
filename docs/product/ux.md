@@ -88,7 +88,7 @@ address always shows next to the display name; a display name showing another ad
 shows whenever replies would not go to the sender. **Quoted history** (`src/reader/quotes.ts`, same markers as the
 server segmentation) is collapsed behind "Show quoted text" and opens in its own sandboxed frame. **Headers** show as
 bounded text and the **source** escaped in the sandboxed frame; both report when this copy has none (the local cache
-keeps body text only). Body, headers and source arrive with the backend body stream (TODO P8.15); the message's
+keeps body text only). The body arrives with the backend body stream (P8.15); headers and source are not served by it yet; the message's
 attachments are listed from its metadata as in UX-11 (P11.08), inline parts excluded.
 
 **Mail actions in code (P11.06):** the workspace action bar acts on the open message or a selection: Archive, Delete
@@ -112,8 +112,8 @@ for free text) the server-side provider search is asked; what it adds is listed 
 "From the server", never twice; the line then says how many it added and whether the search is complete, or that the
 server search is unavailable / failed and the results are this device's only. Filters on metadata alone (dates, unread,
 attachment) never need the server. A search with no term and no narrowing filter, an end date before the start date
-or an invalid date is explained and not run. The backend endpoint is not built yet (TODO P8.21): until then the line
-says server search is not available.
+or an invalid date is explained and not run. The backend endpoint is `POST /v1/search` (P8.21); a backend without a
+configured search answers `provider_unavailable` and the line says server search is not available.
 
 **Attachments and contacts in code (P11.08, UX-11):** `AttachmentExplorer.tsx`, `ContactsExplorer.tsx` and the
 reader's attachment list (`Attachments.tsx`) ([client](../architecture/client.md#client-rules)). The **attachment
@@ -133,8 +133,8 @@ download and the app never opens any file. **Contacts** lists everyone who sent 
 entry per address, case-insensitive; the last display name seen), most recent contact first with the message count,
 searchable by words of the name or address; a contact shows their messages newest first with the role they had (from
 them / to them / Cc / Bcc; "Show older" pages back) and the files they sent. Everything is read from the local
-store; the attachment bytes come with the backend stream (TODO P8.15): until then preview and save say the file is not
-available from the server. Search matches whole words, not prefixes. Not mounted in the app shell yet (P6.11).
+store; the attachment bytes come with the backend stream (P8.15); a refused stream makes preview and save say the file is
+not available from the server. Search matches whole words, not prefixes. Not mounted in the app shell yet (P6.11).
 
 **Connection and sync health in code (P11.09, UX-13):** `SyncHealth.tsx` over the model in `syncHealth.ts`
 ([client](../architecture/client.md#local-storage-and-offline)), shown over the mail list when the workspace gets
@@ -162,13 +162,25 @@ is offered only for exactly one `List-Unsubscribe` with a safe HTTPS URI, exactl
 `List-Unsubscribe-Post: List-Unsubscribe=One-Click` and a DKIM signature covering both; never for mail in a junk
 folder, flagged `phishing_suspected` or with a spoofed display name (a notice says why), and never before the
 account's folders are known. A confirm step names the target host; the backend makes the POST from the message ID
-alone. No mailto unsubscribe (it would send mail, I-08). The proxy and unsubscribe endpoints are TODO P8.20; until
-then both report "not available yet". P8.20 scope: contract + backend; the proxy fetches by message + placeholder index
+alone. No mailto unsubscribe (it would send mail, I-08). P8.20 scope: contract + backend; the proxy fetches by message + placeholder index
 from the server pass's `remote_images` list (never a client URL) through the P7.04 egress guard, forwards no cookies,
 referrer, client IP or user agent, enforces size/time/type limits with sniffing and keeps no cache (I-06); the
 unsubscribe POST (`List-Unsubscribe=One-Click`) re-reads and re-checks the headers from the provider (DKIM through the
 provider's trusted `Authentication-Results`, never for junk/phishing-flagged mail), goes through the egress guard and
 is rate-limited and audited; SSRF and cross-tenant negative tests.
+
+**Image proxy and unsubscribe endpoints (P8.20):** `GET /v1/accounts/{id}/messages/{mid}/remote-images/{n}` and
+`POST …/messages/{mid}/unsubscribe` (`backend/crates/service/src/remote.rs`; outbound
+`service/src/remote_http.rs`, every hop through the egress guard; client sources `apps/client/src/sync/remoteContent.ts`).
+Images: http(s), at most 3 redirects, 1 MiB, 10 s, fixed `User-Agent: ToWhom`, served only as sniffed PNG/GIF/JPEG/WebP
+with `nosniff`, sandbox CSP, `Cross-Origin-Resource-Policy: same-origin`; unknown index, refused target or non-image
+→ 404, over the limit → 413, remote failure → 503. Unsubscribe needs a `manage` grant; the POST is HTTPS only, follows
+no redirect, is limited to 30 per user and 30 per account per hour (engineering defaults) and audited as
+`mail.unsubscribe` (succeeded/denied/failed). The "trusted `Authentication-Results`" is the topmost one, and only when
+its authserv-id is in the deployment's `trusted_authserv_ids` list; with an empty list nothing qualifies (fail closed),
+and a message that does not qualify is 409 `conflict` (the client shows "not available"). The production wiring of
+the account adapters and the authserv-id list per provider follows with TODO P8.22; until then the endpoints answer
+503.
 
 Invariants behind specific rows: UX-10 never mutates the provider (I-07, [ADR-0019](../adr/0019-virtual-boxes-never-mutate-provider.md)); UX-11 keeps no attachment copies on the server (I-06); UX-16 is the human approval point of the draft-only MVP (I-08, [automation](../architecture/automation.md)). Box semantics behind UX-01, UX-02, UX-07, UX-08: [smart boxes](smart-boxes.md).
 

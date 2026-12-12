@@ -21,6 +21,7 @@ trait ProviderAdapter {
     async fn search(&self, account: AccountRef, query: ProviderQuery) -> Result<SearchPage>;
     async fn apply(&self, command: ProviderCommand) -> Result<CommandOutcome>;
     async fn submit(&self, draft: ProviderDraftRef, key: OperationId) -> Result<SubmissionOutcome>;
+    async fn find_by_message_id(&self, account: AccountRef, folder: FolderId, message_id: &str) -> Result<Vec<ProviderKey>>;
 }
 ```
 
@@ -29,7 +30,10 @@ Code (P5.12): [`backend/crates/provider-core/src/lib.rs`](../../backend/crates/p
 `AccountRef` (organization + account): another organization's account, an unknown account or a key of another account is
 `not_found`. Bootstrap's last page carries a delta cursor taken before its first page, so mail arriving meanwhile is replayed;
 commands are desired state (`applied: false` on replay) and an IMAP move returns the new key; `submit` is deduplicated by
-operation key (same key, other draft → `conflict`). Payloads and search text are redacted in `Debug` (I-06).
+operation key (same key, other draft → `conflict`). `find_by_message_id` (P8 review r3) reads the provider, never synced
+state: the keys a folder holds now whose own `Message-ID` equals the given one (all of them; IMAP via the read-only
+`ImapSession::find_by_message_id` below, JMAP via `Email/query` `inMailbox` + `header`). The worker's pre-submission Sent
+check uses it ([sync](sync.md#sync-worker-wiring-p814)). Payloads and search text are redacted in `Debug` (I-06).
 
 **Fake provider** ([`fake.rs`](../../backend/crates/provider-core/src/fake.rs), blueprint §15.2): deterministic in-memory
 adapter (no clock, randomness or I/O) for tests and development without real mail. Mail arrives via `deliver`/`vanish`; bootstrap pages run newest arrival first (the §8.2 order every adapter follows, P8.06);
@@ -156,8 +160,11 @@ once however many callers send it), stores rotated refresh tokens, and sets `pro
 (`refreshing` → `ok` / `failed` / `revoked`; `revoked` = reconnect). The IMAP and SMTP adapters log in with
 `AUTHENTICATE XOAUTH2` / `AUTH XOAUTH2` (initial response when offered, RFC 7628 error challenge answered empty):
 `imap_token_rejected` / `smtp_token_rejected` → refresh once; `imap_disabled` ("authenticated but not connected") and
-`smtp_auth_disabled` (`5.7.139`) → an admin must enable the protocol. The REST authorize/callback endpoints are TODO
-P8.13; live Microsoft sign-in waits for M05/M06 (P8.12).
+`smtp_auth_disabled` (`5.7.139`) → an admin must enable the protocol. The REST endpoints (P8.13,
+[`service::mailbox_oauth`](../../backend/crates/service/src/mailbox_oauth.rs); [REST](../api/rest.md#connect-and-disconnect))
+start a connect, or a reconnect when the vault's `refresh_status` is `revoked`, and take the provider's callback
+(token endpoint with client authentication and JWKS over HTTPS; the signed-in mailbox must be the account's) into the
+vault; live Microsoft sign-in waits for M05/M06 (P8.12).
 
 <sub>Blueprint §7.3</sub>
 

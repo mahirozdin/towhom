@@ -36,8 +36,9 @@ self-hosted CI — see [ADR-0018](../adr/0018-ci-self-hosted-manual-local-merge-
 
 One guard, `backend/crates/egress` (P7.04), sits in front of every connection whose target came from a user, a
 mail or a discovered document: custom IMAP/SMTP hosts, JMAP session and discovered URLs, webhook endpoints,
-BYOK/custom model URLs and the image proxy. Callers wire it as they are built (P7 adapters, webhooks, AI gateway,
-image proxy); none of them opens a socket by name.
+BYOK/custom model URLs and the image proxy. Callers wire it as they are built (P7 adapters, webhooks, AI gateway;
+the image proxy and the one-click unsubscribe POST since P8.20, `service::remote_http`); none of them opens a socket
+by name.
 
 - **Deny rules.** Only global unicast is reachable. Private (RFC 1918, ULA, site-local), loopback, link-local,
   CGNAT, documentation, benchmarking and reserved ranges are denied; IPv4-mapped and NAT64 (`64:ff9b::/96`)

@@ -15,6 +15,15 @@
 //!   `401 step_up_required` (typed, the session stays valid) for a stale authentication, 403 to a read-only
 //!   grantee, 200 with the cascade counts to a manager, then 404.
 //!
+//! * P8.15: the stream grant, body and attachment endpoints are served to a granted member and answer 404 to every
+//!   denied principal and account like the other mailbox endpoints (details in `tests/streams.rs`).
+//!
+//! * P8.21: `POST /v1/search` is served to a granted member and answers 404 to every denied principal and account
+//!   like the other mailbox endpoints (details in `tests/search.rs`).
+//!
+//! * P8.16: the draft, send and cancel endpoints are served to the owner and answer 404 to every denied principal
+//!   and account like the other mailbox endpoints (details in `tests/drafts.rs`).
+//!
 //! Needs PostgreSQL: `TOWHOM_TEST_DATABASE_URL`, else a throwaway `postgres:18.6` container through Docker.
 
 use std::time::Duration;
@@ -132,6 +141,72 @@ fn connect_body(email: &str) -> wire::ConnectAccountRequest {
     }
 }
 
+/// Stream grants of the owner of A for `MSG_A[0]` of `ACCT_A` (P8.15): the body and attachment part 2; and a send
+/// of `ACCT_A` for the cancel case (P8.16).
+struct Grants {
+    body: String,
+    part: String,
+    send_op: String,
+}
+
+/// P8.16 drafts of ACCT_A: created by the allowed createDraft call, edited by updateDraft, sent by sendDraft, and
+/// one whose send is cancelled by cancelOperation.
+const NEW_DRAFT: &str = "01900000-0000-7000-8000-0000000dd001";
+const EDIT_DRAFT: &str = "01900000-0000-7000-8000-0000000dd002";
+const SEND_DRAFT: &str = "01900000-0000-7000-8000-0000000dd003";
+const CANCEL_DRAFT: &str = "01900000-0000-7000-8000-0000000dd004";
+
+fn draft_content() -> wire::DraftContent {
+    wire::DraftContent {
+        to: vec!["b@example.test".to_owned()],
+        cc: Vec::new(),
+        subject: "s".to_owned(),
+        body_text: "b".to_owned(),
+    }
+}
+
+fn create_draft_body(account: &str, draft: &str) -> wire::CreateDraftRequest {
+    wire::CreateDraftRequest {
+        draft_id: draft.to_owned(),
+        account_id: account.to_owned(),
+        content: draft_content(),
+    }
+}
+
+/// A two-part message (text + PDF attachment) the fake provider serves as `MSG_A[0]`.
+fn stream_message() -> Vec<u8> {
+    b"Authentication-Results: mx.provider.test; dkim=pass header.d=news.example\r\n\
+DKIM-Signature: v=1; d=news.example; h=from:list-unsubscribe:list-unsubscribe-post; b=x\r\n\
+List-Unsubscribe: <https://news.example/u>\r\nList-Unsubscribe-Post: List-Unsubscribe=One-Click\r\n\
+From: a@example.test\r\nTo: b@example.test\r\nSubject: s\r\nMIME-Version: 1.0\r\n\
+Content-Type: multipart/mixed; boundary=\"b\"\r\n\r\n--b\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n\
+Hello\r\n--b\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename=\"a.pdf\"\r\n\
+Content-Transfer-Encoding: base64\r\n\r\nJVBERi0xLjQK\r\n\
+--b\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p>Hello</p><img src=\"https://cdn.example/a.png\">\r\n--b--\r\n"
+        .to_vec()
+}
+
+/// P8.20: an outbound port that answers every image with a PNG and accepts every one-click POST.
+struct StubRemote;
+
+impl service::remote::RemoteFetch for StubRemote {
+    fn fetch_image<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a service::remote::RemoteLimits,
+    ) -> service::remote::FetchFuture<'a, Vec<u8>> {
+        Box::pin(async { Ok(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR".to_vec()) })
+    }
+
+    fn one_click<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a service::remote::RemoteLimits,
+    ) -> service::remote::FetchFuture<'a, ()> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
 /// A request for operation `op_id` in organization `org` on account `account`, or `None` for an operation this
 /// test does not know (which fails the test: every contract operation needs a case).
 fn request_for(
@@ -141,6 +216,7 @@ fn request_for(
     cursor: &str,
     op: &str,
     key: &str,
+    grants: &Grants,
 ) -> Option<wire::Request> {
     Some(match op_id {
         "getHealth" => wire::get_health_request(None),
@@ -152,6 +228,62 @@ fn request_for(
             wire::create_action_request(key, None, org, &action(account, &[MSG_A[0]], true))
         }
         "getOperation" => wire::get_operation_request(op, None, org),
+        "cancelOperation" => wire::cancel_operation_request(&grants.send_op, key, None, org),
+        "createDraft" => {
+            wire::create_draft_request(key, None, org, &create_draft_body(account, NEW_DRAFT))
+        }
+        "getDraft" => wire::get_draft_request(EDIT_DRAFT, None, org),
+        "updateDraft" => wire::update_draft_request(
+            EDIT_DRAFT,
+            key,
+            None,
+            org,
+            &wire::UpdateDraftRequest {
+                base_revision: 1,
+                content: draft_content(),
+            },
+        ),
+        "sendDraft" => wire::send_draft_request(
+            SEND_DRAFT,
+            key,
+            None,
+            org,
+            &wire::SendDraftRequest {
+                draft_revision: 1,
+                send_at: None,
+            },
+        ),
+        "searchMail" => wire::search_mail_request(
+            key,
+            None,
+            org,
+            &wire::SearchRequest {
+                account_ids: vec![account.to_owned()],
+                folder_id: None,
+                text: Some("hello".to_owned()),
+                from: None,
+                to: None,
+                subject: None,
+                after: None,
+                before: None,
+                has_attachment: None,
+                unread: None,
+                limit: None,
+            },
+        ),
+        "getStreamGrant" => {
+            wire::get_stream_grant_request(account, MSG_A[0], "body", None, None, org)
+        }
+        "getMessageBody" => {
+            wire::get_message_body_request(account, MSG_A[0], &grants.body, None, org)
+        }
+        "getAttachment" => {
+            wire::get_attachment_request(account, MSG_A[0], "2", &grants.part, None, org)
+        }
+        "getRemoteImage" => wire::get_remote_image_request(account, MSG_A[0], "0", None, org),
+        "unsubscribeMessage" => {
+            wire::unsubscribe_message_request(account, MSG_A[0], key, None, org)
+        }
         "connectAccount" => wire::connect_account_request(
             key,
             None,
@@ -164,6 +296,25 @@ fn request_for(
             key,
             None,
             org,
+        ),
+        // P8.13: this fixture has no mail OAuth provider (tests/mailbox_oauth.rs has one): the owner gets 503.
+        "authorizeAccountOAuth" => wire::authorize_account_o_auth_request(
+            account,
+            key,
+            None,
+            org,
+            &wire::AccountOAuthAuthorizeRequest {
+                redirect_uri: "https://app.towhom.test/accounts/oauth".to_owned(),
+                state: "client-state".to_owned(),
+            },
+        ),
+        "accountOAuthCallback" => wire::account_o_auth_callback_request(
+            "provider-state",
+            Some("c"),
+            None,
+            None,
+            None,
+            None,
         ),
         // P6.11: sign-in is public; this fixture has no identity provider (tests/sign_in.rs has one).
         "authorizeSignIn" => wire::authorize_sign_in_request(
@@ -197,8 +348,74 @@ fn request_for(
 #[tokio::test(flavor = "multi_thread")]
 async fn every_operation_is_served_and_cross_tenant_safe() {
     let f = ApiFixture::start().await.expect("fixture");
-    let app = router(f.service.clone(), InstanceConfig::default());
+    let mail = FakeMail::new();
+    mail.deliver(ORG_A, ACCT_A, "M0", stream_message());
+    f.store_email(ORG_A, ACCT_A, "a@example.test").await;
+    let service = f
+        .service
+        .clone()
+        .with_streams(mail.streams(Default::default()))
+        .with_drafts(mail.drafts(f.app_pool().clone()))
+        .with_remote(service::remote::RemoteConfig::new(
+            Box::new(StubRemote),
+            service::remote::RemoteLimits::default(),
+            vec!["mx.provider.test".to_owned()],
+        ))
+        .with_search(mail.search(Default::default()));
+    let app = router(service, InstanceConfig::default());
     let owner = token(U_OWNER_A);
+
+    // The owner's stream grants for the stream endpoints.
+    let mut grants = Grants {
+        body: String::new(),
+        part: String::new(),
+        send_op: String::new(),
+    };
+    // Drafts for the draft endpoints and a send to cancel (P8.16).
+    for d in [EDIT_DRAFT, SEND_DRAFT, CANCEL_DRAFT] {
+        let r = send(
+            &app,
+            wire::create_draft_request("seed", None, Some(ORG_A), &create_draft_body(ACCT_A, d)),
+            Some(&owner),
+        )
+        .await;
+        assert_eq!(r.status, 201, "{}", String::from_utf8_lossy(&r.body));
+    }
+    let r = send(
+        &app,
+        wire::send_draft_request(
+            CANCEL_DRAFT,
+            "seed-send",
+            None,
+            Some(ORG_A),
+            &wire::SendDraftRequest {
+                draft_revision: 1,
+                send_at: None,
+            },
+        ),
+        Some(&owner),
+    )
+    .await;
+    assert_eq!(r.status, 202, "{}", String::from_utf8_lossy(&r.body));
+    grants.send_op = r
+        .decode_as(wire::send_draft_decode)
+        .expect("send")
+        .operation_id;
+    for (target, part) in [("body", None), ("attachment", Some("2"))] {
+        let r = send(
+            &app,
+            wire::get_stream_grant_request(ACCT_A, MSG_A[0], target, part, None, Some(ORG_A)),
+            Some(&owner),
+        )
+        .await;
+        assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+        let g = r.decode_as(wire::get_stream_grant_decode).expect("grant");
+        if part.is_some() {
+            grants.part = g.grant;
+        } else {
+            grants.body = g.grant;
+        }
+    }
 
     // Inputs the allowed calls need: a snapshot cursor and an operation of ACCT_A.
     let snap = send(
@@ -250,6 +467,7 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
             &snapshot.cursor,
             &op,
             &format!("ok-{}", spec.id),
+            &grants,
         )
         .unwrap_or_else(|| panic!("operation {} has no case in this test: add one", spec.id));
         assert_eq!(
@@ -258,8 +476,8 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
         );
         if spec.public {
             let r = send(&app, allowed, None).await;
-            if spec.path.starts_with("/v1/auth/") {
-                // Served without a token; without a configured identity provider the typed 503.
+            if spec.path.starts_with("/v1/auth/") || spec.id == "accountOAuthCallback" {
+                // Served without a token; without a configured identity or mail OAuth provider the typed 503.
                 assert_eq!(
                     (r.status, r.error_code().as_str()),
                     (503, "provider_unavailable"),
@@ -275,7 +493,16 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
         for t in [None, Some("garbage"), Some("twa_unknown")] {
             let r = send(
                 &app,
-                request_for(spec.id, Some(ORG_A), ACCT_A, &snapshot.cursor, &op, "k-401").unwrap(),
+                request_for(
+                    spec.id,
+                    Some(ORG_A),
+                    ACCT_A,
+                    &snapshot.cursor,
+                    &op,
+                    "k-401",
+                    &grants,
+                )
+                .unwrap(),
                 t,
             )
             .await;
@@ -288,13 +515,21 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
         }
         // The owner of A is allowed.
         let r = send(&app, allowed, Some(&owner)).await;
-        assert!(
-            (200..300).contains(&r.status),
-            "{}: {} {}",
-            spec.id,
-            r.status,
-            String::from_utf8_lossy(&r.body)
-        );
+        if spec.id == "authorizeAccountOAuth" {
+            // Authorized, then refused: no mail OAuth provider in this fixture.
+            assert_eq!(
+                (r.status, r.error_code().as_str()),
+                (503, "provider_unavailable")
+            );
+        } else {
+            assert!(
+                (200..300).contains(&r.status),
+                "{}: {} {}",
+                spec.id,
+                r.status,
+                String::from_utf8_lossy(&r.body)
+            );
+        }
         // Everyone denied gets the same 404, whatever the reason.
         for (user, org) in denied {
             if spec.id == "getMe" && *user == U_PERSONAL {
@@ -311,7 +546,16 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
             }
             let r = send(
                 &app,
-                request_for(spec.id, *org, ACCT_A, &snapshot.cursor, &op, "k-404").unwrap(),
+                request_for(
+                    spec.id,
+                    *org,
+                    ACCT_A,
+                    &snapshot.cursor,
+                    &op,
+                    "k-404",
+                    &grants,
+                )
+                .unwrap(),
                 Some(&token(user)),
             )
             .await;
@@ -328,7 +572,16 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
         if spec.id != "getMe" && spec.id != "connectAccount" {
             let r = send(
                 &app,
-                request_for(spec.id, Some(ORG_A), ACCT_A, &snapshot.cursor, &op, "k-ng").unwrap(),
+                request_for(
+                    spec.id,
+                    Some(ORG_A),
+                    ACCT_A,
+                    &snapshot.cursor,
+                    &op,
+                    "k-ng",
+                    &grants,
+                )
+                .unwrap(),
                 Some(&token(U_NOGRANT_A)),
             )
             .await;
@@ -341,7 +594,16 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
         }
         if matches!(
             spec.id,
-            "getAccountSnapshot" | "getAccountChanges" | "createAction"
+            "getAccountSnapshot"
+                | "getAccountChanges"
+                | "createAction"
+                | "getStreamGrant"
+                | "getMessageBody"
+                | "getAttachment"
+                | "getRemoteImage"
+                | "unsubscribeMessage"
+                | "createDraft"
+                | "searchMail"
         ) {
             for account in [ACCT_B, ACCT_P, ACCT_UNKNOWN, "not-a-uuid"] {
                 let r = send(
@@ -353,12 +615,15 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                         &snapshot.cursor,
                         &op,
                         "k-acct",
+                        &grants,
                     )
                     .unwrap(),
                     Some(&owner),
                 )
                 .await;
-                let want = if account == "not-a-uuid" && spec.id == "createAction" {
+                let want = if account == "not-a-uuid"
+                    && matches!(spec.id, "createAction" | "createDraft" | "searchMail")
+                {
                     (400, "bad_request")
                 } else {
                     (404, "not_found")

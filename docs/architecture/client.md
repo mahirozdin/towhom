@@ -104,7 +104,7 @@ The mobile shell choice (Capacitor) and the local store on mobile web views rema
   de-duplicated, single-flight; the next page loads within 10 rows of the end). `MessageReader` opens from the local
   cache; an uncached body shows a skeleton and is fetched through the backend `BodySource`, then cached sealed as
   text (an HTML body reopens from cache as its simplified text). The production body source is the scoped body
-  stream (engine P8.08, endpoint and `BodySource` TODO P8.15); until then an uncached body reports "not available". `Composer` is the plain composer with
+  stream (engine P8.08; endpoints and the production `createBodySource` in `src/sync/streams.ts`, P8.15: grant, then body, inline `cid:` PNG/JPEG/GIF/WebP as data: URLs); a refused stream (`not_found`, `too_large`, `provider_unavailable`) reports "not available". `Composer` is the plain composer with
   the offline pending send ([sync](sync.md#drafts)); rich compose is P12.01.
 - **Important + Unified Inbox (P11.01, UX-01):** `src/features/mail/ImportantInbox.tsx` (header with the view
   buttons, unread/review counters and the mailbox filter; `WhyImportant` explanation; the rows reuse `InboxList` with
@@ -123,8 +123,8 @@ The mobile shell choice (Capacitor) and the local store on mobile web views rema
   Read-only: selecting a view or folder never writes provider state (I-07). The app shell does not mount the workspace
   yet (it still shows the per-account `MailScreen` until a session exists, P6.11).
 - **Search (P11.07, UX-05):** `MailWorkspace` with `search` on: `MailSearch.tsx` (form, filters, coverage line),
-  `mailSearch.ts` (`runSearch`: `LocalStore.searchMail` first, then a `ServerSearchSource` — `POST /v1/search`, default
-  `unavailableServerSearch` until TODO P8.21 — only for the mailboxes `mailboxComplete` says the device cannot answer;
+  `mailSearch.ts` (`runSearch`: `LocalStore.searchMail` first, then a `ServerSearchSource` — `POST /v1/search`,
+  production `createServerSearchSource` in `sync/search.ts` (P8.21), `unavailableServerSearch` without a backend — only for the mailboxes `mailboxComplete` says the device cannot answer;
   server hits are untrusted: only asked mailboxes, deduplicated against local hits, capped, newest first). Store side:
   `store/search.ts` (`checkSearchQuery`, hashed-token FTS5 MATCH per column, metadata WHERE, coverage per mailbox) and
   `LocalStore.searchMail` (in the Worker). A newer search aborts the older one; the search re-runs after an action or
@@ -132,8 +132,8 @@ The mobile shell choice (Capacitor) and the local store on mobile web views rema
 - **Attachments and contacts (P11.08, UX-11):** `src/features/mail/AttachmentExplorer.tsx` (explorer: name words,
   kind, mailbox), `ContactsExplorer.tsx` (correspondents → history with roles, keyset-paged, + the files they sent),
   `Attachments.tsx` (`AttachmentItem`: preview / save / open message; `AttachmentList` in `MessageCard`, inline parts
-  excluded), `attachmentFiles.ts` (`AttachmentSource` — the backend stream, default `unavailableAttachmentSource`
-  until TODO P8.15; `buildPreview`: `previewKind` + signature sniff (PNG/JPEG/GIF/WebP) + size bounds, text without NUL
+  excluded), `attachmentFiles.ts` (`AttachmentSource` — the backend stream, default `unavailableAttachmentSource`;
+  production `createAttachmentSource` in `src/sync/streams.ts`, P8.15; `buildPreview`: `previewKind` + signature sniff (PNG/JPEG/GIF/WebP) + size bounds, text without NUL
   bytes; `previewDocument` = `readerDocument` under `READER_CSP` in an iframe with `READER_SANDBOX`; `downloadSaver`
   saves an `application/octet-stream` Blob under `saveName`). Pure rules: `src/store/attachments.ts`
   (`displayFilename`, `attachmentKind` — executables first —, `previewKind`, `checkAttachments`, `normalizeAddress`).
@@ -250,7 +250,8 @@ a `text` body in the same frame. Header values, addresses and snippets render on
 action through `RemoteImageSource` (indices only, 4 in parallel, at most 100 per message), sniffs the bytes and
 builds bounded `data:` URLs; the sanitizer (`remote` option) fills only `<img data-towhom-remote>` placeholders with
 such URLs and counts the rest as blocked. `reader/unsubscribe.ts` decides the RFC 8058 offer; `UnsubscribeSource`
-sends the message ID only. Production sources: TODO P8.20.
+sends the message ID only. Production sources (P8.20): `sync/remoteContent.ts` (`createRemoteImageSource`,
+`createUnsubscribeSource`; a 409 is "not available").
 
 <sub>Blueprint §6.5</sub>
 
