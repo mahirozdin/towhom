@@ -24,7 +24,7 @@
 | P8 | IN_PROGRESS | Providers: JMAP, sync, send | P8.12 (⏸M05,M06), P8.24–P8.34 (P8.33, P8.34 bilinen sorun) |
 | P9 | IN_PROGRESS | Smart mail: decision engine | P9.08 (⏸M15), P9.10 (⏸M12,M15), P9.15 |
 | P10 | NOT_STARTED | Smart mail: boxes, push | P10.01 |
-| P11 | IN_PROGRESS | Product UX: inbox, reader, search | — (phase K2) |
+| P11 | IN_PROGRESS | Product UX: inbox, reader, search | P11.15–P11.18 |
 | P12 | NOT_STARTED | Product UX: compose, settings | P12.01 |
 | P13 | NOT_STARTED | AI | P13.01 |
 | P14 | NOT_STARTED | Agents | P14.01 |
@@ -520,6 +520,10 @@ P11 surfaces Important and boxes.
 - [x] **P11.12 — Keep multi-selection on automatic mark-read.** `MailWorkspace.tsx:269`: quiet `act(set_read)` still runs `setSelected(new Set())`, so opening an unread row clears ticked rows; detail in ux.md. Kaynak: P11 faz review.
 - [x] **P11.13 — Report incomplete coverage for has-attachment/unread-only search.** `store/search.ts:167`: with no text term `mailboxComplete` is true while envelopes are missing (`has_attachments` NULL); needs `indexed === messages`; detail in ux.md. Kaynak: P11 faz review.
 - [x] **P11.14 — Open budget in a browser production build.** Browsers bench a production build (`vite preview`); `openHtml` median 67–68 ms; done in the P11.11 review fix. Kaynak: P11.11.
+- [ ] **P11.15 — Keep retained correspondent names through the v8 re-key.** `store/localStore.ts:233`: the post-upgrade rebuild deletes and recreates correspondent rows from surviving envelopes, so a name kept only by the base (address-only message still linked) is lost and a contact search for it finds nothing. Kaynak: P11 faz review.
+- [ ] **P11.16 — Bound the FTS candidate scan for date-filtered searches.** `store/localStore.ts:478`: the second scan drops the upper date bound and materializes every newer hit before the final query discards it; keep the bound so the pass does not scale with the whole hit set. Kaynak: P11 faz review.
+- [ ] **P11.17 — Report incomplete coverage when the attachment flag is unknown.** `store/search.ts:204`: a message whose envelope has neither `hasAttachments` nor attachment metadata has `has_attachments` NULL, yet counts as indexed, so attachment search shows a complete empty result and skips the provider fallback. Kaynak: P11 faz review.
+- [ ] **P11.18 — Run the UX-01/02/03 scenarios on all four surfaces.** `apps/client/playwright.surfaces.config.ts:11`: the inbox account-filter/explanation, provider-folder/pane-layout and full reader thread/Reply-To specs run only in Chromium; add them to the surfaces config (Firefox, WebKit, Electron). Kaynak: P11 faz review.
 
 ### Kabul kriterleri
 - UX-01/02/03/05/11/13 met in e2e on three engines + Electron; reader corpus and escape tests green.
