@@ -1,6 +1,6 @@
 # Decision Model Engine (classification)
 
-> Last updated: 2026-12-09 — P9.09
+> Last updated: 2026-12-12 — P9.11
 > Source: blueprint §10.1–§10.6 · Owner of: how messages are classified — decisions and constraints, candidate models, the pipeline, personalization, user overrides, and the training/evaluation plan
 
 Related decisions: [ADR-0008 decision model](../adr/0008-decision-model.md) (constraints accepted; model choice pending gate G-06).
@@ -316,7 +316,9 @@ hold-out and compared with the record of the model it replaces.
   Against the previous model's record on the same hold-out (same n per language) a safety metric (critical
   recall, important actionable recall, Important false negatives) may not get worse by a single message; the
   other gated metrics allow 0.01 absolute (engineering default). Latency is recorded, not gated (only comparable
-  on one machine). The gate reports aggregates only; nothing is tuned on the hold-out.
+  on one machine). The baseline must be exactly the valid record of `previous_model_version` (non-empty, not the
+  model itself; `null` only for the first selected model): a missing, other-model or invalid baseline blocks. The
+  gate reports aggregates only; nothing is tuned on the hold-out.
 - **Fast subset in K2** (`cargo test -p decision-engine --test regression_gate`): metric and gate tests, the
   preprocessing fingerprint (SHA-256 of the serialized states of seven EN/TR probe messages) against the pin in
   `models/eval/gate.json` — any preprocessing or state-format change fails until the hold-out is re-run and the
