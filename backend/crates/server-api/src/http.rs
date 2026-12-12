@@ -39,6 +39,9 @@
 //! * **Search** (P8.21) — `POST /v1/search` passes the terms to `service::Service::search` and answers its hits;
 //!   the terms and the hits' sender and subject pass through memory only (I-06). The Idempotency-Key must be present
 //!   (contract rule for POST) but a search changes nothing, so a repeat simply searches again.
+//! * **Backfill** (P8.23) — `GET`/`PUT`/`PATCH /v1/accounts/{id}/backfill` read the history backfill's progress, set
+//!   its plan (RFC 3339 `recent_since`, optional `history_since`, `full_archive`) and pause, resume or cancel it
+//!   (`service::backfill`).
 //! * **Nothing is logged** here: no path, header, query or body (I-06, I-15).
 
 use std::sync::Arc;
@@ -57,6 +60,7 @@ use domain::id::{DraftId, FolderId, MailboxAccountId, MessageId, OperationId, Or
 use serde::Deserialize;
 use service::accounts::{ConnectNext, ConnectRequest, CredentialMethod, SecretBytes};
 use service::actions::{ActionKind, ActionRequest};
+use service::backfill::{BackfillChoice, BackfillControl, BackfillView};
 use service::drafts::{DraftContent, DraftView, parse_rfc3339_ms};
 use service::mailbox_oauth::{MailboxCallback, OAuthPurpose};
 use service::search::SearchRequest;
@@ -732,6 +736,104 @@ async fn search_mail(
         .map_err(|e| fail(&rid, e))
 }
 
+fn backfill_wire(v: BackfillView) -> Result<wire::Backfill, ServiceError> {
+    let count = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
+    Ok(wire::Backfill {
+        account_id: v.account.to_string(),
+        status: wire_enum(v.status.as_str())?,
+        recent_since: v
+            .plan
+            .map(|p| service::streams::rfc3339_ms(p.recent_since_ms)),
+        history_since: v
+            .plan
+            .and_then(|p| p.history_since_ms)
+            .map(service::streams::rfc3339_ms),
+        full_archive: v.plan.map(|p| p.full_archive),
+        stage: v.stage.map(wire_enum).transpose()?,
+        stage_done: count(v.stage_done),
+        stage_total: count(v.stage_total),
+        stages_done: count(v.stages_done),
+        stages_total: count(v.stages_total),
+        fetched: count(v.fetched),
+        skipped: count(v.skipped),
+    })
+}
+
+async fn get_backfill(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path(account): Path<String>,
+) -> Reply<Json<wire::Backfill>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let account: MailboxAccountId = path_id(&account)?;
+        backfill_wire(state.service.backfill(&c, account).await?)
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+async fn set_backfill_plan(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path(account): Path<String>,
+    body: Result<Json<wire::BackfillPlanRequest>, JsonRejection>,
+) -> Reply<Json<wire::Backfill>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let key = idempotency_key(&headers)?;
+        let account: MailboxAccountId = path_id(&account)?;
+        let Json(body) = body.map_err(|_| ServiceError::BadRequest("malformed JSON body"))?;
+        let bad = || {
+            ServiceError::BadRequest("recent_since and history_since must be RFC 3339 date-times")
+        };
+        let choice = BackfillChoice {
+            recent_since_ms: parse_rfc3339_ms(&body.recent_since).ok_or_else(bad)?,
+            history_since_ms: body
+                .history_since
+                .as_deref()
+                .map(|h| parse_rfc3339_ms(h).ok_or_else(bad))
+                .transpose()?,
+            full_archive: body.full_archive,
+        };
+        backfill_wire(
+            state
+                .service
+                .set_backfill_plan(&c, account, &key, &choice)
+                .await?,
+        )
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+async fn control_backfill(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path(account): Path<String>,
+    body: Result<Json<wire::BackfillControlRequest>, JsonRejection>,
+) -> Reply<Json<wire::Backfill>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let key = idempotency_key(&headers)?;
+        let account: MailboxAccountId = path_id(&account)?;
+        let Json(body) = body.map_err(|_| ServiceError::BadRequest("malformed JSON body"))?;
+        let desired = match body.status {
+            wire::BackfillControlRequestStatus::Running => BackfillControl::Running,
+            wire::BackfillControlRequestStatus::Paused => BackfillControl::Paused,
+            wire::BackfillControlRequestStatus::Cancelled => BackfillControl::Cancelled,
+        };
+        backfill_wire(
+            state
+                .service
+                .control_backfill(&c, account, &key, desired)
+                .await?,
+        )
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
 fn idempotency_key(headers: &HeaderMap) -> Result<String, ServiceError> {
     headers
         .get(wire::headers::IDEMPOTENCY_KEY)
@@ -1283,6 +1385,12 @@ pub fn router(service: Service, instance: InstanceConfig) -> Router {
         .route("/v1/accounts/oauth/callback", get(account_oauth_callback))
         .route("/v1/accounts/{account_id}/snapshot", get(snapshot))
         .route("/v1/accounts/{account_id}/changes", get(changes))
+        .route(
+            "/v1/accounts/{account_id}/backfill",
+            get(get_backfill)
+                .put(set_backfill_plan)
+                .patch(control_backfill),
+        )
         .route(
             "/v1/accounts/{account_id}/messages/{message_id}/stream-grant",
             get(stream_grant),

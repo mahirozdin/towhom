@@ -21,6 +21,9 @@
 //! * P8.21: `POST /v1/search` is served to a granted member and answers 404 to every denied principal and account
 //!   like the other mailbox endpoints (details in `tests/search.rs`).
 //!
+//! * P8.23: the backfill plan, progress and control endpoints are served to the owner and answer 404 to every
+//!   denied principal and account like the other mailbox endpoints (details in `tests/backfill.rs`).
+//!
 //! * P8.16: the draft, send and cancel endpoints are served to the owner and answer 404 to every denied principal
 //!   and account like the other mailbox endpoints (details in `tests/drafts.rs`).
 //!
@@ -227,6 +230,28 @@ fn request_for(
         "createAction" => {
             wire::create_action_request(key, None, org, &action(account, &[MSG_A[0]], true))
         }
+        "getBackfill" => wire::get_backfill_request(account, None, org),
+        "setBackfillPlan" => wire::set_backfill_plan_request(
+            account,
+            key,
+            None,
+            org,
+            &wire::BackfillPlanRequest {
+                recent_since: "2026-12-01T00:00:00Z".to_owned(),
+                history_since: None,
+                full_archive: false,
+            },
+        ),
+        // Runs after setBackfillPlan (contract order), so the owner's call finds a live backfill to pause.
+        "controlBackfill" => wire::control_backfill_request(
+            account,
+            key,
+            None,
+            org,
+            &wire::BackfillControlRequest {
+                status: wire::BackfillControlRequestStatus::Paused,
+            },
+        ),
         "getOperation" => wire::get_operation_request(op, None, org),
         "cancelOperation" => wire::cancel_operation_request(&grants.send_op, key, None, org),
         "createDraft" => {
@@ -604,6 +629,9 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                 | "unsubscribeMessage"
                 | "createDraft"
                 | "searchMail"
+                | "getBackfill"
+                | "setBackfillPlan"
+                | "controlBackfill"
         ) {
             for account in [ACCT_B, ACCT_P, ACCT_UNKNOWN, "not-a-uuid"] {
                 let r = send(

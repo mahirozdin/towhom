@@ -1222,22 +1222,11 @@ impl BackfillSource for PgSyncStore {
                 return Err(StoreError::Fenced);
             }
             let mut tx = self.scoped().await?;
-            let n: i64 = sqlx::query_scalar(
-                "SELECT count(*) FROM messages
-                  WHERE mailbox_account_id = $1::uuid AND deleted_at IS NULL
-                    AND ($2::bigint IS NULL OR received_at >= to_timestamp(0) + $2 * interval '1 millisecond')
-                    AND ($3::bigint IS NULL OR received_at < to_timestamp(0) + $3 * interval '1 millisecond')
-                    AND ($4::boolean IS NULL OR ((flags & 2) <> 0) = $4)",
-            )
-            .bind(self.lease.account.to_string())
-            .bind(filter.since.map(|t| t.0))
-            .bind(filter.before.map(|t| t.0))
-            .bind(filter.flagged)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(unavailable)?;
+            let n = crate::backfill_job::stage_count(&mut tx, self.lease.account, &filter)
+                .await
+                .map_err(unavailable)?;
             tx.commit().await.map_err(unavailable)?;
-            Ok(u64::try_from(n).unwrap_or(0))
+            Ok(n)
         }
     }
 }

@@ -92,6 +92,20 @@ pub const ROUTES: &[Declared] = &[
         id: "unsubscribeMessage",
         access: Access::Member(Permission::MailboxModify),
     },
+    // P8.23: the backfill's progress is read like the change feed (any grant); setting the plan or pausing, resuming
+    // or cancelling it changes the account's sync, so the service also needs a live `manage` grant.
+    Declared {
+        id: "getBackfill",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "setBackfillPlan",
+        access: Access::Member(Permission::MailboxModify),
+    },
+    Declared {
+        id: "controlBackfill",
+        access: Access::Member(Permission::MailboxModify),
+    },
     Declared {
         id: "createAction",
         access: Access::Member(Permission::MailboxModify),

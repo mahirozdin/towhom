@@ -22,6 +22,7 @@
 //! `auth::mailbox_oauth`, P8.13), [`streams`] (body and attachment streams through short-lived grants over
 //! `provider_sync::stream`, P8.15), [`drafts`] (draft create/edit, send, scheduled send and cancel over
 //! `provider_sync::send`, P8.16), [`search`] (provider search completing the client's local search, P8.21),
+//! [`backfill`] (history backfill plan, progress, pause/resume/cancel, P8.23),
 //! [`signin`] (product sign-in: authorize, identity-provider callback and token endpoint over `auth`, P6.11).
 //! Responses carry IDs, codes, flags, times and counts — never a body, subject or address (I-06, I-15) — except the
 //! transient content a granted reader asks for (stream bodies, search hits' sender and subject). Errors are
@@ -29,6 +30,7 @@
 
 pub mod accounts;
 pub mod actions;
+pub mod backfill;
 pub mod drafts;
 #[cfg(feature = "harness")]
 pub mod harness;
@@ -92,6 +94,8 @@ pub enum ServiceError {
     WaitingForSync,
     /// The message does not qualify for a verified one-click unsubscribe, or it is suspected spam (409 `conflict`).
     NotOffered,
+    /// The account has no running or paused backfill to change (409 `conflict`).
+    NoLiveBackfill,
 }
 
 impl ServiceError {
@@ -112,7 +116,7 @@ impl ServiceError {
             Self::TooLarge => ApiErrorCode::TooLarge,
             Self::DraftConflict | Self::DraftBusy | Self::TooLate => ApiErrorCode::Conflict,
             Self::WaitingForSync => ApiErrorCode::WaitingForSync,
-            Self::NotOffered => ApiErrorCode::Conflict,
+            Self::NotOffered | Self::NoLiveBackfill => ApiErrorCode::Conflict,
         }
     }
 
@@ -146,6 +150,7 @@ impl ServiceError {
             Self::TooLate => "The send is already submitting or finished",
             Self::WaitingForSync => "The draft is not at the provider yet; save it first",
             Self::NotOffered => "The message does not offer a verified one-click unsubscribe",
+            Self::NoLiveBackfill => "The account has no running or paused backfill",
         }
     }
 }

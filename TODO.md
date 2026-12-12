@@ -366,7 +366,7 @@ P8 adds JMAP, presets, sync.
 - [x] **P8.20 — Image proxy and unsubscribe endpoints.** Backend for the P11.04 sources (ux.md). Kaynak: P11.04. Kritik yol.
 - [x] **P8.21 — Provider search endpoint.** `POST /v1/search` for the P11.07 `ServerSearchSource` (sync.md). Kaynak: P11.07. Kritik yol.
 - [x] **P8.22 — IMAP/JMAP worker adapters.** Scope: sync.md. Kaynak: P8.14. Kritik yol.
-- [ ] **P8.23 — Backfill plan endpoint.** Scope: sync.md. Kaynak: P8.14. Kritik yol.
+- [x] **P8.23 — Backfill plan endpoint.** Scope: sync.md. Kaynak: P8.14. Kritik yol.
 - [ ] **P8.24 — API ports over the adapters.** Production stream/search/draft/remote sources (sync.md). Kaynak: P8.22. Kritik yol.
 - [ ] **P8.25 — Per-server presets, worker OAuth.** Stored user-named servers + mailbox OAuth client (sync.md). Kaynak: P8.22. Kritik yol.
 

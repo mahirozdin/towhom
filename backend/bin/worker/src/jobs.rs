@@ -12,20 +12,18 @@
 //!   queue (progress resets the attempt count; a failure still counts).
 
 use domain::id::{MailboxAccountId, OrganizationId, Uuid};
-use domain::mail::Timestamp;
-use provider_sync::backfill::{BackfillPlan, BackfillState, BackfillStatus, Position};
+use provider_sync::backfill::{BackfillPlan, BackfillState};
+use provider_sync::backfill_job;
 use sqlx::Row;
 use sqlx::postgres::{PgConnection, PgPool};
-use storage::field::{FieldContext, FieldKeyring};
-use storage::jobs::{self, Enqueued, Lane, LeasedJob, NewJob};
+use storage::field::FieldKeyring;
+use storage::jobs::{Enqueued, Lane, LeasedJob};
 
 use crate::WorkerError;
 use connection_manager::lease::AccountLease;
 
 /// Job type of a staged history backfill.
-pub const BACKFILL_JOB: &str = "sync.backfill";
-/// Encryption context column of the backfill state.
-const STATE_COLUMN: &str = "jobs.cursor_hint_enc";
+pub use provider_sync::backfill_job::BACKFILL_JOB;
 
 fn parse_uuid(s: &str) -> Result<Uuid, WorkerError> {
     s.parse().map_err(|_| WorkerError::Database)
@@ -192,103 +190,15 @@ pub async fn yield_job(
     Ok(done.rows_affected() == 1)
 }
 
-fn context(account: MailboxAccountId) -> FieldContext<'static> {
-    FieldContext::new(STATE_COLUMN, account.uuid())
-}
-
-fn status_code(s: BackfillStatus) -> &'static str {
-    match s {
-        BackfillStatus::Running => "running",
-        BackfillStatus::Paused => "paused",
-        BackfillStatus::Cancelled => "cancelled",
-        BackfillStatus::Done => "done",
-    }
-}
-
-fn opt_ms(t: Option<Timestamp>) -> String {
-    t.map_or_else(|| "-".to_owned(), |t| t.0.to_string())
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-fn unhex(s: &str) -> Option<String> {
-    if !s.len().is_multiple_of(2) {
-        return None;
-    }
-    let bytes: Option<Vec<u8>> = (0..s.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok())
-        .collect();
-    String::from_utf8(bytes?).ok()
-}
-
-/// The plain encoding of a backfill job's plan and state (positions and counters only).
+/// The plain encoding of a backfill job's plan and state (positions and counters only; the one codec is
+/// `provider_sync::backfill_job`, shared with the service's backfill endpoints, P8.23).
 pub fn encode_backfill(plan: &BackfillPlan, state: &BackfillState) -> String {
-    let (after_ms, after_key) = match &state.after {
-        Some(p) => (p.received_at.0.to_string(), hex(p.key.as_bytes())),
-        None => ("-".to_owned(), "-".to_owned()),
-    };
-    format!(
-        "bf1|{}|{}|{}|{}|{}|{after_ms}|{after_key}|{}|{}|{}|{}",
-        plan.recent_since.0,
-        opt_ms(plan.history_since),
-        u8::from(plan.full_archive),
-        plan.batch,
-        state.stage,
-        state.stage_done,
-        state.fetched,
-        state.skipped,
-        status_code(state.status),
-    )
+    backfill_job::encode(plan, state)
 }
 
 /// Parses [`encode_backfill`]'s output (`None` for anything else).
 pub fn decode_backfill(text: &str) -> Option<(BackfillPlan, BackfillState)> {
-    let p: Vec<&str> = text.split('|').collect();
-    if p.len() != 12 || p[0] != "bf1" {
-        return None;
-    }
-    let ms = |s: &str| -> Option<Option<Timestamp>> {
-        if s == "-" {
-            Some(None)
-        } else {
-            s.parse().ok().map(|v| Some(Timestamp(v)))
-        }
-    };
-    let plan = BackfillPlan {
-        recent_since: Timestamp(p[1].parse().ok()?),
-        history_since: ms(p[2])?,
-        full_archive: match p[3] {
-            "0" => false,
-            "1" => true,
-            _ => return None,
-        },
-        batch: p[4].parse().ok()?,
-    };
-    let after = match (p[6], p[7]) {
-        ("-", "-") => None,
-        (t, k) => Some(Position {
-            received_at: Timestamp(t.parse().ok()?),
-            key: unhex(k)?,
-        }),
-    };
-    let state = BackfillState {
-        stage: p[5].parse().ok()?,
-        after,
-        stage_done: p[8].parse().ok()?,
-        fetched: p[9].parse().ok()?,
-        skipped: p[10].parse().ok()?,
-        status: match p[11] {
-            "running" => BackfillStatus::Running,
-            "paused" => BackfillStatus::Paused,
-            "cancelled" => BackfillStatus::Cancelled,
-            "done" => BackfillStatus::Done,
-            _ => return None,
-        },
-    };
-    Some((plan, state))
+    backfill_job::decode(text)
 }
 
 /// Field-encrypts a backfill plan and state for `account`'s job record.
@@ -298,8 +208,7 @@ pub fn seal_backfill(
     plan: &BackfillPlan,
     state: &BackfillState,
 ) -> Result<Vec<u8>, WorkerError> {
-    keys.encrypt(&context(account), encode_backfill(plan, state).as_bytes())
-        .map_err(|_| WorkerError::Keys)
+    backfill_job::seal(keys, account, plan, state).map_err(|_| WorkerError::Keys)
 }
 
 /// Decrypts a backfill job record of `account`.
@@ -308,17 +217,12 @@ pub fn open_backfill(
     account: MailboxAccountId,
     sealed: &[u8],
 ) -> Result<(BackfillPlan, BackfillState), WorkerError> {
-    let plain = keys
-        .decrypt(&context(account), sealed)
-        .map_err(|_| WorkerError::Keys)?;
-    std::str::from_utf8(&plain)
-        .ok()
-        .and_then(decode_backfill)
-        .ok_or(WorkerError::Keys)
+    backfill_job::open(keys, account, sealed).map_err(|_| WorkerError::Keys)
 }
 
 /// Enqueues (or replaces the pending) backfill of `account` with `plan`, from the start, on `conn` inside the
-/// caller's tenant transaction (the user's offline-scope choice; the endpoint that takes it is TODO P8.23).
+/// caller's tenant transaction (the user's offline-scope choice arrives through `PUT /v1/accounts/{id}/backfill`,
+/// P8.23, which uses `provider_sync::backfill_job::replace_plan`).
 pub async fn enqueue_backfill(
     conn: &mut PgConnection,
     keys: &FieldKeyring,
@@ -326,11 +230,10 @@ pub async fn enqueue_backfill(
     plan: &BackfillPlan,
     now_ms: i64,
 ) -> Result<Enqueued, WorkerError> {
-    let mut job = NewJob::new(keys.organization(), BACKFILL_JOB, Lane::Backfill);
-    job.account = Some(account);
-    job.coalesce = true;
-    job.cursor_hint_enc = Some(seal_backfill(keys, account, plan, &BackfillState::start())?);
-    jobs::enqueue(conn, &job, now_ms)
+    backfill_job::enqueue(conn, keys, account, plan, now_ms)
         .await
-        .map_err(|_| WorkerError::Database)
+        .map_err(|e| match e {
+            backfill_job::BackfillJobError::Database => WorkerError::Database,
+            _ => WorkerError::Keys,
+        })
 }

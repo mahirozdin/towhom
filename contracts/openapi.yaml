@@ -10,7 +10,8 @@
 # (authorize and the identity-provider callback as 302 browser navigations, the token endpoint). P8.13: mailbox
 # OAuth authorize and the mail provider's callback. P8.15: stream grants and the body and attachment streams
 # (attachments as an application/octet-stream download). P8.16: drafts (create, read, edit), send or schedule, cancel,
-# and the send state on operations. Further endpoints of the map in
+# and the send state on operations. P8.23: the history backfill plan, progress and pause/resume/cancel.
+# Further endpoints of the map in
 # docs/api/rest.md are added here first, additively, by the task that builds them. `WS /v1/live` is not an
 # OpenAPI operation; its frames are specified in docs/architecture/sync.md#live-channel.
 # Generator subset (infra/scripts/openapi_gen.py): GET/POST/PUT/PATCH/DELETE operations with header, path and
@@ -292,6 +293,128 @@ paths:
           $ref: '#/components/responses/NotFound'
         '410':
           $ref: '#/components/responses/CursorExpired'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/accounts/{account_id}/backfill:
+    get:
+      operationId: getBackfill
+      summary: The account's history backfill and its progress.
+      description: >-
+        The current history backfill of the account (the running or paused one, else the newest) with its plan,
+        stage and counters; `status: none` when the account has none. Never a provider key, subject or address.
+        An ungranted or foreign account is not_found.
+      tags: [sync]
+      x-scope: sync:read
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/AccountId'
+      responses:
+        '200':
+          description: The backfill.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Backfill'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+    put:
+      operationId: setBackfillPlan
+      summary: Set the account's history backfill plan (the user's offline-scope choice).
+      description: >-
+        Staged backfill (blueprint §8.2): recent mail since `recent_since`, then older flagged mail, then older
+        history back to `history_since` (when given), then the rest of the archive when `full_archive` is on. The
+        same choice as the running or paused backfill keeps it as it is (a repeat changes nothing); another choice
+        cancels it and starts the new plan from the beginning. `history_since` not before `recent_since` is
+        bad_request. Needs a manage grant on the account; a read-only grantee is 403, an ungranted or foreign
+        account not_found.
+      tags: [sync]
+      x-scope: accounts:write
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/AccountId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BackfillPlanRequest'
+      responses:
+        '200':
+          description: The backfill now in place.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Backfill'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+    patch:
+      operationId: controlBackfill
+      summary: Pause, resume or cancel the account's history backfill.
+      description: >-
+        Moves the running or paused backfill to the desired state (never a toggle): `paused` stops it where it is,
+        `running` resumes it there, `cancelled` ends it for good. A repeat of the current state changes nothing;
+        cancelling a cancelled backfill answers it again. No backfill, or a finished one asked to run or pause,
+        is 409 conflict. Same grants as setBackfillPlan.
+      tags: [sync]
+      x-scope: accounts:write
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/AccountId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BackfillControlRequest'
+      responses:
+        '200':
+          description: The backfill in the desired state.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Backfill'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '429':
           $ref: '#/components/responses/RateLimited'
         default:
@@ -1877,6 +2000,87 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/ChangeField'
+    BackfillPlanRequest:
+      type: object
+      description: The user's offline-scope choice for one account.
+      required: [recent_since, full_archive]
+      properties:
+        recent_since:
+          type: string
+          format: date-time
+          description: Start of the recent window (RFC 3339).
+        history_since:
+          type: string
+          format: date-time
+          description: Start of the older history to fetch (RFC 3339), before recent_since; absent = none.
+        full_archive:
+          type: boolean
+          description: Also fetch the rest of the archive.
+    BackfillControlRequest:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [running, paused, cancelled]
+          description: The desired run state.
+    Backfill:
+      type: object
+      description: >-
+        A history backfill: plan, stage and counters only. Bodies are fetched transiently for backend work and
+        never stored (I-06).
+      required: [account_id, status, stage_done, stage_total, stages_done, stages_total, fetched, skipped]
+      properties:
+        account_id:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [none, running, paused, cancelled, done, failed]
+          description: none = the account has no backfill; failed = it gave up.
+        recent_since:
+          type: string
+          format: date-time
+          description: The plan's recent window start; absent when status is none.
+        history_since:
+          type: string
+          format: date-time
+          description: The plan's history start, when chosen.
+        full_archive:
+          type: boolean
+          description: The plan includes the full archive; absent when status is none.
+        stage:
+          type: string
+          enum: [recent, flagged, history, full]
+          description: The stage being fetched, while running or paused.
+        stage_done:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Items handled in the stage.
+        stage_total:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Synced items in the stage.
+        stages_done:
+          type: integer
+          format: int64
+          minimum: 0
+        stages_total:
+          type: integer
+          format: int64
+          minimum: 0
+        fetched:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Bodies fetched so far.
+        skipped:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Items skipped because they are gone at the provider.
     ChangePage:
       type: object
       required: [changes, next_cursor, has_more]

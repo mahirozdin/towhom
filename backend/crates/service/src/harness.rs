@@ -319,6 +319,68 @@ impl ApiFixture {
         seq
     }
 
+    /// Every `sync.backfill` job of `account`, oldest first (P8.23 tests; read as the owner).
+    pub async fn backfill_jobs(&self, account: &str) -> Vec<BackfillJobRow> {
+        let rows: Vec<(String, String, i16, bool, bool, bool)> = sqlx::query_as(
+            "SELECT id::text, status, priority, lease_token IS NULL, next_run_at = 'infinity'::timestamptz,
+                    next_run_at <= now()
+               FROM jobs WHERE mailbox_account_id = $1::uuid AND type = 'sync.backfill'
+              ORDER BY created_at, id",
+        )
+        .bind(account)
+        .fetch_all(&self.admin)
+        .await
+        .expect("backfill jobs");
+        rows.into_iter()
+            .map(
+                |(id, status, priority, unleased, paused, due)| BackfillJobRow {
+                    id,
+                    status,
+                    priority,
+                    unleased,
+                    never_due: paused,
+                    due,
+                },
+            )
+            .collect()
+    }
+
+    /// Moves the stored state of backfill job `job` of `account` in `organization` the way a worker's steps would:
+    /// stage index `stage`, `stage_done` items handled there, `fetched` bodies in all (P8.23 tests).
+    pub async fn store_backfill_progress(
+        &self,
+        organization: &str,
+        account: &str,
+        job: &str,
+        stage: usize,
+        stage_done: u64,
+        fetched: u64,
+    ) {
+        let org: OrganizationId = organization.parse().expect("org");
+        let acct: MailboxAccountId = account.parse().expect("account");
+        let keys = FieldKeyring::derive(org, &[(1, FIELD_ROOT)], 1).expect("keyring");
+        let sealed: Vec<u8> =
+            sqlx::query_scalar("SELECT cursor_hint_enc FROM jobs WHERE id = $1::uuid")
+                .bind(job)
+                .fetch_one(&self.admin)
+                .await
+                .expect("job state");
+        let (plan, mut state) =
+            provider_sync::backfill_job::open(&keys, acct, &sealed).expect("open state");
+        state.stage = stage;
+        state.after = None;
+        state.stage_done = stage_done;
+        state.fetched = fetched;
+        let sealed =
+            provider_sync::backfill_job::seal(&keys, acct, &plan, &state).expect("seal state");
+        sqlx::query("UPDATE jobs SET cursor_hint_enc = $1 WHERE id = $2::uuid")
+            .bind(sealed)
+            .bind(job)
+            .execute(&self.admin)
+            .await
+            .expect("store state");
+    }
+
     /// Stores `subject` as the field-encrypted `messages.subject_enc` of `message` in `organization`, through the
     /// application pool and the tenant transaction, the way sync writes content-derived metadata (P5.14).
     pub async fn store_subject(&self, organization: &str, message: &str, subject: &str) {
@@ -428,6 +490,23 @@ impl ApiFixture {
             .await
             .expect("canary scan")
     }
+}
+
+/// One backfill job row as the P8.23 tests inspect it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BackfillJobRow {
+    /// Job ID.
+    pub id: String,
+    /// `ready`, `running`, `retry`, `done`, `dead` or `cancelled`.
+    pub status: String,
+    /// Lane priority (0 = backfill).
+    pub priority: i16,
+    /// No worker holds a job lease.
+    pub unleased: bool,
+    /// Not due until changed (`next_run_at = infinity`).
+    pub never_due: bool,
+    /// Due now.
+    pub due: bool,
 }
 
 /// Deployment root of the fixture's field-encryption keys (test-only).

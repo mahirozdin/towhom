@@ -189,6 +189,46 @@ export interface Change {
   fields: ChangeField[];
 }
 
+/** The user's offline-scope choice for one account. */
+export interface BackfillPlanRequest {
+  /** Start of the recent window (RFC 3339). */
+  recent_since: string;
+  /** Start of the older history to fetch (RFC 3339), before recent_since; absent = none. */
+  history_since?: string;
+  /** Also fetch the rest of the archive. */
+  full_archive: boolean;
+}
+
+export interface BackfillControlRequest {
+  /** The desired run state. */
+  status: 'running' | 'paused' | 'cancelled';
+}
+
+/** A history backfill: plan, stage and counters only. Bodies are fetched transiently for backend work and never stored (I-06). */
+export interface Backfill {
+  account_id: string;
+  /** none = the account has no backfill; failed = it gave up. */
+  status: 'none' | 'running' | 'paused' | 'cancelled' | 'done' | 'failed';
+  /** The plan's recent window start; absent when status is none. */
+  recent_since?: string;
+  /** The plan's history start, when chosen. */
+  history_since?: string;
+  /** The plan includes the full archive; absent when status is none. */
+  full_archive?: boolean;
+  /** The stage being fetched, while running or paused. */
+  stage?: 'recent' | 'flagged' | 'history' | 'full';
+  /** Items handled in the stage. */
+  stage_done: number;
+  /** Synced items in the stage. */
+  stage_total: number;
+  stages_done: number;
+  stages_total: number;
+  /** Bodies fetched so far. */
+  fetched: number;
+  /** Items skipped because they are gone at the provider. */
+  skipped: number;
+}
+
 export interface ChangePage {
   changes: Change[];
   /** Cursor to continue from (also for WS /v1/live subscribe). */
@@ -710,6 +750,50 @@ export interface GetAccountChangesOptions {
   signal?: AbortSignal;
 }
 
+/** Options of getBackfill. */
+export interface GetBackfillOptions {
+  /** Mailbox account ID (UUID). An ungranted or foreign account is not_found. */
+  accountId: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of setBackfillPlan. */
+export interface SetBackfillPlanOptions {
+  /** Mailbox account ID (UUID). An ungranted or foreign account is not_found. */
+  accountId: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: BackfillPlanRequest;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of controlBackfill. */
+export interface ControlBackfillOptions {
+  /** Mailbox account ID (UUID). An ungranted or foreign account is not_found. */
+  accountId: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: BackfillControlRequest;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
 /** Options of createAction. */
 export interface CreateActionOptions {
   /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
@@ -1009,6 +1093,12 @@ export interface ApiClient {
   getAccountSnapshot(options: GetAccountSnapshotOptions): Promise<Snapshot>;
   /** Changes of one mailbox account after a cursor. `GET /v1/accounts/{account_id}/changes` · scope `sync:read`. */
   getAccountChanges(options: GetAccountChangesOptions): Promise<ChangePage>;
+  /** The account's history backfill and its progress. `GET /v1/accounts/{account_id}/backfill` · scope `sync:read`. */
+  getBackfill(options: GetBackfillOptions): Promise<Backfill>;
+  /** Set the account's history backfill plan (the user's offline-scope choice). `PUT /v1/accounts/{account_id}/backfill` · scope `accounts:write`. */
+  setBackfillPlan(options: SetBackfillPlanOptions): Promise<Backfill>;
+  /** Pause, resume or cancel the account's history backfill. `PATCH /v1/accounts/{account_id}/backfill` · scope `accounts:write`. */
+  controlBackfill(options: ControlBackfillOptions): Promise<Backfill>;
   /** Idempotent mailbox action (read, star, archive, move, trash). `POST /v1/actions` · scope `mail:modify`. */
   createAction(options: CreateActionOptions): Promise<Operation>;
   /** Status of an asynchronous mutation. `GET /v1/operations/{operation_id}` · scope `operation:read`. */
@@ -1092,6 +1182,29 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       };
       if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
       return call<ChangePage>(options, 'GET', `/v1/accounts/${encodeURIComponent(opts.accountId)}/changes` + query([['cursor', opts.cursor], ['limit', opts.limit]]), headers, true, opts.signal, undefined);
+    },
+    getBackfill(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<Backfill>(options, 'GET', `/v1/accounts/${encodeURIComponent(opts.accountId)}/backfill`, headers, true, opts.signal, undefined);
+    },
+    setBackfillPlan(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<Backfill>(options, 'PUT', `/v1/accounts/${encodeURIComponent(opts.accountId)}/backfill`, headers, true, opts.signal, opts.body);
+    },
+    controlBackfill(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<Backfill>(options, 'PATCH', `/v1/accounts/${encodeURIComponent(opts.accountId)}/backfill`, headers, true, opts.signal, opts.body);
     },
     createAction(opts) {
       const headers: Record<string, string> = {

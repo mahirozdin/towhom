@@ -602,6 +602,58 @@ pub struct Change {
     pub fields: Vec<ChangeField>,
 }
 
+/// The user's offline-scope choice for one account.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BackfillPlanRequest {
+    /// Start of the recent window (RFC 3339).
+    pub recent_since: String,
+    /// Start of the older history to fetch (RFC 3339), before recent_since; absent = none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_since: Option<String>,
+    /// Also fetch the rest of the archive.
+    pub full_archive: bool,
+}
+
+/// `BackfillControlRequest` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BackfillControlRequest {
+    /// The desired run state.
+    pub status: BackfillControlRequestStatus,
+}
+
+/// A history backfill: plan, stage and counters only. Bodies are fetched transiently for backend work and never stored (I-06).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Backfill {
+    /// `account_id`
+    pub account_id: String,
+    /// none = the account has no backfill; failed = it gave up.
+    pub status: BackfillStatus,
+    /// The plan's recent window start; absent when status is none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recent_since: Option<String>,
+    /// The plan's history start, when chosen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_since: Option<String>,
+    /// The plan includes the full archive; absent when status is none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full_archive: Option<bool>,
+    /// The stage being fetched, while running or paused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<BackfillStage>,
+    /// Items handled in the stage.
+    pub stage_done: i64,
+    /// Synced items in the stage.
+    pub stage_total: i64,
+    /// `stages_done`
+    pub stages_done: i64,
+    /// `stages_total`
+    pub stages_total: i64,
+    /// Bodies fetched so far.
+    pub fetched: i64,
+    /// Items skipped because they are gone at the provider.
+    pub skipped: i64,
+}
+
 /// `ChangePage` object.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ChangePage {
@@ -1132,6 +1184,97 @@ impl HealthStatus {
     }
 }
 
+/// The desired run state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum BackfillControlRequestStatus {
+    /// `running`
+    #[serde(rename = "running")]
+    Running,
+    /// `paused`
+    #[serde(rename = "paused")]
+    Paused,
+    /// `cancelled`
+    #[serde(rename = "cancelled")]
+    Cancelled,
+}
+
+impl BackfillControlRequestStatus {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            BackfillControlRequestStatus::Running => "running",
+            BackfillControlRequestStatus::Paused => "paused",
+            BackfillControlRequestStatus::Cancelled => "cancelled",
+        }
+    }
+}
+
+/// none = the account has no backfill; failed = it gave up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum BackfillStatus {
+    /// `none`
+    #[serde(rename = "none")]
+    None,
+    /// `running`
+    #[serde(rename = "running")]
+    Running,
+    /// `paused`
+    #[serde(rename = "paused")]
+    Paused,
+    /// `cancelled`
+    #[serde(rename = "cancelled")]
+    Cancelled,
+    /// `done`
+    #[serde(rename = "done")]
+    Done,
+    /// `failed`
+    #[serde(rename = "failed")]
+    Failed,
+}
+
+impl BackfillStatus {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            BackfillStatus::None => "none",
+            BackfillStatus::Running => "running",
+            BackfillStatus::Paused => "paused",
+            BackfillStatus::Cancelled => "cancelled",
+            BackfillStatus::Done => "done",
+            BackfillStatus::Failed => "failed",
+        }
+    }
+}
+
+/// The stage being fetched, while running or paused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum BackfillStage {
+    /// `recent`
+    #[serde(rename = "recent")]
+    Recent,
+    /// `flagged`
+    #[serde(rename = "flagged")]
+    Flagged,
+    /// `history`
+    #[serde(rename = "history")]
+    History,
+    /// `full`
+    #[serde(rename = "full")]
+    Full,
+}
+
+impl BackfillStage {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            BackfillStage::Recent => "recent",
+            BackfillStage::Flagged => "flagged",
+            BackfillStage::History => "history",
+            BackfillStage::Full => "full",
+        }
+    }
+}
+
 /// The list endpoint answered the one-click POST with a 2xx status.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum UnsubscribeResultStatus {
@@ -1417,6 +1560,27 @@ pub const OPERATIONS: &[OperationSpec] = &[
         method: "GET",
         path: "/v1/accounts/{account_id}/changes",
         scope: "sync:read",
+        public: false,
+    },
+    OperationSpec {
+        id: "getBackfill",
+        method: "GET",
+        path: "/v1/accounts/{account_id}/backfill",
+        scope: "sync:read",
+        public: false,
+    },
+    OperationSpec {
+        id: "setBackfillPlan",
+        method: "PUT",
+        path: "/v1/accounts/{account_id}/backfill",
+        scope: "accounts:write",
+        public: false,
+    },
+    OperationSpec {
+        id: "controlBackfill",
+        method: "PATCH",
+        path: "/v1/accounts/{account_id}/backfill",
+        scope: "accounts:write",
         public: false,
     },
     OperationSpec {
@@ -1744,6 +1908,93 @@ pub fn get_account_changes_request(
 
 /// Decodes the response of [`get_account_changes_request`].
 pub fn get_account_changes_decode(response: &Response<'_>) -> Result<ChangePage, ClientError> {
+    decode(response)
+}
+
+/// The account's history backfill and its progress. `GET /v1/accounts/{account_id}/backfill` · scope `sync:read`.
+pub fn get_backfill_request(
+    account_id: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "GET",
+        path: format!("/v1/accounts/{}/backfill", encode_component(account_id)),
+        headers: hdrs,
+        body: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`get_backfill_request`].
+pub fn get_backfill_decode(response: &Response<'_>) -> Result<Backfill, ClientError> {
+    decode(response)
+}
+
+/// Set the account's history backfill plan (the user's offline-scope choice). `PUT /v1/accounts/{account_id}/backfill` · scope `accounts:write`.
+pub fn set_backfill_plan_request(
+    account_id: &str,
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+    body: &BackfillPlanRequest,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "PUT",
+        path: format!("/v1/accounts/{}/backfill", encode_component(account_id)),
+        headers: hdrs,
+        body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`set_backfill_plan_request`].
+pub fn set_backfill_plan_decode(response: &Response<'_>) -> Result<Backfill, ClientError> {
+    decode(response)
+}
+
+/// Pause, resume or cancel the account's history backfill. `PATCH /v1/accounts/{account_id}/backfill` · scope `accounts:write`.
+pub fn control_backfill_request(
+    account_id: &str,
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+    body: &BackfillControlRequest,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "PATCH",
+        path: format!("/v1/accounts/{}/backfill", encode_component(account_id)),
+        headers: hdrs,
+        body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`control_backfill_request`].
+pub fn control_backfill_decode(response: &Response<'_>) -> Result<Backfill, ClientError> {
     decode(response)
 }
 
