@@ -430,6 +430,23 @@ impl Service {
             .collect()
     }
 
+    /// How many of the provider `keys` (distinct) name a live stored message of `account`, whatever the filters.
+    async fn known(
+        auth: &mut Authorized,
+        account: MailboxAccountId,
+        keys: &[String],
+    ) -> Result<usize, ServiceError> {
+        let n: i64 = sqlx::query_scalar(
+            "SELECT count(DISTINCT m.provider_key) FROM messages m
+              WHERE m.mailbox_account_id = $1::uuid AND m.deleted_at IS NULL AND m.provider_key = ANY($2)",
+        )
+        .bind(account.to_string())
+        .bind(keys)
+        .fetch_one(&mut *auth.tx)
+        .await?;
+        Ok(usize::try_from(n).unwrap_or(0))
+    }
+
     /// Up to [`MAX_SCAN`] distinct provider hits of `account` (stored key texts); `Ok((keys, cut))`.
     async fn provider_hits(
         source: &dyn SearchSource,
@@ -519,20 +536,15 @@ impl Service {
         {
             let mut auth = self.search_auth(caller, &q).await?;
             for (account, keys) in searched {
-                let asked = keys.as_ref().map(Vec::len);
-                let rows = Self::candidates(&mut auth, &q, account, keys).await?;
-                if rows.len() > MAX_SCAN {
+                if let Some(keys) = keys.as_ref().filter(|k| !k.is_empty())
+                    && Self::known(&mut auth, account, keys).await? < keys.len()
+                {
+                    // A provider hit the backend has not synced (or a stale one): it cannot be named. Counted
+                    // without the metadata filters, so a date, unread or folder filter cannot hide it.
                     complete = false;
                 }
-                if let Some(asked) = asked
-                    && asked > 0
-                    && q.after_ms.is_none()
-                    && q.before_ms.is_none()
-                    && !q.unread
-                    && q.folder.is_none()
-                    && rows.len() < asked
-                {
-                    // A provider hit the backend has not synced (or a stale one): it cannot be named.
+                let rows = Self::candidates(&mut auth, &q, account, keys).await?;
+                if rows.len() > MAX_SCAN {
                     complete = false;
                 }
                 candidates.extend(rows.into_iter().take(MAX_SCAN));

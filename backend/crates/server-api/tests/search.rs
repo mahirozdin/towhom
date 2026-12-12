@@ -372,6 +372,63 @@ async fn filters_hold_and_turkish_i_folds() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_unsynced_provider_hit_leaves_a_filtered_search_incomplete() {
+    // P8 review r1: a provider hit the backend cannot name makes the result incomplete whatever the filters; the
+    // date, unread and folder filters must not hide that it is missing.
+    let e = env().await;
+    let app = &e.app;
+    e.mail.deliver(ORG_A, ACCT_A, "M9", rapor_b());
+    for body in [
+        wire::SearchRequest {
+            after: Some("2026-12-09T10:00:00Z".into()),
+            ..text(&[ACCT_A], "rapor")
+        },
+        wire::SearchRequest {
+            before: Some("2026-12-09T10:00:00Z".into()),
+            ..text(&[ACCT_A], "rapor")
+        },
+        wire::SearchRequest {
+            unread: Some(true),
+            ..text(&[ACCT_A], "rapor")
+        },
+        wire::SearchRequest {
+            folder_id: Some(FOLDER_A_INBOX.into()),
+            ..text(&[ACCT_A], "rapor")
+        },
+    ] {
+        let r = search(app, U_OWNER_A, ORG_A, &body).await.result();
+        assert!(!r.complete, "{body:?}");
+    }
+    // The synced hits still answer under the filter.
+    let r = search(
+        app,
+        U_OWNER_A,
+        ORG_A,
+        &wire::SearchRequest {
+            unread: Some(true),
+            ..text(&[ACCT_A], "rapor")
+        },
+    )
+    .await
+    .result();
+    assert_eq!(ids(&r), [MSG_A[2]]);
+    // Filtered out but synced is not missing: without the unsynced hit the filtered result is complete.
+    let fresh = env().await;
+    let r = search(
+        &fresh.app,
+        U_OWNER_A,
+        ORG_A,
+        &wire::SearchRequest {
+            unread: Some(true),
+            ..text(&[ACCT_A], "rapor")
+        },
+    )
+    .await
+    .result();
+    assert_eq!((ids(&r), r.complete), (vec![MSG_A[2]], true));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn refuses_bad_requests_and_other_tenants() {
     let e = env().await;
     let app = &e.app;
