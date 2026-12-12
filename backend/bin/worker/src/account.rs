@@ -368,7 +368,13 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
         )
         .await?;
         let mut out = Vec::with_capacity(jobs.len());
+        let mut deferred = false;
         for job in jobs {
+            if deferred {
+                // An older action of this account waits for its retry: newer ones go back unrun, in order.
+                crate::jobs::return_job(&self.pool, &job).await?;
+                continue;
+            }
             let Some(op) = job.ref_id else {
                 self.fail(
                     &job,
@@ -403,6 +409,7 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
                             },
                         )
                         .await?;
+                    deferred = failed != FailOutcome::Dead;
                     if failed == FailOutcome::Dead {
                         // No retry remains: the operation must not stay `pending` (accepted) forever.
                         crate::actions::exhausted(

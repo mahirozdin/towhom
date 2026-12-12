@@ -1016,3 +1016,63 @@ async fn an_action_job_out_of_attempts_fails_its_operation() {
         ("failed".to_owned(), Some("rate_limited".to_owned()))
     );
 }
+
+#[tokio::test]
+async fn a_newer_action_never_overtakes_an_older_one_waiting_to_retry() {
+    // P8 review r1: read, then unread. The read is deferred (Retry-After); the unread must wait behind it, in the
+    // same claim and in later ones, so the user's last action is the one that stands.
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new();
+    let mut w = synced(&pool, &env, &now, 2).await;
+    let (m1, m2) = (message_id(&db, 1).await, message_id(&db, 2).await);
+
+    // Both queued before the cycle: the first is deferred, the second is handed back unrun.
+    env.fake.script(
+        &account(),
+        Op::Apply,
+        ScriptedFailure::new(ProviderErrorKind::RateLimited).retry_after(Duration::from_secs(120)),
+    );
+    let (read, unread) = (uuid(0xd101), uuid(0xd102));
+    record_action(&pool, read, "set_read", &[m1], Some(true), T0).await;
+    let unread_job = record_action(&pool, unread, "set_read", &[m1], Some(false), T0).await;
+    let r = w.cycle().await.unwrap();
+    assert_eq!(
+        r.actions,
+        vec![ActionResult::Deferred {
+            code: "rate_limited",
+            retry_after_ms: Some(120_000)
+        }]
+    );
+    assert_eq!(op_state(&db, unread).await.0, "pending");
+    assert_ne!(job_row(&db, unread_job).await.0, "done");
+
+    // A later action of the account waits too while the older one is not due.
+    let flag = uuid(0xd103);
+    record_action(&pool, flag, "set_flagged", &[m2], Some(true), T0).await;
+    assert!(w.cycle().await.unwrap().actions.is_empty());
+    assert_eq!(op_state(&db, unread).await.0, "pending");
+
+    // Once due: oldest first, so the unread is applied last and stands.
+    now.store(T0 + 121_000, Ordering::SeqCst);
+    let r = w.cycle().await.unwrap();
+    assert_eq!(
+        r.actions,
+        vec![
+            ActionResult::Applied,
+            ActionResult::Applied,
+            ActionResult::Applied
+        ]
+    );
+    for op in [read, unread, flag] {
+        assert_eq!(op_state(&db, op).await.0, "applied");
+    }
+    w.hint();
+    w.cycle().await.unwrap();
+    let rows = live_keys(&db).await;
+    assert!(rows.contains(&("jmap:e1".to_owned(), 0)), "{rows:?}");
+    assert!(rows.contains(&("jmap:e2".to_owned(), 2)), "{rows:?}");
+}

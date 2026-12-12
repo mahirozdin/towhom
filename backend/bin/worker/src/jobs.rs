@@ -61,6 +61,10 @@ pub(crate) async fn fence(
 
 /// Leases up to `limit` due jobs of `types` in `lanes` of the lease's account to `owner` for `lease_ms`, behind the
 /// account lease fence. Jobs whose coalescing key is already running elsewhere wait.
+///
+/// Jobs of one type run in the order they were created (per account FIFO): a job waits while an older job of the
+/// same type and account is running or waiting to retry, so a newer `mail.action` never overtakes an older one
+/// deferred by `Retry-After` (read then unread must end unread). The claimed jobs are returned oldest first.
 #[allow(clippy::too_many_arguments)]
 pub async fn claim_account_jobs(
     pool: &PgPool,
@@ -100,11 +104,18 @@ pub async fn claim_account_jobs(
                            SELECT 1 FROM jobs r
                             WHERE r.organization_id = c.organization_id AND r.coalesce_key = c.coalesce_key
                               AND r.status = 'running'))
-                 ORDER BY c.priority DESC, c.next_run_at, c.id
+                   AND NOT EXISTS (
+                           SELECT 1 FROM jobs o
+                            WHERE o.mailbox_account_id = c.mailbox_account_id AND o.type = c.type
+                              AND (o.created_at, o.id) < (c.created_at, c.id)
+                              AND (o.status = 'running'
+                                   OR (o.status IN ('ready', 'retry')
+                                       AND o.next_run_at > to_timestamp($6::float8 / 1000))))
+                 ORDER BY c.priority DESC, c.created_at, c.id
                  LIMIT $7
                  FOR UPDATE SKIP LOCKED)
         RETURNING j.id::text, j.type, j.ref_id::text, j.cursor_hint_enc, j.priority, j.attempts, j.max_attempts,
-                  j.lease_token::text",
+                  j.lease_token::text, (extract(epoch FROM j.created_at) * 1000000)::bigint",
     )
     .bind(owner)
     .bind(lease.account.to_string())
@@ -118,21 +129,43 @@ pub async fn claim_account_jobs(
     tx.commit().await?;
     let mut out = Vec::with_capacity(rows.len());
     for r in rows {
-        out.push(LeasedJob {
-            id: parse_uuid(r.get::<&str, _>(0))?,
-            organization: lease.organization,
-            account: Some(lease.account),
-            job_type: r.get(1),
-            ref_id: r.get::<Option<&str>, _>(2).map(parse_uuid).transpose()?,
-            cursor_hint_enc: r.get(3),
-            lane: Lane::from_priority(r.get(4)).ok_or(WorkerError::Database)?,
-            attempt: r.get::<i32, _>(5).max(0) as u32,
-            max_attempts: r.get::<i32, _>(6).max(0) as u32,
-            lease_token: parse_uuid(r.get::<&str, _>(7))?,
-        });
+        out.push((
+            r.get::<i64, _>(8),
+            LeasedJob {
+                id: parse_uuid(r.get::<&str, _>(0))?,
+                organization: lease.organization,
+                account: Some(lease.account),
+                job_type: r.get(1),
+                ref_id: r.get::<Option<&str>, _>(2).map(parse_uuid).transpose()?,
+                cursor_hint_enc: r.get(3),
+                lane: Lane::from_priority(r.get(4)).ok_or(WorkerError::Database)?,
+                attempt: r.get::<i32, _>(5).max(0) as u32,
+                max_attempts: r.get::<i32, _>(6).max(0) as u32,
+                lease_token: parse_uuid(r.get::<&str, _>(7))?,
+            },
+        ));
     }
-    // Stable order for the caller: oldest first within the claim.
-    Ok(out)
+    // `RETURNING` has no order: oldest first for the caller (creation time, then id), as the claim chose them.
+    out.sort_by(|(a, x), (b, y)| a.cmp(b).then_with(|| x.id.cmp(&y.id)));
+    Ok(out.into_iter().map(|(_, j)| j).collect())
+}
+
+/// Hands a claimed job back unrun (an older job of its account was deferred first): it is due again as it was and
+/// the claim does not count as an attempt. `Ok(false)`: the job lease was lost.
+pub async fn return_job(pool: &PgPool, job: &LeasedJob) -> Result<bool, WorkerError> {
+    let mut tx = tenant_tx(pool, job.organization).await?;
+    let done = sqlx::query(
+        "UPDATE jobs SET status = CASE WHEN attempts > 1 THEN 'retry' ELSE 'ready' END,
+                         attempts = greatest(attempts - 1, 0),
+                         lease_owner = NULL, lease_token = NULL, lease_expires_at = NULL
+          WHERE id = $1::uuid AND lease_token = $2::uuid AND status = 'running'",
+    )
+    .bind(job.id.to_string())
+    .bind(job.lease_token.to_string())
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(done.rows_affected() == 1)
 }
 
 /// Hands a held job back to the queue with new state (`cursor_hint_enc`), due at `due_ms`; progress resets the
