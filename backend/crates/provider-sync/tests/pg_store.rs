@@ -479,6 +479,26 @@ async fn postgres_sync_store_delta_reconcile_and_backfill() {
             .expect("rev");
     assert_eq!(rev, 2);
     assert_eq!(event_total(&db).await, before + 3);
+    // A flag change on a message that stays in its folder reaches its location row too (P8.18):
+    // every location carries the message's flags, the flagged message's inbox row is `flagged` (bit 2).
+    let stale_locations: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM message_locations l JOIN messages m ON m.id = l.message_id
+          WHERE m.deleted_at IS NULL AND l.flags <> m.flags",
+    )
+    .fetch_one(&db)
+    .await
+    .expect("location flags");
+    assert_eq!(stale_locations, 0, "location flags follow the message");
+    let flagged_bits: i16 = sqlx::query_scalar(
+        "SELECT l.flags FROM message_locations l JOIN messages m ON m.id = l.message_id
+          WHERE m.provider_key = $1 AND l.folder_id = $2::uuid",
+    )
+    .bind(provider_sync::key::key_text(&key(2)))
+    .bind(inbox.to_string())
+    .fetch_one(&db)
+    .await
+    .expect("flagged location");
+    assert_eq!(flagged_bits, 2);
 
     // --- 5. A moved checkpoint is a conflict; nothing is written.
     let stale = Some(provider_sync::Checkpoint::start());
