@@ -335,6 +335,10 @@ export function createCapacitorAdapter(
       return CAPACITOR_AUTH_REDIRECT_URI;
     },
 
+    devicePlatform() {
+      return runtime.platform;
+    },
+
     onAuthCallback(listener) {
       let live = true;
       let handle: ListenerHandle | null = null;

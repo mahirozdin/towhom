@@ -5,6 +5,7 @@
 // worker script itself (versioned offline assets) is registered by URL; this module only wraps the browser APIs.
 import { IndexedDbKeyStore, MemoryKeyStore, type KeyStore } from '../store/keyStore';
 import type {
+  DevicePlatform,
   OpenFileOptions,
   PlatformAdapter,
   PlatformCapabilities,
@@ -57,7 +58,8 @@ export interface WebScope {
   showOpenFilePicker?(o: { multiple?: boolean } & PickerTypes): Promise<{ getFile(): Promise<File> }[]>;
   document?: { createElement(tag: string): HTMLElement } | undefined;
   URL?: { createObjectURL(b: Blob): string; revokeObjectURL(u: string): void } | undefined;
-  location?: { origin: string; assign(url: string): void } | undefined;
+  location?: { origin: string; assign(url: string): void; pathname?: string; href?: string } | undefined;
+  history?: { replaceState(data: unknown, unused: string, url?: string): void } | undefined;
   open?(url: string, target: string, features: string): unknown;
 }
 
@@ -89,6 +91,17 @@ export function webCapabilities(scope: WebScope): PlatformCapabilities {
 export function createWebAdapter(scope: WebScope = globalThis as unknown as WebScope): PlatformAdapter {
   const capabilities = webCapabilities(scope);
   const nav = scope.navigator ?? {};
+  // The sign-in redirect lands on the callback path with the one-time code in the query: keep the URL for the
+  // first listener, and take the code out of the address bar and history right away (P6 review r1).
+  let authCallback: string | null = null;
+  if (scope.location?.pathname === WEB_AUTH_CALLBACK_PATH && scope.location.href) {
+    authCallback = scope.location.href;
+    try {
+      scope.history?.replaceState(null, '', '/');
+    } catch {
+      // No history API on this surface: the URL stays, the code is still single use.
+    }
+  }
 
   const pushManager = async (): Promise<PushManagerLike | null> => {
     if (!capabilities.webPush) return null;
@@ -222,6 +235,24 @@ export function createWebAdapter(scope: WebScope = globalThis as unknown as WebS
     authRedirectUri() {
       if (!scope.location) throw new Error('no browser location on this surface');
       return `${scope.location.origin}${WEB_AUTH_CALLBACK_PATH}`;
+    },
+
+    onAuthCallback(listener) {
+      let live = true;
+      // Delivered after the caller's effect returns, so an immediate unsubscribe (React StrictMode) keeps it.
+      void Promise.resolve().then(() => {
+        if (!live || authCallback === null) return;
+        const url = authCallback;
+        authCallback = null;
+        listener(url);
+      });
+      return () => {
+        live = false;
+      };
+    },
+
+    devicePlatform(): DevicePlatform {
+      return 'web';
     },
   };
 }

@@ -34,6 +34,9 @@ export interface PlatformCapabilities {
 
 export type CapabilityFlag = keyof PlatformCapabilities;
 
+/** The device platform a product session is recorded with (the backend's `platform`, P6.11). */
+export type DevicePlatform = 'web' | 'windows' | 'macos' | 'linux' | 'ios' | 'android';
+
 /** A push subscription to register with the backend (Web Push: endpoint + keys; native: device token). */
 export interface PushSubscriptionInfo {
   endpoint: string;
@@ -88,4 +91,12 @@ export interface PlatformAdapter {
   openExternalLink(url: string): Promise<boolean>;
   /** Exact redirect URI this surface receives the sign-in code on (web: the page origin's /auth/callback). */
   authRedirectUri(): string;
+  /**
+   * Sign-in redirects this surface received, each delivered once (P6 review r1): web — the page was loaded on its
+   * callback path (the code is removed from the address bar at once); shells — the OS delivered the custom-scheme
+   * URL. Returns unsubscribe; a callback not yet delivered stays for the next listener.
+   */
+  onAuthCallback(listener: (url: string) => void): () => void;
+  /** The platform this device's sessions are recorded with. */
+  devicePlatform(): DevicePlatform;
 }

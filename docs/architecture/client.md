@@ -93,6 +93,11 @@ The mobile shell choice (Capacitor) and the local store on mobile web views rema
   `src/session/tokenEndpoint.ts` (`POST /v1/auth/token` on the generated client, fresh `Idempotency-Key`, the
   answer's shape checked) over the backend endpoints ([REST → product sign-in](../api/rest.md#product-sign-in)); the screen is
   mounted by the app shell (`src/app/AppShell.tsx`, P6.07), which shows it until a session exists.
+  P6 review r1: the shipped app completes it — the authorize request carries `PlatformAdapter.devicePlatform()` and a
+  stable device ID (`src/session/productSession.ts`), `PlatformAdapter.onAuthCallback` delivers the redirect once
+  (web: the page loaded on `/auth/callback`, the code removed from the address bar at once), the saved server is
+  verified again and the code redeemed; signed in without a mailbox the shell shows `SignedInView` with sign-out.
+  The network layer never follows a redirect (`redirect: 'error'`), so a 307/308 cannot carry a token elsewhere.
 - **Basic mail screen (P6.07):** `src/features/mail/` — `InboxList` renders only the visible window
   (`virtualList.ts`: viewport + 5 rows overscan, 64 px rows) of a cursor-paged list from the query/state layer
   (`src/store/mailbox.ts` `MessagePager`: keyset pages of `StoredMessage` DTOs from the store Worker, newest first,

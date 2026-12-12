@@ -12,7 +12,7 @@
 // packaging (P16.07) and stay false until then.
 import type { LocalKeys } from '../store/crypto';
 import { createKeys, type KeyStore } from '../store/keyStore';
-import type { PlatformAdapter, PlatformCapabilities } from './adapter';
+import type { DevicePlatform, PlatformAdapter, PlatformCapabilities } from './adapter';
 import { createWebAdapter, webCapabilities, type WebScope } from './web';
 
 /** The bridge preload.cjs exposes (contextBridge copies: functions return promises). */
@@ -102,6 +102,15 @@ export class ShellKeyStore implements KeyStore {
   }
 }
 
+/** The desktop OS the shell runs on, as Chromium reports it (Electron runs only on Windows, macOS and Linux). */
+export function desktopPlatform(scope: WebScope): DevicePlatform {
+  const nav = scope.navigator as { userAgentData?: { platform?: string }; platform?: string } | undefined;
+  const name = (nav?.userAgentData?.platform || nav?.platform || '').toLowerCase();
+  if (name.startsWith('win')) return 'windows';
+  if (name.startsWith('mac')) return 'macos';
+  return 'linux';
+}
+
 export function electronCapabilities(scope: WebScope): PlatformCapabilities {
   return Object.freeze({
     ...webCapabilities(scope),
@@ -171,6 +180,10 @@ export function createElectronAdapter(
 
     authRedirectUri() {
       return ELECTRON_AUTH_REDIRECT_URI;
+    },
+
+    devicePlatform(): DevicePlatform {
+      return desktopPlatform(scope);
     },
 
     onAuthCallback(listener) {

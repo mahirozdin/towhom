@@ -1,0 +1,190 @@
+// @vitest-environment jsdom
+// SPDX-License-Identifier: AGPL-3.0-only
+// P6 review r1: the shipped app completes product sign-in. Expected behaviour (docs/api/rest.md "Product sign-in",
+// contracts/openapi.yaml `authorizeSignIn` / `requestToken`, threat model "Product login implementation"):
+//
+// * Continue opens the verified server's authorize URL with a platform the backend accepts (`web`, `windows`,
+//   `macos`, `linux`, `ios`, `android` — never `client`), this installation's stable device ID, PKCE S256 and the
+//   surface's exact redirect URI;
+// * the redirect back (here: the web page reloaded on /auth/callback) is consumed once — the code leaves the address
+//   bar at once —, the saved server is verified again and the code is redeemed with the verifier at
+//   `POST /v1/auth/token`; the app then shows the signed-in session instead of the sign-in screen;
+// * a refused login comes back to the sign-in screen with a localized message; sign-out returns there too.
+import { StrictMode, act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { App } from '../src/app/App';
+import { API_VERSION } from '../src/generated/api';
+import { apiMinor } from '../src/session/handshake';
+import { DEVICE_ID_KEY } from '../src/session/productSession';
+import { ServerAddressStore, parseServerAddress } from '../src/session/serverAddress';
+import { pkceChallenge } from '../src/session/signIn';
+import { createWebAdapter, type WebScope } from '../src/platform/web';
+import { desktopPlatform } from '../src/platform/electron';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const PAGE = 'https://app.towhom.example';
+const SERVER = 'https://mail.example.org';
+const PLATFORMS = ['web', 'windows', 'macos', 'linux', 'ios', 'android'];
+
+interface Seen {
+  url: string;
+  method: string;
+  body: string | undefined;
+}
+
+/** The saved server: capabilities for the handshake, /health, and the token endpoint. */
+function backend(seen: Seen[], tokenStatus = 200): typeof fetch {
+  const caps = {
+    instance: { name: 'Example Mail', official: false },
+    api: { current: API_VERSION, supported: [apiMinor(API_VERSION)] },
+    features: [],
+    push: { web_push: false, mobile: 'none' },
+  };
+  return (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    seen.push({ url, method: init?.method ?? 'GET', body: typeof init?.body === 'string' ? init.body : undefined });
+    if (url === `${SERVER}/v1/capabilities`) return new Response(JSON.stringify(caps), { status: 200 });
+    if (url === `${SERVER}/health`) return new Response('{"status":"ok","provider":"fake"}', { status: 200 });
+    if (url === `${SERVER}/v1/auth/token`) {
+      if (tokenStatus !== 200) {
+        return new Response(JSON.stringify({ error: { code: 'bad_request', message: 'invalid grant', retryable: false, request_id: 'r' } }), { status: tokenStatus });
+      }
+      return new Response(JSON.stringify({
+        access_token: 'twa_access', token_type: 'Bearer', expires_in: 600, refresh_token: 'twr_refresh', refresh_expires_in: 2_592_000,
+      }), { status: 200 });
+    }
+    return new Response('{}', { status: 404 });
+  }) as typeof fetch;
+}
+
+/** A web surface at `path` (the page the browser loaded). */
+function surface(path: string) {
+  const assigned: string[] = [];
+  const replaced: string[] = [];
+  const scope: WebScope = {
+    location: { origin: PAGE, href: `${PAGE}${path}`, pathname: new URL(`${PAGE}${path}`).pathname, assign: (u) => assigned.push(u) },
+    history: { replaceState: (_d, _u, url) => replaced.push(String(url)) },
+  };
+  return { adapter: createWebAdapter(scope), assigned, replaced };
+}
+
+let host: HTMLDivElement | undefined;
+let root: Root | undefined;
+
+beforeEach(() => {
+  localStorage.clear();
+  sessionStorage.clear();
+  new ServerAddressStore(localStorage).save(parseServerAddress(SERVER));
+});
+
+afterEach(async () => {
+  if (root) await act(async () => root?.unmount());
+  host?.remove();
+  root = undefined;
+  host = undefined;
+});
+
+async function mount(app: React.ReactElement) {
+  host = document.createElement('div');
+  document.body.append(host);
+  const r = createRoot(host);
+  root = r;
+  await act(async () => r.render(<StrictMode>{app}</StrictMode>));
+  const el = host;
+  const settle = () => act(async () => {
+    for (let i = 0; i < 20; i++) await new Promise((res) => setTimeout(res, 0));
+  });
+  const button = (text: string) => [...el.querySelectorAll('button')].find((b) => b.textContent === text);
+  const click = (text: string) => act(async () => {
+    const b = button(text);
+    if (!b) throw new Error(`no button "${text}" in ${el.innerHTML}`);
+    b.click();
+  });
+  return { el, settle, button, click };
+}
+
+describe('product sign-in in the shipped app (P6 review r1)', () => {
+  it('starts with an accepted platform and a stable device, then completes on the callback', async () => {
+    // 1. Continue: the authorize URL of the verified server.
+    const seen: Seen[] = [];
+    const start = surface('/');
+    const a = await mount(<App adapter={start.adapter} fetch={backend(seen)} />);
+    await a.click('Connect');
+    await a.settle();
+    await a.click('Continue in your browser');
+    await a.settle();
+    expect(start.assigned).toHaveLength(1);
+    const authorize = new URL(start.assigned[0] ?? '');
+    expect(`${authorize.origin}${authorize.pathname}`).toBe(`${SERVER}/v1/auth/authorize`);
+    const q = authorize.searchParams;
+    expect(PLATFORMS).toContain(q.get('platform'));
+    expect(q.get('platform')).toBe('web');
+    expect(q.get('device_id')).toBe(localStorage.getItem(DEVICE_ID_KEY));
+    expect(q.get('device_id')?.length).toBeGreaterThan(0);
+    expect(q.get('redirect_uri')).toBe(`${PAGE}/auth/callback`);
+    expect(q.get('code_challenge_method')).toBe('S256');
+    const state = q.get('state') ?? '';
+    const challenge = q.get('code_challenge') ?? '';
+    await act(async () => root?.unmount());
+    root = undefined;
+
+    // 2. The browser comes back: the page loads on /auth/callback with the code and the client's state.
+    const back = surface(`/auth/callback?code=twc_one-time&state=${encodeURIComponent(state)}`);
+    expect(back.replaced).toEqual(['/']);
+    const b = await mount(<App adapter={back.adapter} fetch={backend(seen)} />);
+    await b.settle();
+    const tokenCalls = seen.filter((s) => s.url === `${SERVER}/v1/auth/token`);
+    expect(tokenCalls).toHaveLength(1);
+    const body = JSON.parse(tokenCalls[0]?.body ?? '{}') as Record<string, string>;
+    expect(body['grant_type']).toBe('authorization_code');
+    expect(body['code']).toBe('twc_one-time');
+    expect(body['redirect_uri']).toBe(`${PAGE}/auth/callback`);
+    expect(await pkceChallenge(body['code_verifier'] ?? '')).toBe(challenge);
+    expect(seen.every((s) => s.url.startsWith(`${SERVER}/`))).toBe(true);
+    expect(b.el.querySelector('[data-session="signed-in"]')).not.toBeNull();
+    expect(b.el.textContent).toContain('Signed in to Example Mail.');
+    expect(b.el.querySelector('section.signin')).toBeNull();
+
+    // Sign-out returns to the sign-in screen.
+    await b.click('Sign out');
+    expect(b.el.querySelector('section.signin')).not.toBeNull();
+    expect(b.el.querySelector('[data-session="signed-in"]')).toBeNull();
+  });
+
+  it('a refused login or a refused code comes back to the sign-in screen with a message', async () => {
+    const seen: Seen[] = [];
+    const start = surface('/');
+    const a = await mount(<App adapter={start.adapter} fetch={backend(seen)} />);
+    await a.click('Connect');
+    await a.settle();
+    await a.click('Continue in your browser');
+    await a.settle();
+    const state = new URL(start.assigned[0] ?? '').searchParams.get('state') ?? '';
+    await act(async () => root?.unmount());
+    root = undefined;
+
+    const denied = surface(`/auth/callback?error=access_denied&state=${encodeURIComponent(state)}`);
+    const d = await mount(<App adapter={denied.adapter} fetch={backend(seen)} />);
+    await d.settle();
+    expect(d.el.querySelector('[role="alert"]')?.textContent).toBe("Sign-in was cancelled or refused on your server's page. Try again.");
+    expect(seen.some((s) => s.url.endsWith('/v1/auth/token'))).toBe(false);
+    // The pending login was consumed: the same callback again is not accepted a second time.
+    await act(async () => root?.unmount());
+    root = undefined;
+    const again = surface(`/auth/callback?code=twc_x&state=${encodeURIComponent(state)}`);
+    const g = await mount(<App adapter={again.adapter} fetch={backend(seen, 400)} />);
+    await g.settle();
+    expect(g.el.querySelector('[role="alert"]')?.textContent).toBe('This sign-in could not be completed. Start it again from this app.');
+    expect(seen.some((s) => s.url.endsWith('/v1/auth/token'))).toBe(false);
+  });
+
+  it('every surface reports a platform the backend accepts', () => {
+    expect(createWebAdapter({}).devicePlatform()).toBe('web');
+    expect(desktopPlatform({ navigator: { platform: 'Win32' } } as WebScope)).toBe('windows');
+    expect(desktopPlatform({ navigator: { platform: 'MacIntel' } } as WebScope)).toBe('macos');
+    expect(desktopPlatform({ navigator: { platform: 'Linux x86_64' } } as WebScope)).toBe('linux');
+    expect(desktopPlatform({} as WebScope)).toBe('linux');
+  });
+});

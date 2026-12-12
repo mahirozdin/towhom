@@ -4,13 +4,20 @@
 // P6.03: through the backend-only network layer (src/sync/network.ts, I-03).
 // P6 review r1: the check goes to the saved server address (custom → never the official backend, I-12).
 // P6.07: mounts the app shell (sign-in until a session exists, then inbox / reader / composer).
-import { useEffect, useMemo, useState } from 'react';
+// P6 review r1: product sign-in end to end — the authorize request carries this device's ID and platform, the
+// redirect the surface delivers is redeemed at the saved server's token endpoint, and the session's tokens stay in
+// memory; a refused refresh or sign-out returns to the sign-in screen.
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { I18nProvider } from '../i18n/I18nProvider';
-import { resolveLocale } from '../i18n';
-import { platform } from '../platform';
+import { type MessageKey, resolveLocale } from '../i18n';
+import { type PlatformAdapter, platform } from '../platform';
 import { connectToServer } from '../session/connect';
+import type { ServerIdentity } from '../session/handshake';
+import { type SignedIn, deviceIdentity, finishSignIn, signInProblem } from '../session/productSession';
 import { type KeyValueStorage, ServerAddressStore, addressText } from '../session/serverAddress';
 import { beginSignIn } from '../session/signIn';
+import { createTokenEndpoint } from '../session/tokenEndpoint';
+import { createBackendClient } from '../sync/network';
 import { AppShell } from './AppShell';
 import { type BackendStatus, checkConfiguredBackend } from './backendStatus';
 
@@ -22,34 +29,116 @@ function storage(kind: 'localStorage' | 'sessionStorage'): KeyValueStorage | und
   }
 }
 
-export function App() {
+/** The sign-in screen's message for a failed completion. */
+export function signInErrorMessage(e: unknown): MessageKey {
+  const p = signInProblem(e);
+  switch (p) {
+    case 'denied':
+    case 'expired':
+    case 'rejected':
+    case 'unreachable':
+      return `signin.error.${p}`;
+    default:
+      return 'signin.error.failed';
+  }
+}
+
+export interface AppProps {
+  /** The surface (tests); default the detected one. */
+  adapter?: PlatformAdapter;
+  /** Fetch for the backend calls (tests); default the global one. */
+  fetch?: typeof fetch;
+}
+
+export function App({ adapter, fetch: fetchFn }: AppProps = {}) {
+  const surface = useMemo(() => adapter ?? platform(), [adapter]);
   const [backend, setBackend] = useState<BackendStatus>('checking');
   const addresses = useMemo(() => new ServerAddressStore(storage('localStorage')), []);
+  const pending = useMemo(() => storage('sessionStorage'), []);
+  const [signedIn, setSignedIn] = useState<SignedIn | null>(null);
+  const [signInError, setSignInError] = useState<MessageKey | null>(null);
+  const session = useRef<SignedIn | null>(null);
+  // Read during render: absent when rendered outside a browser (static markup).
+  const pageOrigin = globalThis.location?.origin ?? '';
+  const connect = useCallback(
+    (input: string) => connectToServer(input, { store: addresses, pageOrigin, ...(fetchFn ? { fetch: fetchFn } : {}) }),
+    [addresses, pageOrigin, fetchFn],
+  );
+
   useEffect(() => {
     const ctrl = new AbortController();
     // I-12: the saved server address decides which backend is asked; a custom one means never the official backend.
-    void checkConfiguredBackend(addresses.load(), { pageOrigin: globalThis.location.origin, signal: ctrl.signal }).then((s) => {
+    void checkConfiguredBackend(addresses.load(), {
+      pageOrigin,
+      signal: ctrl.signal,
+      ...(fetchFn ? { fetch: fetchFn } : {}),
+    }).then((s) => {
       if (!ctrl.signal.aborted) setBackend(s);
     });
     return () => ctrl.abort();
-  }, [addresses]);
+  }, [addresses, pageOrigin, fetchFn]);
+
+  // The redirect back from the system browser: redeem the code once, keep the tokens in memory.
+  useEffect(() => {
+    if (!pending) return;
+    let live = true;
+    const stop = surface.onAuthCallback((url) => {
+      void finishSignIn(url, {
+        connect: () => connect(addressText(addresses.load())),
+        tokenEndpoint: (server: ServerIdentity) =>
+          createTokenEndpoint(createBackendClient(server.endpoint, fetchFn ? { fetch: fetchFn } : {})),
+        pending,
+        onSignedOut: () => {
+          session.current = null;
+          setSignedIn(null);
+        },
+      }).then(
+        (s) => {
+          session.current?.tokens.signOut();
+          session.current = s;
+          if (live) {
+            setSignInError(null);
+            setSignedIn(s);
+          } else {
+            s.tokens.signOut();
+          }
+        },
+        (e: unknown) => {
+          if (live) setSignInError(signInErrorMessage(e));
+        },
+      );
+    });
+    return () => {
+      live = false;
+      stop();
+    };
+  }, [surface, pending, addresses, connect, fetchFn]);
+
   const locale = useMemo(() => resolveLocale(globalThis.navigator?.languages ?? []), []);
-  const pending = storage('sessionStorage');
   return (
     <main id="app-root" data-backend={backend}>
       <I18nProvider locale={locale}>
         <AppShell
           session={null}
+          signedIn={signedIn?.server ?? null}
+          signInError={signInError}
           initialAddress={addressText(addresses.load())}
-          connect={(input) => connectToServer(input, { store: addresses, pageOrigin: globalThis.location.origin })}
+          connect={connect}
           signIn={(server) => {
             if (!pending) return;
+            setSignInError(null);
             void beginSignIn(server, {
               pending,
-              openSystemBrowser: (url) => platform().openSystemBrowser(url),
-              redirectUri: platform().authRedirectUri(),
-              device: { id: crypto.randomUUID(), platform: 'client' },
+              openSystemBrowser: (url) => surface.openSystemBrowser(url),
+              redirectUri: surface.authRedirectUri(),
+              device: deviceIdentity(storage('localStorage'), surface.devicePlatform()),
             });
+          }}
+          signOut={() => {
+            // Tokens are dropped from memory; the server-side revocation endpoint comes with session management.
+            session.current?.tokens.signOut();
+            session.current = null;
+            setSignedIn(null);
           }}
         />
       </I18nProvider>

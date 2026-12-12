@@ -86,11 +86,15 @@ export interface SignInScreenProps {
   initialAddress: string;
   connect(input: string): Promise<ServerIdentity>;
   signIn(server: ServerIdentity): void;
+  /** Why the last sign-in failed after the browser returned (shown until the user acts). */
+  initialError?: MessageKey | undefined;
 }
 
-export function SignInScreen({ initialAddress, connect, signIn }: SignInScreenProps) {
+export function SignInScreen({ initialAddress, connect, signIn, initialError }: SignInScreenProps) {
   const [address, setAddress] = useState(initialAddress);
-  const [state, setState] = useState<SignInState>({ step: 'idle' });
+  const [state, setState] = useState<SignInState>(
+    initialError ? { step: 'error', message: initialError } : { step: 'idle' },
+  );
   // Token of the handshake whose answer may still decide the screen (P6.12): editing the address or starting a
   // newer check moves it on, so a late answer for an address the user has left is dropped, never shown.
   const current = useRef(0);
