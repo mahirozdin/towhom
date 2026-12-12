@@ -8,5 +8,10 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[dependencies]
+# P13.01: the context builder reads one message through the MIME pipeline (parse, server HTML pass, extraction,
+# quote/signature segmentation) in RAM; no model, no network, nothing stored.
+mime = { path = "../mime" }
+
 [lints]
 workspace = true

@@ -1,6 +1,6 @@
 # Documentation map
 
-> Last updated: 2026-12-09 — P3.03
+> Last updated: 2026-12-12 — P13.01
 > Source: project system ([ADR-0016](adr/0016-project-system.md)) · Owner of: the "if you are asking X, look at Y" map of every project document and the source-priority order
 
 One topic lives in one file. Find your question below, open that file, and follow its links. Agents start
@@ -69,6 +69,7 @@ from the task slice (`npm run next`) and open only what the slice points to.
 | If you are asking… | Look at |
 |---|---|
 | Which performance targets exist and how are they measured? (Targets only — nothing is measured yet.) | [benchmarks/performance-budget.md](benchmarks/performance-budget.md) |
+| How much does the context builder's `relevant_text` save against `clean_text`, on which corpus, and with what information loss (P13.01)? | [benchmarks/context-reduction.md](benchmarks/context-reduction.md) |
 | How fast are the 100k-message list, open, search and scroll frame on Chromium, Firefox, WebKit and Electron, and which regression gate guards them (P11.10)? | [benchmarks/client-perf.md](benchmarks/client-perf.md) |
 | Does one client build run in browser, Electron and Capacitor Android (G-01)? | [benchmarks/g01-shell-spike.md](benchmarks/g01-shell-spike.md) |
 | Does a 100k-row list meet the mobile scroll and warm-start budgets in Android WebView (G-01)? | [benchmarks/g01-mobile-scroll-startup.md](benchmarks/g01-mobile-scroll-startup.md) |

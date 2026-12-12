@@ -23,6 +23,9 @@ dependencies = [
 [[package]]
 name = "ai-gateway"
 version = "0.0.0"
+dependencies = [
+ "mime 0.0.0",
+]
 
 [[package]]
 name = "allocator-api2"
@@ -1822,6 +1825,7 @@ dependencies = [
 name = "service"
 version = "0.0.0"
 dependencies = [
+ "ai-gateway",
  "auth",
  "base64 0.22.1",
  "billing",

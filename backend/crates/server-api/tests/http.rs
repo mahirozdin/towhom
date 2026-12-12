@@ -310,6 +310,19 @@ fn request_for(
                 limit: None,
             },
         ),
+        // P13.01: one message of one account.
+        "getMessageContext" => wire::get_message_context_request(
+            key,
+            None,
+            org,
+            &wire::ContextRequest {
+                account_id: account.to_owned(),
+                message_id: MSG_A[0].to_owned(),
+                representation: wire::ContextRepresentation::RelevantText,
+                max_tokens: None,
+                max_raw_bytes: None,
+            },
+        ),
         "getStreamGrant" => {
             wire::get_stream_grant_request(account, MSG_A[0], "body", None, None, org)
         }
@@ -710,6 +723,7 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                 | "unsubscribeMessage"
                 | "createDraft"
                 | "searchMail"
+                | "getMessageContext"
                 | "getBackfill"
                 | "setBackfillPlan"
                 | "controlBackfill"
@@ -731,8 +745,10 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                 )
                 .await;
                 let want = if account == "not-a-uuid"
-                    && matches!(spec.id, "createAction" | "createDraft" | "searchMail")
-                {
+                    && matches!(
+                        spec.id,
+                        "createAction" | "createDraft" | "searchMail" | "getMessageContext"
+                    ) {
                     (400, "bad_request")
                 } else {
                     (404, "not_found")

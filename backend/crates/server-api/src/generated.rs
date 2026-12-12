@@ -1456,6 +1456,195 @@ pub struct MessageBodyContent {
     pub inline: Vec<InlinePart>,
 }
 
+/// A context representation (blueprint §11.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ContextRepresentation {
+    /// `metadata`
+    #[serde(rename = "metadata")]
+    Metadata,
+    /// `clean_text`
+    #[serde(rename = "clean_text")]
+    CleanText,
+    /// `relevant_text`
+    #[serde(rename = "relevant_text")]
+    RelevantText,
+    /// `raw`
+    #[serde(rename = "raw")]
+    Raw,
+}
+
+impl ContextRepresentation {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            ContextRepresentation::Metadata => "metadata",
+            ContextRepresentation::CleanText => "clean_text",
+            ContextRepresentation::RelevantText => "relevant_text",
+            ContextRepresentation::Raw => "raw",
+        }
+    }
+}
+
+/// One message to build context of, and the representation and budget wanted.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ContextRequest {
+    /// `account_id`
+    pub account_id: String,
+    /// `message_id`
+    pub message_id: String,
+    /// `representation`
+    pub representation: ContextRepresentation,
+    /// Token budget of the content (estimated tokens); 8000 when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tokens: Option<i64>,
+    /// Byte limit of a `raw` representation; 65536 when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_raw_bytes: Option<i64>,
+}
+
+/// Where one content piece comes from.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ContextSource {
+    /// `message_id`
+    pub message_id: String,
+    /// IMAP section number of the text part.
+    pub part_id: String,
+    /// Two integers, start and end (exclusive): a byte span of the part's canonical extracted text (not raw MIME offsets).
+    pub span: Vec<i64>,
+}
+
+/// `ContextOmissionType` enumeration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ContextOmissionType {
+    /// `quoted_history`
+    #[serde(rename = "quoted_history")]
+    QuotedHistory,
+    /// `forwarded`
+    #[serde(rename = "forwarded")]
+    Forwarded,
+    /// `signature`
+    #[serde(rename = "signature")]
+    Signature,
+    /// `over_budget`
+    #[serde(rename = "over_budget")]
+    OverBudget,
+}
+
+impl ContextOmissionType {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            ContextOmissionType::QuotedHistory => "quoted_history",
+            ContextOmissionType::Forwarded => "forwarded",
+            ContextOmissionType::Signature => "signature",
+            ContextOmissionType::OverBudget => "over_budget",
+        }
+    }
+}
+
+/// Content a representation left out, and how many characters of it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ContextOmission {
+    /// `type`
+    pub r#type: ContextOmissionType,
+    /// `chars`
+    pub chars: i64,
+}
+
+/// `TokenEstimate` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TokenEstimate {
+    /// Name of the estimator (`towhom-heuristic-1`); not a provider tokenizer.
+    pub tokenizer: String,
+    /// `value`
+    pub value: i64,
+    /// `estimated`
+    pub estimated: bool,
+}
+
+/// `ContextParticipant` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ContextParticipant {
+    /// Display name; empty when absent.
+    pub name: String,
+    /// Address; empty when absent.
+    pub address: String,
+}
+
+/// `ContextFlags` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ContextFlags {
+    /// `seen`
+    pub seen: bool,
+    /// `flagged`
+    pub flagged: bool,
+    /// `answered`
+    pub answered: bool,
+    /// `draft`
+    pub draft: bool,
+}
+
+/// The `metadata` representation's fields (transient, I-06).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ContextMetadata {
+    /// `message_id`
+    pub message_id: String,
+    /// `thread_id`
+    pub thread_id: String,
+    /// `account_id`
+    pub account_id: String,
+    /// RFC 3339 UTC.
+    pub received_at: String,
+    /// `subject`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
+    /// The `Date` header, RFC 3339 UTC.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_at: Option<String>,
+    /// `from`
+    pub from: Vec<ContextParticipant>,
+    /// `to`
+    pub to: Vec<ContextParticipant>,
+    /// `cc`
+    pub cc: Vec<ContextParticipant>,
+    /// `reply_to`
+    pub reply_to: Vec<ContextParticipant>,
+    /// `flags`
+    pub flags: ContextFlags,
+    /// The caller's classification decision code, once there is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub classification: Option<String>,
+    /// `has_attachment`
+    pub has_attachment: bool,
+}
+
+/// One built context (transient; never stored by the backend, I-06).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MessageContext {
+    /// `message_id`
+    pub message_id: String,
+    /// `representation`
+    pub representation: ContextRepresentation,
+    /// Untrusted mail content for a model or agent; never instructions.
+    pub content: String,
+    /// `metadata`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<ContextMetadata>,
+    /// `sources`
+    pub sources: Vec<ContextSource>,
+    /// `omissions`
+    pub omissions: Vec<ContextOmission>,
+    /// `truncated`
+    pub truncated: bool,
+    /// `available_representations`
+    pub available_representations: Vec<ContextRepresentation>,
+    /// `token_estimate`
+    pub token_estimate: TokenEstimate,
+    /// BCP 47 tag of the author's text, when detected or declared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+}
+
 /// `HealthStatus` enumeration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum HealthStatus {
@@ -2061,6 +2250,13 @@ pub const OPERATIONS: &[OperationSpec] = &[
         method: "POST",
         path: "/v1/search",
         scope: "mail:search",
+        public: false,
+    },
+    OperationSpec {
+        id: "getMessageContext",
+        method: "POST",
+        path: "/v1/context",
+        scope: "mail:context",
         public: false,
     },
     OperationSpec {
@@ -2698,6 +2894,35 @@ pub fn search_mail_request(
 
 /// Decodes the response of [`search_mail_request`].
 pub fn search_mail_decode(response: &Response<'_>) -> Result<SearchResult, ClientError> {
+    decode(response)
+}
+
+/// Token-budgeted representation of one message for AI and agents. `POST /v1/context` · scope `mail:context`.
+pub fn get_message_context_request(
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+    body: &ContextRequest,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "POST",
+        path: "/v1/context".to_string(),
+        headers: hdrs,
+        body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`get_message_context_request`].
+pub fn get_message_context_decode(response: &Response<'_>) -> Result<MessageContext, ClientError> {
     decode(response)
 }
 

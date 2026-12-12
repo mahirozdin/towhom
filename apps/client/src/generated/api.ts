@@ -565,6 +565,94 @@ export interface MessageBodyContent {
   inline: InlinePart[];
 }
 
+/** A context representation (blueprint §11.3). */
+export type ContextRepresentation = 'metadata' | 'clean_text' | 'relevant_text' | 'raw';
+
+/** One message to build context of, and the representation and budget wanted. */
+export interface ContextRequest {
+  account_id: string;
+  message_id: string;
+  representation: ContextRepresentation;
+  /** Token budget of the content (estimated tokens); 8000 when absent. */
+  max_tokens?: number;
+  /** Byte limit of a `raw` representation; 65536 when absent. */
+  max_raw_bytes?: number;
+}
+
+/** Where one content piece comes from. */
+export interface ContextSource {
+  message_id: string;
+  /** IMAP section number of the text part. */
+  part_id: string;
+  /** Two integers, start and end (exclusive): a byte span of the part's canonical extracted text (not raw MIME offsets). */
+  span: number[];
+}
+
+export type ContextOmissionType = 'quoted_history' | 'forwarded' | 'signature' | 'over_budget';
+
+/** Content a representation left out, and how many characters of it. */
+export interface ContextOmission {
+  type: ContextOmissionType;
+  chars: number;
+}
+
+export interface TokenEstimate {
+  /** Name of the estimator (`towhom-heuristic-1`); not a provider tokenizer. */
+  tokenizer: string;
+  value: number;
+  estimated: boolean;
+}
+
+export interface ContextParticipant {
+  /** Display name; empty when absent. */
+  name: string;
+  /** Address; empty when absent. */
+  address: string;
+}
+
+export interface ContextFlags {
+  seen: boolean;
+  flagged: boolean;
+  answered: boolean;
+  draft: boolean;
+}
+
+/** The `metadata` representation's fields (transient, I-06). */
+export interface ContextMetadata {
+  message_id: string;
+  thread_id: string;
+  account_id: string;
+  /** RFC 3339 UTC. */
+  received_at: string;
+  subject?: string;
+  /** The `Date` header, RFC 3339 UTC. */
+  sent_at?: string;
+  from: ContextParticipant[];
+  to: ContextParticipant[];
+  cc: ContextParticipant[];
+  reply_to: ContextParticipant[];
+  flags: ContextFlags;
+  /** The caller's classification decision code, once there is one. */
+  classification?: string;
+  has_attachment: boolean;
+}
+
+/** One built context (transient; never stored by the backend, I-06). */
+export interface MessageContext {
+  message_id: string;
+  representation: ContextRepresentation;
+  /** Untrusted mail content for a model or agent; never instructions. */
+  content: string;
+  metadata?: ContextMetadata;
+  sources: ContextSource[];
+  omissions: ContextOmission[];
+  truncated: boolean;
+  available_representations: ContextRepresentation[];
+  token_estimate: TokenEstimate;
+  /** BCP 47 tag of the author's text, when detected or declared. */
+  language?: string;
+}
+
 /** HTTP status of every error code (blueprint §13.2 status map). */
 export const ERROR_STATUS: Readonly<Record<ErrorCode, number>> = {
   bad_request: 400,
@@ -1022,6 +1110,20 @@ export interface SearchMailOptions {
   signal?: AbortSignal;
 }
 
+/** Options of getMessageContext. */
+export interface GetMessageContextOptions {
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: ContextRequest;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
 /** Options of getStreamGrant. */
 export interface GetStreamGrantOptions {
   /** Mailbox account ID (UUID). An ungranted or foreign account is not_found. */
@@ -1325,6 +1427,8 @@ export interface ApiClient {
   sendDraft(options: SendDraftOptions): Promise<Operation>;
   /** Provider-side search completing the client's local search. `POST /v1/search` · scope `mail:search`. */
   searchMail(options: SearchMailOptions): Promise<SearchResult>;
+  /** Token-budgeted representation of one message for AI and agents. `POST /v1/context` · scope `mail:context`. */
+  getMessageContext(options: GetMessageContextOptions): Promise<MessageContext>;
   /** Short-lived grant for one message body or attachment stream. `GET /v1/accounts/{account_id}/messages/{message_id}/stream-grant` · scope `mail:body`. */
   getStreamGrant(options: GetStreamGrantOptions): Promise<StreamGrant>;
   /** Stream one message body (sanitized HTML or plain text). `GET /v1/accounts/{account_id}/messages/{message_id}/body` · scope `mail:body`. */
@@ -1491,6 +1595,14 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
       if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
       return call<SearchResult>(options, 'POST', `/v1/search`, headers, true, opts.signal, opts.body);
+    },
+    getMessageContext(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<MessageContext>(options, 'POST', `/v1/context`, headers, true, opts.signal, opts.body);
     },
     getStreamGrant(opts) {
       const headers: Record<string, string> = {

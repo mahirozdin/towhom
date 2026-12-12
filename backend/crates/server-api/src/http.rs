@@ -68,6 +68,7 @@ use serde::Deserialize;
 use service::accounts::{ConnectNext, ConnectRequest, CredentialMethod, SecretBytes};
 use service::actions::{ActionKind, ActionRequest};
 use service::backfill::{BackfillChoice, BackfillControl, BackfillView};
+use service::context::{ContextRequest, Representation};
 use service::drafts::{DraftContent, DraftView, parse_rfc3339_ms};
 use service::mailbox_oauth::{MailboxCallback, OAuthPurpose};
 use service::overrides::OverrideRequest;
@@ -768,6 +769,119 @@ async fn search_mail(
             })
         })
         .map_err(|e| fail(&rid, e))
+}
+
+fn context_participants(list: Vec<service::context::Participant>) -> Vec<wire::ContextParticipant> {
+    list.into_iter()
+        .map(|p| wire::ContextParticipant {
+            name: p.name.unwrap_or_default(),
+            address: p.address.unwrap_or_default(),
+        })
+        .collect()
+}
+
+fn context_wire(c: service::context::MessageContext) -> Result<wire::MessageContext, ServiceError> {
+    let count = |n: usize| i64::try_from(n).unwrap_or(i64::MAX);
+    Ok(wire::MessageContext {
+        message_id: c.message_id,
+        representation: wire_enum(c.representation.as_str())?,
+        content: c.content,
+        metadata: c.metadata.map(|m| wire::ContextMetadata {
+            message_id: m.facts.message_id,
+            thread_id: m.facts.thread_id,
+            account_id: m.facts.account_id,
+            received_at: m.facts.received_at,
+            subject: m.subject,
+            sent_at: m
+                .date
+                .and_then(|s| s.checked_mul(1000))
+                .map(service::streams::rfc3339_ms),
+            from: context_participants(m.from),
+            to: context_participants(m.to),
+            cc: context_participants(m.cc),
+            reply_to: context_participants(m.reply_to),
+            flags: wire::ContextFlags {
+                seen: m.facts.flags.seen,
+                flagged: m.facts.flags.flagged,
+                answered: m.facts.flags.answered,
+                draft: m.facts.flags.draft,
+            },
+            classification: m.facts.classification,
+            has_attachment: m.has_attachment,
+        }),
+        sources: c
+            .sources
+            .into_iter()
+            .map(|s| wire::ContextSource {
+                message_id: s.message_id,
+                part_id: s.part_id,
+                span: vec![count(s.span.0), count(s.span.1)],
+            })
+            .collect(),
+        omissions: c
+            .omissions
+            .into_iter()
+            .map(|o| {
+                Ok(wire::ContextOmission {
+                    r#type: wire_enum(o.kind)?,
+                    chars: count(o.chars),
+                })
+            })
+            .collect::<Result<_, ServiceError>>()?,
+        truncated: c.truncated,
+        available_representations: c
+            .available_representations
+            .into_iter()
+            .map(|r| wire_enum(r.as_str()))
+            .collect::<Result<_, _>>()?,
+        token_estimate: wire::TokenEstimate {
+            tokenizer: c.token_estimate.tokenizer.to_owned(),
+            value: i64::try_from(c.token_estimate.value).unwrap_or(i64::MAX),
+            estimated: c.token_estimate.estimated,
+        },
+        language: c.language,
+    })
+}
+
+async fn get_message_context(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    body: Result<Json<wire::ContextRequest>, JsonRejection>,
+) -> Result<Json<wire::MessageContext>, ApiError> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        idempotency_key(&headers)?;
+        let Json(body) = body.map_err(|_| ServiceError::BadRequest("malformed JSON body"))?;
+        let bad = ServiceError::BadRequest;
+        let account: MailboxAccountId = body
+            .account_id
+            .parse()
+            .map_err(|_| bad("account_id must be an ID"))?;
+        let message: MessageId = body
+            .message_id
+            .parse()
+            .map_err(|_| bad("message_id must be an ID"))?;
+        let representation = serde_json::to_value(body.representation)
+            .ok()
+            .and_then(|v| v.as_str().and_then(Representation::parse))
+            .ok_or(bad("unknown representation"))?;
+        let limit = |v: Option<i64>, what: &'static str| {
+            v.map(|n| u32::try_from(n).map_err(|_| bad(what)))
+                .transpose()
+        };
+        let request = ContextRequest {
+            representation,
+            max_tokens: limit(body.max_tokens, "max_tokens is out of range")?,
+            max_raw_bytes: limit(body.max_raw_bytes, "max_raw_bytes is out of range")?,
+        };
+        let built = state
+            .service
+            .message_context(&c, account, message, &request)
+            .await?;
+        context_wire(built)
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
 }
 
 fn backfill_wire(v: BackfillView) -> Result<wire::Backfill, ServiceError> {
@@ -1657,6 +1771,7 @@ pub fn router(service: Service, instance: InstanceConfig) -> Router {
         .route("/v1/smart-boxes/{box_id}/preview", get(preview_smart_box))
         .route("/v1/actions", post(create_action))
         .route("/v1/search", post(search_mail))
+        .route("/v1/context", post(get_message_context))
         .route("/v1/operations/{operation_id}", get(get_operation))
         .route(
             "/v1/operations/{operation_id}/cancel",

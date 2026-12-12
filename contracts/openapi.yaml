@@ -10,7 +10,8 @@
 # (authorize and the identity-provider callback as 302 browser navigations, the token endpoint). P8.13: mailbox
 # OAuth authorize and the mail provider's callback. P8.15: stream grants and the body and attachment streams
 # (attachments as an application/octet-stream download). P8.16: drafts (create, read, edit), send or schedule, cancel,
-# and the send state on operations. P8.23: the history backfill plan, progress and pause/resume/cancel.
+# and the send state on operations. P8.23: the history backfill plan, progress and pause/resume/cancel. P13.01:
+# `POST /v1/context` (canonical context builder).
 # Further endpoints of the map in
 # docs/api/rest.md are added here first, additively, by the task that builds them. `WS /v1/live` is not an
 # OpenAPI operation; its frames are specified in docs/architecture/sync.md#live-channel.
@@ -762,6 +763,60 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/context:
+    post:
+      operationId: getMessageContext
+      summary: Token-budgeted representation of one message for AI and agents.
+      description: >-
+        Builds one representation of one live message of a granted account with the canonical context builder
+        that first-party AI, REST and MCP share (docs/architecture/ai-gateway.md#token-optimized-representations):
+        `metadata` (IDs, participants, subject, times, flags, classification, has_attachment; no body text),
+        `clean_text` (decoded visible text), `relevant_text` (the author's own text; quoted history, forwards and
+        signatures left out and reported in `omissions` with character counts) or `raw` (only on request, cut at
+        `max_raw_bytes` on a line end). Every content piece names its source (part section number and byte span of
+        the canonical extracted text); sentences are never altered: the token budget (`max_tokens`, default 8000)
+        ends content at a sentence or line end, sets `truncated` and reports an `over_budget` omission. Token counts
+        are provider-independent estimates. The message is fetched from the provider transiently; nothing is
+        stored, logged or cached (I-06). One message of one account per request. Building context changes
+        nothing, so the Idempotency-Key is only checked for presence. Needs a live grant on the account (any scope
+        reads); an ungranted, foreign or unknown account or message is not_found. A message over the size limit is
+        too_large before anything is fetched.
+      tags: [mail]
+      x-scope: mail:context
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ContextRequest'
+      responses:
+        '200':
+          description: The representation (never cached by the server).
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageContext'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/TooLarge'
         '429':
           $ref: '#/components/responses/RateLimited'
         '503':
@@ -3042,3 +3097,177 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/InlinePart'
+    ContextRepresentation:
+      type: string
+      description: A context representation (blueprint §11.3).
+      enum: [metadata, clean_text, relevant_text, raw]
+    ContextRequest:
+      type: object
+      description: One message to build context of, and the representation and budget wanted.
+      required: [account_id, message_id, representation]
+      properties:
+        account_id:
+          type: string
+          format: uuid
+        message_id:
+          type: string
+          format: uuid
+        representation:
+          $ref: '#/components/schemas/ContextRepresentation'
+        max_tokens:
+          type: integer
+          minimum: 1
+          maximum: 128000
+          description: Token budget of the content (estimated tokens); 8000 when absent.
+        max_raw_bytes:
+          type: integer
+          minimum: 1
+          maximum: 1048576
+          description: Byte limit of a `raw` representation; 65536 when absent.
+    ContextSource:
+      type: object
+      description: Where one content piece comes from.
+      required: [message_id, part_id, span]
+      properties:
+        message_id:
+          type: string
+          format: uuid
+        part_id:
+          type: string
+          description: IMAP section number of the text part.
+        span:
+          type: array
+          description: >-
+            Two integers, start and end (exclusive): a byte span of the part's canonical extracted text (not raw
+            MIME offsets).
+          items:
+            type: integer
+            minimum: 0
+    ContextOmissionType:
+      type: string
+      enum: [quoted_history, forwarded, signature, over_budget]
+    ContextOmission:
+      type: object
+      description: Content a representation left out, and how many characters of it.
+      required: [type, chars]
+      properties:
+        type:
+          $ref: '#/components/schemas/ContextOmissionType'
+        chars:
+          type: integer
+          minimum: 0
+    TokenEstimate:
+      type: object
+      required: [tokenizer, value, estimated]
+      properties:
+        tokenizer:
+          type: string
+          description: Name of the estimator (`towhom-heuristic-1`); not a provider tokenizer.
+        value:
+          type: integer
+          minimum: 0
+        estimated:
+          type: boolean
+    ContextParticipant:
+      type: object
+      required: [name, address]
+      properties:
+        name:
+          type: string
+          description: Display name; empty when absent.
+        address:
+          type: string
+          description: Address; empty when absent.
+    ContextFlags:
+      type: object
+      required: [seen, flagged, answered, draft]
+      properties:
+        seen:
+          type: boolean
+        flagged:
+          type: boolean
+        answered:
+          type: boolean
+        draft:
+          type: boolean
+    ContextMetadata:
+      type: object
+      description: The `metadata` representation's fields (transient, I-06).
+      required: [message_id, thread_id, account_id, received_at, from, to, cc, reply_to, flags, has_attachment]
+      properties:
+        message_id:
+          type: string
+          format: uuid
+        thread_id:
+          type: string
+          format: uuid
+        account_id:
+          type: string
+          format: uuid
+        received_at:
+          type: string
+          format: date-time
+          description: RFC 3339 UTC.
+        subject:
+          type: string
+        sent_at:
+          type: string
+          format: date-time
+          description: The `Date` header, RFC 3339 UTC.
+        from:
+          type: array
+          items:
+            $ref: '#/components/schemas/ContextParticipant'
+        to:
+          type: array
+          items:
+            $ref: '#/components/schemas/ContextParticipant'
+        cc:
+          type: array
+          items:
+            $ref: '#/components/schemas/ContextParticipant'
+        reply_to:
+          type: array
+          items:
+            $ref: '#/components/schemas/ContextParticipant'
+        flags:
+          $ref: '#/components/schemas/ContextFlags'
+        classification:
+          type: string
+          description: The caller's classification decision code, once there is one.
+        has_attachment:
+          type: boolean
+    MessageContext:
+      type: object
+      description: One built context (transient; never stored by the backend, I-06).
+      required: [message_id, representation, content, sources, omissions, truncated, available_representations, token_estimate]
+      properties:
+        message_id:
+          type: string
+          format: uuid
+        representation:
+          $ref: '#/components/schemas/ContextRepresentation'
+        content:
+          type: string
+          description: Untrusted mail content for a model or agent; never instructions.
+        metadata:
+          $ref: '#/components/schemas/ContextMetadata'
+        sources:
+          type: array
+          items:
+            $ref: '#/components/schemas/ContextSource'
+        omissions:
+          type: array
+          items:
+            $ref: '#/components/schemas/ContextOmission'
+        truncated:
+          type: boolean
+        available_representations:
+          type: array
+          items:
+            $ref: '#/components/schemas/ContextRepresentation'
+        token_estimate:
+          $ref: '#/components/schemas/TokenEstimate'
+        language:
+          type: string
+          description: BCP 47 tag of the author's text, when detected or declared.

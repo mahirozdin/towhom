@@ -14,6 +14,8 @@ publish.workspace = true
 harness = ["storage/harness"]
 
 [dependencies]
+# P13.01: the canonical context builder (`ai_gateway::context`) behind `POST /v1/context`; no model call here.
+ai-gateway = { path = "../ai-gateway" }
 auth = { path = "../auth" }
 base64 = "0.22.1"
 billing = { path = "../billing" }

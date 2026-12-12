@@ -385,7 +385,7 @@ fn fields(payload_json: &str) -> Result<Vec<ChangeField>, ServiceError> {
 
 /// The caller's classifications of `messages` (P10.10), read in the caller's tenant transaction: the caller's own
 /// priority rows only, with the shared row's model and the newest Screener override of the message's first From sender.
-async fn classifications_of(
+pub(crate) async fn classifications_of(
     conn: &mut PgConnection,
     user: UserId,
     messages: &[MessageId],

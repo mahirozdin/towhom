@@ -76,6 +76,13 @@ pub trait StreamSource: Send + Sync {
         message: &'a ProviderRef,
         limits: &'a StreamLimits,
     ) -> StreamFuture<'a, Vec<HeaderField>>;
+
+    /// The raw message, transiently, after the size checks (P13.01: input of the context builder).
+    fn open_raw<'a>(
+        &'a self,
+        message: &'a ProviderRef,
+        limits: &'a StreamLimits,
+    ) -> StreamFuture<'a, Vec<u8>>;
 }
 
 /// The raw message, transiently, after the same size checks as the streams.
@@ -146,6 +153,14 @@ impl<A: ProviderAdapter + Send + Sync> StreamSource for AdapterStreams<A> {
             let raw = fetch_raw(&*self.adapter, message, limits).await?;
             Ok(header_fields(&raw).unwrap_or_default())
         })
+    }
+
+    fn open_raw<'a>(
+        &'a self,
+        message: &'a ProviderRef,
+        limits: &'a StreamLimits,
+    ) -> StreamFuture<'a, Vec<u8>> {
+        Box::pin(fetch_raw(&*self.adapter, message, limits))
     }
 }
 
@@ -293,7 +308,7 @@ impl Service {
         self
     }
 
-    fn streams_config(&self) -> Result<Arc<StreamsConfig>, ServiceError> {
+    pub(crate) fn streams_config(&self) -> Result<Arc<StreamsConfig>, ServiceError> {
         self.streams.clone().ok_or(ServiceError::Unavailable)
     }
 

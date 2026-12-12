@@ -1,6 +1,6 @@
 # AI Gateway and Context Engine
 
-> Last updated: 2026-12-03 — P0.02
+> Last updated: 2026-12-12 — P13.01
 > Source: blueprint §11.1–11.5 · Owner of: generative AI through the AI Gateway — managed AI and BYOK, AI feature list, token-optimized context representations, AI request lifecycle and credits, prompt-injection defense
 
 Related: [decision engine](decision-engine.md) (classification, never an LLM) · [automation and send safety](automation.md) · [REST API](../api/rest.md) · [MCP server](../api/mcp.md) · [ADR-0012 billing, credits and entitlements](../adr/0012-billing-credits-entitlements.md) · [ADR-0011 API contracts, scopes, approvals](../adr/0011-api-contracts-scopes-approvals.md)
@@ -68,7 +68,24 @@ Rules:
 - Spans refer to canonical extracted text, not raw MIME offsets.
 - Sentences are never altered and presented as original.
 - Omission is optional and always reported, because forwarded legal or payment text can matter.
-- **[TARGET]** ≥ 50% token reduction for `relevant_text` vs `clean_text` on the benchmark, with measured information loss; no savings are claimed before measurement.
+- **[TARGET]** ≥ 50% token reduction for `relevant_text` vs `clean_text` on the benchmark, with measured information loss; no savings are claimed before measurement. Synthetic-corpus measurement (P13.01): [context reduction benchmark](../benchmarks/context-reduction.md).
+
+Implementation (P13.01): `ai_gateway::context::build` over the MIME pipeline (`mime::parse` → `extract_part`: server
+HTML pass, extraction, quote/forward/signature segmentation), behind `Service::message_context` and `POST /v1/context`
+([REST](../api/rest.md#context)):
+
+- One text part per `multipart/alternative`-style sibling group (plain text preferred when it has text, else the HTML
+  pass output); `clean_text` joins every such part, nested messages included; `relevant_text` keeps the body segments of
+  the top-level parts and reports `quoted_history`, `forwarded` (banners and attached `message/rfc822` parts) and
+  `signature` with character counts.
+- Spans are UTF-8 byte offsets `[start, end)` into the canonical extracted text of the part named by `part_id`;
+  pieces are whitespace-trimmed and joined with a blank line.
+- Token budget `max_tokens` (default 8000, at most 128000): whole pieces, else a prefix ending at a sentence or line
+  end (never mid-sentence); the rest is reported as `over_budget` with `truncated: true`. Estimates use the
+  provider-independent `towhom-heuristic-1` estimator (`estimated: true`).
+- `raw`: only on request, at most `max_raw_bytes` (default 64 KiB, at most 1 MiB), cut at a line end; non-UTF-8 bytes
+  shown as U+FFFD. `metadata` carries no body text.
+- `structured` is not served yet: it needs a model call, so it arrives with the request lifecycle (P13.05).
 
 The same builder serves `POST /v1/context` ([REST API](../api/rest.md)) and `mail.context.get` / `mail.messages.get` ([MCP server](../api/mcp.md)), so first-party AI, REST and MCP see identical representations (**I-11**).
 

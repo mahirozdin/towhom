@@ -1,6 +1,6 @@
 # REST API
 
-> Last updated: 2026-12-12 — P10.10
+> Last updated: 2026-12-12 — P13.01
 > Source: blueprint §13.1–13.2 · Owner of: agent-access decisions, REST API conventions (headers, status mapping, errors) and the `/v1` endpoint map
 
 Related: [MCP server](mcp.md) · [webhooks](webhooks.md) · [automation and send safety](../architecture/automation.md) · [AI Gateway](../architecture/ai-gateway.md) · [ADR-0011 API contracts, scopes, approvals](../adr/0011-api-contracts-scopes-approvals.md)
@@ -71,7 +71,7 @@ Contract choices (P4.06, [`contracts/openapi.yaml`](../../contracts/openapi.yaml
 | POST /v1/accounts/{id}/messages/{mid}/unsubscribe | RFC 8058 one-click unsubscribe, backend-checked (P8.20) | mail:modify |
 | GET /v1/threads/{id} | Conversation, paged | mail:metadata / body |
 | POST /v1/search | Scoped provider-side search (P8.21) | mail:search |
-| POST /v1/context | Token-budgeted representation | mail:context + body scope |
+| POST /v1/context | Token-budgeted representation (P13.01) | mail:context + body scope |
 | GET /v1/accounts/{id}/snapshot, /changes | Initial/resync metadata, delta after cursor | sync:read |
 | GET/PUT/PATCH /v1/accounts/{id}/backfill | History backfill progress; plan (offline scope); pause/resume/cancel (P8.23) | sync:read / accounts:write |
 | POST /v1/actions | Idempotent read/star/archive/move/trash | mail:modify |
@@ -123,6 +123,27 @@ Implemented in P8.15 (`service::streams` over `provider_sync::stream`; operation
 - **Order:** authorization → account grant → live message → grant verification → quota → stored size (`413 too_large` before any fetch) → transaction closed → transient provider fetch through the account's adapter (`service::streams::StreamSource`) → `413` for an over-limit attachment, `404` for an unknown part, `503 provider_unavailable` (retryable) for a provider failure. Bytes stay in memory for the response only (**I-06**).
 - **Wiring:** the API process enables the streams with `Service::with_streams(StreamsConfig { keyring, limits, source })`; without it every stream call is `503`. `towhom-api --real-providers` wires the production `StreamSource` over the IMAP/JMAP adapters (`AdapterStreams` over `worker::routing::ConnectedAccounts`). The client's production sources are `createBodySource` / `createAttachmentSource` (`apps/client/src/sync/streams.ts`). Headers and raw source of a message (UX reader panels) are not part of the body stream.
 - Tests: `backend/crates/server-api/tests/streams.rs`, the stream cases of `tests/http.rs` (every denied principal and account), `apps/client/tests/streams.test.ts`.
+
+### Context
+
+Implemented in P13.01 (`service::context`; operation `getMessageContext`; permission `MailboxRead` plus a live grant,
+any scope, on the account; an ungranted, foreign, unknown or deleted message is `404`). One message of one account per
+request; the representation comes from the canonical context builder ([AI gateway — token-optimized
+representations](../architecture/ai-gateway.md#token-optimized-representations)).
+
+- **Request** (`ContextRequest`): `account_id`, `message_id`, `representation` (`metadata`, `clean_text`,
+  `relevant_text`, `raw`), optional `max_tokens` (1–128000, default 8000) and `max_raw_bytes` (1–1048576, default
+  65536). Out of range or unknown → `400`. The `Idempotency-Key` must be present (POST convention); building context
+  changes nothing.
+- **Answer** (`MessageContext`): `content` (untrusted mail data), `sources` (part and byte span per piece),
+  `omissions` (`quoted_history`, `forwarded`, `signature`, `over_budget` with characters), `truncated`,
+  `available_representations`, `token_estimate` (`estimated: true`), `language`, and `metadata` for the `metadata`
+  representation.
+- **Order:** range checks → authorization → grant → live message, the caller's classification code → quota →
+  transaction closed → stored size admitted (`413 too_large` before any fetch) → raw message fetched transiently
+  through the stream source (`StreamSource::open_raw`) → built in RAM. Provider failure → `503` (retryable); without
+  configured streams every call is `503`. Nothing is stored, logged or cached (**I-06**).
+- Tests: `backend/crates/server-api/tests/context.rs`, `backend/crates/ai-gateway/tests/context.rs`.
 
 ### Provider search
 
