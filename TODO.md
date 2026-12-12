@@ -22,7 +22,7 @@
 | P6 | IN_PROGRESS | Foundation: client core | P6.16, P6.17, P6.18 |
 | P7 | IN_PROGRESS | Providers: MIME, IMAP/SMTP | P7.12, P7.13 |
 | P8 | IN_PROGRESS | Providers: JMAP, sync, send | P8.12 (⏸M05,M06), P8.24–P8.34 (P8.33, P8.34 bilinen sorun) |
-| P9 | IN_PROGRESS | Smart mail: decision engine | P9.08 (⏸M15), P9.10 (⏸M12,M15), P9.11–14 |
+| P9 | IN_PROGRESS | Smart mail: decision engine | P9.08 (⏸M15), P9.10 (⏸M12,M15), P9.15 |
 | P10 | NOT_STARTED | Smart mail: boxes, push | P10.01 |
 | P11 | IN_PROGRESS | Product UX: inbox, reader, search | P11.11–13 |
 | P12 | NOT_STARTED | Product UX: compose, settings | P12.01 |
@@ -429,6 +429,7 @@ P9 consumes new-message events.
 - [x] **P9.12 — Per-user priority survives a shared classification.** `commit.rs:161`: B's `pending` is discarded once A is `classified` at that revision and B overwrites A's confidence; two-user test. Kaynak: P9 faz review.
 - [x] **P9.13 — Language bucket uses the primary tag.** `rollout.rs:380` sends `tr-TR`/`en-US` to `other`; bucket by primary subtag. Kaynak: P9 faz review.
 - [x] **P9.14 — Preprocess p95 test is load-proof.** `tests/preprocess.rs:278` wall-clock p95 < 5 ms in debug fails K2 under load; use release or relax. Kaynak: P9 faz review.
+- [ ] **P9.15 — Close the red K2 docs gate (TODO.md over 60 KB).** `TODO.md:191`: TODO.md is 68 KB > 60 KB, so `docs:check` exits 5 and P9 K2 stays red; rotating only RUNLOG.md (19d2d75) did not help. Vehicle is P4.20 (`doc_budget.py --archive-phases` on closed phases); if the red gate is deliberately accepted until then, record that in an ADR or RUNLOG. Also seen once in P9 smoke attempt 1: `e2e/explorer.spec.ts:9` failed (58 passed), full rerun result not recorded; recheck at the next K2. Kaynak: P9 faz review (P9-K2, P9-R1-1, major).
 
 ### Kabul kriterleri
 - E06 and E11 green in K2; latency and quality recorded per language with sample sizes.
