@@ -32,8 +32,6 @@ pub mod drafts;
 #[cfg(feature = "harness")]
 pub mod harness;
 pub mod mailbox_oauth;
-pub mod remote;
-pub mod remote_http;
 pub mod signin;
 pub mod streams;
 pub mod sync;
@@ -88,8 +86,6 @@ pub enum ServiceError {
     TooLate,
     /// A scheduled send of a draft that is not at the provider yet (409 `waiting_for_sync`).
     WaitingForSync,
-    /// The message does not qualify for a verified one-click unsubscribe, or it is suspected spam (409 `conflict`).
-    NotOffered,
 }
 
 impl ServiceError {
@@ -110,7 +106,6 @@ impl ServiceError {
             Self::TooLarge => ApiErrorCode::TooLarge,
             Self::DraftConflict | Self::DraftBusy | Self::TooLate => ApiErrorCode::Conflict,
             Self::WaitingForSync => ApiErrorCode::WaitingForSync,
-            Self::NotOffered => ApiErrorCode::Conflict,
         }
     }
 
@@ -143,7 +138,6 @@ impl ServiceError {
             Self::DraftBusy => "The draft has a send in progress; cancel it first",
             Self::TooLate => "The send is already submitting or finished",
             Self::WaitingForSync => "The draft is not at the provider yet; save it first",
-            Self::NotOffered => "The message does not offer a verified one-click unsubscribe",
         }
     }
 }
@@ -206,7 +200,6 @@ pub struct Service {
     mailbox_oauth: Option<Arc<mailbox_oauth::MailboxOAuthState>>,
     streams: Option<Arc<streams::StreamsConfig>>,
     drafts: Option<Arc<drafts::DraftsConfig>>,
-    remote: Option<Arc<remote::RemoteConfig>>,
 }
 
 impl std::fmt::Debug for Service {
@@ -258,7 +251,6 @@ impl Service {
             mailbox_oauth: None,
             streams: None,
             drafts: None,
-            remote: None,
         }
     }
 
