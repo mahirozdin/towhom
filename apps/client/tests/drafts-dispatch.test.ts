@@ -4,13 +4,17 @@
 // contracts/openapi.yaml: the draft is created with its local ID and plain-text content, then sent with the draft's
 // send key as Idempotency-Key and the revision the backend returned; a draft the backend already holds (an earlier
 // dispatch got that far) is read back and brought up to date unless a send holds it; a lost send response replays
-// under the same key (one send at the backend); accepted removes the local draft; network failures and retryable
+// under the same key and the revision first sent (one send at the backend, P8 review r1); a cancel cannot race a
+// dispatch in flight; accepted removes the local draft; network failures and retryable
 // errors keep it queued with the same key; other refusals keep it queued and report the code; plain drafts and
 // other accounts are never sent (I-08).
 import { describe, expect, it } from 'vitest';
 import { createApiClient } from '../src/generated/api';
 import type { LocalDraft } from '../src/store/drafts';
-import { dispatchPendingSends } from '../src/sync/drafts';
+import { MemoryKeyStore } from '../src/store/keyStore';
+import { LocalStore } from '../src/store/localStore';
+import { dispatchPendingSends, type DraftQueue } from '../src/sync/drafts';
+import { account, memDb } from './store-support';
 
 const ACC = '01900000-0000-7000-8000-00000001a001';
 const ACC2 = '01900000-0000-7000-8000-00000001a002';
@@ -33,8 +37,31 @@ class Queue {
   listDrafts(accountId?: string) {
     return Promise.resolve(this.drafts.filter((d) => accountId === undefined || d.accountId === accountId));
   }
-  deleteDraft(id: string) {
-    this.drafts = this.drafts.filter((d) => d.draftId !== id);
+  private find(id: string, key: string) {
+    return this.drafts.find((d) => d.draftId === id && d.status === 'pending_send' && d.sendKey === key);
+  }
+  claimSend(id: string, key: string) {
+    const d = this.find(id, key);
+    if (!d || d.claimedAt) return Promise.resolve(null);
+    d.claimedAt = '2026-12-12T08:01:00Z';
+    return Promise.resolve({ ...d });
+  }
+  pinSendRevision(id: string, key: string, revision: number) {
+    const d = this.find(id, key);
+    if (!d) return Promise.resolve(null);
+    d.sendRevision ??= revision;
+    return Promise.resolve(d.sendRevision);
+  }
+  releaseSend(id: string, key: string, unpin = false) {
+    const d = this.find(id, key);
+    if (d) {
+      d.claimedAt = null;
+      if (unpin) d.sendRevision = null;
+    }
+    return Promise.resolve();
+  }
+  finishSend(id: string, key: string) {
+    if (this.find(id, key)) this.drafts = this.drafts.filter((d) => d.draftId !== id);
     return Promise.resolve();
   }
 }
@@ -42,12 +69,18 @@ class Queue {
 interface Call { method: string; path: string; key: string | null; org: string | null; body: unknown }
 
 /** A backend that keeps drafts and sends like the contract says (revision, held, idempotent send per key). */
-function backend(opts: { loseFirstSendResponse?: boolean; failCreate?: () => Response | 'network' | undefined } = {}) {
+function backend(opts: {
+  loseFirstSendResponse?: boolean;
+  failCreate?: () => Response | 'network' | undefined;
+  /** Runs (and is awaited) when a draft create arrives, before it is answered. */
+  onCreate?: () => Promise<void>;
+} = {}) {
   const calls: Call[] = [];
   const drafts = new Map<string, { revision: number; held: boolean; account: string; content: unknown }>();
   const sends = new Map<string, { op: string; draft: string; revision: number }>();
   let lost = opts.loseFirstSendResponse ?? false;
-  const fetchFn = ((input: string, init: RequestInit) => {
+  const fetchFn = (async (input: string, init: RequestInit) => {
+    if (!new URL(input).pathname.match(/^\/v1\/drafts\/./) && init.method === 'POST') await opts.onCreate?.();
     const url = new URL(input);
     const headers = new Headers(init.headers);
     const body = init.body ? JSON.parse(String(init.body)) : undefined;
@@ -134,10 +167,9 @@ describe('dispatchPendingSends', () => {
     expect(q.drafts).toHaveLength(1);
     const second = await dispatchPendingSends(q, b.api);
     expect(second).toEqual([{ draftId: D1, outcome: 'sent', operation: expect.objectContaining({ operation_id: 'op-1' }) }]);
-    // Second run: create → 409, read back (held, revision 1), no edit of a held draft, send replays.
-    expect(b.calls.slice(2).map((c) => `${c.method} ${c.path}`)).toEqual([
-      'POST /v1/drafts', `GET /v1/drafts/${D1}`, `POST /v1/drafts/${D1}/send`,
-    ]);
+    // Second run: the revision pinned before the first send request is replayed as is (no save, no edit).
+    expect(b.calls.slice(2).map((c) => `${c.method} ${c.path}`)).toEqual([`POST /v1/drafts/${D1}/send`]);
+    expect(b.calls.at(-1)?.body).toEqual({ draft_revision: 1 });
     expect(b.calls.filter((c) => c.path.endsWith('/send')).map((c) => c.key)).toEqual([`key-${D1}`, `key-${D1}`]);
     expect(b.sends.size).toBe(1);
     expect(q.drafts).toEqual([]);
@@ -167,5 +199,87 @@ describe('dispatchPendingSends', () => {
     expect(q.drafts).toHaveLength(4);
     expect(b.sends.size).toBe(0);
     expect(b.calls.every((c) => new URL(BASE).origin === BASE && c.path.startsWith('/v1/'))).toBe(true);
+  });
+
+  it('a lost send response replays under the recorded revision even after the operation failed for good', async () => {
+    // P8 review r1: the backend recorded the send of revision 1, the response was lost and the operation then became
+    // permanent (the draft is no longer held). The retry must replay that operation, not edit the draft to a new
+    // revision (a new digest under the same key is a 409 forever).
+    const b = backend({ loseFirstSendResponse: true });
+    const q = new Queue([draft(D1)]);
+    expect(await dispatchPendingSends(q, b.api)).toEqual([{ draftId: D1, outcome: 'retry' }]);
+    const held = b.drafts.get(D1);
+    if (!held) throw new Error('no backend draft');
+    held.held = false;
+    const second = await dispatchPendingSends(q, b.api);
+    expect(second).toEqual([{ draftId: D1, outcome: 'sent', operation: expect.objectContaining({ operation_id: 'op-1' }) }]);
+    expect(b.calls.some((c) => c.method === 'PATCH')).toBe(false);
+    expect(b.calls.filter((c) => c.path.endsWith('/send')).map((c) => c.body)).toEqual([{ draft_revision: 1 }, { draft_revision: 1 }]);
+    expect(b.sends.size).toBe(1);
+    expect(q.drafts).toEqual([]);
+  });
+
+  it('a pinned revision the backend never recorded is dropped and the next run saves again under the same key', async () => {
+    const b = backend();
+    b.drafts.set(D1, { revision: 3, held: false, account: ACC, content: { to: [], cc: [], subject: 'old', body_text: 'old' } });
+    const q = new Queue([draft(D1, { sendRevision: 2 })]);
+    expect(await dispatchPendingSends(q, b.api)).toEqual([{ draftId: D1, outcome: 'retry', code: 'conflict' }]);
+    expect(q.drafts.at(0)).toMatchObject({ status: 'pending_send', sendKey: `key-${D1}`, sendRevision: null });
+    const second = await dispatchPendingSends(q, b.api);
+    expect(second.at(0)?.outcome).toBe('sent');
+    expect(b.calls.at(-1)).toMatchObject({ key: `key-${D1}`, body: { draft_revision: 4 } });
+    expect(b.sends.size).toBe(1);
+  });
+});
+
+/** A real local store (in-memory SQLite) with one queued draft per id. */
+async function realStore(ids: string[]) {
+  const store = await LocalStore.open({ db: await memDb(), profile: { instanceId: BASE, organizationId: ORG }, keyStore: new MemoryKeyStore() });
+  await store.upsertAccount(account(ACC));
+  for (const id of ids) {
+    await store.saveDraft({ draftId: id, accountId: ACC, to: ['ayşe@örnek.tr'], cc: [], subject: 'Toplantı', body: 'Yarın 10:00' });
+    await store.queueSend(id);
+  }
+  return store;
+}
+
+describe('dispatchPendingSends against the local store (cancel races, P8 review r1)', () => {
+  it('a send cancelled after the dispatcher listed it is not sent and the editable draft stays', async () => {
+    const store = await realStore([D1]);
+    const b = backend();
+    // The user cancels right after the dispatcher read the queue (its snapshot still says pending_send).
+    const racing: DraftQueue = Object.assign(Object.create(store) as LocalStore, {
+      listDrafts: async (accountId?: string) => {
+        const list = await store.listDrafts(accountId);
+        await store.cancelSend(D1);
+        return list;
+      },
+    });
+    expect(await dispatchPendingSends(racing, b.api)).toEqual([]);
+    expect(b.sends.size).toBe(0);
+    expect(await store.getDraft(D1)).toMatchObject({ status: 'draft', sendKey: null });
+  });
+
+  it('a cancel while the dispatcher holds the draft is refused: one send, no restored draft deleted', async () => {
+    const store = await realStore([D1]);
+    let cancel: unknown = 'not tried';
+    const b = backend({
+      onCreate: async () => {
+        cancel = await store.cancelSend(D1).then(() => 'cancelled', (e: unknown) => (e as Error).message);
+      },
+    });
+    const out = await dispatchPendingSends(store, b.api);
+    expect(cancel).toBe('draft: not_editable');
+    expect(out).toEqual([{ draftId: D1, outcome: 'sent', operation: expect.objectContaining({ operation_id: 'op-1' }) }]);
+    expect(b.sends.size).toBe(1);
+    expect(await store.getDraft(D1)).toBeNull();
+  });
+
+  it('after a failed dispatch the claim is released and the user can cancel again', async () => {
+    const store = await realStore([D1]);
+    const b = backend({ failCreate: () => err(503, 'provider_unavailable') });
+    expect(await dispatchPendingSends(store, b.api)).toEqual([{ draftId: D1, outcome: 'retry', code: 'provider_unavailable' }]);
+    expect(await store.cancelSend(D1)).toMatchObject({ status: 'draft', sendKey: null });
+    expect(b.sends.size).toBe(0);
   });
 });

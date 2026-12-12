@@ -23,6 +23,23 @@ export interface LocalDraft extends DraftInput {
   sendKey: string | null;
   queuedAt: string | null;
   updatedAt: string;
+  /** When a dispatcher claimed this queued send (`claimSend`); a live claim refuses a cancel. */
+  claimedAt?: string | null;
+  /**
+   * The backend draft revision this send key was first submitted with (`pinSendRevision`, set before the send
+   * request): a retry replays exactly that request, so a lost response never turns into a different payload.
+   */
+  sendRevision?: number | null;
+}
+
+/** How long a dispatcher's claim on a queued send lasts; a dispatcher that died is superseded after it. */
+export const SEND_CLAIM_MS = 10 * 60 * 1000;
+
+/** Whether `d` is held by a live dispatcher claim at `now`. */
+export function claimLive(d: LocalDraft, now: string): boolean {
+  if (!d.claimedAt) return false;
+  const age = Date.parse(now) - Date.parse(d.claimedAt);
+  return Number.isFinite(age) && age < SEND_CLAIM_MS;
 }
 
 export type DraftProblem = 'no_recipient' | 'bad_address' | 'too_many_recipients' | 'too_large' | 'not_editable' | 'unknown_draft';

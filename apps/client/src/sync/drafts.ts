@@ -2,12 +2,18 @@
 // Dispatch of queued sends (P8.16; docs/architecture/sync.md#p816-draft-and-send-endpoints, I-03, I-08). A draft the
 // user queued with Send (store/drafts.ts, `pending_send`, one send key) goes to the backend only, through the
 // generated client:
+//   0. claimSend: the dispatcher takes the queued draft from the store (null = cancelled, sent or claimed by another
+//      run: skipped). A live claim refuses the user's local cancel, so a cancel can never restore an editable draft
+//      while its send is on the way; the claim ends with finishSend (sent) or releaseSend (kept queued).
 //   1. createDraft with the local draft ID: the backend composes the plain-text message and saves it to the
 //      provider's Drafts. 409 = the backend already holds this draft (an earlier dispatch got that far): getDraft
 //      gives its revision; unless a send already holds it, updateDraft from that revision makes the provider copy
-//      equal to the local one (a queued draft is read-only locally, so the local copy is the truth).
-//   2. sendDraft with the draft's send key as Idempotency-Key and that revision. A retry after a lost response
-//      replays the first operation (same key, same revision: a held draft cannot move), so one Send is one send.
+//      equal to the local one (a queued draft is read-only locally, so the local copy is the truth). The revision is
+//      then pinned to the send key in the store (pinSendRevision) before the send request.
+//   2. sendDraft with the draft's send key as Idempotency-Key and the pinned revision. A retry after a lost response
+//      skips step 1 and replays exactly that request, so the backend returns the first operation (whatever its state
+//      by now) and one Send is one send. A 409 for a pinned revision means the backend never recorded the key with it
+//      (the draft moved): the pin is dropped and the next run saves again under the same key.
 //   3. Accepted → the local draft is removed (the provider copy and the send operation take over; undo is a cancel
 //      of that operation). Network failures, 429 and retryable errors keep the draft queued for the next run with
 //      the same key; any other refusal keeps it queued too and is reported with its code for the UI.
@@ -19,7 +25,10 @@ export type DraftApi = Pick<ApiClient, 'createDraft' | 'getDraft' | 'updateDraft
 
 export interface DraftQueue {
   listDrafts(accountId?: string): Promise<LocalDraft[]>;
-  deleteDraft(draftId: string): Promise<void>;
+  claimSend(draftId: string, sendKey: string): Promise<LocalDraft | null>;
+  pinSendRevision(draftId: string, sendKey: string, revision: number): Promise<number | null>;
+  releaseSend(draftId: string, sendKey: string, unpin?: boolean): Promise<void>;
+  finishSend(draftId: string, sendKey: string): Promise<void>;
 }
 
 export interface DispatchOptions {
@@ -81,19 +90,26 @@ export async function dispatchPendingSends(
   const org = o.organizationId === undefined ? {} : { organizationId: o.organizationId };
   const queued = (await store.listDrafts(o.accountId)).filter((d) => d.status === 'pending_send' && d.sendKey);
   const results: DispatchResult[] = [];
-  for (const d of queued) {
+  for (const listed of queued) {
+    const sendKey = listed.sendKey as string;
+    const d = await store.claimSend(listed.draftId, sendKey);
+    if (!d) continue;
+    const pinned = typeof d.sendRevision === 'number' ? d.sendRevision : null;
     try {
-      const revision = await saveDraft(api, d, org);
+      const revision = pinned ?? (await store.pinSendRevision(d.draftId, sendKey, await saveDraft(api, d, org)));
+      if (revision === null) continue;
       const operation = await api.sendDraft({
         ...org,
         draftId: d.draftId,
-        idempotencyKey: d.sendKey as string,
+        idempotencyKey: sendKey,
         body: { draft_revision: revision },
       });
-      await store.deleteDraft(d.draftId);
+      await store.finishSend(d.draftId, sendKey);
       results.push({ draftId: d.draftId, outcome: 'sent', operation });
     } catch (e) {
-      results.push(outcome(d.draftId, e));
+      const unpin = pinned !== null && conflict(e);
+      await store.releaseSend(d.draftId, sendKey, unpin).catch(() => undefined);
+      results.push(unpin ? { draftId: d.draftId, outcome: 'retry', code: 'conflict' } : outcome(d.draftId, e));
     }
   }
   return results;

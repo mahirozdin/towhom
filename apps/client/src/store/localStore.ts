@@ -32,7 +32,7 @@ import {
   type ActionOutcome, type LocalAction, type NewAction, type UndoOutcome, type UndoRequest,
 } from './outboxApply';
 import type { MailActionRequest } from '../generated/api';
-import { checkDraft, checkSendable, DraftError, type DraftInput, type LocalDraft } from './drafts';
+import { checkDraft, checkSendable, claimLive, DraftError, type DraftInput, type LocalDraft } from './drafts';
 import {
   checkClassification, importanceOf, inboxWhere, type ClassificationInput, type Importance, type InboxCounts, type InboxQuery,
   type MailboxAccount,
@@ -804,14 +804,67 @@ export class LocalStore {
     });
   }
 
-  /** Takes a queued send back to an editable draft (before the dispatcher has claimed it, P8.09). */
+  /**
+   * Takes a queued send back to an editable draft — only before a dispatcher has claimed it (P8.09): while a live
+   * claim holds it the send may already be on its way, so the cancel is refused (`not_editable`; undo is then a
+   * cancel of the backend operation).
+   */
   cancelSend(draftId: string, now: string = new Date().toISOString()): Promise<LocalDraft> {
     return this.serial(async () => {
       const prev = await this.readDraft(draftId);
       if (!prev) throw new DraftError('unknown_draft');
-      const draft: LocalDraft = { ...prev, status: 'draft', sendKey: null, queuedAt: null, updatedAt: now };
+      if (prev.status === 'pending_send' && claimLive(prev, now)) throw new DraftError('not_editable');
+      const draft: LocalDraft = {
+        ...prev, status: 'draft', sendKey: null, queuedAt: null, updatedAt: now, claimedAt: null, sendRevision: null,
+      };
       await this.writeDraft(draft);
       return draft;
+    });
+  }
+
+  /**
+   * The dispatcher claims a queued send (`sync/drafts.ts`): the current draft when it is still queued under
+   * `sendKey` and no other live claim holds it, else null (cancelled, sent or claimed elsewhere).
+   */
+  claimSend(draftId: string, sendKey: string, now: string = new Date().toISOString()): Promise<LocalDraft | null> {
+    return this.serial(async () => {
+      const prev = await this.readDraft(draftId);
+      if (!prev || prev.status !== 'pending_send' || prev.sendKey !== sendKey || claimLive(prev, now)) return null;
+      const claimed: LocalDraft = { ...prev, claimedAt: now };
+      await this.writeDraft(claimed);
+      return claimed;
+    });
+  }
+
+  /**
+   * Records the backend revision the send key is submitted with, before the send request; returns the recorded
+   * revision (an earlier one wins), or null when the draft is no longer queued under `sendKey`.
+   */
+  pinSendRevision(draftId: string, sendKey: string, revision: number): Promise<number | null> {
+    return this.serial(async () => {
+      const prev = await this.readDraft(draftId);
+      if (!prev || prev.status !== 'pending_send' || prev.sendKey !== sendKey) return null;
+      if (typeof prev.sendRevision === 'number') return prev.sendRevision;
+      await this.writeDraft({ ...prev, sendRevision: revision });
+      return revision;
+    });
+  }
+
+  /** Ends a claim without a send (the draft stays queued); `unpin` also forgets the recorded revision. */
+  releaseSend(draftId: string, sendKey: string, unpin = false): Promise<void> {
+    return this.serial(async () => {
+      const prev = await this.readDraft(draftId);
+      if (!prev || prev.status !== 'pending_send' || prev.sendKey !== sendKey) return;
+      await this.writeDraft({ ...prev, claimedAt: null, ...(unpin ? { sendRevision: null } : {}) });
+    });
+  }
+
+  /** The backend accepted the send: removes the draft if it is still the one queued under `sendKey`. */
+  finishSend(draftId: string, sendKey: string): Promise<void> {
+    return this.serial(async () => {
+      const prev = await this.readDraft(draftId);
+      if (!prev || prev.status !== 'pending_send' || prev.sendKey !== sendKey) return;
+      run(this.db, 'DELETE FROM local_drafts WHERE draft_id = ?', [draftId]);
     });
   }
 
