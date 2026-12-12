@@ -394,6 +394,65 @@ fn rollout_metrics_hold_aggregates_only() {
     }
 }
 
+#[test]
+fn language_metrics_bucket_by_the_primary_subtag() {
+    let mut m = RolloutMetrics::default();
+    let pair = |m: &mut RolloutMetrics, tag: &str| {
+        m.record_shadow(
+            tag,
+            &result(ACTIVE, Decision::Important, 1),
+            &result(CANDIDATE, Decision::Important, 1),
+        );
+    };
+    // Region, script and case variants of one language share its bucket (BCP 47 tags are case-insensitive).
+    for tag in [
+        "tr-TR",
+        "tr",
+        "TR",
+        "en-US",
+        "en_GB",
+        "EN-us",
+        "zh-Hant-TW",
+        "fil-PH",
+    ] {
+        pair(&mut m, tag);
+    }
+    // Not a language tag: empty, too long a primary, digits, empty or overlong subtags, free text.
+    for tag in [
+        "",
+        "-TR",
+        "e",
+        "engl-US",
+        "12-US",
+        "tr-",
+        "en--US",
+        "en-abcdefghi",
+        "tr-TR boss@example.com",
+        "ç-TR",
+    ] {
+        pair(&mut m, tag);
+    }
+    m.record_served(CANDIDATE, "tr-TR", Decision::Important);
+    m.record_served(CANDIDATE, "tr", Decision::NotImportant);
+    m.record_served(CANDIDATE, "en-US", Decision::Important);
+
+    assert_eq!(m.shadow["tr"].compared, 3);
+    assert_eq!(m.shadow["en"].compared, 3);
+    assert_eq!(m.shadow["zh"].compared, 1);
+    assert_eq!(m.shadow["fil"].compared, 1);
+    assert_eq!(m.shadow["other"].compared, 10);
+    assert_eq!(m.shadow.len(), 5);
+    let tr = m.served[CANDIDATE]["tr"];
+    assert_eq!((tr.important, tr.not_important), (1, 1));
+    assert_eq!(m.served[CANDIDATE]["en"].important, 1);
+    assert_eq!(m.served[CANDIDATE].len(), 2);
+
+    let json = serde_json::to_string(&m).unwrap();
+    for leak in ["TR", "US", "Hant", "PH", "boss@", "example.com"] {
+        assert!(!json.contains(leak), "aggregate leaked {leak:?}: {json}");
+    }
+}
+
 // ---------------------------------------------------------------- throughput, RSS, cost per 1M
 
 #[test]

@@ -1,6 +1,6 @@
 # Decision Model Engine (classification)
 
-> Last updated: 2026-12-12 — P9.11
+> Last updated: 2026-12-12 — P9.11, P9.13
 > Source: blueprint §10.1–§10.6 · Owner of: how messages are classified — decisions and constraints, candidate models, the pipeline, personalization, user overrides, and the training/evaluation plan
 
 Related decisions: [ADR-0008 decision model](../adr/0008-decision-model.md) (constraints accepted; model choice pending gate G-06).
@@ -352,7 +352,8 @@ hold-out and compared with the record of the model it replaces.
   stays visible until then (`reprocess_lane`).
 - **Aggregates only** (`RolloutMetrics`): shadow agreement per language (decision and per-task top label, n and
   Wilson 95 %), lost/gained Important, pending pairs skipped; served decision counts per model and language.
-  Language tags outside a 2–3 letter code become `other`; no account, message, revision or content.
+  Language tags are bucketed by their lower-cased 2–3 letter primary subtag (`tr-TR`, `TR` → `tr`); a malformed tag
+  becomes `other`; no account, message, revision or content.
 - **Throughput, RSS, cost per 1M:** `measure_capacity` (pool cold start, back-pressured run, process `VmHWM`) →
   `towhom.capacity/1` record in [models/capacity](../../models/capacity/README.md). Cost per 1M =
   hourly price ÷ (per-worker throughput × 3600) × 10⁶, only from an owner-given price with source and currency;
