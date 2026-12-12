@@ -9,6 +9,7 @@
 // memory; a refused refresh or sign-out returns to the sign-in screen.
 // P6 review r2: the callback verifies the server the pending login was started against (the address setting is
 // shared by every tab of the origin and may have changed meanwhile), without changing that setting.
+// P6.14: a pending login from before r2 (no address) is verified against its own instanceId, not the shared setting.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { I18nProvider } from '../i18n/I18nProvider';
 import { type MessageKey, resolveLocale } from '../i18n';
@@ -16,7 +17,7 @@ import { type PlatformAdapter, platform } from '../platform';
 import { connectToServer } from '../session/connect';
 import type { ServerIdentity } from '../session/handshake';
 import { type SignedIn, deviceIdentity, finishSignIn, signInProblem } from '../session/productSession';
-import { type KeyValueStorage, ServerAddressStore, addressText } from '../session/serverAddress';
+import { type KeyValueStorage, ServerAddressStore, addressText, endpointFor } from '../session/serverAddress';
 import { beginSignIn, pendingServerAddress } from '../session/signIn';
 import { createTokenEndpoint } from '../session/tokenEndpoint';
 import { createBackendClient } from '../sync/network';
@@ -26,6 +27,15 @@ import { type BackendStatus, checkConfiguredBackend } from './backendStatus';
 function storage(kind: 'localStorage' | 'sessionStorage'): KeyValueStorage | undefined {
   try {
     return globalThis[kind] ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The official backend's instance ID (REST base) on this page; undefined when it cannot be resolved here. */
+function officialInstanceId(pageOrigin: string): string | undefined {
+  try {
+    return endpointFor({ kind: 'official' }, pageOrigin).httpBase;
   } catch {
     return undefined;
   }
@@ -87,7 +97,7 @@ export function App({ adapter, fetch: fetchFn }: AppProps = {}) {
     const stop = surface.onAuthCallback((url) => {
       void finishSignIn(url, {
         connect: () =>
-          connectToServer(pendingServerAddress(pending) ?? addressText(addresses.load()), {
+          connectToServer(pendingServerAddress(pending, officialInstanceId(pageOrigin)) ?? addressText(addresses.load()), {
             store: addresses,
             pageOrigin,
             remember: false,

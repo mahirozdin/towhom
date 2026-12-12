@@ -131,15 +131,22 @@ export async function beginSignIn(server: ServerIdentity, deps: SignInDeps): Pro
 }
 
 /**
- * The server address the pending login was started against, without consuming it; undefined when there is none
- * (or it predates the field): the caller then falls back to the saved address.
+ * The server address the pending login was started against, without consuming it; undefined when there is none.
+ * A pending login that predates the `address` field (P6.14) names its server by `instanceId` — the canonical REST
+ * base, itself a usable address —, so it still completes against that server rather than the shared address
+ * setting another tab may have changed; `officialInstanceId` (the official backend's REST base on this page) maps
+ * back to the official address, keeping official-only behaviour. The saved address is the caller's last fallback.
  */
-export function pendingServerAddress(storage: KeyValueStorage): string | undefined {
+export function pendingServerAddress(storage: KeyValueStorage, officialInstanceId?: string): string | undefined {
   try {
     const raw = storage.getItem(PENDING_KEY);
     if (!raw) return undefined;
     const p = JSON.parse(raw) as Partial<PendingSignIn>;
-    return typeof p.address === 'string' ? p.address : undefined;
+    if (typeof p.address === 'string') return p.address;
+    if (typeof p.instanceId === 'string' && p.instanceId.trim() !== '') {
+      return p.instanceId === officialInstanceId ? '' : p.instanceId;
+    }
+    return undefined;
   } catch {
     return undefined;
   }

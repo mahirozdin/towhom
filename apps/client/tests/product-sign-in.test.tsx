@@ -18,7 +18,7 @@ import { API_VERSION } from '../src/generated/api';
 import { apiMinor } from '../src/session/handshake';
 import { DEVICE_ID_KEY } from '../src/session/productSession';
 import { ServerAddressStore, parseServerAddress } from '../src/session/serverAddress';
-import { pkceChallenge } from '../src/session/signIn';
+import { PENDING_KEY, pendingServerAddress, pkceChallenge } from '../src/session/signIn';
 import { createWebAdapter, type WebScope } from '../src/platform/web';
 import { desktopPlatform } from '../src/platform/electron';
 
@@ -215,6 +215,69 @@ describe('product sign-in in the shipped app (P6 review r1)', () => {
     expect(b.el.querySelector('[data-session="signed-in"]')).not.toBeNull();
     // The other tab's choice is left as it was.
     expect(new ServerAddressStore(localStorage).load()).toEqual(parseServerAddress(OTHER));
+  });
+
+  it('an in-flight sign-in started before the address was recorded still completes after another tab switched servers', async () => {
+    // P6.14 regression: a pending login written before P6 review r2 carries only `instanceId` (the server's canonical
+    // REST base). It must complete against that server, not the address setting another tab changed meanwhile.
+    const OTHER = 'https://other.example.net';
+    const seen: Seen[] = [];
+    const main = backend(seen);
+    const both = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.startsWith(`${OTHER}/`)) {
+        seen.push({ url, method: init?.method ?? 'GET', body: undefined });
+        // Server B is a different instance: it never knows this login's code.
+        return new Response('{}', { status: 404 });
+      }
+      return main(input, init);
+    }) as typeof fetch;
+    const start = surface('/');
+    const a = await mount(<App adapter={start.adapter} fetch={both} />);
+    await a.click('Connect');
+    await a.settle();
+    await a.click('Continue in your browser');
+    await a.settle();
+    const state = new URL(start.assigned[0] ?? '').searchParams.get('state') ?? '';
+    await act(async () => root?.unmount());
+    root = undefined;
+
+    // The pending login as an older build stored it: no `address`.
+    const raw = JSON.parse(sessionStorage.getItem(PENDING_KEY) ?? '{}') as Record<string, unknown>;
+    expect(raw['instanceId']).toBe(SERVER);
+    delete raw['address'];
+    sessionStorage.setItem(PENDING_KEY, JSON.stringify(raw));
+    // Meanwhile another tab connects to another server.
+    new ServerAddressStore(localStorage).save(parseServerAddress(OTHER));
+
+    const back = surface(`/auth/callback?code=twc_one-time&state=${encodeURIComponent(state)}`);
+    const b = await mount(<App adapter={back.adapter} fetch={both} />);
+    await b.settle();
+    expect(seen.filter((s) => s.url === `${SERVER}/v1/auth/token`)).toHaveLength(1);
+    expect(seen.some((s) => s.url.startsWith(`${OTHER}/v1/auth/`))).toBe(false);
+    expect(b.el.querySelector('[role="alert"]')).toBeNull();
+    expect(b.el.querySelector('[data-session="signed-in"]')).not.toBeNull();
+    expect(b.el.textContent).toContain('Signed in to Example Mail.');
+    expect(new ServerAddressStore(localStorage).load()).toEqual(parseServerAddress(OTHER));
+  });
+
+  it('a pending login without an address names its server by instanceId; the official one stays official', () => {
+    const OFFICIAL = `${PAGE}/api`;
+    const store = (value: Record<string, unknown> | string | null) => {
+      sessionStorage.clear();
+      if (value !== null) sessionStorage.setItem(PENDING_KEY, typeof value === 'string' ? value : JSON.stringify(value));
+      return sessionStorage;
+    };
+    expect(pendingServerAddress(store({ instanceId: SERVER, address: SERVER }), OFFICIAL)).toBe(SERVER);
+    expect(pendingServerAddress(store({ instanceId: OFFICIAL, address: '' }), OFFICIAL)).toBe('');
+    expect(pendingServerAddress(store({ instanceId: SERVER }), OFFICIAL)).toBe(SERVER);
+    expect(pendingServerAddress(store({ instanceId: OFFICIAL }), OFFICIAL)).toBe('');
+    expect(parseServerAddress(pendingServerAddress(store({ instanceId: SERVER }), OFFICIAL) ?? 'x')).toEqual(parseServerAddress(SERVER));
+    // Nothing usable: the caller falls back to the saved address.
+    expect(pendingServerAddress(store(null), OFFICIAL)).toBeUndefined();
+    expect(pendingServerAddress(store({ instanceId: '  ' }), OFFICIAL)).toBeUndefined();
+    expect(pendingServerAddress(store({ instanceId: 7 }), OFFICIAL)).toBeUndefined();
+    expect(pendingServerAddress(store('{not json'), OFFICIAL)).toBeUndefined();
   });
 
   it('every surface reports a platform the backend accepts', () => {
