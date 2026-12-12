@@ -17,7 +17,7 @@
 | P1 | DONE | Feasibility: client | — |
 | P2 | BLOCKED | Feasibility: backend, model, push | P2.08 (⏸M15), P2.10 (⏸M07,M08) |
 | P3 | BLOCKED | Feasibility: external gates, exit | P3.01 (⏸M05), P3.04 (⏸M07,M08,M09), P3.07 (⏸M04) |
-| P4 | IN_PROGRESS | Foundation: monorepo, gates | P4.13 |
+| P4 | IN_PROGRESS | Foundation: monorepo, gates | P4.16, P4.17 |
 | P5 | IN_PROGRESS | Foundation: backend core | P5.16, P5.17 |
 | P6 | IN_PROGRESS | Foundation: client core | P6.11, P6.12 |
 | P7 | IN_PROGRESS | Providers: MIME, IMAP/SMTP | P7.09, P7.10 |
@@ -181,9 +181,11 @@ Foundation starts on the decided stack.
 - [x] **P4.10 — License and supply-chain gates (I-13).** License audit, INV-LICENSE, frozen lockfiles, secret/vuln scans, bundle budget (§16.1); each proven red once.
 - [x] **P4.11 — Architecture gates (I-05, I-11).** `decision-engine` ↛ `ai-gateway`; REST/MCP only via service layer; features ↛ network/DB; each proven red once.
 - [x] **P4.12 — Bootstrap and CI jobs.** extend `infra/scripts/bootstrap.sh` (deps, Postgres + Stalwart, `.env` template, idempotent) + real `ci.yml` jobs; `ci:guard` green.
-- [x] **P4.13 — Make bootstrap.sh `tool()` fail on a missing tool.** `tool()` in `infra/scripts/bootstrap.sh:34` takes `head`'s exit status and captures the shell's own `command not found` text, so a missing cargo or pnpm prints `✓ cargo: bash: ... command not found` and the required=1 branch is unreachable; the `have` guards then skip `cargo fetch` and `pnpm install`. Check the tool's own exit status (or `command -v`) and add a test in `test_bootstrap.py` that plants a missing tool. Kaynak: P4 faz review (P4-R0-1, minor).
-- [x] **P4.14 — Rust client: keep the error envelope on an unknown ErrorCode.** `decode()` in the generated Rust client (`infra/scripts/openapi_gen.py:709`) deserializes into the closed `ErrorCode` enum, so an additive code such as `quota_exceeded` drops message, retryable and request_id and returns `ClientError::Unexpected`. Follow the TS client rule (keep the envelope, map the code to unexpected) and add a test for an unknown code in `generated_client.rs`. Kaynak: P4 faz review (P4-R0-2, minor).
-- [x] **P4.15 — towhom-api stub: P4.06 error envelope and X-Request-Id.** `backend/bin/api/src/lib.rs:82` still answers 404/405/400 with flat `{"error":"not_found"}` style bodies and never sends `X-Request-Id`, against `contracts/openapi.yaml` (`{"error":{code,message,retryable,request_id}}`, header echoed on every response incl. `GET /health`). Align the stub, update the `health.rs` test `unknown_path_is_404_with_the_error_shape`, and add a test tying the process to the contract. Kaynak: P4 faz review (P4-R0-3, minor).
+- [x] **P4.13 — bootstrap.sh `tool()` fails on a missing tool.** `infra/scripts/bootstrap.sh:34` judged a tool by `head`'s exit status; check `command -v` and the tool's own status, with a planted-missing-tool test in `test_bootstrap.py`. Kaynak: P4 faz review (P4-R0-1, minor).
+- [x] **P4.14 — Rust client keeps the error envelope on an unknown ErrorCode.** `decode()` in `infra/scripts/openapi_gen.py:709` dropped message/retryable/request_id for an additive code; follow the TS client rule, test in `generated_client.rs`. Kaynak: P4 faz review (P4-R0-2, minor).
+- [x] **P4.15 — towhom-api stub: P4.06 error envelope and X-Request-Id.** `backend/bin/api/src/lib.rs:82` answered flat error bodies without `X-Request-Id`, against `contracts/openapi.yaml`; align the stub and `health.rs`, add a contract test. Kaynak: P4 faz review (P4-R0-3, minor).
+- [ ] **P4.16 — Rust client: reject a JSON array as an error envelope.** `infra/scripts/openapi_gen.py:880`: a 429 body `{"error":["quota_exceeded","msg",true,"req_q1"]}` is accepted positionally as `UnknownCode`; it must stay `ClientError::Unexpected`. Test in `generated_client.rs`. Kaynak: P4 faz review (P4-R1-1, minor).
+- [ ] **P4.17 — towhom-api stub: echo X-Request-Id past a non-UTF-8 header.** `backend/bin/api/src/lib.rs:150`: the UTF-8 line reader stops at a header with byte 0xE9, so `GET /health` returns a generated ID instead of echoing `req_123`. Read header lines as bytes; test in `contract.rs`. Kaynak: P4 faz review (P4-R1-2, minor).
 
 ### Kabul kriterleri
 - Fresh checkout → bootstrap → green K2; I-05/I-11/I-13/I-14/I-16 gates each shown red once.
