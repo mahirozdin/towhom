@@ -1442,14 +1442,25 @@ fn decode<T: DeserializeOwned>(response: &Response<'_>) -> Result<T, ClientError
     let retry_after = response
         .header(headers::RETRY_AFTER)
         .and_then(|v| v.trim().parse().ok());
-    if let Ok(envelope) = serde_json::from_slice::<Error>(response.body) {
+    // The typed JSON error is an object whose `error` is an object: serde would otherwise read a JSON array
+    // positionally into the struct fields (`{"error":["code","msg",true,"req"]}`), which is not the contract.
+    let Some(envelope) = serde_json::from_slice::<serde_json::Value>(response.body)
+        .ok()
+        .filter(|v| v.get("error").is_some_and(serde_json::Value::is_object))
+    else {
+        return Err(ClientError::Unexpected {
+            status,
+            reason: "error response is not the typed JSON error".to_string(),
+        });
+    };
+    if let Ok(typed) = serde_json::from_value::<Error>(envelope.clone()) {
         return Err(ClientError::Api {
             status,
-            error: envelope.error,
+            error: typed.error,
             retry_after,
         });
     }
-    match serde_json::from_slice::<OpenError>(response.body) {
+    match serde_json::from_value::<OpenError>(envelope) {
         Ok(OpenError { error: e }) if !e.code.is_empty() => Err(ClientError::UnknownCode {
             status,
             code: e.code,
