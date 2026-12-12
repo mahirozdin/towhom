@@ -30,6 +30,9 @@
 //!   attachment part; `GET …/body?grant=` answers the sanitized body as JSON and `GET …/attachments/{part}?grant=` the
 //!   decoded bytes with the download-only headers of `provider_sync::stream::AttachmentStream`. Both still need the
 //!   bearer token: the grant is checked against the authenticated caller. Bytes pass through memory only (I-06).
+//! * **Drafts and send** (P8.16) — `POST /v1/drafts`, `GET`/`PATCH /v1/drafts/{id}` (draft content up to
+//!   [`MAX_DRAFT_BODY`], passed to the service and never kept), `POST /v1/drafts/{id}/send` (optional RFC 3339
+//!   `send_at`) and `POST /v1/operations/{id}/cancel`; operations of sends carry their §8.5 send state.
 //! * **Nothing is logged** here: no path, header, query or body (I-06, I-15).
 
 use std::sync::Arc;
@@ -42,12 +45,13 @@ use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, patch, post};
 use domain::error::ApiErrorCode;
-use domain::id::{FolderId, MailboxAccountId, MessageId, OperationId, OrganizationId};
+use domain::id::{DraftId, FolderId, MailboxAccountId, MessageId, OperationId, OrganizationId};
 use serde::Deserialize;
 use service::accounts::{ConnectNext, ConnectRequest, CredentialMethod, SecretBytes};
 use service::actions::{ActionKind, ActionRequest};
+use service::drafts::{DraftContent, DraftView, parse_rfc3339_ms};
 use service::mailbox_oauth::{MailboxCallback, OAuthPurpose};
 use service::signin::{AuthorizeRequest, CallbackRequest, TokenGrant};
 use service::streams::GrantTarget;
@@ -57,6 +61,9 @@ use crate::generated as wire;
 
 /// Largest request body accepted (bytes).
 pub const MAX_BODY: usize = 64 * 1024;
+/// Largest draft request body (bytes): 1 MiB of subject and body (`service::drafts::MAX_CONTENT_BYTES`) with
+/// room for JSON escaping and 100 recipients.
+pub const MAX_DRAFT_BODY: usize = 4 * 1024 * 1024;
 /// Largest WebSocket message accepted (bytes; the session refuses frames above `events::live::MAX_FRAME`).
 pub const MAX_WS_MESSAGE: usize = 16 * 1024;
 /// WebSocket subprotocol of the live channel.
@@ -185,6 +192,7 @@ fn wire_code(code: ApiErrorCode) -> wire::ErrorCode {
         ApiErrorCode::ProviderUnavailable => wire::ErrorCode::ProviderUnavailable,
         ApiErrorCode::StepUpRequired => wire::ErrorCode::StepUpRequired,
         ApiErrorCode::TooLarge => wire::ErrorCode::TooLarge,
+        ApiErrorCode::WaitingForSync => wire::ErrorCode::WaitingForSync,
     }
 }
 
@@ -439,11 +447,171 @@ fn operation(op: service::actions::Operation, rid: &RequestId) -> wire::Operatio
             service::actions::OperationStatus::Accepted => wire::OperationStatus::Accepted,
             service::actions::OperationStatus::Reconciled => wire::OperationStatus::Reconciled,
             service::actions::OperationStatus::Failed => wire::OperationStatus::Failed,
+            service::actions::OperationStatus::UnknownOutcome => {
+                wire::OperationStatus::UnknownOutcome
+            }
         },
         provider_confirmed: op.provider_confirmed,
         revision: op.revision,
         request_id: rid.0.clone(),
+        send_state: op.send.as_ref().map(|s| send_state(s.state)),
+        send_at: op
+            .send
+            .as_ref()
+            .and_then(|s| s.send_at_ms)
+            .map(service::streams::rfc3339_ms),
+        result_code: op.send.and_then(|s| s.result_code),
     }
+}
+
+fn send_state(state: domain::command::SendState) -> wire::SendState {
+    use domain::command::SendState as S;
+    match state {
+        S::LocalDraft => wire::SendState::LocalDraft,
+        S::ProviderDraft => wire::SendState::ProviderDraft,
+        S::Scheduled => wire::SendState::Scheduled,
+        S::PendingUndo => wire::SendState::PendingUndo,
+        S::Submitting => wire::SendState::Submitting,
+        S::Accepted => wire::SendState::Accepted,
+        S::SentReconciled => wire::SendState::SentReconciled,
+        S::RetryWait => wire::SendState::RetryWait,
+        S::Permanent => wire::SendState::Permanent,
+        S::UnknownOutcome => wire::SendState::UnknownOutcome,
+        S::Cancelled => wire::SendState::Cancelled,
+    }
+}
+
+fn draft_content(c: wire::DraftContent) -> DraftContent {
+    DraftContent {
+        to: c.to,
+        cc: c.cc,
+        subject: c.subject,
+        body_text: c.body_text,
+    }
+}
+
+fn draft(d: DraftView) -> wire::Draft {
+    wire::Draft {
+        draft_id: d.id.to_string(),
+        account_id: d.account.to_string(),
+        revision: d.revision,
+        held: d.held,
+    }
+}
+
+async fn create_draft(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    body: Result<Json<wire::CreateDraftRequest>, JsonRejection>,
+) -> Result<(StatusCode, Json<wire::Draft>), ApiError> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let key = idempotency_key(&headers)?;
+        let Json(body) = body.map_err(|_| ServiceError::BadRequest("malformed JSON body"))?;
+        let account: MailboxAccountId = body
+            .account_id
+            .parse()
+            .map_err(|_| ServiceError::BadRequest("account_id must be an ID"))?;
+        let id: DraftId = body
+            .draft_id
+            .parse()
+            .map_err(|_| ServiceError::BadRequest("draft_id must be an ID"))?;
+        state
+            .service
+            .create_draft(&c, &key, account, id, &draft_content(body.content))
+            .await
+    };
+    run.await
+        .map(|d| (StatusCode::CREATED, Json(draft(d))))
+        .map_err(|e| fail(&rid, e))
+}
+
+async fn get_draft(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Reply<Json<wire::Draft>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let id: DraftId = path_id(&id)?;
+        state.service.get_draft(&c, id).await
+    };
+    run.await.map(|d| Json(draft(d))).map_err(|e| fail(&rid, e))
+}
+
+async fn update_draft(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    body: Result<Json<wire::UpdateDraftRequest>, JsonRejection>,
+) -> Reply<Json<wire::Draft>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let key = idempotency_key(&headers)?;
+        let id: DraftId = path_id(&id)?;
+        let Json(body) = body.map_err(|_| ServiceError::BadRequest("malformed JSON body"))?;
+        state
+            .service
+            .update_draft(
+                &c,
+                &key,
+                id,
+                body.base_revision,
+                &draft_content(body.content),
+            )
+            .await
+    };
+    run.await.map(|d| Json(draft(d))).map_err(|e| fail(&rid, e))
+}
+
+async fn send_draft(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    body: Result<Json<wire::SendDraftRequest>, JsonRejection>,
+) -> Result<(StatusCode, Json<wire::Operation>), ApiError> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let key = idempotency_key(&headers)?;
+        let id: DraftId = path_id(&id)?;
+        let Json(body) = body.map_err(|_| ServiceError::BadRequest("malformed JSON body"))?;
+        let send_at = body
+            .send_at
+            .map(|t| {
+                parse_rfc3339_ms(&t).ok_or(ServiceError::BadRequest(
+                    "send_at must be an RFC 3339 date-time",
+                ))
+            })
+            .transpose()?;
+        state
+            .service
+            .send_draft(&c, &key, id, body.draft_revision, send_at)
+            .await
+    };
+    run.await
+        .map(|op| (StatusCode::ACCEPTED, Json(operation(op, &rid))))
+        .map_err(|e| fail(&rid, e))
+}
+
+async fn cancel_operation(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Reply<Json<wire::Operation>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let key = idempotency_key(&headers)?;
+        let id: OperationId = path_id(&id)?;
+        state.service.cancel_send(&c, &key, id).await
+    };
+    run.await
+        .map(|op| Json(operation(op, &rid)))
+        .map_err(|e| fail(&rid, e))
 }
 
 fn action_request(body: wire::MailActionRequest) -> Result<ActionRequest, ServiceError> {
@@ -1007,6 +1175,19 @@ pub fn router(service: Service, instance: InstanceConfig) -> Router {
         )
         .route("/v1/actions", post(create_action))
         .route("/v1/operations/{operation_id}", get(get_operation))
+        .route(
+            "/v1/operations/{operation_id}/cancel",
+            post(cancel_operation),
+        )
+        .route(
+            "/v1/drafts",
+            post(create_draft).layer(DefaultBodyLimit::max(MAX_DRAFT_BODY)),
+        )
+        .route(
+            "/v1/drafts/{draft_id}",
+            get(get_draft).merge(patch(update_draft).layer(DefaultBodyLimit::max(MAX_DRAFT_BODY))),
+        )
+        .route("/v1/drafts/{draft_id}/send", post(send_draft))
         .route("/v1/live", get(live))
         .route("/v1/auth/authorize", get(authorize))
         .route("/v1/auth/callback", get(sign_in_callback))

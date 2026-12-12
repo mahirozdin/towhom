@@ -17,8 +17,8 @@ export const HEADERS = {
 /** Opaque correlation ID, e.g. req_123. */
 export type RequestId = string;
 
-/** Machine-readable error code. Status mapping (§13.2): 403 scope_required, 409 conflict, 410 cursor_expired, 422 invalid_policy, 429 rate_limited (with Retry-After), 503 provider_unavailable; plus 400 bad_request, 401 unauthorized, 401 step_up_required (re-authenticate, the session stays valid), 404 not_found, 413 too_large (stream size limit) and 500 internal. New codes are additive; clients treat an unknown code by its status. */
-export type ErrorCode = 'bad_request' | 'unauthorized' | 'scope_required' | 'not_found' | 'conflict' | 'cursor_expired' | 'invalid_policy' | 'rate_limited' | 'internal' | 'provider_unavailable' | 'step_up_required' | 'too_large';
+/** Machine-readable error code. Status mapping (§13.2): 403 scope_required, 409 conflict, 410 cursor_expired, 422 invalid_policy, 429 rate_limited (with Retry-After), 503 provider_unavailable; plus 400 bad_request, 401 unauthorized, 401 step_up_required (re-authenticate, the session stays valid), 404 not_found, 409 waiting_for_sync (a scheduled send whose draft is not at the provider yet), 413 too_large (stream size limit) and 500 internal. New codes are additive; clients treat an unknown code by its status. */
+export type ErrorCode = 'bad_request' | 'unauthorized' | 'scope_required' | 'not_found' | 'conflict' | 'cursor_expired' | 'invalid_policy' | 'rate_limited' | 'internal' | 'provider_unavailable' | 'step_up_required' | 'too_large' | 'waiting_for_sync';
 
 export interface ErrorBody {
   code: ErrorCode;
@@ -36,13 +36,18 @@ export interface Error {
 /** Server-side state of an asynchronous mutation. accepted never means delivered (provider_confirmed stays false until reconciled). */
 export type OperationStatus = 'accepted' | 'reconciled' | 'conflict' | 'failed' | 'unknown_outcome';
 
-/** Returned by asynchronous mutations and GET /v1/operations/{id}. */
+/** Returned by asynchronous mutations and GET /v1/operations/{id}. A send also carries its send_state (P8.16): reconciled only once seen in Sent; unknown_outcome when the provider may have delivered it. */
 export interface Operation {
   operation_id: string;
   status: OperationStatus;
   provider_confirmed: boolean;
   revision: number;
   request_id: RequestId;
+  send_state?: SendState;
+  /** A scheduled send's chosen time (RFC 3339 UTC). */
+  send_at?: string;
+  /** Machine code of a send's last failure or pause: a provider error kind, draft_changed, or the reason a scheduled send was cancelled (plan_downgraded, credentials_revoked, account_disconnected). */
+  result_code?: string;
 }
 
 export interface Health {
@@ -284,6 +289,46 @@ export interface TokenResponse {
   refresh_expires_in: number;
 }
 
+/** §8.5 send state. cancelled is reachable only before submitting; unknown_outcome (the provider may have delivered it) is final and never resubmitted; provider_draft is a scheduled send paused because its draft changed elsewhere (result_code draft_changed). */
+export type SendState = 'local_draft' | 'provider_draft' | 'scheduled' | 'pending_undo' | 'submitting' | 'accepted' | 'sent_reconciled' | 'retry_wait' | 'permanent' | 'unknown_outcome' | 'cancelled';
+
+/** A plain-text draft. Transient: composed into the provider copy and never stored by the backend (I-06). Addresses are bare mailboxes (internationalized parts allowed); at most 100 recipients in all; subject plus body at most 1 MiB (UTF-8). */
+export interface DraftContent {
+  to: string[];
+  cc: string[];
+  subject: string;
+  body_text: string;
+}
+
+export interface CreateDraftRequest {
+  /** The client's draft ID (its local draft), kept across edits. */
+  draft_id: string;
+  account_id: string;
+  content: DraftContent;
+}
+
+export interface UpdateDraftRequest {
+  /** The revision the edit was made from. */
+  base_revision: number;
+  content: DraftContent;
+}
+
+/** The backend's reference to a provider draft (no content). */
+export interface Draft {
+  draft_id: string;
+  account_id: string;
+  revision: number;
+  /** A send that is live or may have been delivered holds the draft (read-only until cancelled). */
+  held: boolean;
+}
+
+export interface SendDraftRequest {
+  /** The draft revision the user saw when pressing Send. */
+  draft_revision: number;
+  /** Scheduled send time (RFC 3339); absent = send after the undo window. */
+  send_at?: string;
+}
+
 /** A short-lived stream grant. The token is opaque; it is a credential only for its own caller. */
 export interface StreamGrant {
   /** Opaque grant (base64url). */
@@ -335,6 +380,7 @@ export const ERROR_STATUS: Readonly<Record<ErrorCode, number>> = {
   provider_unavailable: 503,
   step_up_required: 401,
   too_large: 413,
+  waiting_for_sync: 409,
 };
 
 /** Error code of a response that is not the typed JSON error (or not JSON at all). */
@@ -647,6 +693,78 @@ export interface GetOperationOptions {
   signal?: AbortSignal;
 }
 
+/** Options of cancelOperation. */
+export interface CancelOperationOptions {
+  /** Operation ID (UUID) returned by a mutation. */
+  operationId: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of createDraft. */
+export interface CreateDraftOptions {
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: CreateDraftRequest;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of getDraft. */
+export interface GetDraftOptions {
+  /** Draft ID (UUID, chosen by the client). A draft of an ungranted or foreign account is not_found. */
+  draftId: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of updateDraft. */
+export interface UpdateDraftOptions {
+  /** Draft ID (UUID, chosen by the client). A draft of an ungranted or foreign account is not_found. */
+  draftId: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: UpdateDraftRequest;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of sendDraft. */
+export interface SendDraftOptions {
+  /** Draft ID (UUID, chosen by the client). A draft of an ungranted or foreign account is not_found. */
+  draftId: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: SendDraftRequest;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
 /** Options of getStreamGrant. */
 export interface GetStreamGrantOptions {
   /** Mailbox account ID (UUID). An ungranted or foreign account is not_found. */
@@ -806,6 +924,16 @@ export interface ApiClient {
   createAction(options: CreateActionOptions): Promise<Operation>;
   /** Status of an asynchronous mutation. `GET /v1/operations/{operation_id}` · scope `operation:read`. */
   getOperation(options: GetOperationOptions): Promise<Operation>;
+  /** Cancel a send before it starts submitting (atomic claim). `POST /v1/operations/{operation_id}/cancel` · scope `mail:send`. */
+  cancelOperation(options: CancelOperationOptions): Promise<Operation>;
+  /** Save a new draft to the provider's Drafts. `POST /v1/drafts` · scope `mail:draft`. */
+  createDraft(options: CreateDraftOptions): Promise<Draft>;
+  /** A draft's reference, revision and whether a send holds it. `GET /v1/drafts/{draft_id}` · scope `mail:draft`. */
+  getDraft(options: GetDraftOptions): Promise<Draft>;
+  /** Replace a draft with an edit made from a known revision. `PATCH /v1/drafts/{draft_id}` · scope `mail:draft`. */
+  updateDraft(options: UpdateDraftOptions): Promise<Draft>;
+  /** Send a draft after the undo window, or schedule it (human action). `POST /v1/drafts/{draft_id}/send` · scope `mail:send`. */
+  sendDraft(options: SendDraftOptions): Promise<Operation>;
   /** Short-lived grant for one message body or attachment stream. `GET /v1/accounts/{account_id}/messages/{message_id}/stream-grant` · scope `mail:body`. */
   getStreamGrant(options: GetStreamGrantOptions): Promise<StreamGrant>;
   /** Stream one message body (sanitized HTML or plain text). `GET /v1/accounts/{account_id}/messages/{message_id}/body` · scope `mail:body`. */
@@ -884,6 +1012,45 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       };
       if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
       return call<Operation>(options, 'GET', `/v1/operations/${encodeURIComponent(opts.operationId)}`, headers, true, opts.signal, undefined);
+    },
+    cancelOperation(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<Operation>(options, 'POST', `/v1/operations/${encodeURIComponent(opts.operationId)}/cancel`, headers, true, opts.signal, undefined);
+    },
+    createDraft(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<Draft>(options, 'POST', `/v1/drafts`, headers, true, opts.signal, opts.body);
+    },
+    getDraft(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<Draft>(options, 'GET', `/v1/drafts/${encodeURIComponent(opts.draftId)}`, headers, true, opts.signal, undefined);
+    },
+    updateDraft(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<Draft>(options, 'PATCH', `/v1/drafts/${encodeURIComponent(opts.draftId)}`, headers, true, opts.signal, opts.body);
+    },
+    sendDraft(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<Operation>(options, 'POST', `/v1/drafts/${encodeURIComponent(opts.draftId)}/send`, headers, true, opts.signal, opts.body);
     },
     getStreamGrant(opts) {
       const headers: Record<string, string> = {

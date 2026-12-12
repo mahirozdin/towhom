@@ -18,6 +18,9 @@
 //! * P8.15: the stream grant, body and attachment endpoints are served to a granted member and answer 404 to every
 //!   denied principal and account like the other mailbox endpoints (details in `tests/streams.rs`).
 //!
+//! * P8.16: the draft, send and cancel endpoints are served to the owner and answer 404 to every denied principal
+//!   and account like the other mailbox endpoints (details in `tests/drafts.rs`).
+//!
 //! Needs PostgreSQL: `TOWHOM_TEST_DATABASE_URL`, else a throwaway `postgres:18.6` container through Docker.
 
 use std::time::Duration;
@@ -135,10 +138,36 @@ fn connect_body(email: &str) -> wire::ConnectAccountRequest {
     }
 }
 
-/// Stream grants of the owner of A for `MSG_A[0]` of `ACCT_A` (P8.15): the body and attachment part 2.
+/// Stream grants of the owner of A for `MSG_A[0]` of `ACCT_A` (P8.15): the body and attachment part 2; and a send
+/// of `ACCT_A` for the cancel case (P8.16).
 struct Grants {
     body: String,
     part: String,
+    send_op: String,
+}
+
+/// P8.16 drafts of ACCT_A: created by the allowed createDraft call, edited by updateDraft, sent by sendDraft, and
+/// one whose send is cancelled by cancelOperation.
+const NEW_DRAFT: &str = "01900000-0000-7000-8000-0000000dd001";
+const EDIT_DRAFT: &str = "01900000-0000-7000-8000-0000000dd002";
+const SEND_DRAFT: &str = "01900000-0000-7000-8000-0000000dd003";
+const CANCEL_DRAFT: &str = "01900000-0000-7000-8000-0000000dd004";
+
+fn draft_content() -> wire::DraftContent {
+    wire::DraftContent {
+        to: vec!["b@example.test".to_owned()],
+        cc: Vec::new(),
+        subject: "s".to_owned(),
+        body_text: "b".to_owned(),
+    }
+}
+
+fn create_draft_body(account: &str, draft: &str) -> wire::CreateDraftRequest {
+    wire::CreateDraftRequest {
+        draft_id: draft.to_owned(),
+        account_id: account.to_owned(),
+        content: draft_content(),
+    }
 }
 
 /// A two-part message (text + PDF attachment) the fake provider serves as `MSG_A[0]`.
@@ -171,6 +200,31 @@ fn request_for(
             wire::create_action_request(key, None, org, &action(account, &[MSG_A[0]], true))
         }
         "getOperation" => wire::get_operation_request(op, None, org),
+        "cancelOperation" => wire::cancel_operation_request(&grants.send_op, key, None, org),
+        "createDraft" => {
+            wire::create_draft_request(key, None, org, &create_draft_body(account, NEW_DRAFT))
+        }
+        "getDraft" => wire::get_draft_request(EDIT_DRAFT, None, org),
+        "updateDraft" => wire::update_draft_request(
+            EDIT_DRAFT,
+            key,
+            None,
+            org,
+            &wire::UpdateDraftRequest {
+                base_revision: 1,
+                content: draft_content(),
+            },
+        ),
+        "sendDraft" => wire::send_draft_request(
+            SEND_DRAFT,
+            key,
+            None,
+            org,
+            &wire::SendDraftRequest {
+                draft_revision: 1,
+                send_at: None,
+            },
+        ),
         "getStreamGrant" => {
             wire::get_stream_grant_request(account, MSG_A[0], "body", None, None, org)
         }
@@ -246,10 +300,12 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
     let f = ApiFixture::start().await.expect("fixture");
     let mail = FakeMail::new();
     mail.deliver(ORG_A, ACCT_A, "M0", stream_message());
+    f.store_email(ORG_A, ACCT_A, "a@example.test").await;
     let service = f
         .service
         .clone()
-        .with_streams(mail.streams(Default::default()));
+        .with_streams(mail.streams(Default::default()))
+        .with_drafts(mail.drafts(f.app_pool().clone()));
     let app = router(service, InstanceConfig::default());
     let owner = token(U_OWNER_A);
 
@@ -257,7 +313,38 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
     let mut grants = Grants {
         body: String::new(),
         part: String::new(),
+        send_op: String::new(),
     };
+    // Drafts for the draft endpoints and a send to cancel (P8.16).
+    for d in [EDIT_DRAFT, SEND_DRAFT, CANCEL_DRAFT] {
+        let r = send(
+            &app,
+            wire::create_draft_request("seed", None, Some(ORG_A), &create_draft_body(ACCT_A, d)),
+            Some(&owner),
+        )
+        .await;
+        assert_eq!(r.status, 201, "{}", String::from_utf8_lossy(&r.body));
+    }
+    let r = send(
+        &app,
+        wire::send_draft_request(
+            CANCEL_DRAFT,
+            "seed-send",
+            None,
+            Some(ORG_A),
+            &wire::SendDraftRequest {
+                draft_revision: 1,
+                send_at: None,
+            },
+        ),
+        Some(&owner),
+    )
+    .await;
+    assert_eq!(r.status, 202, "{}", String::from_utf8_lossy(&r.body));
+    grants.send_op = r
+        .decode_as(wire::send_draft_decode)
+        .expect("send")
+        .operation_id;
     for (target, part) in [("body", None), ("attachment", Some("2"))] {
         let r = send(
             &app,
@@ -457,6 +544,7 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                 | "getStreamGrant"
                 | "getMessageBody"
                 | "getAttachment"
+                | "createDraft"
         ) {
             for account in [ACCT_B, ACCT_P, ACCT_UNKNOWN, "not-a-uuid"] {
                 let r = send(
@@ -474,7 +562,9 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                     Some(&owner),
                 )
                 .await;
-                let want = if account == "not-a-uuid" && spec.id == "createAction" {
+                let want = if account == "not-a-uuid"
+                    && matches!(spec.id, "createAction" | "createDraft")
+                {
                     (400, "bad_request")
                 } else {
                     (404, "not_found")

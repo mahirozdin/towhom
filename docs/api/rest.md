@@ -45,8 +45,9 @@ Related: [MCP server](mcp.md) · [webhooks](webhooks.md) · [automation and send
 | `403` | `scope_required` |
 | `503` | `provider_unavailable` |
 | `413` | `too_large` (stream size limit, P8.15) |
+| `409` | `waiting_for_sync` (scheduled send of a draft not at the provider yet, P8.16) |
 
-Contract choices (P4.06, [`contracts/openapi.yaml`](../../contracts/openapi.yaml)): the 429 code is `rate_limited`; the remaining codes are `400 bad_request`, `401 unauthorized`, `404 not_found` and `500 internal`; P8.04 adds `401 step_up_required` (a high-risk operation needs a recent authentication; the session stays valid, so a client re-authenticates instead of signing out); P8.15 adds `413 too_large` (a message or attachment over the stream size limit). A stale `If-Match` revision and a reused `Idempotency-Key` with a different payload are both `409 conflict`. An ungranted or foreign account answers `404 not_found`, never `403`, so its existence is not revealed. Every operation names its scope in `x-scope`; `GET /v1/capabilities` and `GET /health` are `public` (no token) because the handshake runs before sign-in. Clients treat an unknown future code by its status.
+Contract choices (P4.06, [`contracts/openapi.yaml`](../../contracts/openapi.yaml)): the 429 code is `rate_limited`; the remaining codes are `400 bad_request`, `401 unauthorized`, `404 not_found` and `500 internal`; P8.04 adds `401 step_up_required` (a high-risk operation needs a recent authentication; the session stays valid, so a client re-authenticates instead of signing out); P8.15 adds `413 too_large` (a message or attachment over the stream size limit); P8.16 adds `409 waiting_for_sync`. A stale `If-Match` revision and a reused `Idempotency-Key` with a different payload are both `409 conflict`. An ungranted or foreign account answers `404 not_found`, never `403`, so its existence is not revealed. Every operation names its scope in `x-scope`; `GET /v1/capabilities` and `GET /health` are `public` (no token) because the handshake runs before sign-in. Clients treat an unknown future code by its status.
 
 <sub>Blueprint §13.2</sub>
 
@@ -71,8 +72,9 @@ Contract choices (P4.06, [`contracts/openapi.yaml`](../../contracts/openapi.yaml
 | POST /v1/context | Token-budgeted representation | mail:context + body scope |
 | GET /v1/accounts/{id}/snapshot, /changes | Initial/resync metadata, delta after cursor | sync:read |
 | POST /v1/actions | Idempotent read/star/archive/move/trash | mail:modify |
-| POST/PATCH /v1/drafts[/{id}] | Provider draft create/edit | mail:draft |
-| POST /v1/drafts/{id}/send | Submit or schedule | mail:send + policy + approval |
+| POST /v1/drafts, GET/PATCH /v1/drafts/{id} | Provider draft create/read/edit (P8.16) | mail:draft |
+| POST /v1/drafts/{id}/send | Submit or schedule (P8.16) | mail:send + policy + approval |
+| POST /v1/operations/{id}/cancel | Cancel a send before submission (P8.16) | mail:send |
 | GET /v1/operations/{id} | Async status and reconciliation | operation:read |
 | GET/POST/PATCH/DELETE /v1/smart-boxes | Definition, preview, version | boxes:read/write |
 | POST /v1/classifications/{id}/override | Manual correction, VIP, Screener decision | boxes:write |
@@ -109,6 +111,10 @@ Implemented in P8.15 (`service::streams` over `provider_sync::stream`; operation
 - **Order:** authorization → account grant → live message → grant verification → quota → stored size (`413 too_large` before any fetch) → transaction closed → transient provider fetch through the account's adapter (`service::streams::StreamSource`) → `413` for an over-limit attachment, `404` for an unknown part, `503 provider_unavailable` (retryable) for a provider failure. Bytes stay in memory for the response only (**I-06**).
 - **Wiring:** the API process enables the streams with `Service::with_streams(StreamsConfig { keyring, limits, source })`; without it every stream call is `503`. The production `StreamSource` over the IMAP/JMAP adapters comes with the adapter and process configuration (TODO P8.22). The client's production sources are `createBodySource` / `createAttachmentSource` (`apps/client/src/sync/streams.ts`). Headers and raw source of a message (UX reader panels) are not part of the body stream.
 - Tests: `backend/crates/server-api/tests/streams.rs`, the stream cases of `tests/http.rs` (every denied principal and account), `apps/client/tests/streams.test.ts`.
+
+### Drafts and send
+
+Implemented in P8.16 (`service::drafts` over `provider_sync::send`; operations `createDraft`, `getDraft`, `updateDraft`, `sendDraft`, `cancelOperation`; behaviour and grants in [sync — P8.16](../architecture/sync.md#p816-draft-and-send-endpoints)). Draft bodies may be up to 4 MiB of JSON (`MAX_DRAFT_BODY`; the content limit is 1 MiB); every other body stays at 64 KiB. Without `Service::with_drafts` every call is `503`.
 
 - Snapshot, changes, actions, drafts, send, operations: [sync and message operations](../architecture/sync.md); `WS /v1/live` frames and reconnect cursor: [live channel](../architecture/sync.md#live-channel).
 - Message representations and `POST /v1/context`: [AI Gateway — token-optimized representations](../architecture/ai-gateway.md).

@@ -2,7 +2,7 @@
 // Local drafts and the offline pending send (P6.07, blueprint §8.4/§8.5, docs/architecture/sync.md). A plain-text
 // draft lives sealed in `local_drafts`; pressing Send (a human action, I-08) marks it `pending_send` with one stable
 // send key (the idempotency key of the later send request), whether or not the device is online. Nothing here talks
-// to the network: the dispatch to `/v1/drafts` + send is P8.09 (send state machine, operation_dedupe).
+// to the network: the dispatch to `/v1/drafts` + send is `sync/drafts.ts` (P8.16; send state machine P8.09).
 
 export type DraftStatus = 'draft' | 'pending_send';
 

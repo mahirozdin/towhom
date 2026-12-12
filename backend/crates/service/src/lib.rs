@@ -20,13 +20,15 @@
 //! Modules: [`sync`] (snapshot and change feed), [`actions`] (idempotent actions and operations), [`accounts`]
 //! (connect and disconnect, P8.04), [`mailbox_oauth`] (mailbox OAuth authorize and provider callback over
 //! `auth::mailbox_oauth`, P8.13), [`streams`] (body and attachment streams through short-lived grants over
-//! `provider_sync::stream`, P8.15), [`signin`] (product sign-in: authorize, identity-provider callback and token
+//! `provider_sync::stream`, P8.15), [`drafts`] (draft create/edit, send, scheduled send and cancel over
+//! `provider_sync::send`, P8.16), [`signin`] (product sign-in: authorize, identity-provider callback and token
 //! endpoint over `auth`, P6.11). Responses carry
 //! IDs, codes, flags, times and counts — never a body, subject or address (I-06, I-15). Errors are
 //! [`ServiceError`]: codes of the contract's `ErrorCode`, never an internal message.
 
 pub mod accounts;
 pub mod actions;
+pub mod drafts;
 #[cfg(feature = "harness")]
 pub mod harness;
 pub mod mailbox_oauth;
@@ -76,6 +78,14 @@ pub enum ServiceError {
     Unavailable,
     /// The message or attachment is over the stream size limit (413).
     TooLarge,
+    /// A stale draft revision, or an idempotency key reused with another send payload (409 `conflict`).
+    DraftConflict,
+    /// The draft has a live or possibly delivered send; cancel it first (409 `conflict`).
+    DraftBusy,
+    /// The send is already submitting or finished: too late to cancel (409 `conflict`).
+    TooLate,
+    /// A scheduled send of a draft that is not at the provider yet (409 `waiting_for_sync`).
+    WaitingForSync,
 }
 
 impl ServiceError {
@@ -94,6 +104,8 @@ impl ServiceError {
             Self::AlreadyConnected => ApiErrorCode::Conflict,
             Self::Unavailable => ApiErrorCode::ProviderUnavailable,
             Self::TooLarge => ApiErrorCode::TooLarge,
+            Self::DraftConflict | Self::DraftBusy | Self::TooLate => ApiErrorCode::Conflict,
+            Self::WaitingForSync => ApiErrorCode::WaitingForSync,
         }
     }
 
@@ -120,6 +132,12 @@ impl ServiceError {
             Self::AlreadyConnected => "This mailbox is already connected",
             Self::Unavailable => "Service unavailable; try again later",
             Self::TooLarge => "The message or attachment is too large to stream",
+            Self::DraftConflict => {
+                "The draft changed since this revision, or the key was reused with another payload"
+            }
+            Self::DraftBusy => "The draft has a send in progress; cancel it first",
+            Self::TooLate => "The send is already submitting or finished",
+            Self::WaitingForSync => "The draft is not at the provider yet; save it first",
         }
     }
 }
@@ -181,6 +199,7 @@ pub struct Service {
     sign_in: Option<Arc<signin::SignInState>>,
     mailbox_oauth: Option<Arc<mailbox_oauth::MailboxOAuthState>>,
     streams: Option<Arc<streams::StreamsConfig>>,
+    drafts: Option<Arc<drafts::DraftsConfig>>,
 }
 
 impl std::fmt::Debug for Service {
@@ -231,6 +250,7 @@ impl Service {
             sign_in: None,
             mailbox_oauth: None,
             streams: None,
+            drafts: None,
         }
     }
 

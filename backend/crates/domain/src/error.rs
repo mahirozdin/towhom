@@ -171,10 +171,12 @@ pub enum ApiErrorCode {
     StepUpRequired,
     /// 413: the message or attachment is over the stream size limit (P8.15).
     TooLarge,
+    /// 409: a scheduled send of a draft that is not at the provider yet; nothing was recorded (P8.16).
+    WaitingForSync,
 }
 
 /// All API error codes, for exhaustive tests.
-pub const API_ERROR_CODES: [ApiErrorCode; 12] = [
+pub const API_ERROR_CODES: [ApiErrorCode; 13] = [
     ApiErrorCode::BadRequest,
     ApiErrorCode::Unauthorized,
     ApiErrorCode::ScopeRequired,
@@ -187,6 +189,7 @@ pub const API_ERROR_CODES: [ApiErrorCode; 12] = [
     ApiErrorCode::ProviderUnavailable,
     ApiErrorCode::StepUpRequired,
     ApiErrorCode::TooLarge,
+    ApiErrorCode::WaitingForSync,
 ];
 
 impl ApiErrorCode {
@@ -205,6 +208,7 @@ impl ApiErrorCode {
             Self::ProviderUnavailable => "provider_unavailable",
             Self::StepUpRequired => "step_up_required",
             Self::TooLarge => "too_large",
+            Self::WaitingForSync => "waiting_for_sync",
         }
     }
 
@@ -223,6 +227,7 @@ impl ApiErrorCode {
             Self::ProviderUnavailable => 503,
             Self::StepUpRequired => 401,
             Self::TooLarge => 413,
+            Self::WaitingForSync => 409,
         }
     }
 }

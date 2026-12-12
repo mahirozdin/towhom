@@ -343,6 +343,25 @@ impl ApiFixture {
         tx.commit().await.expect("commit");
     }
 
+    /// Stores `email` as the field-encrypted `mailbox_accounts.email_enc` of `account` in `organization` (the
+    /// seeded value is an opaque placeholder), as connect writes it (P8.16: the draft `From`).
+    pub async fn store_email(&self, organization: &str, account: &str, email: &str) {
+        let org: OrganizationId = organization.parse().expect("org");
+        let row: Uuid = account.parse().expect("account");
+        let keys = FieldKeyring::derive(org, &[(1, FIELD_ROOT)], 1).expect("keyring");
+        let enc = keys
+            .encrypt(
+                &FieldContext::new("mailbox_accounts.email_enc", row),
+                email.as_bytes(),
+            )
+            .expect("encrypt");
+        self.exec(&format!(
+            "UPDATE mailbox_accounts SET email_enc = decode('{}', 'hex') WHERE id = '{account}'",
+            enc.iter().map(|b| format!("{b:02x}")).collect::<String>()
+        ))
+        .await;
+    }
+
     /// Runs one worker pass on the application pool: claims every due job of every lane and fails each with the
     /// permanent `code`, so it becomes a dead letter (P5.14). Returns how many jobs died.
     pub async fn dead_letter_all(&self, code: &'static str) -> usize {
@@ -383,6 +402,15 @@ impl ApiFixture {
             .fetch_one(&self.admin)
             .await
             .unwrap_or_else(|e| panic!("fixture count failed: {e}"))
+    }
+
+    /// `provider_drafts.provider_key` of `draft`, read as the owner (inspection only; P8.16).
+    pub async fn draft_key(&self, draft: &str) -> String {
+        sqlx::query_scalar("SELECT provider_key FROM provider_drafts WHERE id = $1::uuid")
+            .bind(draft)
+            .fetch_one(&self.admin)
+            .await
+            .expect("read provider_key")
     }
 
     /// `messages.subject_enc` of `message`, read as the owner (inspection only).
@@ -444,13 +472,16 @@ impl FakeMail {
                     .parse()
                     .expect("folder id")
             };
-            provider.add_account(FakeAccount::new(
-                org.parse().expect("org"),
-                acct.parse().expect("account"),
-                domain::capability::Capabilities::default(),
-                folder(1),
-                folder(2),
-            ));
+            provider.add_account(
+                FakeAccount::new(
+                    org.parse().expect("org"),
+                    acct.parse().expect("account"),
+                    domain::capability::Capabilities::default(),
+                    folder(1),
+                    folder(2),
+                )
+                .with_drafts(folder(3)),
+            );
         }
         FakeMail {
             provider: std::sync::Arc::new(provider),
@@ -505,6 +536,48 @@ impl FakeMail {
             limits,
             source: Box::new(crate::streams::AdapterStreams::new(self.provider.clone())),
         }
+    }
+
+    /// The draft and send configuration over this provider (P8.16): the send engine on the PostgreSQL send store
+    /// of `pool` (the application pool) with the default engine settings.
+    pub fn drafts(&self, pool: PgPool) -> crate::drafts::DraftsConfig {
+        crate::drafts::DraftsConfig {
+            port: Box::new(crate::drafts::EngineDrafts::new(
+                self.provider.clone(),
+                provider_sync::pg::PgSendStore::new(pool),
+                provider_sync::send::SendConfig::default(),
+            )),
+        }
+    }
+
+    /// Drafts held in the Drafts folder of `account` of `org`.
+    pub fn draft_count(&self, org: &str, account: &str) -> usize {
+        self.provider.draft_count(&Self::account(org, account))
+    }
+
+    /// The next draft save of `account` fails with a transient provider error.
+    pub fn fail_next_save(&self, org: &str, account: &str) {
+        use provider_core::fake::{Op, ScriptedFailure};
+        self.provider.script(
+            &Self::account(org, account),
+            Op::SaveDraft,
+            ScriptedFailure::new(domain::error::ProviderErrorKind::Transient),
+        );
+    }
+
+    /// The raw provider copy of the message stored under `key` (`provider_drafts.provider_key` text).
+    pub async fn raw(&self, org: &str, account: &str, key: &str) -> Option<Vec<u8>> {
+        use provider_core::ProviderAdapter as _;
+        let acct = Self::account(org, account);
+        let key = provider_sync::key::parse_key(acct.account(), key)?;
+        self.provider
+            .fetch_message(
+                &provider_core::ProviderRef::new(acct, key),
+                provider_core::FetchFields::Full,
+            )
+            .await
+            .ok()
+            .map(|m| m.raw().to_vec())
     }
 
     /// [`FakeMail::streams`] with grants that live `ttl_ms`.

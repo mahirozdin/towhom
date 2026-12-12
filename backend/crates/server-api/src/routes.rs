@@ -90,6 +90,28 @@ pub const ROUTES: &[Declared] = &[
         id: "getOperation",
         access: Access::Member(Permission::MailboxRead),
     },
+    // P8.16: drafts and sends change mailbox state: the service also needs a live grant with a draft scope
+    // (draft, send_as, send_on_behalf, manage) or a send scope (send_as, send_on_behalf, manage) on the account.
+    Declared {
+        id: "createDraft",
+        access: Access::Member(Permission::MailboxModify),
+    },
+    Declared {
+        id: "getDraft",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "updateDraft",
+        access: Access::Member(Permission::MailboxModify),
+    },
+    Declared {
+        id: "sendDraft",
+        access: Access::Member(Permission::MailboxModify),
+    },
+    Declared {
+        id: "cancelOperation",
+        access: Access::Member(Permission::MailboxModify),
+    },
 ];
 
 /// `WS /v1/live` (invalidations with reconnect cursor; frames in docs/architecture/sync.md#live-channel).

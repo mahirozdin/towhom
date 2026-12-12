@@ -1,0 +1,1006 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! Draft and send endpoints (P8.16; blueprint §8.5, §13.2, ADR-0007, ADR-0011, I-06, I-08, I-09, I-11;
+//! `.claude/rules/sync-send.md`).
+//!
+//! The REST surface over the P8.09/P8.10 engine ([`provider_sync::send::SendEngine`] on
+//! [`provider_sync::pg::PgSendStore`]). Every call runs the service steps (organization, explicit authorization,
+//! a live grant on the account with the right scope, then the quota) before anything reaches the store or the
+//! provider:
+//!
+//! * **Drafts** ([`Service::create_draft`], [`Service::update_draft`], [`Service::get_draft`]): a draft grant
+//!   (`draft`, `send_as`, `send_on_behalf` or `manage`). The plain-text [`DraftContent`] is composed into an
+//!   RFC 5322 message ([`compose`]: `From` is the account's own address, decrypted from `email_enc`; headers
+//!   cannot be injected) and handed to the account's adapter (`save_draft`) — transient, never stored or logged
+//!   (I-06); the backend keeps the provider key and a revision. An edit names its base revision: stale →
+//!   `conflict`, a draft held by a send → `conflict`, both before the provider is touched.
+//! * **Send** ([`Service::send_draft`]): a send grant (`send_as`, `send_on_behalf` or `manage`). One
+//!   `operation_dedupe` row per Send, `pending_undo` for the undo window or `scheduled` for `send_at`; the
+//!   Idempotency-Key with the digest of (account, draft, revision, `send_at`) replays or conflicts; a scheduled
+//!   send of a draft the backend does not hold is `waiting_for_sync`. Callers are humans with a product token
+//!   (I-08): agent sends — the `mail:send` scope, a policy and a per-action approval — arrive with the agent API.
+//! * **Cancel** ([`Service::cancel_send`]): the engine's atomic claim; too late (submitting or finished) →
+//!   `conflict`. A non-send operation is `not_found`.
+//!
+//! A draft or send of an ungranted account answers exactly like an unknown one (`not_found`, or for a scheduled
+//! send `waiting_for_sync`), so nothing reveals another account's drafts. Without a configured [`DraftsConfig`]
+//! (and the accounts configuration for the `From` address) every draft or send call is `provider_unavailable`:
+//! the production account adapters come with the connection manager wiring (TODO P8.22).
+
+use std::fmt;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+
+use base64::Engine as _;
+use domain::id::{DraftId, MailboxAccountId, OperationId};
+use domain::mail::Timestamp;
+use provider_core::{AccountRef, DraftMessage, ProviderAdapter};
+use provider_sync::pg::PgSendStore;
+use provider_sync::send::{
+    DraftRecord, SendConfig, SendEngine, SendError, SendRecord, SendRequest,
+};
+use sha2::{Digest, Sha256};
+use storage::field::FieldContext;
+use tenancy::authz::{Authorized, Permission};
+
+use crate::actions::{Operation, load_operation, validate_key};
+use crate::{Caller, READ_SCOPES, Service, ServiceError, has_grant, new_id, now_ms};
+
+/// Grant scopes that allow saving drafts (every scope that can write mail).
+pub(crate) const DRAFT_SCOPES: &[&str] = &["draft", "send_as", "send_on_behalf", "manage"];
+/// Grant scopes that allow sending.
+pub(crate) const SEND_SCOPES: &[&str] = &["send_as", "send_on_behalf", "manage"];
+/// Most recipients of one draft (To and Cc together).
+pub const MAX_RECIPIENTS: usize = 100;
+/// Longest address.
+pub const MAX_ADDRESS_LEN: usize = 320;
+/// Subject plus body limit (UTF-8 bytes; the client's local draft limit).
+pub const MAX_CONTENT_BYTES: usize = 1024 * 1024;
+
+/// A plain-text draft as the API receives it. Transient; `Debug` shows only counts and lengths (I-06).
+#[derive(Clone, PartialEq, Eq)]
+pub struct DraftContent {
+    /// To addresses.
+    pub to: Vec<String>,
+    /// Cc addresses.
+    pub cc: Vec<String>,
+    /// Subject.
+    pub subject: String,
+    /// Plain-text body.
+    pub body_text: String,
+}
+
+impl fmt::Debug for DraftContent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DraftContent")
+            .field("to", &self.to.len())
+            .field("cc", &self.cc.len())
+            .field("subject_len", &self.subject.len())
+            .field("body_len", &self.body_text.len())
+            .finish()
+    }
+}
+
+fn address_char(c: char) -> bool {
+    !(c.is_whitespace()
+        || c.is_control()
+        || matches!(
+            c,
+            '<' | '>' | '(' | ')' | '[' | ']' | '\\' | ',' | ';' | ':' | '"' | '@'
+        ))
+}
+
+/// One bare mailbox (`local@domain.tld`), internationalized parts allowed; no display name, no characters that
+/// could break out of an address header.
+pub fn is_address(a: &str) -> bool {
+    if a.len() > MAX_ADDRESS_LEN {
+        return false;
+    }
+    let Some((local, domain)) = a.split_once('@') else {
+        return false;
+    };
+    let labels: Vec<&str> = domain.split('.').collect();
+    !local.is_empty()
+        && local.chars().all(address_char)
+        && labels.len() >= 2
+        && labels
+            .iter()
+            .all(|l| !l.is_empty() && l.chars().all(address_char))
+}
+
+impl DraftContent {
+    /// Checks the content: well-formed, distinct addresses (case-insensitive), at most [`MAX_RECIPIENTS`], at most
+    /// [`MAX_CONTENT_BYTES`]. Recipients may be empty (a draft); sending needs at least one, checked at submission.
+    pub fn validate(&self) -> Result<(), ServiceError> {
+        if self.to.len() + self.cc.len() > MAX_RECIPIENTS {
+            return Err(ServiceError::BadRequest("at most 100 recipients"));
+        }
+        let mut seen: Vec<String> = Vec::new();
+        for a in self.to.iter().chain(&self.cc) {
+            if !is_address(a) {
+                return Err(ServiceError::BadRequest(
+                    "recipients must be bare addresses (local@domain)",
+                ));
+            }
+            let key = a.to_lowercase();
+            if seen.contains(&key) {
+                return Err(ServiceError::BadRequest("recipients must be distinct"));
+            }
+            seen.push(key);
+        }
+        if self.subject.len() + self.body_text.len() > MAX_CONTENT_BYTES {
+            return Err(ServiceError::BadRequest(
+                "subject and body must be at most 1 MiB",
+            ));
+        }
+        Ok(())
+    }
+}
+
+const WEEKDAYS: [&str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
+const MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
+/// RFC 5322 `Date` of a Unix-ms instant, in UTC (`Sat, 12 Dec 2026 08:30:15 +0000`).
+pub fn rfc5322_date(ms: i64) -> String {
+    let iso = crate::streams::rfc3339_ms(ms);
+    let days = ms.div_euclid(1000).div_euclid(86_400);
+    let weekday = WEEKDAYS[days.rem_euclid(7) as usize];
+    let month = iso[5..7].parse::<usize>().unwrap_or(1);
+    format!(
+        "{weekday}, {} {} {} {} +0000",
+        iso[8..10].trim_start_matches('0'),
+        MONTHS[month - 1],
+        &iso[0..4],
+        &iso[11..19]
+    )
+}
+
+/// Encodes `text` as RFC 2047 `B` encoded-words of at most 45 bytes each (whole characters), folded one per line.
+fn encoded_words(text: &str) -> String {
+    let mut words = Vec::new();
+    let mut chunk = String::new();
+    for c in text.chars() {
+        if chunk.len() + c.len_utf8() > 45 {
+            words.push(std::mem::take(&mut chunk));
+        }
+        chunk.push(c);
+    }
+    if !chunk.is_empty() {
+        words.push(chunk);
+    }
+    words
+        .iter()
+        .map(|w| {
+            format!(
+                "=?UTF-8?B?{}?=",
+                base64::engine::general_purpose::STANDARD.encode(w.as_bytes())
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\r\n ")
+}
+
+/// The `Subject` value: printable ASCII up to 900 bytes as it is, anything else as encoded-words. Line breaks and
+/// control characters become spaces, so the subject can never start another header.
+fn subject_value(subject: &str) -> String {
+    let clean: String = subject
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    if clean.len() <= 900 && clean.bytes().all(|b| (0x20..0x7f).contains(&b)) {
+        clean
+    } else {
+        encoded_words(&clean)
+    }
+}
+
+/// Composes the provider copy of a plain-text draft: `From` (the account's address), `To`, `Cc` (one address per
+/// folded line), `Subject`, `Date`, `Message-ID`, and a UTF-8 `text/plain` body in base64 with CRLF line ends.
+/// Addresses are passed through [`DraftContent::validate`] first, so no header value holds CR or LF.
+pub fn compose(from: &str, content: &DraftContent, date_ms: i64, message_id: &str) -> Vec<u8> {
+    let mut out = String::new();
+    out += &format!("From: {from}\r\n");
+    for (name, list) in [("To", &content.to), ("Cc", &content.cc)] {
+        if !list.is_empty() {
+            out += &format!("{name}: {}\r\n", list.join(",\r\n "));
+        }
+    }
+    out += &format!("Subject: {}\r\n", subject_value(&content.subject));
+    out += &format!("Date: {}\r\n", rfc5322_date(date_ms));
+    out += &format!("Message-ID: <{message_id}>\r\n");
+    out += "MIME-Version: 1.0\r\n";
+    out += "Content-Type: text/plain; charset=utf-8\r\n";
+    out += "Content-Transfer-Encoding: base64\r\n\r\n";
+    let body = content
+        .body_text
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .replace('\n', "\r\n");
+    let encoded = base64::engine::general_purpose::STANDARD.encode(body.as_bytes());
+    for line in encoded.as_bytes().chunks(76) {
+        out += std::str::from_utf8(line).unwrap_or("");
+        out += "\r\n";
+    }
+    out.into_bytes()
+}
+
+/// A boxed, sendable future of the draft port.
+pub type DraftFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, SendError>> + Send + 'a>>;
+
+/// The provider and store side of the drafts: the P8.09/P8.10 engine over the account's adapter.
+pub trait DraftPort: Send + Sync {
+    /// Saves a new draft (revision 1).
+    fn create<'a>(
+        &'a self,
+        account: &'a AccountRef,
+        id: DraftId,
+        created_by: domain::id::MembershipId,
+        draft: &'a DraftMessage,
+    ) -> DraftFuture<'a, DraftRecord>;
+
+    /// Saves an edit made from `expected` (next revision).
+    fn update<'a>(
+        &'a self,
+        account: &'a AccountRef,
+        id: DraftId,
+        expected: i64,
+        draft: &'a DraftMessage,
+    ) -> DraftFuture<'a, DraftRecord>;
+
+    /// The draft and whether a send holds it.
+    fn draft<'a>(
+        &'a self,
+        account: &'a AccountRef,
+        id: DraftId,
+    ) -> DraftFuture<'a, Option<(DraftRecord, bool)>>;
+
+    /// Records the send: after the undo window, or scheduled for `send_at`.
+    fn send<'a>(
+        &'a self,
+        account: &'a AccountRef,
+        request: &'a SendRequest,
+        send_at: Option<Timestamp>,
+        now: Timestamp,
+    ) -> DraftFuture<'a, SendRecord>;
+
+    /// Cancels the send (atomic claim).
+    fn cancel<'a>(
+        &'a self,
+        account: &'a AccountRef,
+        operation: OperationId,
+    ) -> DraftFuture<'a, SendRecord>;
+}
+
+/// The production [`DraftPort`]: the send engine over one adapter (that serves every account it knows) and the
+/// PostgreSQL send store.
+pub struct EngineDrafts<A> {
+    adapter: Arc<A>,
+    store: PgSendStore,
+    config: SendConfig,
+}
+
+impl<A> EngineDrafts<A> {
+    /// Drafts through `adapter`, recorded in `store`, with engine settings `config`.
+    pub fn new(adapter: Arc<A>, store: PgSendStore, config: SendConfig) -> Self {
+        Self {
+            adapter,
+            store,
+            config,
+        }
+    }
+}
+
+impl<A: ProviderAdapter + Send + Sync> DraftPort for EngineDrafts<A> {
+    fn create<'a>(
+        &'a self,
+        account: &'a AccountRef,
+        id: DraftId,
+        created_by: domain::id::MembershipId,
+        draft: &'a DraftMessage,
+    ) -> DraftFuture<'a, DraftRecord> {
+        Box::pin(async move {
+            SendEngine::new(&*self.adapter, &self.store, self.config)
+                .create_draft(account, id, created_by, draft)
+                .await
+        })
+    }
+
+    fn update<'a>(
+        &'a self,
+        account: &'a AccountRef,
+        id: DraftId,
+        expected: i64,
+        draft: &'a DraftMessage,
+    ) -> DraftFuture<'a, DraftRecord> {
+        Box::pin(async move {
+            SendEngine::new(&*self.adapter, &self.store, self.config)
+                .update_draft(account, id, expected, draft)
+                .await
+        })
+    }
+
+    fn draft<'a>(
+        &'a self,
+        account: &'a AccountRef,
+        id: DraftId,
+    ) -> DraftFuture<'a, Option<(DraftRecord, bool)>> {
+        use provider_sync::send::SendStore as _;
+        Box::pin(async move {
+            let Some(record) = self.store.draft(account, id).await? else {
+                return Ok(None);
+            };
+            let held = self.store.draft_held(account, id).await?;
+            Ok(Some((record, held)))
+        })
+    }
+
+    fn send<'a>(
+        &'a self,
+        account: &'a AccountRef,
+        request: &'a SendRequest,
+        send_at: Option<Timestamp>,
+        now: Timestamp,
+    ) -> DraftFuture<'a, SendRecord> {
+        Box::pin(async move {
+            let engine = SendEngine::new(&*self.adapter, &self.store, self.config);
+            match send_at {
+                Some(at) => engine.schedule_send(account, request, at, now).await,
+                None => engine.request_send(account, request, now).await,
+            }
+        })
+    }
+
+    fn cancel<'a>(
+        &'a self,
+        account: &'a AccountRef,
+        operation: OperationId,
+    ) -> DraftFuture<'a, SendRecord> {
+        Box::pin(async move {
+            SendEngine::new(&*self.adapter, &self.store, self.config)
+                .cancel(account, operation)
+                .await
+        })
+    }
+}
+
+/// Draft configuration of the API process.
+pub struct DraftsConfig {
+    /// The engine over the account adapters.
+    pub port: Box<dyn DraftPort>,
+}
+
+impl fmt::Debug for DraftsConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DraftsConfig").finish_non_exhaustive()
+    }
+}
+
+/// A draft as returned to the caller (no content).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DraftView {
+    /// The draft.
+    pub id: DraftId,
+    /// Its account.
+    pub account: MailboxAccountId,
+    /// Current revision.
+    pub revision: i64,
+    /// A live or possibly delivered send holds it.
+    pub held: bool,
+}
+
+fn view(record: &DraftRecord, held: bool) -> DraftView {
+    DraftView {
+        id: record.id,
+        account: record.account.account(),
+        revision: record.revision,
+        held,
+    }
+}
+
+fn send_error(e: SendError) -> ServiceError {
+    match e {
+        SendError::Conflict => ServiceError::DraftConflict,
+        SendError::DraftBusy => ServiceError::DraftBusy,
+        SendError::NotFound => ServiceError::NotFound,
+        SendError::TooLate => ServiceError::TooLate,
+        SendError::WaitingForSync => ServiceError::WaitingForSync,
+        SendError::Provider(_) => ServiceError::Unavailable,
+        SendError::Unavailable => ServiceError::Internal("send_store"),
+    }
+}
+
+/// Digest of a send request: the same key with another draft, revision or time is a conflict.
+pub fn send_digest(
+    account: MailboxAccountId,
+    draft: DraftId,
+    revision: i64,
+    send_at: Option<Timestamp>,
+) -> [u8; 32] {
+    let canonical = format!(
+        "towhom.send.v1\n{account}\n{draft}\n{revision}\n{}",
+        send_at.map_or_else(|| "-".to_owned(), |t| t.0.to_string())
+    );
+    Sha256::digest(canonical.as_bytes()).into()
+}
+
+/// Parses an RFC 3339 date-time (`YYYY-MM-DDTHH:MM:SS[.fraction](Z|±HH:MM)`) to Unix ms.
+pub fn parse_rfc3339_ms(s: &str) -> Option<i64> {
+    let b = s.as_bytes();
+    if b.len() < 20 || b[4] != b'-' || b[7] != b'-' || !matches!(b[10], b'T' | b't') {
+        return None;
+    }
+    if b[13] != b':' || b[16] != b':' {
+        return None;
+    }
+    let num = |r: std::ops::Range<usize>| -> Option<i64> {
+        let part = s.get(r)?;
+        part.bytes()
+            .all(|c| c.is_ascii_digit())
+            .then(|| part.parse().ok())
+            .flatten()
+    };
+    let (year, month, day) = (num(0..4)?, num(5..7)?, num(8..10)?);
+    let (hour, minute, second) = (num(11..13)?, num(14..16)?, num(17..19)?);
+    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    let days_in = [
+        31,
+        if leap { 29 } else { 28 },
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ];
+    if !(1..=9999).contains(&year)
+        || !(1..=12).contains(&month)
+        || day < 1
+        || day > days_in[(month - 1) as usize]
+        || hour > 23
+        || minute > 59
+        || second > 59
+    {
+        return None;
+    }
+    let mut rest = &s[19..];
+    let mut milli = 0i64;
+    if let Some(frac) = rest.strip_prefix('.') {
+        let digits = frac.bytes().take_while(u8::is_ascii_digit).count();
+        if digits == 0 {
+            return None;
+        }
+        let padded = format!("{:0<3}", &frac[..digits.min(3)]);
+        milli = padded.parse().ok()?;
+        rest = &frac[digits..];
+    }
+    let offset_s = match rest {
+        "Z" | "z" => 0,
+        o if o.len() == 6 && matches!(&o[0..1], "+" | "-") && &o[3..4] == ":" => {
+            let h: i64 = o[1..3].parse().ok()?;
+            let m: i64 = o[4..6].parse().ok()?;
+            if h > 23
+                || m > 59
+                || !o[1..3]
+                    .bytes()
+                    .chain(o[4..6].bytes())
+                    .all(|c| c.is_ascii_digit())
+            {
+                return None;
+            }
+            let v = h * 3600 + m * 60;
+            if o.starts_with('-') { -v } else { v }
+        }
+        _ => return None,
+    };
+    // Days from the civil date (H. Hinnant's algorithm).
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (month + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some((days * 86_400 + hour * 3600 + minute * 60 + second - offset_s) * 1000 + milli)
+}
+
+impl Service {
+    /// Enables the draft and send endpoints.
+    pub fn with_drafts(mut self, config: DraftsConfig) -> Self {
+        self.drafts = Some(Arc::new(config));
+        self
+    }
+
+    fn drafts_config(&self) -> Result<Arc<DraftsConfig>, ServiceError> {
+        self.drafts.clone().ok_or(ServiceError::Unavailable)
+    }
+
+    /// Step 3 for drafts and sends: a live grant with one of `scopes`; a read-only grantee gets `scope_required`,
+    /// anyone else `hidden` (the answer of an unknown resource).
+    async fn require_scopes(
+        auth: &mut Authorized,
+        account: MailboxAccountId,
+        scopes: &[&str],
+        hidden: ServiceError,
+    ) -> Result<(), ServiceError> {
+        let membership = auth.context.membership;
+        if has_grant(&mut auth.tx, account, membership, scopes).await? {
+            Ok(())
+        } else if has_grant(&mut auth.tx, account, membership, READ_SCOPES).await? {
+            Err(ServiceError::ScopeRequired)
+        } else {
+            Err(hidden)
+        }
+    }
+
+    /// The account of a draft visible in the organization (RLS), if any.
+    async fn draft_account(
+        auth: &mut Authorized,
+        draft: DraftId,
+    ) -> Result<Option<MailboxAccountId>, ServiceError> {
+        let account: Option<String> = sqlx::query_scalar(
+            "SELECT mailbox_account_id::text FROM provider_drafts WHERE id = $1::uuid",
+        )
+        .bind(draft.to_string())
+        .fetch_optional(&mut *auth.tx)
+        .await?;
+        account
+            .map(|a| {
+                a.parse()
+                    .map_err(|_| ServiceError::Internal("unreadable_id"))
+            })
+            .transpose()
+    }
+
+    /// The account's own address (`From`), decrypted from `email_enc`.
+    async fn account_address(
+        &self,
+        auth: &mut Authorized,
+        account: MailboxAccountId,
+    ) -> Result<String, ServiceError> {
+        let accounts = self.accounts_config()?;
+        let enc: Vec<u8> =
+            sqlx::query_scalar("SELECT email_enc FROM mailbox_accounts WHERE id = $1::uuid")
+                .bind(account.to_string())
+                .fetch_optional(&mut *auth.tx)
+                .await?
+                .ok_or(ServiceError::NotFound)?;
+        let plain = accounts
+            .keyring(auth.context.organization)?
+            .decrypt(
+                &FieldContext::new("mailbox_accounts.email_enc", account.uuid()),
+                &enc,
+            )
+            .map_err(|_| ServiceError::Internal("field_decrypt"))?;
+        let address = std::str::from_utf8(&plain)
+            .map_err(|_| ServiceError::Internal("field_decrypt"))?
+            .to_owned();
+        if is_address(&address) {
+            Ok(address)
+        } else {
+            Err(ServiceError::Internal("account_address"))
+        }
+    }
+
+    /// Composes `content` for `account` (its `From`, a fresh `Message-ID`), with the transaction still open.
+    async fn compose_for(
+        &self,
+        auth: &mut Authorized,
+        account: MailboxAccountId,
+        content: &DraftContent,
+    ) -> Result<DraftMessage, ServiceError> {
+        let from = self.account_address(auth, account).await?;
+        let domain = from.rsplit_once('@').map_or("towhom.invalid", |(_, d)| d);
+        let message_id = format!("{}@{domain}", new_id()?);
+        Ok(DraftMessage::new(compose(
+            &from,
+            content,
+            now_ms(),
+            &message_id,
+        )))
+    }
+
+    /// `POST /v1/drafts` with `Idempotency-Key: key` (format only: the client's draft ID is the natural key; an
+    /// existing ID is `conflict`).
+    pub async fn create_draft(
+        &self,
+        caller: &Caller,
+        key: &str,
+        account: MailboxAccountId,
+        draft: DraftId,
+        content: &DraftContent,
+    ) -> Result<DraftView, ServiceError> {
+        validate_key(key)?;
+        content.validate()?;
+        let config = self.drafts_config()?;
+        let mut auth = self.begin(caller, Permission::MailboxModify).await?;
+        Self::require_scopes(&mut auth, account, DRAFT_SCOPES, ServiceError::NotFound).await?;
+        self.charge(&auth, Some(account))?;
+        let message = self.compose_for(&mut auth, account, content).await?;
+        let reference = AccountRef::new(auth.context.organization, account);
+        let membership = auth.context.membership;
+        drop(auth);
+        let record = config
+            .port
+            .create(&reference, draft, membership, &message)
+            .await
+            .map_err(send_error)?;
+        Ok(view(&record, false))
+    }
+
+    /// `GET /v1/drafts/{draft}`.
+    pub async fn get_draft(
+        &self,
+        caller: &Caller,
+        draft: DraftId,
+    ) -> Result<DraftView, ServiceError> {
+        let config = self.drafts_config()?;
+        let mut auth = self.begin(caller, Permission::MailboxRead).await?;
+        let account = Self::draft_account(&mut auth, draft)
+            .await?
+            .ok_or(ServiceError::NotFound)?;
+        Self::require_scopes(&mut auth, account, DRAFT_SCOPES, ServiceError::NotFound).await?;
+        self.charge(&auth, Some(account))?;
+        let reference = AccountRef::new(auth.context.organization, account);
+        drop(auth);
+        let (record, held) = config
+            .port
+            .draft(&reference, draft)
+            .await
+            .map_err(send_error)?
+            .ok_or(ServiceError::NotFound)?;
+        Ok(view(&record, held))
+    }
+
+    /// `PATCH /v1/drafts/{draft}`: the edit made from `base_revision`.
+    pub async fn update_draft(
+        &self,
+        caller: &Caller,
+        key: &str,
+        draft: DraftId,
+        base_revision: i64,
+        content: &DraftContent,
+    ) -> Result<DraftView, ServiceError> {
+        validate_key(key)?;
+        content.validate()?;
+        if base_revision < 1 {
+            return Err(ServiceError::BadRequest("base_revision must be at least 1"));
+        }
+        let config = self.drafts_config()?;
+        let mut auth = self.begin(caller, Permission::MailboxModify).await?;
+        let account = Self::draft_account(&mut auth, draft)
+            .await?
+            .ok_or(ServiceError::NotFound)?;
+        Self::require_scopes(&mut auth, account, DRAFT_SCOPES, ServiceError::NotFound).await?;
+        self.charge(&auth, Some(account))?;
+        let message = self.compose_for(&mut auth, account, content).await?;
+        let reference = AccountRef::new(auth.context.organization, account);
+        drop(auth);
+        let record = config
+            .port
+            .update(&reference, draft, base_revision, &message)
+            .await
+            .map_err(send_error)?;
+        Ok(view(&record, false))
+    }
+
+    /// `POST /v1/drafts/{draft}/send` with `Idempotency-Key: key`: Send of `revision` after the undo window, or
+    /// scheduled for `send_at` (Unix ms).
+    pub async fn send_draft(
+        &self,
+        caller: &Caller,
+        key: &str,
+        draft: DraftId,
+        revision: i64,
+        send_at: Option<i64>,
+    ) -> Result<Operation, ServiceError> {
+        validate_key(key)?;
+        if revision < 1 {
+            return Err(ServiceError::BadRequest(
+                "draft_revision must be at least 1",
+            ));
+        }
+        let config = self.drafts_config()?;
+        // What an invisible draft answers: like the engine for a draft it does not hold.
+        let hidden = || {
+            if send_at.is_some() {
+                ServiceError::WaitingForSync
+            } else {
+                ServiceError::NotFound
+            }
+        };
+        let mut auth = self.begin(caller, Permission::MailboxModify).await?;
+        let account = Self::draft_account(&mut auth, draft)
+            .await?
+            .ok_or_else(hidden)?;
+        Self::require_scopes(&mut auth, account, SEND_SCOPES, hidden()).await?;
+        self.charge(&auth, Some(account))?;
+        let organization = auth.context.organization;
+        let membership = auth.context.membership;
+        drop(auth);
+        let send_at = send_at.map(Timestamp);
+        let request = SendRequest {
+            operation: OperationId::from_uuid(new_id()?),
+            draft,
+            draft_revision: revision,
+            idempotency_key: key.to_owned(),
+            digest: send_digest(account, draft, revision, send_at),
+            requested_by: membership,
+        };
+        let reference = AccountRef::new(organization, account);
+        let record = config
+            .port
+            .send(&reference, &request, send_at, Timestamp(now_ms()))
+            .await
+            .map_err(send_error)?;
+        self.read_operation(organization, record.operation).await
+    }
+
+    /// `POST /v1/operations/{operation}/cancel`: cancels a send that has not started submitting.
+    pub async fn cancel_send(
+        &self,
+        caller: &Caller,
+        key: &str,
+        operation: OperationId,
+    ) -> Result<Operation, ServiceError> {
+        validate_key(key)?;
+        let config = self.drafts_config()?;
+        let mut auth = self.begin(caller, Permission::MailboxModify).await?;
+        let account: Option<String> = sqlx::query_scalar(
+            "SELECT mailbox_account_id::text FROM operation_dedupe WHERE id = $1::uuid AND action = 'send'",
+        )
+        .bind(operation.to_string())
+        .fetch_optional(&mut *auth.tx)
+        .await?;
+        let account: MailboxAccountId = account
+            .ok_or(ServiceError::NotFound)?
+            .parse()
+            .map_err(|_| ServiceError::Internal("unreadable_id"))?;
+        Self::require_scopes(&mut auth, account, SEND_SCOPES, ServiceError::NotFound).await?;
+        self.charge(&auth, Some(account))?;
+        let organization = auth.context.organization;
+        drop(auth);
+        config
+            .port
+            .cancel(&AccountRef::new(organization, account), operation)
+            .await
+            .map_err(send_error)?;
+        self.read_operation(organization, operation).await
+    }
+
+    /// The operation as `GET /v1/operations/{id}` shows it, after the caller's checks already passed.
+    async fn read_operation(
+        &self,
+        organization: domain::id::OrganizationId,
+        operation: OperationId,
+    ) -> Result<Operation, ServiceError> {
+        let mut tx = tenancy::scoped(&self.pool, organization, None).await?;
+        let (_, op) = load_operation(&mut tx, operation)
+            .await?
+            .ok_or(ServiceError::Internal("operation_vanished"))?;
+        tx.rollback().await?;
+        Ok(op)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn content(to: &[&str], subject: &str, body: &str) -> DraftContent {
+        DraftContent {
+            to: to.iter().map(|s| (*s).to_owned()).collect(),
+            cc: Vec::new(),
+            subject: subject.to_owned(),
+            body_text: body.to_owned(),
+        }
+    }
+
+    #[test]
+    fn addresses_are_bare_mailboxes() {
+        for ok in [
+            "a@example.test",
+            "şule@örnek.com.tr",
+            "東京@例え.jp",
+            "a.b+c@x.y.z",
+        ] {
+            assert!(is_address(ok), "{ok}");
+        }
+        for bad in [
+            "",
+            "a",
+            "a@b",
+            "@example.test",
+            "a@",
+            "a@.test",
+            "a@example..test",
+            "A <a@example.test>",
+            "a@example.test\r\nBcc: x@evil.test",
+            "a,b@example.test",
+            "a@b@example.test",
+            "a b@example.test",
+            "\"a\"@example.test",
+        ] {
+            assert!(!is_address(bad), "{bad:?}");
+        }
+        assert!(!is_address(&format!("{}@example.test", "a".repeat(320))));
+    }
+
+    #[test]
+    fn content_limits() {
+        assert!(
+            content(&[], "", "").validate().is_ok(),
+            "a draft may have no recipient"
+        );
+        assert!(
+            content(&["a@x.test", "A@X.test"], "", "")
+                .validate()
+                .is_err(),
+            "duplicate"
+        );
+        let many: Vec<String> = (0..101).map(|i| format!("u{i}@x.test")).collect();
+        let refs: Vec<&str> = many.iter().map(String::as_str).collect();
+        assert!(content(&refs, "", "").validate().is_err(), "101 recipients");
+        assert!(
+            content(&refs[..100], "", "").validate().is_ok(),
+            "100 recipients"
+        );
+        let mut c = content(&["a@x.test"], "s", "");
+        c.cc = vec!["a@x.test".to_owned()];
+        assert!(c.validate().is_err(), "to and cc overlap");
+        assert!(
+            content(&[], "", &"x".repeat(MAX_CONTENT_BYTES))
+                .validate()
+                .is_ok()
+        );
+        assert!(
+            content(&[], "s", &"x".repeat(MAX_CONTENT_BYTES))
+                .validate()
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn compose_writes_a_safe_plain_text_message() {
+        let c = DraftContent {
+            to: vec!["b@example.test".into(), "ç@örnek.tr".into()],
+            cc: vec!["c@example.test".into()],
+            subject: "Toplantı\r\nBcc: evil@x.test".into(),
+            body_text: "Merhaba,\nyarın görüşelim.\n".into(),
+        };
+        // 2026-12-12T08:30:15.250Z, a Saturday.
+        let raw = compose("a@example.test", &c, 1_797_064_215_250, "m1@example.test");
+        let text = String::from_utf8(raw.clone()).unwrap();
+        let (head, body) = text.split_once("\r\n\r\n").unwrap();
+        assert!(head.starts_with("From: a@example.test\r\n"));
+        assert!(head.contains("To: b@example.test,\r\n ç@örnek.tr\r\n"));
+        assert!(head.contains("Cc: c@example.test\r\n"));
+        assert!(head.contains("Date: Sat, 12 Dec 2026 08:30:15 +0000\r\n"));
+        assert!(head.contains("Message-ID: <m1@example.test>\r\n"));
+        assert!(head.contains("Content-Type: text/plain; charset=utf-8\r\n"));
+        // No header line starts with Bcc: the injected break became a space inside an encoded word.
+        assert!(
+            !head
+                .lines()
+                .any(|l| l.to_ascii_lowercase().starts_with("bcc"))
+        );
+        let parsed = mime_subject(&raw);
+        assert_eq!(parsed, "Toplantı  Bcc: evil@x.test");
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(body.replace("\r\n", ""))
+            .unwrap();
+        assert_eq!(decoded, "Merhaba,\r\nyarın görüşelim.\r\n".as_bytes());
+        assert!(text.lines().all(|l| l.len() <= 998));
+    }
+
+    fn mime_subject(raw: &[u8]) -> String {
+        let text = std::str::from_utf8(raw).unwrap();
+        let head = text.split_once("\r\n\r\n").unwrap().0.replace("\r\n ", " ");
+        let line = head
+            .lines()
+            .find_map(|l| l.strip_prefix("Subject: "))
+            .unwrap()
+            .to_owned();
+        line.split(' ')
+            .map(|w| {
+                let inner = w
+                    .strip_prefix("=?UTF-8?B?")
+                    .and_then(|w| w.strip_suffix("?="));
+                match inner {
+                    Some(b) => String::from_utf8(
+                        base64::engine::general_purpose::STANDARD.decode(b).unwrap(),
+                    )
+                    .unwrap(),
+                    None => w.to_owned(),
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn long_and_ascii_subjects() {
+        let raw = compose(
+            "a@x.test",
+            &content(&[], "Plain subject", ""),
+            0,
+            "m@x.test",
+        );
+        assert!(
+            String::from_utf8(raw)
+                .unwrap()
+                .contains("Subject: Plain subject\r\n")
+        );
+        let long = "ğ".repeat(5000);
+        let raw = compose("a@x.test", &content(&[], &long, ""), 0, "m@x.test");
+        assert_eq!(mime_subject(&raw), long);
+        assert!(
+            std::str::from_utf8(&raw)
+                .unwrap()
+                .lines()
+                .all(|l| l.len() <= 998)
+        );
+    }
+
+    #[test]
+    fn dates() {
+        assert_eq!(rfc5322_date(0), "Thu, 1 Jan 1970 00:00:00 +0000");
+        assert_eq!(
+            rfc5322_date(1_835_481_599_999),
+            "Tue, 29 Feb 2028 23:59:59 +0000"
+        );
+        assert_eq!(
+            parse_rfc3339_ms("2026-12-12T08:30:15.250Z"),
+            Some(1_797_064_215_250)
+        );
+        assert_eq!(
+            parse_rfc3339_ms("2026-12-12T11:30:15.25+03:00"),
+            Some(1_797_064_215_250)
+        );
+        assert_eq!(
+            parse_rfc3339_ms("2026-12-12T08:30:15Z"),
+            Some(1_797_064_215_000)
+        );
+        assert_eq!(parse_rfc3339_ms("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(
+            parse_rfc3339_ms("2028-02-29T23:59:59.999Z"),
+            Some(1_835_481_599_999)
+        );
+        for bad in [
+            "",
+            "2026-12-12",
+            "2026-12-12T08:30:15",
+            "2026-02-30T00:00:00Z",
+            "2027-02-29T00:00:00Z",
+            "2026-13-01T00:00:00Z",
+            "2026-12-12T24:00:00Z",
+            "2026-12-12T08:30:15.Z",
+            "2026-12-12T08:30:15+3:00",
+            "2026-12-12T08:30:15+03:60",
+            "２026-12-12T08:30:15Z",
+            "0000-01-01T00:00:00Z",
+        ] {
+            assert_eq!(parse_rfc3339_ms(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn digest_binds_draft_revision_and_time() {
+        let a: MailboxAccountId = "01900000-0000-7000-8000-00000001a001".parse().unwrap();
+        let d: DraftId = "01900000-0000-7000-8000-0000000d0001".parse().unwrap();
+        let e: DraftId = "01900000-0000-7000-8000-0000000d0002".parse().unwrap();
+        let base = send_digest(a, d, 1, None);
+        assert_eq!(base, send_digest(a, d, 1, None));
+        assert_ne!(base, send_digest(a, e, 1, None));
+        assert_ne!(base, send_digest(a, d, 2, None));
+        assert_ne!(base, send_digest(a, d, 1, Some(Timestamp(0))));
+        assert_ne!(
+            send_digest(a, d, 1, Some(Timestamp(1))),
+            send_digest(a, d, 1, Some(Timestamp(2)))
+        );
+    }
+}

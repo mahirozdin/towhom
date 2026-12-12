@@ -9,7 +9,8 @@
 # mailbox account (credential → vault, OAuth start; disconnect cascade behind step-up). P6.11: product sign-in
 # (authorize and the identity-provider callback as 302 browser navigations, the token endpoint). P8.13: mailbox
 # OAuth authorize and the mail provider's callback. P8.15: stream grants and the body and attachment streams
-# (attachments as an application/octet-stream download). Further endpoints of the map in
+# (attachments as an application/octet-stream download). P8.16: drafts (create, read, edit), send or schedule, cancel,
+# and the send state on operations. Further endpoints of the map in
 # docs/api/rest.md are added here first, additively, by the task that builds them. `WS /v1/live` is not an
 # OpenAPI operation; its frames are specified in docs/architecture/sync.md#live-channel.
 # Generator subset (infra/scripts/openapi_gen.py): GET/POST/PUT/PATCH/DELETE operations with header, path and
@@ -38,6 +39,8 @@ tags:
     description: Backend → client metadata sync (snapshot, change feed) and mailbox actions.
   - name: accounts
     description: Connecting and disconnecting mailbox accounts.
+  - name: drafts
+    description: Provider drafts, send, scheduled send and cancel.
   - name: mail
     description: Message bodies and attachments, streamed provider → backend → client through short-lived grants.
   - name: auth
@@ -363,6 +366,228 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/operations/{operation_id}/cancel:
+    post:
+      operationId: cancelOperation
+      summary: Cancel a send before it starts submitting (atomic claim).
+      description: >-
+        Cancels a send (undo window, scheduled, paused or waiting to retry) with the same atomic claim the
+        submission uses, so exactly one of them wins. A cancelled send stays cancelled (a repeat answers the
+        same operation); a send that is submitting or finished is 409 conflict (too late). Only sends can be
+        cancelled: any other operation, or one of an ungranted or foreign account, is not_found. Needs a send
+        grant (send_as, send_on_behalf or manage) on the account; a read or draft grantee is 403.
+      tags: [drafts]
+      x-scope: mail:send
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/OperationIdPath'
+      responses:
+        '200':
+          description: The cancelled send.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Operation'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/drafts:
+    post:
+      operationId: createDraft
+      summary: Save a new draft to the provider's Drafts.
+      description: >-
+        Composes a plain-text RFC 5322 message (From is the account's own address) and saves it to the
+        provider's Drafts through the account's adapter (IMAP APPEND, JMAP Email/import). The message is
+        transient: the backend keeps only the provider reference and a revision, never the content (I-06). The
+        draft ID is chosen by the client (its local draft ID); an ID that already exists is 409 conflict (read
+        it with getDraft and continue with updateDraft). Needs a draft grant (draft, send_as, send_on_behalf or
+        manage) on the account; a read-only grantee is 403, an ungranted or foreign account not_found.
+      tags: [drafts]
+      x-scope: mail:draft
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateDraftRequest'
+      responses:
+        '201':
+          description: The draft is saved at the provider.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Draft'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/drafts/{draft_id}:
+    get:
+      operationId: getDraft
+      summary: A draft's reference, revision and whether a send holds it.
+      description: >-
+        The backend's reference to a provider draft: its account, current revision and whether a send that is
+        live or may have been delivered holds it (read-only until that send is cancelled). No content. A draft
+        of an ungranted or foreign account is not_found.
+      tags: [drafts]
+      x-scope: mail:draft
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/DraftIdPath'
+      responses:
+        '200':
+          description: The draft.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Draft'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+    patch:
+      operationId: updateDraft
+      summary: Replace a draft with an edit made from a known revision.
+      description: >-
+        Saves the edit as a new provider copy and removes exactly the old one. `base_revision` names the revision
+        the edit was made from: a stale revision is 409 conflict before the provider is touched, so a draft is
+        never silently overwritten; a draft held by a send is 409 conflict too (cancel the send first). Same
+        grants as createDraft.
+      tags: [drafts]
+      x-scope: mail:draft
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/DraftIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateDraftRequest'
+      responses:
+        '200':
+          description: The draft at its next revision.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Draft'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/drafts/{draft_id}/send:
+    post:
+      operationId: sendDraft
+      summary: Send a draft after the undo window, or schedule it (human action).
+      description: >-
+        Records the Send of `draft_revision` as one operation: without `send_at` it waits in `pending_undo`
+        for the undo window, with `send_at` it is `scheduled` for that time (a past time is due at once). The
+        worker submits it later; `accepted` never means delivered. The same Idempotency-Key with the same payload
+        replays the first operation; another payload, or a draft revision that moved, is 409 conflict; a draft
+        that already has a live or possibly delivered send is 409 conflict. A scheduled send of a draft the
+        backend does not hold yet is 409 waiting_for_sync (nothing recorded; create the draft, then retry). MVP
+        is draft-only for agents (I-08): an agent send needs the high-risk mail:send scope, a policy and a
+        per-action approval; this endpoint serves human callers. Needs a send grant (send_as, send_on_behalf or
+        manage); a read or draft grantee is 403.
+      tags: [drafts]
+      x-scope: mail:send
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/DraftIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SendDraftRequest'
+      responses:
+        '202':
+          description: The send is recorded (or replayed); follow it with getOperation.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Operation'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '429':
           $ref: '#/components/responses/RateLimited'
         default:
@@ -757,6 +982,14 @@ components:
       schema:
         type: string
         maxLength: 64
+    DraftIdPath:
+      name: draft_id
+      in: path
+      required: true
+      description: Draft ID (UUID, chosen by the client). A draft of an ungranted or foreign account is not_found.
+      schema:
+        type: string
+        maxLength: 64
     MessageIdPath:
       name: message_id
       in: path
@@ -1064,6 +1297,18 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
+    WaitingForSync:
+      description: >-
+        A scheduled send of a draft the backend does not hold yet: nothing is recorded; save the draft at the
+        provider first, then retry.
+      x-error-code: waiting_for_sync
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
     Error:
       description: >-
         Any other typed error (see ErrorCode). An ungranted or foreign account is not_found, never forbidden, so
@@ -1087,8 +1332,9 @@ components:
       description: >-
         Machine-readable error code. Status mapping (§13.2): 403 scope_required, 409 conflict, 410 cursor_expired,
         422 invalid_policy, 429 rate_limited (with Retry-After), 503 provider_unavailable; plus 400 bad_request,
-        401 unauthorized, 401 step_up_required (re-authenticate, the session stays valid), 404 not_found, 413
-        too_large (stream size limit) and 500 internal. New codes are additive; clients treat an unknown code by
+        401 unauthorized, 401 step_up_required (re-authenticate, the session stays valid), 404 not_found, 409
+        waiting_for_sync (a scheduled send whose draft is not at the provider yet), 413 too_large (stream size
+        limit) and 500 internal. New codes are additive; clients treat an unknown code by
         its status.
       enum:
         - bad_request
@@ -1103,6 +1349,7 @@ components:
         - provider_unavailable
         - step_up_required
         - too_large
+        - waiting_for_sync
       x-status:
         bad_request: 400
         unauthorized: 401
@@ -1116,6 +1363,7 @@ components:
         provider_unavailable: 503
         step_up_required: 401
         too_large: 413
+        waiting_for_sync: 409
     ErrorBody:
       type: object
       required: [code, message, retryable, request_id]
@@ -1149,7 +1397,9 @@ components:
         - unknown_outcome
     Operation:
       type: object
-      description: Returned by asynchronous mutations and GET /v1/operations/{id}.
+      description: >-
+        Returned by asynchronous mutations and GET /v1/operations/{id}. A send also carries its send_state
+        (P8.16): reconciled only once seen in Sent; unknown_outcome when the provider may have delivered it.
       required: [operation_id, status, provider_confirmed, revision, request_id]
       properties:
         operation_id:
@@ -1165,6 +1415,17 @@ components:
           minimum: 0
         request_id:
           $ref: '#/components/schemas/RequestId'
+        send_state:
+          $ref: '#/components/schemas/SendState'
+        send_at:
+          type: string
+          format: date-time
+          description: A scheduled send's chosen time (RFC 3339 UTC).
+        result_code:
+          type: string
+          description: >-
+            Machine code of a send's last failure or pause: a provider error kind, draft_changed, or the reason a
+            scheduled send was cancelled (plan_downgraded, credentials_revoked, account_disconnected).
     Health:
       type: object
       required: [status, provider]
@@ -1656,6 +1917,101 @@ components:
           type: integer
           minimum: 0
           description: Seconds until the refresh token expires (never beyond the session's absolute expiry).
+    SendState:
+      type: string
+      description: >-
+        §8.5 send state. cancelled is reachable only before submitting; unknown_outcome (the provider may have
+        delivered it) is final and never resubmitted; provider_draft is a scheduled send paused because its
+        draft changed elsewhere (result_code draft_changed).
+      enum:
+        - local_draft
+        - provider_draft
+        - scheduled
+        - pending_undo
+        - submitting
+        - accepted
+        - sent_reconciled
+        - retry_wait
+        - permanent
+        - unknown_outcome
+        - cancelled
+    DraftContent:
+      type: object
+      description: >-
+        A plain-text draft. Transient: composed into the provider copy and never stored by the backend (I-06).
+        Addresses are bare mailboxes (internationalized parts allowed); at most 100 recipients in all; subject
+        plus body at most 1 MiB (UTF-8).
+      required: [to, cc, subject, body_text]
+      properties:
+        to:
+          type: array
+          items:
+            type: string
+            maxLength: 320
+        cc:
+          type: array
+          items:
+            type: string
+            maxLength: 320
+        subject:
+          type: string
+        body_text:
+          type: string
+    CreateDraftRequest:
+      type: object
+      required: [draft_id, account_id, content]
+      properties:
+        draft_id:
+          type: string
+          format: uuid
+          description: The client's draft ID (its local draft), kept across edits.
+        account_id:
+          type: string
+          format: uuid
+        content:
+          $ref: '#/components/schemas/DraftContent'
+    UpdateDraftRequest:
+      type: object
+      required: [base_revision, content]
+      properties:
+        base_revision:
+          type: integer
+          format: int64
+          minimum: 1
+          description: The revision the edit was made from.
+        content:
+          $ref: '#/components/schemas/DraftContent'
+    Draft:
+      type: object
+      description: The backend's reference to a provider draft (no content).
+      required: [draft_id, account_id, revision, held]
+      properties:
+        draft_id:
+          type: string
+          format: uuid
+        account_id:
+          type: string
+          format: uuid
+        revision:
+          type: integer
+          format: int64
+          minimum: 1
+        held:
+          type: boolean
+          description: A send that is live or may have been delivered holds the draft (read-only until cancelled).
+    SendDraftRequest:
+      type: object
+      required: [draft_revision]
+      properties:
+        draft_revision:
+          type: integer
+          format: int64
+          minimum: 1
+          description: The draft revision the user saw when pressing Send.
+        send_at:
+          type: string
+          format: date-time
+          description: Scheduled send time (RFC 3339); absent = send after the undo window.
     StreamGrant:
       type: object
       description: A short-lived stream grant. The token is opaque; it is a credential only for its own caller.
