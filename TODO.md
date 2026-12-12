@@ -18,7 +18,7 @@
 | P2 | BLOCKED | Feasibility: backend, model, push | P2.08 (⏸M15), P2.10 (⏸M07,M08) |
 | P3 | BLOCKED | Feasibility: external gates, exit | P3.01 (⏸M05), P3.04 (⏸M07,M08,M09), P3.07 (⏸M04) |
 | P4 | IN_PROGRESS | Foundation: monorepo, gates | P4.18, P4.19, P4.20 |
-| P5 | IN_PROGRESS | Foundation: backend core | P5.19 |
+| P5 | IN_PROGRESS | Foundation: backend core | P5.20 |
 | P6 | IN_PROGRESS | Foundation: client core | P6.13, P6.14, P6.15 |
 | P7 | IN_PROGRESS | Providers: MIME, IMAP/SMTP | P7.11 |
 | P8 | IN_PROGRESS | Providers: JMAP, sync, send | P8.12 (⏸M05,M06), P8.24–P8.34 (P8.33, P8.34 bilinen sorun) |
@@ -236,6 +236,7 @@ P5/P6 build inside this skeleton.
 - [x] **P5.17 — Reject malformed snapshot `page_token` timestamps with 400.** Was 500; see [sync.md](docs/architecture/sync.md#p517-snapshot-page-token). Kaynak: P5 faz review.
 - [x] **P5.18 — Accept the largest page token the server emits.** Years 10000–294276 accepted; see [sync.md](docs/architecture/sync.md#p517-snapshot-page-token). Kaynak: P5 faz review.
 - [x] **P5.19 — Reap the API child on listener-wait timeout.** `backend/bin/api/tests/root.rs:363` panics before `child.kill()`, leaving the API running. Kaynak: P5 faz review.
+- [ ] **P5.20 — Snapshot pagination must not repeat rows when a page ends on a BC timestamp.** `backend/crates/service/src/sync.rs:412`: with live messages dated 2 BC and 3 BC and limit 1, the first page returns the 2 BC row and `to_char(... 'YYYY-MM-DD"T"...')` encodes it without the era; PostgreSQL reads the token year 0002 as AD, both rows still sort below it, so the endpoint returns the same row and token indefinitely (the pinned base uses the same formatter and comparison; pre-existing). Encode and compare the era, or reject BC `received_at` consistently. Kaynak: P5 faz review.
 
 ### Kabul kriterleri
 - Cross-tenant negatives pass for every endpoint (blueprint P1 exit gate, security part).
