@@ -476,7 +476,11 @@ impl FakeMail {
                 FakeAccount::new(
                     org.parse().expect("org"),
                     acct.parse().expect("account"),
-                    domain::capability::Capabilities::default(),
+                    // P8.21: every account but ACCT_A2 offers server search.
+                    domain::capability::Capabilities {
+                        server_search: *acct != ACCT_A2,
+                        ..domain::capability::Capabilities::default()
+                    },
                     folder(1),
                     folder(2),
                 )
@@ -578,6 +582,24 @@ impl FakeMail {
             .await
             .ok()
             .map(|m| m.raw().to_vec())
+    }
+
+    /// The search configuration over this provider (P8.21) with `limits`.
+    pub fn search(&self, limits: crate::search::SearchLimits) -> crate::search::SearchConfig {
+        crate::search::SearchConfig {
+            source: Box::new(crate::search::AdapterSearch::new(self.provider.clone())),
+            limits,
+        }
+    }
+
+    /// The next search of `account` fails with a transient provider error.
+    pub fn fail_next_search(&self, org: &str, account: &str) {
+        use provider_core::fake::{Op, ScriptedFailure};
+        self.provider.script(
+            &Self::account(org, account),
+            Op::Search,
+            ScriptedFailure::new(domain::error::ProviderErrorKind::Transient),
+        );
     }
 
     /// [`FakeMail::streams`] with grants that live `ttl_ms`.

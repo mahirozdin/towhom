@@ -364,7 +364,7 @@ P8 adds JMAP, presets, sync.
 - [x] **P8.18 — Message location flags follow the message.** `set_locations` (`backend/crates/provider-sync/src/pg.rs:707`) uses `ON CONFLICT (folder_id, message_id) DO NOTHING`, so a message marked read while staying in its folder leaves `message_locations.flags` stale (0) while `messages.flags` updates (line 807); update flags on conflict, with a test. Kaynak: P8 faz review.
 - [x] **P8.19 — Disconnect counts cancelled scheduled sends.** `remove_account` (`backend/crates/service/src/accounts.rs:632-640`) computes `jobs_cancelled` from `jobs` and `scheduled_actions` only; scheduled sends in `operation_dedupe` (`action = 'send'`, `scheduled_for IS NOT NULL`, `send_state = 'scheduled'`) are deleted by the cascade but not counted, so `AccountDisconnected.jobs_cancelled` reads 0 instead of 1; include them in the count, with a test. Kaynak: P8 faz review.
 - [x] **P8.20 — Image proxy and unsubscribe endpoints.** Backend for the P11.04 sources (ux.md). Kaynak: P11.04. Kritik yol.
-- [ ] **P8.21 — Provider search endpoint.** `POST /v1/search` for the P11.07 `ServerSearchSource` (sync.md). Kaynak: P11.07. Kritik yol.
+- [x] **P8.21 — Provider search endpoint.** `POST /v1/search` for the P11.07 `ServerSearchSource` (sync.md). Kaynak: P11.07. Kritik yol.
 - [ ] **P8.22 — IMAP/JMAP worker adapters.** Scope: [sync.md](docs/architecture/sync.md#sync-worker-wiring-p814). Kaynak: P8.14. Kritik yol.
 - [ ] **P8.23 — Backfill plan endpoint.** Scope: sync.md. Kaynak: P8.14. Kritik yol.
 

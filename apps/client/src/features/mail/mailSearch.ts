@@ -9,7 +9,7 @@ import { pendingImportance } from '../../store/importance';
 import type { StoredMessage } from '../../store/localStore';
 import { checkSearchQuery, mailboxComplete, type SearchCoverage, type SearchQuery } from '../../store/search';
 
-/** Body of `POST /v1/search` (docs/api/rest.md endpoint map; contract lands with the backend, TODO P8.21). */
+/** Body of `POST /v1/search` (contract `SearchRequest`, P8.21; docs/api/rest.md#provider-search). */
 export interface ServerSearchRequest {
   account_ids: string[];
   folder_id?: string;
@@ -50,7 +50,7 @@ export class ServerSearchUnavailableError extends Error {
   }
 }
 
-/** Source used until the backend serves `POST /v1/search` (TODO P8.21): the indicator says local results only. */
+/** Source without a backend (tests, harnesses): the indicator says local results only. Production: `sync/search.ts`. */
 export const unavailableServerSearch: ServerSearchSource = () => Promise.reject(new ServerSearchUnavailableError());
 
 export type ServerPhase = 'not_needed' | 'searching' | 'done' | 'unavailable' | 'failed';

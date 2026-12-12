@@ -292,6 +292,41 @@ export interface TokenResponse {
 /** §8.5 send state. cancelled is reachable only before submitting; unknown_outcome (the provider may have delivered it) is final and never resubmitted; provider_draft is a scheduled send paused because its draft changed elsewhere (result_code draft_changed). */
 export type SendState = 'local_draft' | 'provider_draft' | 'scheduled' | 'pending_undo' | 'submitting' | 'accepted' | 'sent_reconciled' | 'retry_wait' | 'permanent' | 'unknown_outcome' | 'cancelled';
 
+/** A provider search. Terms are user content: used for the request only, never stored or logged (I-06). */
+export interface SearchRequest {
+  /** 1 to 50 accounts, each once. */
+  account_ids: string[];
+  folder_id?: string;
+  text?: string;
+  from?: string;
+  to?: string;
+  subject?: string;
+  after?: string;
+  before?: string;
+  has_attachment?: boolean;
+  unread?: boolean;
+  limit?: number;
+}
+
+/** One synced message the provider search found. Sender and subject are transient (I-06). */
+export interface SearchHit {
+  account_id: string;
+  message_id: string;
+  thread_id: string;
+  /** RFC 3339 UTC. */
+  received_at: string;
+  /** From display name, else address. */
+  sender: string;
+  subject: string;
+  seen: boolean;
+}
+
+export interface SearchResult {
+  hits: SearchHit[];
+  /** Every mailbox asked for was searched and nothing was cut. */
+  complete: boolean;
+}
+
 /** A plain-text draft. Transient: composed into the provider copy and never stored by the backend (I-06). Addresses are bare mailboxes (internationalized parts allowed); at most 100 recipients in all; subject plus body at most 1 MiB (UTF-8). */
 export interface DraftContent {
   to: string[];
@@ -773,6 +808,20 @@ export interface SendDraftOptions {
   signal?: AbortSignal;
 }
 
+/** Options of searchMail. */
+export interface SearchMailOptions {
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: SearchRequest;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
 /** Options of getStreamGrant. */
 export interface GetStreamGrantOptions {
   /** Mailbox account ID (UUID). An ungranted or foreign account is not_found. */
@@ -974,6 +1023,8 @@ export interface ApiClient {
   updateDraft(options: UpdateDraftOptions): Promise<Draft>;
   /** Send a draft after the undo window, or schedule it (human action). `POST /v1/drafts/{draft_id}/send` · scope `mail:send`. */
   sendDraft(options: SendDraftOptions): Promise<Operation>;
+  /** Provider-side search completing the client's local search. `POST /v1/search` · scope `mail:search`. */
+  searchMail(options: SearchMailOptions): Promise<SearchResult>;
   /** Short-lived grant for one message body or attachment stream. `GET /v1/accounts/{account_id}/messages/{message_id}/stream-grant` · scope `mail:body`. */
   getStreamGrant(options: GetStreamGrantOptions): Promise<StreamGrant>;
   /** Stream one message body (sanitized HTML or plain text). `GET /v1/accounts/{account_id}/messages/{message_id}/body` · scope `mail:body`. */
@@ -1095,6 +1146,14 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
       if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
       return call<Operation>(options, 'POST', `/v1/drafts/${encodeURIComponent(opts.draftId)}/send`, headers, true, opts.signal, opts.body);
+    },
+    searchMail(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<SearchResult>(options, 'POST', `/v1/search`, headers, true, opts.signal, opts.body);
     },
     getStreamGrant(opts) {
       const headers: Record<string, string> = {

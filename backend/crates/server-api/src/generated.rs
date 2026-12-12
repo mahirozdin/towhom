@@ -922,6 +922,71 @@ impl SendState {
     }
 }
 
+/// A provider search. Terms are user content: used for the request only, never stored or logged (I-06).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SearchRequest {
+    /// 1 to 50 accounts, each once.
+    pub account_ids: Vec<String>,
+    /// `folder_id`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_id: Option<String>,
+    /// `text`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// `from`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    /// `to`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
+    /// `subject`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
+    /// `after`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<String>,
+    /// `before`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<String>,
+    /// `has_attachment`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_attachment: Option<bool>,
+    /// `unread`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unread: Option<bool>,
+    /// `limit`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<i64>,
+}
+
+/// One synced message the provider search found. Sender and subject are transient (I-06).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SearchHit {
+    /// `account_id`
+    pub account_id: String,
+    /// `message_id`
+    pub message_id: String,
+    /// `thread_id`
+    pub thread_id: String,
+    /// RFC 3339 UTC.
+    pub received_at: String,
+    /// From display name, else address.
+    pub sender: String,
+    /// `subject`
+    pub subject: String,
+    /// `seen`
+    pub seen: bool,
+}
+
+/// `SearchResult` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SearchResult {
+    /// `hits`
+    pub hits: Vec<SearchHit>,
+    /// Every mailbox asked for was searched and nothing was cut.
+    pub complete: bool,
+}
+
 /// A plain-text draft. Transient: composed into the provider copy and never stored by the backend (I-06). Addresses are bare mailboxes (internationalized parts allowed); at most 100 recipients in all; subject plus body at most 1 MiB (UTF-8).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DraftContent {
@@ -1404,6 +1469,13 @@ pub const OPERATIONS: &[OperationSpec] = &[
         public: false,
     },
     OperationSpec {
+        id: "searchMail",
+        method: "POST",
+        path: "/v1/search",
+        scope: "mail:search",
+        public: false,
+    },
+    OperationSpec {
         id: "getStreamGrant",
         method: "GET",
         path: "/v1/accounts/{account_id}/messages/{message_id}/stream-grant",
@@ -1873,6 +1945,35 @@ pub fn send_draft_request(
 
 /// Decodes the response of [`send_draft_request`].
 pub fn send_draft_decode(response: &Response<'_>) -> Result<Operation, ClientError> {
+    decode(response)
+}
+
+/// Provider-side search completing the client's local search. `POST /v1/search` · scope `mail:search`.
+pub fn search_mail_request(
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+    body: &SearchRequest,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "POST",
+        path: "/v1/search".to_string(),
+        headers: hdrs,
+        body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`search_mail_request`].
+pub fn search_mail_decode(response: &Response<'_>) -> Result<SearchResult, ClientError> {
     decode(response)
 }
 

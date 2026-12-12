@@ -592,6 +592,57 @@ paths:
           $ref: '#/components/responses/RateLimited'
         default:
           $ref: '#/components/responses/Error'
+  /v1/search:
+    post:
+      operationId: searchMail
+      summary: Provider-side search completing the client's local search.
+      description: >-
+        Searches the named mailboxes at the provider for the mailboxes the client's local index cannot answer
+        (UX-05). With a term (`text`, else `subject`, `from`, `to`) the account's adapter runs a server-side search;
+        without one the candidates are the account's synced messages. Hits are matched to synced messages, filtered
+        by date (after inclusive, before exclusive), unread and folder, and verified against their transiently
+        fetched header block (`from`: From name or address, `to`: To/Cc/Bcc, `subject`; case-insensitive, Turkish
+        I folded); `has_attachment` fetches the message and needs a non-inline part. Newest first, at most `limit`.
+        Nothing is stored (I-06). `complete` is false when a mailbox could not be searched, a hit is not synced
+        yet, a fetch failed or the result was cut. A term or filter is required; `folder_id` needs exactly one
+        account. Searching changes nothing, so the Idempotency-Key is only checked for presence. Needs a live grant
+        (any scope) on every named account: one ungranted, foreign or unknown account (or a folder of another
+        account) is not_found. When no account could be searched and one failed at the provider the answer is 503
+        provider_unavailable.
+      tags: [mail]
+      x-scope: mail:search
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SearchRequest'
+      responses:
+        '200':
+          description: The hits and whether the search covered everything asked for.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SearchResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
   /v1/accounts/{account_id}/messages/{message_id}/stream-grant:
     get:
       operationId: getStreamGrant
@@ -2045,6 +2096,83 @@ components:
         - permanent
         - unknown_outcome
         - cancelled
+    SearchRequest:
+      type: object
+      description: >-
+        A provider search. Terms are user content: used for the request only, never stored or logged (I-06).
+      required: [account_ids]
+      properties:
+        account_ids:
+          type: array
+          description: 1 to 50 accounts, each once.
+          items:
+            type: string
+            format: uuid
+        folder_id:
+          type: string
+          format: uuid
+        text:
+          type: string
+          maxLength: 256
+        from:
+          type: string
+          maxLength: 256
+        to:
+          type: string
+          maxLength: 256
+        subject:
+          type: string
+          maxLength: 256
+        after:
+          type: string
+          format: date-time
+        before:
+          type: string
+          format: date-time
+        has_attachment:
+          type: boolean
+        unread:
+          type: boolean
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 500
+    SearchHit:
+      type: object
+      description: One synced message the provider search found. Sender and subject are transient (I-06).
+      required: [account_id, message_id, thread_id, received_at, sender, subject, seen]
+      properties:
+        account_id:
+          type: string
+          format: uuid
+        message_id:
+          type: string
+          format: uuid
+        thread_id:
+          type: string
+          format: uuid
+        received_at:
+          type: string
+          format: date-time
+          description: RFC 3339 UTC.
+        sender:
+          type: string
+          description: From display name, else address.
+        subject:
+          type: string
+        seen:
+          type: boolean
+    SearchResult:
+      type: object
+      required: [hits, complete]
+      properties:
+        hits:
+          type: array
+          items:
+            $ref: '#/components/schemas/SearchHit'
+        complete:
+          type: boolean
+          description: Every mailbox asked for was searched and nothing was cut.
     DraftContent:
       type: object
       description: >-

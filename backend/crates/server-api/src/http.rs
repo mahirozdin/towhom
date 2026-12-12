@@ -36,6 +36,9 @@
 //! * **Remote content** (P8.20) — `GET …/messages/{id}/remote-images/{index}` answers one proxied image under its
 //!   sniffed type with `nosniff`, a sandbox CSP and same-origin resource policy; `POST …/messages/{id}/unsubscribe`
 //!   makes the RFC 8058 one-click POST for a qualifying message (`service::remote`). The client never sends a URL.
+//! * **Search** (P8.21) — `POST /v1/search` passes the terms to `service::Service::search` and answers its hits;
+//!   the terms and the hits' sender and subject pass through memory only (I-06). The Idempotency-Key must be present
+//!   (contract rule for POST) but a search changes nothing, so a repeat simply searches again.
 //! * **Nothing is logged** here: no path, header, query or body (I-06, I-15).
 
 use std::sync::Arc;
@@ -56,6 +59,7 @@ use service::accounts::{ConnectNext, ConnectRequest, CredentialMethod, SecretByt
 use service::actions::{ActionKind, ActionRequest};
 use service::drafts::{DraftContent, DraftView, parse_rfc3339_ms};
 use service::mailbox_oauth::{MailboxCallback, OAuthPurpose};
+use service::search::SearchRequest;
 use service::signin::{AuthorizeRequest, CallbackRequest, TokenGrant};
 use service::streams::GrantTarget;
 use service::{Caller, Service, ServiceError};
@@ -664,6 +668,70 @@ async fn create_action(
         .map_err(|e| fail(&rid, e))
 }
 
+fn search_request(body: wire::SearchRequest) -> Result<SearchRequest, ServiceError> {
+    let bad = ServiceError::BadRequest;
+    Ok(SearchRequest {
+        accounts: body
+            .account_ids
+            .iter()
+            .map(|a| a.parse::<MailboxAccountId>())
+            .collect::<Result<_, _>>()
+            .map_err(|_| bad("account_ids must be IDs"))?,
+        folder: body
+            .folder_id
+            .map(|f| f.parse::<FolderId>())
+            .transpose()
+            .map_err(|_| bad("folder_id must be an ID"))?,
+        text: body.text,
+        from: body.from,
+        to: body.to,
+        subject: body.subject,
+        after: body.after,
+        before: body.before,
+        has_attachment: body.has_attachment == Some(true),
+        unread: body.unread == Some(true),
+        limit: body
+            .limit
+            .map(|l| u32::try_from(l).map_err(|_| bad("limit must be 1 to 500")))
+            .transpose()?,
+    })
+}
+
+async fn search_mail(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    body: Result<Json<wire::SearchRequest>, JsonRejection>,
+) -> Result<Json<wire::SearchResult>, ApiError> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        idempotency_key(&headers)?;
+        let Json(body) = body.map_err(|_| ServiceError::BadRequest("malformed JSON body"))?;
+        let req = search_request(body)?;
+        state.service.search(&c, &req).await
+    };
+    run.await
+        .map(|r| {
+            Json(wire::SearchResult {
+                hits: r
+                    .hits
+                    .into_iter()
+                    .map(|h| wire::SearchHit {
+                        account_id: h.account.to_string(),
+                        message_id: h.message.to_string(),
+                        thread_id: h.thread.to_string(),
+                        received_at: h.received_at,
+                        sender: h.sender,
+                        subject: h.subject,
+                        seen: h.seen,
+                    })
+                    .collect(),
+                complete: r.complete,
+            })
+        })
+        .map_err(|e| fail(&rid, e))
+}
+
 fn idempotency_key(headers: &HeaderMap) -> Result<String, ServiceError> {
     headers
         .get(wire::headers::IDEMPOTENCY_KEY)
@@ -1236,6 +1304,7 @@ pub fn router(service: Service, instance: InstanceConfig) -> Router {
             post(unsubscribe),
         )
         .route("/v1/actions", post(create_action))
+        .route("/v1/search", post(search_mail))
         .route("/v1/operations/{operation_id}", get(get_operation))
         .route(
             "/v1/operations/{operation_id}/cancel",

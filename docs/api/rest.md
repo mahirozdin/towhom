@@ -70,7 +70,7 @@ Contract choices (P4.06, [`contracts/openapi.yaml`](../../contracts/openapi.yaml
 | GET /v1/accounts/{id}/messages/{mid}/remote-images/{n} | Image proxy by placeholder index (P8.20) | mail:body |
 | POST /v1/accounts/{id}/messages/{mid}/unsubscribe | RFC 8058 one-click unsubscribe, backend-checked (P8.20) | mail:modify |
 | GET /v1/threads/{id} | Conversation, paged | mail:metadata / body |
-| POST /v1/search | Scoped provider-side search | mail:search |
+| POST /v1/search | Scoped provider-side search (P8.21) | mail:search |
 | POST /v1/context | Token-budgeted representation | mail:context + body scope |
 | GET /v1/accounts/{id}/snapshot, /changes | Initial/resync metadata, delta after cursor | sync:read |
 | POST /v1/actions | Idempotent read/star/archive/move/trash | mail:modify |
@@ -113,6 +113,16 @@ Implemented in P8.15 (`service::streams` over `provider_sync::stream`; operation
 - **Order:** authorization → account grant → live message → grant verification → quota → stored size (`413 too_large` before any fetch) → transaction closed → transient provider fetch through the account's adapter (`service::streams::StreamSource`) → `413` for an over-limit attachment, `404` for an unknown part, `503 provider_unavailable` (retryable) for a provider failure. Bytes stay in memory for the response only (**I-06**).
 - **Wiring:** the API process enables the streams with `Service::with_streams(StreamsConfig { keyring, limits, source })`; without it every stream call is `503`. The production `StreamSource` over the IMAP/JMAP adapters comes with the adapter and process configuration (TODO P8.22). The client's production sources are `createBodySource` / `createAttachmentSource` (`apps/client/src/sync/streams.ts`). Headers and raw source of a message (UX reader panels) are not part of the body stream.
 - Tests: `backend/crates/server-api/tests/streams.rs`, the stream cases of `tests/http.rs` (every denied principal and account), `apps/client/tests/streams.test.ts`.
+
+### Provider search
+
+Implemented in P8.21 (`service::search`; operation `searchMail`; permission `MailboxRead` plus a live grant, any scope, on **every** named account — one ungranted, foreign or unknown account, or a folder of another account, is `404` for the whole request). It completes the client's local search for the mailboxes the device cannot answer ([sync — local full-text search](../architecture/sync.md#local-full-text-search)).
+
+- **Request** (`SearchRequest`): `account_ids` (1–50, each once), optional `folder_id` (needs exactly one account), `text`, `from`, `to`, `subject` (≤ 256 printable characters), `after` (inclusive) / `before` (exclusive) RFC 3339, `has_attachment`, `unread`, `limit` (1–500, default 50). A term or filter is required (`400` otherwise). The `Idempotency-Key` must be present (POST convention); a search changes nothing, so a repeat searches again.
+- **Answer** (`SearchResult`): `hits` newest first (`account_id`, `message_id`, `thread_id`, `received_at`, `sender` — From name, else address —, `subject`, `seen`) and `complete`: `false` when a mailbox has no server search or failed, a provider hit is not synced yet (it has no backend ID), a fetch failed or was too large, or the result was cut (`limit`, 1 000 provider hits per account, fetch budget). No account searchable and at least one failing at the provider → `503 provider_unavailable` (retryable).
+- **Order:** checks → authorization → grants and folder → quota (organization, user, each account) → transaction closed → provider search per account (`service::search::SearchSource`; textual term = `text`, else `subject`, `from`, `to`; no term → the synced messages are the candidates) → stored rows (synced, live; date, unread, folder) → newest first: header block fetched transiently and `from` / `to` (To/Cc/Bcc) / `subject` checked (case-insensitive, Turkish I folded); `has_attachment` fetches the message (≤ 25 MiB stored size) and needs a non-inline part. Terms, headers and bodies stay in memory (**I-06**); `Debug` redacts terms.
+- **Wiring:** `Service::with_search(SearchConfig { source, limits })`; without it every call is `503`. The production `SearchSource` over the IMAP/JMAP adapters comes with TODO P8.22. The client's production source is `createServerSearchSource` (`apps/client/src/sync/search.ts`).
+- Tests: `backend/crates/server-api/tests/search.rs`, the search case of `tests/http.rs`, `apps/client/tests/server-search.test.ts`.
 
 ### Drafts and send
 

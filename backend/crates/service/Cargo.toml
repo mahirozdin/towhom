@@ -41,6 +41,8 @@ provider-presets = { path = "../provider-presets" }
 # adapter (`provider_core::ProviderAdapter`). The service is the only layer the façades reach mail through (I-11).
 provider-core = { path = "../provider-core" }
 provider-sync = { path = "../provider-sync" }
+# P8.21: provider search verifies hits against their transiently fetched header block (`mime::parse`).
+mime = { path = "../mime" }
 serde_json = "1.0.157"
 sha2 = { version = "0.11.3", default-features = false }
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "postgres"] }

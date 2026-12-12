@@ -112,8 +112,8 @@ for free text) the server-side provider search is asked; what it adds is listed 
 "From the server", never twice; the line then says how many it added and whether the search is complete, or that the
 server search is unavailable / failed and the results are this device's only. Filters on metadata alone (dates, unread,
 attachment) never need the server. A search with no term and no narrowing filter, an end date before the start date
-or an invalid date is explained and not run. The backend endpoint is not built yet (TODO P8.21): until then the line
-says server search is not available.
+or an invalid date is explained and not run. The backend endpoint is `POST /v1/search` (P8.21); a backend without a
+configured search answers `provider_unavailable` and the line says server search is not available.
 
 **Attachments and contacts in code (P11.08, UX-11):** `AttachmentExplorer.tsx`, `ContactsExplorer.tsx` and the
 reader's attachment list (`Attachments.tsx`) ([client](../architecture/client.md#client-rules)). The **attachment

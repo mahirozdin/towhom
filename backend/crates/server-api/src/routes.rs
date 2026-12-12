@@ -100,6 +100,11 @@ pub const ROUTES: &[Declared] = &[
         id: "getOperation",
         access: Access::Member(Permission::MailboxRead),
     },
+    // P8.21: provider search reads mail: the service checks a live grant (any scope) on every named account.
+    Declared {
+        id: "searchMail",
+        access: Access::Member(Permission::MailboxRead),
+    },
     // P8.16: drafts and sends change mailbox state: the service also needs a live grant with a draft scope
     // (draft, send_as, send_on_behalf, manage) or a send scope (send_as, send_on_behalf, manage) on the account.
     Declared {

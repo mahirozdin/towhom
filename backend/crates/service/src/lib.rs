@@ -21,9 +21,10 @@
 //! (connect and disconnect, P8.04), [`mailbox_oauth`] (mailbox OAuth authorize and provider callback over
 //! `auth::mailbox_oauth`, P8.13), [`streams`] (body and attachment streams through short-lived grants over
 //! `provider_sync::stream`, P8.15), [`drafts`] (draft create/edit, send, scheduled send and cancel over
-//! `provider_sync::send`, P8.16), [`signin`] (product sign-in: authorize, identity-provider callback and token
-//! endpoint over `auth`, P6.11). Responses carry
-//! IDs, codes, flags, times and counts — never a body, subject or address (I-06, I-15). Errors are
+//! `provider_sync::send`, P8.16), [`search`] (provider search completing the client's local search, P8.21),
+//! [`signin`] (product sign-in: authorize, identity-provider callback and token endpoint over `auth`, P6.11).
+//! Responses carry IDs, codes, flags, times and counts — never a body, subject or address (I-06, I-15) — except the
+//! transient content a granted reader asks for (stream bodies, search hits' sender and subject). Errors are
 //! [`ServiceError`]: codes of the contract's `ErrorCode`, never an internal message.
 
 pub mod accounts;
@@ -34,6 +35,7 @@ pub mod harness;
 pub mod mailbox_oauth;
 pub mod remote;
 pub mod remote_http;
+pub mod search;
 pub mod signin;
 pub mod streams;
 pub mod sync;
@@ -207,6 +209,7 @@ pub struct Service {
     streams: Option<Arc<streams::StreamsConfig>>,
     drafts: Option<Arc<drafts::DraftsConfig>>,
     remote: Option<Arc<remote::RemoteConfig>>,
+    search: Option<Arc<search::SearchConfig>>,
 }
 
 impl std::fmt::Debug for Service {
@@ -259,6 +262,7 @@ impl Service {
             streams: None,
             drafts: None,
             remote: None,
+            search: None,
         }
     }
 

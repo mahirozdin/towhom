@@ -123,8 +123,8 @@ The mobile shell choice (Capacitor) and the local store on mobile web views rema
   Read-only: selecting a view or folder never writes provider state (I-07). The app shell does not mount the workspace
   yet (it still shows the per-account `MailScreen` until a session exists, P6.11).
 - **Search (P11.07, UX-05):** `MailWorkspace` with `search` on: `MailSearch.tsx` (form, filters, coverage line),
-  `mailSearch.ts` (`runSearch`: `LocalStore.searchMail` first, then a `ServerSearchSource` — `POST /v1/search`, default
-  `unavailableServerSearch` until TODO P8.21 — only for the mailboxes `mailboxComplete` says the device cannot answer;
+  `mailSearch.ts` (`runSearch`: `LocalStore.searchMail` first, then a `ServerSearchSource` — `POST /v1/search`,
+  production `createServerSearchSource` in `sync/search.ts` (P8.21), `unavailableServerSearch` without a backend — only for the mailboxes `mailboxComplete` says the device cannot answer;
   server hits are untrusted: only asked mailboxes, deduplicated against local hits, capped, newest first). Store side:
   `store/search.ts` (`checkSearchQuery`, hashed-token FTS5 MATCH per column, metadata WHERE, coverage per mailbox) and
   `LocalStore.searchMail` (in the Worker). A newer search aborts the older one; the search re-runs after an action or
