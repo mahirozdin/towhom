@@ -60,7 +60,6 @@ impl From<sqlx::Error> for HarnessError {
 pub struct TestServer {
     admin: PgConnectOptions,
     container: Option<String>,
-    next: AtomicU32,
 }
 
 impl TestServer {
@@ -73,7 +72,6 @@ impl TestServer {
             let server = TestServer {
                 admin,
                 container: None,
-                next: AtomicU32::new(0),
             };
             server.wait_ready(Duration::from_secs(10)).await?;
             return Ok(server);
@@ -109,7 +107,6 @@ impl TestServer {
         let mut server = TestServer {
             admin: PgConnectOptions::new(),
             container: Some(id.clone()),
-            next: AtomicU32::new(0),
         };
         let port = Command::new("docker")
             .args(["port", &id, "5432/tcp"])
@@ -158,9 +155,22 @@ impl TestServer {
         }
     }
 
+    /// Another handle on the same server that does not own its container (dropping it removes nothing): what a
+    /// second fixture in the same test process gets when [`TEST_DATABASE_URL_ENV`] names one shared server.
+    pub fn attach(&self) -> TestServer {
+        TestServer {
+            admin: self.admin.clone(),
+            container: None,
+        }
+    }
+
     /// Creates a new empty database and returns a pool to it.
     pub async fn fresh_db(&self) -> Result<PgPool, HarnessError> {
-        let n = self.next.fetch_add(1, Ordering::Relaxed);
+        // One counter for the whole process, not per handle: every fixture of a test binary may point at the same
+        // shared server (`TOWHOM_TEST_DATABASE_URL`), and two handles each counting from zero would both create
+        // `towhom_t<pid>_0`.
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let name = format!("towhom_t{}_{n}", std::process::id());
         let admin = PgPoolOptions::new()
             .max_connections(1)
