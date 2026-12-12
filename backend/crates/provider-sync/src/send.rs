@@ -217,6 +217,8 @@ pub enum SendStoreError {
     NotFound,
     /// The store could not be reached; nothing is known to have changed.
     Unavailable,
+    /// The store writes behind an account lease that is no longer held (expired or taken over): nothing changed.
+    Fenced,
 }
 
 /// The persistence port of the send engine. Every method is scoped to the account (and its organization,
@@ -312,6 +314,8 @@ pub enum SendError {
     Provider(ProviderError),
     /// The store could not be reached.
     Unavailable,
+    /// The account lease the store writes behind is no longer held: nothing changed, nothing may reach the provider.
+    Fenced,
 }
 
 impl From<SendStoreError> for SendError {
@@ -321,6 +325,7 @@ impl From<SendStoreError> for SendError {
             SendStoreError::Busy => Self::DraftBusy,
             SendStoreError::NotFound => Self::NotFound,
             SendStoreError::Unavailable => Self::Unavailable,
+            SendStoreError::Fenced => Self::Fenced,
         }
     }
 }
@@ -335,6 +340,7 @@ impl fmt::Display for SendError {
             Self::WaitingForSync => f.write_str("draft not at the provider yet"),
             Self::Provider(e) => write!(f, "provider: {e}"),
             Self::Unavailable => f.write_str("send store unavailable"),
+            Self::Fenced => f.write_str("account lease lost"),
         }
     }
 }

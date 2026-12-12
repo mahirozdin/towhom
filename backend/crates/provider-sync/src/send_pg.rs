@@ -10,7 +10,9 @@
 //! both win); `operation_dedupe_one_live_send_idx` keeps at most one live or possibly delivered send per draft
 //! even if a caller skips the engine. A scheduled send (P8.10) carries `scheduled_for`, the time the user chose.
 
+use std::fmt;
 use std::future::Future;
+use std::sync::Arc;
 
 use domain::command::SendState;
 use domain::id::{DraftId, MembershipId, OperationId};
@@ -20,6 +22,7 @@ use sqlx::postgres::{PgPool, PgRow};
 use sqlx::{Postgres, Row, Transaction};
 
 use crate::key::{key_text, parse_key};
+use crate::pg::SyncLease;
 use crate::send::{
     DraftRecord, SendChange, SendRecord, SendRequest, SendStore, SendStoreError, legal,
     parse_send_state, send_state_code,
@@ -78,16 +81,71 @@ fn row_to_send(account: &AccountRef, row: &PgRow) -> Result<SendRecord, SendStor
     })
 }
 
+/// Time source (Unix ms) of the lease fence.
+type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
+
 /// The PostgreSQL send store, on a pool acting as the application role.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct PgSendStore {
     pool: PgPool,
+    fence: Option<(SyncLease, Clock)>,
+}
+
+impl fmt::Debug for PgSendStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PgSendStore")
+            .field("fence", &self.fence.as_ref().map(|(l, _)| l))
+            .finish_non_exhaustive()
+    }
 }
 
 impl PgSendStore {
     /// A store on `pool`.
     pub fn new(pool: PgPool) -> Self {
-        Self { pool }
+        Self { pool, fence: None }
+    }
+
+    /// A store whose state changes ([`SendStore::transition`]: the submission claim, outcomes, pause, cancel,
+    /// recovery) commit only behind the account lease `lease` at `clock`'s time, in the same transaction — refused
+    /// with [`SendStoreError::Fenced`] once the lease expired or another worker took the account. The worker's
+    /// store: a holder that lost the lease while waiting on the provider can no longer claim a send and submit it.
+    pub fn fenced(
+        mut self,
+        lease: SyncLease,
+        clock: impl Fn() -> i64 + Send + Sync + 'static,
+    ) -> Self {
+        self.fence = Some((lease, Arc::new(clock)));
+        self
+    }
+
+    /// Checks the lease fence (when this store has one) inside `tx`.
+    async fn check_fence(
+        &self,
+        tx: &mut Transaction<'static, Postgres>,
+        account: &AccountRef,
+    ) -> Result<(), SendStoreError> {
+        let Some((lease, clock)) = &self.fence else {
+            return Ok(());
+        };
+        if lease.organization != account.organization() || lease.account != account.account() {
+            return Err(SendStoreError::Fenced);
+        }
+        let ok: bool = sqlx::query_scalar(
+            "SELECT towhom_conn_lease_fence($1::uuid, $2, $3, to_timestamp($4::float8 / 1000))",
+        )
+        .bind(lease.account.to_string())
+        .bind(&lease.owner)
+        .bind(lease.epoch)
+        // An i64 like the sync store's identical statement (a cached statement keeps its parameter types).
+        .bind(clock())
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(db)?;
+        if ok {
+            Ok(())
+        } else {
+            Err(SendStoreError::Fenced)
+        }
     }
 
     async fn scoped(
@@ -277,6 +335,7 @@ impl PgSendStore {
             .map(send_state_code)
             .collect();
         let mut tx = self.scoped(account).await?;
+        self.check_fence(&mut tx, account).await?;
         let row = sqlx::query(sqlx::AssertSqlSafe(format!(
             "UPDATE operation_dedupe
                 SET send_state = $3, state = $4,

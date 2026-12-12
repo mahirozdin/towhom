@@ -109,6 +109,7 @@ struct TestAdapter {
     map: Arc<Mutex<Option<FolderMap>>>,
     notice: Arc<Notify>,
     on_submit: Arc<Mutex<Option<SubmitHook>>>,
+    on_fetch: Arc<Mutex<Option<SubmitHook>>>,
 }
 
 /// Runs once, when the next submission reaches the provider (before it is accepted).
@@ -140,7 +141,15 @@ impl ProviderAdapter for TestAdapter {
         m: &ProviderRef,
         f: FetchFields,
     ) -> impl Future<Output = provider_core::Result<MessagePayload>> + Send {
-        self.fake.fetch_message(m, f)
+        let hook = self.on_fetch.lock().unwrap().take();
+        let fake = self.fake.clone();
+        let m = m.clone();
+        async move {
+            if let Some(hook) = hook {
+                hook().await;
+            }
+            fake.fetch_message(&m, f).await
+        }
     }
     fn search(
         &self,
@@ -219,6 +228,7 @@ struct Env {
     map: Arc<Mutex<Option<FolderMap>>>,
     notice: Arc<Notify>,
     on_submit: Arc<Mutex<Option<SubmitHook>>>,
+    on_fetch: Arc<Mutex<Option<SubmitHook>>>,
     extra: Vec<RemoteFolder>,
 }
 
@@ -229,6 +239,7 @@ impl Env {
             map: Arc::new(Mutex::new(None)),
             notice: Arc::new(Notify::new()),
             on_submit: Arc::new(Mutex::new(None)),
+            on_fetch: Arc::new(Mutex::new(None)),
             extra: Vec::new(),
         }
     }
@@ -251,6 +262,7 @@ impl Env {
             map: self.map.clone(),
             notice: self.notice.clone(),
             on_submit: self.on_submit.clone(),
+            on_fetch: self.on_fetch.clone(),
         }
     }
     fn folder(&self, p: &str) -> FolderId {
@@ -1288,4 +1300,64 @@ async fn a_dead_lettered_action_job_never_leaves_its_operation_pending() {
         op_state(&db, crashed).await.1.as_deref(),
         Some("rate_limited")
     );
+}
+
+#[tokio::test]
+async fn a_scheduled_send_is_not_submitted_after_the_lease_is_lost_during_its_draft_check() {
+    // P8 review r2: the lease is renewed before the due scheduled send, then the provider draft check stalls until
+    // the lease expires and worker B takes the account. A must not move the send to `submitting` nor submit it.
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new();
+    let w = synced(&pool, &env, &now, 0).await;
+    let store = PgSendStore::new(pool.clone());
+    let adapter = env.adapter();
+    let engine = SendEngine::new(&adapter, &store, config().send);
+    let member: MembershipId = MEMBER_A.parse().unwrap();
+    let draft = DraftId::from_uuid(uuid(0xd301));
+    engine
+        .create_draft(
+            &account(),
+            draft,
+            member,
+            &DraftMessage::new(format!("Subject: later\r\n\r\n{CANARY}\r\n").into_bytes()),
+        )
+        .await
+        .unwrap();
+    let req = SendRequest {
+        operation: OperationId::from_uuid(uuid(0xd401)),
+        draft,
+        draft_revision: 1,
+        idempotency_key: "later".to_owned(),
+        digest: [9; 32],
+        requested_by: member,
+    };
+    let at = T0 + 60_000;
+    let scheduled = engine
+        .schedule_send(&account(), &req, Timestamp(at), Timestamp(T0))
+        .await
+        .unwrap();
+    now.store(at, Ordering::SeqCst);
+    let (pool_b, now_b) = (pool.clone(), now.clone());
+    *env.on_fetch.lock().unwrap() = Some(Box::new(move || {
+        Box::pin(async move {
+            now_b.store(T0 + 700_000, Ordering::SeqCst);
+            claim(&pool_b, "worker-b", T0 + 700_000).await;
+        })
+    }));
+    assert_eq!(w.run_sends().await.unwrap_err(), WorkerError::LeaseLost);
+    assert_eq!(
+        env.fake.sent_count(&account()),
+        0,
+        "no submission after the takeover"
+    );
+    let s = store
+        .send(&account(), scheduled.operation)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(s.state, SendState::Scheduled);
 }

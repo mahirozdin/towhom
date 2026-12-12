@@ -17,7 +17,7 @@ use connection_manager::lease::{AccountLease, LeaseManager};
 use domain::id::MailboxAccountId;
 use provider_core::AccountRef;
 use provider_sync::BodySink;
-use provider_sync::pg::PgSendStore;
+use provider_sync::pg::{PgSendStore, SyncLease};
 use sqlx::postgres::PgPool;
 use tokio::sync::watch;
 
@@ -202,7 +202,16 @@ impl<C: Connector, B: BodySink + Send + Sync + 'static> Worker<C, B> {
         let adapter = match self.connector.connect(&account).await {
             Ok(a) => a,
             Err(ConnectError::Revoked) => {
-                let sends = PgSendStore::new(self.pool.clone());
+                let clock = self.clock.clone();
+                let sends = PgSendStore::new(self.pool.clone()).fenced(
+                    SyncLease {
+                        organization: lease.organization,
+                        account: lease.account,
+                        owner: owner.clone(),
+                        epoch: lease.epoch,
+                    },
+                    move || clock(),
+                );
                 let r = revoke(
                     &self.pool,
                     &owner,

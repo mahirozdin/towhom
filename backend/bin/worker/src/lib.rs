@@ -91,6 +91,7 @@ impl From<provider_sync::send::SendError> for WorkerError {
     fn from(e: provider_sync::send::SendError) -> Self {
         match e {
             provider_sync::send::SendError::Provider(p) => Self::Provider(p.kind()),
+            provider_sync::send::SendError::Fenced => Self::LeaseLost,
             _ => Self::Database,
         }
     }

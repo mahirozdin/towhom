@@ -408,6 +408,8 @@ fn send_error(e: SendError) -> ServiceError {
         SendError::WaitingForSync => ServiceError::WaitingForSync,
         SendError::Provider(_) => ServiceError::Unavailable,
         SendError::Unavailable => ServiceError::Internal("send_store"),
+        // The service's store has no lease fence; a fenced store is the worker's.
+        SendError::Fenced => ServiceError::Internal("send_store"),
     }
 }
 

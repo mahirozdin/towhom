@@ -205,8 +205,18 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
         .with_clock(move || c());
         let queue = JobQueue::new(pool.clone(), owner, Backoff::default())
             .map_err(|_| WorkerError::Invalid)?;
+        let c = clock.clone();
+        let sends = PgSendStore::new(pool.clone()).fenced(
+            SyncLease {
+                organization: lease.organization,
+                account: lease.account,
+                owner: owner.to_owned(),
+                epoch: lease.epoch,
+            },
+            move || c(),
+        );
         Ok(Self {
-            sends: PgSendStore::new(pool.clone()),
+            sends,
             pool,
             owner: owner.to_owned(),
             lease,
