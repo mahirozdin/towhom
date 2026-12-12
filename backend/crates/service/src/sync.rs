@@ -220,16 +220,30 @@ impl PageToken {
     }
 }
 
-/// `YYYY-MM-DDTHH:MM:SS[.f{1,6}]Z` naming a real instant (year 0001–9999, calendar day checked, no leap second):
-/// the form the snapshot emits, and nothing Postgres would refuse as `timestamptz` (P5.17).
+/// `YYYY-MM-DDTHH:MM:SS[.f{1,6}]Z` naming a real instant (calendar day checked, no leap second): the form the
+/// snapshot emits, and nothing Postgres would refuse as `timestamptz` (P5.17). The year is 0001–9999 in four digits
+/// or, as `to_char(…, 'YYYY')` prints a later year, 10000 up to Postgres' largest year 294276 in five or six digits
+/// without a leading zero (P5.18).
 fn is_utc_timestamp(s: &str) -> bool {
-    let b = s.as_bytes();
-    let num = |r: std::ops::Range<usize>| -> Option<u32> {
-        let d = b.get(r)?;
+    /// Postgres' largest `timestamptz` year (its last instant is `294276-12-31T23:59:59.999999Z`).
+    const MAX_YEAR: u32 = 294_276;
+    let digits = |d: &[u8]| -> Option<u32> {
         d.iter()
             .all(u8::is_ascii_digit)
             .then(|| d.iter().fold(0, |n, c| n * 10 + u32::from(c - b'0')))
     };
+    let full = s.as_bytes();
+    // The year is everything before the first `-`.
+    let Some(y) = full.iter().position(|&c| c == b'-') else {
+        return false;
+    };
+    if !(4..=6).contains(&y) || (y > 4 && full[0] == b'0') {
+        return false;
+    }
+    let year = digits(&full[..y]);
+    // From here the layout is the four-digit one shifted by the extra year digits.
+    let b = &full[y - 4..];
+    let num = |r: std::ops::Range<usize>| b.get(r).and_then(digits);
     let shape = b.len() >= 20
         && b[4] == b'-'
         && b[7] == b'-'
@@ -244,7 +258,7 @@ fn is_utc_timestamp(s: &str) -> bool {
         _ => false,
     };
     let (Some(year), Some(month), Some(day), Some(hour), Some(minute), Some(second)) = (
-        num(0..4),
+        year,
         num(5..7),
         num(8..10),
         num(11..13),
@@ -263,7 +277,7 @@ fn is_utc_timestamp(s: &str) -> bool {
     };
     shape
         && tail
-        && year >= 1
+        && (1..=MAX_YEAR).contains(&year)
         && (1..=days).contains(&day)
         && hour < 24
         && minute < 60
@@ -530,6 +544,11 @@ mod tests {
             "2026-12-09T08:00:00Z",
             "2024-02-29T23:59:59.999999Z",
             "0001-01-01T00:00:00.0Z",
+            // P5.18: Postgres `to_char(…, 'YYYY')` prints a year past 9999 with more digits; up to its largest instant.
+            "10000-01-01T00:00:00.000000Z",
+            "99999-12-31T23:59:59.999999Z",
+            "294276-12-31T23:59:59.999999Z",
+            "200000-02-29T00:00:00Z",
         ] {
             let t = PageToken::decode(&token(good)).unwrap_or_else(|_| panic!("{good}"));
             assert_eq!(t.received_at, good);
@@ -552,7 +571,15 @@ mod tests {
             "2026-12-09T08:00:00.0000000Z",
             "2026-12-09T08:00:00.000000ZZ",
             "2026-12-9T08:00:00Z",
-            "20261-12-09T08:00:00Z",
+            "294277-01-01T00:00:00Z",
+            "999999-12-31T23:59:59Z",
+            "1000000-01-01T00:00:00Z",
+            "010000-01-01T00:00:00Z",
+            "02026-12-09T08:00:00Z",
+            "10001-02-29T00:00:00Z",
+            "10000-1-01T00:00:00Z",
+            "-2026-12-09T08:00:00Z",
+            "+10000-01-01T00:00:00Z",
             "2026-12-09T8:00:00Z",
             "2026-12-09T08:00Z",
             "2026-12-09",

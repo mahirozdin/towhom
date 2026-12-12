@@ -311,3 +311,5 @@ Done (P8.16): [`service::drafts`](../../backend/crates/service/src/drafts.rs) ov
 ## P5.17 snapshot page token
 
 Done (P5.17): `PageToken::decode` (`backend/crates/service/src/sync.rs`) accepts `received_at` only as `YYYY-MM-DDTHH:MM:SS[.f{1,6}]Z` naming a real instant (year 0001–9999, calendar day checked, hour < 24, no leap second), the form the snapshot emits. Anything else — e.g. `s1|<valid_cursor>|2026-99-99T00:00:00Z|<valid_uuid>` — is 400 `bad_request` (`malformed page_token`) before the database is touched, instead of a failed `$2::timestamptz` bind answered as 500 `internal`. Tests: `sync::tests::page_token_received_at_is_a_real_timestamp` and the forged-token case in `backend/crates/service/tests/service.rs`.
+
+Done (P5.18): the year is 0001–9999 in four digits or, as Postgres `to_char(…, 'YYYY')` prints a later year, 10000–294276 (the largest `timestamptz` year) in five or six digits without a leading zero, so a token for a message received after 9999 is a position, not a 400. Tests: the same unit test and the far-year tokens in `tests/service.rs`.
