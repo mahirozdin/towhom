@@ -84,6 +84,14 @@ Without a database, `--fake-provider` starts the health-only development stub us
 | `TOWHOM_DB_MAX_CONNECTIONS` | Request pool size, 1–1000 (default 16); the change-feed listener uses one more, dedicated connection (plan `max_connections` + 1 per process) |
 | `TOWHOM_QUOTA_ORGANIZATION`, `TOWHOM_QUOTA_USER`, `TOWHOM_QUOTA_AGENT`, `TOWHOM_QUOTA_MAILBOX` | `<requests>/<seconds>` per subject; unset = unlimited (plan limits are an open item) |
 | `TOWHOM_INSTANCE_NAME` | Instance name in `GET /v1/capabilities` (default `ToWhom`) |
+| `TOWHOM_OIDC_ISSUER` | Identity provider of product sign-in (`/v1/auth/*`). Unset → sign-in answers `503` and every other `TOWHOM_OIDC_*` / `TOWHOM_SIGNIN_*` variable must be unset too |
+| `TOWHOM_OIDC_CLIENT_ID`, `TOWHOM_OIDC_CLIENT_SECRET_FILE` | The backend's client at the provider; the secret file is optional (without it a public client relying on PKCE) |
+| `TOWHOM_OIDC_AUTHORIZATION_ENDPOINT`, `TOWHOM_OIDC_TOKEN_ENDPOINT`, `TOWHOM_OIDC_JWKS_URI` | The provider's discovery values; token endpoint and JWKS must be HTTPS (certificate verified against the Mozilla roots) |
+| `TOWHOM_OIDC_REDIRECT_URI` | The backend's exact registered callback, `https://<api>/v1/auth/callback` |
+| `TOWHOM_OIDC_ISS_PARAMETER_SUPPORTED` | `true` when the provider sends RFC 9207 `iss` (default `false`) |
+| `TOWHOM_SIGNIN_REDIRECT_URIS` | Exact redirect URIs of the ToWhom clients, space or comma separated: web `https://<app>/auth/callback`, shells `towhom://auth/callback`, desktop loopback `http://127.0.0.1/<path>` (any port) |
+| `TOWHOM_SIGNIN_DATA_REGION` | Data region of a first sign-in's personal organization (required with sign-in) |
+| `TOWHOM_SIGNIN_LOCALE`, `TOWHOM_SIGNIN_ORGANIZATION_NAME` | A first sign-in's locale (default `en`) and personal organization name (default `Personal`) |
 
 TLS to PostgreSQL follows the URL's `sslmode` (e.g. `?sslmode=verify-full`; rustls with the Mozilla roots, `sslrootcert=<path>` for a private CA).
 An empty value counts as unset. A configuration error exits 2, an unreachable database 1; messages name the

@@ -18,6 +18,8 @@ path = "src/main.rs"
 
 [dependencies]
 # Composition root (P5.16): wires the layers; holds no request handler of its own.
+# Product sign-in configuration types (P6 review r1: the root enables sign-in from the environment).
+auth = { path = "../../crates/auth" }
 events = { path = "../../crates/events" }
 server-api = { path = "../../crates/server-api" }
 service = { path = "../../crates/service" }

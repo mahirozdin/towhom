@@ -17,6 +17,14 @@
 //! | `TOWHOM_DB_MAX_CONNECTIONS` | request pool size (default [`DEFAULT_MAX_CONNECTIONS`]); the live listener has one more, dedicated connection |
 //! | `TOWHOM_QUOTA_ORGANIZATION`, `_USER`, `_AGENT`, `_MAILBOX` | `<requests>/<seconds>` per subject; unset = unlimited (plan limits are an open item) |
 //! | `TOWHOM_INSTANCE_NAME` | name shown by `GET /v1/capabilities` (default `ToWhom`) |
+//! | `TOWHOM_OIDC_ISSUER` | the identity provider product sign-in uses (P6.11); unset → sign-in answers `503` and every other `TOWHOM_OIDC_*` / `TOWHOM_SIGNIN_*` variable must be unset too |
+//! | `TOWHOM_OIDC_CLIENT_ID`, `TOWHOM_OIDC_CLIENT_SECRET_FILE` | the backend's client at the provider; the secret file is optional (without it a public client relying on PKCE) |
+//! | `TOWHOM_OIDC_AUTHORIZATION_ENDPOINT`, `TOWHOM_OIDC_TOKEN_ENDPOINT`, `TOWHOM_OIDC_JWKS_URI` | the provider's discovery values (HTTPS) |
+//! | `TOWHOM_OIDC_REDIRECT_URI` | the backend's exact registered callback, `https://<api>/v1/auth/callback` |
+//! | `TOWHOM_OIDC_ISS_PARAMETER_SUPPORTED` | `true` when the provider sends RFC 9207 `iss` (default `false`) |
+//! | `TOWHOM_SIGNIN_REDIRECT_URIS` | the exact redirect URIs of ToWhom's own clients, separated by spaces or commas (web `https://<app>/auth/callback`, shells `towhom://auth/callback`, desktop loopback `http://127.0.0.1/<path>`) |
+//! | `TOWHOM_SIGNIN_DATA_REGION` | data region of a first sign-in's personal organization (required with sign-in) |
+//! | `TOWHOM_SIGNIN_LOCALE`, `TOWHOM_SIGNIN_ORGANIZATION_NAME` | a first sign-in's locale (default `en`) and personal organization name (default `Personal`) |
 //!
 //! TLS to PostgreSQL follows the URL's `sslmode` (rustls, Mozilla roots; `sslrootcert` names a private CA).
 //! An empty variable counts as unset. Nothing secret is ever printed: errors name the variable, never its value, the URL or a database message
@@ -26,7 +34,12 @@ use std::future::Future;
 use std::time::{Duration, Instant};
 
 use events::cursor::{CursorKey, CursorKeyring};
+use std::sync::Arc;
+
+use auth::oidc::OidcProvider;
+use auth::session::{NewAccountDefaults, RedirectUris, SessionPolicy};
 use server_api::http::{InstanceConfig, router};
+use service::signin::{ClientSecret, HttpsIdentityProvider, SignInConfig};
 use service::{Limit, QuotaConfig, Service, ServiceConfig};
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{AssertSqlSafe, Executor};
@@ -54,6 +67,130 @@ pub struct RootConfig {
     pub quota: QuotaConfig,
     /// `GET /v1/capabilities` instance name.
     pub instance_name: String,
+    /// Product sign-in (P6.11); `None` = not configured (the sign-in endpoints answer `503`).
+    pub sign_in: Option<SignInSettings>,
+}
+
+/// Product sign-in as configured: the login and its identity-provider transport. `Debug` never shows the client
+/// secret.
+#[derive(Clone, Debug)]
+pub struct SignInSettings {
+    /// Provider, client redirect URIs, lifetimes and first-sign-in defaults.
+    pub config: SignInConfig,
+    /// The provider's token endpoint and JWKS over verified HTTPS.
+    pub transport: HttpsIdentityProvider,
+}
+
+/// Every sign-in variable; with `TOWHOM_OIDC_ISSUER` unset all of them must be unset.
+const SIGN_IN_VARS: &[&str] = &[
+    "TOWHOM_OIDC_ISSUER",
+    "TOWHOM_OIDC_CLIENT_ID",
+    "TOWHOM_OIDC_CLIENT_SECRET_FILE",
+    "TOWHOM_OIDC_AUTHORIZATION_ENDPOINT",
+    "TOWHOM_OIDC_TOKEN_ENDPOINT",
+    "TOWHOM_OIDC_JWKS_URI",
+    "TOWHOM_OIDC_REDIRECT_URI",
+    "TOWHOM_OIDC_ISS_PARAMETER_SUPPORTED",
+    "TOWHOM_SIGNIN_REDIRECT_URIS",
+    "TOWHOM_SIGNIN_DATA_REGION",
+    "TOWHOM_SIGNIN_LOCALE",
+    "TOWHOM_SIGNIN_ORGANIZATION_NAME",
+];
+
+/// Reads the product sign-in configuration through `var` (empty values already filtered out).
+pub fn parse_sign_in(
+    var: impl Fn(&str) -> Option<String>,
+) -> Result<Option<SignInSettings>, String> {
+    let Some(issuer) = var("TOWHOM_OIDC_ISSUER") else {
+        if let Some(set) = SIGN_IN_VARS.iter().find(|v| var(v).is_some()) {
+            return Err(format!(
+                "{set} is set but TOWHOM_OIDC_ISSUER is not: set the whole sign-in configuration or none of it"
+            ));
+        }
+        return Ok(None);
+    };
+    let required = |name: &str| {
+        var(name)
+            .map(|v| v.trim().to_owned())
+            .ok_or_else(|| format!("{name} is required when TOWHOM_OIDC_ISSUER is set"))
+    };
+    let client_id = required("TOWHOM_OIDC_CLIENT_ID")?;
+    let authorization_endpoint = required("TOWHOM_OIDC_AUTHORIZATION_ENDPOINT")?;
+    let token_endpoint = required("TOWHOM_OIDC_TOKEN_ENDPOINT")?;
+    let jwks_uri = required("TOWHOM_OIDC_JWKS_URI")?;
+    let callback = required("TOWHOM_OIDC_REDIRECT_URI")?;
+    let iss_supported = match var("TOWHOM_OIDC_ISS_PARAMETER_SUPPORTED")
+        .map(|v| v.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        None | Some("false") => false,
+        Some("true") => true,
+        Some(_) => {
+            return Err("TOWHOM_OIDC_ISS_PARAMETER_SUPPORTED must be true or false".to_owned());
+        }
+    };
+    let client_secret = match var("TOWHOM_OIDC_CLIENT_SECRET_FILE") {
+        None => None,
+        Some(path) => {
+            let secret = ClientSecret::new(read_secret(&path, "TOWHOM_OIDC_CLIENT_SECRET_FILE")?);
+            let trimmed = ClientSecret::new(secret.trim().to_owned());
+            if trimmed.is_empty() {
+                return Err("TOWHOM_OIDC_CLIENT_SECRET_FILE: the file is empty".to_owned());
+            }
+            Some(trimmed)
+        }
+    };
+    let provider = OidcProvider::new(
+        issuer.trim(),
+        &client_id,
+        &authorization_endpoint,
+        &callback,
+        iss_supported,
+    )
+    .map_err(|e| format!("TOWHOM_OIDC_*: {e}"))?;
+    let transport =
+        HttpsIdentityProvider::new(&token_endpoint, &jwks_uri, &client_id, client_secret)
+            .map_err(|e| format!("TOWHOM_OIDC_TOKEN_ENDPOINT / TOWHOM_OIDC_JWKS_URI: {e}"))?;
+    let redirect_uris: Vec<String> = required("TOWHOM_SIGNIN_REDIRECT_URIS")?
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .filter(|u| !u.is_empty())
+        .map(str::to_owned)
+        .collect();
+    if redirect_uris.is_empty() {
+        return Err("TOWHOM_SIGNIN_REDIRECT_URIS holds no redirect URI".to_owned());
+    }
+    if redirect_uris
+        .iter()
+        .any(|u| u.len() > 2048 || u.contains('#') || !u.contains(':'))
+    {
+        return Err(
+            "TOWHOM_SIGNIN_REDIRECT_URIS: every entry must be an absolute URI without a fragment"
+                .to_owned(),
+        );
+    }
+    let data_region = required("TOWHOM_SIGNIN_DATA_REGION")?;
+    if data_region.len() > 64 {
+        return Err("TOWHOM_SIGNIN_DATA_REGION must be 1-64 characters".to_owned());
+    }
+    let locale = var("TOWHOM_SIGNIN_LOCALE")
+        .map(|v| v.trim().to_owned())
+        .unwrap_or_else(|| "en".to_owned());
+    let organization_name = var("TOWHOM_SIGNIN_ORGANIZATION_NAME")
+        .map(|v| v.trim().to_owned())
+        .unwrap_or_else(|| "Personal".to_owned());
+    Ok(Some(SignInSettings {
+        config: SignInConfig {
+            provider,
+            client_redirect_uris: RedirectUris(redirect_uris),
+            policy: SessionPolicy::default(),
+            defaults: NewAccountDefaults {
+                locale,
+                organization_name,
+                data_region,
+            },
+        },
+        transport,
+    }))
 }
 
 impl std::fmt::Debug for RootConfig {
@@ -64,6 +201,7 @@ impl std::fmt::Debug for RootConfig {
             .field("cursor_key_ids", &self.key_ids())
             .field("quota", &self.quota)
             .field("instance_name", &self.instance_name)
+            .field("sign_in", &self.sign_in)
             .finish()
     }
 }
@@ -109,12 +247,14 @@ impl RootConfig {
             .map(|n| n.trim().to_owned())
             .filter(|n| !n.is_empty())
             .unwrap_or_else(|| InstanceConfig::default().name);
+        let sign_in = parse_sign_in(var)?;
         Ok(Some(RootConfig {
             database_url,
             max_connections,
             keys,
             quota,
             instance_name,
+            sign_in,
         }))
     }
 
@@ -249,13 +389,16 @@ pub async fn run(
     // handlers never wait for it (with `TOWHOM_DB_MAX_CONNECTIONS=1` it would otherwise take the only connection).
     let listen_pool = pool_options(1).connect_lazy_with(options);
 
-    let service = Service::new(
+    let mut service = Service::new(
         pool.clone(),
         config.keyring(),
         ServiceConfig {
             quota: config.quota,
         },
     );
+    if let Some(sign_in) = config.sign_in.clone() {
+        service = service.with_sign_in(sign_in.config, Arc::new(sign_in.transport));
+    }
     let instance = InstanceConfig {
         name: config.instance_name.clone(),
         provider_mode: provider.name().to_owned(),

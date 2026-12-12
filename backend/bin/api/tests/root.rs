@@ -20,7 +20,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use api::root::{RootConfig, parse_cursor_keys, parse_limit};
+use api::root::{RootConfig, parse_cursor_keys, parse_limit, parse_sign_in};
 use events::cursor::{CursorKey, CursorKeyring};
 use futures_util::{SinkExt, StreamExt};
 use service::harness::*;
@@ -64,6 +64,18 @@ fn api_command(envs: &[(&str, String)]) -> Command {
         "TOWHOM_QUOTA_AGENT",
         "TOWHOM_QUOTA_MAILBOX",
         "TOWHOM_INSTANCE_NAME",
+        "TOWHOM_OIDC_ISSUER",
+        "TOWHOM_OIDC_CLIENT_ID",
+        "TOWHOM_OIDC_CLIENT_SECRET_FILE",
+        "TOWHOM_OIDC_AUTHORIZATION_ENDPOINT",
+        "TOWHOM_OIDC_TOKEN_ENDPOINT",
+        "TOWHOM_OIDC_JWKS_URI",
+        "TOWHOM_OIDC_REDIRECT_URI",
+        "TOWHOM_OIDC_ISS_PARAMETER_SUPPORTED",
+        "TOWHOM_SIGNIN_REDIRECT_URIS",
+        "TOWHOM_SIGNIN_DATA_REGION",
+        "TOWHOM_SIGNIN_LOCALE",
+        "TOWHOM_SIGNIN_ORGANIZATION_NAME",
     ] {
         c.env_remove(k);
     }
@@ -396,6 +408,115 @@ async fn a_one_connection_pool_still_serves_requests_while_the_live_listener_run
     );
 }
 
+/// The sign-in configuration of the process tests: an identity provider at `idp.towhom.test` (never contacted by
+/// `authorize`, which only builds the provider's URL) and the web client's redirect URI.
+fn sign_in_env(secret_file: &std::path::Path) -> Vec<(&'static str, String)> {
+    vec![
+        ("TOWHOM_OIDC_ISSUER", "https://idp.towhom.test".to_owned()),
+        ("TOWHOM_OIDC_CLIENT_ID", "towhom-backend".to_owned()),
+        (
+            "TOWHOM_OIDC_CLIENT_SECRET_FILE",
+            secret_file.display().to_string(),
+        ),
+        (
+            "TOWHOM_OIDC_AUTHORIZATION_ENDPOINT",
+            "https://idp.towhom.test/authorize".to_owned(),
+        ),
+        (
+            "TOWHOM_OIDC_TOKEN_ENDPOINT",
+            "https://idp.towhom.test/token".to_owned(),
+        ),
+        (
+            "TOWHOM_OIDC_JWKS_URI",
+            "https://idp.towhom.test/jwks".to_owned(),
+        ),
+        (
+            "TOWHOM_OIDC_REDIRECT_URI",
+            "https://api.towhom.test/v1/auth/callback".to_owned(),
+        ),
+        ("TOWHOM_OIDC_ISS_PARAMETER_SUPPORTED", "true".to_owned()),
+        (
+            "TOWHOM_SIGNIN_REDIRECT_URIS",
+            "https://app.towhom.test/auth/callback, towhom://auth/callback".to_owned(),
+        ),
+        ("TOWHOM_SIGNIN_DATA_REGION", "eu".to_owned()),
+    ]
+}
+
+const OIDC_SECRET: &str = "p6-oidc-client-secret-canary";
+
+/// P6 review r1: the shipped binary enables product sign-in from its environment. Before, `run` built the service
+/// without `with_sign_in`, so `GET /v1/auth/authorize` always answered `503 provider_unavailable`.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_process_enables_product_sign_in_from_its_environment() {
+    let f = ApiFixture::start().await.expect("fixture");
+    let (_, url) = login_role(&f, "api_signin").await;
+    let dir = temp_dir("signin");
+    let keys_file = dir.join("cursor_keys");
+    let secret_file = dir.join("oidc_secret");
+    std::fs::write(&keys_file, KEYS).expect("write keys");
+    std::fs::write(&secret_file, format!("{OIDC_SECRET}\n")).expect("write secret");
+
+    let addr = format!("127.0.0.1:{}", free_port());
+    let mut envs = vec![
+        ("DATABASE_URL", url),
+        ("TOWHOM_CURSOR_KEYS_FILE", keys_file.display().to_string()),
+    ];
+    envs.extend(sign_in_env(&secret_file));
+    let mut child = api_command(&envs)
+        .args(["--fake-provider", "--listen", &addr])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn towhom-api");
+    wait_health(&addr, &mut child);
+
+    let challenge = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
+    let path = format!(
+        "/v1/auth/authorize?response_type=code&redirect_uri=https%3A%2F%2Fapp.towhom.test%2Fauth%2Fcallback\
+         &code_challenge={challenge}&code_challenge_method=S256&state=client-state-1&device_id=dev-1&platform=web"
+    );
+    let r = http(&addr, "GET", &path, &[]).expect("authorize");
+    let bad = http(
+        &addr,
+        "GET",
+        &path.replace("app.towhom.test", "evil.test"),
+        &[],
+    )
+    .expect("authorize");
+    let _ = child.kill();
+    let _ = child.wait();
+    let mut stderr = String::new();
+    child
+        .stderr
+        .take()
+        .expect("stderr")
+        .read_to_string(&mut stderr)
+        .expect("stderr");
+    let _ = std::fs::remove_dir_all(&dir);
+
+    assert_eq!(r.status, 302, "sign-in is enabled: {:?}", r.body);
+    assert!(
+        r.head
+            .contains("\r\nlocation: https://idp.towhom.test/authorize?"),
+        "{}",
+        r.head
+    );
+    assert!(r.head.contains("client_id=towhom-backend"), "{}", r.head);
+    assert!(
+        r.head
+            .contains("redirect_uri=https%3a%2f%2fapi.towhom.test%2fv1%2fauth%2fcallback"),
+        "{}",
+        r.head
+    );
+    assert_eq!(
+        (bad.status, bad.body["error"]["code"].as_str()),
+        (400, Some("bad_request")),
+        "an unregistered client redirect URI is refused"
+    );
+    assert!(!stderr.contains(OIDC_SECRET), "{stderr}");
+}
+
 /// P5 review r1: the API speaks TLS to PostgreSQL. With `sslmode=require`, after the server accepts the
 /// `SSLRequest` ('S'), the next bytes the API sends are a TLS handshake record (0x16), not an abort because SQLx was
 /// built without a TLS backend. A fake server stands in for PostgreSQL; no database is needed.
@@ -572,6 +693,63 @@ fn configuration_parsing() {
     // A key error never echoes the key material.
     let err = parse_cursor_keys(&format!("1:{}zz\n", hex_key(0xab))).unwrap_err();
     assert!(!err.contains("abab"), "{err}");
+
+    // Product sign-in (P6 review r1): unset → none; set → the whole configuration; partial → an error that names
+    // the variable, never a value.
+    let dir = temp_dir("signin-parse");
+    let secret_file = dir.join("oidc_secret");
+    std::fs::write(&secret_file, format!(" {OIDC_SECRET} \n")).expect("write secret");
+    let full: Vec<(&str, String)> = sign_in_env(&secret_file);
+    let from = |pairs: Vec<(&'static str, String)>| {
+        move |k: &str| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.clone())
+    };
+    assert!(parse_sign_in(from(vec![])).expect("ok").is_none());
+    let settings = parse_sign_in(from(full.clone()))
+        .expect("ok")
+        .expect("configured");
+    assert_eq!(
+        settings.config.client_redirect_uris.0,
+        vec![
+            "https://app.towhom.test/auth/callback".to_owned(),
+            "towhom://auth/callback".to_owned()
+        ]
+    );
+    assert_eq!(settings.config.defaults.data_region, "eu");
+    assert_eq!(settings.config.defaults.locale, "en");
+    assert!(!format!("{settings:?}").contains(OIDC_SECRET));
+    let err = parse_sign_in(from(vec![(
+        "TOWHOM_OIDC_CLIENT_ID",
+        "towhom-backend".to_owned(),
+    )]))
+    .unwrap_err();
+    assert!(err.contains("TOWHOM_OIDC_ISSUER"), "{err}");
+    for drop in [
+        "TOWHOM_OIDC_CLIENT_ID",
+        "TOWHOM_OIDC_AUTHORIZATION_ENDPOINT",
+        "TOWHOM_OIDC_TOKEN_ENDPOINT",
+        "TOWHOM_OIDC_JWKS_URI",
+        "TOWHOM_OIDC_REDIRECT_URI",
+        "TOWHOM_SIGNIN_REDIRECT_URIS",
+        "TOWHOM_SIGNIN_DATA_REGION",
+    ] {
+        let partial: Vec<_> = full.iter().filter(|(k, _)| *k != drop).cloned().collect();
+        let err = parse_sign_in(from(partial)).unwrap_err();
+        assert!(err.contains(drop), "{drop}: {err}");
+    }
+    for (k, v) in [
+        ("TOWHOM_OIDC_TOKEN_ENDPOINT", "http://idp.towhom.test/token"),
+        ("TOWHOM_OIDC_ISS_PARAMETER_SUPPORTED", "yes"),
+        (
+            "TOWHOM_SIGNIN_REDIRECT_URIS",
+            "https://app.towhom.test/cb#frag",
+        ),
+    ] {
+        let mut bad = full.clone();
+        bad.retain(|(n, _)| *n != k);
+        bad.push((k, v.to_owned()));
+        assert!(parse_sign_in(from(bad)).is_err(), "{k}={v}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 
     let l = parse_limit("600/60", "Q").expect("limit");
     assert_eq!((l.requests, l.window_ms), (600, 60_000));

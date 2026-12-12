@@ -34,6 +34,7 @@ checksum = "57b212daf2e827b1ccdd778b7eb48ba433e58cb0e4f27b43cd6b7a608425a014"
 name = "api"
 version = "0.0.0"
 dependencies = [
+ "auth",
  "events",
  "futures-util",
  "serde_json",
