@@ -655,7 +655,10 @@ impl Service {
             "SELECT (SELECT count(*) FROM jobs
                       WHERE mailbox_account_id = $1::uuid AND status IN ('ready', 'running', 'retry'))
                   + (SELECT count(*) FROM scheduled_actions
-                      WHERE mailbox_account_id = $1::uuid AND state IN ('scheduled', 'executing'))",
+                      WHERE mailbox_account_id = $1::uuid AND state IN ('scheduled', 'executing'))
+                  + (SELECT count(*) FROM operation_dedupe
+                      WHERE mailbox_account_id = $1::uuid AND action = 'send'
+                        AND scheduled_for IS NOT NULL AND send_state = 'scheduled')",
         )
         .bind(&a)
         .fetch_one(&mut *tx)
