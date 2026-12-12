@@ -237,6 +237,9 @@ if [ "$mode" = batch ]; then
   [ "$total" -gt "$budget" ] &&
     echo "OVER BUDGET verify:batch ${total}s > ${budget}s — parallelize, and record a chore(test) TODO task"
 fi
+# Keep backend/target under its size limit (TOWHOM_TARGET_MAX_GB, default 20): prints a line only when it acts
+# or when cargo holds the target; never changes the result.
+[ -f infra/scripts/prune_target.py ] && { python3 infra/scripts/prune_target.py || true; }
 if [ "$fail" -ne 0 ]; then
   echo "logs: $logdir"
 else

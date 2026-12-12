@@ -225,6 +225,21 @@ def write(d, rel, text='x\n'):
     open(os.path.join(d, rel), 'w').write(text)
 
 
+def test_target_pruner_runs_after_every_mode():
+    with tempfile.TemporaryDirectory() as d:
+        bindir = make_repo(d)
+        open(os.path.join(d, 'infra', 'scripts', 'prune_target.py'), 'w').write("print('PRUNE stub')\n")
+        r = run(d, bindir)
+        assert r.stdout.rstrip().endswith('PRUNE stub') and r.returncode == 0, r.stdout
+        r = subprocess.run(['bash', os.path.join(d, 'infra', 'scripts', 'verify.sh'), 'task', 'README.md'],
+                           capture_output=True, text=True, cwd=d, timeout=120,
+                           env={'PATH': bindir, 'HOME': d, 'TMPDIR': d, 'STUB_LOG': os.path.join(d, 'calls.log')})
+        assert 'PRUNE stub' in r.stdout, r.stdout
+        # a failing pruner never changes the verdict
+        open(os.path.join(d, 'infra', 'scripts', 'prune_target.py'), 'w').write('raise SystemExit(3)\n')
+        assert run(d, bindir).returncode == 0
+
+
 def test_since_runs_only_the_touched_scope():
     # Owner decision 2026-12-06: the phase K2 runs only what changed since the phase base (--since <sha>).
     with tempfile.TemporaryDirectory() as d:

@@ -12,7 +12,8 @@ Commands:
   env                   print `export PATH=…` lines that put the pinned toolchains first:
                         <repo>/.tools/bin (Corepack pnpm shim), the Node bin dir whose `node` matches
                         the pin ($TOWHOM_NODE_BIN, then the current PATH, then known user-level
-                        install dirs), $CARGO_HOME/bin. Use: eval "$(python3 infra/scripts/toolchain.py env)"
+                        install dirs), $CARGO_HOME/bin; plus CARGO_INCREMENTAL=0 (no incremental caches on
+                        disk). Use: eval "$(python3 infra/scripts/toolchain.py env)"
   check [--fresh]       compare `node`, `pnpm`, `rustc` on PATH with the pins (exit 1 on any mismatch);
                         --fresh runs the check in a clean login shell (env -i) that only evals `env`
   install               idempotent: rustup (user-level, --no-modify-path) + the pinned Rust toolchain if
@@ -123,6 +124,7 @@ def cmd_env(args):
     rest = [p for p in os.environ.get('PATH', '').split(os.pathsep) if p and p not in front]
     print('export PATH=' + shlex.quote(os.pathsep.join(front + rest)))
     print('export COREPACK_ENABLE_DOWNLOAD_PROMPT=0')
+    print('export CARGO_INCREMENTAL=0')
     return 0
 
 

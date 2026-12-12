@@ -41,6 +41,11 @@ or a missing step script is a `FAIL`, never a skip.
   lockfiles → the whole client and the supply-chain gates. A path without a known owner, a toolchain pin or a
   git error makes it the full batch (`SCOPE full — …`); steps left out print `SKIP <step> — untouched since`.
   The full batch (no `--since`) stays the nightly and pre-release run. Proof: `test_affected.py`, `test_verify.py`.
+- **Target size** (2026-12-12, 70 GB target incident): dev/test builds use `debug = "line-tables-only"`, no debug
+  info for dependencies and no incremental builds (`backend/Cargo.toml`, `CARGO_INCREMENTAL=0` from
+  `toolchain.py env`). Every K1/K2 ends with `infra/scripts/prune_target.py`: over `TOWHOM_TARGET_MAX_GB`
+  (default 20) it keeps the newest build unit per package and kind, drops `incremental/`, prints `PRUNE …`; a
+  target cargo is building in is skipped. Proof: `test_prune_target.py`, `test_verify.py`.
 - Temporary files: gate scripts never write fixed `/tmp` paths; they use `mktemp -d`, which follows `TMPDIR`
   (the phase workflow points it into its own worktree).
 - A budget overrun is a TODO task (`chore(test): parallel K2 …`), never silently accepted; the phase row in
