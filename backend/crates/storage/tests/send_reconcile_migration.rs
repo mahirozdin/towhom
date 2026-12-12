@@ -229,16 +229,23 @@ async fn send_sent_check_migration_sees_every_tenant_as_a_non_superuser_migratio
         .expect("owner");
     let mig = sqlx::postgres::PgPoolOptions::new()
         .max_connections(2)
-        .connect_with((*opts).clone().username(&migrator_role).password("migrator-pw"))
+        .connect_with(
+            (*opts)
+                .clone()
+                .username(&migrator_role)
+                .password("migrator-pw"),
+        )
         .await
         .expect("migration role pool");
-    let (sup, bypass): (bool, bool) = sqlx::query_as(
-        "SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user",
-    )
-    .fetch_one(&mig)
-    .await
-    .expect("role flags");
-    assert!(!sup && !bypass, "the test must run as a role RLS applies to");
+    let (sup, bypass): (bool, bool) =
+        sqlx::query_as("SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user")
+            .fetch_one(&mig)
+            .await
+            .expect("role flags");
+    assert!(
+        !sup && !bypass,
+        "the test must run as a role RLS applies to"
+    );
 
     // The 5d14b88 chain, applied by that role, with one send carrying the r2 record (as the r2 worker wrote it).
     chain_with_15(R2_UP, R2_DOWN)

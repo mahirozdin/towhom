@@ -1181,16 +1181,26 @@ async fn tenancy_tx(
     tx
 }
 
-/// Holds the draft row lock in its own transaction until both concurrent requests wait on it, then releases it.
-async fn release_after_waiters(db: &PgPool, draft: DraftId, waiters: i64) {
+/// Takes the draft row lock in its own transaction. Called before the concurrent requests start, so they can only
+/// queue behind it (a lock taken after them could lose the race under load and see no waiters).
+async fn lock_draft(db: &PgPool, draft: DraftId) -> sqlx::Transaction<'static, sqlx::Postgres> {
     let mut holder = db.begin().await.unwrap();
     sqlx::query("SELECT 1 FROM provider_drafts WHERE id = $1::uuid FOR UPDATE")
         .bind(draft.to_string())
         .fetch_one(&mut *holder)
         .await
         .unwrap();
+    holder
+}
+
+/// Keeps the held draft lock until `waiters` requests wait on it, then releases it.
+async fn release_after_waiters(
+    db: &PgPool,
+    holder: sqlx::Transaction<'static, sqlx::Postgres>,
+    waiters: i64,
+) {
     let mut waiting = 0;
-    for _ in 0..500 {
+    for _ in 0..3000 {
         waiting = sqlx::query_scalar(
             "SELECT count(*) FROM pg_stat_activity
               WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%FROM provider_drafts%FOR UPDATE%'",
@@ -1234,10 +1244,11 @@ async fn postgres_concurrent_send_retries_replay_through_the_draft_lock() {
         let key = format!("retry-{n}");
         let first = request(10 * n, n, 1, &key, 1);
         let retry = request(10 * n + 1, n, 1, &key, if other_digest { 2 } else { 1 });
+        let holder = lock_draft(&db, draft_id(n)).await;
         let (r1, r2, ()) = tokio::join!(
             e1.request_send(&a, &first, Timestamp(T0)),
             e2.request_send(&a, &retry, Timestamp(T0)),
-            release_after_waiters(&db, draft_id(n), 2),
+            release_after_waiters(&db, holder, 2),
         );
         let rows: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM operation_dedupe WHERE action = 'send' AND draft_id = $1::uuid",
