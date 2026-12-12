@@ -1,6 +1,6 @@
 # Privacy and compliance
 
-> Last updated: 2026-12-03 — P0.02
+> Last updated: 2026-12-12 — P10.08
 > Source: blueprint §14.4–14.5 · Owner of: provider/platform compliance stance, privacy policy content, consent, encryption claims, no-training and telemetry rules
 
 ## Provider and platform compliance
@@ -30,7 +30,8 @@
 
 - Clear privacy policy covering: provider is the source of truth, transient processing, stored metadata,
   AI vendors and regions, model-provider retention, telemetry, deletion and export.
-- Granular, versioned consent for: core sync, AI, BYOK key storage, external agents, notification previews.
+- Granular, versioned consent for: core sync, AI, BYOK key storage, external agents, notification previews
+  (purpose `notification_previews`, recorded append-only, newest wins, default off; P10.08).
 
 ### Encryption claims
 

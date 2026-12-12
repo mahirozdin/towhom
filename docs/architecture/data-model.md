@@ -1,6 +1,6 @@
 # Data model and retention
 
-> Last updated: 2026-12-12 — P9.12, P10.01
+> Last updated: 2026-12-12 — P9.12, P10.01, P10.08
 > Source: blueprint §9.1–§9.5 · Owner of: what data lives where (provider/backend/client), retention defaults, the tenancy model, the PostgreSQL logical schema and the client SQLite schema
 
 Related decisions: [ADR-0005 server-side sync, no body persistence, credential vault](../adr/0005-server-side-sync-and-credential-vault.md) ·
@@ -131,7 +131,8 @@ Migration draft. All tenant-owned tables carry `organization_id` (invariant **I-
 | teams / team_members | organization_id, name / organization_id, team_id, membership_id, role; unique (team, membership) |
 | idp_configs | organization_id, type (oidc/saml/scim/mail_oauth_client), config_enc (encrypted, client secret included), status |
 | policies | organization_id, scope (organization/team/user + team_id or membership_id), kind (ai_models/byok/agent_access/auto_send/external_sharing/retention/notification_previews), document (JSON object), revision (= policy version), enabled |
-| devices | organization_id, user_id (a member: FK to memberships), device_id, platform, push_token_enc, last_seen_at, revoked_at; unique (org, user, device_id) |
+| devices | organization_id, user_id (a member: FK to memberships), device_id, platform, push_channel (`web_push`/`apns`/`fcm`), push_token_enc (field envelope of the Web Push endpoint + keys or the APNs/FCM token, bound to the row; both or neither), last_seen_at, revoked_at; unique (org, user, device_id) |
+| push_events | organization_id, user_id (FK to memberships), mailbox_account_id, message_id, kind (`mail`), event_id (16 random bytes, unique), attempted, accepted; unique (user, message, kind): one wake-up per user and message (P10.08); IDs and counts only |
 | mailbox_accounts | id, organization_id, kind, provider_preset, protocol (imap/jmap), external_identity, email_enc, capabilities, connection_state, secret_ref, disabled_at; unique provider identity per org |
 | mailbox_grants | mailbox_account_id, grantee_type, grantee_id, scope, granted_by, expires_at, revoked_at |
 | provider_secrets | id, organization_id, ciphertext, nonce, key_version, auth_method, refresh_status; separate DB role |
@@ -167,7 +168,7 @@ Migration draft. All tenant-owned tables carry `organization_id` (invariant **I-
 | subscriptions / entitlements | organization_id or user_id, billing_source, plan, status, renewal_at, config_version |
 | credit_ledger | owner, event_id, amount_units, reservation_id, type, created_at; unique idempotency ref |
 | model_registry | model_id, provider, revision, capabilities, cost_config_version, availability |
-| consent_records / deletion_jobs | user_id, policy_version, purpose, status, at / erase workflow state |
+| consent_records / deletion_jobs | user_id, policy_version, purpose (e.g. `notification_previews`, P10.08: newest record wins, default not granted), status, at / erase workflow state |
 
 Where these tables are used: sync cursors, `change_log`, `jobs`, `operation_dedupe`, `scheduled_actions`, `snoozes` → [sync.md](sync.md); `classifications`, `priorities`, `user_overrides`, `sender_context`, `semantic_box_matches` → [decision-engine.md](decision-engine.md); `automation_*`, `approvals` → [automation.md](automation.md); `agent_grants`, `webhook_*` → [../api/mcp.md](../api/mcp.md), [../api/webhooks.md](../api/webhooks.md); `subscriptions`, `entitlements`, `credit_ledger`, `model_registry` → [ai-gateway.md](ai-gateway.md), [../product/commercial-model.md](../product/commercial-model.md).
 

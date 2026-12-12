@@ -1,6 +1,6 @@
 # End-to-end acceptance matrix
 
-> Last updated: 2026-12-10 — P11.10
+> Last updated: 2026-12-12 — P10.08
 > Source: blueprint §17.2 · Owner of: the E01…E20 end-to-end acceptance scenarios and their pass conditions
 
 Early coverage so far: E04's restart-and-reconcile part runs in `verify:smoke` on web and Electron since P6.10
@@ -22,7 +22,7 @@ Passing E01–E20, or explicitly approved exceptions, is the exit gate of the Ha
 | E04 | Offline + reconnect | Cached body opens, pending action survives restart, reconciles exactly once | — |
 | E05 | First sync + incoming race | No missed new message; recent mail visible before full history | — |
 | E06 | Classification overload | New mail prioritized, pending visible, no important mail silently hidden | — |
-| E07 | All devices off | Backend classifies and attempts push; client reconnects to correct metadata | — |
+| E07 | All devices off | Backend classifies and attempts push; client reconnects to correct metadata | — · backend part green since P10.08: `backend/crates/service/tests/push_delivery.rs` (mock gateways; client wake-up handling P10.13) |
 | E08 | Privacy | Body, attachments and prompts absent from PostgreSQL, queues, backups, logs and traces; export and delete verified | I-06 |
 | E09 | Virtual boxes | Classification, override and Screener never change provider folders, labels or flags | I-07 |
 | E10 | Custom box | Natural-language description, preview, clarification for ambiguous text, override applied | — |

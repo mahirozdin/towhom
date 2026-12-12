@@ -25,7 +25,8 @@
 //! [`backfill`] (history backfill plan, progress, pause/resume/cancel, P8.23), [`overrides`] (VIP, never
 //! important, Screener and corrections applied at once to the caller's priorities, P10.01), [`smart_boxes`] (custom
 //! smart boxes: draft, preview with coverage and clarification, confirm, versioned score cache, P10.04),
-//! [`signin`] (product sign-in: authorize, identity-provider callback and token endpoint over `auth`, P6.11).
+//! [`signin`] (product sign-in: authorize, identity-provider callback and token endpoint over `auth`, P6.11), [`push`]
+//! (push subscriptions, preview consent and opaque wake-up delivery, P10.08).
 //! Responses carry IDs, codes, flags, times and counts — never a body, subject or address (I-06, I-15) — except the
 //! transient content a granted reader asks for (stream bodies, search hits' sender and subject). Errors are
 //! [`ServiceError`]: codes of the contract's `ErrorCode`, never an internal message.
@@ -38,6 +39,7 @@ pub mod drafts;
 pub mod harness;
 pub mod mailbox_oauth;
 pub mod overrides;
+pub mod push;
 pub mod remote;
 pub mod remote_http;
 pub mod search;
@@ -224,6 +226,7 @@ pub struct Service {
     remote: Option<Arc<remote::RemoteConfig>>,
     search: Option<Arc<search::SearchConfig>>,
     smart_boxes: Option<Arc<smart_boxes::SmartBoxConfig>>,
+    push: Option<Arc<push::PushConfig>>,
 }
 
 impl std::fmt::Debug for Service {
@@ -278,6 +281,7 @@ impl Service {
             remote: None,
             search: None,
             smart_boxes: None,
+            push: None,
         }
     }
 

@@ -6,6 +6,10 @@
 //! P5.11: [`cursor`] signs and verifies the opaque, tenant- and account-bound change-feed cursors over the
 //! `change_seq` of `storage::changes`; [`live`] is the `WS /v1/live` invalidation channel (subscribe with a
 //! reconnect cursor, deduped wake-ups from the commit-time `NOTIFY`, access re-checked before each invalidation).
+//!
+//! P10.08: [`push`] delivers opaque wake-ups (Web Push, APNs, FCM) for important mail to every device of each
+//! recipient, with opt-in previews, encrypted subscriptions and pluggable gateways (mock until credentials exist).
 
 pub mod cursor;
 pub mod live;
+pub mod push;

@@ -1,6 +1,6 @@
 # Client architecture — one codebase, six surfaces
 
-> Last updated: 2026-12-09 — P11.09
+> Last updated: 2026-12-12 — P10.08
 > Source: blueprint §6.1–§6.6 · Owner of: ToWhom's single TypeScript/React client, its shells, surface matrix, client rules, local storage/offline, HTML mail rendering and notifications.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model (client SQLite schema)](data-model.md) · [threat model](../security/threat-model.md) · [performance budget](../benchmarks/performance-budget.md)
@@ -262,5 +262,18 @@ sends the message ID only. Production sources (P8.20): `sync/remoteContent.ts` (
 Push delivery and the self-hosted relay are Feasibility gate [G-07](../reference/implementation-plan.md); see [ADR-0013](../adr/0013-self-hosted-push-relay-custom-server.md).
 
 Web Push, APNs and FCM carry an opaque event ID and notification type by default. Sender and subject on the lock screen are opt-in. A notification is a wake-up hint; the client always reconciles by delta on open. Delivery is never guaranteed (force-quit, focus modes, OS limits).
+
+**Backend delivery (P10.08, `events::push`, `service::push`).** A device registers its subscription for its
+platform's only channel (web → Web Push, iOS → APNs, Android → FCM; desktop shells use the tray WebSocket); it is
+stored only as a field envelope bound to the device row. After a classification commit the backend sends one wake-up
+per member whose own decision is `important` and who still holds a grant, to every live device of that member, with
+no client online (E07): `{"v":1,"e":<22-char base64url random ID>,"t":"mail"}` — the same `e` on every device of the
+user, at most once per user and message (`push_events`). With the user's `notification_previews` consent, unless an enabled
+organization policy `notification_previews` is not `{"allowed": true}`, the sender
+(display name, else address) and subject, control characters removed and cut to 100 / 200 characters, are added
+(`"p":{"f","s"}`; APNs: `aps.alert` title/body). Envelopes: Web Push = that JSON (encrypted per RFC 8291 by the
+sender); APNs = `{"aps":{"content-available":1},"towhom":{…}}`; FCM = data-only `{"data":{…strings},"android":
+{"priority":"high"}}`. `gone` answers drop the subscription; failures are not retried. Real senders: Web Push port of
+the G-07 sender and the registration REST endpoints + client wake-up handling are P10.13; APNs/FCM wait for M07/M08.
 
 <sub>Blueprint §6.6</sub>
