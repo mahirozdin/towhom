@@ -147,20 +147,31 @@ fn unknown_code_with_a_broken_envelope_stays_unexpected() {
 #[test]
 fn json_array_is_never_an_error_envelope() {
     for (status, body) in [
-        (429, &br#"{"error":["quota_exceeded","msg",true,"req_q1"]}"#[..]),
-        (403, &br#"{"error":["scope_required","msg",false,"req_1"]}"#[..]),
+        (
+            429,
+            &br#"{"error":["quota_exceeded","msg",true,"req_q1"]}"#[..],
+        ),
         (
             403,
-            &br#"[{"code":"scope_required","message":"m","retryable":false,"request_id":"req_1"}]"#[..],
+            &br#"{"error":["scope_required","msg",false,"req_1"]}"#[..],
+        ),
+        (
+            403,
+            &br#"[{"code":"scope_required","message":"m","retryable":false,"request_id":"req_1"}]"#
+                [..],
         ),
         (
             429,
-            &br#"[{"code":"quota_exceeded","message":"m","retryable":true,"request_id":"req_q1"}]"#[..],
+            &br#"[{"code":"quota_exceeded","message":"m","retryable":true,"request_id":"req_q1"}]"#
+                [..],
         ),
     ] {
         match api::get_health_decode(&response(status, &[], body)) {
             Err(ClientError::Unexpected { status: s, .. }) => assert_eq!(s, status),
-            other => panic!("expected Unexpected for {}, got {other:?}", String::from_utf8_lossy(body)),
+            other => panic!(
+                "expected Unexpected for {}, got {other:?}",
+                String::from_utf8_lossy(body)
+            ),
         }
     }
 }
