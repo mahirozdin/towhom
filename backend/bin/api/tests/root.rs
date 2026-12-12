@@ -396,6 +396,71 @@ async fn a_one_connection_pool_still_serves_requests_while_the_live_listener_run
     );
 }
 
+/// P5 review r1: the API speaks TLS to PostgreSQL. With `sslmode=require`, after the server accepts the
+/// `SSLRequest` ('S'), the next bytes the API sends are a TLS handshake record (0x16), not an abort because SQLx was
+/// built without a TLS backend. A fake server stands in for PostgreSQL; no database is needed.
+#[test]
+fn the_api_negotiates_tls_with_postgres_when_the_url_requires_it() {
+    let dir = temp_dir("tls");
+    let keys = dir.join("keys");
+    std::fs::write(&keys, KEYS).expect("keys");
+    let server = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let pg = server.local_addr().expect("addr");
+    let addr = format!("127.0.0.1:{}", free_port());
+    let mut child = api_command(&[
+        (
+            "DATABASE_URL",
+            format!(
+                "postgres://u:{PASSWORD}@127.0.0.1:{}/db?sslmode=require",
+                pg.port()
+            ),
+        ),
+        ("TOWHOM_CURSOR_KEYS_FILE", keys.display().to_string()),
+    ])
+    .args(["--fake-provider", "--listen", &addr])
+    .stdout(Stdio::null())
+    .stderr(Stdio::piped())
+    .spawn()
+    .expect("spawn towhom-api");
+
+    server.set_nonblocking(true).expect("nonblocking");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut conn = loop {
+        match server.accept() {
+            Ok((c, _)) => break c,
+            Err(_) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
+            Err(e) => {
+                let _ = child.kill();
+                panic!("towhom-api never connected to the database address: {e}");
+            }
+        }
+    };
+    conn.set_nonblocking(false).expect("blocking");
+    conn.set_read_timeout(Some(Duration::from_secs(10)))
+        .expect("timeout");
+    // SSLRequest: length 8, code 80877103.
+    let mut req = [0u8; 8];
+    conn.read_exact(&mut req).expect("SSLRequest");
+    assert_eq!(
+        req,
+        [0, 0, 0, 8, 0x04, 0xd2, 0x16, 0x2f],
+        "an SSLRequest first"
+    );
+    conn.write_all(b"S").expect("accept TLS");
+    let mut first = [0u8; 1];
+    let got = conn.read(&mut first);
+    let _ = child.kill();
+    let out = child.wait_with_output().expect("wait");
+    let _ = std::fs::remove_dir_all(&dir);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!stderr.contains(PASSWORD), "{stderr}");
+    assert_eq!(
+        got.ok().map(|n| (n, first[0])),
+        Some((1, 0x16)),
+        "a TLS ClientHello after the server accepted TLS; stderr: {stderr}"
+    );
+}
+
 /// Environment, expected exit code, text stderr must contain.
 type Case = (Vec<(&'static str, String)>, i32, &'static str);
 

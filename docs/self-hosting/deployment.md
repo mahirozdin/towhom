@@ -85,6 +85,7 @@ Without a database, `--fake-provider` starts the health-only development stub us
 | `TOWHOM_QUOTA_ORGANIZATION`, `TOWHOM_QUOTA_USER`, `TOWHOM_QUOTA_AGENT`, `TOWHOM_QUOTA_MAILBOX` | `<requests>/<seconds>` per subject; unset = unlimited (plan limits are an open item) |
 | `TOWHOM_INSTANCE_NAME` | Instance name in `GET /v1/capabilities` (default `ToWhom`) |
 
+TLS to PostgreSQL follows the URL's `sslmode` (e.g. `?sslmode=verify-full`; rustls with the Mozilla roots, `sslrootcert=<path>` for a private CA).
 An empty value counts as unset. A configuration error exits 2, an unreachable database 1; messages name the
 variable, never its value, the URL or a database error (I-10). Process test: `backend/bin/api/tests/root.rs`.
 

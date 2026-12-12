@@ -22,7 +22,9 @@ events = { path = "../../crates/events" }
 server-api = { path = "../../crates/server-api" }
 service = { path = "../../crates/service" }
 # The pool of the API login role (`SET ROLE towhom_app` on connect); already in the graph through storage/service.
-sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "postgres"] }
+# TLS to PostgreSQL per the URL's `sslmode`: rustls with `ring` and the Mozilla roots (webpki-roots), the same TLS
+# stack as provider-imap/provider-jmap (P5 review r1: without a TLS backend `sslmode=require` never connects).
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "postgres", "tls-rustls-ring-webpki"] }
 storage = { path = "../../crates/storage" }
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "signal", "sync", "time", "macros"] }
 
