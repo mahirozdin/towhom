@@ -668,6 +668,42 @@ async fn oversized_responses_are_bounded() {
     assert_eq!(s.list_mailboxes().await, Err(ImapError::ResponseTooLarge));
 }
 
+/// P7.10: a server that sends close to `max_untagged` LIST lines (hostile or just huge) is de-duplicated in
+/// linear time; the first line for a name wins and the server's order is kept. The old per-line scan of every
+/// earlier mailbox was quadratic and took far longer than the bound here.
+#[tokio::test]
+async fn many_list_lines_are_deduplicated_in_linear_time() {
+    const DISTINCT: usize = 60_000;
+    let mut lines = String::with_capacity(DISTINCT * 40);
+    for i in 0..DISTINCT {
+        lines.push_str(&format!("* LIST () \"/\" \"box{i}\"\r\n"));
+    }
+    // Repeats of the first and a middle name, with other attributes: the first line wins.
+    for _ in 0..3 {
+        lines.push_str("* LIST (\\Noselect) \"/\" \"box0\"\r\n");
+        lines.push_str("* LIST (\\Noselect) \"/\" \"box30000\"\r\n");
+    }
+    let script = Script::new(ServerTls::Implicit, "IMAP4rev1").reply("LIST", &lines, "OK done");
+    let mut s = logged_in(script, Limits::default()).await;
+
+    let started = std::time::Instant::now();
+    let boxes = s.list_mailboxes().await.expect("list");
+    let elapsed = started.elapsed();
+
+    assert_eq!(boxes.len(), DISTINCT);
+    assert_eq!(boxes[0].display_name(), "box0");
+    assert!(boxes[0].selectable(), "the first LIST line for a name wins");
+    assert!(boxes[30_000].selectable());
+    assert_eq!(
+        boxes[DISTINCT - 1].display_name(),
+        format!("box{}", DISTINCT - 1)
+    );
+    assert!(
+        elapsed < std::time::Duration::from_secs(10),
+        "listing {DISTINCT} mailboxes took {elapsed:?}"
+    );
+}
+
 #[tokio::test]
 async fn a_silent_server_times_out() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
