@@ -14,13 +14,15 @@ use domain::command::SendState;
 use domain::id::{FolderId, OperationId};
 use domain::mail::Timestamp;
 use provider_core::{
-    AccountRef, FetchFields, ProviderAdapter, ProviderKey, ProviderRef, RemoteChange, RemoteMessage,
+    AccountRef, FetchFields, ProviderAdapter, ProviderError, ProviderKey, ProviderRef,
+    RemoteChange, RemoteMessage,
 };
 use provider_sync::backfill::{Backfill, BackfillStatus};
 use provider_sync::pg::{PgSendStore, PgSyncStore, SyncLease};
 use provider_sync::pipeline::{HintGate, ReconcilePolicy, RunReport, sync_until_caught_up};
 use provider_sync::send::{
-    DRAFT_CHANGED, ScheduleCancel, SendConfig, SendEngine, SendRecord, SendStore, send_state_code,
+    DRAFT_CHANGED, ScheduleCancel, SendConfig, SendEngine, SendRecord, SendStore,
+    retryable_before_submission, send_state_code,
 };
 use provider_sync::{
     Applied, BodySink, Checkpoint, InitialSync, StoreError, SyncConfig, SyncStore,
@@ -587,8 +589,14 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
         let mut out = Vec::with_capacity(due.len());
         for op in due {
             self.keep_lease().await?;
-            self.check_sent(op).await?;
-            out.push(self.engine().submit_one(&account, op, now).await?);
+            let record = match self.check_sent(op).await? {
+                // The check may heal: no submission without its evidence; retry it on the transient-retry path.
+                SentCheck::Retry(e) => self.engine().postpone(&account, op, now, e).await?,
+                SentCheck::Clear(..) | SentCheck::NoEvidence => {
+                    self.engine().submit_one(&account, op, now).await?
+                }
+            };
+            out.push(record);
         }
         Ok(out)
     }
@@ -599,10 +607,12 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
     /// Message-ID ([`ProviderAdapter::find_by_message_id`], never the synced state, which may not know an older
     /// message yet). Only when every Sent folder answered "none" does the send record, behind the fence, the keyed
     /// hash (never the id, I-06), the database time taken before the check and the folders it covered; in every
-    /// other case (Sent already held the Message-ID, no Sent folder, no usable `Message-ID`, a failed fetch or
-    /// lookup) the record is cleared and the send cannot be reconciled from Sent: it stays `accepted` /
-    /// `unknown_outcome` (the submission itself takes its normal course).
-    async fn check_sent(&self, op: OperationId) -> Result<(), WorkerError> {
+    /// other case the record is cleared. A definitive answer (Sent already held the Message-ID, no Sent folder, no
+    /// usable `Message-ID`, a fetch or lookup failure that will not heal) lets the submission take its normal course,
+    /// and the send cannot be reconciled from Sent: it stays `accepted` / `unknown_outcome`. A fetch or lookup failure
+    /// that may heal ([`retryable_before_submission`]) is [`SentCheck::Retry`]: the caller postpones the submission,
+    /// so a submitted send always carries its check.
+    async fn check_sent(&self, op: OperationId) -> Result<SentCheck, WorkerError> {
         let mut tx = tenant_tx(&self.pool, self.lease.organization).await?;
         let draft: Option<String> = sqlx::query_scalar(
             "SELECT provider_ref FROM operation_dedupe
@@ -627,17 +637,22 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
                 .await?;
         tx.rollback().await?;
         let Some(draft) = draft else {
-            return Ok(());
+            return Ok(SentCheck::NoEvidence);
         };
-        let evidence = match provider_sync::key::parse_key(self.lease.account, &draft) {
+        let check = match provider_sync::key::parse_key(self.lease.account, &draft) {
             Some(key) => self.sent_lacks_message_id(key, &folders).await?,
-            None => None,
+            None => SentCheck::NoEvidence,
         };
         let mut tx = tenant_tx(&self.pool, self.lease.organization).await?;
         fence(&mut tx, &self.owner, &self.lease, self.now()).await?;
-        let (hash, version, at, checked) = match evidence {
-            Some((hash, version)) => (Some(hash), Some(version), Some(checked_at), Some(folders)),
-            None => (None, None, None, None),
+        let (hash, version, at, checked) = match &check {
+            SentCheck::Clear(hash, version) => (
+                Some(hash.clone()),
+                Some(*version),
+                Some(checked_at),
+                Some(folders),
+            ),
+            SentCheck::NoEvidence | SentCheck::Retry(_) => (None, None, None, None),
         };
         sqlx::query(
             "UPDATE operation_dedupe
@@ -655,18 +670,20 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
-        Ok(())
+        Ok(check)
     }
 
-    /// The keyed hash of the provider draft `key`'s own `Message-ID` when the provider confirms that none of
-    /// `folders` (the live Sent folders, at least one) holds a message with that Message-ID; `None` otherwise.
+    /// [`SentCheck::Clear`] with the keyed hash of the provider draft `key`'s own `Message-ID` when the provider
+    /// confirms that none of `folders` (the live Sent folders, at least one) holds a message with that Message-ID;
+    /// [`SentCheck::Retry`] when the header fetch or a lookup failed in a way that may heal; else
+    /// [`SentCheck::NoEvidence`].
     async fn sent_lacks_message_id(
         &self,
         key: ProviderKey,
         folders: &[String],
-    ) -> Result<Option<(Vec<u8>, i32)>, WorkerError> {
+    ) -> Result<SentCheck, WorkerError> {
         if folders.is_empty() || folders.len() > 16 {
-            return Ok(None);
+            return Ok(SentCheck::NoEvidence);
         }
         let account = self.account();
         let fetched = self
@@ -674,11 +691,12 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
             .fetch_message(&ProviderRef::new(account, key), FetchFields::Headers)
             .await;
         self.keep_lease().await?;
-        let Some((id, hash)) = fetched
-            .ok()
-            .and_then(|p| self.store.own_message_id(p.raw()))
-        else {
-            return Ok(None);
+        let payload = match fetched {
+            Ok(p) => p,
+            Err(e) => return Ok(SentCheck::failed(e)),
+        };
+        let Some((id, hash)) = self.store.own_message_id(payload.raw()) else {
+            return Ok(SentCheck::NoEvidence);
         };
         for folder in folders {
             let folder = FolderId::from_uuid(folder.parse().map_err(|_| WorkerError::Database)?);
@@ -686,10 +704,14 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
             self.keep_lease().await?;
             match found {
                 Ok(keys) if keys.is_empty() => {}
-                _ => return Ok(None),
+                Ok(_) => return Ok(SentCheck::NoEvidence),
+                Err(e) => return Ok(SentCheck::failed(e)),
             }
         }
-        Ok(Some((hash.digest.to_vec(), hash.key_version as i32)))
+        Ok(SentCheck::Clear(
+            hash.digest.to_vec(),
+            hash.key_version as i32,
+        ))
     }
 
     /// Accepted sends — and `unknown_outcome` ones (the ambiguous submission was delivered after all) — whose copy the
@@ -764,6 +786,27 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
         let notice = self.adapter.wait_for_change(max).await;
         self.gate.hint();
         notice
+    }
+}
+
+/// What the pre-submission Sent check of one send concluded ([`AccountWorker::check_sent`]).
+enum SentCheck {
+    /// The provider confirmed that no Sent folder holds the draft's `Message-ID`: its keyed hash and key version.
+    Clear(Vec<u8>, i32),
+    /// A definitive answer that gives no evidence (Sent already holds the id, no Sent folder, no usable id, a failure
+    /// that will not heal): the submission takes its normal course and cannot be reconciled from Sent.
+    NoEvidence,
+    /// The header fetch or a lookup failed in a way that may heal: postpone the submission and check again.
+    Retry(ProviderError),
+}
+
+impl SentCheck {
+    fn failed(e: ProviderError) -> Self {
+        if retryable_before_submission(&e) {
+            Self::Retry(e)
+        } else {
+            Self::NoEvidence
+        }
     }
 }
 

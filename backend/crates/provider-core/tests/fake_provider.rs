@@ -822,3 +822,35 @@ fn find_by_message_id_reads_the_folder_at_the_provider_and_returns_every_match()
         ProviderErrorKind::Transient
     );
 }
+
+#[test]
+fn find_by_message_id_treats_ids_differing_only_in_case_or_brackets_as_one() {
+    // P8 review r2 (P8-R2-3): the reconciliation hash normalizes a Message-ID (`domain::mail::normalize_message_id`:
+    // trimmed, without angle brackets, lowercased), so the provider lookup must match the same ids, or an older Sent
+    // copy with `M8@…` would pass the pre-submission check of a draft with `m8@…` and later confirm it.
+    let p = provider();
+    let sent = folder(ARCHIVE);
+    let mut upper = msg(imap_key(20), 7_000);
+    upper.locations = vec![sent];
+    upper.headers.message_id = Some("M8@Example.TEST".to_owned());
+    p.deliver(&a_ref(), upper, b"x".to_vec());
+    let mut raw_only = msg(imap_key(21), 7_001);
+    raw_only.locations = vec![sent];
+    p.deliver(
+        &a_ref(),
+        raw_only,
+        b"Message-ID:  <M8@EXAMPLE.test> \r\nSubject: s\r\n\r\n".to_vec(),
+    );
+    for wanted in ["m8@example.test", "<m8@example.test>", " M8@example.TEST "] {
+        assert_eq!(
+            run(p.find_by_message_id(&a_ref(), sent, wanted)).expect("lookup"),
+            vec![imap_key(20), imap_key(21)],
+            "{wanted}"
+        );
+    }
+    assert!(
+        run(p.find_by_message_id(&a_ref(), sent, "m9@example.test"))
+            .expect("lookup")
+            .is_empty()
+    );
+}

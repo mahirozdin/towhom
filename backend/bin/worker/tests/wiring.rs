@@ -1576,3 +1576,145 @@ async fn a_sent_message_the_provider_removed_before_the_submission_never_confirm
         SendState::UnknownOutcome
     );
 }
+
+/// Stores send `op`'s draft `n` the way the sync does (the adapter reads its Message-ID; the fake stores drafts without
+/// headers) and keeps the draft's header block at the provider (the pre-submission Sent check reads its Message-ID).
+async fn sync_draft(
+    pool: &PgPool,
+    w: &mut AccountWorker<TestAdapter, CountingBodies>,
+    env: &Env,
+    op: OperationId,
+    n: u32,
+) {
+    let store = PgSendStore::new(pool.clone());
+    let mut meta = env.msg(n);
+    meta.key = store.send(&account(), op).await.unwrap().unwrap().draft_key;
+    meta.locations = vec![env.folder("drafts")];
+    meta.flags = MessageFlags {
+        seen: true,
+        draft: true,
+        ..MessageFlags::default()
+    };
+    meta.headers.message_id = Some(format!("m{n}@example.test"));
+    env.fake.deliver(
+        &account(),
+        meta,
+        format!("Message-ID: <m{n}@example.test>\r\nSubject: d{n}\r\n\r\n").into_bytes(),
+    );
+    w.hint();
+    w.cycle().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_transient_sent_check_failure_postpones_the_submission_until_the_check_succeeds() {
+    // P8 review r3 (P8-R3-1): a synced draft, no duplicate in Sent. The pre-submission Sent lookup fails transiently.
+    // Submitting anyway would leave the send without its Sent-check evidence, so its genuine Sent copy could never
+    // confirm it. The submission waits on the transient-retry path instead (`retry_wait`, the submit backoff: 1 s
+    // after the first attempt), the check runs again, and the send that is then submitted reaches `sent_reconciled`.
+    // A check that keeps failing uses up the same attempts as a failing submission and ends `permanent`, unsent.
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new().with_sent();
+    let mut w = synced(&pool, &env, &now, 0).await;
+    let store = PgSendStore::new(pool.clone());
+    let a = account();
+    let op = immediate_send(&pool, &env, 5, T0).await;
+    sync_draft(&pool, &mut w, &env, op, 5).await;
+
+    env.fake.script(
+        &a,
+        Op::FindByMessageId,
+        ScriptedFailure::new(ProviderErrorKind::Transient),
+    );
+    now.store(T0 + 11_000, Ordering::SeqCst);
+    let r = w.cycle().await.unwrap();
+    assert_eq!(
+        env.fake.sent_count(&a),
+        0,
+        "no submission without the Sent check"
+    );
+    assert_eq!(r.submitted.len(), 1);
+    assert_eq!(r.submitted[0].state, SendState::RetryWait);
+    assert_eq!(r.submitted[0].due_at, Timestamp(T0 + 12_000));
+    assert_eq!(r.submitted[0].result_code.as_deref(), Some("transient"));
+
+    now.store(T0 + 12_000, Ordering::SeqCst);
+    let r = w.cycle().await.unwrap();
+    assert_eq!(r.submitted[0].state, SendState::Accepted);
+    assert_eq!(env.fake.sent_count(&a), 1);
+    // The genuine copy lands in Sent: it confirms the send.
+    sent_copy(&env, 45, 5);
+    w.hint();
+    let r = w.cycle().await.unwrap();
+    assert_eq!(r.confirmed.len(), 1);
+    assert_eq!(
+        store.send(&a, op).await.unwrap().unwrap().state,
+        SendState::SentReconciled
+    );
+
+    // A draft header fetch that keeps failing: attempts 1 and 2 wait (1 s, 2 s), the third is the last (max 3).
+    let op = immediate_send(&pool, &env, 6, T0 + 12_000).await;
+    for _ in 0..3 {
+        env.fake.script(
+            &a,
+            Op::Fetch,
+            ScriptedFailure::new(ProviderErrorKind::Transient),
+        );
+    }
+    let mut at = T0 + 23_000;
+    for (state, next) in [
+        (SendState::RetryWait, 1_000),
+        (SendState::RetryWait, 2_000),
+        (SendState::Permanent, 0),
+    ] {
+        now.store(at, Ordering::SeqCst);
+        let sent = w.run_sends().await.unwrap();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].operation, op);
+        assert_eq!(sent[0].state, state);
+        at += next;
+    }
+    assert_eq!(
+        env.fake.sent_count(&a),
+        1,
+        "the failing check never submitted"
+    );
+}
+
+#[tokio::test]
+async fn an_older_sent_copy_whose_message_id_differs_only_in_case_never_confirms_a_send() {
+    // P8 review r2 (P8-R2-3): Sent at the provider already holds an older, unsynced message with `M8@example.test`;
+    // the draft carries `m8@example.test`. The reconciliation hash treats both ids alike (normalized), so the
+    // pre-submission provider lookup must as well: it finds the older copy and records no evidence. The submission
+    // is accepted, nothing new reaches Sent, and the later sync of the old copy never confirms the send.
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new().with_sent();
+    let mut w = synced(&pool, &env, &now, 0).await;
+    let store = PgSendStore::new(pool.clone());
+    let a = account();
+    let mut old = env.msg(50);
+    old.locations = vec![env.folder("sent")];
+    old.headers.message_id = Some("M8@example.test".to_owned());
+    env.fake.deliver(&a, old, b"x".to_vec());
+    let op = immediate_send(&pool, &env, 8, T0).await;
+    now.store(T0 + 11_000, Ordering::SeqCst);
+    let sent = w.run_sends().await.unwrap();
+    assert_eq!(sent[0].state, SendState::Accepted);
+    w.hint();
+    w.cycle().await.unwrap();
+    w.hint();
+    let r = w.cycle().await.unwrap();
+    assert!(r.confirmed.is_empty());
+    assert_eq!(
+        store.send(&a, op).await.unwrap().unwrap().state,
+        SendState::Accepted,
+        "an older Sent copy is no evidence of this submission"
+    );
+}

@@ -23,7 +23,7 @@ use domain::id::{
 };
 use domain::mail::{
     KnownThread, MessageFlags, MessageMeta, Revision, Thread, ThreadConfidence, ThreadStatus,
-    ThreadingInput, Timestamp, match_thread, normalize_subject,
+    ThreadingInput, Timestamp, match_thread, normalize_message_id, normalize_subject,
 };
 use domain::provider::{ImapKey, JmapKey, OpaqueCursor, OpaqueId, ProviderKey, ProviderValueError};
 
@@ -814,4 +814,23 @@ fn api_error_codes_match_the_openapi_contract() {
         );
     }
     assert_eq!(statuses.len(), API_ERROR_CODES.len());
+}
+
+#[test]
+fn normalize_message_id_drops_brackets_and_whitespace_and_case() {
+    // P8 review r2 (P8-R2-3): one normalized form for the keyed hash and every provider lookup.
+    for id in [
+        "m8@example.test",
+        "M8@Example.TEST",
+        " <m8@EXAMPLE.test> ",
+        "<M8@example.test>",
+    ] {
+        assert_eq!(normalize_message_id(id), "m8@example.test", "{id:?}");
+    }
+    assert_ne!(
+        normalize_message_id("m8@example.test"),
+        normalize_message_id("m9@example.test")
+    );
+    assert_eq!(normalize_message_id("<İd@örnek.tr>"), "i\u{307}d@örnek.tr");
+    assert_eq!(normalize_message_id("<>"), "");
 }

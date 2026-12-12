@@ -17,7 +17,8 @@
 //! * Drafts ([`FakeAccount::with_drafts`]) are saved as new messages in the Drafts folder (`\Draft` +
 //!   `\Seen`, next UID); a replaced draft vanishes. [`FakeProvider::draft_count`] counts them.
 //! * [`ProviderAdapter::find_by_message_id`] reads a message's own `Message-ID` from its metadata headers, else
-//!   from its raw header block (a saved draft).
+//!   from its raw header block (a saved draft), and compares the normalized forms
+//!   ([`domain::mail::normalize_message_id`]).
 //! * Submission is deduplicated by operation key; the same key for another draft is `conflict`.
 //!   [`FakeProvider::sent_count`] counts what the provider really accepted (an ambiguous one included).
 //! * Scripted failures ([`FakeProvider::script`]) fire once, in order, per account and [`Op`], with an
@@ -35,7 +36,7 @@ use std::time::Duration;
 use domain::capability::{ArchiveSemantics, Capabilities, Capability};
 use domain::error::ProviderErrorKind;
 use domain::id::{FolderId, MailboxAccountId, OperationId, OrganizationId};
-use domain::mail::{MessageFlags, Timestamp};
+use domain::mail::{MessageFlags, Timestamp, normalize_message_id};
 use domain::provider::{ImapKey, OpaqueCursor, ProviderKey};
 
 use crate::{
@@ -655,11 +656,12 @@ impl FakeProvider {
         folder: FolderId,
         message_id: &str,
     ) -> Result<Vec<ProviderKey>> {
+        let wanted = normalize_message_id(message_id);
         self.call(account, Op::FindByMessageId, |s, _| {
             Ok(s.messages
                 .values()
                 .filter(|m| m.meta.locations.contains(&folder))
-                .filter(|m| own_message_id(m).as_deref() == Some(message_id))
+                .filter(|m| own_message_id(m).is_some_and(|id| normalize_message_id(&id) == wanted))
                 .map(|m| m.meta.key.clone())
                 .collect())
         })

@@ -9,6 +9,7 @@
 use std::num::NonZeroU32;
 
 use domain::capability::SentCopy;
+use domain::mail::normalize_message_id;
 
 use crate::error::Result;
 use crate::mailbox::MailboxName;
@@ -38,8 +39,9 @@ pub enum SentCopyOutcome {
 }
 
 impl ImapSession {
-    /// UIDs in `mailbox` (from `since` on, or all) whose `Message-ID` header equals `message_id`
-    /// (with angle brackets, compared exactly). Opens the mailbox read-only.
+    /// UIDs in `mailbox` (from `since` on, or all) whose `Message-ID` header equals `message_id` (with or without
+    /// angle brackets; compared as [`normalize_message_id`] forms, case ignored, like the reconciliation's keyed
+    /// hash). Opens the mailbox read-only.
     pub async fn find_by_message_id(
         &mut self,
         mailbox: &MailboxName,
@@ -57,7 +59,7 @@ impl ImapSession {
             .await?;
         Ok(found
             .into_iter()
-            .filter(|d| d.message_id.as_deref() == Some(message_id.as_bytes()))
+            .filter(|d| same_message_id(d.message_id.as_deref(), message_id))
             .filter_map(|d| d.uid)
             .collect())
     }
@@ -102,5 +104,35 @@ impl ImapSession {
         }
         let appended = self.append(sent, &["\\Seen"], raw).await?;
         Ok(SentCopyOutcome::Appended(appended))
+    }
+}
+
+/// Whether a fetched `Message-ID` header value is `wanted` (normalized forms, [`normalize_message_id`]).
+fn same_message_id(found: Option<&[u8]>, wanted: &str) -> bool {
+    found.is_some_and(|f| {
+        normalize_message_id(&String::from_utf8_lossy(f)) == normalize_message_id(wanted)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::same_message_id;
+
+    #[test]
+    fn message_ids_differing_only_in_case_or_brackets_match() {
+        // P8 review r2 (P8-R2-3): the lookup treats ids as the reconciliation hash does.
+        assert!(same_message_id(
+            Some(b"<M8@Example.TEST>"),
+            "<m8@example.test>"
+        ));
+        assert!(same_message_id(
+            Some(b"<m8@example.test>"),
+            "m8@example.test"
+        ));
+        assert!(!same_message_id(
+            Some(b"<m9@example.test>"),
+            "<m8@example.test>"
+        ));
+        assert!(!same_message_id(None, "<m8@example.test>"));
     }
 }

@@ -18,7 +18,8 @@
 //!   submits the draft under the operation key. A definite accept is `accepted`; a lost final reply after
 //!   `DATA` (`ambiguous_submission`) is `unknown_outcome` — reconciled against Sent (its only exit is
 //!   `sent_reconciled`, once its copy shows up there), **never resubmitted**; a failure before `DATA` that may heal is `retry_wait` with backoff (bounded attempts); the
-//!   rest is `permanent`.
+//!   rest is `permanent`. A send whose pre-submission check failed in a way that may heal is postponed on the
+//!   same retry path without reaching the provider ([`SendEngine::postpone`]).
 //! * **Cancel** ([`SendEngine::cancel`]) is the same atomic claim towards `cancelled`, so a cancel and a
 //!   submission of one send never both win.
 //! * **Recovery** ([`SendEngine::recover`]): a send found in `submitting` when a worker takes the account
@@ -663,6 +664,40 @@ impl<'a, A: ProviderAdapter + Sync, S: SendStore + Sync> SendEngine<'a, A, S> {
         }
     }
 
+    /// Postpones the due send `operation` without submitting it: its pre-submission check (the worker's Sent check)
+    /// failed with `error`, a failure that may heal ([`retryable_before_submission`]). The send takes the transient
+    /// retry path of a failed submission: the same claim (one attempt counted), then `retry_wait` with the same
+    /// backoff, or `permanent` once the attempts are used up. Nothing reaches the provider. A send that is not due,
+    /// already claimed or finished is returned unchanged.
+    pub async fn postpone(
+        &self,
+        account: &AccountRef,
+        operation: OperationId,
+        now: Timestamp,
+        error: ProviderError,
+    ) -> Result<SendRecord, SendError> {
+        let claim = SendChange {
+            due_by: Some(now),
+            count_attempt: true,
+            ..SendChange::new(&CLAIMABLE, SendState::Submitting)
+        };
+        let outcome = match self.store.transition(account, operation, &claim).await? {
+            Some(claimed) => {
+                let change = self.failure(&claimed, error, now);
+                self.store.transition(account, operation, &change).await?
+            }
+            None => None,
+        };
+        match outcome {
+            Some(r) => Ok(r),
+            None => self
+                .store
+                .send(account, operation)
+                .await?
+                .ok_or(SendError::NotFound),
+        }
+    }
+
     /// A due `scheduled` send: fetch its provider copy transiently (headers only, never stored). Gone → the draft
     /// was changed externally → paused. Any other fetch failure lets the submission run its normal course.
     async fn check_scheduled_draft(
@@ -704,12 +739,7 @@ impl<'a, A: ProviderAdapter + Sync, S: SendStore + Sync> SendEngine<'a, A, S> {
                 change.to = SendState::UnknownOutcome;
                 return change;
             }
-            // Refused at login, before anything was submitted: wait for re-authentication.
-            ProviderErrorKind::Unauthorized => true,
-            _ => matches!(
-                e.recovery(),
-                RecoveryPolicy::Backoff | RecoveryPolicy::RetryAfter
-            ),
+            _ => retryable_before_submission(&e),
         };
         if before_data && claimed.attempts < self.config.max_attempts {
             let shift = claimed.attempts.saturating_sub(1).min(20);
@@ -767,6 +797,17 @@ impl<'a, A: ProviderAdapter + Sync, S: SendStore + Sync> SendEngine<'a, A, S> {
             Err(SendError::Conflict)
         }
     }
+}
+
+/// Whether a provider failure before anything was submitted may heal, so the send waits and retries
+/// (`retry_wait`, bounded attempts): a refusal at login (wait for re-authentication), a transient failure or a
+/// rate limit. Used for a submission that failed before `DATA` and for a failed pre-submission check.
+pub fn retryable_before_submission(e: &ProviderError) -> bool {
+    e.kind() == ProviderErrorKind::Unauthorized
+        || matches!(
+            e.recovery(),
+            RecoveryPolicy::Backoff | RecoveryPolicy::RetryAfter
+        )
 }
 
 /// Checks a change against the domain transition table (stores refuse an illegal one as "no match").
