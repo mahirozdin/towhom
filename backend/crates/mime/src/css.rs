@@ -333,10 +333,45 @@ fn zero_value(compact: &str, prop: &str) -> bool {
             .chars()
             .next_back()
             .is_none_or(|c| !is_ident_char(c));
-        let rest = &compact[at + prop.len()..];
-        let rest = rest.strip_prefix('0').map(|r| r.trim_start_matches('0'));
-        before_ok && rest.is_some_and(|r| !r.starts_with(|c: char| c.is_ascii_digit() || c == '.'))
+        before_ok && is_zero_number(&compact[at + prop.len()..])
     })
+}
+
+/// Whether a CSS value starts with a number that equals zero (`0`, `-0`, `0.0`, `.00`, `000`, `0e3`), followed by
+/// a unit, `%`, `!important` or the end of the declaration. The number is read as a whole, not by prefix
+/// stripping, so `0.0px` hides while `0.01` or `00.10px` does not.
+fn is_zero_number(value: &str) -> bool {
+    let b = value.as_bytes();
+    let mut i = usize::from(matches!(b.first(), Some(b'+' | b'-')));
+    let mut digits = 0;
+    let mut all_zero = true;
+    let mut seen_dot = false;
+    while let Some(&c) = b.get(i) {
+        match c {
+            b'0'..=b'9' => {
+                digits += 1;
+                all_zero &= c == b'0';
+            }
+            b'.' if !seen_dot => seen_dot = true,
+            _ => break,
+        }
+        i += 1;
+    }
+    if digits == 0 || !all_zero {
+        return false;
+    }
+    // A zero mantissa stays zero whatever the exponent (`0e3`); skip it so the end check sees the unit.
+    if matches!(b.get(i), Some(b'e')) {
+        let mut j = i + 1 + usize::from(matches!(b.get(i + 1), Some(b'+' | b'-')));
+        if b.get(j).is_some_and(u8::is_ascii_digit) {
+            while b.get(j).is_some_and(u8::is_ascii_digit) {
+                j += 1;
+            }
+            i = j;
+        }
+    }
+    // `0.0.5` is not a number; anything else (unit, `%`, `;`, `!`, end) ends the zero value.
+    b.get(i).is_none_or(|c| *c != b'.')
 }
 
 /// Smallest declared pixel dimension of `width`/`height` in scrubbed inline CSS.
