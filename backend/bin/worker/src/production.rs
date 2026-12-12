@@ -24,7 +24,9 @@ use std::future::Future;
 use std::sync::Arc;
 
 use connection_manager::credentials::{CredentialError, CredentialSource};
-use connection_manager::oauth::{AccessError, TokenEndpoint, TokenRefresher, TokenStore};
+use connection_manager::oauth::{
+    AccessError, TokenEndpoint, TokenRefresher, TokenStore, VaultTokens,
+};
 use domain::id::{MailboxAccountId, OrganizationId};
 use egress::{EgressGuard, Resolve};
 use provider_core::{AccountRef, ProviderError, ProviderErrorKind};
@@ -34,11 +36,13 @@ use provider_imap::{
 };
 use provider_jmap::{JmapAdapter, JmapAuth, JmapClient, JmapServer};
 use provider_presets::{PresetId, Protocol as PresetProtocol, Transport};
+use service::mailbox_oauth::{MailboxOAuthProvider, MailboxTokenTransport};
 use sqlx::postgres::PgPool;
 use storage::field::FieldContext;
-use storage::vault::{AuthMethod, KeyEncryptionKey, VaultError};
+use storage::vault::{AuthMethod, FileKek, KeyEncryptionKey, VaultError};
 
 use crate::adapters::{AnyAdapter, Protocol};
+use crate::config::ProcessConfig;
 use crate::connector::{ConnectError, Connector};
 use crate::jobs::tenant_tx;
 use crate::keys::FieldRoots;
@@ -59,9 +63,10 @@ impl<E: TokenEndpoint + 'static, S: TokenStore + 'static> OAuthTokens for TokenR
         organization: OrganizationId,
         account: MailboxAccountId,
     ) -> Result<zeroize::Zeroizing<String>, AccessError> {
+        // Token sets keep their expiry in Unix seconds (`TokenSet::expires_at`): `now` is seconds too.
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+            .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
         let token = TokenRefresher::access_token(self, organization, account, now).await?;
         Ok(zeroize::Zeroizing::new(token.expose().to_owned()))
     }
@@ -79,6 +84,99 @@ impl OAuthTokens for NoOAuth {
     ) -> Result<zeroize::Zeroizing<String>, AccessError> {
         Err(AccessError::ClientRejected)
     }
+}
+
+/// The token endpoint of a configured mailbox OAuth provider (the HTTPS transport of
+/// [`service::mailbox_oauth::MailboxTokenTransport`], client authentication added there).
+#[derive(Clone)]
+pub struct ProviderTokenEndpoint(Arc<dyn MailboxTokenTransport>);
+
+impl std::fmt::Debug for ProviderTokenEndpoint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProviderTokenEndpoint")
+            .finish_non_exhaustive()
+    }
+}
+
+impl TokenEndpoint for ProviderTokenEndpoint {
+    async fn post_form(&self, form: &str) -> Result<(u16, String), ()> {
+        let (status, body) = self
+            .0
+            .post_token(zeroize::Zeroizing::new(form.to_owned()))
+            .await
+            .map_err(|_| ())?;
+        Ok((status, body.as_str().to_owned()))
+    }
+}
+
+/// The worker's mailbox OAuth tokens: the configured provider's single-flight refresher over the vault, or none.
+#[derive(Debug)]
+pub enum MailboxTokens<K> {
+    /// No OAuth client configured ([`NoOAuth`]).
+    None,
+    /// The configured client's refresher (token sets in the vault).
+    Refresher(Box<TokenRefresher<ProviderTokenEndpoint, VaultTokens<K>>>),
+}
+
+impl<K: KeyEncryptionKey + Clone + 'static> MailboxTokens<K> {
+    /// Tokens of `provider`'s client (`None`: not configured) kept in the vault behind `vault_pool` (vault role).
+    pub fn new(provider: Option<MailboxOAuthProvider>, vault_pool: PgPool, kek: K) -> Self {
+        match provider {
+            None => Self::None,
+            Some(p) => Self::Refresher(Box::new(TokenRefresher::new(
+                p.client,
+                ProviderTokenEndpoint(p.transport),
+                VaultTokens::new(vault_pool, kek),
+            ))),
+        }
+    }
+}
+
+impl<K: KeyEncryptionKey + Clone + 'static> OAuthTokens for MailboxTokens<K> {
+    async fn access_token(
+        &self,
+        organization: OrganizationId,
+        account: MailboxAccountId,
+    ) -> Result<zeroize::Zeroizing<String>, AccessError> {
+        match self {
+            Self::None => NoOAuth.access_token(organization, account).await,
+            Self::Refresher(r) => {
+                OAuthTokens::access_token(r.as_ref(), organization, account).await
+            }
+        }
+    }
+}
+
+/// The connector the `towhom-worker` process runs: the configured mailbox OAuth client (or none), the preset
+/// servers, the field roots and the egress policy of `config`, over the application pool `pool` and the vault pool
+/// `vault_pool`. Errors name the variable, never a value.
+pub fn production_connector(
+    config: &ProcessConfig,
+    pool: PgPool,
+    vault_pool: PgPool,
+) -> Result<
+    ProductionConnector<FileKek, MailboxTokens<FileKek>, PresetServers, egress::SystemResolver>,
+    String,
+> {
+    let kek = FileKek::parse(&config.kek_text)
+        .map_err(|_| "TOWHOM_KEK_FILE holds no valid key".to_owned())?;
+    let roots = FieldRoots::new(
+        config
+            .field_roots
+            .iter()
+            .map(|(v, r)| (*v, r.to_vec()))
+            .collect(),
+        config.field_current,
+    )
+    .map_err(|_| "TOWHOM_FIELD_ROOTS_FILE holds no valid root".to_owned())?;
+    Ok(ProductionConnector::new(
+        pool,
+        CredentialSource::new(vault_pool.clone(), kek.clone()),
+        MailboxTokens::new(config.mailbox_oauth.clone(), vault_pool, kek),
+        PresetServers,
+        Arc::new(roots),
+        EgressGuard::new(config.egress.clone()),
+    ))
 }
 
 /// Where an account's servers are.

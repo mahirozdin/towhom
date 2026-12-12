@@ -230,3 +230,125 @@ async fn the_production_connector_opens_accounts_from_their_row_preset_and_vault
         ConnectError::Revoked
     );
 }
+
+/// P8 review r1: the shipped worker signs an OAuth mailbox in. `towhom-worker` built its connector with `NoOAuth`,
+/// so a Microsoft 365 mailbox with a valid token set in the vault never reached login; and the refresher was asked
+/// with the time in milliseconds against an expiry in seconds, so every login would have refreshed. The connector
+/// the process builds from its configuration ([`production_connector`]) now uses the configured client: a token
+/// set that is not near expiry signs in with XOAUTH2 without contacting the token endpoint (here unreachable).
+#[tokio::test(flavor = "multi_thread")]
+async fn the_process_connector_signs_an_oauth_mailbox_in_with_the_configured_client() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let app = app_pool(&db).await;
+    let vault_login = harness::login_pool(&db, VAULT_ROLE)
+        .await
+        .expect("vault login");
+    let now_s = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let token_set = format!(
+        r#"{{"v":1,"access_token":"ms-access-token-1","refresh_token":"ms-refresh-token-1","expires_at":{}}}"#,
+        now_s + 3600
+    );
+    VaultWriter::new(vault_login.clone(), kek())
+        .store(
+            org(),
+            acct(OAUTH_ACCT),
+            AuthMethod::OAuth2,
+            &SecretBytes::copy_from_str(&token_set),
+        )
+        .await
+        .expect("store token set");
+
+    let dir = std::env::var_os("TMPDIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join(format!("towhom-worker-oauth-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = |name: &str, text: &str| {
+        let p = dir.join(name);
+        std::fs::write(&p, text).unwrap();
+        p.to_string_lossy().into_owned()
+    };
+    let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+    let files = [
+        (
+            "TOWHOM_VAULT_DATABASE_URL_FILE",
+            file("vault", "postgres://unused@db/towhom"),
+        ),
+        (
+            "TOWHOM_KEK_FILE",
+            file("kek", &format!("v1 = {}", hex(KEK_ROOT))),
+        ),
+        (
+            "TOWHOM_FIELD_ROOTS_FILE",
+            file("roots", &format!("v1 = {}", hex(FIELD_ROOT))),
+        ),
+        (
+            "TOWHOM_MAILBOX_OAUTH_MICROSOFT_CLIENT_SECRET_FILE",
+            file("ms_secret", "ms-client-secret\n"),
+        ),
+    ];
+    let mut env: std::collections::BTreeMap<String, String> = [
+        ("DATABASE_URL", "postgres://unused@db/towhom"),
+        ("TOWHOM_WORKER_ID", "w1"),
+        ("TOWHOM_MAILBOX_OAUTH_MICROSOFT_CLIENT_ID", "towhom-mail"),
+        (
+            "TOWHOM_MAILBOX_OAUTH_MICROSOFT_ISSUER",
+            "https://login.microsoftonline.test/{tenantid}/v2.0",
+        ),
+        (
+            "TOWHOM_MAILBOX_OAUTH_MICROSOFT_AUTHORIZATION_ENDPOINT",
+            "https://login.microsoftonline.test/common/oauth2/v2.0/authorize",
+        ),
+        (
+            "TOWHOM_MAILBOX_OAUTH_MICROSOFT_TOKEN_ENDPOINT",
+            "https://login.microsoftonline.test/common/oauth2/v2.0/token",
+        ),
+        (
+            "TOWHOM_MAILBOX_OAUTH_MICROSOFT_JWKS_URI",
+            "https://login.microsoftonline.test/common/discovery/v2.0/keys",
+        ),
+        (
+            "TOWHOM_MAILBOX_OAUTH_MICROSOFT_REDIRECT_URI",
+            "https://api.towhom.test/v1/accounts/oauth/callback",
+        ),
+    ]
+    .iter()
+    .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+    .collect();
+    for (k, v) in &files {
+        env.insert((*k).to_owned(), v.clone());
+    }
+    let config = worker::config::ProcessConfig::from_env(|k| env.get(k).cloned()).expect("config");
+    assert!(
+        config.mailbox_oauth.is_some(),
+        "the OAuth client is configured"
+    );
+    let shown = format!("{config:?}");
+    assert!(!shown.contains("ms-client-secret"), "{shown}");
+    let c = worker::production::production_connector(&config, app.clone(), vault_login.clone())
+        .expect("connector");
+    std::fs::remove_dir_all(&dir).ok();
+
+    let (preset, _, login) = c.login_for(&account(OAUTH_ACCT)).await.expect("row");
+    assert_eq!(preset, PresetId::OutlookCom);
+    let signed_in = login.login().await;
+    let Ok(Login::XOAuth2(bearer)) = signed_in else {
+        panic!(
+            "XOAUTH2 login from the vault token set, got error {:?}",
+            signed_in.err()
+        )
+    };
+    assert_eq!(
+        bearer,
+        OAuthBearer::new("ana@outlook.com", "ms-access-token-1")
+    );
+    assert!(matches!(
+        c.connect(&account(OAUTH_ACCT)).await.map(|a| a.preset),
+        Ok(Some(PresetId::OutlookCom))
+    ));
+}

@@ -3,7 +3,7 @@
 //!
 //! Reads its configuration from the environment and secret files ([`worker::config::ProcessConfig`]), opens the
 //! application and vault pools, and runs [`worker::process::Worker`] with the production connector (IMAP + SMTP
-//! and JMAP adapters, P8.22) until SIGTERM/SIGINT; then every account task releases its lease. Exit codes: 2 = bad
+//! and JMAP adapters, P8.22; the configured mailbox OAuth client refreshes OAuth mailboxes' tokens) until SIGTERM/SIGINT; then every account task releases its lease. Exit codes: 2 = bad
 //! configuration, 1 = runtime failure.
 
 use std::process::ExitCode;
@@ -14,7 +14,7 @@ use sqlx::{AssertSqlSafe, Executor};
 use worker::config::ProcessConfig;
 use worker::keys::FieldRoots;
 use worker::process::{Worker, WorkerConfig};
-use worker::production::{NoOAuth, PresetServers, ProductionConnector};
+use worker::production::production_connector;
 
 fn main() -> ExitCode {
     let config = match ProcessConfig::from_env(|k| std::env::var(k).ok()) {
@@ -46,19 +46,6 @@ async fn run(config: ProcessConfig) -> ExitCode {
         eprintln!("towhom-worker: TOWHOM_VAULT_DATABASE_URL_FILE is not a valid PostgreSQL URL");
         return ExitCode::from(2);
     };
-    let Ok(kek) = storage::vault::FileKek::parse(&config.kek_text) else {
-        eprintln!("towhom-worker: TOWHOM_KEK_FILE holds no valid key");
-        return ExitCode::from(2);
-    };
-    let roots = config
-        .field_roots
-        .iter()
-        .map(|(v, r)| (*v, r.to_vec()))
-        .collect();
-    let Ok(roots) = FieldRoots::new(roots, config.field_current) else {
-        eprintln!("towhom-worker: TOWHOM_FIELD_ROOTS_FILE holds no valid root");
-        return ExitCode::from(2);
-    };
     let pool = match PgPoolOptions::new()
         .max_connections(config.max_connections)
         .after_connect(|conn, _| {
@@ -88,15 +75,13 @@ async fn run(config: ProcessConfig) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    let roots = Arc::new(roots);
-    let connector = ProductionConnector::new(
-        pool.clone(),
-        connection_manager::credentials::CredentialSource::new(vault_pool, kek),
-        NoOAuth,
-        PresetServers,
-        roots.clone(),
-        egress::EgressGuard::new(config.egress.clone()),
-    );
+    let connector = match production_connector(&config, pool.clone(), vault_pool) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("towhom-worker: {e}");
+            return ExitCode::from(2);
+        }
+    };
     let worker_roots = match FieldRoots::new(
         config
             .field_roots

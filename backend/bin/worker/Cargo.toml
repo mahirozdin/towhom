@@ -18,6 +18,9 @@ path = "src/main.rs"
 
 [dependencies]
 # Composition root (P8.14): runs the provider-sync pieces per claimed account lease; holds no handler of its own.
+# P8 review r1: ToWhom's mailbox OAuth client (`auth::mailbox_oauth`) and its HTTPS token transport
+# (`service::mailbox_oauth`), shared with the API process, so the worker refreshes OAuth mailboxes' access tokens.
+auth = { path = "../../crates/auth" }
 connection-manager = { path = "../../crates/connection-manager" }
 domain = { path = "../../crates/domain" }
 # P8.22: every provider connection goes through the SSRF guard.
@@ -28,6 +31,7 @@ provider-imap = { path = "../../crates/provider-imap" }
 provider-jmap = { path = "../../crates/provider-jmap" }
 provider-presets = { path = "../../crates/provider-presets" }
 provider-sync = { path = "../../crates/provider-sync" }
+service = { path = "../../crates/service" }
 storage = { path = "../../crates/storage" }
 # TLS to PostgreSQL per the URL's `sslmode`, the same stack as the API process (P8.22).
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "postgres", "tls-rustls-ring-webpki"] }

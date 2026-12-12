@@ -10,10 +10,16 @@
 //! | `TOWHOM_WORKER_ID` | this worker's lease owner name, `[a-z0-9_.-]{1,64}`, unique per process |
 //! | `TOWHOM_EGRESS` | `self_hosted` (default: private provider hosts allowed) or `official_cloud` (public addresses only) |
 //! | `TOWHOM_DB_MAX_CONNECTIONS` | application pool size (default 16) |
+//! | `TOWHOM_MAILBOX_OAUTH_MICROSOFT_*` | ToWhom's OAuth client at Microsoft ([`parse_mailbox_oauth`]); unset → OAuth mailboxes are unavailable |
 //!
 //! An empty variable counts as unset. Errors name the variable, never its value.
 
+use std::sync::Arc;
+
+use auth::mailbox_oauth::MailOAuthClient;
 use egress::EgressPolicy;
+use service::mailbox_oauth::{MailboxOAuthProvider, OAuthProvider};
+use service::signin::HttpsIdentityProvider;
 use zeroize::Zeroizing;
 
 /// Default application pool size.
@@ -37,6 +43,8 @@ pub struct ProcessConfig {
     pub egress: EgressPolicy,
     /// Application pool size.
     pub max_connections: u32,
+    /// ToWhom's mailbox OAuth client (Microsoft); `None` = not configured.
+    pub mailbox_oauth: Option<MailboxOAuthProvider>,
 }
 
 impl std::fmt::Debug for ProcessConfig {
@@ -45,6 +53,7 @@ impl std::fmt::Debug for ProcessConfig {
             .field("worker_id", &self.worker_id)
             .field("egress", &self.egress)
             .field("max_connections", &self.max_connections)
+            .field("mailbox_oauth", &self.mailbox_oauth)
             .finish_non_exhaustive()
     }
 }
@@ -110,6 +119,83 @@ pub fn parse_roots(text: &str, var: &str) -> Result<(Vec<(u32, Zeroizing<Vec<u8>
     Ok((roots, current))
 }
 
+/// Every mailbox OAuth variable (Microsoft); with `TOWHOM_MAILBOX_OAUTH_MICROSOFT_CLIENT_ID` unset all of them must
+/// be unset.
+pub const MAILBOX_OAUTH_VARS: &[&str] = &[
+    "TOWHOM_MAILBOX_OAUTH_MICROSOFT_CLIENT_ID",
+    "TOWHOM_MAILBOX_OAUTH_MICROSOFT_CLIENT_SECRET_FILE",
+    "TOWHOM_MAILBOX_OAUTH_MICROSOFT_ISSUER",
+    "TOWHOM_MAILBOX_OAUTH_MICROSOFT_AUTHORIZATION_ENDPOINT",
+    "TOWHOM_MAILBOX_OAUTH_MICROSOFT_TOKEN_ENDPOINT",
+    "TOWHOM_MAILBOX_OAUTH_MICROSOFT_JWKS_URI",
+    "TOWHOM_MAILBOX_OAUTH_MICROSOFT_REDIRECT_URI",
+];
+
+/// Reads ToWhom's mailbox OAuth client at Microsoft through `var` (empty values count as unset): the client ID, an
+/// optional client secret file, the issuer (may hold one `{tenantid}` placeholder), the authorization, token and
+/// JWKS endpoints (HTTPS) and the backend's exact callback (`https://<api>/v1/accounts/oauth/callback`). The API
+/// process uses it to authorize mailboxes, the worker to refresh their access tokens; both must use the same client.
+/// `Ok(None)` when `TOWHOM_MAILBOX_OAUTH_MICROSOFT_CLIENT_ID` is unset (then every other one must be unset too).
+pub fn parse_mailbox_oauth(
+    var: impl Fn(&str) -> Option<String>,
+) -> Result<Option<MailboxOAuthProvider>, String> {
+    let var = |name: &str| var(name).filter(|v| !v.trim().is_empty());
+    let Some(client_id) = var(MAILBOX_OAUTH_VARS[0]) else {
+        if let Some(set) = MAILBOX_OAUTH_VARS.iter().find(|v| var(v).is_some()) {
+            return Err(format!(
+                "{set} is set but {} is not: set the whole mailbox OAuth configuration or none of it",
+                MAILBOX_OAUTH_VARS[0]
+            ));
+        }
+        return Ok(None);
+    };
+    let client_id = client_id.trim().to_owned();
+    let required = |name: &str| {
+        var(name)
+            .map(|v| v.trim().to_owned())
+            .ok_or_else(|| format!("{name} is required when {} is set", MAILBOX_OAUTH_VARS[0]))
+    };
+    let issuer = required("TOWHOM_MAILBOX_OAUTH_MICROSOFT_ISSUER")?;
+    let authorization = required("TOWHOM_MAILBOX_OAUTH_MICROSOFT_AUTHORIZATION_ENDPOINT")?;
+    let token = required("TOWHOM_MAILBOX_OAUTH_MICROSOFT_TOKEN_ENDPOINT")?;
+    let jwks = required("TOWHOM_MAILBOX_OAUTH_MICROSOFT_JWKS_URI")?;
+    let redirect = required("TOWHOM_MAILBOX_OAUTH_MICROSOFT_REDIRECT_URI")?;
+    let secret = match var("TOWHOM_MAILBOX_OAUTH_MICROSOFT_CLIENT_SECRET_FILE") {
+        None => None,
+        Some(path) => {
+            let text = read_secret(&path, "TOWHOM_MAILBOX_OAUTH_MICROSOFT_CLIENT_SECRET_FILE")?;
+            let trimmed = Zeroizing::new(text.trim().to_owned());
+            if trimmed.is_empty() {
+                return Err(
+                    "TOWHOM_MAILBOX_OAUTH_MICROSOFT_CLIENT_SECRET_FILE: the file is empty"
+                        .to_owned(),
+                );
+            }
+            Some(trimmed)
+        }
+    };
+    let provider = OAuthProvider::Microsoft;
+    let client = MailOAuthClient::new(
+        &issuer,
+        &client_id,
+        &authorization,
+        &token,
+        &redirect,
+        provider.scopes(),
+    )
+    .map_err(|e| format!("TOWHOM_MAILBOX_OAUTH_MICROSOFT_*: {e}"))?;
+    let transport = HttpsIdentityProvider::new(&token, &jwks, &client_id, secret).map_err(|e| {
+        format!(
+            "TOWHOM_MAILBOX_OAUTH_MICROSOFT_TOKEN_ENDPOINT / TOWHOM_MAILBOX_OAUTH_MICROSOFT_JWKS_URI: {e}"
+        )
+    })?;
+    Ok(Some(MailboxOAuthProvider {
+        provider,
+        client,
+        transport: Arc::new(transport),
+    }))
+}
+
 /// Whether `id` is a valid lease owner name.
 pub fn valid_worker_id(id: &str) -> bool {
     !id.is_empty()
@@ -165,6 +251,7 @@ impl ProcessConfig {
                 .filter(|n| (1..=1000).contains(n))
                 .ok_or("TOWHOM_DB_MAX_CONNECTIONS must be an integer from 1 to 1000")?,
         };
+        let mailbox_oauth = parse_mailbox_oauth(var)?;
         Ok(Self {
             database_url,
             vault_database_url,
@@ -174,6 +261,7 @@ impl ProcessConfig {
             worker_id,
             egress,
             max_connections,
+            mailbox_oauth,
         })
     }
 }
@@ -203,6 +291,49 @@ mod tests {
             assert!(e.starts_with("TOWHOM_FIELD_ROOTS_FILE"), "{e}");
             assert!(!e.contains(ROOT), "no secret in errors");
         }
+    }
+
+    #[test]
+    fn mailbox_oauth_is_all_or_nothing_and_needs_https_endpoints() {
+        let base: Vec<(&str, &str)> = vec![
+            ("TOWHOM_MAILBOX_OAUTH_MICROSOFT_CLIENT_ID", "towhom-mail"),
+            (
+                "TOWHOM_MAILBOX_OAUTH_MICROSOFT_ISSUER",
+                "https://login.test/{tenantid}/v2.0",
+            ),
+            (
+                "TOWHOM_MAILBOX_OAUTH_MICROSOFT_AUTHORIZATION_ENDPOINT",
+                "https://login.test/authorize",
+            ),
+            (
+                "TOWHOM_MAILBOX_OAUTH_MICROSOFT_TOKEN_ENDPOINT",
+                "https://login.test/token",
+            ),
+            (
+                "TOWHOM_MAILBOX_OAUTH_MICROSOFT_JWKS_URI",
+                "https://login.test/keys",
+            ),
+            (
+                "TOWHOM_MAILBOX_OAUTH_MICROSOFT_REDIRECT_URI",
+                "https://api.test/v1/accounts/oauth/callback",
+            ),
+        ];
+        let parse = |vars: &[(&str, &str)]| {
+            let m: std::collections::BTreeMap<String, String> = vars
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect();
+            parse_mailbox_oauth(|k| m.get(k).cloned())
+        };
+        assert!(parse(&[]).unwrap().is_none());
+        let p = parse(&base).unwrap().expect("configured");
+        assert_eq!(p.provider, OAuthProvider::Microsoft);
+        // A lone variable without the client ID, a missing endpoint and a plain-HTTP token endpoint are refused.
+        assert!(parse(&base[1..2]).unwrap_err().contains("CLIENT_ID"));
+        assert!(parse(&base[..5]).unwrap_err().contains("REDIRECT_URI"));
+        let mut plain = base.clone();
+        plain[3].1 = "http://login.test/token";
+        assert!(parse(&plain).is_err());
     }
 
     #[test]
