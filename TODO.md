@@ -51,15 +51,16 @@ Mapping and dependencies: [implementation plan](docs/reference/implementation-pl
 - **Blueprint:** — · docs: [workflow](docs/development/workflow.md), [ADR-0016](docs/adr/0016-project-system.md)
 
 ### Alt işler
-- [x] **P0.01 — Freeze the blueprint.** Bit-identical copy + `SHA256SUMS`; prove `blueprint:check` fails on a one-byte edit (I-17).
-- [x] **P0.02 — Living docs tree and traceability matrix.** Every blueprint section mapped in `docs/reference/blueprint-map.md`, loss = 0; `docs:check` green.
-- [x] **P0.03 — ADR library and ARCHITECTURE.md.** ADR-0001…0019 with the five checked headings and a named Enforcement; `ARCHITECTURE.md` links them.
-- [x] **P0.04 — Root contract and path rules.** `AGENTS.md`, `CLAUDE.md`, `.claude/rules/*.md`, root budget gate; prove the gate fails on an oversized root file.
-- [x] **P0.05 — Gates and entry points.** `next`, `docs:check`, `blueprint:check`, `invariants:check`, `ci:guard`, `verify:*`, `gates:test`; each proven red once.
-- [x] **P0.06 — TODO.md and first full verification.** This file passes `next --check-budget`/`--summary`; first `verify:batch` result in `RUNLOG.md`.
+Closed tasks keep their title here; full text: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
+- [x] **P0.01 — Freeze the blueprint.**
+- [x] **P0.02 — Living docs tree and traceability matrix.**
+- [x] **P0.03 — ADR library and ARCHITECTURE.md.**
+- [x] **P0.04 — Root contract and path rules.**
+- [x] **P0.05 — Gates and entry points.**
+- [x] **P0.06 — TODO.md and first full verification.**
 - [ ] ⏸M01 **P0.07 — First CI run on the self-hosted runner.** Dispatch `ci.yml` manually once the runner exists; record PASS/FAIL or NOT RUN + reason (I-18).
 - [ ] ⏸M02 **P0.08 — Publish the repository.** Push to `github.com/mahirozdin/towhom` (ADR-0017); verify M02 settings via `gh api`, record result.
-- [x] **P0.09 — Apply AGPL-3.0 license decision.** LICENSE, NOTICE, SPDX headers, INV-LICENSE gate, docs/ADR-0014 wording; prove the gate red once.
+- [x] **P0.09 — Apply AGPL-3.0 license decision.**
 
 ### Kabul kriterleri
 - All gates green, each shown red once; traceability matrix has no unplaced line.
@@ -92,18 +93,19 @@ P1 and P2 can run in parallel.
 - **Blueprint:** P0 Feasibility · docs: [providers](docs/architecture/providers.md), [ADR-0008](docs/adr/0008-decision-model.md)
 
 ### Alt işler
-- [x] **P2.01 — Spike toolchain and Stalwart.** Rust via rustup (user-level, pinned); Stalwart in Docker (fixed tag, `t3.project=towhom`); cargo test logs in via IMAP + JMAP.
-- [x] **P2.02 — G-05 crate audit and IMAP/SMTP spike.** License/upkeep of §5.4 crate candidates; Stalwart: UIDVALIDITY, QRESYNC, IDLE, MOVE, APPEND, lost `DATA` reply; cargo tests.
-- [x] **P2.03 — G-05 JMAP spike and connection scale.** Discovery, `Email/changes`, `cannotCalculateChanges`, EventSource, `ifInState`; bytes per idle connection (§16.2).
+Closed tasks keep their title here; full text: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
+- [x] **P2.01 — Spike toolchain and Stalwart.**
+- [x] **P2.02 — G-05 crate audit and IMAP/SMTP spike.**
+- [x] **P2.03 — G-05 JMAP spike and connection scale.**
 - [ ] ⏸M05,M06 **P2.04 — G-05 live preset probes.** Read-only probes of every G-05 preset (Gmail app password, XOAUTH2, iCloud, Yahoo, Fastmail); verdicts in ADR-0009.
-- [x] **P2.05 — G-06 corpus and evaluator.** Synthetic EN+TR corpus over §10.6 strata + other-language samples, datasheet, leak-free splits, locked hold-out; §10.6 metrics tested.
-- [x] **P2.06 — G-06 license audit and bake-off.** §10.2 candidates: license/provenance, zero-shot on taxonomy v1 with sample sizes; results in `docs/benchmarks/`.
-- [x] **P2.07 — G-06 serving runtime.** ONNX parity, ONNX Runtime vs `gliner2` sidecar: p95 vs <50/<150/<5 ms, cold start, RSS, INT8/FP32, cost/1M; interim verdict in ADR-0008.
+- [x] **P2.05 — G-06 corpus and evaluator.**
+- [x] **P2.06 — G-06 license audit and bake-off.**
+- [x] **P2.07 — G-06 serving runtime.**
 - [ ] ⏸M15 **P2.08 — G-06 licensed evaluation.** Two-annotator EN/TR set + adjudication, re-run bake-off, fine-tune dry run; final verdict + language proposal in ADR-0008.
-- [x] **P2.09 — G-07 Web Push and relay design.** VAPID push from Rust to Chromium/Firefox with opaque event ID; relay options A/B/C threat analysis + degraded mode in ADR-0013.
+- [x] **P2.09 — G-07 Web Push and relay design.**
 - [ ] ⏸M07,M08 **P2.10 — G-07 APNs and FCM.** Opaque wake-ups from the spike backend to Android (FCM) and iPhone (APNs); delivery recorded in ADR-0013.
-- [x] **P2.11 — G-06 serving bench: record ONNX export metadata on cached re-runs.** `spikes/G-06/g06/serving.py:484`: cached `bench()` skips the saved export info (`serving.json` lacks `export`); fixed, cached re-run test. Kaynak: P2 faz review.
-- [x] **P2.12 — G-07 spike: strict loopback check for plaintext HTTP push endpoints.** `spikes/G-07/src/lib.rs:168`: `starts_with("http://127.0.0.1")` accepted `127.0.0.1.attacker.example`; exact host compare, negative test. Kaynak: P2 faz review.
+- [x] **P2.11 — G-06 serving bench: record ONNX export metadata on cached re-runs.**
+- [x] **P2.12 — G-07 spike: strict loopback check for plaintext HTTP push endpoints.**
 
 ### Kabul kriterleri
 - Evidence in ADR-0006/0008/0009/0013; live parts marked pending their M row; only synthetic/licensed data (I-15).
@@ -132,15 +134,16 @@ P7–P9 use the chosen crates, model, runtime.
 - **Blueprint:** P0 Feasibility · docs: [ADR-0009](docs/adr/0009-provider-presets-and-auth.md), [licensing](docs/self-hosting/licensing.md)
 
 ### Alt işler
+Closed tasks keep their title here; full text: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
 - [ ] ⏸M05 **P3.01 — G-08 Microsoft sign-in live.** Entra app with the §7.3 delegated permissions, system browser + PKCE; work/school consent behaviour in ADR-0009.
-- [x] **P3.02 — G-08 Gmail app-password flow.** Clickable guided flow (2SV, Advanced Protection, admin block, storage note) + usability script; add MV-02; verdict in ADR-0009.
-- [x] **P3.03 — G-09 store review and signing dry run.** Store policy checklist; local signing scripts for five packaged targets with unsigned mode, never CI (I-18).
+- [x] **P3.02 — G-08 Gmail app-password flow.**
+- [x] **P3.03 — G-09 store review and signing dry run.**
 - [ ] ⏸M07,M08,M09 **P3.04 — G-09 signed builds.** Notarized macOS + iOS archive on the Mac mini, signed AAB, signed Windows installer; G-09 verdict in ADR-0001.
-- [x] **P3.05 — G-10 dependency audit tool.** `tools/license-audit` (npm + cargo) per §15.1 allow/deny list; prove with a deliberate GPL dependency.
-- [x] **P3.06 — G-10 contributor agreement options.** CLA vs DCO vs none under AGPL-3.0-only; consequences for separate commercial licensing; recommendation in ADR-0014 for M04.
+- [x] **P3.05 — G-10 dependency audit tool.**
+- [x] **P3.06 — G-10 contributor agreement options.**
 - [ ] ⏸M04 **P3.07 — G-10 apply contributor agreement.** `CLA.md` or DCO check, CONTRIBUTING update, G-10 verdict in ADR-0014.
-- [x] **P3.08 — Feasibility exit.** All G-01…G-10 ADRs carry pass, fail + fallback or "pending M.."; gate table in `docs/reference/implementation-plan.md` updated.
-- [x] **P3.09 — Preflight per-platform loggingBehavior.** `spikes/G-09/lib/preflight.mjs:23` read only top-level `loggingBehavior`, so `android`/`ios` debug logging skipped the exit-6 blocker; check per platform, regression test. Kaynak: P3 faz review.
+- [x] **P3.08 — Feasibility exit.**
+- [x] **P3.09 — Preflight per-platform loggingBehavior.**
 
 ### Kabul kriterleri
 - Blueprint P0 exit gate: ADRs with pass/fail evidence, no hidden blocker; each fallback is an ADR decision.
@@ -169,23 +172,24 @@ Foundation starts on the decided stack.
 - **Blueprint:** P1 Foundation · docs: [conventions](docs/development/conventions.md), [verification](docs/development/verification.md)
 
 ### Alt işler
-- [x] **P4.01 — Toolchains.** Install pnpm (corepack) and Rust (rustup) if absent; pin Node, pnpm, Rust (`rust-toolchain.toml`); prove versions match pins in a fresh shell.
-- [x] **P4.02 — Client workspace.** pnpm workspace + `apps/client` (Vite, React, strict TS) with the §18.1 `src/` folders; one vitest test; build green.
-- [x] **P4.03 — Backend workspace.** Cargo workspace with the §5.5 crates + `bin/{api,worker}`; arch test: `domain` has no HTTP/DB deps; `cargo test --workspace` green.
-- [x] **P4.04 — Real verify:batch.** eslint, tsc, vitest workers, clippy, parallel cargo tests, gates, build in `verify.sh`; ≤ ~10 min; prove a planted lint error fails it.
-- [x] **P4.05 — Real verify:smoke.** Start backend with fake-provider stub + web client, Playwright drives start page, stop; prove it fails with backend down.
-- [x] **P4.06 — OpenAPI skeleton.** `contracts/openapi.yaml`: capabilities, error shape, §13.2 headers and status map; generated TS + Rust clients. Kritik yol.
-- [x] ⛓P4.06 **P4.07 — Contract drift gate (I-16).** Regenerate-and-diff in K2; prove a hand edit of generated code fails it. Kritik yol.
-- [x] **P4.08 — i18n scaffolding (I-14).** EN/TR catalogues, lint against literal UI strings, key-parity gate; prove with a missing TR key and a literal JSX string.
-- [x] **P4.09 — Design tokens (§3.1).** Themes, contrast, type scale, density, 8-pt spacing, one accent, semantic colours, 100–200 ms motion + reduced motion; snapshots.
-- [x] **P4.10 — License and supply-chain gates (I-13).** License audit, INV-LICENSE, frozen lockfiles, secret/vuln scans, bundle budget (§16.1); each proven red once.
-- [x] **P4.11 — Architecture gates (I-05, I-11).** `decision-engine` ↛ `ai-gateway`; REST/MCP only via service layer; features ↛ network/DB; each proven red once.
-- [x] **P4.12 — Bootstrap and CI jobs.** extend `infra/scripts/bootstrap.sh` (deps, Postgres + Stalwart, `.env` template, idempotent) + real `ci.yml` jobs; `ci:guard` green.
-- [x] **P4.13 — bootstrap.sh `tool()` fails on a missing tool.** `infra/scripts/bootstrap.sh:34` judged a tool by `head`'s exit status; check `command -v` and the tool's own status, planted-tool test. Kaynak: P4 faz review.
-- [x] **P4.14 — Rust client keeps the error envelope on an unknown ErrorCode.** `decode()` in `infra/scripts/openapi_gen.py:709` dropped message/retryable/request_id for an additive code; follow the TS rule, test it. Kaynak: P4 faz review.
-- [x] **P4.15 — towhom-api stub: P4.06 error envelope and X-Request-Id.** `backend/bin/api/src/lib.rs:82` answered flat error bodies without `X-Request-Id`, against `contracts/openapi.yaml`; align stub, contract test. Kaynak: P4 faz review.
-- [x] **P4.16 — Rust client: reject a JSON array as an error envelope.** `infra/scripts/openapi_gen.py:880`: a 429 body `{"error":["quota_exceeded","msg",true,"req_q1"]}` is accepted positionally as `UnknownCode`; it must stay `ClientError::Unexpected`. Test in `generated_client.rs`. Kaynak: P4 faz review (P4-R1-1, minor).
-- [x] **P4.17 — towhom-api stub: echo X-Request-Id past a non-UTF-8 header.** `backend/bin/api/src/lib.rs:150`: the UTF-8 line reader stops at a header with byte 0xE9, so `GET /health` returns a generated ID instead of echoing `req_123`. Read header lines as bytes; test in `contract.rs`. Kaynak: P4 faz review (P4-R1-2, minor).
+Closed tasks keep their title here; full text: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
+- [x] **P4.01 — Toolchains.**
+- [x] **P4.02 — Client workspace.**
+- [x] **P4.03 — Backend workspace.**
+- [x] **P4.04 — Real verify:batch.**
+- [x] **P4.05 — Real verify:smoke.**
+- [x] **P4.06 — OpenAPI skeleton.**
+- [x] ⛓P4.06 **P4.07 — Contract drift gate (I-16).**
+- [x] **P4.08 — i18n scaffolding (I-14).**
+- [x] **P4.09 — Design tokens (§3.1).**
+- [x] **P4.10 — License and supply-chain gates (I-13).**
+- [x] **P4.11 — Architecture gates (I-05, I-11).**
+- [x] **P4.12 — Bootstrap and CI jobs.**
+- [x] **P4.13 — bootstrap.sh `tool()` fails on a missing tool.**
+- [x] **P4.14 — Rust client keeps the error envelope on an unknown ErrorCode.**
+- [x] **P4.15 — towhom-api stub: P4.06 error envelope and X-Request-Id.**
+- [x] **P4.16 — Rust client: reject a JSON array as an error envelope.**
+- [x] **P4.17 — towhom-api stub: echo X-Request-Id past a non-UTF-8 header.**
 - [ ] **P4.18 — Rust client: an extra field must not hide a valid error envelope.** `infra/scripts/openapi_gen.py:1002`: a 429 with `Retry-After: 120` and `{"error":{...},"diagnostic":1e400}` returned `ClientError::Api` before the JSON-first decode; now the unrepresentable extra number yields `Unexpected` and drops the retry info. Decode only the `error` object strictly; test in `generated_client.rs`. Kaynak: P4 faz review (P4-R0-2, minor).
 - [ ] **P4.19 — Rust client: reject a duplicate `error` key.** `infra/scripts/openapi_gen.py:1002`: a 403 body `{"error":[],"error":{"code":"scope_required",...}}` is accepted as `ClientError::Api` because `serde_json::Value` keeps the last key; the direct parse rejected it as `Unexpected`. Keep duplicate-key rejection; test in `generated_client.rs`. Kaynak: P4 faz review (P4-R0-3, minor).
 - [ ] **P4.20 — Bring TODO.md under the 60 KB budget.** `infra/scripts/doc_budget.py:32`: TODO.md is 64 KB > 60 KB, so `docs:check` exits 5 and full K2 is red (pre-existing; archiving P4 alone leaves 61.5 KB). Archive closed phases with `--archive-phases` until under budget. Kaynak: P4 faz review (P4-R0-4, P4-K2, major).
@@ -217,25 +221,26 @@ P5/P6 build inside this skeleton.
 - **Blueprint:** P1 Foundation · docs: [data model](docs/architecture/data-model.md), [ADR-0010](docs/adr/0010-tenancy-roles-policy-audit.md)
 
 ### Alt işler
-- [x] **P5.01 — Domain model.** Canonical IDs (UUID/ULID), mail/thread model, commands, capabilities, §7.1 error taxonomy; property tests.
-- [x] **P5.02 — Storage and migrations.** SQLx, migration runner, fresh + upgrade migration harness; `timestamptz`, `revision BIGINT`, tombstones. Kritik yol.
-- [x] **P5.03 — Tenancy schema.** organizations, users, memberships, teams, idp_configs (incl. mail OAuth client), policies, devices; tenant FKs + RLS. Kritik yol.
-- [x] **P5.04 — Authorization + cross-tenant harness (I-09).** RLS + explicit checks, personal org, role map; harness over all endpoints/tools; unchecked route fails. Kritik yol.
-- [x] **P5.05 — Mailbox and metadata schema.** §9.4 mailbox and message tables (no body), `provider_secrets` with own role, field encryption + keyed hash. Kritik yol.
-- [x] **P5.06 — Remaining §9.4 schema.** All other §9.4 table groups (classification to consent/deletion) + index plan; migration tests. Kritik yol.
-- [x] **P5.07 — Auth.** OIDC/OAuth 2.1 + PKCE in system browser, rotating refresh tokens, step-up, session/device revoke (§14.3); CSRF/substitution tests. Kritik yol.
-- [x] **P5.08 — Credential vault (I-10).** Envelope encryption, KMS/file KEK, single writer, own DB role, decrypt only in connection-manager; prove other decrypts fail. Kritik yol.
-- [x] **P5.09 — Log and telemetry allowlist (I-10, I-15).** Allowlisted log schema; scan logs for secrets, body, subject, sender; deliberately logged secret fails. Kritik yol.
-- [x] **P5.10 — Jobs and outbox.** §8.3 leased job states, jittered backoff, Retry-After, coalescing, priority lanes, ID-only dead letters; crash-before-ack test. Kritik yol.
-- [x] **P5.11 — Change feed and live channel.** Monotonic `change_seq`, signed tenant-bound cursors, event dedupe, `WS /v1/live` with reconnect cursor. Kritik yol.
-- [x] **P5.12 — Provider trait and fake provider.** `ProviderAdapter`, capabilities, typed errors; deterministic fake provider with scripted failures (§15.2). Kritik yol.
-- [x] **P5.13 — API core and sync endpoints.** Shared service layer + quota; capabilities, me, snapshot, changes, idempotent `POST /v1/actions` (409), operations, health; mount `WS /v1/live` (P5.11 `events::live::LiveTransport`). Kritik yol.
-- [x] **P5.14 — No-body gates (I-06, E08).** Schema scan (no body/MIME/prompt/embedding column or backend FTS) + canary leak scan of DB, jobs, logs, traces; red once. Kritik yol.
-- [x] **P5.15 — Audit writer.** Immutable `audit_events` (§9.3 fields, never body/prompt), append-only test; audited least-privilege operator access.
-- [x] **P5.16 — API composition root.** `bin/api` serves the `server-api` router: pool, cursor keyring, quota limits, `run_live_listener`, graceful shutdown; Postgres process smoke test. Bağımlılık: P5.13.
-- [x] **P5.17 — Reject malformed snapshot `page_token` timestamps with 400.** Was 500; see [sync.md](docs/architecture/sync.md#p517-snapshot-page-token). Kaynak: P5 faz review.
-- [x] **P5.18 — Accept the largest page token the server emits.** Years 10000–294276 accepted; see [sync.md](docs/architecture/sync.md#p517-snapshot-page-token). Kaynak: P5 faz review.
-- [x] **P5.19 — Reap the API child on listener-wait timeout.** `backend/bin/api/tests/root.rs:363` panics before `child.kill()`, leaving the API running. Kaynak: P5 faz review.
+Closed tasks keep their title here; full text: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
+- [x] **P5.01 — Domain model.**
+- [x] **P5.02 — Storage and migrations.**
+- [x] **P5.03 — Tenancy schema.**
+- [x] **P5.04 — Authorization + cross-tenant harness (I-09).**
+- [x] **P5.05 — Mailbox and metadata schema.**
+- [x] **P5.06 — Remaining §9.4 schema.**
+- [x] **P5.07 — Auth.**
+- [x] **P5.08 — Credential vault (I-10).**
+- [x] **P5.09 — Log and telemetry allowlist (I-10, I-15).**
+- [x] **P5.10 — Jobs and outbox.**
+- [x] **P5.11 — Change feed and live channel.**
+- [x] **P5.12 — Provider trait and fake provider.**
+- [x] **P5.13 — API core and sync endpoints.**
+- [x] **P5.14 — No-body gates (I-06, E08).**
+- [x] **P5.15 — Audit writer.**
+- [x] **P5.16 — API composition root.**
+- [x] **P5.17 — Reject malformed snapshot `page_token` timestamps with 400.**
+- [x] **P5.18 — Accept the largest page token the server emits.**
+- [x] **P5.19 — Reap the API child on listener-wait timeout.**
 - [ ] **P5.20 — Snapshot pagination must not repeat rows when a page ends on a BC timestamp.** `backend/crates/service/src/sync.rs:412`: with live messages dated 2 BC and 3 BC and limit 1, the first page returns the 2 BC row and `to_char(... 'YYYY-MM-DD"T"...')` encodes it without the era; PostgreSQL reads the token year 0002 as AD, both rows still sort below it, so the endpoint returns the same row and token indefinitely (the pinned base uses the same formatter and comparison; pre-existing). Encode and compare the era, or reject BC `received_at` consistently. Kaynak: P5 faz review.
 
 ### Kabul kriterleri
@@ -266,21 +271,22 @@ P6 uses sync endpoints; P7 implements `ProviderAdapter`.
 - **Blueprint:** P1 Foundation · docs: [client](docs/architecture/client.md), [sync](docs/architecture/sync.md)
 
 ### Alt işler
-- [x] **P6.01 — LocalStore.** SQLite WASM/FTS5 Worker (ADR-0002), §9.5 schema per instance + org, encrypted caches, purge + crypto-erase, sign-out purge; migration tests.
-- [x] **P6.02 — PlatformAdapter + web adapter.** Capability flags; Service Worker, Web Push, WebCrypto, File System Access; lint: features never branch on platform.
-- [x] **P6.03 — Backend-only network layer (I-03).** Generated client over HTTPS + WSS, CSP `connect-src` = backend; prove a deliberate provider-host call is refused. Kritik yol.
-- [x] **P6.04 — Sync engine.** §8.3 page application in a Worker (atomic, `next_cursor`, dedupe, `reset_required` → snapshot); property tests. Kritik yol.
-- [x] **P6.05 — Outbox and optimistic projection.** §8.4 `local_action` states, per-account order, desired state, two-device merge rules; property tests. Kritik yol.
-- [x] **P6.06 — Sign-in and server address.** OIDC in system browser; address control (empty = official): HTTPS, cert, capability handshake, identity, cached, own profile.
-- [x] **P6.07 — Basic inbox, reader, compose.** Virtualized cursor-paged list from Worker DTOs, sandboxed reader with skeleton fetch, plain compose with offline pending send.
-- [x] **P6.08 — Electron shell.** contextIsolation, sandbox, no nodeIntegration, IPC allowlist, locked navigation, bundled app, `safeStorage`; INV-SHELL green. Kritik yol.
-- [x] **P6.09 — Capacitor shell.** Bundled app, locked navigation, Keychain/Keystore + push plugins; Android debug build, iOS project generated; INV-SHELL green. Kritik yol.
-- [x] ⛓P6.07 **P6.10 — Offline round-trip e2e (E04).** Offline archive + compose → restart → reconciled exactly once (fake provider, web + Electron) in `verify:smoke`. Kritik yol.
-- [x] **P6.11 — Backend sign-in endpoints.** `GET /v1/auth/authorize`, IdP callback and token endpoint (code redemption, refresh rotation) in the contract and `server-api` over `auth`; client `TokenEndpoint`, mock-IdP e2e. Kritik yol.
-- [x] **P6.12 — Ignore stale server handshake in SignInScreen.** `SignInScreen.tsx:96`: a late `connect()` for an edited-away address set `verified`; request token + regression test. Kaynak: P6 faz review.
-- [x] **P6.13 — Save the server only for the latest handshake.** `apps/client/src/session/connect.ts:23`: stale handshake A still saves A after B won; persist only the latest, regression test. Kaynak: P6 faz review.
-- [x] **P6.14 — Keep an in-flight sign-in valid after the shared server changes.** `apps/client/src/app/App.tsx:91`: an old pending login (no `address`) falls back to current server B and the callback is rejected; use its `instanceId`, regression test. Kaynak: P6 faz review.
-- [x] **P6.15 — Do not revoke the winning session on a superseded retry pair.** `backend/migrations/20261209000014_token_retry.up.sql:157` (regression): refreshing both same-key retry pairs hits the reuse branch and revokes the session; allow one use, two-pair test. Kaynak: P6 faz review.
+Closed tasks keep their title here; full text: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
+- [x] **P6.01 — LocalStore.**
+- [x] **P6.02 — PlatformAdapter + web adapter.**
+- [x] **P6.03 — Backend-only network layer (I-03).**
+- [x] **P6.04 — Sync engine.**
+- [x] **P6.05 — Outbox and optimistic projection.**
+- [x] **P6.06 — Sign-in and server address.**
+- [x] **P6.07 — Basic inbox, reader, compose.**
+- [x] **P6.08 — Electron shell.**
+- [x] **P6.09 — Capacitor shell.**
+- [x] ⛓P6.07 **P6.10 — Offline round-trip e2e (E04).**
+- [x] **P6.11 — Backend sign-in endpoints.**
+- [x] **P6.12 — Ignore stale server handshake in SignInScreen.**
+- [x] **P6.13 — Save the server only for the latest handshake.**
+- [x] **P6.14 — Keep an in-flight sign-in valid after the shared server changes.**
+- [x] **P6.15 — Do not revoke the winning session on a superseded retry pair.**
 - [ ] **P6.16 — Do not let an older handshake overwrite the server chosen in another tab.** `apps/client/src/session/connect.ts:33` (major, preexisting): the latest-check counter is per store object, so a slow check for A in one tab still saves A over B that another tab connected on the same origin; compare against the stored address or a shared token, regression test with two stores. Kaynak: P6 faz review.
 - [ ] **P6.17 — Keep an explicitly entered official URL custom when a legacy callback resumes.** `apps/client/src/session/signIn.ts:147` (minor): on a build storing only instanceId, the callback maps the official REST URL to an empty address, so a session the user selected as custom shows as official when capabilities report official=true; preserve the custom selection, regression test. Kaynak: P6 faz review.
 - [ ] **P6.18 — Document the superseded-sibling retry exception in the token contract.** `contracts/openapi.yaml:1174` (minor): the contract calls a second presentation of a superseded sibling's token reuse, but a same-key retry within the window returns 401 again and keeps the session; describe it in the token endpoint, drift check green. Kaynak: P6 faz review.
@@ -312,17 +318,18 @@ P11/P12 build only on these interfaces.
 - **Blueprint:** P2 Providers · docs: [providers](docs/architecture/providers.md), [ADR-0006](docs/adr/0006-canonical-ids-threading-sync-protocol.md)
 
 ### Alt işler
-- [x] **P7.01 — MIME parse and canonicalize.** Decoding, nested multipart, charsets/UTF-8, attachment descriptors, bounded sizes; property tests. Kritik yol.
-- [x] **P7.02 — Server sanitizer and text extraction.** HTML first pass, inert remote URLs, pixels blocked; HTML→text, quote/signature segmentation, language tag. Kritik yol.
-- [x] **P7.03 — MIME/HTML fuzzing.** cargo-fuzz: malformed MIME/HTML/UTF-8, header injection, decompression bombs, time/memory bounds; short run in K2. Kritik yol.
-- [x] **P7.04 — SSRF egress guard.** §14.1 deny rules, DNS rebinding, redirect guard, self-host opt-in; shared by mail hosts, webhooks, BYOK, image proxy. Kritik yol.
-- [x] **P7.05 — IMAP connect and IDs.** TLS only, CAPABILITY, special-use LIST, `(account, mailbox, uidvalidity, uid)` + `X-GM-MSGID`; legacy IMAP4rev1 test. Kritik yol.
-- [x] **P7.06 — IMAP delta and IDLE.** CONDSTORE/QRESYNC, expunge tombstones, UIDVALIDITY re-map + pending review, bounded IDLE + backoff, polling; IDLE-drop test. Kritik yol.
-- [x] **P7.07 — IMAP mutations and search.** Flags, MOVE/UIDPLUS, safe copy+delete (no global EXPUNGE), archive map, APPEND, `SEARCH`/`X-GM-RAW`. Kritik yol.
-- [x] **P7.08 — SMTP submission.** 587/465 TLS, SMTPUTF8/SIZE, stable Message-ID, BCC envelope-only; lost `DATA` reply → reconcile via Sent, never retry. Kritik yol.
-- [x] **P7.09 — Hide explicit zero values in CSS hiding check.** `backend/crates/mime/src/css.rs:322`: `opacity:0.0`, `font-size:0.0px`, `.0` were not marked hidden, so hidden prompt-injection text reached AI context. Parse numerically; regression test. Kaynak: P7 faz review.
-- [x] **P7.10 — De-duplicate LIST mailboxes with a hash set.** `backend/crates/provider-imap/src/session.rs:534`: `list_mailboxes` was quadratic over up to 100,000 LIST lines. Use a `HashSet`; regression test. Kaynak: P7 faz review.
-- [x] **P7.11 — Let a later CSS declaration override an earlier zero.** `backend/crates/mime/src/css.rs:336`: `opacity:0.0; opacity:1` is shown by browsers but counts as hidden (first zero wins), so text or a visible image is dropped. Use the last declaration; add a regression test. Kaynak: P7 faz review.
+Closed tasks keep their title here; full text: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
+- [x] **P7.01 — MIME parse and canonicalize.**
+- [x] **P7.02 — Server sanitizer and text extraction.**
+- [x] **P7.03 — MIME/HTML fuzzing.**
+- [x] **P7.04 — SSRF egress guard.**
+- [x] **P7.05 — IMAP connect and IDs.**
+- [x] **P7.06 — IMAP delta and IDLE.**
+- [x] **P7.07 — IMAP mutations and search.**
+- [x] **P7.08 — SMTP submission.**
+- [x] **P7.09 — Hide explicit zero values in CSS hiding check.**
+- [x] **P7.10 — De-duplicate LIST mailboxes with a hash set.**
+- [x] **P7.11 — Let a later CSS declaration override an earlier zero.**
 - [ ] **P7.12 — Treat type-invalid function values as non-overriding in the CSS hiding check.** `backend/crates/mime/src/css.rs:443`: `<p style="opacity:0;opacity:calc(1px)">` is a valid non-zero last value for `is_value_function` (any calc/min/max/clamp body with a digit, any var()/env()), but browsers drop it (a length is not a number; `var()` without argument is invalid), so the zero stays and the text is hidden yet remains in AI context. Validate the result type or treat unverifiable function values as hiding; regression test. Kaynak: P7 faz review.
 - [ ] **P7.13 — Tokenise quoted strings and parentheses when splitting style declarations.** `backend/crates/mime/src/css.rs:346`: `lower.split(';')` splits inside strings, so `<p style="opacity:0;font-family:'x;opacity:1;y'">` yields a fake `opacity:1` that overrides the zero while the browser sees one font-family string and hides the element. Split declarations on top-level `;` only (respect quotes, escapes, parentheses); regression test. Kaynak: P7 faz review.
 
@@ -353,29 +360,30 @@ P8 adds JMAP, presets, sync.
 - **Blueprint:** P2 Providers · docs: [sync](docs/architecture/sync.md), [ADR-0009](docs/adr/0009-provider-presets-and-auth.md)
 
 ### Alt işler
-- [x] **P8.01 — JMAP adapter.** Guarded discovery, query/get/changes, `cannotCalculateChanges` → snapshot, limits, EventSource, `ifInState`, streamed blobs. Kritik yol.
-- [x] **P8.02 — Presets.** All §7.2 presets incl. Other + autodiscovery: auth method, limits, archive map, capabilities; table tests. Kritik yol.
-- [x] **P8.03 — Connection manager.** Fenced leases, IDLE/poll scheduling, per-account/provider limits, backoff, circuit breakers; two-worker lease test. Kritik yol.
-- [x] **P8.04 — Connect and disconnect.** `POST /v1/accounts` (credential → vault, OAuth start); `DELETE` + step-up runs the §9.2 disconnect cascade. Kritik yol.
-- [x] **P8.05 — XOAUTH2 flow.** PKCE S256, state/nonce, exact redirects, single-flight refresh, reconnect; admin-consent/IMAP/SMTP-off errors; mock IdP. Kritik yol.
-- [x] **P8.06 — Initial sync (E05).** §8.2 watermark, newest pages first, scoped bodies, replay of snapshot-time changes, duplicate-safe resume; race test. Kritik yol.
-- [x] **P8.07 — Delta sync, backfill, batch.** §8.1–8.3 delta pipeline, atomic cursor commit, reconciliation, scoped resync; staged backfill; per-mailbox batch; PostgreSQL `SyncStore` for the P8.06 engine. Kritik yol.
-- [x] **P8.08 — Threading and streaming.** §8.6 threading, never cross-account; short-lived scoped body/attachment streams with limits. Kritik yol.
-- [x] **P8.09 — Drafts and send state machine.** `/v1/drafts` → APPEND/`Email/set`; §8.5 send states + `operation_dedupe`; property test: no automatic duplicate send. Kritik yol.
-- [x] **P8.10 — Scheduled send.** §8.5 rules: `waiting_for_sync`, transient fetch or native scheduling, external-edit pause, atomic cancel, revoke cancels. Kritik yol.
-- [x] **P8.11 — Sync chaos suite.** Random ops converge (provider = backend = client) under duplicate/reordered/lost events, crashes, stale cursor, expired lease, revoke.
+Closed tasks keep their title here; full text: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
+- [x] **P8.01 — JMAP adapter.**
+- [x] **P8.02 — Presets.**
+- [x] **P8.03 — Connection manager.**
+- [x] **P8.04 — Connect and disconnect.**
+- [x] **P8.05 — XOAUTH2 flow.**
+- [x] **P8.06 — Initial sync (E05).**
+- [x] **P8.07 — Delta sync, backfill, batch.**
+- [x] **P8.08 — Threading and streaming.**
+- [x] **P8.09 — Drafts and send state machine.**
+- [x] **P8.10 — Scheduled send.**
+- [x] **P8.11 — Sync chaos suite.**
 - [ ] ⏸M05,M06 **P8.12 — Live contract suites (E02).** Opt-in runs for every §7.2 launch preset; no unsolicited mail; limits in ADR-0009. Kritik yol.
-- [x] **P8.13 — Mailbox OAuth endpoints.** Contract + `server-api`/`service` over `auth::mailbox_oauth`: authorize (`next=oauth_authorization` → URL; reconnect for `refresh_status=revoked`), pending authorizations kept server-side single use, provider callback (token endpoint over HTTPS with client auth, JWKS) → vault + account state; mock-IdP e2e. Kaynak: P8.05 (engine done; endpoints split out). Kritik yol.
-- [x] **P8.14 — Sync worker wiring.** `bin/worker` per lease ([sync.md](docs/architecture/sync.md#sync-worker-wiring-p814)). Kritik yol.
-- [x] **P8.15 — Body and attachment stream endpoints.** Contract + `server-api`/`service` over `provider_sync::stream`: grant issue for a granted `read` message (body / attachment part) → short-lived URL, stream GET verifying the grant against the caller, `admit_size` from the stored size, provider fetch through the account's adapter, the `AttachmentStream` headers; too-large errors; client production `BodySource` + attachment download; cross-tenant negative tests. Kaynak: P8.08 (engine done; endpoints split out). Kritik yol.
-- [x] **P8.16 — Draft and send endpoints.** Contract + `server-api`/`service` over `provider_sync::send`: draft create/update, send with optional `send_at`, cancel, send state in `GET /v1/operations/{id}`, client dispatch of `pending_send` drafts, cross-tenant negative tests; scopes, idempotency and approval details in [sync.md](docs/architecture/sync.md#p816-draft-and-send-endpoints). Kaynak: P8.09 (engine done; endpoints split out). Kritik yol.
-- [x] **P8.17 — Concurrent idempotent send retry replays.** `PgSendStore::insert_send`: a concurrent request with the same key and digest got `Busy` (409) after the draft lock instead of a replay; re-check the key after the lock, with a concurrent PG test. Kaynak: P8 faz review.
-- [x] **P8.18 — Message location flags follow the message.** `set_locations` (`backend/crates/provider-sync/src/pg.rs:707`) uses `ON CONFLICT (folder_id, message_id) DO NOTHING`, so a message marked read while staying in its folder leaves `message_locations.flags` stale (0) while `messages.flags` updates (line 807); update flags on conflict, with a test. Kaynak: P8 faz review.
-- [x] **P8.19 — Disconnect counts cancelled scheduled sends.** `remove_account` (`backend/crates/service/src/accounts.rs:632-640`) computes `jobs_cancelled` from `jobs` and `scheduled_actions` only; scheduled sends in `operation_dedupe` (`action = 'send'`, `scheduled_for IS NOT NULL`, `send_state = 'scheduled'`) are deleted by the cascade but not counted, so `AccountDisconnected.jobs_cancelled` reads 0 instead of 1; include them in the count, with a test. Kaynak: P8 faz review.
-- [x] **P8.20 — Image proxy and unsubscribe endpoints.** Backend for the P11.04 sources (ux.md). Kaynak: P11.04. Kritik yol.
-- [x] **P8.21 — Provider search endpoint.** `POST /v1/search` for the P11.07 `ServerSearchSource` (sync.md). Kaynak: P11.07. Kritik yol.
-- [x] **P8.22 — IMAP/JMAP worker adapters.** Scope: sync.md. Kaynak: P8.14. Kritik yol.
-- [x] **P8.23 — Backfill plan endpoint.** Scope: sync.md. Kaynak: P8.14. Kritik yol.
+- [x] **P8.13 — Mailbox OAuth endpoints.**
+- [x] **P8.14 — Sync worker wiring.**
+- [x] **P8.15 — Body and attachment stream endpoints.**
+- [x] **P8.16 — Draft and send endpoints.**
+- [x] **P8.17 — Concurrent idempotent send retry replays.**
+- [x] **P8.18 — Message location flags follow the message.**
+- [x] **P8.19 — Disconnect counts cancelled scheduled sends.**
+- [x] **P8.20 — Image proxy and unsubscribe endpoints.**
+- [x] **P8.21 — Provider search endpoint.**
+- [x] **P8.22 — IMAP/JMAP worker adapters.**
+- [x] **P8.23 — Backfill plan endpoint.**
 - [ ] **P8.24 — API ports over the adapters.** Production stream/search/draft/remote sources (sync.md). Kaynak: P8.22. Kritik yol.
 - [ ] **P8.25 — Per-server presets, worker OAuth.** Stored user-named servers + mailbox OAuth client (sync.md). Kaynak: P8.22. Kritik yol.
 - [ ] **P8.26 — A lost JMAP submission response can send the same email twice.** `backend/crates/provider-jmap/src/adapter.rs:711`: the provider accepts `EmailSubmission/set`, the HTTP response times out, the send engine enters `retry_wait`; on retry an existing Sent match yields NoEvidence, which still allows submission, and the adapter ignores the operation ID, so a provider that accepts repeated submissions of that Email ID delivers twice. Make the retry safe (idempotent submission or evidence check), with a test. Severity blocker. Kaynak: P8 faz review.
@@ -415,20 +423,21 @@ P9 consumes new-message events.
 - **Blueprint:** P3 Smart mail · docs: [decision engine](docs/architecture/decision-engine.md), [ADR-0008](docs/adr/0008-decision-model.md)
 
 ### Alt işler
-- [x] **P9.01 — Preprocessing, state, sender context.** Deterministic clean text, truncation, trusted header facts, decayed `sender_context`; golden tests; p95 < 5 ms. Kritik yol.
-- [x] **P9.02 — Model artifact.** Checksum-pinned ADR-0008 weights + card, license, datasheet in `models/registry`; image; load fails on mismatch. Kritik yol.
-- [x] **P9.03 — Serving and task registry.** Warm pool, one batched pass for taxonomy v1 + bounded custom labels; p95 latency bench recorded. Kritik yol.
-- [x] **P9.04 — Calibration and commit.** Scores → important/not_important/needs_review/pending, bounded per-user shift; commit only on matching revision + model. Kritik yol.
-- [x] **P9.05 — Availability and overload (E06).** Model down → visible `pending`; overload → visible delay, new mail first; flood test hides nothing. Kritik yol.
-- [x] **P9.06 — No-LLM, no-rule test (I-05, E11).** Egress spy + arch test in K2; a deliberate LLM call and rule branch both fail. Kritik yol.
-- [x] **P9.07 — Model regression gate.** §10.6 metrics per language on the locked hold-out on model/preprocessing change; fast subset in K2. Kritik yol.
+Closed tasks keep their title here; full text: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
+- [x] **P9.01 — Preprocessing, state, sender context.**
+- [x] **P9.02 — Model artifact.**
+- [x] **P9.03 — Serving and task registry.**
+- [x] **P9.04 — Calibration and commit.**
+- [x] **P9.05 — Availability and overload (E06).**
+- [x] **P9.06 — No-LLM, no-rule test (I-05, E11).**
+- [x] **P9.07 — Model regression gate.**
 - [ ] ⏸M15 **P9.08 — Fine-tune if G-06 requires.** Reproducible `models/training` run on licensed/synthetic data per §10.6; hold-out untouched. Kritik yol.
-- [x] **P9.09 — Rollout and cost.** Versioned models, shadow/canary on aggregates, instant rollback, no forced reprocessing; capacity record schema, `measure_capacity` and record gate for throughput/RSS/cost per 1M (real records: P9.10). Kritik yol.
+- [x] **P9.09 — Rollout and cost.**
 - [ ] ⏸M12,M15 **P9.10 — Capacity and per-language quality record.** For the selected model: `towhom.capacity/1` records (throughput, RSS, cold start, cost per 1M from an owner-given price) per runtime class on the reference server, and hold-out/shadow quality + latency per language (EN, TR) with sample sizes. Kritik yol.
-- [x] **P9.11 — Gate enforces the baseline.** `regression.rs:653` `gate()` ignores `previous_model_version`: a wrong, empty or null baseline passes; require the replaced model's valid record. Kaynak: P9 faz review.
-- [x] **P9.12 — Per-user priority survives a shared classification.** `commit.rs:161`: B's `pending` is discarded once A is `classified` at that revision and B overwrites A's confidence; two-user test. Kaynak: P9 faz review.
-- [x] **P9.13 — Language bucket uses the primary tag.** `rollout.rs:380` sends `tr-TR`/`en-US` to `other`; bucket by primary subtag. Kaynak: P9 faz review.
-- [x] **P9.14 — Preprocess p95 test is load-proof.** `tests/preprocess.rs:278` wall-clock p95 < 5 ms in debug fails K2 under load; use release or relax. Kaynak: P9 faz review.
+- [x] **P9.11 — Gate enforces the baseline.**
+- [x] **P9.12 — Per-user priority survives a shared classification.**
+- [x] **P9.13 — Language bucket uses the primary tag.**
+- [x] **P9.14 — Preprocess p95 test is load-proof.**
 - [ ] **P9.15 — Close the red K2 docs gate (TODO.md over 60 KB).** `TODO.md:191`: TODO.md is 68 KB > 60 KB, so `docs:check` exits 5 and P9 K2 stays red; rotating only RUNLOG.md (19d2d75) did not help. Vehicle is P4.20 (`doc_budget.py --archive-phases` on closed phases); if the red gate is deliberately accepted until then, record that in an ADR or RUNLOG. Also seen once in P9 smoke attempt 1: `e2e/explorer.spec.ts:9` failed (58 passed), full rerun result not recorded; recheck at the next K2. Kaynak: P9 faz review (P9-K2, P9-R1-1, major).
 
 ### Kabul kriterleri
