@@ -187,6 +187,14 @@ impl ProviderAdapter for TestAdapter {
             fake.submit(&d, k).await
         }
     }
+    fn find_by_message_id(
+        &self,
+        a: &AccountRef,
+        f: FolderId,
+        id: &str,
+    ) -> impl Future<Output = provider_core::Result<Vec<ProviderKey>>> + Send {
+        self.fake.find_by_message_id(a, f, id)
+    }
 }
 
 impl MailboxAdapter for TestAdapter {
@@ -1208,7 +1216,12 @@ async fn an_accepted_send_is_reconciled_when_its_copy_shows_up_in_sent() {
             ..MessageFlags::default()
         };
         meta.headers.message_id = Some(format!("m{n}@example.test"));
-        env.fake.deliver(&a, meta, b"x".to_vec());
+        // The provider keeps the draft's header block (the pre-submission Sent check reads its Message-ID).
+        env.fake.deliver(
+            &a,
+            meta,
+            format!("Message-ID: <m{n}@example.test>\r\nSubject: d{n}\r\n\r\n").into_bytes(),
+        );
     }
     w.hint();
     w.cycle().await.unwrap();
@@ -1311,7 +1324,7 @@ async fn a_scheduled_send_is_not_submitted_after_the_lease_is_lost_during_its_dr
     setup(&db).await;
     let pool = app_pool(&db).await;
     let now = Arc::new(AtomicI64::new(T0));
-    let env = Env::new();
+    let env = Env::new().with_sent();
     let w = synced(&pool, &env, &now, 0).await;
     let store = PgSendStore::new(pool.clone());
     let adapter = env.adapter();
@@ -1348,8 +1361,8 @@ async fn a_scheduled_send_is_not_submitted_after_the_lease_is_lost_during_its_dr
             claim(&pool_b, "worker-b", T0 + 700_000).await;
         })
     });
-    // The first header fetch reads the draft's Message-ID; the second is the scheduled send's draft check, which
-    // stalls past the lease.
+    // The first header fetch reads the draft's Message-ID for the pre-submission Sent check; the second is the
+    // scheduled send's draft check, which stalls past the lease.
     let next = env.on_fetch.clone();
     *env.on_fetch.lock().unwrap() = Some(Box::new(move || {
         *next.lock().unwrap() = Some(stall);
@@ -1430,9 +1443,11 @@ async fn a_sent_copy_reconciles_an_unsynced_draft_and_an_unknown_outcome() {
 
 #[tokio::test]
 async fn an_older_sent_message_with_the_same_message_id_never_confirms_a_send() {
-    // P8 review r2: Sent already holds a message with the draft's Message-ID (an earlier send of the same message,
-    // a client-made copy). It is no evidence of this submission: the send stays `accepted` until a copy that showed
-    // up in Sent after the submission is synced.
+    // P8 review r2/r3: Sent already holds a message with the draft's Message-ID (an earlier send of the same message,
+    // a client-made copy). It is no evidence of this submission. A second copy that shows up later carries the same
+    // Message-ID and cannot be told apart from the older one by anything the provider guarantees (keys change on a
+    // UIDVALIDITY reset, local discovery time says nothing about arrival): the Message-ID is ambiguous evidence and
+    // the send stays `accepted`, never falsely confirmed.
     let server = TestServer::start().await.expect("test database");
     let db = server.fresh_db().await.expect("db");
     setup(&db).await;
@@ -1452,7 +1467,11 @@ async fn an_older_sent_message_with_the_same_message_id_never_confirms_a_send() 
     meta.key = store.send(&a, op).await.unwrap().unwrap().draft_key;
     meta.locations = vec![env.folder("drafts")];
     meta.headers.message_id = Some("m3@example.test".to_owned());
-    env.fake.deliver(&a, meta, b"x".to_vec());
+    env.fake.deliver(
+        &a,
+        meta,
+        b"Message-ID: <m3@example.test>\r\nSubject: d3\r\n\r\n".to_vec(),
+    );
     w.hint();
     w.cycle().await.unwrap();
     now.store(T0 + 11_000, Ordering::SeqCst);
@@ -1469,9 +1488,91 @@ async fn an_older_sent_message_with_the_same_message_id_never_confirms_a_send() 
     sent_copy(&env, 44, 3);
     w.hint();
     let r = w.cycle().await.unwrap();
-    assert_eq!(r.confirmed.len(), 1);
+    assert!(r.confirmed.is_empty());
     assert_eq!(
         store.send(&a, op).await.unwrap().unwrap().state,
-        SendState::SentReconciled
+        SendState::Accepted
+    );
+}
+
+#[tokio::test]
+async fn an_older_sent_copy_synced_late_never_confirms_an_undelivered_send() {
+    // P8 review r3 (referee repro): Sent at the provider already holds an unrelated message with the draft's
+    // Message-ID that the sync has not stored yet. The submission is ambiguous and delivers nothing; the next sync
+    // stores the old copy with a fresh local `created_at`. Local discovery time is no evidence of the submission.
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new().with_sent();
+    let mut w = synced(&pool, &env, &now, 0).await;
+    let store = PgSendStore::new(pool.clone());
+    let a = account();
+    // An older message with the same Message-ID is already in Sent at the provider, not yet synced.
+    sent_copy(&env, 48, 8);
+    let op = immediate_send(&pool, &env, 8, T0).await;
+    env.fake.script(
+        &a,
+        Op::Submit,
+        ScriptedFailure::new(ProviderErrorKind::AmbiguousSubmission),
+    );
+    now.store(T0 + 11_000, Ordering::SeqCst);
+    let r = w.cycle().await.unwrap();
+    assert_eq!(r.submitted[0].state, SendState::UnknownOutcome);
+    // No new copy reaches Sent. The sync now discovers the old one.
+    w.hint();
+    w.cycle().await.unwrap();
+    assert_eq!(
+        store.send(&a, op).await.unwrap().unwrap().state,
+        SendState::UnknownOutcome,
+        "an older Sent copy is no evidence of this submission"
+    );
+}
+
+#[tokio::test]
+async fn a_sent_message_the_provider_removed_before_the_submission_never_confirms_it() {
+    // P8 review r3: the store still holds a Sent message with the draft's Message-ID that the provider removed before
+    // the submission (the sync has not seen the expunge yet). The pre-submission check finds nothing at the provider,
+    // so the send records its check; the stale local row was stored before that check and proves nothing.
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new().with_sent();
+    let mut w = synced(&pool, &env, &now, 0).await;
+    let store = PgSendStore::new(pool.clone());
+    let a = account();
+    sent_copy(&env, 49, 9);
+    w.hint();
+    w.cycle().await.unwrap();
+    env.fake.vanish(&a, &env.msg(49).key);
+
+    let op = immediate_send(&pool, &env, 9, T0).await;
+    env.fake.script(
+        &a,
+        Op::Submit,
+        ScriptedFailure::new(ProviderErrorKind::AmbiguousSubmission),
+    );
+    now.store(T0 + 11_000, Ordering::SeqCst);
+    let sent = w.run_sends().await.unwrap();
+    assert_eq!(sent[0].state, SendState::UnknownOutcome);
+    let checked: bool = sqlx::query_scalar(
+        "SELECT message_id_hash IS NOT NULL AND sent_checked_at IS NOT NULL FROM operation_dedupe
+          WHERE id = $1::uuid",
+    )
+    .bind(op.to_string())
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert!(
+        checked,
+        "the provider confirmed Sent held no such Message-ID"
+    );
+    assert!(w.reconcile_sent().await.unwrap().is_empty());
+    assert_eq!(
+        store.send(&a, op).await.unwrap().unwrap().state,
+        SendState::UnknownOutcome
     );
 }

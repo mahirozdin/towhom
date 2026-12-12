@@ -247,6 +247,16 @@ impl ProviderAdapter for Watched<'_> {
         }
         result
     }
+    async fn find_by_message_id(
+        &self,
+        account: &AccountRef,
+        folder: FolderId,
+        message_id: &str,
+    ) -> Result<Vec<ProviderKey>> {
+        self.inner
+            .find_by_message_id(account, folder, message_id)
+            .await
+    }
 }
 
 /// Runs a submission; a crashed worker (the future never finishes) is dropped like a dead process.

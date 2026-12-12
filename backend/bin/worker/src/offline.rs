@@ -6,7 +6,7 @@ use std::future::{Future, ready};
 
 use domain::capability::Capabilities;
 use domain::error::ProviderErrorKind;
-use domain::id::OperationId;
+use domain::id::{FolderId, OperationId};
 use provider_core::{
     AccountRef, ChangePage, CommandOutcome, DraftMessage, FetchFields, MessagePayload,
     OpaqueCursor, ProviderAdapter, ProviderCommand, ProviderDraftRef, ProviderError, ProviderKey,
@@ -68,6 +68,14 @@ impl ProviderAdapter for Offline {
         _: &ProviderDraftRef,
         _: OperationId,
     ) -> impl Future<Output = Result<SubmissionOutcome>> + Send {
+        down()
+    }
+    fn find_by_message_id(
+        &self,
+        _: &AccountRef,
+        _: FolderId,
+        _: &str,
+    ) -> impl Future<Output = Result<Vec<ProviderKey>>> + Send {
         down()
     }
 }

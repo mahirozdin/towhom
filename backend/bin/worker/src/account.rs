@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use domain::command::SendState;
-use domain::id::OperationId;
+use domain::id::{FolderId, OperationId};
 use domain::mail::Timestamp;
 use provider_core::{
     AccountRef, FetchFields, ProviderAdapter, ProviderKey, ProviderRef, RemoteChange, RemoteMessage,
@@ -587,81 +587,119 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
         let mut out = Vec::with_capacity(due.len());
         for op in due {
             self.keep_lease().await?;
-            self.record_message_id(op).await?;
+            self.check_sent(op).await?;
             out.push(self.engine().submit_one(&account, op, now).await?);
         }
         Ok(out)
     }
 
-    /// Before a send's first submission: records the keyed hash of its draft's own `Message-ID` on the operation
-    /// (behind the fence), the evidence [`Self::reconcile_sent`] matches the Sent copy by. From the synced draft when
-    /// the sync stored it, else from a transient header fetch of the provider draft (nothing kept but the hash). A
-    /// draft without a usable `Message-ID`, or a failed fetch, records nothing: the send can then not be reconciled
-    /// and stays `accepted` (the submission itself takes its normal course).
-    async fn record_message_id(&self, op: OperationId) -> Result<(), WorkerError> {
+    /// Right before each submission: the pre-submission Sent check that makes a later Sent copy evidence of this
+    /// submission (and of nothing else). The draft's own `Message-ID` comes from a transient header fetch of the
+    /// provider draft; the provider itself is then asked whether any live Sent folder already holds that
+    /// Message-ID ([`ProviderAdapter::find_by_message_id`], never the synced state, which may not know an older
+    /// message yet). Only when every Sent folder answered "none" does the send record, behind the fence, the keyed
+    /// hash (never the id, I-06), the database time taken before the check and the folders it covered; in every
+    /// other case (Sent already held the Message-ID, no Sent folder, no usable `Message-ID`, a failed fetch or
+    /// lookup) the record is cleared and the send cannot be reconciled from Sent: it stays `accepted` /
+    /// `unknown_outcome` (the submission itself takes its normal course).
+    async fn check_sent(&self, op: OperationId) -> Result<(), WorkerError> {
         let mut tx = tenant_tx(&self.pool, self.lease.organization).await?;
-        let row: Option<(String, Option<Vec<u8>>, Option<i32>)> = sqlx::query_as(
-            "SELECT o.provider_ref, k.key_hash, k.key_version FROM operation_dedupe o
-               LEFT JOIN LATERAL (
-                    SELECT dk.key_hash, dk.key_version FROM messages dm
-                      JOIN message_thread_keys dk ON dk.message_id = dm.id AND dk.kind = 'id'
-                     WHERE dm.mailbox_account_id = o.mailbox_account_id AND dm.provider_key = o.provider_ref
-                     ORDER BY dk.key_version DESC LIMIT 1) k ON true
-              WHERE o.id = $1::uuid AND o.mailbox_account_id = $2::uuid AND o.action = 'send'
-                AND o.message_id_hash IS NULL AND o.send_state IN ('scheduled', 'pending_undo', 'retry_wait')",
+        let draft: Option<String> = sqlx::query_scalar(
+            "SELECT provider_ref FROM operation_dedupe
+              WHERE id = $1::uuid AND mailbox_account_id = $2::uuid AND action = 'send'
+                AND send_state IN ('scheduled', 'pending_undo', 'retry_wait')",
         )
         .bind(op.to_string())
         .bind(self.lease.account.to_string())
         .fetch_optional(&mut *tx)
         .await?;
+        let folders: Vec<String> = sqlx::query_scalar(
+            "SELECT id::text FROM folders
+              WHERE mailbox_account_id = $1::uuid AND role = 'sent' AND deleted_at IS NULL ORDER BY id LIMIT 17",
+        )
+        .bind(self.lease.account.to_string())
+        .fetch_all(&mut *tx)
+        .await?;
+        // Taken before the provider is asked: a Sent location stored after it reflects the provider after the check.
+        let checked_at: f64 =
+            sqlx::query_scalar("SELECT (extract(epoch FROM clock_timestamp()) * 1000)::float8")
+                .fetch_one(&mut *tx)
+                .await?;
         tx.rollback().await?;
-        let Some((draft, hash, version)) = row else {
+        let Some(draft) = draft else {
             return Ok(());
         };
-        let found = match (hash, version) {
-            (Some(h), Some(v)) => Some((h, v)),
-            _ => {
-                let Some(key) = provider_sync::key::parse_key(self.lease.account, &draft) else {
-                    return Ok(());
-                };
-                let fetched = self
-                    .adapter
-                    .fetch_message(&ProviderRef::new(self.account(), key), FetchFields::Headers)
-                    .await;
-                self.keep_lease().await?;
-                fetched
-                    .ok()
-                    .and_then(|p| self.store.message_id_hash(p.raw()))
-                    .map(|h| (h.digest.to_vec(), h.key_version as i32))
-            }
-        };
-        let Some((hash, version)) = found else {
-            return Ok(());
+        let evidence = match provider_sync::key::parse_key(self.lease.account, &draft) {
+            Some(key) => self.sent_lacks_message_id(key, &folders).await?,
+            None => None,
         };
         let mut tx = tenant_tx(&self.pool, self.lease.organization).await?;
         fence(&mut tx, &self.owner, &self.lease, self.now()).await?;
+        let (hash, version, at, checked) = match evidence {
+            Some((hash, version)) => (Some(hash), Some(version), Some(checked_at), Some(folders)),
+            None => (None, None, None, None),
+        };
         sqlx::query(
-            "UPDATE operation_dedupe SET message_id_hash = $3, message_id_key_version = $4
-              WHERE id = $1::uuid AND mailbox_account_id = $2::uuid AND action = 'send' AND message_id_hash IS NULL",
+            "UPDATE operation_dedupe
+                SET message_id_hash = $3, message_id_key_version = $4,
+                    sent_checked_at = to_timestamp($5::float8 / 1000), sent_checked_folders = $6::text[]::uuid[]
+              WHERE id = $1::uuid AND mailbox_account_id = $2::uuid AND action = 'send'
+                AND send_state IN ('scheduled', 'pending_undo', 'retry_wait')",
         )
         .bind(op.to_string())
         .bind(self.lease.account.to_string())
         .bind(hash)
         .bind(version)
+        .bind(at)
+        .bind(checked)
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
         Ok(())
     }
 
+    /// The keyed hash of the provider draft `key`'s own `Message-ID` when the provider confirms that none of
+    /// `folders` (the live Sent folders, at least one) holds a message with that Message-ID; `None` otherwise.
+    async fn sent_lacks_message_id(
+        &self,
+        key: ProviderKey,
+        folders: &[String],
+    ) -> Result<Option<(Vec<u8>, i32)>, WorkerError> {
+        if folders.is_empty() || folders.len() > 16 {
+            return Ok(None);
+        }
+        let account = self.account();
+        let fetched = self
+            .adapter
+            .fetch_message(&ProviderRef::new(account, key), FetchFields::Headers)
+            .await;
+        self.keep_lease().await?;
+        let Some((id, hash)) = fetched
+            .ok()
+            .and_then(|p| self.store.own_message_id(p.raw()))
+        else {
+            return Ok(None);
+        };
+        for folder in folders {
+            let folder = FolderId::from_uuid(folder.parse().map_err(|_| WorkerError::Database)?);
+            let found = self.adapter.find_by_message_id(&account, folder, &id).await;
+            self.keep_lease().await?;
+            match found {
+                Ok(keys) if keys.is_empty() => {}
+                _ => return Ok(None),
+            }
+        }
+        Ok(Some((hash.digest.to_vec(), hash.key_version as i32)))
+    }
+
     /// Accepted sends — and `unknown_outcome` ones (the ambiguous submission was delivered after all) — whose copy the
     /// sync has stored in a Sent mailbox become `sent_reconciled`, and the user's clients get an `operation.updated`.
-    /// The copy is matched by the keyed `Message-ID` hash the send recorded before its submission (threading keys,
-    /// never the id itself, I-06), so a draft the sync never stored still reconciles: a live message holding that
-    /// hash located in a folder with the `sent` role (the moved draft itself on JMAP, the Sent copy on IMAP) whose
-    /// location there was first stored after the submission claim. A match anywhere else, or a Sent message already
-    /// there before the submission (an older message with the same Message-ID), proves nothing. A send without a
-    /// recorded hash cannot be matched and stays as it is.
+    /// The evidence is the send's pre-submission Sent check ([`Self::check_sent`]): the provider confirmed that no
+    /// Sent folder held the draft's `Message-ID` right before the submission. A live message holding that keyed hash
+    /// (threading keys, never the id itself, I-06) in one of the checked Sent folders, whose location there the sync
+    /// stored after the check, therefore got there after the check: the moved draft itself on JMAP, the Sent copy on
+    /// IMAP. Local discovery time alone is never the evidence (an older copy the sync finds late), a match outside the
+    /// checked Sent folders proves nothing, and a send without a recorded check cannot be matched and stays as it is.
     pub async fn reconcile_sent(&self) -> Result<Vec<SendRecord>, WorkerError> {
         let account = self.account();
         let mut tx = tenant_tx(&self.pool, self.lease.organization).await?;
@@ -671,10 +709,11 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
                                           AND sk.key_hash = o.message_id_hash
                                           AND sk.key_version = o.message_id_key_version
                JOIN messages sm ON sm.id = sk.message_id AND sm.deleted_at IS NULL
-               JOIN message_locations l ON l.message_id = sm.id AND l.created_at >= o.submitted_at
+               JOIN message_locations l ON l.message_id = sm.id AND l.folder_id = ANY(o.sent_checked_folders)
+                                       AND l.created_at >= o.sent_checked_at
                JOIN folders f ON f.id = l.folder_id AND f.role = 'sent' AND f.deleted_at IS NULL
               WHERE o.mailbox_account_id = $1::uuid AND o.action = 'send'
-                AND o.send_state IN ('accepted', 'unknown_outcome') AND o.submitted_at IS NOT NULL
+                AND o.send_state IN ('accepted', 'unknown_outcome') AND o.sent_checked_at IS NOT NULL
               LIMIT $2",
         )
         .bind(self.lease.account.to_string())

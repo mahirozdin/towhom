@@ -5,6 +5,7 @@
 DROP INDEX operation_dedupe_send_reconcile_idx;
 ALTER TABLE operation_dedupe
     DROP CONSTRAINT operation_dedupe_send_reconcile_shape_check,
-    DROP COLUMN submitted_at,
+    DROP COLUMN sent_checked_folders,
+    DROP COLUMN sent_checked_at,
     DROP COLUMN message_id_key_version,
     DROP COLUMN message_id_hash;
