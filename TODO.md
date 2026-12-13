@@ -23,7 +23,7 @@
 | P7 | IN_PROGRESS | Providers: MIME, IMAP/SMTP | P7.12, P7.13 |
 | P8 | IN_PROGRESS | Providers: JMAP, sync, send | P8.12 (⏸M05,M06), P8.24–P8.34 (P8.33, P8.34 bilinen sorun) |
 | P9 | IN_PROGRESS | Smart mail: decision engine | P9.08 (⏸M15), P9.10 (⏸M12,M15), P9.15 |
-| P10 | IN_PROGRESS | Smart mail: boxes, push | P10.07, P10.09, P10.11–P10.17 (P10.09, P10.12–P10.14 bilinen sorun) |
+| P10 | IN_PROGRESS | Smart mail: boxes, push | P10.07, P10.09 (⏸M15), P10.11–P10.17 (P10.09, P10.12–P10.14 bilinen sorun) |
 | P11 | IN_PROGRESS | Product UX: inbox, reader, search | P11.15–P11.18 |
 | P12 | NOT_STARTED | Product UX: compose, settings | P12.01 |
 | P13 | IN_PROGRESS | AI | P13.10 (⏸M13), P13.11–P13.13 |
@@ -467,16 +467,17 @@ P10 builds on classification events.
 - **Blueprint:** P3 Smart mail · docs: [smart boxes](docs/product/smart-boxes.md), [ADR-0019](docs/adr/0019-virtual-boxes-never-mutate-provider.md)
 
 ### Alt işler
-- [x] **P10.01 — Importance, overrides, virtual boxes.** Reason codes, §10.5 override API (newest wins, survives upgrades), §4.1 box groups with consistent counts. Box groups split to P10.11.
-- [x] **P10.02 — Provider-immutability test (I-07, E09).** Mutation spy over classification, overrides, Screener, snooze in K2; deliberate flag write fails.
-- [x] **P10.03 — Custom box contract.** `contracts/box-schema`: typed allowlisted filter AST, limits, no SQL/regex/code, tenant isolation, `view_only`; fuzz tests. Kritik yol.
+Closed tasks keep their title here; full text: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
+- [x] **P10.01 — Importance, overrides, virtual boxes.**
+- [x] **P10.02 — Provider-immutability test (I-07, E09).**
+- [x] **P10.03 — Custom box contract.**
 - [ ] **P10.04 — Custom box scoring and API.** (partial until P10.12; P10-R1-5) Label as model task, versioned score cache, low-priority rescoring with partial coverage, `/v1/smart-boxes`, clarification step.
-- [x] **P10.05 — Smart boxes UI (UX-07, E10).** Create from natural language, preview on existing mail, explanation, correction, drag reorder; e2e.
-- [x] **P10.06 — Screener (UX-10).** Default off; first-time senders wait for allow/deny stored as override; nothing deleted or moved; e2e.
+- [x] **P10.05 — Smart boxes UI (UX-07, E10).**
+- [x] **P10.06 — Screener (UX-10).**
 - [ ] **P10.07 — Action views and safety net (UX-08).** Action Required / Awaiting Reply (date filter, one-action correction, uncertain shown); "possibly missed" list.
-- [x] **P10.08 — Push delivery (E07).** Web Push/APNs/FCM with opaque ID + type, opt-in previews, encrypted tokens, delta reconcile; mock gateways; devices-off test. Kritik yol.
-- [ ] **P10.09 — EN+TR quality review.** Evaluator + latency run vs [TARGET] thresholds per language; report in `docs/benchmarks/` (E12 classification). Bilinen sorun P10-R1-4: `TODO.md:478` no evaluator/latency report in `docs/benchmarks/`, so "EN + TR quality/latency review recorded" is unmet; task failed in the phase run.
-- [x] **P10.10 — Classification to client.** Decision + reason codes in sync → `applyClassifications` (P11.01); the caller's Screener choices too → `recordScreenerChoice` (P10.06, so a choice made on another device applies here).
+- [x] **P10.08 — Push delivery (E07).**
+- [ ] ⏸M15 **P10.09 — EN+TR quality review.** Evaluator + latency run vs [TARGET] thresholds per language; report in `docs/benchmarks/` (E12 classification). Bilinen sorun P10-R1-4: `TODO.md:478` no evaluator/latency report in `docs/benchmarks/`, so "EN + TR quality/latency review recorded" is unmet; task failed in the phase run.
+- [x] **P10.10 — Classification to client.**
 - [ ] **P10.11 — Box groups with consistent counts (§4.1).** Focus / Smart / Library / System groups with counts from one snapshot; Smart category boxes need the categories and the user's category corrections on the client (after P10.10) and a calibrated category cut-off in the calibration record (G-06), never a guessed threshold; after P10.10.
 - [ ] **P10.12 — Worker runs classification and `box.rescore` jobs.** P10.04 built the service pass (`Service::rescore_smart_box`, bounded, partial coverage) and enqueues low-priority `box.rescore` jobs, but no worker claims them and no production `BoxScorer` exists (transient body fetch → state → model pool background lane → calibration), so coverage stays partial. Wire it with the classification worker: bounded passes re-queued at low priority until coverage is complete, new mail first; after each committed new-mail classification call `Service::dispatch_push` (P10.08); test the worker drains a box to full coverage. Kaynak: P10.04 review. Kritik yol. Bilinen sorun P10-R1-2: `backend/crates/service/src/smart_boxes.rs:417` no worker claims `box.rescore`, so production previews stay unscored/partial. Open after 1 fix round (major).
 - [ ] **P10.13 — Push registration API, real Web Push sender, client wake-up.** P10.08 built delivery (`events::push`: opaque wake-up, previews by consent, encrypted subscriptions, mock gateways) and `Service::register_push` / `unregister_push` / `set_push_previews`, but no REST façade or client uses them. Add `PUT`/`DELETE /v1/devices/{device_id}/push` and the previews consent endpoint to `contracts/openapi.yaml` (generated clients, scope + cross-tenant negative tests), port the G-07 Web Push sender (VAPID + RFC 8291) as the `web_push` gateway and set `capabilities.push.web_push` from it, and in the client subscribe after permission in context, handle the service-worker push by a change-feed delta reconcile (dedupe by event ID) and show the preview only when the payload has one; APNs/FCM gateways stay ⏸M07/M08. Kaynak: P10.08. Kritik yol. Bilinen sorun P10-R1-1: `TODO.md:482` no REST/Web Push/client wake-up, so a shipped client cannot complete the E07 push flow. Open after 1 fix round (major).
@@ -513,20 +514,21 @@ P11 surfaces Important and boxes.
 - **Blueprint:** P4 Product UX · docs: [ux](docs/product/ux.md), [ADR-0003](docs/adr/0003-html-reader-sandbox.md)
 
 ### Alt işler
-- [x] **P11.01 — Important + Unified Inbox (UX-01).** All active mailboxes, account filter, pending/needs-review surface, unread counter, "Why important?"; component + e2e.
-- [x] **P11.02 — Folders and layouts (UX-02).** Provider folders + virtual map, mailbox identity; three/two/one-pane responsive tree; visual regression light/dark/RTL/density.
-- [x] **P11.03 — Reader (UX-03).** UX-03 criteria: thread, real sender + Reply-To, DOMPurify in sandboxed iframe + CSP, headers/source, collapsed quotes. Kritik yol.
-- [x] **P11.04 — Remote content, links, unsubscribe.** Images on action via backend proxy; links in system browser; RFC 8058 one-click only, never for suspected spam. Kritik yol.
-- [x] **P11.05 — Reader corpus gate.** Golden-corpus visual regression on three engines + Electron and sandbox-escape tests (`tests/html-corpus`) in K2. Kritik yol.
-- [x] **P11.06 — Optimistic actions.** Archive/delete/move/star/read ≤50 ms feedback, undo, batch partial success, mark-read preference, cache-first open; e2e.
-- [x] **P11.07 — Search (UX-05).** Local FTS5 + filters, local-first + coverage indicator, `POST /v1/search` fallback; Turkish casing/diacritics + CJK tests (E12).
-- [x] **P11.08 — Attachments and contacts (UX-11).** Attachment explorer + correspondent history from metadata; sandboxed preview, no executable auto-open.
-- [x] **P11.09 — Offline scope and sync health (UX-13).** Per-mailbox scope (§6.4 defaults), quota/eviction notice; offline, last sync, pending, outage, retry.
-- [x] **P11.10 — Client perf benches.** List ≤50 ms (100k), open ≤100 ms, search ≤100/300 ms, frame ≤16.7 ms with recorded setup; regression gate after baseline.
-- [x] **P11.11 — Client budgets at 100k.** Bring the P11.10 bench medians and p95 within budget (simple search median over 100 ms on every surface; list/open/frame tails), re-record the baseline; numbers in `docs/benchmarks/client-perf.md`.
-- [x] **P11.12 — Keep multi-selection on automatic mark-read.** `MailWorkspace.tsx:269`: quiet `act(set_read)` still runs `setSelected(new Set())`, so opening an unread row clears ticked rows; detail in ux.md. Kaynak: P11 faz review.
-- [x] **P11.13 — Report incomplete coverage for has-attachment/unread-only search.** `store/search.ts:167`: with no text term `mailboxComplete` is true while envelopes are missing (`has_attachments` NULL); needs `indexed === messages`; detail in ux.md. Kaynak: P11 faz review.
-- [x] **P11.14 — Open budget in a browser production build.** Browsers bench a production build (`vite preview`); `openHtml` median 67–68 ms; done in the P11.11 review fix. Kaynak: P11.11.
+Closed tasks keep their title here; full text: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
+- [x] **P11.01 — Important + Unified Inbox (UX-01).**
+- [x] **P11.02 — Folders and layouts (UX-02).**
+- [x] **P11.03 — Reader (UX-03).**
+- [x] **P11.04 — Remote content, links, unsubscribe.**
+- [x] **P11.05 — Reader corpus gate.**
+- [x] **P11.06 — Optimistic actions.**
+- [x] **P11.07 — Search (UX-05).**
+- [x] **P11.08 — Attachments and contacts (UX-11).**
+- [x] **P11.09 — Offline scope and sync health (UX-13).**
+- [x] **P11.10 — Client perf benches.**
+- [x] **P11.11 — Client budgets at 100k.**
+- [x] **P11.12 — Keep multi-selection on automatic mark-read.**
+- [x] **P11.13 — Report incomplete coverage for has-attachment/unread-only search.**
+- [x] **P11.14 — Open budget in a browser production build.**
 - [ ] **P11.15 — Keep retained correspondent names through the v8 re-key.** `store/localStore.ts:233`: the post-upgrade rebuild deletes and recreates correspondent rows from surviving envelopes, so a name kept only by the base (address-only message still linked) is lost and a contact search for it finds nothing. Kaynak: P11 faz review.
 - [ ] **P11.16 — Bound the FTS candidate scan for date-filtered searches.** `store/localStore.ts:478`: the second scan drops the upper date bound and materializes every newer hit before the final query discards it; keep the bound so the pass does not scale with the whole hit set. Kaynak: P11 faz review.
 - [ ] **P11.17 — Report incomplete coverage when the attachment flag is unknown.** `store/search.ts:204`: a message whose envelope has neither `hasAttachments` nor attachment metadata has `has_attachments` NULL, yet counts as indexed, so attachment search shows a complete empty result and skips the provider fallback. Kaynak: P11 faz review.
@@ -597,15 +599,16 @@ P13 adds AI; P16 packages.
 - **Blueprint:** P5 AI + agents · docs: [AI gateway](docs/architecture/ai-gateway.md), [threat model](docs/security/threat-model.md)
 
 ### Alt işler
-- [x] **P13.01 — Context builder.** §11.3 representations, spans, reported omissions, token estimate; `POST /v1/context`; ≥50 % reduction bench [TARGET]. Kritik yol.
-- [x] **P13.02 — Gateway interface and registry.** §11.1 interface, dynamic model registry + `GET /v1/models`, deterministic mock provider. Kritik yol.
-- [x] **P13.03 — Router and AI policy.** §11.1 auto router, no silent provider switch, org AI policy; prove mail works with AI off. Kritik yol.
-- [x] **P13.04 — BYOK (E13).** Vault key with consent, never logged/echoed, revoke, SSRF-checked custom URLs, no credit use; tests. Kritik yol.
-- [x] **P13.05 — Request lifecycle.** `POST /v1/ai/requests` per §11.4: checks → context → reserve → invoke → schema → settle; leak scan extended. Kritik yol.
-- [x] **P13.06 — AI features and panel (UX-14).** Summary, reply draft, rewrite, translate with sources; model choice, credit indicator, preview, separately authorized apply.
-- [x] **P13.07 — AI search.** Lexical candidates + provider search + transient rerank, `searched_scope` + `coverage`; test: no persistent embeddings or vector index.
-- [x] **P13.08 — Injection defense and red-team gate.** §11.5 controls; `tests/injection-suite` (zero-click exfiltration) in K2, proven by weakening a guard. Kritik yol.
-- [x] **P13.09 — AI eval suite.** §17.1 AI evaluation class on deterministic mocks; opt-in real-provider runs.
+Closed tasks keep their title here; full text: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
+- [x] **P13.01 — Context builder.**
+- [x] **P13.02 — Gateway interface and registry.**
+- [x] **P13.03 — Router and AI policy.**
+- [x] **P13.04 — BYOK (E13).**
+- [x] **P13.05 — Request lifecycle.**
+- [x] **P13.06 — AI features and panel (UX-14).**
+- [x] **P13.07 — AI search.**
+- [x] **P13.08 — Injection defense and red-team gate.**
+- [x] **P13.09 — AI eval suite.**
 - [ ] ⏸M13 **P13.10 — Managed AI vendors.** Adapters for approved vendors with no-training terms verified per model/region; opt-in live eval recorded. Kritik yol.
 - [ ] **P13.11 — Raise the body limit on `POST /v1/ai/requests` to fit `MAX_DRAFT_CHARS`.** `backend/crates/server-api/src/http.rs:2055`: the route inherits the 64 KiB `MAX_BODY`, so a contract-valid 65,536-char or ~33,000-char multi-byte Turkish draft gets 400 `bad_request` before validation; add a route-specific `DefaultBodyLimit` with a test. Kaynak: P13 faz review (P13-R0-5).
 - [ ] **P13.12 — Record `policy_version` in the audit row when org AI policy denies.** `backend/crates/service/src/ai_requests.rs:415` (and `ai_search.rs:233`): revision is read only from `result.as_ref().ok()`, so a denied request under `ai_models` revision 3 is audited with `policy_version = NULL`; take it from the evaluated `policy.refs()` with a test. Kaynak: P13 faz review (P13-R0-6).
@@ -676,13 +679,14 @@ P16 ships these when self-hosted.
 - **Blueprint:** P6 Hosting + commerce · docs: [commercial model](docs/product/commercial-model.md), [ADR-0012](docs/adr/0012-billing-credits-entitlements.md)
 
 ### Alt işler
-- [x] **P15.01 — Entitlements.** `GET /v1/entitlements` from config-driven §2.1 matrix; client claims never grant; classifier identical on every plan. Includes the custom smart box count (M11; P10.04 keeps only the 200-per-member engineering bound until then). Kritik yol.
-- [x] **P15.02 — Credit ledger.** Append-only integer units, reserve → settle/release, `GET /v1/credits`, hard caps; concurrent-reservation tests; BYOK never debits. Kritik yol.
-- [x] **P15.03 — Subscriptions and billing webhooks.** §2.2 state machine from verified, deduplicated events + reconciliation; fake vendor. Kritik yol.
+Closed tasks keep their title here; full text: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
+- [x] **P15.01 — Entitlements.**
+- [x] **P15.02 — Credit ledger.**
+- [x] **P15.03 — Subscriptions and billing webhooks.**
 - [ ] ⏸M10 **P15.04 — Payment vendor.** Web/desktop checkout adapter on the chosen vendor's sandbox, implementing `billing::subscription::BillingVendor`; webhook endpoint plus the PostgreSQL subscription store (unique event ID, per-organization rows) behind the P15.03 interface; reconciliation test; REST to start the AI trial, buy a top-up and save the over-limit mailbox pick over `billing::limits` (P15.06), with the trial table in that store. Kritik yol.
 - [ ] ⏸M07,M08,M10 **P15.05 — Store purchases.** StoreKit + Play Billing server-side receipt validation, restore, per-region rules; device checks in MV-05. Kritik yol.
-- [x] **P15.06 — Limits, trial, plan UI (E14, E18).** §2.2 over-limit grace without data loss, 7-day AI trial, top-ups, plan/credit UI; tests on fakes. Kritik yol.
-- [x] **P15.07 — Self-host entitlements and abuse controls.** All-unlocked local provider never calls official billing; §14.1 free-tier abuse controls. Kritik yol.
+- [x] **P15.06 — Limits, trial, plan UI (E14, E18).**
+- [x] **P15.07 — Self-host entitlements and abuse controls.**
 - [ ] **P15.08 — Wire the free-tier abuse controls.** `billing::abuse::AbuseGuard` in front of mailbox connect and send (official cloud only): account verification and risk-hold signals, the operator's abuse configuration variable, `429`/`403` mapping; amounts stay [TBD]. Kritik yol.
 
 ### Kabul kriterleri
@@ -864,7 +868,7 @@ Scope creep into MVP.
 | M12 | Official cloud hosting (EU region), KMS/secret store, deploy runner `towhom-deploy` | Production, capacity record | P9.10, P18.01 | OPEN |
 | M13 | Managed-AI vendor accounts, no-training terms, credit amounts | Managed AI | P13.10 | OPEN |
 | M14 | Privacy policy and terms texts (owner, D-12) | Stores, GA | P18.04 | OPEN |
-| M15 | Licensed/consented training + evaluation data and annotators | G-06, fine-tune, quality record | P2.08, P9.08, P9.10 | OPEN |
+| M15 | Licensed/consented training + evaluation data and annotators | G-06, fine-tune, quality record | P2.08, P9.08, P9.10, P10.09 | OPEN |
 | M16 | Approve launch language list (G-06) | E12 release gate | P18.05 | OPEN |
 | M17 | Self-hosted push relay decision A/B/C (G-07) | Relay build | P16.06 | OPEN |
 | M18 | Penetration test before GA | Release blocker | P17.08 | OPEN |
