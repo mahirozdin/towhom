@@ -70,6 +70,7 @@ pub mod streams;
 pub mod sync;
 pub mod webhook_http;
 pub mod webhooks;
+pub mod webpush;
 
 use std::sync::Arc;
 

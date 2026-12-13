@@ -58,7 +58,7 @@ Contract choices (P4.06, [`contracts/openapi.yaml`](../../contracts/openapi.yaml
 
 | Method + path | Purpose | Example scope |
 |---|---|---|
-| GET /v1/capabilities | Instance identity, features, versions, push support | public/minimal |
+| GET /v1/capabilities | Instance identity, features, versions, push support (`push.web_push`, `push.mobile`, and the instance's `push.vapid_public_key` when it sends Web Push, P16.05) | public/minimal |
 | GET /v1/me, GET /v1/entitlements | Profile, organizations, plan, credits (`GET /v1/entitlements`, P15.01: the request organization's plan from its live entitlement record and the config-driven plan matrix, default plan without one; no request input grants; `provisional` while the values are proposals; `classification` always true; any active member) | profile:read |
 | GET/POST /v1/organizations, /teams, /memberships | Tenancy management (API only in MVP) | org:read / org:manage |
 | GET/POST/DELETE /v1/mailbox-grants | Shared/delegated mailbox access | org:manage |

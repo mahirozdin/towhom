@@ -3501,6 +3501,12 @@ components:
           description: The backend sends Web Push with its own VAPID key.
         mobile:
           $ref: '#/components/schemas/MobilePushMode'
+        vapid_public_key:
+          type: string
+          description: >-
+            The instance's own VAPID public key (uncompressed P-256 point, base64url, 87 characters) that a browser
+            binds its Web Push subscription to (applicationServerKey). Present exactly when web_push is true
+            (P16.05, ADR-0013).
     Capabilities:
       type: object
       required: [instance, api, features, push]

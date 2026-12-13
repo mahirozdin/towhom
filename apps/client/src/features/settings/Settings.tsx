@@ -5,7 +5,9 @@
 //   - mailboxes: every connected mailbox with its state and Disconnect, confirmed first; the backend runs the §9.2
 //     cascade (step-up protected), then this device drops the mailbox's local copy; nothing changes at the provider;
 //   - offline cache scope per mailbox (OfflineScopeList.tsx, shared with the sync health details);
-//   - notifications: sender and subject on the lock screen only with the member's opt-in (default off);
+//   - notifications: how notifications reach this device on this server (push, tray, degraded or only while open;
+//     P16.05, notificationMode.ts), and sender and subject on the lock screen only with the member's opt-in (default
+//     off);
 //   - AI: the AI processing consent (allow / withdraw, also with AI off) and the models this server offers, managed
 //     or with the member's own key (BYOK);
 //   - privacy: what stays blocked or out of training by design;
@@ -31,6 +33,8 @@ import { OfflineScopeList } from '../mail/OfflineScopeList';
 import { PlanPanel } from '../plan/PlanPanel';
 import type { PlanSource } from '../plan/planPanel';
 import { errorMessage } from '../signin/SignInScreen';
+import type { PlatformCapabilities } from '../../platform/adapter';
+import { notificationMode } from './notificationMode';
 import { type AccountDisconnector, type DisconnectOutcome, type NotificationPreviewSource, disconnectOutcome } from './settings';
 
 export interface SettingsProps {
@@ -45,6 +49,8 @@ export interface SettingsProps {
   labels?: ReadonlyMap<string, string>;
   /** Disconnects a mailbox at the backend (`createAccountDisconnector`); omitted = no Disconnect button. */
   disconnect?: AccountDisconnector;
+  /** This surface's capability flags (`PlatformAdapter.capabilities`); omitted = the delivery mode is not shown. */
+  surface?: Pick<PlatformCapabilities, 'webPush' | 'nativePush' | 'tray'>;
   /** Notification preview consent (P10.13); omitted = the server does not offer it yet. */
   notifications?: NotificationPreviewSource;
   /** AI consent and models (`createAiSource`); omitted = AI is not offered by this server. */
@@ -127,6 +133,7 @@ export function Settings(props: SettingsProps) {
         {scopes ? <OfflineScopeList store={store} scopes={scopes} label={label} {...(props.now ? { now: props.now } : {})} onChanged={changed} /> : null}
       </Section>
       <Section id="notifications" title={t('settings.notifications.title')}>
+        {props.surface ? <NotificationModeNote server={props.server} surface={props.surface} /> : null}
         <NotificationSettings source={props.notifications} />
       </Section>
       <Section id="ai" title={t('settings.ai.title')}>
@@ -306,6 +313,12 @@ function MailboxSettings({ store, accounts, label, disconnect, onChanged }: {
       </ul>
     </>
   );
+}
+
+function NotificationModeNote({ server, surface }: { server: ServerIdentity; surface: NonNullable<SettingsProps['surface']> }) {
+  const t = useT();
+  const mode = notificationMode(server, surface);
+  return <p data-push-mode={mode}>{t(`settings.notifications.mode.${mode}`)}</p>;
 }
 
 type Loadable<T> = { readonly step: 'loading' } | { readonly step: 'failed' } | { readonly step: 'ready'; readonly value: T };

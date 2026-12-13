@@ -271,6 +271,9 @@ pub struct PushSupport {
     pub web_push: bool,
     /// `mobile`
     pub mobile: MobilePushMode,
+    /// The instance's own VAPID public key (uncompressed P-256 point, base64url, 87 characters) that a browser binds its Web Push subscription to (applicationServerKey). Present exactly when web_push is true (P16.05, ADR-0013).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vapid_public_key: Option<String>,
 }
 
 /// `Capabilities` object.

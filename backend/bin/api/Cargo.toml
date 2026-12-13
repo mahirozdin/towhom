@@ -50,6 +50,9 @@ storage = { path = "../../crates/storage" }
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "signal", "sync", "time", "macros"] }
 
 [dev-dependencies]
+# P16.05: the VAPID configuration test writes a fresh PKCS#8 PEM key per run (no key material in the repository).
+base64 = "0.22.1"
+rcgen = { version = "0.14.10", default-features = false, features = ["ring", "pem", "crypto"] }
 # Contract tests (P4.15): decode the stub's bodies with the wire types generated from contracts/openapi.yaml.
 serde_json = "1.0"
 # Process smoke test against PostgreSQL (P5.16): the seeded API fixture, a WebSocket client for `WS /v1/live`.

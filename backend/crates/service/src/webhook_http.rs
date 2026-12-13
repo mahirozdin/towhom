@@ -6,8 +6,8 @@
 //! link-local, metadata or reserved address unless the self-hosted operator listed the network; every DNS answer
 //! must pass; no cache), connects only to the pinned, checked addresses (peer re-checked) and, for `https`,
 //! verifies the certificate against the URL's host. **No redirect is followed** (a `3xx` is a failed delivery). The
-//! request carries only `Host`, a fixed `User-Agent`, `Content-Type: application/json`, `Connection: close` and the
-//! webhook headers; the answer body is read up to [`MAX_RESPONSE_BYTES`] (for the challenge) and the whole exchange
+//! request carries only `Host`, a fixed `User-Agent`, `Content-Type: application/json` (unless the caller names
+//! another type), `Connection: close` and the caller's headers; the answer body is read up to [`MAX_RESPONSE_BYTES`] (for the challenge) and the whole exchange
 //! is bounded by [`DEFAULT_TIMEOUT`]. Errors carry no URL, host or address.
 
 use std::time::Duration;
@@ -160,9 +160,16 @@ where
         .uri(path)
         .header(header::HOST, host)
         .header(header::USER_AGENT, USER_AGENT)
-        .header(header::CONTENT_TYPE, "application/json")
         .header(header::ACCEPT_ENCODING, "identity")
         .header(header::CONNECTION, "close");
+    // JSON unless the caller names its own type (the Web Push gateway sends `application/octet-stream`, P16.05).
+    if !request
+        .headers
+        .iter()
+        .any(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+    {
+        builder = builder.header(header::CONTENT_TYPE, "application/json");
+    }
     for (name, value) in &request.headers {
         builder = builder.header(*name, value);
     }

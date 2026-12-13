@@ -117,8 +117,11 @@ pub struct InstanceConfig {
     pub official: bool,
     /// Feature flags offered.
     pub features: Vec<String>,
-    /// The backend sends Web Push with its own VAPID key.
+    /// The backend sends Web Push with its own VAPID key; reported only together with [`Self::vapid_public_key`].
     pub web_push: bool,
+    /// The instance's VAPID public key (base64url uncompressed point, `service::webpush::VapidKey::public_key`),
+    /// advertised as `push.vapid_public_key` (P16.05).
+    pub vapid_public_key: Option<String>,
     /// Mobile push path (ADR-0013).
     pub mobile_push: wire::MobilePushMode,
     /// Provider mode reported by `GET /health` (e.g. `fake`).
@@ -137,6 +140,7 @@ impl Default for InstanceConfig {
             official: false,
             features: Vec::new(),
             web_push: false,
+            vapid_public_key: None,
             mobile_push: wire::MobilePushMode::None,
             provider_mode: "fake".to_owned(),
             web_root: None,
@@ -801,9 +805,15 @@ async fn capabilities(State(state): State<AppState>) -> Json<wire::Capabilities>
             supported: supported_api_minors(wire::API_VERSION),
         },
         features: i.features.clone(),
-        push: wire::PushSupport {
-            web_push: i.web_push,
-            mobile: i.mobile_push,
+        // Web Push only with the key a browser must bind its subscription to (P16.05); the mobile mode is the
+        // configured path, `none` (degraded, ADR-0013 option C) until a relay or operator push exists.
+        push: {
+            let key = i.vapid_public_key.clone().filter(|_| i.web_push);
+            wire::PushSupport {
+                web_push: key.is_some(),
+                mobile: i.mobile_push,
+                vapid_public_key: key,
+            }
         },
     })
 }

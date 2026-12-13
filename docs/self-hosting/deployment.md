@@ -170,6 +170,7 @@ its client is configured. `--fake-provider` refuses the mailbox variables; `--re
 | `TOWHOM_BILLING` | `self_hosted` (default) or `official_cloud` (P15.07). Self-hosted: the local entitlement provider — every organization gets the `self_hosted` plan with everything unlocked, no billing record is read and no billing vendor is ever called (I-12). Official cloud: the plan matrix |
 | `TOWHOM_ENTITLEMENT_MATRIX_FILE` | `official_cloud` only: the plan matrix JSON (default: the §2.1 proposal, [commercial model](../product/commercial-model.md#entitlements)); set on a self-hosted instance it is a configuration error, never enforced |
 | `TOWHOM_INSTANCE_NAME` | Instance name in `GET /v1/capabilities` (default `ToWhom`) |
+| `TOWHOM_VAPID_PRIVATE_KEY_FILE`, `TOWHOM_VAPID_SUBJECT` | The instance's own Web Push identity (P16.05): a PKCS#8 PEM P-256 secret file and the operator contact (`mailto:` or `https:`), both or neither. Set → `GET /v1/capabilities` reports `push.web_push: true` with `push.vapid_public_key`; unset → no Web Push. See [push on a self-hosted instance](#push-on-a-self-hosted-instance) |
 | `TOWHOM_WEB_ROOT` | Directory of the built web client (holds `index.html`; set in the `towhom-backend` image). Set → every `GET`/`HEAD` no API route answers is served from it: files with their type and `nosniff`, `/assets/*` cached immutably, extension-less paths get `index.html`; API paths (`/v1`, `/mcp`, `/api`, `/health`, `/.well-known/`) keep the JSON `404`; traversal, hidden files and symlinks out of the root are refused (P16.01, [`web.rs`](../../backend/crates/server-api/src/web.rs)). Unset → API only |
 | `TOWHOM_CORS_ORIGINS` | Web origins granted cross-origin REST access (P16.03): comma-separated exact origins (`https://host[:port]`; plain `http` only on `localhost`, `127.0.0.1`, `[::1]`), `none` = off. Unset → the official web origin(s) (default on; the list is empty until the official domain is chosen, manual M03). Granted by name, never `*` or credentials; a preflight from another origin is `403` |
 | `TOWHOM_MCP_PUBLIC_ORIGIN` | `https://<api>` origin without a path; set → the remote MCP server is served at `/mcp` and `/mcp/read-only` with RFC 9728 metadata ([MCP](../api/mcp.md)); unset → no MCP endpoint |
@@ -255,6 +256,31 @@ APNs and FCM credentials belong to the official app identity and are never distr
   invalidates every browser subscription. Relay threat analysis and the degraded mode per surface:
   [ADR-0013](../adr/0013-self-hosted-push-relay-custom-server.md#relay-options-threat-analysis-p209).
 - Push parity for self-hosted mobile is not promised until path A is verified.
+
+### Push on a self-hosted instance
+
+Default until M17 decides (P16.05): **option C** for official mobile binaries, Web Push with the instance's own
+VAPID key for browsers.
+
+- **VAPID key.** `openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out vapid.pem`, mount it as a
+  secret file and set `TOWHOM_VAPID_PRIVATE_KEY_FILE` and `TOWHOM_VAPID_SUBJECT` (e.g. `mailto:ops@example.org`;
+  the push services may use it to contact the operator). Back the file up with the instance secrets: a new key
+  invalidates every browser subscription.
+- **Sender** ([`service::webpush`](../../backend/crates/service/src/webpush.rs)): RFC 8291 `aes128gcm` with a fresh
+  ephemeral key and salt per message, an ES256 VAPID JWT (12 h, `aud` = the push service origin), `Urgency: high`,
+  `TTL` 1 h; the browser-chosen endpoint goes through the SSRF egress guard (no redirect). `201` accepted,
+  `404`/`410` clears the subscription, anything else is not retried: the change feed carries the truth. No
+  official endpoint is involved (I-12).
+- **Capability flag.** `GET /v1/capabilities` → `push.web_push` (true only together with `push.vapid_public_key`)
+  and `push.mobile` (`none` until a relay, P16.06, or operator APNs/FCM exist). The client shows the mode in
+  notification settings ([`notificationMode.ts`](../../apps/client/src/features/settings/notificationMode.ts)):
+
+| Mode | When | What the user gets |
+|---|---|---|
+| `push` | Browser with Web Push on a server with a VAPID key; native shell on a server with `official_relay` / `operator_push` | Background wake-ups (never guaranteed) |
+| `tray` | Desktop shell with its tray process | Notifications while the tray runs, none after quit |
+| `mobileDegraded` | Native shell, `mobile: none` (option C) | Live in the foreground; background sync scheduled by the OS, so late or on open |
+| `openOnly` | Browser without push support, or a server without Web Push | Only while the app is open |
 
 Client-side notification behaviour is described in the [client architecture](../architecture/client.md).
 

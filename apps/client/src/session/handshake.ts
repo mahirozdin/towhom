@@ -38,6 +38,11 @@ export interface ServerIdentity {
   readonly features: readonly string[];
   readonly webPush: boolean;
   readonly mobilePush: MobilePushMode;
+  /**
+   * The instance's own VAPID public key (P16.05) a browser binds its Web Push subscription to; absent when the
+   * server does not send Web Push or does not name a well-formed key (then a browser cannot subscribe).
+   */
+  readonly vapidPublicKey?: string;
 }
 
 const MOBILE_PUSH: readonly MobilePushMode[] = ['official_relay', 'operator_push', 'none'];
@@ -49,6 +54,9 @@ export function apiMinor(version: string): string | undefined {
 }
 
 const isStr = (v: unknown): v is string => typeof v === 'string';
+
+/** An uncompressed P-256 point in unpadded base64url: 65 bytes, first byte 0x04 ("B…"), 87 characters. */
+const VAPID_KEY = /^B[A-Za-z0-9_-]{86}$/;
 
 /**
  * Compatibility window (P16.03, blueprint §15.3): an official app supports a server that serves the app's own API
@@ -109,6 +117,9 @@ export async function handshake(
     features: Object.freeze(features.filter(isStr)),
     webPush: p['web_push'] as boolean,
     mobilePush: p['mobile'] as MobilePushMode,
+    ...(p['web_push'] === true && isStr(p['vapid_public_key']) && VAPID_KEY.test(p['vapid_public_key'])
+      ? { vapidPublicKey: p['vapid_public_key'] }
+      : {}),
   });
 }
 

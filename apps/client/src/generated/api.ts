@@ -77,6 +77,8 @@ export interface PushSupport {
   /** The backend sends Web Push with its own VAPID key. */
   web_push: boolean;
   mobile: MobilePushMode;
+  /** The instance's own VAPID public key (uncompressed P-256 point, base64url, 87 characters) that a browser binds its Web Push subscription to (applicationServerKey). Present exactly when web_push is true (P16.05, ADR-0013). */
+  vapid_public_key?: string;
 }
 
 export interface Capabilities {

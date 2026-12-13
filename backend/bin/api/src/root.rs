@@ -19,6 +19,7 @@
 //! | `TOWHOM_BILLING` | `self_hosted` (default: the local entitlement provider, everything unlocked, no billing) or `official_cloud` (plan matrix, P15.07) |
 //! | `TOWHOM_ENTITLEMENT_MATRIX_FILE` | `official_cloud` only: the plan matrix JSON (default: the §2.1 proposal); refused on a self-hosted instance |
 //! | `TOWHOM_INSTANCE_NAME` | name shown by `GET /v1/capabilities` (default `ToWhom`) |
+//! | `TOWHOM_VAPID_PRIVATE_KEY_FILE`, `TOWHOM_VAPID_SUBJECT` | the instance's own Web Push identity (P16.05, `service::webpush`): a PKCS#8 PEM P-256 secret file and the operator's `mailto:`/`https:` contact; both or neither. Set → `GET /v1/capabilities` reports `push.web_push: true` with `push.vapid_public_key`; unset → no Web Push |
 //! | `TOWHOM_WEB_ROOT` | directory of the built web client (`apps/client/dist`, holds `index.html`); set → served at `/` for every path no route answers (P16.01, `server_api::web`); unset → API only |
 //! | `TOWHOM_OIDC_ISSUER` | the identity provider product sign-in uses (P6.11); unset → sign-in answers `503` and every other `TOWHOM_OIDC_*` / `TOWHOM_SIGNIN_*` variable must be unset too |
 //! | `TOWHOM_OIDC_CLIENT_ID`, `TOWHOM_OIDC_CLIENT_SECRET_FILE` | the backend's client at the provider; the secret file is optional (without it a public client relying on PKCE) |
@@ -88,6 +89,8 @@ pub struct RootConfig {
     pub web_root: Option<std::path::PathBuf>,
     /// Web origins granted cross-origin REST access (P16.03, `TOWHOM_CORS_ORIGINS`); empty = none.
     pub cors_origins: Vec<String>,
+    /// The instance's own VAPID identity (P16.05); `None` = no Web Push.
+    pub web_push: Option<service::webpush::WebPushSettings>,
 }
 
 /// Product sign-in as configured: the login and its identity-provider transport. `Debug` never shows the client
@@ -243,6 +246,10 @@ impl std::fmt::Debug for RootConfig {
             .field("mail", &self.mail)
             .field("web_root", &self.web_root)
             .field("cors_origins", &self.cors_origins)
+            .field(
+                "web_push",
+                &self.web_push.as_ref().map(|w| w.key.public_key()),
+            )
             .finish()
     }
 }
@@ -294,6 +301,7 @@ impl RootConfig {
         let mcp = parse_mcp(var)?;
         let web_root = parse_web_root(var)?;
         let cors_origins = parse_cors(var)?;
+        let web_push = parse_web_push(var)?;
         Ok(Some(RootConfig {
             database_url,
             max_connections,
@@ -306,6 +314,7 @@ impl RootConfig {
             mcp,
             web_root,
             cors_origins,
+            web_push,
         }))
     }
 
@@ -391,6 +400,35 @@ pub fn parse_cors(var: impl Fn(&str) -> Option<String>) -> Result<Vec<String>, S
             .collect()),
         Some(v) => server_api::http::parse_cors_origins(&v),
     }
+}
+
+/// The instance's Web Push identity from `TOWHOM_VAPID_PRIVATE_KEY_FILE` (PKCS#8 PEM secret file) and
+/// `TOWHOM_VAPID_SUBJECT` (P16.05): both unset → `None`; one of them, an unreadable file, a malformed key or contact
+/// → an error naming the variable, never the key. Blank values count as unset.
+pub fn parse_web_push(
+    var: impl Fn(&str) -> Option<String>,
+) -> Result<Option<service::webpush::WebPushSettings>, String> {
+    let var = |name: &str| var(name).filter(|v| !v.trim().is_empty());
+    let pem = var("TOWHOM_VAPID_PRIVATE_KEY_FILE")
+        .map(|path| {
+            read_secret(path.trim(), "TOWHOM_VAPID_PRIVATE_KEY_FILE").map(zeroize::Zeroizing::new)
+        })
+        .transpose()?;
+    let subject = var("TOWHOM_VAPID_SUBJECT");
+    service::webpush::WebPushSettings::from_values(
+        pem.as_deref().map(String::as_str),
+        subject.as_deref(),
+    )
+    .map_err(|e| {
+        let name = match e {
+            service::webpush::WebPushError::InvalidSubject => "TOWHOM_VAPID_SUBJECT",
+            service::webpush::WebPushError::Incomplete => {
+                "TOWHOM_VAPID_PRIVATE_KEY_FILE / TOWHOM_VAPID_SUBJECT"
+            }
+            _ => "TOWHOM_VAPID_PRIVATE_KEY_FILE",
+        };
+        format!("{name}: {e}")
+    })
 }
 
 /// The entitlement provider from `TOWHOM_BILLING` and `TOWHOM_ENTITLEMENT_MATRIX_FILE` (P15.07): unset → a
@@ -552,6 +590,8 @@ pub async fn run(
         provider_mode: provider.name().to_owned(),
         web_root: config.web_root.clone(),
         cors_origins: config.cors_origins.clone(),
+        web_push: config.web_push.is_some(),
+        vapid_public_key: config.web_push.as_ref().map(|w| w.key.public_key()),
         ..InstanceConfig::default()
     };
 
