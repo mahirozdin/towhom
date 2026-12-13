@@ -655,7 +655,7 @@ P14 reuses the context builder.
 - [x] **P14.04 — MCP server and tools.** HTTP transport, per-call authz, read-only profile, 11 tools; rest split to P14.12. Kritik yol.
 - [x] **P14.05 — Webhooks.**
 - [x] **P14.06 — Developer settings (UX-15).**
-- [ ] ⛓P14.03 **P14.07 — Draft-only test (I-08, E15).** No MVP send without a human; agent send needs high-risk scope + approval; injected mail can't change recipients; bypass fails. Kritik yol.
+- [x] **P14.07 — Draft-only test (I-08, E15).**
 - [ ] **P14.08 — One-gateway test (I-11, E16).** UI/REST/MCP share service layer, authz, quotas; all plans within limits; replay works; a bypassing handler fails. Kritik yol.
 - [ ] **P14.09 — Tenancy acceptance (E17).** Personal org = team path; §9.3 grant scopes enforced; audit recorded; cross-tenant negatives for every endpoint/tool. Kritik yol.
 - [ ] **P14.10 — Automation policies (draft-only).** `/v1/automations` + policy schema, dry run, version/expiry/kill switch, send modes → 422; §12.3 guardrails. Kritik yol.

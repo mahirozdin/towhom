@@ -21,7 +21,8 @@
 //! * **Send** ([`Service::redeem_approval`], from `send_draft` for an agent): an approved, unexpired, unused approval
 //!   of this agent, bound to the same account, draft and revision, is claimed for the send's operation (single use;
 //!   a replay of the same Idempotency-Key reaches the engine's replay). Revocation is re-checked by the token check
-//!   of that request and the quota by its charge, immediately before the send is recorded.
+//!   of that request and the quota by its charge, and the bound draft by [`Service::verify_claimed`] (same revision,
+//!   same payload hash at the provider; P14.07), immediately before the send is recorded.
 
 use std::collections::HashMap;
 
@@ -705,6 +706,22 @@ impl Service {
             return Err(ServiceError::Conflict);
         }
         Ok(operation)
+    }
+
+    /// The re-check right before an agent's send is recorded (P14.07, E15): the claimed approval's draft, read from
+    /// the provider again, must still be at the bound revision with the approved payload hash — a recipient or any
+    /// other change made after the decision (an edit, or a provider copy changed outside ToWhom) is `conflict`.
+    pub(crate) async fn verify_claimed(
+        &self,
+        organization: domain::id::OrganizationId,
+        approval: Uuid,
+    ) -> Result<(), ServiceError> {
+        let mut tx = tenancy::scoped(&self.pool, organization, None).await?;
+        let (view, _) = load(&mut tx, approval, false)
+            .await?
+            .ok_or(ServiceError::Conflict)?;
+        tx.rollback().await?;
+        self.verified_content(organization, &view).await.map(|_| ())
     }
 
     /// Releases a claim whose send was not recorded (the engine refused it), so the approval stays usable.

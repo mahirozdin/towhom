@@ -787,6 +787,15 @@ impl Service {
         } else {
             drop(auth);
         }
+        // E15 (P14.07): the approved payload is re-read right before the send is recorded; any change since the
+        // decision (recipients included) releases the claim and is `conflict`.
+        if let Some(approval) = claimed
+            && let Err(e) = self.verify_claimed(organization, approval).await
+        {
+            self.release_approval(organization, approval, operation)
+                .await?;
+            return Err(e);
+        }
         let send_at = send_at.map(Timestamp);
         let request = SendRequest {
             operation,
