@@ -18,6 +18,8 @@ path = "src/main.rs"
 
 [dependencies]
 # Composition root (P5.16): wires the layers; holds no request handler of its own.
+# P14.04: the remote MCP server router, merged next to the REST router when configured.
+agent-api = { path = "../../crates/agent-api" }
 # Product sign-in configuration types (P6 review r1: the root enables sign-in from the environment).
 auth = { path = "../../crates/auth" }
 # P8 review r1: the mailbox services of `--real-providers` — the vault credential source, the SSRF guard, the

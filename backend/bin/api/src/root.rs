@@ -27,6 +27,8 @@
 //! | `TOWHOM_SIGNIN_REDIRECT_URIS` | the exact redirect URIs of ToWhom's own clients, separated by spaces or commas (web `https://<app>/auth/callback`, shells `towhom://auth/callback`, desktop loopback `http://127.0.0.1/<path>`) |
 //! | `TOWHOM_SIGNIN_DATA_REGION` | data region of a first sign-in's personal organization (required with sign-in) |
 //! | `TOWHOM_SIGNIN_LOCALE`, `TOWHOM_SIGNIN_ORGANIZATION_NAME` | a first sign-in's locale (default `en`) and personal organization name (default `Personal`) |
+//! | `TOWHOM_MCP_PUBLIC_ORIGIN` | `https://<api>` origin of this API; set → the remote MCP server (`/mcp`, `/mcp/read-only`, RFC 9728 metadata) is served (P14.04); unset → no MCP endpoint |
+//! | `TOWHOM_MCP_AUTHORIZATION_SERVERS`, `TOWHOM_MCP_ALLOWED_ORIGINS` | with `TOWHOM_MCP_PUBLIC_ORIGIN`: authorization server URLs named in the metadata, and browser origins allowed to call the MCP endpoint (spaces or commas); default none |
 //! | `TOWHOM_VAULT_DATABASE_URL_FILE` and the other mailbox variables | the mailbox services of `--real-providers` ([`crate::mail`]); refused with `--fake-provider` |
 //!
 //! TLS to PostgreSQL follows the URL's `sslmode` (rustls, Mozilla roots; `sslrootcert` names a private CA).
@@ -79,6 +81,8 @@ pub struct RootConfig {
     /// The mailbox services (accounts, streams, search, drafts, remote content, mailbox OAuth) of
     /// `--real-providers`; `None` with `--fake-provider`.
     pub mail: Option<MailSettings>,
+    /// The remote MCP server (P14.04); `None` = not served.
+    pub mcp: Option<agent_api::mcp::McpConfig>,
 }
 
 /// Product sign-in as configured: the login and its identity-provider transport. `Debug` never shows the client
@@ -262,6 +266,7 @@ impl RootConfig {
         let entitlements = parse_billing(var)?;
         let sign_in = parse_sign_in(var)?;
         let mail = parse_mail(var)?;
+        let mcp = parse_mcp(var)?;
         Ok(Some(RootConfig {
             database_url,
             max_connections,
@@ -271,6 +276,7 @@ impl RootConfig {
             entitlements,
             sign_in,
             mail,
+            mcp,
         }))
     }
 
@@ -304,6 +310,46 @@ impl RootConfig {
             |ring, (id, secret)| ring.with_previous(CursorKey::new(*id, *secret)),
         )
     }
+}
+
+/// The MCP server settings (`TOWHOM_MCP_*`): served only with `TOWHOM_MCP_PUBLIC_ORIGIN`, an `https://` origin
+/// without a path; the other two variables need it.
+pub fn parse_mcp(
+    var: impl Fn(&str) -> Option<String>,
+) -> Result<Option<agent_api::mcp::McpConfig>, String> {
+    let list = |name: &str| -> Vec<String> {
+        var(name)
+            .map(|v| {
+                v.split([' ', ','])
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let servers = list("TOWHOM_MCP_AUTHORIZATION_SERVERS");
+    let origins = list("TOWHOM_MCP_ALLOWED_ORIGINS");
+    let Some(origin) = var("TOWHOM_MCP_PUBLIC_ORIGIN") else {
+        if !servers.is_empty() || !origins.is_empty() {
+            return Err("TOWHOM_MCP_AUTHORIZATION_SERVERS and TOWHOM_MCP_ALLOWED_ORIGINS need TOWHOM_MCP_PUBLIC_ORIGIN".to_owned());
+        }
+        return Ok(None);
+    };
+    let origin = origin.trim().trim_end_matches('/').to_owned();
+    let host = origin.strip_prefix("https://").unwrap_or("");
+    if host.is_empty() || host.contains(['/', '?', '#', ' ']) {
+        return Err(
+            "TOWHOM_MCP_PUBLIC_ORIGIN must be an https:// origin without a path".to_owned(),
+        );
+    }
+    if servers.iter().any(|s| !s.starts_with("https://")) {
+        return Err("TOWHOM_MCP_AUTHORIZATION_SERVERS must be https:// URLs".to_owned());
+    }
+    Ok(Some(agent_api::mcp::McpConfig {
+        public_origin: origin,
+        authorization_servers: servers,
+        allowed_origins: origins,
+    }))
 }
 
 /// The entitlement provider from `TOWHOM_BILLING` and `TOWHOM_ENTITLEMENT_MATRIX_FILE` (P15.07): unset → a
@@ -475,7 +521,12 @@ pub async fn run(
     let mut drain = stop_rx;
     let mut server = tokio::spawn(server_api::http::serve_until(
         listener,
-        router(service, instance),
+        match config.mcp.clone() {
+            Some(mcp) => {
+                router(service.clone(), instance).merge(agent_api::mcp::router(service, mcp))
+            }
+            None => router(service, instance),
+        },
         async move {
             let _ = drain.wait_for(|s| *s).await;
         },

@@ -1,0 +1,40 @@
+{
+  "$comment": "SPDX-License-Identifier: AGPL-3.0-only. ToWhom MCP tool contract (docs/api/mcp.md); file stem = tool name.",
+  "name": "mail.followup.set",
+  "title": "Follow up",
+  "operation": "createReminder",
+  "scope": "mail:modify",
+  "write": true,
+  "untrusted_output": false,
+  "description": "Reminds the user at `due_at` unless someone replies to a message of a granted mailbox first. Side effects: ToWhom's own follow-up state only, never a provider change (I-07). Limits: `due_at` in the future, at most 5 years ahead. Failures: `not_found`, `conflict` for a reused key, `bad_request`, `rate_limited`. Approval: not needed.",
+  "inputSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "idempotency_key",
+      "account_id",
+      "message_id",
+      "due_at"
+    ],
+    "properties": {
+      "idempotency_key": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 255,
+        "description": "Idempotency key: the same key with the same arguments answers the same result; with other arguments it is a conflict."
+      },
+      "account_id": {
+        "type": "string",
+        "format": "uuid"
+      },
+      "message_id": {
+        "type": "string",
+        "format": "uuid"
+      },
+      "due_at": {
+        "type": "string",
+        "format": "date-time"
+      }
+    }
+  }
+}

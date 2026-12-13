@@ -1,0 +1,75 @@
+{
+  "$comment": "SPDX-License-Identifier: AGPL-3.0-only. ToWhom MCP tool contract (docs/api/mcp.md); file stem = tool name.",
+  "name": "mail.drafts.create",
+  "title": "Create a draft",
+  "operation": "createDraft",
+  "scope": "mail:draft",
+  "write": true,
+  "untrusted_output": false,
+  "description": "Saves a new draft (revision 1) in the provider's Drafts folder of a granted mailbox. Side effects: one provider draft; nothing is sent. Limits: 100 addresses per field; body size limited by the server. Failures: `not_found` for an ungranted account, `scope_required` without a draft grant on the account, `conflict` for an existing draft ID or a reused key, `bad_request`, `rate_limited`. Approval: not needed (a draft is never sent without a human, I-08).",
+  "inputSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "idempotency_key",
+      "draft_id",
+      "account_id",
+      "content"
+    ],
+    "properties": {
+      "idempotency_key": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 255,
+        "description": "Idempotency key: the same key with the same arguments answers the same result; with other arguments it is a conflict."
+      },
+      "draft_id": {
+        "type": "string",
+        "format": "uuid",
+        "description": "Client-generated draft ID."
+      },
+      "account_id": {
+        "type": "string",
+        "format": "uuid"
+      },
+      "content": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "to",
+          "cc",
+          "subject",
+          "body_text"
+        ],
+        "properties": {
+          "to": {
+            "type": "array",
+            "maxItems": 100,
+            "items": {
+              "type": "string",
+              "minLength": 3,
+              "maxLength": 320
+            }
+          },
+          "cc": {
+            "type": "array",
+            "maxItems": 100,
+            "items": {
+              "type": "string",
+              "minLength": 3,
+              "maxLength": 320
+            }
+          },
+          "subject": {
+            "type": "string",
+            "maxLength": 998
+          },
+          "body_text": {
+            "type": "string",
+            "description": "Plain-text body."
+          }
+        }
+      }
+    }
+  }
+}

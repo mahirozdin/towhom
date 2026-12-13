@@ -1,0 +1,84 @@
+{
+  "$comment": "SPDX-License-Identifier: AGPL-3.0-only. ToWhom MCP tool contract (docs/api/mcp.md); file stem = tool name.",
+  "name": "mail.messages.send",
+  "title": "Request or complete an approved send",
+  "operation": "requestApproval",
+  "scope": "mail:send",
+  "write": true,
+  "untrusted_output": false,
+  "description": "Without `approval_id`: saves `content` as the draft's next revision and creates a pending approval bound to the exact payload (recipients, subject, body, account, action) with an expiry; nothing is sent and a human approves or denies it in ToWhom's Approval queue. With `approval_id` (after a human approved it): submits that exact draft revision once. Side effects: a draft revision and an approval request; a send only with an approved, unexpired, unused approval. Limits: expiry 60 s to 7 days. Failures: `scope_required` without the high-risk `mail:send` scope, `conflict` for a stale revision, a changed draft or an approval that is not approved, `not_found`, `bad_request`. Approval: always required per action (I-08); `accepted` never means delivered.",
+  "inputSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "idempotency_key",
+      "draft_id",
+      "draft_revision"
+    ],
+    "properties": {
+      "idempotency_key": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 255,
+        "description": "Idempotency key: the same key with the same arguments answers the same result; with other arguments it is a conflict."
+      },
+      "draft_id": {
+        "type": "string",
+        "format": "uuid"
+      },
+      "draft_revision": {
+        "type": "integer",
+        "minimum": 1,
+        "description": "Without approval_id: the revision the content is based on; with approval_id: the approved revision."
+      },
+      "content": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "to",
+          "cc",
+          "subject",
+          "body_text"
+        ],
+        "properties": {
+          "to": {
+            "type": "array",
+            "maxItems": 100,
+            "items": {
+              "type": "string",
+              "minLength": 3,
+              "maxLength": 320
+            }
+          },
+          "cc": {
+            "type": "array",
+            "maxItems": 100,
+            "items": {
+              "type": "string",
+              "minLength": 3,
+              "maxLength": 320
+            }
+          },
+          "subject": {
+            "type": "string",
+            "maxLength": 998
+          },
+          "body_text": {
+            "type": "string",
+            "description": "Plain-text body."
+          }
+        }
+      },
+      "expires_in_s": {
+        "type": "integer",
+        "minimum": 60,
+        "maximum": 604800
+      },
+      "approval_id": {
+        "type": "string",
+        "format": "uuid",
+        "description": "An approval a human approved for this draft revision."
+      }
+    }
+  }
+}

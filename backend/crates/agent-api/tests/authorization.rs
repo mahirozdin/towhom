@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! P5.04 acceptance: the cross-tenant harness over every MCP tool (I-09). Each tool contract in
-//! `contracts/mcp/*.json` (file stem = tool name; none exist yet, docs/api/mcp.md) needs a declaration in
+//! `contracts/mcp/*.json` (file stem = tool name, docs/api/mcp.md) needs a declaration in
 //! `tools::TOOLS`; a tool is never public; every tool passes the cross-tenant negatives with the production
 //! check. A tool contract without a declaration fails here (shown red below).
 
@@ -45,8 +45,9 @@ fn an_undeclared_or_public_tool_is_red() {
         id: "search_messages",
         public: false,
     }];
+    // Against an empty table (TOOLS itself now declares the real tools, P14.04).
     assert_eq!(
-        authz::coverage(&contract, TOOLS),
+        authz::coverage(&contract, &[]),
         vec!["unchecked operation search_messages: no declared authorization".to_owned()]
     );
     let public = [Declared {

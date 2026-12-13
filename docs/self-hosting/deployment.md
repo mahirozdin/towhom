@@ -90,6 +90,8 @@ its client is configured. `--fake-provider` refuses the mailbox variables; `--re
 | `TOWHOM_BILLING` | `self_hosted` (default) or `official_cloud` (P15.07). Self-hosted: the local entitlement provider — every organization gets the `self_hosted` plan with everything unlocked, no billing record is read and no billing vendor is ever called (I-12). Official cloud: the plan matrix |
 | `TOWHOM_ENTITLEMENT_MATRIX_FILE` | `official_cloud` only: the plan matrix JSON (default: the §2.1 proposal, [commercial model](../product/commercial-model.md#entitlements)); set on a self-hosted instance it is a configuration error, never enforced |
 | `TOWHOM_INSTANCE_NAME` | Instance name in `GET /v1/capabilities` (default `ToWhom`) |
+| `TOWHOM_MCP_PUBLIC_ORIGIN` | `https://<api>` origin without a path; set → the remote MCP server is served at `/mcp` and `/mcp/read-only` with RFC 9728 metadata ([MCP](../api/mcp.md)); unset → no MCP endpoint |
+| `TOWHOM_MCP_AUTHORIZATION_SERVERS`, `TOWHOM_MCP_ALLOWED_ORIGINS` | With `TOWHOM_MCP_PUBLIC_ORIGIN`: `https://` authorization server URLs named in the metadata, and browser origins allowed to call the MCP endpoint (spaces or commas); default none |
 | `TOWHOM_OIDC_ISSUER` | Identity provider of product sign-in (`/v1/auth/*`). Unset → sign-in answers `503` and every other `TOWHOM_OIDC_*` / `TOWHOM_SIGNIN_*` variable must be unset too |
 | `TOWHOM_OIDC_CLIENT_ID`, `TOWHOM_OIDC_CLIENT_SECRET_FILE` | The backend's client at the provider; the secret file is optional (without it a public client relying on PKCE) |
 | `TOWHOM_OIDC_AUTHORIZATION_ENDPOINT`, `TOWHOM_OIDC_TOKEN_ENDPOINT`, `TOWHOM_OIDC_JWKS_URI` | The provider's discovery values; token endpoint and JWKS must be HTTPS (certificate verified against the Mozilla roots) |
