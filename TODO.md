@@ -28,7 +28,7 @@
 | P12 | NOT_STARTED | Product UX: compose, settings | P12.01 |
 | P13 | IN_PROGRESS | AI | P13.10 (⏸M13), P13.11–P13.13 |
 | P14 | NOT_STARTED | Agents | P14.01 |
-| P15 | NOT_STARTED | Commerce | P15.01 |
+| P15 | IN_PROGRESS | Commerce | P15.04 (⏸M10), P15.05 (⏸M07), P15.08 |
 | P16 | NOT_STARTED | Self-hosting, distribution | P16.01 |
 | P17 | NOT_STARTED | Hardening, beta | P17.01 |
 | P18 | NOT_STARTED | GA | P18.01 |
