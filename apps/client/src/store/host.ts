@@ -14,7 +14,7 @@ export const STORE_METHODS = [
   'getSetting', 'purgeAccount', 'purgeAll', 'getSyncState', 'requestResync', 'applySnapshotPage', 'applyChangePage',
   'enqueueAction', 'listActions', 'claimNextActions', 'settleAction', 'retryAction', 'dismissAction', 'undoAction',
   'saveDraft', 'queueSend', 'cancelSend', 'claimSend', 'pinSendRevision', 'releaseSend', 'finishSend', 'getDraft',
-  'listDrafts', 'deleteDraft',
+  'listDrafts', 'deleteDraft', 'ownAddresses',
   'listAccounts', 'listInbox', 'inboxCounts', 'applyClassifications', 'listMailboxFolders', 'searchMail',
   'listAttachments', 'listContacts', 'contactHistory',
   'setOfflineScopeDefault', 'listOfflineScopes', 'previewOfflineScope', 'setOfflineScope', 'enforceOfflineScopes',

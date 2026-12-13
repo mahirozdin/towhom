@@ -32,7 +32,7 @@ import {
   type ActionOutcome, type LocalAction, type NewAction, type UndoOutcome, type UndoRequest,
 } from './outboxApply';
 import type { MailActionRequest } from '../generated/api';
-import { checkDraft, checkSendable, claimLive, DraftError, type DraftInput, type LocalDraft } from './drafts';
+import { checkDraft, checkSendable, claimLive, DraftError, holdRunning, MAX_SEND_HOLD_MS, type DraftInput, type LocalDraft } from './drafts';
 import {
   checkClassification, importanceOf, inboxWhere, type ClassificationInput, type Importance, type InboxCounts, type InboxQuery,
   type MailboxAccount,
@@ -898,14 +898,19 @@ export class LocalStore {
   /**
    * Queues a draft for sending (the user pressed Send; works offline). The first call sets one send key; a repeat
    * returns the same queued draft and key, so a double press or a retry after a crash never makes a second send.
+   * `holdMs` is the Undo Send window (P12.02, at most MAX_SEND_HOLD_MS): no dispatcher claims the send before
+   * `sendAfter`, so a cancel within the window always takes it back. The hold is stored, so it survives closing the
+   * composer, going offline and restarts.
    */
-  queueSend(draftId: string, now: string = new Date().toISOString()): Promise<LocalDraft> {
+  queueSend(draftId: string, now: string = new Date().toISOString(), holdMs = 0): Promise<LocalDraft> {
     return this.serial(async () => {
       const prev = await this.readDraft(draftId);
       if (!prev) throw new DraftError('unknown_draft');
       if (prev.status === 'pending_send') return prev;
       checkSendable(prev);
-      const queued: LocalDraft = { ...prev, status: 'pending_send', sendKey: crypto.randomUUID(), queuedAt: now, updatedAt: now };
+      const hold = Number.isFinite(holdMs) ? Math.min(Math.max(Math.round(holdMs), 0), MAX_SEND_HOLD_MS) : 0;
+      const sendAfter = hold > 0 ? new Date(Date.parse(now) + hold).toISOString() : null;
+      const queued: LocalDraft = { ...prev, status: 'pending_send', sendKey: crypto.randomUUID(), queuedAt: now, updatedAt: now, sendAfter };
       await this.writeDraft(queued);
       return queued;
     });
@@ -926,7 +931,7 @@ export class LocalStore {
         throw new DraftError('not_editable');
       }
       const draft: LocalDraft = {
-        ...prev, status: 'draft', sendKey: null, queuedAt: null, updatedAt: now, claimedAt: null, sendRevision: null,
+        ...prev, status: 'draft', sendKey: null, queuedAt: null, updatedAt: now, claimedAt: null, sendRevision: null, sendAfter: null,
       };
       await this.writeDraft(draft);
       return draft;
@@ -935,12 +940,13 @@ export class LocalStore {
 
   /**
    * The dispatcher claims a queued send (`sync/drafts.ts`): the current draft when it is still queued under
-   * `sendKey` and no other live claim holds it, else null (cancelled, sent or claimed elsewhere).
+   * `sendKey`, its Undo Send hold is over and no other live claim holds it, else null (cancelled, sent, still held
+   * or claimed elsewhere; a held send is picked up by a later run).
    */
   claimSend(draftId: string, sendKey: string, now: string = new Date().toISOString()): Promise<LocalDraft | null> {
     return this.serial(async () => {
       const prev = await this.readDraft(draftId);
-      if (!prev || prev.status !== 'pending_send' || prev.sendKey !== sendKey || claimLive(prev, now)) return null;
+      if (!prev || prev.status !== 'pending_send' || prev.sendKey !== sendKey || claimLive(prev, now) || holdRunning(prev, now)) return null;
       const claimed: LocalDraft = { ...prev, claimedAt: now };
       await this.writeDraft(claimed);
       return claimed;
@@ -976,6 +982,30 @@ export class LocalStore {
       const prev = await this.readDraft(draftId);
       if (!prev || prev.status !== 'pending_send' || prev.sendKey !== sendKey) return;
       run(this.db, 'DELETE FROM local_drafts WHERE draft_id = ?', [draftId]);
+    });
+  }
+
+  /**
+   * The account's own addresses as far as the device knows them (P12.02 compose guards): the From addresses of its
+   * most recent messages in a provider Sent folder (aliases included), normalized, de-duplicated. Empty when nothing
+   * sent is cached yet.
+   */
+  ownAddresses(accountId: string, limit = 50): Promise<string[]> {
+    return this.serial(async () => {
+      const rows = this.db.selectArrays(`SELECT m.id, m.message_id FROM messages m
+        WHERE m.account_id = ?
+          AND EXISTS (SELECT 1 FROM message_locations l JOIN folders f ON f.folder_id = l.folder_id WHERE l.message = m.id AND f.role = 'sent')
+          AND EXISTS (SELECT 1 FROM participants p WHERE p.message = m.id AND p.role = 'from')
+        ORDER BY m.received_at DESC, m.id DESC LIMIT ?`, [accountId, Math.min(Math.max(Math.floor(limit), 1), 500)]);
+      const seen = new Set<string>();
+      for (const [id, messageId] of rows) {
+        for (const p of await this.readParticipants(Number(id), String(messageId))) {
+          if (p.role !== 'from') continue;
+          const a = normalizeAddress(parseMailbox(p.address).address || p.address);
+          if (a) seen.add(a);
+        }
+      }
+      return [...seen];
     });
   }
 

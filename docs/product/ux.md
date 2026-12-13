@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-13 — P12.03
+> Last updated: 2026-12-13 — P12.02
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -86,6 +86,28 @@ single-key shortcuts never fire in a text field or during IME composition. Remap
 palette always keeps a shortcut. Touch/pen swipes on a row archive (towards the start) or toggle read (towards the
 end), mirrored in RTL; each also has a shortcut, a palette entry and an action-bar button. Locked by
 `apps/client/tests/commands.test.ts` and `apps/client/tests/commands-ui.test.tsx`.
+
+**Compose safety and Undo Send in code (P12.02):** library-agnostic pieces in `apps/client/src/composer/` used by the
+composer (`apps/client/src/features/mail/Composer.tsx`). On Send the guards run once, never per keystroke
+(`guards.ts`): a **Reply all** is always previewed (Reply-To or From plus To, Cc kept, the mailbox's own addresses and
+duplicates removed; a warning when the user got the original only as Bcc, since replying to all would reveal it);
+an **organization mailbox** (own address not at a public mail service) lists recipients outside its domains; a
+visible list of ≥ 10 recipients across ≥ 3 outside domains suggests Bcc. The review is confirmed with Send or left
+with "Back to editing" (nothing queued). Own addresses: the From addresses of the mailbox's cached Sent mail
+(store `ownAddresses`); none known = no external/Bcc-copy warning. **Undo Send** (`undoSend.ts`): the window is a
+device setting (`compose.undoSendSeconds`, 5/10/20/30 s, default 10 s, chosen in the composer); the queued draft
+stores `sendAfter` and no dispatcher claims it earlier, so Undo always takes it back and the hold survives closing
+the composer and restarts; when it ends the composer kicks the mail runtime. **Size** (`size.ts`): the estimate
+counts text as UTF-8 and binary parts base64-encoded; with the mailbox's limit known the composer warns from 90 %
+and blocks Send over it. **Paste** (`paste.ts`): the ADR-0004 paste policy for the rich editor (formatting kept as
+elements, active content and remote images dropped, pasted raster images turned into `cid:` inline parts ≤ 256 KB,
+only referenced parts sent, outgoing blocks `dir="auto"`); the plain composer drops control characters from pasted
+text. Locked by `apps/client/tests/composer-guards.test.ts`, `composer-paste.test.ts` and `composer-safety.test.tsx`.
+Not yet wired: Reply / Reply all buttons, Bcc field, rich editor and attachments are P12.01 (they pass `replyAllOf`,
+the Bcc list, the HTML and parts to these functions); the mailbox's message limit is not in the client API yet
+(`attachment_size_limit` stays in the backend capabilities), so `messageLimitBytes` is unset in the workspace and only
+the 1 MiB local draft bound applies. Typing ≤ 30 ms stays a `[TARGET]` measured by E19 (P17): the composer does no
+store work while typing (tested), no reference-device measurement in this task.
 
 **UX-10 in code (P10.06):** `apps/client/src/features/mail/Screener.tsx` in the workspace, over
 `apps/client/src/store/screener.ts`. A sidebar switch, **off by default**; switching it on records the moment. While

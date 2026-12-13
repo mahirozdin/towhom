@@ -30,6 +30,21 @@ export interface LocalDraft extends DraftInput {
    * request): a retry replays exactly that request, so a lost response never turns into a different payload.
    */
   sendRevision?: number | null;
+  /**
+   * Undo Send (P12.02, docs/product/ux.md "Mail actions and undo"): the send is held on the device until this moment;
+   * no dispatcher claims it before, so the user's cancel always succeeds within the hold. Absent = no hold.
+   */
+  sendAfter?: string | null;
+}
+
+/** Longest Undo Send hold the store accepts (the configurable window is 5–30 s). */
+export const MAX_SEND_HOLD_MS = 30_000;
+
+/** Whether the Undo Send hold of `d` is still running at `now`. */
+export function holdRunning(d: Pick<LocalDraft, 'sendAfter'>, now: string): boolean {
+  if (!d.sendAfter) return false;
+  const left = Date.parse(d.sendAfter) - Date.parse(now);
+  return Number.isFinite(left) && left > 0;
 }
 
 /** How long a dispatcher's claim on a queued send lasts; a dispatcher that died is superseded after it. */

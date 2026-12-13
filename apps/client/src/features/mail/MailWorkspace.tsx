@@ -592,7 +592,7 @@ export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width:
           ) : null}
           {composing && (compose.accountId ?? sendFrom) ? (
             <Composer key={compose.key} store={store} accountId={compose.accountId ?? sendFrom ?? ''} {...(compose.initial ? { initial: compose.initial } : {})}
-              {...(ai ? { ai } : {})} />
+              {...(ai ? { ai } : {})} onQueued={() => actions?.onQueued?.()} />
           ) : open ? (
             <>
               {actions ? <ActionBar targets={[open]} folders={folders} onAction={(r) => act(r, [open])} /> : null}
