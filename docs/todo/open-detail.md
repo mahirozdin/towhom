@@ -1,0 +1,23 @@
+# Open task detail
+
+> Full text of open TODO items shortened to stay within the TODO.md budget.
+
+## P10.13
+
+- [ ] **P10.13 — Push registration API, real Web Push sender, client wake-up.** P10.08 built delivery (`events::push`: opaque wake-up, previews by consent, encrypted subscriptions, mock gateways) and `Service::register_push` / `unregister_push` / `set_push_previews`, but no REST façade or client uses them. Add `PUT`/`DELETE /v1/devices/{device_id}/push` and the previews consent endpoint to `contracts/openapi.yaml` (generated clients, scope + cross-tenant negative tests), port the G-07 Web Push sender (VAPID + RFC 8291) as the `web_push` gateway and set `capabilities.push.web_push` from it, and in the client subscribe after permission in context, handle the service-worker push by a change-feed delta reconcile (dedupe by event ID) and show the preview only when the payload has one; pass the production `NotificationPreviewSource` to Settings (ADR-0020 slice); APNs/FCM gateways stay ⏸M07/M08. Kaynak: P10.08. Kritik yol. Bilinen sorun P10-R1-1: `TODO.md:482` no REST/Web Push/client wake-up, so a shipped client cannot complete the E07 push flow. Open after 1 fix round (major).
+
+## P10.12
+
+- [ ] **P10.12 — Worker runs classification and `box.rescore` jobs.** P10.04 built the service pass (`Service::rescore_smart_box`, bounded, partial coverage) and enqueues low-priority `box.rescore` jobs, but no worker claims them and no production `BoxScorer` exists (transient body fetch → state → model pool background lane → calibration), so coverage stays partial. Wire it with the classification worker: bounded passes re-queued at low priority until coverage is complete, new mail first; after each committed new-mail classification call `Service::dispatch_push` (P10.08); test the worker drains a box to full coverage. Kaynak: P10.04 review. Kritik yol. Bilinen sorun P10-R1-2: `backend/crates/service/src/smart_boxes.rs:417` no worker claims `box.rescore`, so production previews stay unscored/partial. Open after 1 fix round (major).
+
+## P12.10
+
+- [ ] **P12.10 — Schedule send in the composer, reminders in the app shell, reminder push.** P12.04 built `/v1/reminders`, working hours, `GET /v1/sends/scheduled`, the due pass and the client panel (`features/reminders`, `reminders` prop of the workspace), but the composer has no send-time choice, the app shell does not mount the `reminders` prop, and the account worker calls `reminders::fire_due` with no push gateway. Add a send-time picker to the composer (P12.01) that calls `sendDraft` with `send_at` (default suggestions from working hours) and shows `waiting_for_sync`; mount `createRemindersSource` with `pushAvailable` from capabilities; pass the production `PushGateways` to the worker's due pass once P10.13 lands; tests for each. Kaynak: P12.04. Bağımlılık: P12.01, P10.13.
+
+## P12.13
+
+- [ ] **P12.13 — Mount Settings in the app shell (ADR-0020).** The signed-in shell opens Settings (`features/settings/Settings.tsx`) with the production sources: `checkServer` / `onSwitchServer` from the session, `createAccountDisconnector`, `createAiSource`, `createPlanSource`, `createDeveloperSource` (+ e2e: issue/revoke a token), the local store opened via `openSessionStore(…, { publicComputer })` (ADR-0022; test: public computer → `persistent: false`), `onChanged`; the notification source once P10.13 supplies it; a component test that the signed-in app reaches every delivered section; Settings added to the axe audit of `tests/accessibility.test.tsx` (P12.08). Kaynak: P12.05, ADR-0020, P12.07, ADR-0022. Bağımlılık: P12.06.
+
+## P12.11
+
+- [ ] **P12.11 — Settings: BYOK keys and account export/delete.** P12.05 built Settings over the existing endpoints; BYOK has only the service layer (`Service::put_byok_key` / `list_byok_keys` / `revoke_byok_key`, P13.04) and account export / deletion have no endpoint. Add the BYOK REST façade and the export / deletion endpoints to `contracts/openapi.yaml` (generated clients, scope + cross-tenant negative tests, step-up for deletion) and their Settings sections (key added with consent, never shown again; export download; deletion confirmed, with the retention rule of ADR-0015). Agent access in Settings follows P14.06. Kaynak: P12.05. Kritik yol.
