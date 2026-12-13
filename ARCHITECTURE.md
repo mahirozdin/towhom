@@ -114,6 +114,7 @@ Detail: [client architecture](docs/architecture/client.md), [conventions](docs/d
 | [0017](docs/adr/0017-brand-towhom-and-public-repository.md) | Brand "ToWhom" and public repository from day one | Accepted (owner, 2026-12-03); public under AGPL-3.0-only |
 | [0018](docs/adr/0018-ci-self-hosted-manual-local-merge-gate.md) | CI: self-hosted, manual dispatch; local K2 is the merge gate | Accepted (owner standing rule) |
 | [0019](docs/adr/0019-virtual-boxes-never-mutate-provider.md) | Virtual boxes never mutate provider state | Accepted |
+| [0020](docs/adr/0020-settings-ux12-delivered-in-slices.md) | Settings (UX-12) delivered in slices behind their backends | Accepted |
 
 ## Deferred decisions
 

@@ -138,7 +138,8 @@ note that BYOK is free on every plan. **Privacy:** remote images blocked until l
 user mail, previews and AI off until turned on. **Plan:** the P15.06 plan panel with the mailbox count. Locked by
 `apps/client/tests/settings.test.tsx`. Not yet here, each with its owner: signatures (P12.01), working hours
 (P12.04), agent access (P14.06 over P14.02 grants), BYOK key management and account export / deletion (P12.11: no
-REST façade exists yet). The app does not mount Settings yet (no mail session in the app shell).
+REST façade exists yet). The app does not mount Settings yet (P12.13). These slices and the no-placeholder fallback
+are [ADR-0020](../adr/0020-settings-ux12-delivered-in-slices.md).
 
 **Compose safety and Undo Send in code (P12.02):** library-agnostic pieces in `apps/client/src/composer/` used by the
 composer (`apps/client/src/features/mail/Composer.tsx`). On Send the guards run once, never per keystroke
