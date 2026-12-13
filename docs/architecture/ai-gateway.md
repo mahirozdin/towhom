@@ -287,6 +287,17 @@ Inbound mail, HTML, attachments, quoted text and tool output are untrusted data.
 - cross-account context forbidden by default;
 - a red-team suite of known email-borne exfiltration techniques (zero-click style attacks) runs as a CI gate ([testing](../quality/testing.md); suite lives in `tests/injection-suite/`).
 
+Implementation (P13.08, `ai_gateway::guard`): provider adapters render every prompt with `guard::render` — the
+instructions (plus a data rule) go to the instruction slot, each untrusted part to its own
+`<untrusted-content boundary="…" source="…">` block whose boundary is a digest of the whole prompt, and marker text
+inside mail is defused so it cannot close its block. The request lifecycle runs the deterministic output policy on
+every candidate after the schema check (a stream before each chunk is forwarded) and answers `OutputRefused` with a
+content-free code: `active_content` (markdown images, loading/linking HTML or SVG, event handlers, CSS `url(` /
+`@import`, `javascript:` / `data:<type>/` URIs), `unknown_url` (a URL not verbatim in the prompt — data appended to a
+link from the mail makes it unknown) or `recipient` (an address in a recipient field of a structured candidate:
+recipients never come from the model). The usage is still settled; the API answers it like an unusable output.
+The client renders candidates as inert text (P13.06) and applying one changes only the draft body.
+
 Note: CI is self-hosted and manually dispatched and the merge gate is local K2; [ADR-0018](../adr/0018-ci-self-hosted-manual-local-merge-gate.md) records how the blueprint's "CI gate" wording maps to the verification layers.
 
 The threat entry "Prompt injection / data exfiltration" in the [threat model](../security/threat-model.md) and the risk "Prompt injection through email content" in [risks](../reference/risks.md) point here. Draft-only MVP (**I-08**) and approvals ([automation](automation.md)) are the backstop.

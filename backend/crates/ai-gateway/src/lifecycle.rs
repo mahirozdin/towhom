@@ -16,7 +16,9 @@
 //!    without a second provider call or charge (duplicate-billing prevention).
 //! 4. **Invokes** with a deadline and a cancel signal: `complete`, `structured_output`, or `stream` when the caller
 //!    passes a sink. A structured candidate must [`crate::schema::conforms`] to the schema, else
-//!    [`LifecycleError::InvalidOutput`].
+//!    [`LifecycleError::InvalidOutput`]. Every candidate then passes the injection output policy ([`crate::guard`]:
+//!    no active content, no URL absent from the prompt, no recipient from the model), else
+//!    [`LifecycleError::OutputRefused`]; a stream is checked before each chunk is forwarded.
 //! 5. **Settles** — the price of the actual usage (at most the reservation); the rest is released. Usage that is
 //!    not known (deadline, cancel, a provider timeout or unreadable output) is *ambiguous*: the input estimate is
 //!    charged (the context was sent), the rest released, and the settlement is marked for reconciliation. A failure
@@ -35,6 +37,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
+use crate::guard::{self, Violation};
 use crate::model::{ModelId, ModelSource, Operation};
 use crate::policy::{AiPolicy, PolicyRef};
 use crate::provider::{
@@ -370,6 +373,8 @@ pub enum LifecycleError {
     Provider(ProviderError),
     /// The structured candidate does not conform to the schema.
     InvalidOutput,
+    /// The candidate broke the injection output policy ([`crate::guard`]); nothing of it is returned.
+    OutputRefused(Violation),
     /// The deadline passed.
     Timeout,
     /// The caller cancelled.
@@ -390,6 +395,8 @@ enum Attempt {
     Done(AiOutput, FinishReason, Usage),
     /// Usage known, output refused.
     Invalid(Usage),
+    /// Usage known, output refused by the injection guard.
+    Refused(Usage, Violation),
     Failed(ProviderError),
     Deadline,
     Cancelled,
@@ -405,11 +412,16 @@ async fn invoke(
     let id = &model.entry.id;
     if let Some(schema) = schema {
         return match provider.structured_output(id, prompt, schema).await {
-            Ok(out) if schema::conforms(&schema.schema, &out.value) => Attempt::Done(
-                AiOutput::Value(out.value),
-                FinishReason::Complete,
-                out.usage,
-            ),
+            Ok(out) if schema::conforms(&schema.schema, &out.value) => {
+                match guard::check_value(prompt, &out.value) {
+                    Ok(()) => Attempt::Done(
+                        AiOutput::Value(out.value),
+                        FinishReason::Complete,
+                        out.usage,
+                    ),
+                    Err(v) => Attempt::Refused(out.usage, v),
+                }
+            }
             Ok(out) => Attempt::Invalid(out.usage),
             Err(e) => Attempt::Failed(e),
         };
@@ -420,16 +432,31 @@ async fn invoke(
             let cap = u64::from(prompt.max_output_tokens);
             let mut chars = 0usize;
             let mut capped = false;
+            // What reached the consumer so far: each chunk is checked together with it before it is forwarded, so a
+            // chunk that completes an exfiltration link or image never reaches the consumer.
+            let mut forwarded = String::new();
+            let mut refused = None;
             let mut guarded = |chunk: &str| {
                 let next = chars + chunk.chars().count();
                 if estimate_tokens(next) > cap {
                     capped = true;
                     return ControlFlow::Break(());
                 }
+                forwarded.push_str(chunk);
+                if let Err(v) = guard::check_text(prompt, &forwarded) {
+                    refused = Some(v);
+                    return ControlFlow::Break(());
+                }
                 chars = next;
                 sink(chunk)
             };
             let r = provider.stream(id, prompt, &mut guarded).await;
+            if let Some(v) = refused {
+                return match r {
+                    Ok(c) => Attempt::Refused(c.usage, v),
+                    Err(e) => Attempt::Failed(e),
+                };
+            }
             r.map(|mut c| {
                 if capped {
                     // Only what reached the consumer counts as output.
@@ -443,7 +470,10 @@ async fn invoke(
         None => provider.complete(id, prompt).await,
     };
     match result {
-        Ok(c) => Attempt::Done(AiOutput::Text(c.text), c.finish, c.usage),
+        Ok(c) => match guard::check_text(prompt, &c.text) {
+            Ok(()) => Attempt::Done(AiOutput::Text(c.text), c.finish, c.usage),
+            Err(v) => Attempt::Refused(c.usage, v),
+        },
         Err(e) => Attempt::Failed(e),
     }
 }
@@ -599,7 +629,7 @@ pub async fn run_on_route(
 
         // Settle: actual usage, input only when ambiguous, nothing when the provider used nothing.
         let (used, ambiguous) = match &outcome {
-            Attempt::Done(_, _, u) | Attempt::Invalid(u) => {
+            Attempt::Done(_, _, u) | Attempt::Invalid(u) | Attempt::Refused(u, _) => {
                 (price(u.input_tokens, u.output_tokens), false)
             }
             Attempt::Deadline
@@ -644,6 +674,7 @@ pub async fn run_on_route(
                 });
             }
             Attempt::Invalid(_) => return Err(LifecycleError::InvalidOutput),
+            Attempt::Refused(_, v) => return Err(LifecycleError::OutputRefused(v)),
             Attempt::Deadline => return Err(LifecycleError::Timeout),
             Attempt::Cancelled => return Err(LifecycleError::Cancelled),
             Attempt::Failed(e) => match route.fallback(registry, e, request.permission) {

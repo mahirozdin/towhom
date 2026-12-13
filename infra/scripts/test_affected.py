@@ -13,8 +13,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import affected  # noqa: E402
 
 DIRS = {'backend/crates/mime': 'mime', 'backend/crates/storage': 'storage', 'backend/crates/service': 'service',
-        'backend/bin/api': 'api', 'backend/crates/decision-engine': 'decision-engine'}
-RDEPS = {'storage': {'service'}, 'service': {'api'}, 'mime': {'service'}}
+        'backend/bin/api': 'api', 'backend/crates/decision-engine': 'decision-engine',
+        'backend/crates/ai-gateway': 'ai-gateway'}
+RDEPS = {'storage': {'service'}, 'service': {'api'}, 'mime': {'service'}, 'ai-gateway': {'service'}}
 
 
 def scope(*files):
@@ -36,6 +37,12 @@ def test_crate_change_pulls_in_its_dependents():
     assert s['rust'] == {'storage', 'service', 'api'} and not s['client'], s
     assert scope('backend/bin/api/src/main.rs')['rust'] == {'api'}
     assert scope('models/registry/x.json')['rust'] == {'decision-engine'}
+
+
+def test_injection_suite_runs_the_ai_gateway_and_its_dependents():
+    # P13.08: the red-team cases are read by ai-gateway's injection_suite test; a case change re-runs it.
+    s = scope('tests/injection-suite/cases.json')
+    assert not s['full'] and s['rust'] == {'ai-gateway', 'service', 'api'} and not s['client'], s
 
 
 def test_workspace_wide_rust_triggers():

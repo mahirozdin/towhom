@@ -41,12 +41,18 @@
 //! P13.07: [`search`] — AI search over lexical candidates (local index + provider search) with a transient rerank on
 //! the answering model, `searched_scope` facts and the `coverage` indicator; no embedding or vector index.
 //!
+//! P13.08 (blueprint §11.5): [`guard`] — prompt-injection defense: the one prompt renderer for adapters (trusted
+//! instructions apart from boundary-wrapped untrusted content) and the deterministic output policy the lifecycle
+//! runs on every candidate (no active content, no invented URL, no recipient from the model). The red-team suite
+//! `tests/injection-suite/` runs it against a fully compromised model.
+//!
 //! Managed
 //! vendor adapters (P13.10) build on these. Classification never uses this crate (I-05, `arch:check`
 //! ARCH-DECISION).
 
 pub mod byok;
 pub mod context;
+pub mod guard;
 pub mod lifecycle;
 pub mod mock;
 pub mod model;

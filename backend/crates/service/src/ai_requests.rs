@@ -9,7 +9,8 @@
 //! come from [`AiAccess`] (managed: an AI plan entitlement, P15.01; BYOK: a stored key, P13.04); without them no model
 //! is eligible. Step 2 builds the canonical `relevant_text` context of each message through
 //! [`Service::message_context`] (transient fetch). Steps 3–6 are [`ai_gateway::lifecycle::run`]: route, reserve on
-//! the [`CreditLedger`] (managed only), invoke with the deadline, schema check, settle/release.
+//! the [`CreditLedger`] (managed only), invoke with the deadline, schema check, injection output policy (P13.08,
+//! [`ai_gateway::guard`]; a refused candidate answers like an unusable output), settle/release.
 //!
 //! The gateway run is spawned: when the client goes away the run is cancelled, yet still settles its reservation.
 //! One audit record per request (`ai.request`: actor, account, outcome, highest policy revision) — never prompt,
@@ -291,6 +292,7 @@ pub(crate) fn lifecycle_error(e: LifecycleError) -> ServiceError {
         LifecycleError::LedgerUnavailable
         | LifecycleError::Provider(_)
         | LifecycleError::InvalidOutput
+        | LifecycleError::OutputRefused(_)
         | LifecycleError::Timeout
         | LifecycleError::Cancelled => ServiceError::Unavailable,
     }

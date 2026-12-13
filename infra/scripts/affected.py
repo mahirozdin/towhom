@@ -141,6 +141,13 @@ def classify(files, crate_dirs):
             continue
         if f.startswith('spikes/'):
             continue  # spikes are outside K2 (their own test scripts, run by their tasks)
+        if f.startswith('tests/injection-suite/'):
+            pkg = crate_dirs.get('backend/crates/ai-gateway')  # red-team cases of ai-gateway's injection_suite (P13.08)
+            if pkg:
+                s['rust'].add(pkg)
+            else:
+                s['rust_all'] = True
+            continue
         if f.startswith('tests/html-corpus/'):
             s['client'], s['client_tests'] = True, 'all'  # shared reader corpus: client reader tests + mime crate
             pkg = crate_dirs.get('backend/crates/mime')
