@@ -6,7 +6,7 @@
 // candidate). The answer is a candidate and model output is untrusted data: it is shown as plain text, sources are
 // limited to what the request sent, and nothing is applied, sent or changed until the user applies it — a separate
 // step that is bound to the exact draft text the candidate was made from (a changed draft makes it stale).
-import type { AiConsent, AiRequest, AiResult, Model, ModelList } from '../../generated/api';
+import type { AiConsent, AiRequest, AiResult, AiSearchRequest, AiSearchResult, Model, ModelList } from '../../generated/api';
 
 export type AiFeature = 'summary' | 'reply_draft' | 'rewrite' | 'translate';
 
@@ -27,6 +27,8 @@ export interface AiSource {
   consent(signal?: AbortSignal): Promise<AiConsent>;
   setConsent(granted: boolean): Promise<AiConsent>;
   request(body: AiRequest, signal?: AbortSignal): Promise<AiResult>;
+  /** P13.07: AI search over a search's results (`POST /v1/ai/search`); absent = no AI search offered. */
+  search?(body: AiSearchRequest, signal?: AbortSignal): Promise<AiSearchResult>;
 }
 
 /** What the panel works on: messages of one account (reader) or the user's draft (composer). */

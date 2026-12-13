@@ -1,6 +1,6 @@
 # REST API
 
-> Last updated: 2026-12-12 — P13.01, P13.02, P13.03, P13.05, P13.06
+> Last updated: 2026-12-12 — P13.01, P13.02, P13.03, P13.05, P13.06, P13.07
 > Source: blueprint §13.1–13.2 · Owner of: agent-access decisions, REST API conventions (headers, status mapping, errors) and the `/v1` endpoint map
 
 Related: [MCP server](mcp.md) · [webhooks](webhooks.md) · [automation and send safety](../architecture/automation.md) · [AI Gateway](../architecture/ai-gateway.md) · [ADR-0011 API contracts, scopes, approvals](../adr/0011-api-contracts-scopes-approvals.md)
@@ -86,7 +86,8 @@ Contract choices (P4.06, [`contracts/openapi.yaml`](../../contracts/openapi.yaml
 | POST /v1/classifications/{message_id}/override | Manual correction, VIP, Screener decision (P10.01) | boxes:write |
 | GET/POST /v1/approvals, POST /v1/approvals/{id}/decide | Approval queue | approvals:read / decide (first-party only) |
 | GET/POST /v1/automations | Explicit policies (post-MVP send modes) | automation:read/write |
-| POST /v1/ai/requests | Summary, draft, rewrite, translate (P13.05; search P13.07) | ai:invoke + mail scopes |
+| POST /v1/ai/requests | Summary, draft, rewrite, translate (P13.05) | ai:invoke + mail scopes |
+| POST /v1/ai/search | AI search over lexical candidates with transient rerank, `searched_scope` + `coverage` (P13.07) | ai:invoke + mail scopes |
 | GET, PUT /v1/ai/consent | The caller's own AI processing consent (P13.06; read: `ai:read`, record: `ai:invoke`) | ai:read / ai:invoke |
 | GET /v1/models, GET /v1/credits | Registry (`GET /v1/models`, P13.02: every model of the dynamic registry with capabilities, credit price for managed models, availability and the registry `revision`; empty without AI configured; P13.03: only the models the organization AI policy allows, empty with AI off) and ledger | ai:read |
 | GET/POST/DELETE /v1/agent-grants | Issue/revoke scoped agent access | grants:manage |
@@ -174,6 +175,20 @@ credits](../architecture/ai-gateway.md#request-lifecycle-and-credits).
   `PUT /v1/ai/consent` with `{granted}` appends a consent record for the caller only and audits
   `ai.consent.grant` / `ai.consent.withdraw` (no content) in the same transaction. Withdrawing works with AI off and
   counts from the next request. Another tenant or a non-member → `404`; a malformed body → `400`.
+
+### AI search
+
+Implemented in P13.07 (`service::ai_search`; operation `aiSearch`; permission `MailboxRead` plus a live grant on the
+one account). Behaviour: [AI gateway — AI search](../architecture/ai-gateway.md#ai-search).
+
+- **Request** (`AiSearchRequest`): `account_id`, `question` (1–2000 characters), optional `query` (the client's search
+  text, ≤ 256 printable characters), `local_message_ids` (≤ 20, no repeats, live under the account),
+  `local_complete`, `target_language`, `model_id`, `allow_provider_switch`, `max_output_tokens`.
+- **Answer** (`AiSearchResult`): `results` best first (`message_id`, `origin` local/provider/both, transient `score`;
+  provider-found ones with sender, subject, time, thread), `searched_scope`, `coverage` (`complete`, `gaps`) and the
+  read-only `answer` (`AiResult`; absent when nothing was found). Nothing is stored (I-06).
+- **Refusals** as for AI requests (checks before anything is searched or fetched); a provider search that cannot run
+  is a coverage gap, not an error. Audit `ai.search`. Tests: `backend/crates/server-api/tests/ai_search.rs`.
 
 ### Provider search
 

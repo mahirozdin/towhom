@@ -55,7 +55,7 @@ locked by `apps/client/tests/design-tokens.test.ts` (with snapshots).
 | UX-11 | Contacts / Attachment explorer | Locally searchable correspondent history and attachment metadata; no attachment copies on the server |
 | UX-12 | Settings | Server address, accounts, offline cache scope, notifications, working hours, signatures, AI/BYOK, agent access, privacy, plan, export/delete |
 | UX-13 | Connection / sync health | Offline state, last successful sync, pending operations, reconnect, provider outage, retry, human-readable errors |
-| UX-14 | AI panel | Summary, draft, rewrite, translate, AI search with sources; model selection; credit indicator; preview then apply (built P13.06 without AI search, P13.07: [AI panel](../architecture/ai-gateway.md#ai-features)) |
+| UX-14 | AI panel | Summary, draft, rewrite, translate, AI search with sources; model selection; credit indicator; preview then apply (built P13.06; AI search over search results P13.07: [AI panel](../architecture/ai-gateway.md#ai-features), [AI search](../architecture/ai-gateway.md#ai-search)) |
 | UX-15 | Developer settings | Tokens and scopes, MCP connection instructions, webhook secret rotation, delivery log, revoke |
 | UX-16 | Approval queue | Pending agent or automation actions that need the user's confirmation (send, new recipient, destructive change) with exact content preview |
 

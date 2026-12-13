@@ -1560,7 +1560,7 @@ async fn create_ai_request(
     headers: HeaderMap,
     body: Result<Json<wire::AiRequest>, JsonRejection>,
 ) -> Reply<Json<wire::AiResult>> {
-    use service::ai_requests::{AiOutput, AiTaskRequest};
+    use service::ai_requests::AiTaskRequest;
     let run = async {
         let c = caller(&state, &headers, None, None).await?;
         let key = idempotency_key(&headers)?;
@@ -1602,41 +1602,142 @@ async fn create_ai_request(
             output_schema: body.output_schema,
         };
         let out = state.service.ai_request(&c, &key, &request).await?;
-        let count = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
-        let (text, output_json) = match out.output {
-            AiOutput::Text(t) => (Some(t), None),
-            AiOutput::Value(v) => (None, Some(v.to_string())),
+        Ok::<_, ServiceError>(ai_result(out))
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+/// The wire form of an AI answer (P13.05; AI search reuses it, P13.07).
+fn ai_result(out: service::ai_requests::AiOutcome) -> wire::AiResult {
+    use service::ai_requests::AiOutput;
+    let count = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
+    let (text, output_json) = match out.output {
+        AiOutput::Text(t) => (Some(t), None),
+        AiOutput::Value(v) => (None, Some(v.to_string())),
+    };
+    wire::AiResult {
+        model_id: out.model.as_str().to_owned(),
+        provider: out.provider,
+        source: match out.source {
+            service::models::ModelSource::Managed => wire::ModelSource::Managed,
+            service::models::ModelSource::Byok => wire::ModelSource::Byok,
+        },
+        selection: match out.mode {
+            service::ai_requests::RouteMode::Auto => wire::AiSelection::Auto,
+            service::ai_requests::RouteMode::Manual => wire::AiSelection::Manual,
+        },
+        provider_switched: out.provider_switched,
+        text,
+        output_json,
+        finish: match out.finish {
+            service::ai_requests::FinishReason::Complete => wire::AiFinish::Complete,
+            service::ai_requests::FinishReason::Length => wire::AiFinish::Length,
+            service::ai_requests::FinishReason::Stopped => wire::AiFinish::Stopped,
+        },
+        sources: out.sources,
+        usage: wire::AiUsage {
+            input_tokens: count(out.usage.input_tokens),
+            output_tokens: count(out.usage.output_tokens),
+            estimated: out.usage.estimated,
+        },
+        credits: out.credits.map(|c| wire::AiCredits {
+            reserved: count(c.reserved),
+            charged: count(c.charged),
+            reconcile: c.reconcile,
+        }),
+    }
+}
+
+/// `POST /v1/ai/search` (P13.07).
+async fn ai_search(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    body: Result<Json<wire::AiSearchRequest>, JsonRejection>,
+) -> Reply<Json<wire::AiSearchResult>> {
+    use service::ai_search::{AiSearchRequest, CoverageGap};
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let key = idempotency_key(&headers)?;
+        let Json(body) = body.map_err(|_| ServiceError::BadRequest("malformed JSON body"))?;
+        let bad = ServiceError::BadRequest;
+        let account: MailboxAccountId = body
+            .account_id
+            .parse()
+            .map_err(|_| bad("account_id must be an ID"))?;
+        let local = body
+            .local_message_ids
+            .unwrap_or_default()
+            .iter()
+            .map(|m| {
+                m.parse::<MessageId>()
+                    .map_err(|_| bad("local_message_ids must be IDs"))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let max_output_tokens = body
+            .max_output_tokens
+            .map(|n| u32::try_from(n).map_err(|_| bad("max_output_tokens is out of range")))
+            .transpose()?;
+        let request = AiSearchRequest {
+            account,
+            question: body.question,
+            query: body.query,
+            local,
+            local_complete: body.local_complete.unwrap_or(false),
+            target_language: body.target_language,
+            model: body.model_id,
+            allow_provider_switch: body.allow_provider_switch.unwrap_or(false),
+            max_output_tokens,
         };
-        Ok::<_, ServiceError>(wire::AiResult {
-            model_id: out.model.as_str().to_owned(),
-            provider: out.provider,
-            source: match out.source {
-                service::models::ModelSource::Managed => wire::ModelSource::Managed,
-                service::models::ModelSource::Byok => wire::ModelSource::Byok,
+        let out = state.service.ai_search(&c, &key, &request).await?;
+        let count = |n: usize| i64::try_from(n).unwrap_or(i64::MAX);
+        let s = out.scope;
+        Ok::<_, ServiceError>(wire::AiSearchResult {
+            answer: out.answer.map(ai_result),
+            results: out
+                .results
+                .into_iter()
+                .map(|r| wire::AiSearchHit {
+                    message_id: r.message.to_string(),
+                    origin: match r.origin {
+                        service::ai_search::Origin::Local => wire::AiSearchOrigin::Local,
+                        service::ai_search::Origin::Provider => wire::AiSearchOrigin::Provider,
+                        service::ai_search::Origin::Both => wire::AiSearchOrigin::Both,
+                    },
+                    score: r.score.map(f64::from),
+                    thread_id: r.hit.as_ref().map(|h| h.thread.to_string()),
+                    received_at: r.hit.as_ref().map(|h| h.received_at.clone()),
+                    sender: r.hit.as_ref().map(|h| h.sender.clone()),
+                    subject: r.hit.map(|h| h.subject),
+                })
+                .collect(),
+            searched_scope: wire::AiSearchedScope {
+                account_id: s.account.to_string(),
+                local_candidates: count(s.local_candidates),
+                local_complete: s.local_complete,
+                provider_searched: s.provider_searched,
+                provider_complete: s.provider_complete,
+                candidates: count(s.candidates),
+                answered_from: count(s.answered_from),
+                reranked: s.reranked,
             },
-            selection: match out.mode {
-                service::ai_requests::RouteMode::Auto => wire::AiSelection::Auto,
-                service::ai_requests::RouteMode::Manual => wire::AiSelection::Manual,
+            coverage: wire::AiSearchCoverage {
+                complete: out.coverage.complete,
+                gaps: out
+                    .coverage
+                    .gaps
+                    .into_iter()
+                    .map(|g| match g {
+                        CoverageGap::LocalPartial => wire::AiSearchGap::LocalPartial,
+                        CoverageGap::ProviderNotSearched => wire::AiSearchGap::ProviderNotSearched,
+                        CoverageGap::ProviderPartial => wire::AiSearchGap::ProviderPartial,
+                        CoverageGap::CandidatesCut => wire::AiSearchGap::CandidatesCut,
+                        CoverageGap::UnreadableCandidates => {
+                            wire::AiSearchGap::UnreadableCandidates
+                        }
+                    })
+                    .collect(),
             },
-            provider_switched: out.provider_switched,
-            text,
-            output_json,
-            finish: match out.finish {
-                service::ai_requests::FinishReason::Complete => wire::AiFinish::Complete,
-                service::ai_requests::FinishReason::Length => wire::AiFinish::Length,
-                service::ai_requests::FinishReason::Stopped => wire::AiFinish::Stopped,
-            },
-            sources: out.sources,
-            usage: wire::AiUsage {
-                input_tokens: count(out.usage.input_tokens),
-                output_tokens: count(out.usage.output_tokens),
-                estimated: out.usage.estimated,
-            },
-            credits: out.credits.map(|c| wire::AiCredits {
-                reserved: count(c.reserved),
-                charged: count(c.charged),
-                reconcile: c.reconcile,
-            }),
         })
     };
     run.await.map(Json).map_err(|e| fail(&rid, e))
@@ -1952,6 +2053,7 @@ pub fn router(service: Service, instance: InstanceConfig) -> Router {
         .route("/v1/search", post(search_mail))
         .route("/v1/context", post(get_message_context))
         .route("/v1/ai/requests", post(create_ai_request))
+        .route("/v1/ai/search", post(ai_search))
         .route("/v1/ai/consent", get(get_ai_consent).put(set_ai_consent))
         .route("/v1/operations/{operation_id}", get(get_operation))
         .route(

@@ -277,6 +277,7 @@ Same engine and stores ([`send.rs`](../../backend/crates/provider-sync/src/send.
 ### AI search
 
 - **AI search** uses local lexical candidates + provider search + transient server-side reranking at request time. There are **no persistent server-side embeddings or vector indexes** and no client-side embeddings (invariants **I-06**, I-02). Full semantic coverage of the entire archive is not promised. (AI request handling: [ai-gateway.md](ai-gateway.md).)
+- **Implementation (P13.07):** `POST /v1/ai/search` — candidates, rerank, `searched_scope` and `coverage` in [AI gateway — AI search](ai-gateway.md#ai-search).
 
 ### Threading
 

@@ -190,6 +190,11 @@ pub const ROUTES: &[Declared] = &[
         id: "createAiRequest",
         access: Access::Member(Permission::MailboxRead),
     },
+    // P13.07: AI search reads mail of one account like an AI request (grant, consent, AI policy in the service).
+    Declared {
+        id: "aiSearch",
+        access: Access::Member(Permission::MailboxRead),
+    },
     // P13.06: every member reads and records only their own AI processing choice in the organization (no mailbox
     // involved; every role holds MailboxRead).
     Declared {

@@ -38,6 +38,9 @@
 //!   schema → settle/release → output with sources; the credit-ledger port and an in-memory reference ledger.
 //! * [`schema`] — the typed output-schema subset and the conformance check of structured candidates.
 //!
+//! P13.07: [`search`] — AI search over lexical candidates (local index + provider search) with a transient rerank on
+//! the answering model, `searched_scope` facts and the `coverage` indicator; no embedding or vector index.
+//!
 //! Managed
 //! vendor adapters (P13.10) build on these. Classification never uses this crate (I-05, `arch:check`
 //! ARCH-DECISION).
@@ -52,6 +55,7 @@ pub mod provider;
 pub mod registry;
 pub mod router;
 pub mod schema;
+pub mod search;
 
 pub use byok::{ByokConsent, ByokError, ByokProviders};
 pub use model::{

@@ -1630,6 +1630,59 @@ paths:
           $ref: '#/components/responses/ProviderUnavailable'
         default:
           $ref: '#/components/responses/Error'
+  /v1/ai/search:
+    post:
+      operationId: aiSearch
+      summary: Answer a question about one mailbox from lexical candidates, reranked transiently (AI search).
+      description: >-
+        AI search (docs/architecture/ai-gateway.md#ai-search): the same checks as `POST /v1/ai/requests` (a live
+        grant on the one account, every local candidate a live message of it, AI consent, quota, organization AI
+        policy) before anything is searched or fetched. Candidates are lexical: the client's local full-text hits
+        (`local_message_ids`, best first) plus, when the client's index did not answer the whole mailbox
+        (`local_complete` false) and it sends its search `query`, the provider's server search; each once, at most
+        20. Each candidate's `relevant_text` is fetched transiently; the answering model reranks them at request time
+        when it offers `rank` (never another model or provider; otherwise the lexical order stands) and answers from
+        the best five, naming them as sources. There is no persistent embedding or vector index and nothing of the
+        question, the text, the scores or the answer is stored (I-06). `searched_scope` says what was searched and
+        `coverage` whether every lexical candidate of the mailbox was considered, with the gaps otherwise; it never
+        claims full semantic coverage of the archive. With no candidate no model is called and `answer` is absent.
+        Credits and the Idempotency-Key work as for AI requests (the rank call reserves under its own derived key).
+      tags: [ai]
+      x-scope: ai:invoke
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AiSearchRequest'
+      responses:
+        '200':
+          description: The ranked candidates, the scope, the coverage and the read-only answer (never stored).
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AiSearchResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
   /v1/ai/consent:
     get:
       operationId: getAiConsent
@@ -3550,7 +3603,7 @@ components:
           description: true grants, false withdraws.
     AiTask:
       type: string
-      description: The AI feature (MVP; AI search arrives with P13.07).
+      description: The AI feature (MVP; AI search has its own endpoint, `POST /v1/ai/search`).
       enum:
         - summary
         - reply_draft
@@ -3686,3 +3739,158 @@ components:
           $ref: '#/components/schemas/AiUsage'
         credits:
           $ref: '#/components/schemas/AiCredits'
+    AiSearchRequest:
+      type: object
+      description: One AI search over one account.
+      required: [account_id, question]
+      properties:
+        account_id:
+          type: string
+          format: uuid
+        question:
+          type: string
+          minLength: 1
+          maxLength: 2000
+          description: The user's question (trusted instruction; also the rank query). Never stored.
+        query:
+          type: string
+          maxLength: 256
+          description: The client's lexical search text, used for the provider's server search. Never stored.
+        local_message_ids:
+          type: array
+          description: The client's local full-text hits of the account, best first, no repeats (at most 20).
+          items:
+            type: string
+            format: uuid
+        local_complete:
+          type: boolean
+          description: The client's local index answered its search for the whole mailbox (default false).
+        target_language:
+          type: string
+          maxLength: 35
+          description: BCP 47 tag of the answer language.
+        model_id:
+          type: string
+          maxLength: 128
+          description: Manual model choice; absent = the auto router.
+        allow_provider_switch:
+          type: boolean
+          description: As in `AiRequest`. Default false.
+        max_output_tokens:
+          type: integer
+          minimum: 1
+          maximum: 8192
+          description: Output limit in tokens (also the credit ceiling of the answer); 1024 when absent.
+    AiSearchOrigin:
+      type: string
+      description: Which lexical search found the candidate.
+      enum:
+        - local
+        - provider
+        - both
+    AiSearchHit:
+      type: object
+      description: >-
+        One candidate, best first. Sender, subject, receive time and thread are present for provider-found messages
+        (transient, never stored); the client labels local ones from its cache.
+      required: [message_id, origin]
+      properties:
+        message_id:
+          type: string
+          format: uuid
+        origin:
+          $ref: '#/components/schemas/AiSearchOrigin'
+        score:
+          type: number
+          minimum: 0
+          maximum: 1
+          description: Transient relevance from the rerank; absent when not reranked.
+        thread_id:
+          type: string
+          format: uuid
+        received_at:
+          type: string
+          format: date-time
+        sender:
+          type: string
+        subject:
+          type: string
+    AiSearchedScope:
+      type: object
+      description: What one AI search searched.
+      required:
+        - account_id
+        - local_candidates
+        - local_complete
+        - provider_searched
+        - provider_complete
+        - candidates
+        - answered_from
+        - reranked
+      properties:
+        account_id:
+          type: string
+          format: uuid
+        local_candidates:
+          type: integer
+          minimum: 0
+          description: Local candidates the client sent.
+        local_complete:
+          type: boolean
+          description: The client stated that its local index answered the whole mailbox.
+        provider_searched:
+          type: boolean
+          description: The provider's server search ran.
+        provider_complete:
+          type: boolean
+          description: The provider search covered everything asked for.
+        candidates:
+          type: integer
+          minimum: 0
+          description: Readable candidates considered (at most 20).
+        answered_from:
+          type: integer
+          minimum: 0
+          description: Candidates the answer was built from.
+        reranked:
+          type: boolean
+          description: The answering model reranked the candidates; false = lexical order.
+    AiSearchGap:
+      type: string
+      description: >-
+        Why coverage is not complete: local_partial (the device index did not answer the whole mailbox),
+        provider_not_searched, provider_partial, candidates_cut (more than 20 candidates), unreadable_candidates.
+      enum:
+        - local_partial
+        - provider_not_searched
+        - provider_partial
+        - candidates_cut
+        - unreadable_candidates
+    AiSearchCoverage:
+      type: object
+      description: >-
+        Completeness indicator: `complete` means every lexical candidate of the whole mailbox was considered; it is
+        never a claim of full semantic coverage of the archive.
+      required: [complete, gaps]
+      properties:
+        complete:
+          type: boolean
+        gaps:
+          type: array
+          items:
+            $ref: '#/components/schemas/AiSearchGap'
+    AiSearchResult:
+      type: object
+      description: An AI search answer (read-only) with its candidates, scope and coverage.
+      required: [results, searched_scope, coverage]
+      properties:
+        answer:
+          $ref: '#/components/schemas/AiResult'
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/AiSearchHit'
+        searched_scope:
+          $ref: '#/components/schemas/AiSearchedScope'
+        coverage:
+          $ref: '#/components/schemas/AiSearchCoverage'

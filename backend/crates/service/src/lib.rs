@@ -35,6 +35,7 @@
 pub mod accounts;
 pub mod actions;
 pub mod ai_requests;
+pub mod ai_search;
 pub mod backfill;
 pub mod byok;
 pub mod context;

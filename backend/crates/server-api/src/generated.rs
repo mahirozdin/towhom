@@ -1761,7 +1761,7 @@ pub struct AiConsentChange {
     pub granted: bool,
 }
 
-/// The AI feature (MVP; AI search arrives with P13.07).
+/// The AI feature (MVP; AI search has its own endpoint, `POST /v1/ai/search`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum AiTask {
     /// `summary`
@@ -1919,6 +1919,162 @@ pub struct AiResult {
     /// `credits`
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub credits: Option<AiCredits>,
+}
+
+/// One AI search over one account.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AiSearchRequest {
+    /// `account_id`
+    pub account_id: String,
+    /// The user's question (trusted instruction; also the rank query). Never stored.
+    pub question: String,
+    /// The client's lexical search text, used for the provider's server search. Never stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
+    /// The client's local full-text hits of the account, best first, no repeats (at most 20).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_message_ids: Option<Vec<String>>,
+    /// The client's local index answered its search for the whole mailbox (default false).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_complete: Option<bool>,
+    /// BCP 47 tag of the answer language.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_language: Option<String>,
+    /// Manual model choice; absent = the auto router.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_id: Option<String>,
+    /// As in `AiRequest`. Default false.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_provider_switch: Option<bool>,
+    /// Output limit in tokens (also the credit ceiling of the answer); 1024 when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_output_tokens: Option<i64>,
+}
+
+/// Which lexical search found the candidate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AiSearchOrigin {
+    /// `local`
+    #[serde(rename = "local")]
+    Local,
+    /// `provider`
+    #[serde(rename = "provider")]
+    Provider,
+    /// `both`
+    #[serde(rename = "both")]
+    Both,
+}
+
+impl AiSearchOrigin {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            AiSearchOrigin::Local => "local",
+            AiSearchOrigin::Provider => "provider",
+            AiSearchOrigin::Both => "both",
+        }
+    }
+}
+
+/// One candidate, best first. Sender, subject, receive time and thread are present for provider-found messages (transient, never stored); the client labels local ones from its cache.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AiSearchHit {
+    /// `message_id`
+    pub message_id: String,
+    /// `origin`
+    pub origin: AiSearchOrigin,
+    /// Transient relevance from the rerank; absent when not reranked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub score: Option<f64>,
+    /// `thread_id`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
+    /// `received_at`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub received_at: Option<String>,
+    /// `sender`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender: Option<String>,
+    /// `subject`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
+}
+
+/// What one AI search searched.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AiSearchedScope {
+    /// `account_id`
+    pub account_id: String,
+    /// Local candidates the client sent.
+    pub local_candidates: i64,
+    /// The client stated that its local index answered the whole mailbox.
+    pub local_complete: bool,
+    /// The provider's server search ran.
+    pub provider_searched: bool,
+    /// The provider search covered everything asked for.
+    pub provider_complete: bool,
+    /// Readable candidates considered (at most 20).
+    pub candidates: i64,
+    /// Candidates the answer was built from.
+    pub answered_from: i64,
+    /// The answering model reranked the candidates; false = lexical order.
+    pub reranked: bool,
+}
+
+/// Why coverage is not complete: local_partial (the device index did not answer the whole mailbox), provider_not_searched, provider_partial, candidates_cut (more than 20 candidates), unreadable_candidates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AiSearchGap {
+    /// `local_partial`
+    #[serde(rename = "local_partial")]
+    LocalPartial,
+    /// `provider_not_searched`
+    #[serde(rename = "provider_not_searched")]
+    ProviderNotSearched,
+    /// `provider_partial`
+    #[serde(rename = "provider_partial")]
+    ProviderPartial,
+    /// `candidates_cut`
+    #[serde(rename = "candidates_cut")]
+    CandidatesCut,
+    /// `unreadable_candidates`
+    #[serde(rename = "unreadable_candidates")]
+    UnreadableCandidates,
+}
+
+impl AiSearchGap {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            AiSearchGap::LocalPartial => "local_partial",
+            AiSearchGap::ProviderNotSearched => "provider_not_searched",
+            AiSearchGap::ProviderPartial => "provider_partial",
+            AiSearchGap::CandidatesCut => "candidates_cut",
+            AiSearchGap::UnreadableCandidates => "unreadable_candidates",
+        }
+    }
+}
+
+/// Completeness indicator: `complete` means every lexical candidate of the whole mailbox was considered; it is never a claim of full semantic coverage of the archive.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AiSearchCoverage {
+    /// `complete`
+    pub complete: bool,
+    /// `gaps`
+    pub gaps: Vec<AiSearchGap>,
+}
+
+/// An AI search answer (read-only) with its candidates, scope and coverage.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AiSearchResult {
+    /// `answer`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<AiResult>,
+    /// `results`
+    pub results: Vec<AiSearchHit>,
+    /// `searched_scope`
+    pub searched_scope: AiSearchedScope,
+    /// `coverage`
+    pub coverage: AiSearchCoverage,
 }
 
 /// `HealthStatus` enumeration.
@@ -2665,6 +2821,13 @@ pub const OPERATIONS: &[OperationSpec] = &[
         id: "createAiRequest",
         method: "POST",
         path: "/v1/ai/requests",
+        scope: "ai:invoke",
+        public: false,
+    },
+    OperationSpec {
+        id: "aiSearch",
+        method: "POST",
+        path: "/v1/ai/search",
         scope: "ai:invoke",
         public: false,
     },
@@ -3838,6 +4001,35 @@ pub fn create_ai_request_request(
 
 /// Decodes the response of [`create_ai_request_request`].
 pub fn create_ai_request_decode(response: &Response<'_>) -> Result<AiResult, ClientError> {
+    decode(response)
+}
+
+/// Answer a question about one mailbox from lexical candidates, reranked transiently (AI search). `POST /v1/ai/search` · scope `ai:invoke`.
+pub fn ai_search_request(
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+    body: &AiSearchRequest,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "POST",
+        path: "/v1/ai/search".to_string(),
+        headers: hdrs,
+        body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`ai_search_request`].
+pub fn ai_search_decode(response: &Response<'_>) -> Result<AiSearchResult, ClientError> {
     decode(response)
 }
 

@@ -1,6 +1,6 @@
 # AI Gateway and Context Engine
 
-> Last updated: 2026-12-12 — P13.01, P13.02, P13.03, P13.04, P13.05, P13.06
+> Last updated: 2026-12-12 — P13.01, P13.02, P13.03, P13.04, P13.05, P13.06, P13.07
 > Source: blueprint §11.1–11.5 · Owner of: generative AI through the AI Gateway — managed AI and BYOK, AI feature list, token-optimized context representations, AI request lifecycle and credits, prompt-injection defense
 
 Related: [decision engine](decision-engine.md) (classification, never an LLM) · [automation and send safety](automation.md) · [REST API](../api/rest.md) · [MCP server](../api/mcp.md) · [ADR-0012 billing, credits and entitlements](../adr/0012-billing-credits-entitlements.md) · [ADR-0011 API contracts, scopes, approvals](../adr/0011-api-contracts-scopes-approvals.md)
@@ -134,6 +134,38 @@ AI panel (P13.06, `apps/client/src/features/ai/`; production source `apps/client
   only while the draft is exactly the text the candidate was made from (else "stale: run again"), and can be undone.
   Summaries and translated messages are read-only. Nothing is sent (I-08).
 - Tests: `apps/client/tests/ai-panel.test.tsx`.
+
+### AI search
+
+P13.07 (`ai_gateway::search`, `service::ai_search`, `POST /v1/ai/search`; client `features/ai/aiSearch.ts`,
+`AiSearch.tsx`). No persistent embedding or vector index exists anywhere (I-06, I-02); scores live only in the response.
+
+- **Candidates (lexical)** — the client's local full-text hits of **one** mailbox (best first, at most 20) and, when its
+  index did not answer the whole mailbox and it sends its search text, the provider's server search
+  (`Service::search`, P8.21). Merged once each: found by both first, then local-only and provider-only alternately;
+  at most 20 (more = gap `candidates_cut`). Each candidate's `relevant_text` (≤ 1500 tokens) is fetched transiently;
+  an unreadable one is left out (gap `unreadable_candidates`).
+- **Transient rerank** — the answer is routed once (task `search`, auto or manual, policy, for the largest answer
+  context); only when **that** model offers `rank` does it rerank every candidate (first 1200 characters each), so the
+  context never reaches a second model or provider. A managed rank call reserves and settles under `<key>#rank` like
+  any call; its charge is added to the answer's `credits.charged`. Without `rank`, or when the rank call fails, the
+  lexical order stands (`reranked: false`). The ranking is untrusted: unknown or repeated IDs dropped, scores clamped
+  to 0–1, omitted candidates kept after the ranked ones.
+- **Answer** — the best 5 candidates are the untrusted content (`lifecycle::run_on_route`, same checks, reservation,
+  deadline and fallback rules); read-only, with their IDs as sources. No candidate → no model call, no `answer`.
+- **`searched_scope`** — account, local candidates sent, the client's `local_complete` statement, whether the provider
+  was searched and complete, candidates considered, answered from, reranked. **`coverage`** — `complete` only when the
+  lexical search covered the whole mailbox (local index complete, or the provider searched it completely) and nothing
+  was cut or unreadable; else the gaps (`local_partial`, `provider_not_searched`, `provider_partial`, `candidates_cut`,
+  `unreadable_candidates`). Never a claim of semantic coverage of the archive. The client sends `local_complete` only
+  when the mailbox is fully indexed for the query, the search is not narrowed to a folder or dates and no local hit
+  was left out.
+- **Client** — while a search is active the workspace shows "Ask AI about these results" (`MailWorkspace ai.search`):
+  a question, the mailbox when the results span several, one run per click, the plain-text answer, its sources
+  (only returned candidates), scope and coverage with the gaps named; consent as in the panel; auto model only.
+- Audit `ai.search` (actor, account, outcome, policy revision). Tests: `backend/crates/ai-gateway/tests/search.rs`,
+  `backend/crates/server-api/tests/ai_search.rs` (incl. no vector extension/type/column/index and no row written but
+  the audit record), `apps/client/tests/ai-search.test.tsx`.
 
 <sub>Blueprint §11.2</sub>
 

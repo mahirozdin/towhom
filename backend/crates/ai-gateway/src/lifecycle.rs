@@ -43,7 +43,8 @@ use crate::provider::{
 };
 use crate::registry::{ModelRegistry, ResolvedModel};
 use crate::router::{
-    NoFallback, RouteError, RouteMode, RouteRequest, Selection, SwitchPermission, TaskType, route,
+    NoFallback, Route, RouteError, RouteMode, RouteRequest, Selection, SwitchPermission, TaskType,
+    route,
 };
 use crate::schema::{self, SchemaError};
 
@@ -459,15 +460,8 @@ async fn bounded<C: Future<Output = ()>>(
     }
 }
 
-/// Runs one request (module docs). `cancel` resolving stops the call; `sink` streams text output.
-pub async fn run(
-    registry: &ModelRegistry,
-    policy: &AiPolicy,
-    ledger: &dyn CreditLedger,
-    request: &AiRequest,
-    cancel: impl Future<Output = ()>,
-    mut sink: Option<&mut StreamSink<'_>>,
-) -> Result<AiOutcome, LifecycleError> {
+/// The request checks of step 1 and the gateway operation the request needs.
+fn check_request(request: &AiRequest, streaming: bool) -> Result<Operation, LifecycleError> {
     if request.key.is_empty() || request.key.len() > MAX_KEY_BYTES {
         return Err(LifecycleError::InvalidRequest(
             "idempotency key is out of range",
@@ -481,32 +475,69 @@ pub async fn run(
     }
     if let Some(s) = &request.schema {
         schema::check_schema(&s.schema).map_err(schema_error)?;
-        if sink.is_some() {
+        if streaming {
             return Err(LifecycleError::InvalidRequest(
                 "a structured output is not streamed",
             ));
         }
     }
-    let operation = match (&request.schema, sink.is_some()) {
+    Ok(match (&request.schema, streaming) {
         (Some(_), _) => Operation::StructuredOutput,
         (None, true) => Operation::Stream,
         (None, false) => Operation::Complete,
-    };
-    let context_tokens = estimate_tokens(request.prompt.chars());
-    let mut route = route(
+    })
+}
+
+/// A ledger refusal as the lifecycle reports it.
+pub(crate) fn ledger_error(e: LedgerError) -> LifecycleError {
+    match e {
+        LedgerError::Insufficient => LifecycleError::InsufficientCredits,
+        LedgerError::Duplicate => LifecycleError::Duplicate,
+        LedgerError::Unavailable => LifecycleError::LedgerUnavailable,
+    }
+}
+
+/// Runs one request (module docs). `cancel` resolving stops the call; `sink` streams text output.
+pub async fn run(
+    registry: &ModelRegistry,
+    policy: &AiPolicy,
+    ledger: &dyn CreditLedger,
+    request: &AiRequest,
+    cancel: impl Future<Output = ()>,
+    sink: Option<&mut StreamSink<'_>>,
+) -> Result<AiOutcome, LifecycleError> {
+    let operation = check_request(request, sink.is_some())?;
+    let route = route(
         registry,
         policy,
         &RouteRequest {
             task: request.task,
             operation,
             languages: request.languages.clone(),
-            context_tokens,
-            max_output_tokens: u64::from(max_output),
+            context_tokens: estimate_tokens(request.prompt.chars()),
+            max_output_tokens: u64::from(request.prompt.max_output_tokens),
             sources: request.sources.clone(),
             selection: request.selection.clone(),
         },
     )
     .map_err(LifecycleError::Route)?;
+    run_on_route(registry, route, ledger, request, cancel, sink).await
+}
+
+/// Steps 3–6 of [`run`] on a route the caller already chose for this request (AI search routes once for its
+/// rerank and answer, [`crate::search`]). The route must have been made for a context at least as large as
+/// `request`'s prompt.
+pub async fn run_on_route(
+    registry: &ModelRegistry,
+    mut route: Route,
+    ledger: &dyn CreditLedger,
+    request: &AiRequest,
+    cancel: impl Future<Output = ()>,
+    mut sink: Option<&mut StreamSink<'_>>,
+) -> Result<AiOutcome, LifecycleError> {
+    check_request(request, sink.is_some())?;
+    let max_output = request.prompt.max_output_tokens;
+    let context_tokens = estimate_tokens(request.prompt.chars());
 
     let mut sources: Vec<String> = Vec::new();
     for p in &request.prompt.content {
@@ -548,11 +579,7 @@ pub async fn run(
                 ledger
                     .reserve(&request.organization, &key, units)
                     .await
-                    .map_err(|e| match e {
-                        LedgerError::Insufficient => LifecycleError::InsufficientCredits,
-                        LedgerError::Duplicate => LifecycleError::Duplicate,
-                        LedgerError::Unavailable => LifecycleError::LedgerUnavailable,
-                    })?,
+                    .map_err(ledger_error)?,
             )
         } else {
             None

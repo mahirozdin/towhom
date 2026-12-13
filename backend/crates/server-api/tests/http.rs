@@ -335,6 +335,23 @@ fn request_for(
                 output_schema: None,
             },
         ),
+        // P13.07: one AI search over one account with one local candidate.
+        "aiSearch" => wire::ai_search_request(
+            key,
+            None,
+            org,
+            &wire::AiSearchRequest {
+                account_id: account.to_owned(),
+                question: "When is it due?".to_owned(),
+                query: None,
+                local_message_ids: Some(vec![MSG_A[0].to_owned()]),
+                local_complete: Some(true),
+                target_language: None,
+                model_id: None,
+                allow_provider_switch: None,
+                max_output_tokens: None,
+            },
+        ),
         "getMessageContext" => wire::get_message_context_request(
             key,
             None,
@@ -658,7 +675,7 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                 (r.status, r.error_code().as_str()),
                 (503, "provider_unavailable")
             );
-        } else if spec.id == "createAiRequest" {
+        } else if matches!(spec.id, "createAiRequest" | "aiSearch") {
             // Authorized and granted, then refused: the owner has not consented to AI processing here.
             assert_eq!(
                 (r.status, r.error_code().as_str()),
@@ -767,6 +784,7 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                 | "searchMail"
                 | "getMessageContext"
                 | "createAiRequest"
+                | "aiSearch"
                 | "getBackfill"
                 | "setBackfillPlan"
                 | "controlBackfill"
@@ -795,6 +813,7 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                             | "searchMail"
                             | "getMessageContext"
                             | "createAiRequest"
+                            | "aiSearch"
                     ) {
                     (400, "bad_request")
                 } else {

@@ -192,7 +192,7 @@ pub async fn ai_consent_granted(
     Ok(status.as_deref() == Some("granted"))
 }
 
-fn is_language_tag(s: &str) -> bool {
+pub(crate) fn is_language_tag(s: &str) -> bool {
     (2..=35).contains(&s.len())
         && s.split('-')
             .all(|p| (1..=8).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_alphanumeric()))
@@ -270,7 +270,7 @@ impl AiTaskRequest {
     }
 }
 
-fn lifecycle_error(e: LifecycleError) -> ServiceError {
+pub(crate) fn lifecycle_error(e: LifecycleError) -> ServiceError {
     match e {
         LifecycleError::InvalidRequest(m) => ServiceError::BadRequest(m),
         LifecycleError::Route(RouteError::Policy(_)) => {

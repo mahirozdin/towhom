@@ -21,12 +21,15 @@
 // P13.06 (`ai`, UX-14): the AI panel beside the open message (summary, reply draft, translate over its thread) and in
 // the composer (rewrite, translate the draft); a reply draft applies only on the user's action and opens the composer
 // with the candidate as the body (recipients stay the user's); nothing is sent or changed by AI (I-08).
+// P13.07: while a search is active, AI search over its results (`ai.search`, AiSearch.tsx): a read-only answer with
+// sources, searched scope and coverage.
 import { memo, startTransition, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useT } from '../../i18n/I18nProvider';
 import type { InboxCounts, MailboxAccount } from '../../store/importance';
 import type { StoredMessage } from '../../store/localStore';
 import type { MailboxFolder } from '../../store/mailboxes';
 import { type BodySource, type MailStoreCaller, MessagePager, type PagerState } from '../../store/mailbox';
+import { AiSearch } from '../ai/AiSearch';
 import { MessageAi } from '../ai/MessageAi';
 import type { AiSource } from '../ai/aiPanel';
 import { Composer, type ComposerFields } from './Composer';
@@ -495,6 +498,7 @@ export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width:
               }} />
           ) : null}
           {searching && found ? <SearchCoverageBar view={found} labels={labels} /> : null}
+          {searching && found && ai?.search ? <AiSearch key={JSON.stringify(found.query)} source={ai} view={found} labels={labels} /> : null}
           {!searching && screenerView ? (
             <p className="screener-hint" data-screener-hint={screenerView}>
               {screenerView === 'screener' ? t('mail.screener.hint') : t('mail.screener.outHint')}

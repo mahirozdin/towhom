@@ -704,7 +704,7 @@ export interface AiConsentChange {
   granted: boolean;
 }
 
-/** The AI feature (MVP; AI search arrives with P13.07). */
+/** The AI feature (MVP; AI search has its own endpoint, `POST /v1/ai/search`). */
 export type AiTask = 'summary' | 'reply_draft' | 'compose' | 'translate';
 
 /** One AI request over messages of one account. `summary`, `reply_draft` and `translate` need at least one message or `draft_text`; `compose` needs an `instruction` or `draft_text`. */
@@ -767,6 +767,78 @@ export interface AiResult {
   sources: string[];
   usage: AiUsage;
   credits?: AiCredits;
+}
+
+/** One AI search over one account. */
+export interface AiSearchRequest {
+  account_id: string;
+  /** The user's question (trusted instruction; also the rank query). Never stored. */
+  question: string;
+  /** The client's lexical search text, used for the provider's server search. Never stored. */
+  query?: string;
+  /** The client's local full-text hits of the account, best first, no repeats (at most 20). */
+  local_message_ids?: string[];
+  /** The client's local index answered its search for the whole mailbox (default false). */
+  local_complete?: boolean;
+  /** BCP 47 tag of the answer language. */
+  target_language?: string;
+  /** Manual model choice; absent = the auto router. */
+  model_id?: string;
+  /** As in `AiRequest`. Default false. */
+  allow_provider_switch?: boolean;
+  /** Output limit in tokens (also the credit ceiling of the answer); 1024 when absent. */
+  max_output_tokens?: number;
+}
+
+/** Which lexical search found the candidate. */
+export type AiSearchOrigin = 'local' | 'provider' | 'both';
+
+/** One candidate, best first. Sender, subject, receive time and thread are present for provider-found messages (transient, never stored); the client labels local ones from its cache. */
+export interface AiSearchHit {
+  message_id: string;
+  origin: AiSearchOrigin;
+  /** Transient relevance from the rerank; absent when not reranked. */
+  score?: number;
+  thread_id?: string;
+  received_at?: string;
+  sender?: string;
+  subject?: string;
+}
+
+/** What one AI search searched. */
+export interface AiSearchedScope {
+  account_id: string;
+  /** Local candidates the client sent. */
+  local_candidates: number;
+  /** The client stated that its local index answered the whole mailbox. */
+  local_complete: boolean;
+  /** The provider's server search ran. */
+  provider_searched: boolean;
+  /** The provider search covered everything asked for. */
+  provider_complete: boolean;
+  /** Readable candidates considered (at most 20). */
+  candidates: number;
+  /** Candidates the answer was built from. */
+  answered_from: number;
+  /** The answering model reranked the candidates; false = lexical order. */
+  reranked: boolean;
+}
+
+/** Why coverage is not complete: local_partial (the device index did not answer the whole mailbox), provider_not_searched, provider_partial, candidates_cut (more than 20 candidates), unreadable_candidates. */
+export type AiSearchGap = 'local_partial' | 'provider_not_searched' | 'provider_partial' | 'candidates_cut' | 'unreadable_candidates';
+
+/** Completeness indicator: `complete` means every lexical candidate of the whole mailbox was considered; it is never a claim of full semantic coverage of the archive. */
+export interface AiSearchCoverage {
+  complete: boolean;
+  gaps: AiSearchGap[];
+}
+
+/** An AI search answer (read-only) with its candidates, scope and coverage. */
+export interface AiSearchResult {
+  answer?: AiResult;
+  results: AiSearchHit[];
+  searched_scope: AiSearchedScope;
+  coverage: AiSearchCoverage;
 }
 
 /** HTTP status of every error code (blueprint §13.2 status map). */
@@ -1518,6 +1590,20 @@ export interface CreateAiRequestOptions {
   signal?: AbortSignal;
 }
 
+/** Options of aiSearch. */
+export interface AiSearchOptions {
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: AiSearchRequest;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
 /** Options of getAiConsent. */
 export interface GetAiConsentOptions {
   /** Request correlation ID; the server generates one when absent and echoes it on every response. */
@@ -1629,6 +1715,8 @@ export interface ApiClient {
   listModels(options?: ListModelsOptions): Promise<ModelList>;
   /** Run one AI feature (summary, reply draft, compose/rewrite, translate) over granted mail. `POST /v1/ai/requests` · scope `ai:invoke`. */
   createAiRequest(options: CreateAiRequestOptions): Promise<AiResult>;
+  /** Answer a question about one mailbox from lexical candidates, reranked transiently (AI search). `POST /v1/ai/search` · scope `ai:invoke`. */
+  aiSearch(options: AiSearchOptions): Promise<AiSearchResult>;
   /** The caller's AI processing consent. `GET /v1/ai/consent` · scope `ai:read`. */
   getAiConsent(options?: GetAiConsentOptions): Promise<AiConsent>;
   /** Record the caller's AI processing choice. `PUT /v1/ai/consent` · scope `ai:invoke`. */
@@ -1898,6 +1986,14 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
       if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
       return call<AiResult>(options, 'POST', `/v1/ai/requests`, headers, true, opts.signal, opts.body);
+    },
+    aiSearch(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<AiSearchResult>(options, 'POST', `/v1/ai/search`, headers, true, opts.signal, opts.body);
     },
     getAiConsent(opts = {}) {
       const headers: Record<string, string> = {
