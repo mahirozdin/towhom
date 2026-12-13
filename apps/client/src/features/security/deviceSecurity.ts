@@ -8,11 +8,12 @@
 //     unattended open app; it is not encryption (the local cache keys are ADR-0002's);
 //   - "public computer" mode: chosen on the sign-in screen and carried through the redirect in the pending-login
 //     (session) storage; the sign-in uses a one-off device ID that is never stored, the local store opens in memory
-//     only (`localStoreOptions`), the app lock is not offered (it would leave a record), and nothing survives
-//     sign-out or closing the tab.
+//     only (`openSessionStore` in src/store/client.ts; the app shell mounts the store in P12.13, ADR-0022), the
+//     app lock is not offered (it would leave a record), and nothing survives sign-out or closing the tab.
 import type { ApiClient, DeviceSession, SessionRevoked } from '../../generated/api';
 import type { DevicePlatform } from '../../platform/adapter';
 import type { KeyValueStorage } from '../../session/serverAddress';
+import { sessionStoreOptions } from '../../store/client';
 import type { Device } from '../../session/signIn';
 
 // ---------------------------------------------------------------------------------------------------- sessions
@@ -207,7 +208,10 @@ export function publicDeviceIdentity(platform: DevicePlatform, newId: () => stri
   return { id: newId(), platform };
 }
 
-/** How the local store opens for this session: in memory only on a public computer (ADR-0002). */
+/**
+ * How the local store opens for this session: in memory only on a public computer (ADR-0002). The store layer's
+ * `openSessionStore` applies it; the app shell's store open (P12.13, ADR-0022) goes through that function.
+ */
 export function localStoreOptions(publicComputer: boolean): { persistent: boolean } {
-  return { persistent: !publicComputer };
+  return sessionStoreOptions(publicComputer);
 }

@@ -116,6 +116,7 @@ Detail: [client architecture](docs/architecture/client.md), [conventions](docs/d
 | [0019](docs/adr/0019-virtual-boxes-never-mutate-provider.md) | Virtual boxes never mutate provider state | Accepted |
 | [0020](docs/adr/0020-settings-ux12-delivered-in-slices.md) | Settings (UX-12) delivered in slices behind their backends | Accepted |
 | [0021](docs/adr/0021-onboarding-other-preset-and-journeys-deferred.md) | Onboarding "Other" autodiscovery and real journeys after P12.06 | Accepted |
+| [0022](docs/adr/0022-public-computer-store-open-with-app-shell-store.md) | "Public computer" store open as a seam; app shell mounts it in P12.13 | Accepted |
 
 ## Deferred decisions
 

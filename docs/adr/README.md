@@ -33,6 +33,7 @@ needs an ADR. The same table (without summaries) appears in [`ARCHITECTURE.md`](
 | 0019 | [Virtual boxes never mutate provider state](0019-virtual-boxes-never-mutate-provider.md) | Accepted | Classification, boxes, Screener and snooze are views; provider changes only on explicit action | — |
 | 0020 | [Settings (UX-12) delivered in slices behind their backends](0020-settings-ux12-delivered-in-slices.md) | Accepted | A Settings section ships with its REST façade; no placeholder controls; P12.05 = slice 1 | — |
 | 0021 | [Onboarding "Other" autodiscovery and real journeys after P12.06](0021-onboarding-other-preset-and-journeys-deferred.md) | Accepted | P12.06 = flow without Other autodiscovery (P12.12) and without browser/device journeys (P12.09); honest fallback, no placeholder form | — |
+| 0022 | ["Public computer" store open as a seam; app shell mounts it in P12.13](0022-public-computer-store-open-with-app-shell-store.md) | Accepted | P12.07 = public computer sign-in + `openSessionStore` (memory store) with test; the app-shell store open is P12.13 | — |
 
 ## Blueprint numbering
 
