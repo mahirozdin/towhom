@@ -3,7 +3,8 @@
 // exactly once", on the web (Chromium, Vite dev server) and in the Electron shell (app://towhom test build), in
 // verify:smoke. The real client parts run in the page (store Worker on OPFS, key store of the surface, network layer,
 // mail runtime, mail screen; e2e/harness/offline.tsx); the backend is the fake provider (e2e/fake-backend.ts).
-// Flow: sync online → connection lost → archive a message and send a composed message → restart (reload / relaunch)
+// Flow: sync online → connection lost → archive a message and send a composed message (held by Undo Send, P12.02,
+// then queued) → restart (reload / relaunch)
 // while still offline → both are still pending, once → connection back, first action response lost → the archive is
 // applied at the provider exactly once (one resend with the same idempotency key, replayed) and leaves the outbox;
 // the queued send reaches the backend exactly once, under its unchanged send key, and leaves the local queue (the
@@ -54,8 +55,11 @@ async function roundTrip(first: Page, fake: E2EBackend, restart: () => Promise<P
   await first.locator('#composer-to').fill('ayse.yilmaz@example.com.tr');
   await first.locator('#composer-subject').fill('Teklif: çğıöşü — 東京');
   await first.locator('#composer-body').fill('Merhaba,\nçevrimdışı yazıldı.');
+  // P12.02 Undo Send: the send is held for the chosen window (shortest, 5 s) before it is queued for the dispatcher
+  await first.locator('#composer-undo').selectOption('5');
   await first.getByRole('button', { name: 'Send', exact: true }).click();
-  await expect(first.locator('form.composer')).toHaveAttribute('data-composer', 'queued');
+  await expect(first.locator('form.composer')).toHaveAttribute('data-composer', 'holding');
+  await expect(first.locator('form.composer')).toHaveAttribute('data-composer', 'queued', { timeout: 15_000 });
   const before = await state(first);
   expect(before.actions).toHaveLength(1);
   expect(before.actions[0]).toMatchObject({ kind: 'archive', messageIds: [target] });
