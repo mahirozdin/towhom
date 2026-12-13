@@ -101,6 +101,24 @@ hours editor (UX-12 setting) stores days, a daily window and a time zone. Nothin
 Locked by `apps/client/tests/reminders.test.ts` and `apps/client/tests/reminders-ui.test.tsx`. Not yet wired:
 choosing a send time in the composer (TODO follow-up of P12.04) and mounting the prop in the app shell.
 
+**UX-12 in code (P12.05):** `apps/client/src/features/settings/Settings.tsx` (sources in `settings.ts`), one section per
+area under its own heading, linked from a section list. **Server:** the server in use (official, or custom by name and
+address with the I-12 note that nothing goes to the official cloud); another address is checked first (the sign-in
+handshake, not remembered) and a verified different server offers "Switch and sign in" (sign out here, sign in there;
+each server keeps its own local data, ADR-0002). **Mailboxes:** every local mailbox with its connection state;
+Disconnect is confirmed first, then `DELETE /v1/accounts/{account_id}` (the §9.2 cascade, fresh Idempotency-Key) and,
+once the backend no longer holds the mailbox (also `not_found` on a repeat), its copy on this device is purged;
+step-up, missing permission and other errors keep it and say why. **Offline mail:** the per-mailbox scope list
+(`features/mail/OfflineScopeList.tsx`, shared with the sync health details). **Notifications:** sender and subject
+only with the member's `notification_previews` opt-in (default off), read and written only through a
+`NotificationPreviewSource`; until P10.13 supplies its REST façade the section says the server does not offer it.
+**AI:** AI processing consent (allow / withdraw) and the server's available models, each managed or BYOK, with the
+note that BYOK is free on every plan. **Privacy:** remote images blocked until loaded per message, no training on
+user mail, previews and AI off until turned on. **Plan:** the P15.06 plan panel with the mailbox count. Locked by
+`apps/client/tests/settings.test.tsx`. Not yet here, each with its owner: signatures (P12.01), working hours
+(P12.04), agent access (P14.06 over P14.02 grants), BYOK key management and account export / deletion (P12.11: no
+REST façade exists yet). The app does not mount Settings yet (no mail session in the app shell).
+
 **Compose safety and Undo Send in code (P12.02):** library-agnostic pieces in `apps/client/src/composer/` used by the
 composer (`apps/client/src/features/mail/Composer.tsx`). On Send the guards run once, never per keystroke
 (`guards.ts`): a **Reply all** is always previewed (Reply-To or From plus To, Cc kept, the mailbox's own addresses and
