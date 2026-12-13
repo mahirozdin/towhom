@@ -5,7 +5,8 @@
 //!   every table's content identical, and `inspect` reports the same row counts without a database;
 //! * a restore re-applies a newer replay set: a tombstone, a session revocation (with its reason) and the hard
 //!   deletes made after the backup come back as deleted — a revoked credential, a withdrawn BYOK key and a
-//!   disconnected account (with its credential, metadata and agent-grant access) do not return; `verify` passes,
+//!   disconnected account (with its credential, metadata and agent-grant access) and a deleted webhook endpoint
+//!   (with its delivery log) do not return; `verify` passes,
 //!   and fails on a restore without the replay set;
 //! * refused: a replay set older than the backup, a replay file as the backup, a wrong key, any flipped,
 //!   truncated or appended byte, a non-empty target (left untouched), a backup by a role under forced RLS, a
@@ -28,6 +29,8 @@ const BYOK: &str = "01900000-0000-7000-8000-0000000f1a01";
 const ACCT_2: &str = "01900000-0000-7000-8000-0000001b0001";
 const SECRET_2: &str = "01900000-0000-7000-8000-0000001b0002";
 const GRANT_2: &str = "01900000-0000-7000-8000-0000001b0003";
+const WEBHOOK_1: &str = "01900000-0000-7000-8000-0000000b0014";
+const WEBHOOK_2: &str = "01900000-0000-7000-8000-0000001b0004";
 
 async fn seeded(server: &TestServer) -> PgPool {
     let seeds =
@@ -47,7 +50,10 @@ async fn seeded(server: &TestServer) -> PgPool {
                  'app_password');
          INSERT INTO agent_grants (id, organization_id, grant_scope, membership_id, principal_id, scopes, allowed_accounts)
          VALUES ('{GRANT_2}', '{ORG}', 'user', '01900000-0000-7000-8000-00000000c002', 'agent-client-3',
-                 '{{mail:read}}', '{{{ACCT_2}}}');"
+                 '{{mail:read}}', '{{{ACCT_2}}}');
+         INSERT INTO webhook_endpoints (id, organization_id, membership_id, url_enc, secret_ref)
+         VALUES ('{WEBHOOK_2}', '{ORG}', '01900000-0000-7000-8000-00000000c002',
+                 decode('01' || repeat('56', 50), 'hex'), 'gen:1');"
     )))
     .await
     .expect("second account");
@@ -148,7 +154,8 @@ async fn backup_restore_replay_and_refusals() {
              DELETE FROM provider_secrets WHERE id = '{SECRET_2}';
              UPDATE agent_grants SET allowed_accounts = array_remove(allowed_accounts, '{ACCT_2}'::uuid),
                                      revoked_at = now() WHERE id = '{GRANT_2}';
-             DELETE FROM mailbox_accounts WHERE id = '{ACCT_2}';"
+             DELETE FROM mailbox_accounts WHERE id = '{ACCT_2}';
+             DELETE FROM webhook_endpoints WHERE id = '{WEBHOOK_1}';"
         )))
         .await
         .expect("changes after the backup");
@@ -167,7 +174,8 @@ async fn backup_restore_replay_and_refusals() {
                 .any(|f| f.starts_with("auth_sessions.revoked_at:"))
             && failures.iter().any(|f| f.starts_with("provider_secrets:"))
             && failures.iter().any(|f| f.starts_with("byok_secrets:"))
-            && failures.iter().any(|f| f.starts_with("mailbox_accounts:")),
+            && failures.iter().any(|f| f.starts_with("mailbox_accounts:"))
+            && failures.iter().any(|f| f.starts_with("webhook_endpoints:")),
         "verify catches every resurrected row: {failures:?}"
     );
 
@@ -190,9 +198,10 @@ async fn backup_restore_replay_and_refusals() {
         (
             report.accounts_deleted,
             report.secrets_deleted,
-            report.byok_deleted
+            report.byok_deleted,
+            report.webhooks_deleted
         ),
-        (1, 1, 1),
+        (1, 1, 1, 1),
         "{report}"
     );
     assert!(
@@ -233,6 +242,30 @@ async fn backup_restore_replay_and_refusals() {
             &format!("SELECT 1 FROM mailbox_accounts WHERE id = '{ACCT_1}'")
         )
         .await
+    );
+    assert!(
+        !exists(
+            &restored,
+            &format!("SELECT 1 FROM webhook_endpoints WHERE id = '{WEBHOOK_1}'")
+        )
+        .await,
+        "a webhook deleted after the backup does not come back"
+    );
+    assert!(
+        !exists(
+            &restored,
+            &format!("SELECT 1 FROM webhook_deliveries WHERE endpoint_id = '{WEBHOOK_1}'")
+        )
+        .await,
+        "nor does its delivery log"
+    );
+    assert!(
+        exists(
+            &restored,
+            &format!("SELECT 1 FROM webhook_endpoints WHERE id = '{WEBHOOK_2}' AND enabled")
+        )
+        .await,
+        "a webhook the live set lists stays"
     );
     assert!(
         exists(

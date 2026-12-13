@@ -10,7 +10,8 @@
 //! * **Replay set.** Next to the rows, every backup and every `tombstones` export carries the deletion tombstones
 //!   (`deleted_at` of every table that has it), the revocations (`revoked_at` with `revoke_reason`, `disabled_at`
 //!   with `connection_state`) and the live ID sets of the hard-deleted tables ([`HARD_DELETE_TABLES`]: mailbox
-//!   accounts are removed on disconnect, vault rows on disconnect/revoke). A restore re-applies the replay sets
+//!   accounts are removed on disconnect, vault rows on disconnect/revoke, webhook endpoints on delete with their
+//!   delivery log). A restore re-applies the replay sets
 //!   of newer exports: a tombstone or revocation made after the backup is set again, and a restored account or
 //!   secret that a newer live set no longer lists is deleted (the account with the disconnect cascade), so a
 //!   deleted secret never comes back (ADR-0015, `.claude/rules/credentials.md`). A replay set older than the
@@ -52,7 +53,12 @@ pub const HEADER_LEN: usize = 48;
 /// Largest plaintext chunk.
 pub const CHUNK: usize = 1 << 20;
 /// Tables whose rows are deleted outright (no tombstone): a restore keeps only the IDs a newer live set lists.
-pub const HARD_DELETE_TABLES: &[&str] = &["mailbox_accounts", "provider_secrets", "byok_secrets"];
+pub const HARD_DELETE_TABLES: &[&str] = &[
+    "mailbox_accounts",
+    "provider_secrets",
+    "byok_secrets",
+    "webhook_endpoints",
+];
 /// Revocation columns and the column that must change with them (when the table has it).
 pub const REVOCATION_COLUMNS: &[(&str, &str)] = &[
     ("revoked_at", "revoke_reason"),
@@ -1215,6 +1221,8 @@ pub struct RestoreReport {
     pub secrets_deleted: u64,
     /// Restored BYOK keys deleted again.
     pub byok_deleted: u64,
+    /// Restored webhook endpoints deleted again (with their delivery log).
+    pub webhooks_deleted: u64,
 }
 
 impl fmt::Display for RestoreReport {
@@ -1222,7 +1230,7 @@ impl fmt::Display for RestoreReport {
         write!(
             f,
             "restored {} tables, {} rows; {} replay sets: {} tombstones and {} revocations re-applied, \
-             {} mailbox accounts, {} credentials and {} BYOK keys deleted again",
+             {} mailbox accounts, {} credentials, {} BYOK keys and {} webhook endpoints deleted again",
             self.tables,
             self.rows,
             self.replays,
@@ -1230,7 +1238,8 @@ impl fmt::Display for RestoreReport {
             self.revocations_applied,
             self.accounts_deleted,
             self.secrets_deleted,
-            self.byok_deleted
+            self.byok_deleted,
+            self.webhooks_deleted
         )
     }
 }
@@ -1475,6 +1484,17 @@ async fn apply_replay(
     if let Some(live) = r.live.get("byok_secrets") {
         let live: Vec<String> = live.iter().cloned().collect();
         report.byok_deleted += vault::byok::restore_purge(conn, &live).await?;
+    }
+    // A deleted endpoint would resume deliveries to a removed URL with a removed signing secret; its delivery log
+    // goes with it (`ON DELETE CASCADE`).
+    if let Some(live) = r.live.get("webhook_endpoints") {
+        let live: Vec<String> = live.iter().cloned().collect();
+        report.webhooks_deleted +=
+            sqlx::query("DELETE FROM webhook_endpoints WHERE NOT (id = ANY ($1::text[]::uuid[]))")
+                .bind(&live)
+                .execute(&mut *conn)
+                .await?
+                .rows_affected();
     }
     Ok(())
 }
