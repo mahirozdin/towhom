@@ -1070,9 +1070,7 @@ async fn write_file<W: Write>(
         }
     }
     let replay = collect_replay(&mut tx, &all, captured_us, version).await?;
-    for part in replay.encode().chunks(CHUNK) {
-        put_frame(&mut sealer, F_REPLAY, "replay", part)?;
-    }
+    put_replay(&mut sealer, &replay)?;
     put_frame(&mut sealer, F_END, "end", b"")?;
     sealer.finish()?;
     tx.commit().await?;
@@ -1083,6 +1081,15 @@ async fn write_file<W: Write>(
         revocations: replay.revocations(),
         live_ids: replay.live_ids(),
     })
+}
+
+/// Writes the replay set as `F_REPLAY` frames of at most [`CHUNK`] bytes. A frame boundary may fall inside a
+/// line: readers join every replay frame before decoding ([`ReplaySet::decode_into`] runs once on the whole text).
+fn put_replay<W: Write>(sealer: &mut Sealer<W>, replay: &ReplaySet) -> Result<(), BackupError> {
+    for part in replay.encode().chunks(CHUNK) {
+        put_frame(sealer, F_REPLAY, "replay", part)?;
+    }
+    Ok(())
 }
 
 fn quoted(cols: &[String]) -> String {
@@ -1108,6 +1115,8 @@ pub fn inspect<R: Read>(key: &BackupKey, input: R) -> Result<Summary, BackupErro
     let (mut opener, manifest) = open_manifest(key, input)?;
     let mut rows = BTreeMap::new();
     let mut replay = ReplaySet::default();
+    // Frames cut the replay text at arbitrary bytes: decode it once, whole.
+    let mut replay_text = Vec::new();
     let mut tables = manifest.tables.iter();
     let mut current: Option<&String> = None;
     loop {
@@ -1131,12 +1140,13 @@ pub fn inspect<R: Read>(key: &BackupKey, input: R) -> Result<Summary, BackupErro
                 rows.insert(f.name.clone(), parse_count(&f.data)?);
                 current = None;
             }
-            F_REPLAY => replay.decode_into(&f.data)?,
+            F_REPLAY => replay_text.extend_from_slice(&f.data),
             F_END => break,
             _ => return Err(BackupError::Corrupt("unknown frame")),
         }
     }
     opener.finish()?;
+    replay.decode_into(&replay_text)?;
     if rows.len() != manifest.tables.len() {
         return Err(BackupError::Corrupt("table missing"));
     }
@@ -1164,16 +1174,19 @@ pub fn read_replay<R: Read>(key: &BackupKey, input: R) -> Result<ReplaySet, Back
         schema_version: manifest.schema_version,
         ..ReplaySet::default()
     };
+    // Frames cut the replay text at arbitrary bytes: decode it once, whole.
+    let mut replay_text = Vec::new();
     loop {
         let f = opener.frame()?;
         match f.tag {
             F_DATA | F_TABLE_END => {}
-            F_REPLAY => replay.decode_into(&f.data)?,
+            F_REPLAY => replay_text.extend_from_slice(&f.data),
             F_END => break,
             _ => return Err(BackupError::Corrupt("unknown frame")),
         }
     }
     opener.finish()?;
+    replay.decode_into(&replay_text)?;
     if HARD_DELETE_TABLES
         .iter()
         .any(|t| !replay.live.contains_key(*t))
@@ -1550,4 +1563,82 @@ pub async fn verify(pool: &PgPool, r: &ReplaySet) -> Result<Vec<String>, BackupE
     }
     tx.rollback().await?;
     Ok(failures)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A replay set larger than one frame (many tombstones and live IDs) survives `inspect` and `read_replay`:
+    /// a line cut by a frame boundary must not fail or decode as a truncated ID (P16 review r1).
+    #[test]
+    fn replay_set_larger_than_one_frame_round_trips() {
+        let key = BackupKey::generate().expect("key");
+        let mut set = ReplaySet {
+            captured_us: 1_765_000_000_000_000,
+            schema_version: 20_261_213_190_500,
+            ..ReplaySet::default()
+        };
+        let uuid = |n: u32| format!("01900000-0000-7000-8000-{n:012x}");
+        set.deleted.insert(
+            "messages".into(),
+            (0..20_000)
+                .map(|n| (uuid(n), "2026-12-14 10:00:00.123456+00".to_owned()))
+                .collect(),
+        );
+        for t in HARD_DELETE_TABLES {
+            set.live.insert(
+                (*t).to_owned(),
+                (0..5_000).map(|n| uuid(n + 1_000_000)).collect(),
+            );
+        }
+        set.revoked.insert(
+            (
+                "auth_sessions".into(),
+                "revoked_at".into(),
+                "revoke_reason".into(),
+            ),
+            (0..5_000)
+                .map(|n| {
+                    (
+                        uuid(n + 2_000_000),
+                        "2026-12-14 10:00:00+00".to_owned(),
+                        "sign_out".to_owned(),
+                    )
+                })
+                .collect(),
+        );
+        let encoded = set.encode();
+        assert!(encoded.len() > 2 * CHUNK, "the set spans several frames");
+
+        let manifest = Manifest {
+            kind: Kind::Replay,
+            schema_version: set.schema_version,
+            captured_at: "2026-12-14 10:00:00+00".into(),
+            captured_us: set.captured_us,
+            tables: Vec::new(),
+            sequences: Vec::new(),
+        };
+        let mut sealer = Sealer::new(Vec::new(), &key, Kind::Replay).expect("sealer");
+        put_frame(
+            &mut sealer,
+            F_MANIFEST,
+            "manifest",
+            manifest.encode().as_bytes(),
+        )
+        .expect("manifest");
+        put_replay(&mut sealer, &set).expect("replay frames");
+        put_frame(&mut sealer, F_END, "end", b"").expect("end");
+        let file = sealer.finish().expect("finish");
+
+        let summary = inspect(&key, file.as_slice()).expect("inspect a large replay file");
+        assert_eq!(
+            (summary.tombstones, summary.revocations, summary.live_ids),
+            (20_000, 5_000, 5_000 * HARD_DELETE_TABLES.len())
+        );
+        let back = read_replay(&key, file.as_slice()).expect("read a large replay file");
+        assert_eq!(back.deleted, set.deleted);
+        assert_eq!(back.revoked, set.revoked);
+        assert_eq!(back.live, set.live, "no live ID is truncated or lost");
+    }
 }
