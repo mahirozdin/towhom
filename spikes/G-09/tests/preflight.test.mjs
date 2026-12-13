@@ -73,3 +73,15 @@ test('the G-01 spike app as it stands: Electron hardened, Capacitor WebView stil
   assert.deepEqual(ids(r.capacitor), ['cap-webview-debuggable']);
   assert.equal(r.blockers, 1);
 });
+
+test('preflight judges only the surfaces being packaged: a mobile-only app has no Electron main (P16.09)', () => {
+  const mobile = preflightApp(G01, { electron: false });
+  assert.deepEqual(mobile.electron, []);
+  assert.deepEqual(ids(mobile.capacitor), ['cap-webview-debuggable']);
+  const desktop = preflightApp(G01, { capacitor: false });
+  assert.deepEqual(desktop.capacitor, []);
+  assert.equal(desktop.blockers, 0);
+  const none = preflightApp(path.join(HERE, 'no-such-app'), { electron: false });
+  assert.deepEqual(ids(none.capacitor), ['cap-missing'], 'a missing Capacitor config still blocks a mobile build');
+  assert.deepEqual(ids(preflightApp(path.join(HERE, 'no-such-app'), { capacitor: false }).electron), ['el-missing']);
+});

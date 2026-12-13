@@ -21,3 +21,7 @@
 ## P12.11
 
 - [ ] **P12.11 — Settings: BYOK keys and account export/delete.** P12.05 built Settings over the existing endpoints; BYOK has only the service layer (`Service::put_byok_key` / `list_byok_keys` / `revoke_byok_key`, P13.04) and account export / deletion have no endpoint. Add the BYOK REST façade and the export / deletion endpoints to `contracts/openapi.yaml` (generated clients, scope + cross-tenant negative tests, step-up for deletion) and their Settings sections (key added with consent, never shown again; export download; deletion confirmed, with the retention rule of ADR-0015). Agent access in Settings follows P14.06. Kaynak: P12.05. Kritik yol.
+
+## P16.13
+
+- [ ] ⛓P12.11 **P16.13 — In-app account deletion in the store builds.** P16.09 remainder (store checklist S-04, [mobile store builds](../self-hosting/distribution.md#mobile-store-builds)): the Settings deletion entry over the P12.11 endpoint reachable on iOS/Android, a public web deletion link for the Play listing, the data safety deletion answer in `apps/shell-capacitor/src/privacy.cjs` set to yes; tests. Kritik yol. Kaynak: P16.09. Bağımlılık: P12.11.

@@ -74,8 +74,18 @@ function checkCredentials(target, env, repoRoot) {
   }
 }
 
-function appVersion(appDir) {
-  try { return JSON.parse(fs.readFileSync(path.join(appDir, 'package.json'), 'utf8')).version || '0.0.0'; } catch { return '0.0.0'; }
+function appPackage(appDir) {
+  try { return JSON.parse(fs.readFileSync(path.join(appDir, 'package.json'), 'utf8')) || {}; } catch { return {}; }
+}
+
+/**
+ * The build step: an app that defines `stage:<target>` (the shipping Capacitor shell: client build, policy check,
+ * generated native project with its configuration patches) runs that; otherwise `npm run build`.
+ */
+function buildStep(target, pkg) {
+  const stage = `stage:${target}`;
+  const scripts = pkg.scripts && typeof pkg.scripts === 'object' ? pkg.scripts : {};
+  return step('build', ['npm', 'run', Object.hasOwn(scripts, stage) ? stage : 'build']);
 }
 
 const step = (id, run, extra = {}) => ({ id, run, env: {}, passEnv: [], signing: false, ...extra });
@@ -110,12 +120,17 @@ function electronSteps(target, signed, out, version) {
 
 function androidSteps(signed, out, version) {
   const aab = path.join('android', 'app', 'build', 'outputs', 'bundle', 'release', 'app-release.aab');
+  const apkDir = path.join('android', 'app', 'build', 'outputs', 'apk', 'release');
+  const apk = path.join(apkDir, 'app-release-unsigned.apk');
   const steps = [
     step('cap-sync', ['npx', '--no-install', 'cap', 'sync', 'android']),
     step('bundle', [path.join('android', 'gradlew'), '-p', 'android', ':app:bundleRelease']),
+    // The APK for distribution outside Play where permitted (P16.09); Play itself gets the AAB.
+    step('apk', [path.join('android', 'gradlew'), '-p', 'android', ':app:assembleRelease']),
   ];
   if (!signed) {
     steps.push(step('collect', ['@copy', aab, path.join(out, `ToWhom-${version}-android-unsigned.aab`)]));
+    steps.push(step('collect-apk', ['@copy', apk, path.join(out, `ToWhom-${version}-android-unsigned.apk`)]));
     return steps;
   }
   const signedAab = path.join(out, `ToWhom-${version}-android.aab`);
@@ -124,6 +139,15 @@ function androidSteps(signed, out, version) {
     '-sigalg', 'SHA256withRSA', '-digestalg', 'SHA-256', '-signedjar', signedAab, aab, ref('TOWHOM_ANDROID_KEY_ALIAS')],
   { signing: true, passEnv: ['TOWHOM_ANDROID_KS_PASSWORD', 'TOWHOM_ANDROID_KEY_PASSWORD'] }));
   steps.push(step('verify-jar', ['jarsigner', '-verify', '-strict', signedAab]));
+  // An APK needs the v2+ APK signature (apksigner, after zipalign), not a JAR signature; same credentials.
+  const aligned = path.join(apkDir, 'app-release-aligned.apk');
+  const signedApk = path.join(out, `ToWhom-${version}-android.apk`);
+  steps.push(step('align-apk', ['zipalign', '-p', '-f', '4', apk, aligned]));
+  steps.push(step('sign-apk', ['apksigner', 'sign', '--ks', ref('TOWHOM_ANDROID_KEYSTORE'),
+    '--ks-key-alias', ref('TOWHOM_ANDROID_KEY_ALIAS'), '--ks-pass', 'env:TOWHOM_ANDROID_KS_PASSWORD',
+    '--key-pass', 'env:TOWHOM_ANDROID_KEY_PASSWORD', '--out', signedApk, aligned],
+  { signing: true, passEnv: ['TOWHOM_ANDROID_KS_PASSWORD', 'TOWHOM_ANDROID_KEY_PASSWORD'] }));
+  steps.push(step('verify-apk', ['apksigner', 'verify', '--verbose', signedApk]));
   return steps;
 }
 
@@ -151,7 +175,7 @@ function iosSteps(signed, out, version) {
 
 const PATTERNS = {
   macos: ['*.dmg', '*.zip'], windows: ['*.exe'], linux: ['*.AppImage', '*.deb'],
-  android: ['*.aab'], ios: { unsigned: ['*.xcarchive.zip'], signed: ['*.ipa'] },
+  android: ['*.aab', '*.apk'], ios: { unsigned: ['*.xcarchive.zip'], signed: ['*.ipa'] },
 };
 
 /**
@@ -168,8 +192,9 @@ export function buildPlan(target, { mode = 'unsigned', env = {}, repoRoot, appDi
   if (signed) checkCredentials(target, env, repoRoot);
 
   const out = path.resolve(outDir || path.join(repoRoot, 'spikes', 'G-09', 'out', `${target}-${mode}`));
-  const version = appVersion(appDir);
-  const steps = [step('build', ['npm', 'run', 'build'])];
+  const pkg = appPackage(appDir);
+  const version = pkg.version || '0.0.0';
+  const steps = [buildStep(target, pkg)];
   if (target === 'android') steps.push(...androidSteps(signed, out, version));
   else if (target === 'ios') steps.push(...iosSteps(signed, out, version));
   else steps.push(...electronSteps(target, signed, out, version));

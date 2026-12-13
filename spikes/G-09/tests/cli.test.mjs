@@ -39,6 +39,15 @@ test('human dry run prints the commands and says nothing was executed', () => {
   assert.match(r.stdout, /dry run: nothing executed/);
 });
 
+test('a mobile target is preflighted on its Capacitor config only (P16.09)', () => {
+  const j = JSON.parse(run(['android', '--dry-run', '--json']).stdout);
+  assert.deepEqual(j.preflight.electron, []);
+  assert.deepEqual(j.preflight.capacitor.filter((f) => f.severity === 'blocker').map((f) => f.id), ['cap-webview-debuggable']);
+  const d = JSON.parse(run(['linux', '--dry-run', '--json']).stdout);
+  assert.deepEqual(d.preflight.capacitor, []);
+  assert.equal(d.preflight.blockers, 0);
+});
+
 test('CI refuses with exit 3, even a dry run', () => {
   for (const extra of [{ CI: 'true' }, { GITHUB_ACTIONS: 'true' }]) {
     const r = run(['linux', '--dry-run'], extra);

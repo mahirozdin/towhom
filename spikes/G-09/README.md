@@ -31,7 +31,7 @@ never printed; key files must live outside the repository. P16.09 and P18.03 reu
 ```bash
 npm --prefix spikes/G-09 test                                   # = K1 target spikes/G-09
 node spikes/G-09/scripts/sign.mjs all --dry-run                 # plans + preflight, executes nothing
-node spikes/G-09/scripts/sign.mjs android                       # unsigned AAB (Linux/Mac with Android SDK)
+node spikes/G-09/scripts/sign.mjs android                       # unsigned AAB + APK (Linux/Mac with Android SDK)
 TOWHOM_ANDROID_KEYSTORE=/abs/outside/repo.jks … node spikes/G-09/scripts/sign.mjs android --mode signed
 ```
 

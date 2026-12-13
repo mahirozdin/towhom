@@ -1,6 +1,6 @@
 # Distribution
 
-> Last updated: 2026-12-13 — P16.07, P16.08
+> Last updated: 2026-12-13 — P16.07, P16.08, P16.09
 > Source: blueprint §15.4 · Owner of: how each ToWhom surface is packaged, signed, updated and released
 
 ## Distribution per surface
@@ -93,6 +93,37 @@ Code: `apps/shell-electron/src/rollback.cjs`, `src/updateLifecycle.cjs`; tests `
   window is ready. After two launches that never got there it restores `.previous`, relaunches it and records the
   version as rolled back. State: `update-state.json` in the profile directory (atomic write; a corrupt file
   never blocks a launch).
+
+<sub>Blueprint §15.4</sub>
+
+## Mobile store builds
+
+Code: `apps/shell-capacitor` (`scripts/native.cjs`, `src/privacy.cjs`), packaged with the G-09 scripts
+(`spikes/G-09/scripts/sign.mjs`, P3.03); tests `apps/shell-capacitor/tests/{privacy,release,nativePatch}.test.cjs`.
+
+| Command (in `apps/shell-capacitor`) | Host | Output in `release/<target>/` (gitignored) |
+|---|---|---|
+| `pnpm run package:android [-- --mode signed]` | Linux or Mac, Android SDK + JDK | Play AAB + release APK (unsigned, or AAB `jarsigner` + APK `zipalign` / `apksigner`), `SHA256SUMS` |
+| `pnpm run package:ios [-- --mode signed]` | Mac (MV-01) | unsigned `.xcarchive.zip`, or signed archive + App Store Connect `.ipa`, `SHA256SUMS` |
+
+- The plan's build step is the shell's `stage:<target>` script: client build, shell policy check, generated native
+  project with its patches. Credentials, CI refusal and host rules are the G-09 ones
+  ([signing scripts](../benchmarks/g09-store-signing.md#signing-scripts)); signed APK and AAB use the same upload key.
+- **Store-review preflight:** a mobile target is judged on the Capacitor config only; the shipping config has no
+  blocker and no warning (store checklist S-03).
+- **Privacy declarations (S-05, S-06):** one data inventory in `src/privacy.cjs` gives the app target's
+  `PrivacyInfo.xcprivacy` (written into `ios/App/App` and added to the target's resources by `native.cjs`) and the
+  Play data safety answers. Declared: email address, emails (metadata only; bodies are never stored, I-06), other
+  user content, user ID, device ID (push token), purchase history; each linked to the user, app functionality only,
+  never tracking, never shared. Not declared: location, contacts, media, diagnostics (no telemetry ships; when the
+  opt-in telemetry of I-15 ships, its type is added in the same change). Draft answers, checked against the stores'
+  current forms at submission (P18.03, M19); not a compliance claim.
+- **Android permissions (S-12):** allowlist INTERNET, POST_NOTIFICATIONS and the Firebase Messaging set
+  (ACCESS_NETWORK_STATE, WAKE_LOCK, `c2dm.permission.RECEIVE`, the app-scoped dynamic-receiver permission); checked on
+  the app manifest at every generation and on the merged manifest after a Gradle build.
+- **In-app account deletion (S-04):** waits for the deletion endpoint (P12.11); the Settings entry, its web link for
+  Play and the data safety deletion answer are TODO P16.13.
+- Device checks of the built apps are MV-03; nothing here runs in CI (I-18).
 
 <sub>Blueprint §15.4</sub>
 

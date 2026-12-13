@@ -85,7 +85,8 @@ test('unsigned plans force the tools off their signing paths', () => {
   assert.doesNotMatch(ios, /-exportArchive/);
   const android = text(buildPlan('android', { ...base, env: {} }));
   assert.match(android, /bundleRelease/);
-  assert.doesNotMatch(android, /jarsigner/);
+  assert.match(android, /assembleRelease/);
+  assert.doesNotMatch(android, /jarsigner|apksigner/);
   assert.doesNotMatch(text(buildPlan('windows', { ...base, env: {} })), /signtool/);
   assert.doesNotMatch(text(buildPlan('linux', { ...base, env: {} })), /gpg/);
 });
@@ -174,5 +175,44 @@ test('resolveStep substitutes variables only at run time and fails on a missing 
     assert.equal(r.env.TOWHOM_ANDROID_KS_PASSWORD, SECRET);
     const { TOWHOM_ANDROID_KEYSTORE, ...rest } = env;
     assert.throws(() => resolveStep(sign, rest), /TOWHOM_ANDROID_KEYSTORE/);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('android ships the Play AAB and a release APK; the APK gets an APK signature, not a JAR one (P16.09)', () => {
+  const unsigned = buildPlan('android', { ...base, env: {} });
+  const ids = unsigned.steps.map((s) => s.id);
+  assert.deepEqual(ids, ['build', 'cap-sync', 'bundle', 'apk', 'collect', 'collect-apk', 'checksums']);
+  assert.match(text(unsigned), /app-release-unsigned\.apk .*android-unsigned\.apk/);
+  assert.deepEqual(unsigned.steps.at(-1).run.slice(2), ['*.aab', '*.apk']);
+  const dir = outsideDir();
+  try {
+    const env = signedEnv('android', dir);
+    const plan = buildPlan('android', { ...base, mode: 'signed', env });
+    const t = text(plan);
+    assert.match(t, /zipalign -p -f 4 \S*app-release-unsigned\.apk \S*app-release-aligned\.apk/);
+    assert.match(t, /apksigner sign --ks \$TOWHOM_ANDROID_KEYSTORE --ks-key-alias \$TOWHOM_ANDROID_KEY_ALIAS --ks-pass env:TOWHOM_ANDROID_KS_PASSWORD --key-pass env:TOWHOM_ANDROID_KEY_PASSWORD --out \S*ToWhom-0\.0\.0-android\.apk/);
+    assert.match(t, /apksigner verify --verbose \S*android\.apk/);
+    const order = plan.steps.map((s) => s.id);
+    assert.ok(order.indexOf('align-apk') < order.indexOf('sign-apk') && order.indexOf('sign-apk') < order.indexOf('verify-apk'));
+    const sign = plan.steps.find((s) => s.id === 'sign-apk');
+    const r = resolveStep(sign, env);
+    assert.ok(!r.argv.includes(SECRET), 'APK passwords stay in the environment');
+    assert.equal(r.env.TOWHOM_ANDROID_KEY_PASSWORD, SECRET);
+    assert.ok(!(t + JSON.stringify(plan)).includes(SECRET));
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('an app that defines stage:<target> is built with it; others with npm run build (P16.09)', () => {
+  const dir = outsideDir();
+  try {
+    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ version: '1.2.3', scripts: { build: 'x', 'stage:android': 'y' } }));
+    const android = buildPlan('android', { repoRoot: REPO, appDir: dir, env: {} });
+    assert.deepEqual(android.steps[0].run, ['npm', 'run', 'stage:android']);
+    assert.equal(android.version, '1.2.3');
+    assert.deepEqual(buildPlan('ios', { repoRoot: REPO, appDir: dir, env: {} }).steps[0].run, ['npm', 'run', 'build']);
+    fs.writeFileSync(path.join(dir, 'package.json'), '{ not json');
+    const broken = buildPlan('android', { repoRoot: REPO, appDir: dir, env: {} });
+    assert.deepEqual(broken.steps[0].run, ['npm', 'run', 'build']);
+    assert.equal(broken.version, '0.0.0');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

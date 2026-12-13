@@ -54,16 +54,24 @@ export function preflightElectron(src) {
   return out;
 }
 
-/** Read an app directory (capacitor.config.json + package.json "main") and run both checks. */
-export function preflightApp(appDir) {
+/**
+ * Read an app directory (capacitor.config.json + package.json "main") and run the checks of the surfaces being
+ * packaged: `capacitor` for iOS/Android targets, `electron` for desktop targets (both by default). A mobile-only
+ * app (the shipping Capacitor shell) has no Electron main and is not judged on one.
+ */
+export function preflightApp(appDir, { capacitor = true, electron = true } = {}) {
   const r = { capacitor: [], electron: [], blockers: 0 };
-  const cap = path.join(appDir, 'capacitor.config.json');
-  if (fs.existsSync(cap)) r.capacitor = preflightCapacitor(JSON.parse(fs.readFileSync(cap, 'utf8')));
-  else r.capacitor = [f('cap-missing', 'blocker', 'no capacitor.config.json')];
-  let main = null;
-  try { main = JSON.parse(fs.readFileSync(path.join(appDir, 'package.json'), 'utf8')).main; } catch { /* reported below */ }
-  if (main && fs.existsSync(path.join(appDir, main))) r.electron = preflightElectron(fs.readFileSync(path.join(appDir, main), 'utf8'));
-  else r.electron = [f('el-missing', 'blocker', 'package.json has no readable Electron "main"')];
+  if (capacitor) {
+    const cap = path.join(appDir, 'capacitor.config.json');
+    if (fs.existsSync(cap)) r.capacitor = preflightCapacitor(JSON.parse(fs.readFileSync(cap, 'utf8')));
+    else r.capacitor = [f('cap-missing', 'blocker', 'no capacitor.config.json')];
+  }
+  if (electron) {
+    let main = null;
+    try { main = JSON.parse(fs.readFileSync(path.join(appDir, 'package.json'), 'utf8')).main; } catch { /* reported below */ }
+    if (main && fs.existsSync(path.join(appDir, main))) r.electron = preflightElectron(fs.readFileSync(path.join(appDir, main), 'utf8'));
+    else r.electron = [f('el-missing', 'blocker', 'package.json has no readable Electron "main"')];
+  }
   r.blockers = [...r.capacitor, ...r.electron].filter((x) => x.severity === 'blocker').length;
   return r;
 }

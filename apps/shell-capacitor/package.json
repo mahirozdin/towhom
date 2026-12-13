@@ -11,6 +11,10 @@
     "native:android": "node scripts/native.cjs android",
     "native:ios": "node scripts/native.cjs ios",
     "build:android": "node scripts/native.cjs android --build",
+    "stage:android": "node scripts/native.cjs android",
+    "stage:ios": "node scripts/native.cjs ios",
+    "package:android": "node ../../spikes/G-09/scripts/sign.mjs android --app . --out release/android",
+    "package:ios": "node ../../spikes/G-09/scripts/sign.mjs ios --app . --out release/ios",
     "test": "node --test --test-concurrency=1 \"tests/*.test.cjs\""
   },
   "dependencies": {

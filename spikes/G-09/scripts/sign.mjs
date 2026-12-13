@@ -87,7 +87,11 @@ try {
   if (!(e instanceof PlanError)) throw e;
   die(e.code === 'CI' ? 3 : 4, `${e.message}${e.details.length ? ` [${e.details.join(', ')}]` : ''}`);
 }
-const preflight = preflightApp(o.app);
+const MOBILE = ['ios', 'android'];
+const preflight = preflightApp(o.app, {
+  capacitor: targets.some((t) => MOBILE.includes(t)),
+  electron: targets.some((t) => !MOBILE.includes(t)),
+});
 
 if (o.dryRun) {
   if (o.json) {
