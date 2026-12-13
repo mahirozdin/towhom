@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-12 — P10.10
+> Last updated: 2026-12-12 — P10.10, P13.06
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -55,7 +55,7 @@ locked by `apps/client/tests/design-tokens.test.ts` (with snapshots).
 | UX-11 | Contacts / Attachment explorer | Locally searchable correspondent history and attachment metadata; no attachment copies on the server |
 | UX-12 | Settings | Server address, accounts, offline cache scope, notifications, working hours, signatures, AI/BYOK, agent access, privacy, plan, export/delete |
 | UX-13 | Connection / sync health | Offline state, last successful sync, pending operations, reconnect, provider outage, retry, human-readable errors |
-| UX-14 | AI panel | Summary, draft, rewrite, translate, AI search with sources; model selection; credit indicator; preview then apply |
+| UX-14 | AI panel | Summary, draft, rewrite, translate, AI search with sources; model selection; credit indicator; preview then apply (built P13.06 without AI search, P13.07: [AI panel](../architecture/ai-gateway.md#ai-features)) |
 | UX-15 | Developer settings | Tokens and scopes, MCP connection instructions, webhook secret rotation, delivery log, revoke |
 | UX-16 | Approval queue | Pending agent or automation actions that need the user's confirmation (send, new recipient, destructive change) with exact content preview |
 

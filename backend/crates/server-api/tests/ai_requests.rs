@@ -471,3 +471,102 @@ async fn other_tenants_accounts_and_malformed_requests_are_refused() {
         1
     );
 }
+
+async fn consent_call(app: &Router, user: &str, org: &str, put: Option<(&str, bool)>) -> Reply {
+    let req = match put {
+        Some((key, granted)) => {
+            wire::set_ai_consent_request(key, None, Some(org), &wire::AiConsentChange { granted })
+        }
+        None => wire::get_ai_consent_request(None, Some(org)),
+    };
+    call(app, req, user).await
+}
+
+fn consent_of(r: &Reply) -> wire::AiConsent {
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    serde_json::from_slice(&r.body).expect("consent")
+}
+
+/// P13.06: the AI panel records the member's own consent through `PUT /v1/ai/consent` (default not granted; the
+/// newest choice counts; it binds the caller only; audited without content; withdrawing works with AI off).
+#[tokio::test(flavor = "multi_thread")]
+async fn the_panel_records_the_members_own_ai_consent() {
+    let f = ApiFixture::start().await.expect("fixture");
+    let mail_box = FakeMail::new();
+    mail_box.deliver(ORG_A, ACCT_A, "M0", mail());
+    let ledger = Arc::new(MemoryLedger::new());
+    ledger.grant(ORG_A, 1000);
+    let app = app(&f, &mail_box, &ledger, vec![ModelSource::Byok]);
+
+    // Default: not granted, and an AI request is refused.
+    let c = consent_of(&consent_call(&app, U_OWNER_A, ORG_A, None).await);
+    assert!(!c.granted);
+    assert_eq!(c.version, "ai-processing/1");
+    let r = ask(&app, U_OWNER_A, ORG_A, "k-1", &summary(ACCT_A, &[MSG_A[0]])).await;
+    assert_eq!((r.status, r.code().as_str()), (403, "consent_required"));
+
+    // Grant: the next request runs.
+    let c = consent_of(&consent_call(&app, U_OWNER_A, ORG_A, Some(("c-1", true))).await);
+    assert!(c.granted);
+    assert!(consent_of(&consent_call(&app, U_OWNER_A, ORG_A, None).await).granted);
+    let out = ask(&app, U_OWNER_A, ORG_A, "k-2", &summary(ACCT_A, &[MSG_A[0]]))
+        .await
+        .result();
+    assert_eq!(out.sources, vec![MSG_A[0].to_owned()]);
+
+    // It binds the caller only: another member of A and the owner of B are still not granted.
+    assert!(!consent_of(&consent_call(&app, U_READER_A, ORG_A, None).await).granted);
+    assert!(!consent_of(&consent_call(&app, U_OWNER_B, ORG_B, None).await).granted);
+    // Nobody records consent in an organization they are not a member of.
+    let r = consent_call(&app, U_OWNER_B, ORG_A, Some(("c-x", true))).await;
+    assert_eq!((r.status, r.code().as_str()), (404, "not_found"));
+    let r = consent_call(&app, U_OUTSIDER, ORG_A, None).await;
+    assert_eq!((r.status, r.code().as_str()), (404, "not_found"));
+    // A malformed body is 400.
+    let mut bad = wire::set_ai_consent_request(
+        "c-bad",
+        None,
+        Some(ORG_A),
+        &wire::AiConsentChange { granted: true },
+    );
+    bad.body = Some(r#"{"granted": "yes"}"#.to_owned());
+    let r = call(&app, bad, U_OWNER_A).await;
+    assert_eq!((r.status, r.code().as_str()), (400, "bad_request"));
+
+    // Withdrawing works with AI switched off, and counts from the next request on.
+    f.exec(&format!(
+        "INSERT INTO policies (id, organization_id, scope, kind, document, revision)
+         VALUES ('01900000-0000-7000-8000-0000000f0a02', '{ORG_A}', 'organization', 'ai_models',
+                 '{{\"ai_enabled\": false}}', 2)"
+    ))
+    .await;
+    let c = consent_of(&consent_call(&app, U_OWNER_A, ORG_A, Some(("c-2", false))).await);
+    assert!(!c.granted);
+    f.exec("UPDATE policies SET enabled = false WHERE kind = 'ai_models'")
+        .await;
+    let r = ask(&app, U_OWNER_A, ORG_A, "k-3", &summary(ACCT_A, &[MSG_A[0]])).await;
+    assert_eq!((r.status, r.code().as_str()), (403, "consent_required"));
+
+    // Append-only records and one audit row per choice, never content.
+    assert_eq!(
+        f.count(&format!(
+            "SELECT count(*) FROM consent_records WHERE user_id = '{U_OWNER_A}' AND purpose = 'ai_processing'"
+        ))
+        .await,
+        2
+    );
+    assert_eq!(
+        f.count("SELECT count(*) FROM audit_events WHERE action = 'ai.consent.grant' AND outcome = 'succeeded'")
+            .await,
+        1
+    );
+    assert_eq!(
+        f.count("SELECT count(*) FROM audit_events WHERE action = 'ai.consent.withdraw' AND outcome = 'succeeded'")
+            .await,
+        1
+    );
+    assert_eq!(
+        f.canary_hits(&[BODY_CANARY, PROMPT_CANARY]).await,
+        Vec::<String>::new()
+    );
+}

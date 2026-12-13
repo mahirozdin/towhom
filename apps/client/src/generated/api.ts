@@ -692,6 +692,18 @@ export interface ModelList {
   models: Model[];
 }
 
+/** The member's AI processing choice (default not granted). */
+export interface AiConsent {
+  granted: boolean;
+  /** Version of the consent text the choice refers to. */
+  version: string;
+}
+
+export interface AiConsentChange {
+  /** true grants, false withdraws. */
+  granted: boolean;
+}
+
 /** The AI feature (MVP; AI search arrives with P13.07). */
 export type AiTask = 'summary' | 'reply_draft' | 'compose' | 'translate';
 
@@ -1506,6 +1518,30 @@ export interface CreateAiRequestOptions {
   signal?: AbortSignal;
 }
 
+/** Options of getAiConsent. */
+export interface GetAiConsentOptions {
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of setAiConsent. */
+export interface SetAiConsentOptions {
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: AiConsentChange;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
 /** URL of Mail provider's OAuth redirect back to the backend. `GET /v1/accounts/oauth/callback` (opened in the browser, answers 302). */
 export function accountOAuthCallbackUrl(baseUrl: string, opts: AccountOAuthCallbackOptions): string {
   return baseUrl.replace(/\/+$/, '') + `/v1/accounts/oauth/callback` + query([['state', opts.state], ['code', opts.code], ['iss', opts.iss], ['error', opts.error], ['error_description', opts.errorDescription]]);
@@ -1593,6 +1629,10 @@ export interface ApiClient {
   listModels(options?: ListModelsOptions): Promise<ModelList>;
   /** Run one AI feature (summary, reply draft, compose/rewrite, translate) over granted mail. `POST /v1/ai/requests` · scope `ai:invoke`. */
   createAiRequest(options: CreateAiRequestOptions): Promise<AiResult>;
+  /** The caller's AI processing consent. `GET /v1/ai/consent` · scope `ai:read`. */
+  getAiConsent(options?: GetAiConsentOptions): Promise<AiConsent>;
+  /** Record the caller's AI processing choice. `PUT /v1/ai/consent` · scope `ai:invoke`. */
+  setAiConsent(options: SetAiConsentOptions): Promise<AiConsent>;
 }
 
 /** Creates a client bound to one ToWhom backend (I-03, I-12). */
@@ -1858,6 +1898,21 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
       if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
       return call<AiResult>(options, 'POST', `/v1/ai/requests`, headers, true, opts.signal, opts.body);
+    },
+    getAiConsent(opts = {}) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<AiConsent>(options, 'GET', `/v1/ai/consent`, headers, true, opts.signal, undefined);
+    },
+    setAiConsent(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<AiConsent>(options, 'PUT', `/v1/ai/consent`, headers, true, opts.signal, opts.body);
     },
   };
 }

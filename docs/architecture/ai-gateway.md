@@ -1,6 +1,6 @@
 # AI Gateway and Context Engine
 
-> Last updated: 2026-12-12 — P13.01, P13.02, P13.03, P13.04, P13.05
+> Last updated: 2026-12-12 — P13.01, P13.02, P13.03, P13.04, P13.05, P13.06
 > Source: blueprint §11.1–11.5 · Owner of: generative AI through the AI Gateway — managed AI and BYOK, AI feature list, token-optimized context representations, AI request lifecycle and credits, prompt-injection defense
 
 Related: [decision engine](decision-engine.md) (classification, never an LLM) · [automation and send safety](automation.md) · [REST API](../api/rest.md) · [MCP server](../api/mcp.md) · [ADR-0012 billing, credits and entitlements](../adr/0012-billing-credits-entitlements.md) · [ADR-0011 API contracts, scopes, approvals](../adr/0011-api-contracts-scopes-approvals.md)
@@ -113,6 +113,28 @@ AI search returns `searched_scope` and `coverage`; it never claims to have searc
 - Summaries and other AI outputs are not persisted on the backend (**I-06**).
 - The client-side AI panel (UX-14) is described in [UX](../product/ux.md).
 
+AI panel (P13.06, `apps/client/src/features/ai/`; production source `apps/client/src/sync/ai.ts`):
+
+- **Where** — beside the open message (`MessageAi`: summary, reply draft, translate over the message's thread in its
+  one account, newest 20 messages) and in the composer (rewrite = task `compose` over the draft, translate the draft).
+  The workspace shows it only when an `AiSource` is passed (`MailWorkspace ai`); the client calls only the backend
+  (I-02, I-03).
+- **Consent first** — the panel reads the member's choice and offers "Allow AI processing" / "Stop AI processing"
+  (`PUT /v1/ai/consent`). With AI off or not configured (`GET /v1/models` empty) it says so; mail is unaffected.
+- **Model and credits** — "Automatic choice" or an available model the organization allows. Credit indicator:
+  managed = output ceiling (`max_output_tokens` 1024 at the output price per started 1,000 tokens) plus the input
+  price; BYOK = no credits; auto = depends on the model. After a run: charged of reserved, and whether it is still
+  being reconciled. The balance arrives with `GET /v1/credits` (P15.02).
+- **Preview** — the candidate is untrusted plain text (React text nodes, never markup, so nothing loads or opens),
+  with the sources the request sent (anything else the answer names is dropped), the model and whether the context
+  moved to another provider. A failed manual model offers "Allow another provider for this request", which retries
+  once with `allow_provider_switch` and a new Idempotency-Key.
+- **Apply** — a separate button. A reply draft opens the composer with the candidate as the body and `Re:` subject;
+  recipients stay empty for the user (model text never sets them). Rewrite/translate of the draft replaces the body
+  only while the draft is exactly the text the candidate was made from (else "stale: run again"), and can be undone.
+  Summaries and translated messages are read-only. Nothing is sent (I-08).
+- Tests: `apps/client/tests/ai-panel.test.tsx`.
+
 <sub>Blueprint §11.2</sub>
 
 ## Token-optimized representations
@@ -192,7 +214,8 @@ Implementation (P13.05): `POST /v1/ai/requests` ([REST](../api/rest.md)) → `se
   newest wins, default not granted → `consent_required`), quota, organization AI policy (AI off → `ai_unavailable`
   before any mail is fetched). The sources the caller may use come from the `AiAccess` port (managed: AI plan
   entitlement, P15.01; BYOK: stored key, P13.04). The composition root wires none yet, so a deployed instance answers
-  `ai_unavailable` until those land. A consent-recording endpoint comes with the AI panel (P13.06).
+  `ai_unavailable` until those land. The member records consent with `GET`/`PUT /v1/ai/consent` (P13.06,
+  [REST](../api/rest.md)): own choice only, audited `ai.consent.grant` / `ai.consent.withdraw`.
 - **Step 2** — `relevant_text` of each message from the canonical builder (one 32,000-token budget shared by the
   messages), plus the user's draft as untrusted part `draft`. Trusted instructions are ToWhom's task text plus the
   user's `instruction` and target language; mail content never goes into them.

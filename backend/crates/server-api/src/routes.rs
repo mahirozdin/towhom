@@ -190,6 +190,16 @@ pub const ROUTES: &[Declared] = &[
         id: "createAiRequest",
         access: Access::Member(Permission::MailboxRead),
     },
+    // P13.06: every member reads and records only their own AI processing choice in the organization (no mailbox
+    // involved; every role holds MailboxRead).
+    Declared {
+        id: "getAiConsent",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "setAiConsent",
+        access: Access::Member(Permission::MailboxRead),
+    },
 ];
 
 /// `WS /v1/live` (invalidations with reconnect cursor; frames in docs/architecture/sync.md#live-channel).

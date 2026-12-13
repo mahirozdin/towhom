@@ -41,6 +41,10 @@ use crate::{Caller, Service, ServiceError, new_id, now_ms, require_read};
 pub const AI_CONSENT_PURPOSE: &str = "ai_processing";
 /// Version of the AI consent text recorded with each choice.
 pub const AI_CONSENT_VERSION: &str = "ai-processing/1";
+/// Audit action of granting AI processing consent (P13.06).
+pub const AUDIT_CONSENT_GRANT: &str = "ai.consent.grant";
+/// Audit action of withdrawing AI processing consent (P13.06).
+pub const AUDIT_CONSENT_WITHDRAW: &str = "ai.consent.withdraw";
 /// Audit action of one AI request.
 pub const AUDIT_ACTION: &str = "ai.request";
 /// Most messages in one request.
@@ -135,6 +139,15 @@ impl std::fmt::Debug for AiTaskRequest {
             .field("model", &self.model)
             .finish_non_exhaustive()
     }
+}
+
+/// A member's AI processing choice and the version of the consent text it refers to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AiConsent {
+    /// The newest record grants (none = not granted).
+    pub granted: bool,
+    /// [`AI_CONSENT_VERSION`].
+    pub version: &'static str,
 }
 
 /// Records `user`'s AI processing choice (append-only consent record; the newest one counts).
@@ -284,6 +297,55 @@ fn lifecycle_error(e: LifecycleError) -> ServiceError {
 }
 
 impl Service {
+    /// The caller's own AI processing choice in the caller's organization (P13.06, `GET /v1/ai/consent`):
+    /// authorization `MailboxRead` (every role), quota, then the newest record. Works with AI switched off.
+    pub async fn ai_consent(&self, caller: &Caller) -> Result<AiConsent, ServiceError> {
+        let mut auth = self.begin(caller, Permission::MailboxRead).await?;
+        self.charge(&auth, None)?;
+        let granted =
+            ai_consent_granted(&mut auth.tx, auth.context.organization, auth.context.user).await?;
+        auth.tx.commit().await?;
+        Ok(AiConsent {
+            granted,
+            version: AI_CONSENT_VERSION,
+        })
+    }
+
+    /// Records the caller's own AI processing choice (P13.06, `PUT /v1/ai/consent`): authorization `MailboxRead`,
+    /// quota, an append-only consent record bound to [`AI_CONSENT_VERSION`] and one audit record
+    /// (`ai.consent.grant` / `ai.consent.withdraw`), in one transaction. Only the caller's own choice; withdrawing is
+    /// always allowed, also with AI off.
+    pub async fn set_ai_consent(
+        &self,
+        caller: &Caller,
+        granted: bool,
+    ) -> Result<AiConsent, ServiceError> {
+        let mut auth = self.begin(caller, Permission::MailboxRead).await?;
+        self.charge(&auth, None)?;
+        let organization = auth.context.organization;
+        let user = auth.context.user;
+        record_ai_consent(&mut auth.tx, organization, user, granted).await?;
+        let event = AuditEvent::new(
+            organization,
+            AuditActor::User(user),
+            if granted {
+                AUDIT_CONSENT_GRANT
+            } else {
+                AUDIT_CONSENT_WITHDRAW
+            },
+            AuditOutcome::Succeeded,
+            now_ms(),
+        );
+        audit::record(&mut auth.tx, &event)
+            .await
+            .map_err(|_| ServiceError::Internal("audit"))?;
+        auth.tx.commit().await?;
+        Ok(AiConsent {
+            granted,
+            version: AI_CONSENT_VERSION,
+        })
+    }
+
     /// Serves AI requests with `config` (without it every request is `ai_unavailable`).
     pub fn with_ai(mut self, config: AiConfig) -> Self {
         self.ai = Some(Arc::new(config));

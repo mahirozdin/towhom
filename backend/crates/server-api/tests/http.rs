@@ -240,6 +240,11 @@ fn request_for(
         "getCapabilities" => wire::get_capabilities_request(None),
         "getMe" => wire::get_me_request(None, org),
         "listModels" => wire::list_models_request(None, org),
+        // P13.06: the caller's own AI consent in the organization.
+        "getAiConsent" => wire::get_ai_consent_request(None, org),
+        "setAiConsent" => {
+            wire::set_ai_consent_request(key, None, org, &wire::AiConsentChange { granted: false })
+        }
         "getAccountSnapshot" => wire::get_account_snapshot_request(account, None, None, None, org),
         "getAccountChanges" => wire::get_account_changes_request(account, cursor, None, None, org),
         "createAction" => {
@@ -670,11 +675,17 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
         }
         // Everyone denied gets the same 404, whatever the reason.
         for (user, org) in denied {
-            if matches!(spec.id, "getMe" | "listModels") && *user == U_PERSONAL {
-                continue; // the personal owner's own profile (and the model registry) is theirs to read
+            if matches!(
+                spec.id,
+                "getMe" | "listModels" | "getAiConsent" | "setAiConsent"
+            ) && *user == U_PERSONAL
+            {
+                continue; // the personal owner's own profile (and the model registry, own consent) is theirs
             }
-            if matches!(spec.id, "getMe" | "listModels")
-                && *user == U_OWNER_B
+            if matches!(
+                spec.id,
+                "getMe" | "listModels" | "getAiConsent" | "setAiConsent"
+            ) && *user == U_OWNER_B
                 && *org == Some(ORG_B)
             {
                 continue; // own organization, own profile
@@ -716,7 +727,10 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
         }
         // An ungranted member of A, and an ungranted account for the owner, are 404 on account endpoints.
         // (A member may connect a mailbox of their own into the organization: covered by `accounts_over_http`.)
-        if !matches!(spec.id, "getMe" | "connectAccount" | "listModels") {
+        if !matches!(
+            spec.id,
+            "getMe" | "connectAccount" | "listModels" | "getAiConsent" | "setAiConsent"
+        ) {
             let r = send(
                 &app,
                 request_for(

@@ -18,13 +18,18 @@
 // views list first-time senders' and denied senders' mail (the store keeps them out of the inbox views), each row with
 // Allow / Deny. A decision goes to the backend override first and the store records the backend's answer; nothing is
 // moved, deleted or queued at the provider (I-07).
+// P13.06 (`ai`, UX-14): the AI panel beside the open message (summary, reply draft, translate over its thread) and in
+// the composer (rewrite, translate the draft); a reply draft applies only on the user's action and opens the composer
+// with the candidate as the body (recipients stay the user's); nothing is sent or changed by AI (I-08).
 import { memo, startTransition, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useT } from '../../i18n/I18nProvider';
 import type { InboxCounts, MailboxAccount } from '../../store/importance';
 import type { StoredMessage } from '../../store/localStore';
 import type { MailboxFolder } from '../../store/mailboxes';
 import { type BodySource, type MailStoreCaller, MessagePager, type PagerState } from '../../store/mailbox';
-import { Composer } from './Composer';
+import { MessageAi } from '../ai/MessageAi';
+import type { AiSource } from '../ai/aiPanel';
+import { Composer, type ComposerFields } from './Composer';
 import { ActionBar, type ActionNotice, ActionNoticeBar, MarkReadSetting } from './MailActions';
 import {
   type ActionRequest, DEFAULT_MARK_READ, MARK_READ_SETTING, type MarkReadPreference, leavesList, markReadDelay,
@@ -57,6 +62,8 @@ export interface MailWorkspaceProps {
   actions?: WorkspaceActions;
   /** P11.07: search on (form, local-first results, coverage, server completion); omitted = no search form. */
   search?: WorkspaceSearch;
+  /** P13.06: the AI panel (backend AI through `createAiSource`); omitted = no AI controls. */
+  ai?: AiSource;
   /** P11.08: attachment bytes for the reader's preview/save; default: unavailable source, browser download. */
   attachmentFiles?: AttachmentServices;
   /** P11.09: connection / sync health over the list (the mail runtimes, storage status); omitted = not shown. */
@@ -125,7 +132,7 @@ function useWidth(fixed: number | undefined): number {
   return fixed ?? width;
 }
 
-export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width: fixedWidth, actions, search, attachmentFiles, health, screener }: MailWorkspaceProps) {
+export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width: fixedWidth, actions, search, attachmentFiles, health, screener, ai }: MailWorkspaceProps) {
   const t = useT();
   const layout = paneLayout(useWidth(fixedWidth));
   const [selection, setSelection] = useState<MailboxSelection>(IMPORTANT);
@@ -136,6 +143,7 @@ export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width:
   const [open, setOpen] = useState<StoredMessage | null>(null);
   const [why, setWhy] = useState<StoredMessage | null>(null);
   const [composing, setComposing] = useState(false);
+  const [compose, setCompose] = useState<{ key: number; accountId?: string; initial?: Partial<ComposerFields> }>({ key: 0 });
   const [stage, setStage] = useState<PaneStage>('list');
   const [collapsed, setCollapsed] = useState(false);
   const [drawer, setDrawer] = useState(false);
@@ -464,6 +472,7 @@ export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width:
             ) : null}
             {sendFrom ? (
               <button type="button" data-action="compose" onClick={() => {
+                setCompose((c) => ({ key: c.key + 1 }));
                 setComposing(true);
                 go('reader');
               }}>{t('mail.compose.new')}</button>
@@ -516,13 +525,21 @@ export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width:
               <h2 id="workspace-reader-back" className="pane-title" tabIndex={-1} ref={readerHeading} dir="auto">{title}</h2>
             </header>
           ) : null}
-          {composing && sendFrom ? (
-            <Composer store={store} accountId={sendFrom} />
+          {composing && (compose.accountId ?? sendFrom) ? (
+            <Composer key={compose.key} store={store} accountId={compose.accountId ?? sendFrom ?? ''} {...(compose.initial ? { initial: compose.initial } : {})}
+              {...(ai ? { ai } : {})} />
           ) : open ? (
             <>
               {actions ? <ActionBar targets={[open]} folders={folders} onAction={(r) => act(r, [open])} /> : null}
               <Reader key={open.messageId} message={open} store={store} bodySource={bodySource}
                 {...(attachmentFiles ? { attachmentFiles } : {})} {...(archive && !actions ? { onArchive: archive } : {})} />
+              {ai ? (
+                <MessageAi key={open.messageId} source={ai} store={store} message={open} onReplyDraft={(body) => {
+                  const subject = open.envelope?.subject ?? '';
+                  setCompose((c) => ({ key: c.key + 1, accountId: open.accountId, initial: { subject: /^re:/i.test(subject) ? subject : `Re: ${subject}`, body } }));
+                  setComposing(true);
+                }} />
+              ) : null}
             </>
           ) : (
             <p className="pane-empty">{t('mail.reader.none')}</p>

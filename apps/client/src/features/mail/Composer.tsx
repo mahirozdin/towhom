@@ -2,7 +2,11 @@
 // Plain composer (P6.07): To / Cc / Subject / plain-text body, saved as a sealed local draft. Send is the user's own
 // action (I-08); it queues the draft as a pending send that survives being offline and restarts and is sent once
 // (one send key). The rich editor, reply/forward, attachments and provider draft autosave are P12.01 (ADR-0004).
+// P13.06: with an AiSource the composer offers the AI panel over the draft (rewrite, translate); an applied candidate
+// replaces the body only on the user's action and can be undone; recipients are never set by AI.
 import { type FormEvent, useState } from 'react';
+import { AiPanel } from '../ai/AiPanel';
+import type { AiApply, AiSource } from '../ai/aiPanel';
 import { useT } from '../../i18n/I18nProvider';
 import type { MessageKey } from '../../i18n';
 import { type DraftProblem, type LocalDraft, parseRecipients } from '../../store/drafts';
@@ -83,6 +87,10 @@ export interface ComposerProps {
   accountId: string;
   /** Re-open an existing draft or pending send. */
   draft?: LocalDraft;
+  /** Fields of a new draft (an applied AI reply draft: subject and body; never recipients). */
+  initial?: Partial<ComposerFields>;
+  /** P13.06: the AI panel over the draft; omitted = no AI. */
+  ai?: AiSource;
   newId?: () => string;
   onQueued?(draft: LocalDraft): void;
 }
@@ -90,19 +98,31 @@ export interface ComposerProps {
 const fieldsOf = (d?: LocalDraft): ComposerFields =>
   d ? { to: d.to.join(', '), cc: d.cc.join(', '), subject: d.subject, body: d.body } : { to: '', cc: '', subject: '', body: '' };
 
-export function Composer({ store, accountId, draft, newId = () => crypto.randomUUID(), onQueued }: ComposerProps) {
+export function Composer({ store, accountId, draft, initial, ai, newId = () => crypto.randomUUID(), onQueued }: ComposerProps) {
+  const t = useT();
   const [draftId] = useState(() => draft?.draftId ?? newId());
-  const [fields, setFields] = useState<ComposerFields>(() => fieldsOf(draft));
+  const [fields, setFields] = useState<ComposerFields>(() => (draft ? fieldsOf(draft) : { ...fieldsOf(), ...initial }));
+  const [aiOpen, setAiOpen] = useState(false);
+  const [undoBody, setUndoBody] = useState<string | null>(null);
+  const applyAi = (a: AiApply) => {
+    if (a.kind !== 'replace_draft') return;
+    setUndoBody(a.previous);
+    setFields((f) => ({ ...f, body: a.body }));
+    setStatus({ step: 'editing' });
+  };
   const [status, setStatus] = useState<ComposerStatus>(draft?.status === 'pending_send' ? { step: 'queued' } : { step: 'editing' });
   const fail = (e: unknown) => setStatus({ step: 'error', problem: draftProblem(e) ?? 'failed' });
   const save = () => saveDraft(store, {
     draftId, accountId, to: parseRecipients(fields.to), cc: parseRecipients(fields.cc), subject: fields.subject, body: fields.body,
   });
+  const queued = status.step === 'queued';
   return (
+    <>
     <ComposerView
       fields={fields}
       status={status}
       onChange={(f) => {
+        if (f.body !== fields.body) setUndoBody(null);
         setFields(f);
         setStatus({ step: 'editing' });
       }}
@@ -121,5 +141,20 @@ export function Composer({ store, accountId, draft, newId = () => crypto.randomU
         cancelSend(store, draftId).then(() => setStatus({ step: 'editing' }), fail);
       }}
     />
+    {ai && !queued ? (
+      <div className="composer-ai">
+        <button type="button" data-action="ai-toggle" aria-expanded={aiOpen} onClick={() => setAiOpen((o) => !o)}>{t('ai.open')}</button>
+        {undoBody !== null ? (
+          <button type="button" data-action="ai-undo" onClick={() => {
+            setFields((f) => ({ ...f, body: undoBody }));
+            setUndoBody(null);
+          }}>{t('ai.undo')}</button>
+        ) : null}
+        {aiOpen ? (
+          <AiPanel source={ai} subject={{ kind: 'draft', accountId, draftText: fields.body }} currentDraft={fields.body} onApply={applyAi} />
+        ) : null}
+      </div>
+    ) : null}
+    </>
   );
 }

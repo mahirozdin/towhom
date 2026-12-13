@@ -1745,6 +1745,22 @@ pub struct ModelList {
     pub models: Vec<Model>,
 }
 
+/// The member's AI processing choice (default not granted).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AiConsent {
+    /// `granted`
+    pub granted: bool,
+    /// Version of the consent text the choice refers to.
+    pub version: String,
+}
+
+/// `AiConsentChange` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AiConsentChange {
+    /// true grants, false withdraws.
+    pub granted: bool,
+}
+
 /// The AI feature (MVP; AI search arrives with P13.07).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum AiTask {
@@ -2649,6 +2665,20 @@ pub const OPERATIONS: &[OperationSpec] = &[
         id: "createAiRequest",
         method: "POST",
         path: "/v1/ai/requests",
+        scope: "ai:invoke",
+        public: false,
+    },
+    OperationSpec {
+        id: "getAiConsent",
+        method: "GET",
+        path: "/v1/ai/consent",
+        scope: "ai:read",
+        public: false,
+    },
+    OperationSpec {
+        id: "setAiConsent",
+        method: "PUT",
+        path: "/v1/ai/consent",
         scope: "ai:invoke",
         public: false,
     },
@@ -3808,5 +3838,57 @@ pub fn create_ai_request_request(
 
 /// Decodes the response of [`create_ai_request_request`].
 pub fn create_ai_request_decode(response: &Response<'_>) -> Result<AiResult, ClientError> {
+    decode(response)
+}
+
+/// The caller's AI processing consent. `GET /v1/ai/consent` · scope `ai:read`.
+pub fn get_ai_consent_request(request_id: Option<&str>, organization_id: Option<&str>) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "GET",
+        path: "/v1/ai/consent".to_string(),
+        headers: hdrs,
+        body: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`get_ai_consent_request`].
+pub fn get_ai_consent_decode(response: &Response<'_>) -> Result<AiConsent, ClientError> {
+    decode(response)
+}
+
+/// Record the caller's AI processing choice. `PUT /v1/ai/consent` · scope `ai:invoke`.
+pub fn set_ai_consent_request(
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+    body: &AiConsentChange,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "PUT",
+        path: "/v1/ai/consent".to_string(),
+        headers: hdrs,
+        body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`set_ai_consent_request`].
+pub fn set_ai_consent_decode(response: &Response<'_>) -> Result<AiConsent, ClientError> {
     decode(response)
 }

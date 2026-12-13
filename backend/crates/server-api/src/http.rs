@@ -1642,6 +1642,44 @@ async fn create_ai_request(
     run.await.map(Json).map_err(|e| fail(&rid, e))
 }
 
+/// `GET /v1/ai/consent` (P13.06).
+async fn get_ai_consent(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+) -> Reply<Json<wire::AiConsent>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let consent = state.service.ai_consent(&c).await?;
+        Ok::<_, ServiceError>(ai_consent(consent))
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+/// `PUT /v1/ai/consent` (P13.06): the caller's own choice only.
+async fn set_ai_consent(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    body: Result<Json<wire::AiConsentChange>, JsonRejection>,
+) -> Reply<Json<wire::AiConsent>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        idempotency_key(&headers)?;
+        let Json(body) = body.map_err(|_| ServiceError::BadRequest("malformed JSON body"))?;
+        let consent = state.service.set_ai_consent(&c, body.granted).await?;
+        Ok::<_, ServiceError>(ai_consent(consent))
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+fn ai_consent(c: service::ai_requests::AiConsent) -> wire::AiConsent {
+    wire::AiConsent {
+        granted: c.granted,
+        version: c.version.to_owned(),
+    }
+}
+
 fn model(m: service::models::ListedModel) -> wire::Model {
     let e = m.entry;
     let c = e.capabilities;
@@ -1914,6 +1952,7 @@ pub fn router(service: Service, instance: InstanceConfig) -> Router {
         .route("/v1/search", post(search_mail))
         .route("/v1/context", post(get_message_context))
         .route("/v1/ai/requests", post(create_ai_request))
+        .route("/v1/ai/consent", get(get_ai_consent).put(set_ai_consent))
         .route("/v1/operations/{operation_id}", get(get_operation))
         .route(
             "/v1/operations/{operation_id}/cancel",

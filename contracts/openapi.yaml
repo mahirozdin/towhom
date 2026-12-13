@@ -11,7 +11,8 @@
 # OAuth authorize and the mail provider's callback. P8.15: stream grants and the body and attachment streams
 # (attachments as an application/octet-stream download). P8.16: drafts (create, read, edit), send or schedule, cancel,
 # and the send state on operations. P8.23: the history backfill plan, progress and pause/resume/cancel. P13.01:
-# `POST /v1/context` (canonical context builder). P13.02: the AI model registry (`GET /v1/models`).
+# `POST /v1/context` (canonical context builder). P13.02: the AI model registry (`GET /v1/models`). P13.06: the
+# caller's AI processing consent (`GET`/`PUT /v1/ai/consent`) for the AI panel.
 # Further endpoints of the map in
 # docs/api/rest.md are added here first, additively, by the task that builds them. `WS /v1/live` is not an
 # OpenAPI operation; its frames are specified in docs/architecture/sync.md#live-channel.
@@ -1627,6 +1628,82 @@ paths:
           $ref: '#/components/responses/RateLimited'
         '503':
           $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/ai/consent:
+    get:
+      operationId: getAiConsent
+      summary: The caller's AI processing consent.
+      description: >-
+        Whether the signed-in member allowed ToWhom to send mail content of their granted mailboxes to an AI model
+        (purpose `ai_processing`; the newest recorded choice counts; default not granted), with the version of the
+        consent text the choice refers to. Without consent every AI request is `consent_required`. Reading it never
+        changes anything and works with AI switched off.
+      tags: [ai]
+      x-scope: ai:read
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+      responses:
+        '200':
+          description: The caller's current choice.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AiConsent'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+    put:
+      operationId: setAiConsent
+      summary: Record the caller's AI processing choice.
+      description: >-
+        Appends the member's own choice (grant or withdraw) to the append-only consent record, bound to the current
+        consent text version, and audits it (`ai.consent.grant` / `ai.consent.withdraw`, never content). It applies
+        to the caller only, in the caller's organization; nobody records consent for another member. Withdrawing is
+        always allowed, also with AI switched off, and takes effect for the next AI request.
+      tags: [ai]
+      x-scope: ai:invoke
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AiConsentChange'
+      responses:
+        '200':
+          description: The recorded choice.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AiConsent'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
         default:
           $ref: '#/components/responses/Error'
 components:
@@ -3454,6 +3531,23 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/Model'
+    AiConsent:
+      type: object
+      description: The member's AI processing choice (default not granted).
+      required: [granted, version]
+      properties:
+        granted:
+          type: boolean
+        version:
+          type: string
+          description: Version of the consent text the choice refers to.
+    AiConsentChange:
+      type: object
+      required: [granted]
+      properties:
+        granted:
+          type: boolean
+          description: true grants, false withdraws.
     AiTask:
       type: string
       description: The AI feature (MVP; AI search arrives with P13.07).

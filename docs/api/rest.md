@@ -1,6 +1,6 @@
 # REST API
 
-> Last updated: 2026-12-12 — P13.01, P13.02, P13.03, P13.05
+> Last updated: 2026-12-12 — P13.01, P13.02, P13.03, P13.05, P13.06
 > Source: blueprint §13.1–13.2 · Owner of: agent-access decisions, REST API conventions (headers, status mapping, errors) and the `/v1` endpoint map
 
 Related: [MCP server](mcp.md) · [webhooks](webhooks.md) · [automation and send safety](../architecture/automation.md) · [AI Gateway](../architecture/ai-gateway.md) · [ADR-0011 API contracts, scopes, approvals](../adr/0011-api-contracts-scopes-approvals.md)
@@ -87,6 +87,7 @@ Contract choices (P4.06, [`contracts/openapi.yaml`](../../contracts/openapi.yaml
 | GET/POST /v1/approvals, POST /v1/approvals/{id}/decide | Approval queue | approvals:read / decide (first-party only) |
 | GET/POST /v1/automations | Explicit policies (post-MVP send modes) | automation:read/write |
 | POST /v1/ai/requests | Summary, draft, rewrite, translate (P13.05; search P13.07) | ai:invoke + mail scopes |
+| GET, PUT /v1/ai/consent | The caller's own AI processing consent (P13.06; read: `ai:read`, record: `ai:invoke`) | ai:read / ai:invoke |
 | GET /v1/models, GET /v1/credits | Registry (`GET /v1/models`, P13.02: every model of the dynamic registry with capabilities, credit price for managed models, availability and the registry `revision`; empty without AI configured; P13.03: only the models the organization AI policy allows, empty with AI off) and ledger | ai:read |
 | GET/POST/DELETE /v1/agent-grants | Issue/revoke scoped agent access | grants:manage |
 | GET/POST/DELETE /v1/webhooks | Endpoint lifecycle | webhooks:manage |
@@ -167,6 +168,12 @@ credits](../architecture/ai-gateway.md#request-lifecycle-and-credits).
   needs permission → `409 needs_permission`; provider failure, deadline or invalid output → `503`.
 - Tests: `backend/crates/server-api/tests/ai_requests.rs`, `backend/crates/ai-gateway/tests/lifecycle.rs`,
   `backend/crates/server-api/tests/no_body.rs`.
+- **Consent** (P13.06, `getAiConsent` / `setAiConsent`, `Service::ai_consent` / `set_ai_consent`; permission
+  `MailboxRead`, every role): `GET /v1/ai/consent` answers the member's own choice `{granted, version}` (purpose
+  `ai_processing`, newest record wins, default not granted; consent text version `ai-processing/1`).
+  `PUT /v1/ai/consent` with `{granted}` appends a consent record for the caller only and audits
+  `ai.consent.grant` / `ai.consent.withdraw` (no content) in the same transaction. Withdrawing works with AI off and
+  counts from the next request. Another tenant or a non-member → `404`; a malformed body → `400`.
 
 ### Provider search
 
