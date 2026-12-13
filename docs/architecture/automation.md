@@ -49,7 +49,7 @@ Execution order:
 
 Trigger → scope/consent/organization policy → dedupe → fetch → classification → context → draft (template fill) → deterministic policy validator → approval if required → provider draft → submit → reconcile → audit.
 
-- An approval token is bound to the exact draft hash, account, recipients, action and expiry; any change invalidates it.
+- An approval token is bound to the exact draft hash, account, recipients, action and expiry; any change invalidates it. Implemented for agent sends in P14.03 ([approval queue](../api/rest.md#approval-queue)).
 - Revocation and budget are re-checked immediately before sending.
 - Dry-run preview and test mail are available before a policy is enabled.
 - Every policy has a version, expiry, pause and kill switch.

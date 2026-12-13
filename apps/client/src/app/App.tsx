@@ -23,6 +23,8 @@ import { type MessageKey, resolveLocale, translate } from '../i18n';
 import { applyDocumentLanguage } from '../i18n/document';
 import type { OnboardingProps } from '../features/onboarding/Onboarding';
 import type { DeviceSecurityProps } from '../features/security/DeviceSecurity';
+import type { ApprovalQueueProps } from '../features/approvals/ApprovalQueue';
+import { createApprovalsSource } from '../features/approvals/approvalQueue';
 import {
   AppLockStore, createSessionsSource, publicComputerChosen, publicDeviceIdentity, rememberPublicComputer,
 } from '../features/security/deviceSecurity';
@@ -186,6 +188,11 @@ export function App({ adapter, fetch: fetchFn }: AppProps = {}) {
       onSignedOut: dropSession,
     };
   }, [signedIn, api, publicComputer, dropSession]);
+  // P14.03: the approval queue over the session's backend client.
+  const approvals = useMemo<ApprovalQueueProps | undefined>(
+    () => (api ? { approvals: createApprovalsSource(api) } : undefined),
+    [api],
+  );
   const onboarding = useMemo<Omit<OnboardingProps, 'onFinish'> | undefined>(() => {
     if (!signedIn || !api) return undefined;
     return {
@@ -210,6 +217,7 @@ export function App({ adapter, fetch: fetchFn }: AppProps = {}) {
           initialAddress={addressText(addresses.load())}
           connect={connect}
           security={security}
+          approvals={approvals}
           signIn={(server, opts) => {
             if (!pending) return;
             setSignInError(null);

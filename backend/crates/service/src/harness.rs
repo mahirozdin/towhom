@@ -631,6 +631,30 @@ impl FakeMail {
         );
     }
 
+    /// Replaces the provider copy stored under `key` (`provider_drafts.provider_key` text) with `raw`: a change made
+    /// at the provider, outside ToWhom (P14.03).
+    pub fn replace_raw(&self, org: &str, account: &str, key: &str, raw: Vec<u8>) {
+        let acct = Self::account(org, account);
+        let key = provider_sync::key::parse_key(acct.account(), key).expect("provider key");
+        self.provider.deliver(
+            &acct,
+            provider_core::RemoteMessage {
+                key,
+                thread: None,
+                locations: Vec::new(),
+                flags: domain::mail::MessageFlags {
+                    seen: true,
+                    draft: true,
+                    ..domain::mail::MessageFlags::default()
+                },
+                received_at: domain::mail::Timestamp(0),
+                size: raw.len() as u64,
+                headers: provider_core::ThreadHeaders::default(),
+            },
+            raw,
+        );
+    }
+
     /// The next fetch of `account` fails with a transient provider error.
     pub fn fail_next_fetch(&self, org: &str, account: &str) {
         use provider_core::fake::{Op, ScriptedFailure};

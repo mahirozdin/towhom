@@ -325,6 +325,7 @@ async fn the_scheduled_view_shows_state_and_who_can_cancel() {
             &wire::SendDraftRequest {
                 draft_revision: 1,
                 send_at: Some("2030-01-07T09:00:00Z".to_owned()),
+                approval_id: None,
             },
         ),
         U_OWNER_A,
@@ -342,6 +343,7 @@ async fn the_scheduled_view_shows_state_and_who_can_cancel() {
             &wire::SendDraftRequest {
                 draft_revision: 1,
                 send_at: None,
+                approval_id: None,
             },
         ),
         U_OWNER_A,

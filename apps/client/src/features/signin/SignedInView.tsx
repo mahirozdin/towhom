@@ -5,7 +5,9 @@
 // The mail screen itself opens with a mailbox session (AppShell).
 // P12.07: with `security` the view lists the signed-in devices, offers the app lock (or the public computer note)
 // and sits behind the app lock gate.
+// P14.03: with `approvals` the view shows the approval queue (UX-16), also behind the app lock gate.
 import { useState } from 'react';
+import { ApprovalQueue, type ApprovalQueueProps } from '../approvals/ApprovalQueue';
 import { AppLockGate, DeviceSecurity, type DeviceSecurityProps } from '../security/DeviceSecurity';
 import { useT } from '../../i18n/I18nProvider';
 import type { ServerIdentity } from '../../session/handshake';
@@ -20,9 +22,11 @@ export interface SignedInViewProps {
   onMailboxReady?(accountId: string): void;
   /** Device security (P12.07): sessions, app lock, public computer mode; `onSignedOut` there = revoked here. */
   security?: DeviceSecurityProps | undefined;
+  /** The approval queue (P14.03): agent send requests waiting for the member's decision. */
+  approvals?: ApprovalQueueProps | undefined;
 }
 
-export function SignedInView({ server, onSignOut, onboarding, onMailboxReady, security }: SignedInViewProps) {
+export function SignedInView({ server, onSignOut, onboarding, onMailboxReady, security, approvals }: SignedInViewProps) {
   const t = useT();
   const [round, setRound] = useState(0);
   const [done, setDone] = useState(false);
@@ -47,6 +51,7 @@ export function SignedInView({ server, onSignOut, onboarding, onMailboxReady, se
       ) : (
         <Onboarding key={round} {...onboarding} onFinish={(m) => { setDone(true); onMailboxReady?.(m.accountId); }} />
       )}
+      {approvals && <ApprovalQueue {...approvals} />}
       {security && (
         <DeviceSecurity
           {...security}

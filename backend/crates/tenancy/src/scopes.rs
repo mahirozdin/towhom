@@ -10,8 +10,10 @@
 //!   carry. Nothing is granted by default: a grant lists every scope explicitly.
 //! * **High-risk** scopes ([`HIGH_RISK_SCOPES`]: send, destructive delete, forwarding attachments, new recipients,
 //!   bulk send) are separate and only granted when asked for by name. An operation that needs one is never run on
-//!   the scope alone: it needs a per-action approval (UX-16, TODO P14.03 / P14.07), so until that path exists the
-//!   check refuses it (I-08, draft-only).
+//!   the scope alone: it needs a per-action approval (UX-16, P14.03). The check refuses it
+//!   ([`check_agent_scope`]) except for the operations that verify an approval themselves
+//!   ([`APPROVAL_GATED_OPERATIONS`], [`check_agent_operation`]): asking for one and sending with an approved one
+//!   (I-08, draft-only).
 //! * Everything else is **first-party only** (connecting or disconnecting mailboxes, profile changes, issuing
 //!   agent grants, deciding approvals, organization, policy, privacy, audit): no agent grant can hold it.
 
@@ -127,6 +129,24 @@ pub fn check_agent_scope(granted: &[String], required: &str) -> Result<(), Scope
     Ok(())
 }
 
+/// Contract operations that check a per-action approval themselves (P14.03): `requestApproval` creates a pending
+/// approval (nothing is sent) and `sendDraft` refuses an agent without an approved, unused approval bound to the
+/// exact draft. Only these may run under a granted high-risk scope.
+pub const APPROVAL_GATED_OPERATIONS: &[&str] = &["requestApproval", "sendDraft"];
+
+/// [`check_agent_scope`] for the contract operation `operation`: a granted high-risk scope is admitted only for an
+/// [`APPROVAL_GATED_OPERATIONS`] entry, which then needs the approval; every other denial stands.
+pub fn check_agent_operation(
+    granted: &[String],
+    operation: &str,
+    required: &str,
+) -> Result<(), ScopeDenial> {
+    match check_agent_scope(granted, required) {
+        Err(ScopeDenial::NeedsApproval) if APPROVAL_GATED_OPERATIONS.contains(&operation) => Ok(()),
+        other => other,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -165,6 +185,35 @@ mod tests {
             );
         }
         assert!(!AGENT_SCOPES.iter().any(|s| is_high_risk(s)));
+    }
+
+    #[test]
+    fn only_approval_gated_operations_run_under_a_granted_high_risk_scope() {
+        let g = held(&["mail:send", "mail:draft"]);
+        assert_eq!(check_agent_operation(&g, "sendDraft", "mail:send"), Ok(()));
+        assert_eq!(
+            check_agent_operation(&g, "requestApproval", "mail:send"),
+            Ok(())
+        );
+        // Another operation under the same scope (cancel) still needs an approval it cannot carry.
+        assert_eq!(
+            check_agent_operation(&g, "cancelOperation", "mail:send"),
+            Err(ScopeDenial::NeedsApproval)
+        );
+        // A gated operation without the high-risk scope granted is refused.
+        assert_eq!(
+            check_agent_operation(&held(&["mail:draft"]), "sendDraft", "mail:send"),
+            Err(ScopeDenial::NotGranted)
+        );
+        // Deciding stays first-party whatever the operation.
+        assert_eq!(
+            check_agent_operation(&g, "decideApproval", "approvals:decide"),
+            Err(ScopeDenial::FirstPartyOnly)
+        );
+        assert_eq!(
+            check_agent_operation(&g, "createDraft", "mail:draft"),
+            Ok(())
+        );
     }
 
     #[test]

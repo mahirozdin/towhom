@@ -164,7 +164,7 @@ Migration draft. All tenant-owned tables carry `organization_id` (invariant **I-
 | working_hours | user_id, time_zone, days (bitmask, Monday = bit 0), start_minute, end_minute (P12.04) |
 | assignments / internal_comments | thread_id, assignee or author membership_id, state / body_enc, created_at (tables exist in MVP; no UI) |
 | automation_policies / automation_runs | policy definition, triggers, allowed_actions, budget, status, revision / policy_id, trigger_id, operation_id, state, audit_ref |
-| approvals | id, requester (agent/automation), action, exact_payload_hash, mailbox_account_id, recipients_hash, expires_at, decided_by, decision |
+| approvals | id, requester (agent/automation), action, exact_payload_hash, mailbox_account_id, recipients_hash, expires_at, decided_by, decision; P14.03: draft_id + draft_revision (the bound draft; cascades with it), idempotency_key, operation_id (the send that used it, single use) |
 | agent_grants | id, user_id or organization scope, principal_id, scopes, allowed_accounts, allowed_recipients, expires_at, revoked_at; audience (`rest`/`mcp`), token_hash (SHA-256 of the bearer token, unique; the token is never stored), idempotency_key (unique per member) (P14.02, [agent grants](../api/rest.md#agent-grants-and-scopes)) |
 | webhook_endpoints / webhook_deliveries | url_enc, secret_ref, filters, enabled / event_id, endpoint_id, attempt, next_run, status, redacted_error |
 | audit_events | organization_id, actor_id, actor_type, action, target_ref, outcome, policy_version, approval_ref, request_id, at; **no body** |

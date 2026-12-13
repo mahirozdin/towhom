@@ -165,6 +165,10 @@ struct Grants {
     reminder: String,
     /// P14.02: the owner's agent grant for revokeAgentGrant.
     agent_grant: String,
+    /// P14.03: a pending approval of the owner's agent (its draft, ID and payload hash).
+    approval_draft: String,
+    approval: String,
+    approval_hash: String,
 }
 
 /// P12.07: a second live session of the owner of A (no token), the target of revokeSession.
@@ -311,6 +315,7 @@ fn request_for(
             &wire::SendDraftRequest {
                 draft_revision: 1,
                 send_at: None,
+                approval_id: None,
             },
         ),
         "searchMail" => wire::search_mail_request(
@@ -533,6 +538,34 @@ fn request_for(
             },
         ),
         "revokeAgentGrant" => wire::revoke_agent_grant_request(&grants.agent_grant, key, None, org),
+        "listApprovals" => wire::list_approvals_request(None, org),
+        "requestApproval" => wire::request_approval_request(
+            key,
+            None,
+            org,
+            &wire::ApprovalCreate {
+                draft_id: grants.approval_draft.clone(),
+                draft_revision: 2,
+                content: wire::DraftContent {
+                    to: vec!["to@example.test".to_owned()],
+                    cc: Vec::new(),
+                    subject: "s".to_owned(),
+                    body_text: "b".to_owned(),
+                },
+                expires_in_s: None,
+            },
+        ),
+        "getApproval" => wire::get_approval_request(&grants.approval, None, org),
+        "decideApproval" => wire::decide_approval_request(
+            &grants.approval,
+            key,
+            None,
+            org,
+            &wire::ApprovalDecision {
+                decision: wire::ApprovalVerdict::Deny,
+                payload_hash: grants.approval_hash.clone(),
+            },
+        ),
         _ => return None,
     })
 }
@@ -572,7 +605,81 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
         smart_box_del: String::new(),
         reminder: String::new(),
         agent_grant: String::new(),
+        approval_draft: "01900000-0000-7000-8000-0000000ea0a1".to_owned(),
+        approval: String::new(),
+        approval_hash: String::new(),
     };
+    // P14.03: a pending approval: the owner's draft, a REST agent with mail:send asks for it.
+    let r = send(
+        &app,
+        wire::create_draft_request(
+            "seed-approval-draft",
+            None,
+            Some(ORG_A),
+            &wire::CreateDraftRequest {
+                draft_id: grants.approval_draft.clone(),
+                account_id: ACCT_A.to_owned(),
+                content: wire::DraftContent {
+                    to: Vec::new(),
+                    cc: Vec::new(),
+                    subject: "s".to_owned(),
+                    body_text: "b".to_owned(),
+                },
+            },
+        ),
+        Some(&owner),
+    )
+    .await;
+    assert_eq!(r.status, 201, "{}", String::from_utf8_lossy(&r.body));
+    let r = send(
+        &app,
+        wire::create_agent_grant_request(
+            "seed-approval-agent",
+            None,
+            Some(ORG_A),
+            &wire::AgentGrantCreate {
+                principal_id: "approval agent".to_owned(),
+                audience: wire::AgentAudience::Rest,
+                scopes: vec!["mail:send".to_owned()],
+                account_ids: vec![ACCT_A.to_owned()],
+                expires_at: None,
+            },
+        ),
+        Some(&owner),
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    let approval_agent = r
+        .decode_as(wire::create_agent_grant_decode)
+        .expect("agent grant")
+        .token;
+    let r = send(
+        &app,
+        wire::request_approval_request(
+            "seed-approval",
+            None,
+            None,
+            &wire::ApprovalCreate {
+                draft_id: grants.approval_draft.clone(),
+                draft_revision: 1,
+                content: wire::DraftContent {
+                    to: vec!["to@example.test".to_owned()],
+                    cc: Vec::new(),
+                    subject: "s".to_owned(),
+                    body_text: "b".to_owned(),
+                },
+                expires_in_s: None,
+            },
+        ),
+        Some(&approval_agent),
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    let approval = r
+        .decode_as(wire::request_approval_decode)
+        .expect("approval");
+    grants.approval = approval.approval_id;
+    grants.approval_hash = approval.payload_hash;
     // P12.04: the owner's snooze for cancelReminder.
     let r = send(
         &app,
@@ -663,6 +770,7 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
             &wire::SendDraftRequest {
                 draft_revision: 1,
                 send_at: None,
+                approval_id: None,
             },
         ),
         Some(&owner),
@@ -793,6 +901,9 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                 (r.status, r.error_code().as_str()),
                 (503, "provider_unavailable")
             );
+        } else if spec.id == "requestApproval" {
+            // Authorized and granted, then refused: approvals are requested by agents (a human sends directly).
+            assert_eq!((r.status, r.error_code().as_str()), (403, "scope_required"));
         } else if matches!(spec.id, "createAiRequest" | "aiSearch") {
             // Authorized and granted, then refused: the owner has not consented to AI processing here.
             assert_eq!(
@@ -822,6 +933,7 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                     | "setWorkingHours"
                     | "listSessions"
                     | "listAgentGrants"
+                    | "listApprovals"
             ) && *user == U_PERSONAL
             {
                 continue; // the personal owner's own profile (and the model registry, own consent) is theirs
@@ -838,6 +950,7 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                     | "setWorkingHours"
                     | "listSessions"
                     | "listAgentGrants"
+                    | "listApprovals"
             ) && *user == U_OWNER_B
                 && *org == Some(ORG_B)
             {
@@ -895,6 +1008,7 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                 | "setWorkingHours"
                 | "listSessions"
                 | "listAgentGrants"
+                | "listApprovals"
         ) {
             let r = send(
                 &app,

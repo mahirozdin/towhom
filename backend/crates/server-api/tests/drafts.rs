@@ -106,6 +106,7 @@ fn send_body(revision: i64, at: Option<&str>) -> wire::SendDraftRequest {
     wire::SendDraftRequest {
         draft_revision: revision,
         send_at: at.map(str::to_owned),
+        approval_id: None,
     }
 }
 

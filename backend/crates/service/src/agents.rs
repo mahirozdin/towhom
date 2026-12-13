@@ -221,12 +221,13 @@ fn validate(new: &NewAgentGrant, now_ms: i64) -> Result<(), ServiceError> {
         }
     }
     if new.expires_at_ms.is_some_and(|e| e <= now_ms) {
-        return Err(ServiceError::BadRequest(
-            "expires_at must be in the future",
-        ));
+        return Err(ServiceError::BadRequest("expires_at must be in the future"));
     }
     Ok(())
 }
+
+/// An agent token's grant row: grant, membership, user, scopes, accounts, audience.
+type TokenRow = (String, String, String, Vec<String>, Vec<String>, String);
 
 /// Splits `twg_<organization>.<secret>`; anything else is not an agent token.
 fn parse_token(token: &str) -> Option<OrganizationId> {
@@ -248,7 +249,7 @@ impl Service {
     ) -> Result<AgentPrincipal, ServiceError> {
         let organization = parse_token(token).ok_or(ServiceError::Unauthorized)?;
         let mut tx = tenancy::scoped(&self.pool, organization, None).await?;
-        let row: Option<(String, String, String, Vec<String>, Vec<String>, String)> = sqlx::query_as(
+        let row: Option<TokenRow> = sqlx::query_as(
             "SELECT g.id::text, m.id::text, m.user_id::text, g.scopes, g.allowed_accounts::text[], g.audience
                FROM agent_grants g
                JOIN memberships m ON m.organization_id = g.organization_id AND m.id = g.membership_id
@@ -283,14 +284,17 @@ impl Service {
         })
     }
 
-    /// Whether `principal` may run an operation whose contract scope is `scope` ([`scopes::check_agent_scope`]):
-    /// `403 scope_required` when the grant lacks it, it is first-party only, or it is high-risk (approval needed).
+    /// Whether `principal` may run the contract operation `operation` whose scope is `scope`
+    /// ([`scopes::check_agent_operation`]): `403 scope_required` when the grant lacks it, it is first-party only, or
+    /// it is high-risk and the operation is not one that verifies a per-action approval itself (P14.03).
     pub fn admit_agent(
         &self,
         principal: &AgentPrincipal,
+        operation: &str,
         scope: &str,
     ) -> Result<(), ServiceError> {
-        scopes::check_agent_scope(&principal.scopes, scope).map_err(|_| ServiceError::ScopeRequired)
+        scopes::check_agent_operation(&principal.scopes, operation, scope)
+            .map_err(|_| ServiceError::ScopeRequired)
     }
 
     /// `POST /v1/agent-grants` with `Idempotency-Key: key`: issues a grant of the caller's own membership and its
@@ -327,10 +331,8 @@ impl Service {
         }
         let organization = auth.context.organization;
         let secret = Secret::generate("").map_err(|_| ServiceError::Internal("randomness"))?;
-        let token = Secret::from_presented(format!(
-            "{AGENT_PREFIX}{organization}.{}",
-            secret.expose()
-        ));
+        let token =
+            Secret::from_presented(format!("{AGENT_PREFIX}{organization}.{}", secret.expose()));
         let id = new_id()?;
         let accounts: Vec<String> = new.accounts.iter().map(ToString::to_string).collect();
         let row: Result<GrantRow, sqlx::Error> = sqlx::query_as(concat!(
@@ -447,6 +449,8 @@ impl Service {
 mod tests {
     use super::*;
 
+    type Edit = Box<dyn Fn(&mut NewAgentGrant)>;
+
     fn grant() -> NewAgentGrant {
         NewAgentGrant {
             principal_id: "Ajan İş Akışı".to_owned(),
@@ -460,7 +464,7 @@ mod tests {
     #[test]
     fn validation_refuses_bad_grants() {
         assert_eq!(validate(&grant(), 1000), Ok(()));
-        let cases: Vec<Box<dyn Fn(&mut NewAgentGrant)>> = vec![
+        let cases: Vec<Edit> = vec![
             Box::new(|g| g.principal_id.clear()),
             Box::new(|g| g.principal_id = "x".repeat(256)),
             Box::new(|g| g.principal_id = "a\nb".to_owned()),

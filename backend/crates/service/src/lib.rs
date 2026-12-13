@@ -29,7 +29,9 @@
 //! (push subscriptions, preview consent and opaque wake-up delivery, P10.08), [`models`] (the AI gateway's model
 //! registry, P13.02), [`entitlements`] (the organization's plan from the config-driven matrix, P15.01), [`sessions`]
 //! (the caller's own sessions listed and revoked over `auth::session`, P12.07), [`agents`] (agent grants, audience-bound
-//! agent tokens, scopes and per-agent limits applied to every call an agent makes, P14.02).
+//! agent tokens, scopes and per-agent limits applied to every call an agent makes, P14.02), [`approvals`] (the approval
+//! queue: agent send requests bound to the exact draft payload, first-party exact preview and decision, single-use
+//! redemption by the agent's send, P14.03).
 //! Responses carry IDs, codes, flags, times and counts — never a body, subject or address (I-06, I-15) — except the
 //! transient content a granted reader asks for (stream bodies, search hits' sender and subject). Errors are
 //! [`ServiceError`]: codes of the contract's `ErrorCode`, never an internal message.
@@ -39,6 +41,7 @@ pub mod actions;
 pub mod agents;
 pub mod ai_requests;
 pub mod ai_search;
+pub mod approvals;
 pub mod backfill;
 pub mod byok;
 pub mod context;

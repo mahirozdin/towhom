@@ -331,13 +331,13 @@ async fn agent_gate(State(state): State<AppState>, req: Request, next: Next) -> 
             .service
             .authenticate_agent(&token, tenancy::scopes::Audience::Rest)
             .await?;
-        state.service.admit_agent(&principal, operation.scope)?;
+        state
+            .service
+            .admit_agent(&principal, operation.id, operation.scope)?;
         Ok::<_, ServiceError>(principal)
     };
     match admitted.await {
-        Ok(principal) => {
-            service::agents::run_as_agent(Arc::new(principal), next.run(req)).await
-        }
+        Ok(principal) => service::agents::run_as_agent(Arc::new(principal), next.run(req)).await,
         Err(e) => fail(&rid, e).into_response(),
     }
 }
@@ -433,6 +433,137 @@ async fn revoke_agent_grant(
             .revoke_agent_grant(&c, &key, Some(&rid.0), grant)
             .await?;
         Ok::<_, ServiceError>(agent_grant(g))
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+fn approval(a: service::approvals::ApprovalView) -> Result<wire::Approval, ServiceError> {
+    use service::approvals::{ApprovalStatus, hex};
+    use service::streams::rfc3339_ms;
+    Ok(wire::Approval {
+        approval_id: a.id.to_string(),
+        action: wire_enum(&a.action)?,
+        account_id: a.account.to_string(),
+        draft_id: a.draft.map(|d| d.to_string()),
+        draft_revision: a.draft_revision,
+        requester_name: a.requester_name,
+        payload_hash: hex(&a.payload_hash),
+        status: match a.status {
+            ApprovalStatus::Pending => wire::ApprovalStatus::Pending,
+            ApprovalStatus::Approved => wire::ApprovalStatus::Approved,
+            ApprovalStatus::Denied => wire::ApprovalStatus::Denied,
+            ApprovalStatus::Expired => wire::ApprovalStatus::Expired,
+            ApprovalStatus::Used => wire::ApprovalStatus::Used,
+        },
+        expires_at: rfc3339_ms(a.expires_at_ms),
+        created_at: rfc3339_ms(a.created_at_ms),
+        decided_at: a.decided_at_ms.map(rfc3339_ms),
+        operation_id: a.operation.map(|o| o.to_string()),
+        revision: a.revision,
+    })
+}
+
+/// `GET /v1/approvals` (P14.03).
+async fn list_approvals(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+) -> Reply<Json<wire::ApprovalList>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let list = state.service.list_approvals(&c).await?;
+        Ok::<_, ServiceError>(wire::ApprovalList {
+            approvals: list.into_iter().map(approval).collect::<Result<_, _>>()?,
+        })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+/// `POST /v1/approvals` (P14.03, agents).
+async fn request_approval(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    body: Result<Json<wire::ApprovalCreate>, JsonRejection>,
+) -> Reply<Json<wire::Approval>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let key = idempotency_key(&headers)?;
+        let Json(body) = body.map_err(|_| ServiceError::BadRequest("malformed JSON body"))?;
+        let draft: DraftId = body
+            .draft_id
+            .parse()
+            .map_err(|_| ServiceError::BadRequest("draft_id must be an ID"))?;
+        let content = service::drafts::DraftContent {
+            to: body.content.to,
+            cc: body.content.cc,
+            subject: body.content.subject,
+            body_text: body.content.body_text,
+        };
+        let a = state
+            .service
+            .request_approval(
+                &c,
+                &key,
+                Some(&rid.0),
+                draft,
+                body.draft_revision,
+                &content,
+                body.expires_in_s,
+            )
+            .await?;
+        approval(a)
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+/// `GET /v1/approvals/{approval_id}` (P14.03, first-party): the exact preview.
+async fn get_approval(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Reply<Json<wire::ApprovalPreview>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let id = path_id(&id)?;
+        let p = state.service.approval_preview(&c, id).await?;
+        Ok::<_, ServiceError>(wire::ApprovalPreview {
+            approval: approval(p.approval)?,
+            from: p.from,
+            content: wire::DraftContent {
+                to: p.content.to,
+                cc: p.content.cc,
+                subject: p.content.subject,
+                body_text: p.content.body_text,
+            },
+        })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+/// `POST /v1/approvals/{approval_id}/decide` (P14.03, first-party).
+async fn decide_approval(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    body: Result<Json<wire::ApprovalDecision>, JsonRejection>,
+) -> Reply<Json<wire::Approval>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let key = idempotency_key(&headers)?;
+        let id = path_id(&id)?;
+        let Json(body) = body.map_err(|_| ServiceError::BadRequest("malformed JSON body"))?;
+        let verdict = match body.decision {
+            wire::ApprovalVerdict::Approve => service::approvals::Verdict::Approve,
+            wire::ApprovalVerdict::Deny => service::approvals::Verdict::Deny,
+        };
+        let a = state
+            .service
+            .decide_approval(&c, &key, Some(&rid.0), id, verdict, &body.payload_hash)
+            .await?;
+        approval(a)
     };
     run.await.map(Json).map_err(|e| fail(&rid, e))
 }
@@ -850,9 +981,17 @@ async fn send_draft(
                 ))
             })
             .transpose()?;
+        let approval = body
+            .approval_id
+            .as_deref()
+            .map(|a| {
+                a.parse()
+                    .map_err(|_| ServiceError::BadRequest("approval_id must be an ID"))
+            })
+            .transpose()?;
         state
             .service
-            .send_draft(&c, &key, id, body.draft_revision, send_at)
+            .send_draft(&c, &key, id, body.draft_revision, send_at, approval)
             .await
     };
     run.await
@@ -2539,6 +2678,9 @@ pub fn router(service: Service, instance: InstanceConfig) -> Router {
             get(list_agent_grants).post(create_agent_grant),
         )
         .route("/v1/agent-grants/{grant_id}", delete(revoke_agent_grant))
+        .route("/v1/approvals", get(list_approvals).post(request_approval))
+        .route("/v1/approvals/{approval_id}", get(get_approval))
+        .route("/v1/approvals/{approval_id}/decide", post(decide_approval))
         .route("/v1/actions", post(create_action))
         .route("/v1/search", post(search_mail))
         .route("/v1/context", post(get_message_context))

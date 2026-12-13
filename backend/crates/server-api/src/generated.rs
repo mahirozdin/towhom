@@ -1166,6 +1166,169 @@ pub struct AgentGrantIssued {
     pub token: String,
 }
 
+/// The action an approval allows once (MVP agent requests ask for send only).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ApprovalAction {
+    /// `send`
+    #[serde(rename = "send")]
+    Send,
+    /// `new_recipients`
+    #[serde(rename = "new_recipients")]
+    NewRecipients,
+    /// `delete`
+    #[serde(rename = "delete")]
+    Delete,
+    /// `move`
+    #[serde(rename = "move")]
+    Move,
+    /// `archive`
+    #[serde(rename = "archive")]
+    Archive,
+}
+
+impl ApprovalAction {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            ApprovalAction::Send => "send",
+            ApprovalAction::NewRecipients => "new_recipients",
+            ApprovalAction::Delete => "delete",
+            ApprovalAction::Move => "move",
+            ApprovalAction::Archive => "archive",
+        }
+    }
+}
+
+/// pending until a human decides; expired once the expiry passed undecided; used when an approved approval has been redeemed by its send.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ApprovalStatus {
+    /// `pending`
+    #[serde(rename = "pending")]
+    Pending,
+    /// `approved`
+    #[serde(rename = "approved")]
+    Approved,
+    /// `denied`
+    #[serde(rename = "denied")]
+    Denied,
+    /// `expired`
+    #[serde(rename = "expired")]
+    Expired,
+    /// `used`
+    #[serde(rename = "used")]
+    Used,
+}
+
+impl ApprovalStatus {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            ApprovalStatus::Pending => "pending",
+            ApprovalStatus::Approved => "approved",
+            ApprovalStatus::Denied => "denied",
+            ApprovalStatus::Expired => "expired",
+            ApprovalStatus::Used => "used",
+        }
+    }
+}
+
+/// One approval (P14.03). Hashes and IDs only; never content (I-06).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Approval {
+    /// `approval_id`
+    pub approval_id: String,
+    /// `action`
+    pub action: ApprovalAction,
+    /// `account_id`
+    pub account_id: String,
+    /// `draft_id`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft_id: Option<String>,
+    /// `draft_revision`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft_revision: Option<i64>,
+    /// The requesting agent's name as its member issued it.
+    pub requester_name: String,
+    /// SHA-256 of the exact bound payload (lowercase hex).
+    pub payload_hash: String,
+    /// `status`
+    pub status: ApprovalStatus,
+    /// `expires_at`
+    pub expires_at: String,
+    /// `created_at`
+    pub created_at: String,
+    /// `decided_at`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decided_at: Option<String>,
+    /// The send that used it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation_id: Option<String>,
+    /// `revision`
+    pub revision: i64,
+}
+
+/// `ApprovalList` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ApprovalList {
+    /// `approvals`
+    pub approvals: Vec<Approval>,
+}
+
+/// `ApprovalCreate` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ApprovalCreate {
+    /// `draft_id`
+    pub draft_id: String,
+    /// The draft revision the content replaces.
+    pub draft_revision: i64,
+    /// `content`
+    pub content: DraftContent,
+    /// Seconds until the request expires undecided (default 86400).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_in_s: Option<i64>,
+}
+
+/// The exact content of one approval, read transiently from the provider draft (never stored).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ApprovalPreview {
+    /// `approval`
+    pub approval: Approval,
+    /// The account's own address.
+    pub from: String,
+    /// `content`
+    pub content: DraftContent,
+}
+
+/// `ApprovalVerdict` enumeration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ApprovalVerdict {
+    /// `approve`
+    #[serde(rename = "approve")]
+    Approve,
+    /// `deny`
+    #[serde(rename = "deny")]
+    Deny,
+}
+
+impl ApprovalVerdict {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            ApprovalVerdict::Approve => "approve",
+            ApprovalVerdict::Deny => "deny",
+        }
+    }
+}
+
+/// `ApprovalDecision` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ApprovalDecision {
+    /// `decision`
+    pub decision: ApprovalVerdict,
+    /// The payload_hash of the preview the human saw.
+    pub payload_hash: String,
+}
+
 /// §8.5 send state. cancelled is reachable only before submitting; unknown_outcome (the provider may have delivered it) is never resubmitted, and becomes sent_reconciled only if its copy shows up in Sent; provider_draft is a scheduled send paused because its draft changed elsewhere (result_code draft_changed).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum SendState {
@@ -1342,6 +1505,9 @@ pub struct SendDraftRequest {
     /// Scheduled send time (RFC 3339); absent = send after the undo window.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub send_at: Option<String>,
+    /// Agent sends only (P14.03): the approved approval bound to this draft and revision; used once. A first-party send with it is bad_request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_id: Option<String>,
 }
 
 /// A short-lived stream grant. The token is opaque; it is a credential only for its own caller.
@@ -3258,6 +3424,34 @@ pub const OPERATIONS: &[OperationSpec] = &[
         public: false,
     },
     OperationSpec {
+        id: "listApprovals",
+        method: "GET",
+        path: "/v1/approvals",
+        scope: "approvals:read",
+        public: false,
+    },
+    OperationSpec {
+        id: "requestApproval",
+        method: "POST",
+        path: "/v1/approvals",
+        scope: "mail:send",
+        public: false,
+    },
+    OperationSpec {
+        id: "getApproval",
+        method: "GET",
+        path: "/v1/approvals/{approval_id}",
+        scope: "approvals:decide",
+        public: false,
+    },
+    OperationSpec {
+        id: "decideApproval",
+        method: "POST",
+        path: "/v1/approvals/{approval_id}/decide",
+        scope: "approvals:decide",
+        public: false,
+    },
+    OperationSpec {
         id: "listModels",
         method: "GET",
         path: "/v1/models",
@@ -4607,6 +4801,115 @@ pub fn revoke_agent_grant_request(
 
 /// Decodes the response of [`revoke_agent_grant_request`].
 pub fn revoke_agent_grant_decode(response: &Response<'_>) -> Result<AgentGrant, ClientError> {
+    decode(response)
+}
+
+/// The approval queue (UX-16). `GET /v1/approvals` · scope `approvals:read`.
+pub fn list_approvals_request(request_id: Option<&str>, organization_id: Option<&str>) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "GET",
+        path: "/v1/approvals".to_string(),
+        headers: hdrs,
+        body: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`list_approvals_request`].
+pub fn list_approvals_decode(response: &Response<'_>) -> Result<ApprovalList, ClientError> {
+    decode(response)
+}
+
+/// An agent asks a human to approve sending one exact draft. `POST /v1/approvals` · scope `mail:send`.
+pub fn request_approval_request(
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+    body: &ApprovalCreate,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "POST",
+        path: "/v1/approvals".to_string(),
+        headers: hdrs,
+        body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`request_approval_request`].
+pub fn request_approval_decode(response: &Response<'_>) -> Result<Approval, ClientError> {
+    decode(response)
+}
+
+/// The exact preview of one approval. `GET /v1/approvals/{approval_id}` · scope `approvals:decide`.
+pub fn get_approval_request(
+    approval_id: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "GET",
+        path: format!("/v1/approvals/{}", encode_component(approval_id)),
+        headers: hdrs,
+        body: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`get_approval_request`].
+pub fn get_approval_decode(response: &Response<'_>) -> Result<ApprovalPreview, ClientError> {
+    decode(response)
+}
+
+/// Approve or deny one pending approval (human decision). `POST /v1/approvals/{approval_id}/decide` · scope `approvals:decide`.
+pub fn decide_approval_request(
+    approval_id: &str,
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+    body: &ApprovalDecision,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "POST",
+        path: format!("/v1/approvals/{}/decide", encode_component(approval_id)),
+        headers: hdrs,
+        body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`decide_approval_request`].
+pub fn decide_approval_decode(response: &Response<'_>) -> Result<Approval, ClientError> {
     decode(response)
 }
 

@@ -172,6 +172,25 @@ pub const ROUTES: &[Declared] = &[
         id: "revokeAgentGrant",
         access: Access::Member(Permission::MailboxRead),
     },
+    // P14.03: the approval queue. Listing is any member (only approvals of accounts they can send from) or an agent
+    // (its own requests); requesting is an agent with mail:send and a sending member; preview and decision are
+    // first-party only and need a send grant on the account.
+    Declared {
+        id: "listApprovals",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "requestApproval",
+        access: Access::Member(Permission::MailboxModify),
+    },
+    Declared {
+        id: "getApproval",
+        access: Access::Member(Permission::MailboxModify),
+    },
+    Declared {
+        id: "decideApproval",
+        access: Access::Member(Permission::MailboxModify),
+    },
     Declared {
         id: "getWorkingHours",
         access: Access::Member(Permission::OrganizationRead),

@@ -451,6 +451,61 @@ export interface AgentGrantIssued {
   token: string;
 }
 
+/** The action an approval allows once (MVP agent requests ask for send only). */
+export type ApprovalAction = 'send' | 'new_recipients' | 'delete' | 'move' | 'archive';
+
+/** pending until a human decides; expired once the expiry passed undecided; used when an approved approval has been redeemed by its send. */
+export type ApprovalStatus = 'pending' | 'approved' | 'denied' | 'expired' | 'used';
+
+/** One approval (P14.03). Hashes and IDs only; never content (I-06). */
+export interface Approval {
+  approval_id: string;
+  action: ApprovalAction;
+  account_id: string;
+  draft_id?: string;
+  draft_revision?: number;
+  /** The requesting agent's name as its member issued it. */
+  requester_name: string;
+  /** SHA-256 of the exact bound payload (lowercase hex). */
+  payload_hash: string;
+  status: ApprovalStatus;
+  expires_at: string;
+  created_at: string;
+  decided_at?: string;
+  /** The send that used it. */
+  operation_id?: string;
+  revision: number;
+}
+
+export interface ApprovalList {
+  approvals: Approval[];
+}
+
+export interface ApprovalCreate {
+  draft_id: string;
+  /** The draft revision the content replaces. */
+  draft_revision: number;
+  content: DraftContent;
+  /** Seconds until the request expires undecided (default 86400). */
+  expires_in_s?: number;
+}
+
+/** The exact content of one approval, read transiently from the provider draft (never stored). */
+export interface ApprovalPreview {
+  approval: Approval;
+  /** The account's own address. */
+  from: string;
+  content: DraftContent;
+}
+
+export type ApprovalVerdict = 'approve' | 'deny';
+
+export interface ApprovalDecision {
+  decision: ApprovalVerdict;
+  /** The payload_hash of the preview the human saw. */
+  payload_hash: string;
+}
+
 /** §8.5 send state. cancelled is reachable only before submitting; unknown_outcome (the provider may have delivered it) is never resubmitted, and becomes sent_reconciled only if its copy shows up in Sent; provider_draft is a scheduled send paused because its draft changed elsewhere (result_code draft_changed). */
 export type SendState = 'local_draft' | 'provider_draft' | 'scheduled' | 'pending_undo' | 'submitting' | 'accepted' | 'sent_reconciled' | 'retry_wait' | 'permanent' | 'unknown_outcome' | 'cancelled';
 
@@ -524,6 +579,8 @@ export interface SendDraftRequest {
   draft_revision: number;
   /** Scheduled send time (RFC 3339); absent = send after the undo window. */
   send_at?: string;
+  /** Agent sends only (P14.03): the approved approval bound to this draft and revision; used once. A first-party send with it is bad_request. */
+  approval_id?: string;
 }
 
 /** A short-lived stream grant. The token is opaque; it is a credential only for its own caller. */
@@ -1828,6 +1885,58 @@ export interface RevokeAgentGrantOptions {
   signal?: AbortSignal;
 }
 
+/** Options of listApprovals. */
+export interface ListApprovalsOptions {
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of requestApproval. */
+export interface RequestApprovalOptions {
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: ApprovalCreate;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of getApproval. */
+export interface GetApprovalOptions {
+  /** Approval ID (UUID) from listApprovals. */
+  approvalId: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of decideApproval. */
+export interface DecideApprovalOptions {
+  /** Approval ID (UUID) from listApprovals. */
+  approvalId: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: ApprovalDecision;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
 /** Options of listModels. */
 export interface ListModelsOptions {
   /** Request correlation ID; the server generates one when absent and echoes it on every response. */
@@ -2067,6 +2176,14 @@ export interface ApiClient {
   createAgentGrant(options: CreateAgentGrantOptions): Promise<AgentGrantIssued>;
   /** Revoke one of the caller's agent grants at once. `DELETE /v1/agent-grants/{grant_id}` · scope `grants:manage`. */
   revokeAgentGrant(options: RevokeAgentGrantOptions): Promise<AgentGrant>;
+  /** The approval queue (UX-16). `GET /v1/approvals` · scope `approvals:read`. */
+  listApprovals(options?: ListApprovalsOptions): Promise<ApprovalList>;
+  /** An agent asks a human to approve sending one exact draft. `POST /v1/approvals` · scope `mail:send`. */
+  requestApproval(options: RequestApprovalOptions): Promise<Approval>;
+  /** The exact preview of one approval. `GET /v1/approvals/{approval_id}` · scope `approvals:decide`. */
+  getApproval(options: GetApprovalOptions): Promise<ApprovalPreview>;
+  /** Approve or deny one pending approval (human decision). `POST /v1/approvals/{approval_id}/decide` · scope `approvals:decide`. */
+  decideApproval(options: DecideApprovalOptions): Promise<Approval>;
   /** Models the AI gateway offers. `GET /v1/models` · scope `ai:read`. */
   listModels(options?: ListModelsOptions): Promise<ModelList>;
   /** The organization's managed AI credits. `GET /v1/credits` · scope `ai:read`. */
@@ -2386,6 +2503,36 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
       if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
       return call<AgentGrant>(options, 'DELETE', `/v1/agent-grants/${encodeURIComponent(opts.grantId)}`, headers, true, opts.signal, undefined);
+    },
+    listApprovals(opts = {}) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<ApprovalList>(options, 'GET', `/v1/approvals`, headers, true, opts.signal, undefined);
+    },
+    requestApproval(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<Approval>(options, 'POST', `/v1/approvals`, headers, true, opts.signal, opts.body);
+    },
+    getApproval(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<ApprovalPreview>(options, 'GET', `/v1/approvals/${encodeURIComponent(opts.approvalId)}`, headers, true, opts.signal, undefined);
+    },
+    decideApproval(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<Approval>(options, 'POST', `/v1/approvals/${encodeURIComponent(opts.approvalId)}/decide`, headers, true, opts.signal, opts.body);
     },
     listModels(opts = {}) {
       const headers: Record<string, string> = {

@@ -16,8 +16,9 @@
 //! * **Send** ([`Service::send_draft`]): a send grant (`send_as`, `send_on_behalf` or `manage`). One
 //!   `operation_dedupe` row per Send, `pending_undo` for the undo window or `scheduled` for `send_at`; the
 //!   Idempotency-Key with the digest of (account, draft, revision, `send_at`) replays or conflicts; a scheduled
-//!   send of a draft the backend does not hold is `waiting_for_sync`. Callers are humans with a product token
-//!   (I-08): agent sends — the `mail:send` scope, a policy and a per-action approval — arrive with the agent API.
+//!   send of a draft the backend does not hold is `waiting_for_sync`. A human sends with a product token (I-08);
+//!   an agent only with the `mail:send` scope and an approved approval bound to this draft and revision, claimed
+//!   once ([`crate::approvals`], P14.03).
 //! * **Cancel** ([`Service::cancel_send`]): the engine's atomic claim; too late (submitting or finished) →
 //!   `conflict`. A non-send operation is `not_found`.
 //!
@@ -271,6 +272,14 @@ pub trait DraftPort: Send + Sync {
         account: &'a AccountRef,
         operation: OperationId,
     ) -> DraftFuture<'a, SendRecord>;
+
+    /// The draft and the raw bytes of its current provider copy, fetched for transient use (the exact approval
+    /// preview, P14.03; never stored, I-06).
+    fn fetch<'a>(
+        &'a self,
+        account: &'a AccountRef,
+        id: DraftId,
+    ) -> DraftFuture<'a, Option<(DraftRecord, Vec<u8>)>>;
 }
 
 /// The production [`DraftPort`]: the send engine over one adapter (that serves every account it knows) and the
@@ -363,6 +372,26 @@ impl<A: ProviderAdapter + Send + Sync> DraftPort for EngineDrafts<A> {
                 .await
         })
     }
+
+    fn fetch<'a>(
+        &'a self,
+        account: &'a AccountRef,
+        id: DraftId,
+    ) -> DraftFuture<'a, Option<(DraftRecord, Vec<u8>)>> {
+        use provider_sync::send::SendStore as _;
+        Box::pin(async move {
+            let Some(record) = self.store.draft(account, id).await? else {
+                return Ok(None);
+            };
+            let message = provider_core::ProviderRef::new(*account, record.key.clone());
+            let payload = self
+                .adapter
+                .fetch_message(&message, provider_core::FetchFields::Full)
+                .await
+                .map_err(SendError::Provider)?;
+            Ok(Some((record, payload.raw().to_vec())))
+        })
+    }
 }
 
 /// Draft configuration of the API process.
@@ -399,7 +428,7 @@ fn view(record: &DraftRecord, held: bool) -> DraftView {
     }
 }
 
-fn send_error(e: SendError) -> ServiceError {
+pub(crate) fn send_error(e: SendError) -> ServiceError {
     match e {
         SendError::Conflict => ServiceError::DraftConflict,
         SendError::DraftBusy => ServiceError::DraftBusy,
@@ -518,13 +547,13 @@ impl Service {
         self
     }
 
-    fn drafts_config(&self) -> Result<Arc<DraftsConfig>, ServiceError> {
+    pub(crate) fn drafts_config(&self) -> Result<Arc<DraftsConfig>, ServiceError> {
         self.drafts.clone().ok_or(ServiceError::Unavailable)
     }
 
     /// Step 3 for drafts and sends: a live grant with one of `scopes`; a read-only grantee gets `scope_required`,
     /// anyone else `hidden` (the answer of an unknown resource).
-    async fn require_scopes(
+    pub(crate) async fn require_scopes(
         auth: &mut Authorized,
         account: MailboxAccountId,
         scopes: &[&str],
@@ -541,7 +570,7 @@ impl Service {
     }
 
     /// The account of a draft visible in the organization (RLS), if any.
-    async fn draft_account(
+    pub(crate) async fn draft_account(
         auth: &mut Authorized,
         draft: DraftId,
     ) -> Result<Option<MailboxAccountId>, ServiceError> {
@@ -590,7 +619,7 @@ impl Service {
     }
 
     /// Composes `content` for `account` (its `From`, a fresh `Message-ID`), with the transaction still open.
-    async fn compose_for(
+    pub(crate) async fn compose_for(
         &self,
         auth: &mut Authorized,
         account: MailboxAccountId,
@@ -700,12 +729,24 @@ impl Service {
         draft: DraftId,
         revision: i64,
         send_at: Option<i64>,
+        approval: Option<domain::id::Uuid>,
     ) -> Result<Operation, ServiceError> {
         validate_key(key)?;
         if revision < 1 {
             return Err(ServiceError::BadRequest(
                 "draft_revision must be at least 1",
             ));
+        }
+        // I-08 (P14.03): an agent sends only with a human-approved approval; a human sends without one.
+        let agent = crate::agents::current_agent();
+        match (&agent, approval) {
+            (None, Some(_)) => {
+                return Err(ServiceError::BadRequest(
+                    "approval_id is only for agent sends",
+                ));
+            }
+            (Some(_), None) => return Err(ServiceError::ScopeRequired),
+            _ => {}
         }
         let config = self.drafts_config()?;
         // What an invisible draft answers: like the engine for a draft it does not hold.
@@ -724,10 +765,31 @@ impl Service {
         self.charge(&auth, Some(account))?;
         let organization = auth.context.organization;
         let membership = auth.context.membership;
-        drop(auth);
+        let mut operation = OperationId::from_uuid(new_id()?);
+        let mut claimed = None;
+        if let (Some(agent), Some(approval)) = (&agent, approval) {
+            let fresh = operation;
+            operation = Self::redeem_approval(
+                &mut auth.tx,
+                agent.grant,
+                approval,
+                account,
+                draft,
+                revision,
+                key,
+                operation,
+            )
+            .await?;
+            auth.tx.commit().await?;
+            if operation == fresh {
+                claimed = Some(approval);
+            }
+        } else {
+            drop(auth);
+        }
         let send_at = send_at.map(Timestamp);
         let request = SendRequest {
-            operation: OperationId::from_uuid(new_id()?),
+            operation,
             draft,
             draft_revision: revision,
             idempotency_key: key.to_owned(),
@@ -735,11 +797,20 @@ impl Service {
             requested_by: membership,
         };
         let reference = AccountRef::new(organization, account);
-        let record = config
+        let sent = config
             .port
             .send(&reference, &request, send_at, Timestamp(now_ms()))
-            .await
-            .map_err(send_error)?;
+            .await;
+        let record = match sent {
+            Ok(record) => record,
+            Err(e) => {
+                if let Some(approval) = claimed {
+                    self.release_approval(organization, approval, operation)
+                        .await?;
+                }
+                return Err(send_error(e));
+            }
+        };
         self.read_operation(organization, record.operation).await
     }
 

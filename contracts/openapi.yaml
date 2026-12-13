@@ -716,9 +716,10 @@ paths:
         replays the first operation; another payload, or a draft revision that moved, is 409 conflict; a draft
         that already has a live or possibly delivered send is 409 conflict. A scheduled send of a draft the
         backend does not hold yet is 409 waiting_for_sync (nothing recorded; create the draft, then retry). MVP
-        is draft-only for agents (I-08): an agent send needs the high-risk mail:send scope, a policy and a
-        per-action approval; this endpoint serves human callers. Needs a send grant (send_as, send_on_behalf or
-        manage); a read or draft grantee is 403.
+        is draft-only for agents (I-08): an agent send needs the high-risk mail:send scope and an `approval_id`
+        that a human approved in the approval queue (P14.03), bound to this account, draft and revision, unexpired
+        and unused (else 403 without one, 409 otherwise); it is used once. Needs a send grant (send_as,
+        send_on_behalf or manage); a read or draft grantee is 403.
       tags: [drafts]
       x-scope: mail:send
       parameters:
@@ -1758,6 +1759,176 @@ paths:
           $ref: '#/components/responses/RateLimited'
         default:
           $ref: '#/components/responses/Error'
+  /v1/approvals:
+    get:
+      operationId: listApprovals
+      summary: The approval queue (UX-16).
+      description: >-
+        P14.03. A signed-in member sees the approvals of the accounts they can send from (a send grant), pending
+        first and then the newest decided ones (at most 200); an expired pending approval is shown as expired. An
+        agent sees only the approvals it requested itself. Never content: the exact preview is getApproval.
+      tags: [approvals]
+      x-scope: approvals:read
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+      responses:
+        '200':
+          description: The approvals.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApprovalList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+    post:
+      operationId: requestApproval
+      summary: An agent asks a human to approve sending one exact draft.
+      description: >-
+        P14.03 (blueprint §12.2, ADR-0011, I-08). Agents only: the grant must list the high-risk mail:send scope and
+        its member must hold a send grant on the draft's account. The content is saved as the draft's next revision
+        (from `draft_revision`; a stale revision is conflict) and the approval is bound to the SHA-256 of the exact
+        payload (action, account, draft, that revision, recipients, subject, body), the recipient set, the action and
+        an expiry (`expires_in_s`, default 86400, 60-604800). Any later edit invalidates it. Nothing is sent until a
+        human approves it in the queue and the agent then calls sendDraft with the approval. A first-party caller
+        is 403 (a human sends directly). A repeated Idempotency-Key requests nothing and is conflict.
+      tags: [approvals]
+      x-scope: mail:send
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApprovalCreate'
+      responses:
+        '200':
+          description: The pending approval.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Approval'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/approvals/{approval_id}:
+    get:
+      operationId: getApproval
+      summary: The exact preview of one approval.
+      description: >-
+        P14.03. First-party only. The approval and the exact content it is bound to, read from the provider draft
+        at request time and checked against the bound payload hash (transient, never stored, I-06). A draft that was
+        edited or changed at the provider no longer matches: conflict (the approval cannot be approved). Needs a
+        send grant on the account (a read grantee is 403); another tenant's, an ungranted or unknown approval is
+        not_found.
+      tags: [approvals]
+      x-scope: approvals:decide
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/ApprovalIdPath'
+      responses:
+        '200':
+          description: The approval and its exact content.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApprovalPreview'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/approvals/{approval_id}/decide:
+    post:
+      operationId: decideApproval
+      summary: Approve or deny one pending approval (human decision).
+      description: >-
+        P14.03. First-party only (approvals:decide is never grantable). Needs a send grant on the account. Only a
+        pending, unexpired approval can be decided (expired, decided or used is conflict). `payload_hash` must be
+        the hash of the preview the human saw and the draft must still be at the bound revision, else conflict.
+        Audited with the decider; never content.
+      tags: [approvals]
+      x-scope: approvals:decide
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/ApprovalIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApprovalDecision'
+      responses:
+        '200':
+          description: The decided approval.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Approval'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
   /v1/models:
     get:
       operationId: listModels
@@ -2320,6 +2491,14 @@ components:
       in: path
       required: true
       description: Agent grant ID (UUID) from listAgentGrants.
+      schema:
+        type: string
+        maxLength: 64
+    ApprovalIdPath:
+      name: approval_id
+      in: path
+      required: true
+      description: Approval ID (UUID) from listApprovals.
       schema:
         type: string
         maxLength: 64
@@ -3600,6 +3779,112 @@ components:
         token:
           type: string
           description: The bearer token (shown once; only its hash is stored).
+    ApprovalAction:
+      type: string
+      description: The action an approval allows once (MVP agent requests ask for send only).
+      enum: [send, new_recipients, delete, move, archive]
+    ApprovalStatus:
+      type: string
+      description: >-
+        pending until a human decides; expired once the expiry passed undecided; used when an approved approval
+        has been redeemed by its send.
+      enum: [pending, approved, denied, expired, used]
+    Approval:
+      type: object
+      description: One approval (P14.03). Hashes and IDs only; never content (I-06).
+      required: [approval_id, action, account_id, requester_name, payload_hash, status, expires_at, created_at, revision]
+      properties:
+        approval_id:
+          type: string
+          format: uuid
+        action:
+          $ref: '#/components/schemas/ApprovalAction'
+        account_id:
+          type: string
+          format: uuid
+        draft_id:
+          type: string
+          format: uuid
+        draft_revision:
+          type: integer
+          format: int64
+        requester_name:
+          type: string
+          description: The requesting agent's name as its member issued it.
+        payload_hash:
+          type: string
+          description: SHA-256 of the exact bound payload (lowercase hex).
+        status:
+          $ref: '#/components/schemas/ApprovalStatus'
+        expires_at:
+          type: string
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+        decided_at:
+          type: string
+          format: date-time
+        operation_id:
+          type: string
+          format: uuid
+          description: The send that used it.
+        revision:
+          type: integer
+          format: int64
+    ApprovalList:
+      type: object
+      required: [approvals]
+      properties:
+        approvals:
+          type: array
+          items:
+            $ref: '#/components/schemas/Approval'
+    ApprovalCreate:
+      type: object
+      required: [draft_id, draft_revision, content]
+      properties:
+        draft_id:
+          type: string
+          format: uuid
+        draft_revision:
+          type: integer
+          format: int64
+          minimum: 1
+          description: The draft revision the content replaces.
+        content:
+          $ref: '#/components/schemas/DraftContent'
+        expires_in_s:
+          type: integer
+          format: int64
+          minimum: 60
+          maximum: 604800
+          description: Seconds until the request expires undecided (default 86400).
+    ApprovalPreview:
+      type: object
+      description: The exact content of one approval, read transiently from the provider draft (never stored).
+      required: [approval, from, content]
+      properties:
+        approval:
+          $ref: '#/components/schemas/Approval'
+        from:
+          type: string
+          description: The account's own address.
+        content:
+          $ref: '#/components/schemas/DraftContent'
+    ApprovalVerdict:
+      type: string
+      enum: [approve, deny]
+    ApprovalDecision:
+      type: object
+      required: [decision, payload_hash]
+      properties:
+        decision:
+          $ref: '#/components/schemas/ApprovalVerdict'
+        payload_hash:
+          type: string
+          maxLength: 64
+          description: The payload_hash of the preview the human saw.
     SendState:
       type: string
       description: >-
@@ -3772,6 +4057,12 @@ components:
           type: string
           format: date-time
           description: Scheduled send time (RFC 3339); absent = send after the undo window.
+        approval_id:
+          type: string
+          format: uuid
+          description: >-
+            Agent sends only (P14.03): the approved approval bound to this draft and revision; used once. A
+            first-party send with it is bad_request.
     StreamGrant:
       type: object
       description: A short-lived stream grant. The token is opaque; it is a credential only for its own caller.

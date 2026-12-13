@@ -99,7 +99,11 @@ async fn call(app: &Router, req: wire::Request, bearer: Option<&str>) -> Reply {
     }
 }
 
-fn grant(audience: wire::AgentAudience, scopes: &[&str], accounts: &[&str]) -> wire::AgentGrantCreate {
+fn grant(
+    audience: wire::AgentAudience,
+    scopes: &[&str],
+    accounts: &[&str],
+) -> wire::AgentGrantCreate {
     wire::AgentGrantCreate {
         principal_id: "Inbox assistant — Gelen kutusu".to_owned(),
         audience,
@@ -187,12 +191,19 @@ async fn agent_grants_scope_hide_revoke_and_limit_agents() {
         .ok(wire::get_account_snapshot_decode);
     // Ungranted accounts are hidden: the owner's other account (not listed), another tenant's and an unknown one.
     for account in [ACCT_A2, ACCT_B, ACCT_UNKNOWN] {
-        is(&call(&app, snapshot(account), Some(&agent)).await, NOT_FOUND);
+        is(
+            &call(&app, snapshot(account), Some(&agent)).await,
+            NOT_FOUND,
+        );
     }
     // ... while the owner's own client still reaches the unlisted account.
-    call(&app, wire::get_account_snapshot_request(ACCT_A2, None, None, None, Some(ORG_A)), Some(&token(U_OWNER_A)))
-        .await
-        .ok(wire::get_account_snapshot_decode);
+    call(
+        &app,
+        wire::get_account_snapshot_request(ACCT_A2, None, None, None, Some(ORG_A)),
+        Some(&token(U_OWNER_A)),
+    )
+    .await
+    .ok(wire::get_account_snapshot_decode);
     // Naming another organization (even one the owner is not in) is not_found.
     is(
         &call(
@@ -206,15 +217,14 @@ async fn agent_grants_scope_hide_revoke_and_limit_agents() {
     // An unlisted scope, a first-party operation and a high-risk operation (granted by name, still needs approval)
     // are 403.
     let forbidden = (403, "scope_required");
-    is(&call(&app, wire::get_me_request(None, None), Some(&agent)).await, forbidden);
     is(
-        &call(&app, wire::list_agent_grants_request(None, None), Some(&agent)).await,
+        &call(&app, wire::get_me_request(None, None), Some(&agent)).await,
         forbidden,
     );
     is(
         &call(
             &app,
-            wire::create_agent_grant_request("by-agent", None, None, &grant(rest, &["sync:read"], &[ACCT_A])),
+            wire::list_agent_grants_request(None, None),
             Some(&agent),
         )
         .await,
@@ -223,7 +233,26 @@ async fn agent_grants_scope_hide_revoke_and_limit_agents() {
     is(
         &call(
             &app,
-            wire::cancel_operation_request("01900000-0000-7000-8000-0000000e0e01", "k-send", None, None),
+            wire::create_agent_grant_request(
+                "by-agent",
+                None,
+                None,
+                &grant(rest, &["sync:read"], &[ACCT_A]),
+            ),
+            Some(&agent),
+        )
+        .await,
+        forbidden,
+    );
+    is(
+        &call(
+            &app,
+            wire::cancel_operation_request(
+                "01900000-0000-7000-8000-0000000e0e01",
+                "k-send",
+                None,
+                None,
+            ),
             Some(&agent),
         )
         .await,
@@ -240,9 +269,15 @@ async fn agent_grants_scope_hide_revoke_and_limit_agents() {
     )
     .await
     .ok(wire::create_agent_grant_decode);
-    is(&call(&app, snapshot(ACCT_A), Some(&mcp.token)).await, (401, "unauthorized"));
+    is(
+        &call(&app, snapshot(ACCT_A), Some(&mcp.token)).await,
+        (401, "unauthorized"),
+    );
     let forged = format!("twg_{ORG_A}.{}", "x".repeat(43));
-    is(&call(&app, snapshot(ACCT_A), Some(&forged)).await, (401, "unauthorized"));
+    is(
+        &call(&app, snapshot(ACCT_A), Some(&forged)).await,
+        (401, "unauthorized"),
+    );
 
     // Per-agent limit: 6 requests per window counted against this grant (refusals before the quota step — hidden
     // accounts, other organization, scope — count nothing); keep calling until 429, which carries Retry-After.
@@ -258,14 +293,21 @@ async fn agent_grants_scope_hide_revoke_and_limit_agents() {
     let limited = limited.expect("the agent hits its own limit");
     is(&limited, (429, "rate_limited"));
     assert!(
-        limited.retry_after.as_deref().is_some_and(|v| v.parse::<u64>().is_ok_and(|s| s >= 1)),
+        limited
+            .retry_after
+            .as_deref()
+            .is_some_and(|v| v.parse::<u64>().is_ok_and(|s| s >= 1)),
         "{:?}",
         limited.retry_after
     );
     // The member's own client is not limited by the agent's quota, nor is another agent grant.
-    call(&app, wire::get_account_snapshot_request(ACCT_A, None, None, None, Some(ORG_A)), Some(&token(U_OWNER_A)))
-        .await
-        .ok(wire::get_account_snapshot_decode);
+    call(
+        &app,
+        wire::get_account_snapshot_request(ACCT_A, None, None, None, Some(ORG_A)),
+        Some(&token(U_OWNER_A)),
+    )
+    .await
+    .ok(wire::get_account_snapshot_decode);
 
     // Issue refusals.
     let bad = (400, "bad_request");
@@ -285,34 +327,70 @@ async fn agent_grants_scope_hide_revoke_and_limit_agents() {
             ..grant(rest, &["sync:read"], &[ACCT_A])
         },
     ] {
-        is(&issue(&app, U_OWNER_A, ORG_A, "issue-bad", &body).await, bad);
+        is(
+            &issue(&app, U_OWNER_A, ORG_A, "issue-bad", &body).await,
+            bad,
+        );
     }
     // Accounts the member cannot read: another tenant's, unknown, and (for a member without a mailbox grant) one of
     // their own organization.
     for account in [ACCT_B, ACCT_UNKNOWN] {
         is(
-            &issue(&app, U_OWNER_A, ORG_A, "issue-x", &grant(rest, &["sync:read"], &[account])).await,
+            &issue(
+                &app,
+                U_OWNER_A,
+                ORG_A,
+                "issue-x",
+                &grant(rest, &["sync:read"], &[account]),
+            )
+            .await,
             NOT_FOUND,
         );
     }
     is(
-        &issue(&app, U_NOGRANT_A, ORG_A, "issue-ng", &grant(rest, &["sync:read"], &[ACCT_A])).await,
+        &issue(
+            &app,
+            U_NOGRANT_A,
+            ORG_A,
+            "issue-ng",
+            &grant(rest, &["sync:read"], &[ACCT_A]),
+        )
+        .await,
         NOT_FOUND,
     );
     is(
-        &issue(&app, U_OWNER_B, ORG_B, "issue-b", &grant(rest, &["sync:read"], &[ACCT_A])).await,
+        &issue(
+            &app,
+            U_OWNER_B,
+            ORG_B,
+            "issue-b",
+            &grant(rest, &["sync:read"], &[ACCT_A]),
+        )
+        .await,
         NOT_FOUND,
     );
     // A repeated Idempotency-Key issues nothing.
     is(
-        &issue(&app, U_OWNER_A, ORG_A, "issue-1", &grant(rest, &["sync:read"], &[ACCT_A])).await,
+        &issue(
+            &app,
+            U_OWNER_A,
+            ORG_A,
+            "issue-1",
+            &grant(rest, &["sync:read"], &[ACCT_A]),
+        )
+        .await,
         (409, "conflict"),
     );
     // Without a token: 401.
     is(
         &call(
             &app,
-            wire::create_agent_grant_request("k", None, Some(ORG_A), &grant(rest, &["sync:read"], &[ACCT_A])),
+            wire::create_agent_grant_request(
+                "k",
+                None,
+                Some(ORG_A),
+                &grant(rest, &["sync:read"], &[ACCT_A]),
+            ),
             None,
         )
         .await,
@@ -320,17 +398,33 @@ async fn agent_grants_scope_hide_revoke_and_limit_agents() {
     );
 
     // Listing: the owner sees their two grants newest first; another member and another tenant see none of them.
-    let list = call(&app, wire::list_agent_grants_request(None, Some(ORG_A)), Some(&token(U_OWNER_A)))
-        .await
-        .ok(wire::list_agent_grants_decode);
+    let list = call(
+        &app,
+        wire::list_agent_grants_request(None, Some(ORG_A)),
+        Some(&token(U_OWNER_A)),
+    )
+    .await
+    .ok(wire::list_agent_grants_decode);
     let ids: Vec<&str> = list.grants.iter().map(|g| g.grant_id.as_str()).collect();
-    assert_eq!(ids, vec![mcp.grant.grant_id.as_str(), issued.grant.grant_id.as_str()]);
-    let raw = call(&app, wire::list_agent_grants_request(None, Some(ORG_A)), Some(&token(U_OWNER_A))).await;
+    assert_eq!(
+        ids,
+        vec![mcp.grant.grant_id.as_str(), issued.grant.grant_id.as_str()]
+    );
+    let raw = call(
+        &app,
+        wire::list_agent_grants_request(None, Some(ORG_A)),
+        Some(&token(U_OWNER_A)),
+    )
+    .await;
     assert!(!String::from_utf8_lossy(&raw.body).contains("twg_"));
     for (user, org) in [(U_READER_A, ORG_A), (U_OWNER_B, ORG_B)] {
-        let l = call(&app, wire::list_agent_grants_request(None, Some(org)), Some(&token(user)))
-            .await
-            .ok(wire::list_agent_grants_decode);
+        let l = call(
+            &app,
+            wire::list_agent_grants_request(None, Some(org)),
+            Some(&token(user)),
+        )
+        .await
+        .ok(wire::list_agent_grants_decode);
         assert!(l.grants.is_empty(), "{user}");
     }
 
@@ -338,7 +432,12 @@ async fn agent_grants_scope_hide_revoke_and_limit_agents() {
     let gid = issued.grant.grant_id.as_str();
     for (user, org) in [(U_READER_A, ORG_A), (U_OWNER_B, ORG_B)] {
         is(
-            &call(&app, wire::revoke_agent_grant_request(gid, "rv", None, Some(org)), Some(&token(user))).await,
+            &call(
+                &app,
+                wire::revoke_agent_grant_request(gid, "rv", None, Some(org)),
+                Some(&token(user)),
+            )
+            .await,
             NOT_FOUND,
         );
     }
@@ -362,7 +461,10 @@ async fn agent_grants_scope_hide_revoke_and_limit_agents() {
     .await
     .ok(wire::revoke_agent_grant_decode);
     assert!(revoked.revoked_at.is_some());
-    is(&call(&app, snapshot(ACCT_A), Some(&fresh.token)).await, (401, "unauthorized"));
+    is(
+        &call(&app, snapshot(ACCT_A), Some(&fresh.token)).await,
+        (401, "unauthorized"),
+    );
     is(
         &call(
             &app,
@@ -399,7 +501,10 @@ async fn agent_grants_scope_hide_revoke_and_limit_agents() {
         "UPDATE memberships SET status = 'removed' WHERE organization_id = '{ORG_A}' AND user_id = '{U_TEAM_A}'"
     ))
     .await;
-    is(&call(&app, snapshot(ACCT_A), Some(&team.token)).await, (401, "unauthorized"));
+    is(
+        &call(&app, snapshot(ACCT_A), Some(&team.token)).await,
+        (401, "unauthorized"),
+    );
     let later = issue(
         &app,
         U_OWNER_A,
@@ -414,7 +519,10 @@ async fn agent_grants_scope_hide_revoke_and_limit_agents() {
         later.grant.grant_id
     ))
     .await;
-    is(&call(&app, snapshot(ACCT_A), Some(&later.token)).await, (401, "unauthorized"));
+    is(
+        &call(&app, snapshot(ACCT_A), Some(&later.token)).await,
+        (401, "unauthorized"),
+    );
 
     // A member whose mailbox grant is gone loses the agent's access too (an agent is never more than its member).
     let reader = issue(
@@ -431,7 +539,10 @@ async fn agent_grants_scope_hide_revoke_and_limit_agents() {
         .ok(wire::get_account_snapshot_decode);
     f.exec("UPDATE mailbox_grants SET revoked_at = now() WHERE id = '01900000-0000-7000-8000-00000006a003'")
         .await;
-    is(&call(&app, snapshot(ACCT_A), Some(&reader.token)).await, NOT_FOUND);
+    is(
+        &call(&app, snapshot(ACCT_A), Some(&reader.token)).await,
+        NOT_FOUND,
+    );
 
     // Audit: every issue and the revoke are recorded with the member as actor.
     assert_eq!(
@@ -440,7 +551,8 @@ async fn agent_grants_scope_hide_revoke_and_limit_agents() {
         6
     );
     assert_eq!(
-        f.count("SELECT count(*) FROM audit_events WHERE action = 'agent_grant.revoke'").await,
+        f.count("SELECT count(*) FROM audit_events WHERE action = 'agent_grant.revoke'")
+            .await,
         1
     );
 }

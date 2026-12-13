@@ -186,6 +186,7 @@ async fn mail_works(service: &Service, round: u8) {
             draft,
             view.revision,
             None,
+            None,
         )
         .await
         .expect("send with AI off");
