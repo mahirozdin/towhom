@@ -232,3 +232,14 @@ Full text of closed tasks in open phases, moved from TODO.md to keep it within i
 - [x] **P15.03 — Subscriptions and billing webhooks.** §2.2 state machine from verified, deduplicated events + reconciliation; fake vendor. Kritik yol.
 - [x] **P15.06 — Limits, trial, plan UI (E14, E18).** §2.2 over-limit grace without data loss, 7-day AI trial, top-ups, plan/credit UI; tests on fakes. Kritik yol.
 - [x] **P15.07 — Self-host entitlements and abuse controls.** All-unlocked local provider never calls official billing; §14.1 free-tier abuse controls. Kritik yol.
+
+### P12
+
+- [x] **P12.02 — Compose safety and Undo Send.** Sanitized paste, CID images, size limits, Reply-All preview, external-domain + BCC guards, 5–30 s undo delay; typing ≤30 ms.
+- [x] **P12.03 — Palette, shortcuts, gestures (UX-06).** Command palette, remappable Cmd/Ctrl shortcuts with collision check, gestures with non-gesture alternatives.
+- [x] **P12.04 — Snooze, scheduled, follow-up (UX-09).** Virtual `snoozed_until` + push, capability-aware scheduled view with cancel, follow-up states, working hours.
+- [x] **P12.05 — Settings (UX-12), slice 1 ([ADR-0020](docs/adr/0020-settings-ux12-delivered-in-slices.md)).** Every UX-12 section incl. server address, notification preview opt-in, AI/BYOK, agent access, export/delete. Delivered (ADR-0020 slice 1): server address + switch, mailboxes + Disconnect, offline scope, notification preview opt-in UI behind its source, AI consent + managed/BYOK model choice, privacy, plan. Remaining slices: preview consent endpoint + source P10.13, BYOK keys + export/delete P12.11, agent access P14.06, mounting in the app P12.13.
+- [x] **P12.06 — Onboarding (§3.2), without Other autodiscovery ([ADR-0021](docs/adr/0021-onboarding-other-preset-and-journeys-deferred.md)).** Steps 1–6; guided Gmail app password, Microsoft sign-in, Other IMAP/JMAP with autodiscovery, plain-language credential note; e2e. Delivered and remaining: ADR-0021 (Other autodiscovery P12.12; browser/Electron journeys done in P12.09, devices MV-03).
+- [x] **P12.07 — Device security ([ADR-0022](docs/adr/0022-public-computer-store-open-with-app-shell-store.md)).** Session/device list + revoke, optional app lock, "public computer" mode with no persistent cache; tests. Delivered and remaining: ADR-0022 (app-shell store open P12.13).
+- [x] **P12.08 — Accessibility and Turkish.** ARIA, focus order, RTL, high contrast, reduced motion/transparency, type scaling; axe in Playwright; complete TR strings (E12 UI).
+- [x] **P12.09 — Six-surface journeys (E01), machine surfaces ([ADR-0023](docs/adr/0023-e01-journeys-machine-surfaces-android-mobile-smoke-later.md)).** Three engines + Electron in `verify:smoke`, Android via optional `verify:smoke mobile`, rest MV-03; publish capability matrix. Delivered and remaining: ADR-0023 (Android P12.14, mail session P8.33, devices MV-03).

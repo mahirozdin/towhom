@@ -25,7 +25,7 @@
 | P9 | IN_PROGRESS | Smart mail: decision engine | P9.08 (⏸M15), P9.10 (⏸M12,M15), P9.15 |
 | P10 | IN_PROGRESS | Smart mail: boxes, push | P10.07, P10.09 (⏸M15), P10.11–P10.17 (P10.09, P10.12–P10.14 bilinen sorun) |
 | P11 | IN_PROGRESS | Product UX: inbox, reader, search | P11.15–P11.18 |
-| P12 | NOT_STARTED | Product UX: compose, settings | P12.01 |
+| P12 | IN_PROGRESS | Product UX: compose, settings | P12.01, P12.10–P12.17 |
 | P13 | IN_PROGRESS | AI | P13.10 (⏸M13), P13.11–P13.13 |
 | P14 | NOT_STARTED | Agents | P14.01 |
 | P15 | IN_PROGRESS | Commerce | P15.04 (⏸M10), P15.05 (⏸M07), P15.08 |
@@ -555,26 +555,29 @@ P12 completes compose and settings.
 ## P12 — Product UX: compose, settings, onboarding
 
 - **ID:** P12
-- **Durum:** NOT_STARTED
+- **Durum:** IN_PROGRESS
 - **Bağımlılık:** P11, P10
 - **Amaç:** Writing, settings, accessibility and onboarding complete the six-surface journeys.
 - **Blueprint:** P4 Product UX · docs: [ux](docs/product/ux.md), [ADR-0004](docs/adr/0004-composer-library.md)
 
 ### Alt işler
 - [ ] **P12.01 — Composer (UX-04).** ADR-0004 editor: To/CC/BCC, reply/all/forward, rich + plain, signature + alias, attachments, provider draft autosave, offline pending send.
-- [x] **P12.02 — Compose safety and Undo Send.** Sanitized paste, CID images, size limits, Reply-All preview, external-domain + BCC guards, 5–30 s undo delay; typing ≤30 ms.
-- [x] **P12.03 — Palette, shortcuts, gestures (UX-06).** Command palette, remappable Cmd/Ctrl shortcuts with collision check, gestures with non-gesture alternatives.
-- [x] **P12.04 — Snooze, scheduled, follow-up (UX-09).** Virtual `snoozed_until` + push, capability-aware scheduled view with cancel, follow-up states, working hours.
-- [x] **P12.05 — Settings (UX-12), slice 1 ([ADR-0020](docs/adr/0020-settings-ux12-delivered-in-slices.md)).** Every UX-12 section incl. server address, notification preview opt-in, AI/BYOK, agent access, export/delete. Delivered (ADR-0020 slice 1): server address + switch, mailboxes + Disconnect, offline scope, notification preview opt-in UI behind its source, AI consent + managed/BYOK model choice, privacy, plan. Remaining slices: preview consent endpoint + source P10.13, BYOK keys + export/delete P12.11, agent access P14.06, mounting in the app P12.13.
-- [x] **P12.06 — Onboarding (§3.2), without Other autodiscovery ([ADR-0021](docs/adr/0021-onboarding-other-preset-and-journeys-deferred.md)).** Steps 1–6; guided Gmail app password, Microsoft sign-in, Other IMAP/JMAP with autodiscovery, plain-language credential note; e2e. Delivered and remaining: ADR-0021 (Other autodiscovery P12.12; browser/Electron journeys done in P12.09, devices MV-03).
-- [x] **P12.07 — Device security ([ADR-0022](docs/adr/0022-public-computer-store-open-with-app-shell-store.md)).** Session/device list + revoke, optional app lock, "public computer" mode with no persistent cache; tests. Delivered and remaining: ADR-0022 (app-shell store open P12.13).
-- [x] **P12.08 — Accessibility and Turkish.** ARIA, focus order, RTL, high contrast, reduced motion/transparency, type scaling; axe in Playwright; complete TR strings (E12 UI).
-- [x] **P12.09 — Six-surface journeys (E01), machine surfaces ([ADR-0023](docs/adr/0023-e01-journeys-machine-surfaces-android-mobile-smoke-later.md)).** Three engines + Electron in `verify:smoke`, Android via optional `verify:smoke mobile`, rest MV-03; publish capability matrix. Delivered and remaining: ADR-0023 (Android P12.14, mail session P8.33, devices MV-03).
+- [x] **P12.02 — Compose safety and Undo Send.**
+- [x] **P12.03 — Palette, shortcuts, gestures (UX-06).**
+- [x] **P12.04 — Snooze, scheduled, follow-up (UX-09).**
+- [x] **P12.05 — Settings (UX-12), slice 1 ([ADR-0020](docs/adr/0020-settings-ux12-delivered-in-slices.md)).**
+- [x] **P12.06 — Onboarding (§3.2), without Other autodiscovery ([ADR-0021](docs/adr/0021-onboarding-other-preset-and-journeys-deferred.md)).**
+- [x] **P12.07 — Device security ([ADR-0022](docs/adr/0022-public-computer-store-open-with-app-shell-store.md)).**
+- [x] **P12.08 — Accessibility and Turkish.**
+- [x] **P12.09 — Six-surface journeys (E01), machine surfaces ([ADR-0023](docs/adr/0023-e01-journeys-machine-surfaces-android-mobile-smoke-later.md)).**
 - [ ] **P12.10 — Schedule send in the composer, reminders in the app shell, reminder push.** P12.04 built `/v1/reminders`, working hours, `GET /v1/sends/scheduled`, the due pass and the client panel (`features/reminders`, `reminders` prop of the workspace), but the composer has no send-time choice, the app shell does not mount the `reminders` prop, and the account worker calls `reminders::fire_due` with no push gateway. Add a send-time picker to the composer (P12.01) that calls `sendDraft` with `send_at` (default suggestions from working hours) and shows `waiting_for_sync`; mount `createRemindersSource` with `pushAvailable` from capabilities; pass the production `PushGateways` to the worker's due pass once P10.13 lands; tests for each. Kaynak: P12.04. Bağımlılık: P12.01, P10.13.
 - [ ] **P12.11 — Settings: BYOK keys and account export/delete.** P12.05 built Settings over the existing endpoints; BYOK has only the service layer (`Service::put_byok_key` / `list_byok_keys` / `revoke_byok_key`, P13.04) and account export / deletion have no endpoint. Add the BYOK REST façade and the export / deletion endpoints to `contracts/openapi.yaml` (generated clients, scope + cross-tenant negative tests, step-up for deletion) and their Settings sections (key added with consent, never shown again; export download; deletion confirmed, with the retention rule of ADR-0015). Agent access in Settings follows P14.06. Kaynak: P12.05. Kritik yol.
 - [ ] **P12.13 — Mount Settings in the app shell (ADR-0020).** The signed-in shell opens Settings (`features/settings/Settings.tsx`) with the production sources: `checkServer` / `onSwitchServer` from the session, `createAccountDisconnector`, `createAiSource`, `createPlanSource`, the local store opened via `openSessionStore(…, { publicComputer })` (ADR-0022; test: public computer → `persistent: false`), `onChanged`; the notification source once P10.13 supplies it; a component test that the signed-in app reaches every delivered section; Settings added to the axe audit of `tests/accessibility.test.tsx` (P12.08). Kaynak: P12.05, ADR-0020, P12.07, ADR-0022. Bağımlılık: P12.06.
 - [ ] **P12.12 — Other preset: autodiscovery + manual settings.** Backend endpoint running `provider_presets::discover` (real SRV/MX lookup, guarded JMAP probe), manual host/port/security in the connect contract and stored per account for the connection manager; client "Other" step shows the result (confirmations) instead of the P12.06 "not available yet" note. Kaynak: P12.06, ADR-0021. Kritik yol.
 - [ ] **P12.14 — Android journey in `verify:smoke mobile` (ADR-0023).** Optional mode: debug-only WebView-debuggable Capacitor build, backend over `adb reverse`, the P12.09 journeys in the app's WebView; FAIL with the reason when no device; never a merge gate. Kaynak: P12.09.
+- [ ] **P12.15 — Reset the swipe flag on pointer down.** A recognised swipe leaves `swiped.current` true because touch devices fire no click after a 64 px drag, so the next tap in the list pane is swallowed (`apps/client/src/features/commands/useWorkspaceCommands.tsx:144`); reset it in `onPointerDown`, with a regression test (swipe, then tap another row). Kaynak: P12 faz review.
+- [ ] **P12.16 — Guard delayed sign-out against a newer session.** A slow revoke's `.finally(() => ending?.tokens.signOut())` runs the old `onSignedOut` closure that nulls `session.current` and the signed-in state, dropping a session started after sign-out (`apps/client/src/app/App.tsx:236`, closure at 133-136); make the closure act only while its own session is current, with a test (slow revoke, sign in again). Kaynak: P12 faz review.
+- [ ] **P12.17 — Narrow the P12.06 step text to its delivered scope.** The P12.06 step list in `TODO.md:569` still names "Other IMAP/JMAP with autodiscovery" while the box is `[x]`; reword it to the delivered steps and point the Other part at P12.12 and ADR-0021. Kaynak: P12 faz review.
 
 ### Kabul kriterleri
 - Blueprint P4 exit gate: six-surface journeys (machine part green, devices in MV-03) and capability matrix.
