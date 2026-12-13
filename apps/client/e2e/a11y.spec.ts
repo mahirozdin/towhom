@@ -1,0 +1,151 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// P12.08 — accessibility and Turkish in a real browser (docs/product/ux.md: screen readers (ARIA), focus order, full
+// keyboard operability, RTL, high contrast, reduced motion/transparency, type scaling; I-14 English + Turkish).
+// Expected:
+//   * axe-core (WCAG 2.0/2.1/2.2 A + AA rules) finds no serious or critical violation on the start page and on every
+//     mail screen harness, in English and Turkish, light and dark, more contrast, right to left and at 200 % text;
+//   * <html lang> names the UI language the browser asked for (tr-TR → "tr", anything unsupported → "en") and dir is
+//     ltr for both shipped languages;
+//   * Tab walks the three panes in reading order (sidebar → list → reader), in RTL too, and every stop shows a focus
+//     ring;
+//   * the OS settings apply with no app setting: prefers-reduced-motion → 0 ms motion, prefers-contrast: more → the
+//     more-contrast palette (text 7:1), prefers-reduced-transparency → opaque surfaces;
+//   * at text scale 2 the type is twice as large and the three-pane layout does not scroll sideways.
+import AxeBuilder from '@axe-core/playwright';
+import { expect, test, type Page } from '@playwright/test';
+import { palettes } from '../src/design/tokens';
+
+const WCAG = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
+
+async function serious(page: Page): Promise<string[]> {
+  const r = await new AxeBuilder({ page }).withTags(WCAG).analyze();
+  return r.violations
+    .filter((v) => v.impact === 'serious' || v.impact === 'critical')
+    .map((v) => `${v.id} (${v.impact}): ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`);
+}
+
+async function harness(page: Page, name: string, query = ''): Promise<string[]> {
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.goto(`/e2e/harness/${name}.html${query}`);
+  await expect(page.locator('#app-root')).toHaveAttribute('data-seeded', 'true', { timeout: 20_000 });
+  return errors;
+}
+
+const SCREENS: [string, string, number][] = [
+  ['workspace', '', 1280],
+  ['workspace', '?locale=tr&theme=dark', 1280],
+  ['workspace', '?contrast=more', 1280],
+  ['workspace', '?theme=dark&contrast=more&locale=tr', 800],
+  ['workspace', '?dir=rtl', 1280],
+  ['workspace', '?textScale=2', 1280],
+  ['workspace', '?locale=tr', 390],
+  ['reader', '', 1280],
+  ['reader', '?locale=tr', 1280],
+  ['inbox', '', 1280],
+  ['boxes', '', 1280],
+  ['screener', '', 1280],
+];
+
+for (const [name, query, width] of SCREENS) {
+  test(`axe: ${name}${query} at ${width}px has no serious violation`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 });
+    const errors = await harness(page, name, query);
+    await expect(page.locator('#app-root button').first()).toBeVisible();
+    expect(await serious(page)).toEqual([]);
+    expect(errors).toEqual([]);
+  });
+}
+
+for (const [browserLocale, lang] of [['tr-TR', 'tr'], ['en-GB', 'en'], ['de-DE', 'en']] as const) {
+  test(`start page in ${browserLocale}: <html lang="${lang}" dir="ltr">, no serious violation`, async ({ browser }) => {
+    const context = await browser.newContext({ locale: browserLocale });
+    const page = await context.newPage();
+    await page.goto('/');
+    await expect(page.locator('#app-root')).toHaveAttribute('data-backend', /^(ok|down)$/, { timeout: 15_000 });
+    await expect(page.locator('html')).toHaveAttribute('lang', lang);
+    await expect(page.locator('html')).toHaveAttribute('dir', 'ltr');
+    expect(await serious(page)).toEqual([]);
+    await context.close();
+  });
+}
+
+/** The pane of each Tab stop, from the document start, until focus leaves the workspace or `max` stops. */
+async function tabPanes(page: Page, max = 80): Promise<string[]> {
+  const panes: string[] = [];
+  for (let i = 0; i < max; i++) {
+    await page.keyboard.press('Tab');
+    const stop = await page.evaluate(() => {
+      const el = document.activeElement as HTMLElement | null;
+      if (!el || el === document.body) return null;
+      const pane = el.closest('.workspace-sidebar') ? 'sidebar' : el.closest('.mail-list') ? 'list' : el.closest('.mail-detail') ? 'reader' : 'other';
+      const s = getComputedStyle(el);
+      const ring = s.outlineStyle !== 'none' && parseFloat(s.outlineWidth) >= 2;
+      return { pane, ring };
+    });
+    if (!stop) break;
+    if (!stop.ring) throw new Error(`Tab stop ${i} in ${stop.pane} shows no focus ring`);
+    panes.push(stop.pane);
+  }
+  return panes;
+}
+
+const order = (panes: string[]) => panes.filter((p, i) => p !== panes[i - 1]);
+
+for (const query of ['', '?dir=rtl']) {
+  test(`keyboard: Tab walks sidebar → list → reader with a visible ring${query}`, async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await harness(page, 'workspace', query);
+    await page.locator('.inbox-row[data-message-id="a1"]').click();
+    await expect(page.locator('.mail-detail #reader-subject')).toBeVisible();
+    // start the sequential focus navigation at the workspace itself (its padding, before every pane)
+    await page.locator('.workspace').click({ position: { x: 2, y: 2 } });
+    const panes = await tabPanes(page);
+    expect(order(panes.filter((p) => p !== 'other'))).toEqual(['sidebar', 'list', 'reader']);
+  });
+}
+
+test('OS preferences apply without an app setting: reduced motion, more contrast, reduced transparency', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce', contrast: 'more' });
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await harness(page, 'workspace', '?motion=system&contrast=system&transparency=system');
+  const vars = await page.evaluate(() => {
+    const s = getComputedStyle(document.documentElement);
+    return { motion: s.getPropertyValue('--motion-base').trim(), text: s.getPropertyValue('--color-text').trim() };
+  });
+  expect(vars).toEqual({ motion: '0ms', text: palettes.light.more.text });
+  expect(await serious(page)).toEqual([]);
+
+  await page.emulateMedia({ reducedMotion: 'no-preference', contrast: 'no-preference' });
+  const standard = await page.evaluate(() => {
+    const s = getComputedStyle(document.documentElement);
+    return { motion: s.getPropertyValue('--motion-base').trim(), text: s.getPropertyValue('--color-text').trim() };
+  });
+  expect(standard.motion).not.toBe('0ms');
+  expect(standard.text).toBe(palettes.light.standard.text);
+});
+
+test('reduced transparency from the OS makes surfaces opaque', async ({ page }) => {
+  // Playwright has no emulateMedia option for prefers-reduced-transparency; Chromium takes it as a CDP media feature.
+  await harness(page, 'workspace', '?transparency=system');
+  const alpha = () => page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--translucent-alpha').trim());
+  expect(await alpha()).not.toBe('1');
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-transparency', value: 'reduce' }] });
+  expect(await page.evaluate(() => matchMedia('(prefers-reduced-transparency: reduce)').matches)).toBe(true);
+  expect(await alpha()).toBe('1');
+});
+
+test('type scaling: text scale 2 doubles the type and three panes do not scroll sideways', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await harness(page, 'workspace');
+  const base = await page.evaluate(() => parseFloat(getComputedStyle(document.body).fontSize));
+  await harness(page, 'workspace', '?textScale=2');
+  await expect(page.locator('.workspace')).toHaveAttribute('data-layout', 'three');
+  const scaled = await page.evaluate(() => ({
+    font: parseFloat(getComputedStyle(document.body).fontSize),
+    overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+  }));
+  expect(scaled.font).toBeCloseTo(base * 2, 1);
+  expect(scaled.overflow).toBeLessThanOrEqual(0);
+});

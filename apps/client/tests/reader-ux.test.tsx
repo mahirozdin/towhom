@@ -206,7 +206,9 @@ describe('reader view', () => {
       .toEqual([['m1', 'false'], ['m2', 'true'], ['m3', 'false']]);
     expect(d.querySelector('.reader-thread')?.getAttribute('aria-label')).toBe('3 messages in this conversation');
     const c = d.querySelector('[data-action="expand"][data-message-id="m1"]');
-    expect(c?.getAttribute('aria-label')).toBe('Show the message from Ayşe');
+    // P12.08 (WCAG 2.5.3): the name is the visible text; the action is the description, not an aria-label over it.
+    expect(c?.hasAttribute('aria-label')).toBe(false);
+    expect(d.getElementById(c?.getAttribute('aria-describedby') ?? '')?.textContent).toBe('Show the message from Ayşe');
     expect(c?.querySelector('.reader-collapsed-snippet')?.textContent).toBe('Toplantı?');
     expect(d.querySelectorAll('iframe')).toHaveLength(1);
     // An expanded other message renders through renderExpanded.

@@ -16,9 +16,11 @@
 // P12.07: sign-out revokes this session at the backend (`DELETE /v1/sessions/current`, best effort) before the tokens
 // are dropped; the signed-in view lists the devices and offers the app lock; a "public computer" sign-in (chosen on
 // the sign-in screen, carried in the pending-login storage) uses a one-off device ID and offers no app lock.
+// P12.08: <html lang> and dir follow the resolved UI language.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { I18nProvider } from '../i18n/I18nProvider';
 import { type MessageKey, resolveLocale, translate } from '../i18n';
+import { applyDocumentLanguage } from '../i18n/document';
 import type { OnboardingProps } from '../features/onboarding/Onboarding';
 import type { DeviceSecurityProps } from '../features/security/DeviceSecurity';
 import {
@@ -158,6 +160,10 @@ export function App({ adapter, fetch: fetchFn }: AppProps = {}) {
   }, [surface, pending, addresses, pageOrigin, fetchFn]);
 
   const locale = useMemo(() => resolveLocale(globalThis.navigator?.languages ?? []), []);
+  // P12.08: <html lang/dir> follow the UI language (screen-reader pronunciation, mirrored layout for RTL scripts).
+  useEffect(() => {
+    if (globalThis.document) applyDocumentLanguage(globalThis.document.documentElement, locale);
+  }, [locale]);
   const api = useMemo(() => (signedIn
     ? createBackendClient(signedIn.server.endpoint, {
       token: () => signedIn.tokens.current(),

@@ -25,6 +25,18 @@ emits CSS custom properties where OS preferences apply until `applyAppearance()`
 `resolveAppearance()` gives the same values to code that cannot read CSS. The contrast rules and the stylesheet are
 locked by `apps/client/tests/design-tokens.test.ts` (with snapshots).
 
+**Accessibility and Turkish in code (P12.08):** `<html lang>` and `dir` follow the UI language (`src/i18n/document.ts`,
+set by `App`; RTL scripts mirror the logical-property layout). `apps/client/e2e/a11y.spec.ts` runs axe-core
+(WCAG 2.0–2.2 A/AA, no serious or critical violation allowed) on the start page and the workspace, reader, inbox,
+Smart Boxes and Screener harnesses in EN/TR, light/dark, more contrast, RTL, phone width and text scale 2; it also
+checks Tab order (sidebar → list → reader, RTL too) with a visible focus ring, OS reduced motion / more contrast /
+reduced transparency applied without an app setting, and no sideways scroll at text scale 2.
+`apps/client/tests/accessibility.test.tsx` runs axe in jsdom (structure rules; contrast stays in the browser) on
+sign-in, onboarding, the workspace with the command palette open and the composer (EN/TR), and fails on any Turkish
+text left equal to English outside a reviewed list of names and formats. Appearance follows the OS and browser
+(contrast, motion, transparency, text size); there is no in-app appearance setting. Settings is audited when it is
+mounted in the app (P12.13).
+
 <sub>Blueprint §3.1</sub>
 
 ## Onboarding flow

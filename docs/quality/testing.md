@@ -167,7 +167,8 @@ Downgrade/disconnect, two-device draft conflicts and load variants stay with TOD
 - The same end-to-end scenarios driven against the Electron build and the Capacitor builds on emulators and
   real devices.
 - Visual regression for light/dark/RTL/density.
-- Accessibility audits; keyboard-only journeys.
+- Accessibility audits; keyboard-only journeys. Today (P12.08): axe-core in Playwright (`apps/client/e2e/a11y.spec.ts`,
+  Chromium in `verify:smoke`) and in jsdom (`apps/client/tests/accessibility.test.tsx`); see [ux.md](../product/ux.md).
 - IME and large-paste composer tests.
 - Local DB migration.
 - Offline/online transitions.
