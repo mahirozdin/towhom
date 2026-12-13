@@ -6,11 +6,21 @@
 # check with `npm run contracts:check`.
 # Skeleton (P4.06): capabilities, health, the error shape, §13.2 headers and status map. P5.13: me, the sync
 # endpoints (account snapshot and changes), idempotent actions and operations. P8.04: connect and disconnect a
-# mailbox account (credential → vault, OAuth start; disconnect cascade behind step-up). Further endpoints of the map in
+# mailbox account (credential → vault, OAuth start; disconnect cascade behind step-up). P6.11: product sign-in
+# (authorize and the identity-provider callback as 302 browser navigations, the token endpoint). P8.13: mailbox
+# OAuth authorize and the mail provider's callback. P8.15: stream grants and the body and attachment streams
+# (attachments as an application/octet-stream download). P8.16: drafts (create, read, edit), send or schedule, cancel,
+# and the send state on operations. P8.23: the history backfill plan, progress and pause/resume/cancel. P13.01:
+# `POST /v1/context` (canonical context builder). P13.02: the AI model registry (`GET /v1/models`). P13.06: the
+# caller's AI processing consent (`GET`/`PUT /v1/ai/consent`) for the AI panel. P15.01: the organization's plan
+# entitlements (`GET /v1/entitlements`). P15.02: the organization's managed AI credits (`GET /v1/credits`). P12.04:
+# snoozes and follow-ups (`/v1/reminders`), working hours (`/v1/me/working-hours`) and the scheduled-send list.
+# Further endpoints of the map in
 # docs/api/rest.md are added here first, additively, by the task that builds them. `WS /v1/live` is not an
 # OpenAPI operation; its frames are specified in docs/architecture/sync.md#live-channel.
 # Generator subset (infra/scripts/openapi_gen.py): GET/POST/PUT/PATCH/DELETE operations with header, path and
-# query parameters by $ref, a required JSON request body by $ref and JSON responses by $ref; schemas of
+# query parameters by $ref, a required JSON request body by $ref, JSON responses by $ref and binary GET downloads
+# (application/octet-stream, string/binary); schemas of
 # object/string/integer/boolean/array/enum/$ref.
 openapi: 3.1.1
 info:
@@ -34,6 +44,18 @@ tags:
     description: Backend → client metadata sync (snapshot, change feed) and mailbox actions.
   - name: accounts
     description: Connecting and disconnecting mailbox accounts.
+  - name: drafts
+    description: Provider drafts, send, scheduled send and cancel.
+  - name: mail
+    description: Message bodies and attachments, streamed provider → backend → client through short-lived grants.
+  - name: boxes
+    description: Custom smart boxes (view-only virtual boxes scored by the decision model; never a provider change).
+  - name: automations
+    description: Draft-only automation policies (explicit, revocable; nothing is sent in MVP, I-08).
+  - name: auth
+    description: Product sign-in (system-browser authorization-code flow with PKCE) and the token endpoint.
+  - name: ai
+    description: The AI gateway's model registry (generative AI runs only on the backend; I-02).
 paths:
   /health:
     get:
@@ -118,6 +140,39 @@ paths:
           $ref: '#/components/responses/RateLimited'
         default:
           $ref: '#/components/responses/Error'
+  /v1/entitlements:
+    get:
+      operationId: getEntitlements
+      summary: The request organization's plan and what it includes.
+      description: >-
+        Computed by the backend from the organization's live entitlement record (verified billing events) and the
+        instance's config-driven plan matrix; the request carries no plan input, so a client's own claim never
+        grants anything. Without a live record (or with a revoked one or an unknown plan) the answer is the
+        matrix's default plan. Classification is built in and identical on every plan. While `provisional` is
+        true the values are proposals, not final.
+      tags: [profile]
+      x-scope: profile:read
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+      responses:
+        '200':
+          description: The organization's entitlements.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Entitlements'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
   /v1/accounts:
     post:
       operationId: connectAccount
@@ -128,7 +183,7 @@ paths:
         vault (I-10) and is never returned, logged or echoed; the account starts `pending` until the connection
         manager signs in. With `oauth2` (presets that sign in with OAuth only) no credential is accepted: the
         account starts `auth_required` and `next` is `oauth_authorization` (the authorization flow is
-        P8.05). The same Idempotency-Key with the same payload replays the first result (the credential is not
+        P8.13, authorizeAccountOAuth). The same Idempotency-Key with the same payload replays the first result (the credential is not
         part of the compared payload and is not stored again); another payload is 409 conflict. An address
         already connected in the organization for the protocol is 409 conflict.
       tags: [accounts]
@@ -285,6 +340,128 @@ paths:
           $ref: '#/components/responses/RateLimited'
         default:
           $ref: '#/components/responses/Error'
+  /v1/accounts/{account_id}/backfill:
+    get:
+      operationId: getBackfill
+      summary: The account's history backfill and its progress.
+      description: >-
+        The current history backfill of the account (the running or paused one, else the newest) with its plan,
+        stage and counters; `status: none` when the account has none. Never a provider key, subject or address.
+        An ungranted or foreign account is not_found.
+      tags: [sync]
+      x-scope: sync:read
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/AccountId'
+      responses:
+        '200':
+          description: The backfill.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Backfill'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+    put:
+      operationId: setBackfillPlan
+      summary: Set the account's history backfill plan (the user's offline-scope choice).
+      description: >-
+        Staged backfill (blueprint §8.2): recent mail since `recent_since`, then older flagged mail, then older
+        history back to `history_since` (when given), then the rest of the archive when `full_archive` is on. The
+        same choice as the running or paused backfill keeps it as it is (a repeat changes nothing); another choice
+        cancels it and starts the new plan from the beginning. `history_since` not before `recent_since` is
+        bad_request. Needs a manage grant on the account; a read-only grantee is 403, an ungranted or foreign
+        account not_found.
+      tags: [sync]
+      x-scope: accounts:write
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/AccountId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BackfillPlanRequest'
+      responses:
+        '200':
+          description: The backfill now in place.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Backfill'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+    patch:
+      operationId: controlBackfill
+      summary: Pause, resume or cancel the account's history backfill.
+      description: >-
+        Moves the running or paused backfill to the desired state (never a toggle): `paused` stops it where it is,
+        `running` resumes it there, `cancelled` ends it for good. A repeat of the current state changes nothing;
+        cancelling a cancelled backfill answers it again. No backfill, or a finished one asked to run or pause,
+        is 409 conflict. Same grants as setBackfillPlan.
+      tags: [sync]
+      x-scope: accounts:write
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/AccountId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BackfillControlRequest'
+      responses:
+        '200':
+          description: The backfill in the desired state.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Backfill'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
   /v1/actions:
     post:
       operationId: createAction
@@ -359,6 +536,2341 @@ paths:
           $ref: '#/components/responses/RateLimited'
         default:
           $ref: '#/components/responses/Error'
+  /v1/operations/{operation_id}/cancel:
+    post:
+      operationId: cancelOperation
+      summary: Cancel a send before it starts submitting (atomic claim).
+      description: >-
+        Cancels a send (undo window, scheduled, paused or waiting to retry) with the same atomic claim the
+        submission uses, so exactly one of them wins. A cancelled send stays cancelled (a repeat answers the
+        same operation); a send that is submitting or finished is 409 conflict (too late). Only sends can be
+        cancelled: any other operation, or one of an ungranted or foreign account, is not_found. Needs a send
+        grant (send_as, send_on_behalf or manage) on the account; a read or draft grantee is 403.
+      tags: [drafts]
+      x-scope: mail:send
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/OperationIdPath'
+      responses:
+        '200':
+          description: The cancelled send.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Operation'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/drafts:
+    post:
+      operationId: createDraft
+      summary: Save a new draft to the provider's Drafts.
+      description: >-
+        Composes a plain-text RFC 5322 message (From is the account's own address) and saves it to the
+        provider's Drafts through the account's adapter (IMAP APPEND, JMAP Email/import). The message is
+        transient: the backend keeps only the provider reference and a revision, never the content (I-06). The
+        draft ID is chosen by the client (its local draft ID); an ID that already exists is 409 conflict (read
+        it with getDraft and continue with updateDraft). Needs a draft grant (draft, send_as, send_on_behalf or
+        manage) on the account; a read-only grantee is 403, an ungranted or foreign account not_found.
+      tags: [drafts]
+      x-scope: mail:draft
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateDraftRequest'
+      responses:
+        '201':
+          description: The draft is saved at the provider.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Draft'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/drafts/{draft_id}:
+    get:
+      operationId: getDraft
+      summary: A draft's reference, revision and whether a send holds it.
+      description: >-
+        The backend's reference to a provider draft: its account, current revision and whether a send that is
+        live or may have been delivered holds it (read-only until that send is cancelled). No content. A draft
+        of an ungranted or foreign account is not_found.
+      tags: [drafts]
+      x-scope: mail:draft
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/DraftIdPath'
+      responses:
+        '200':
+          description: The draft.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Draft'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+    patch:
+      operationId: updateDraft
+      summary: Replace a draft with an edit made from a known revision.
+      description: >-
+        Saves the edit as a new provider copy and removes exactly the old one. `base_revision` names the revision
+        the edit was made from: a stale revision is 409 conflict before the provider is touched, so a draft is
+        never silently overwritten; a draft held by a send is 409 conflict too (cancel the send first). Same
+        grants as createDraft.
+      tags: [drafts]
+      x-scope: mail:draft
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/DraftIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateDraftRequest'
+      responses:
+        '200':
+          description: The draft at its next revision.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Draft'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/drafts/{draft_id}/send:
+    post:
+      operationId: sendDraft
+      summary: Send a draft after the undo window, or schedule it (human action).
+      description: >-
+        Records the Send of `draft_revision` as one operation: without `send_at` it waits in `pending_undo`
+        for the undo window, with `send_at` it is `scheduled` for that time (a past time is due at once). The
+        worker submits it later; `accepted` never means delivered. The same Idempotency-Key with the same payload
+        replays the first operation; another payload, or a draft revision that moved, is 409 conflict; a draft
+        that already has a live or possibly delivered send is 409 conflict. A scheduled send of a draft the
+        backend does not hold yet is 409 waiting_for_sync (nothing recorded; create the draft, then retry). MVP
+        is draft-only for agents (I-08): an agent send needs the high-risk mail:send scope and an `approval_id`
+        that a human approved in the approval queue (P14.03), bound to this account, draft and revision, unexpired
+        and unused (else 403 without one, 409 otherwise); it is used once. Needs a send grant (send_as,
+        send_on_behalf or manage); a read or draft grantee is 403.
+      tags: [drafts]
+      x-scope: mail:send
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/DraftIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SendDraftRequest'
+      responses:
+        '202':
+          description: The send is recorded (or replayed); follow it with getOperation.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Operation'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/search:
+    post:
+      operationId: searchMail
+      summary: Provider-side search completing the client's local search.
+      description: >-
+        Searches the named mailboxes at the provider for the mailboxes the client's local index cannot answer
+        (UX-05). With a term (`text`, else `subject`, `from`, `to`) the account's adapter runs a server-side search;
+        without one the candidates are the account's synced messages. Hits are matched to synced messages, filtered
+        by date (after inclusive, before exclusive), unread and folder, and verified against their transiently
+        fetched header block (`from`: From name or address, `to`: To/Cc/Bcc, `subject`; case-insensitive, Turkish
+        I folded); `has_attachment` fetches the message and needs a non-inline part. Newest first, at most `limit`.
+        Nothing is stored (I-06). `complete` is false when a mailbox could not be searched, a hit is not synced
+        yet, a fetch failed or the result was cut. A term or filter is required; `folder_id` needs exactly one
+        account. Searching changes nothing, so the Idempotency-Key is only checked for presence. Needs a live grant
+        (any scope) on every named account: one ungranted, foreign or unknown account (or a folder of another
+        account) is not_found. When no account could be searched and one failed at the provider the answer is 503
+        provider_unavailable.
+      tags: [mail]
+      x-scope: mail:search
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SearchRequest'
+      responses:
+        '200':
+          description: The hits and whether the search covered everything asked for.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SearchResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/context:
+    post:
+      operationId: getMessageContext
+      summary: Token-budgeted representation of one message for AI and agents.
+      description: >-
+        Builds one representation of one live message of a granted account with the canonical context builder
+        that first-party AI, REST and MCP share (docs/architecture/ai-gateway.md#token-optimized-representations):
+        `metadata` (IDs, participants, subject, times, flags, classification, has_attachment; no body text),
+        `clean_text` (decoded visible text), `relevant_text` (the author's own text; quoted history, forwards and
+        signatures left out and reported in `omissions` with character counts) or `raw` (only on request, cut at
+        `max_raw_bytes` on a line end). Every content piece names its source (part section number and byte span of
+        the canonical extracted text); sentences are never altered: the token budget (`max_tokens`, default 8000)
+        ends content at a sentence or line end, sets `truncated` and reports an `over_budget` omission. Token counts
+        are provider-independent estimates. The message is fetched from the provider transiently; nothing is
+        stored, logged or cached (I-06). One message of one account per request. Building context changes
+        nothing, so the Idempotency-Key is only checked for presence. Needs a live grant on the account (any scope
+        reads); an ungranted, foreign or unknown account or message is not_found. A message over the size limit is
+        too_large before anything is fetched.
+      tags: [mail]
+      x-scope: mail:context
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ContextRequest'
+      responses:
+        '200':
+          description: The representation (never cached by the server).
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageContext'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/accounts/{account_id}/messages/{message_id}/stream-grant:
+    get:
+      operationId: getStreamGrant
+      summary: Short-lived grant for one message body or attachment stream.
+      description: >-
+        Issues an opaque, HMAC-signed grant bound to the organization, the account, the caller, the message and
+        the target (`body`, or one attachment `part_id` section number such as `2` or `2.1`), valid for at most
+        five minutes (60 s by default). Nothing is fetched or stored: the grant is the short-lived URL's
+        credential, checked again against the caller by the stream endpoint. Needs a live grant on the account
+        (any scope reads); an ungranted, foreign or unknown account or message is not_found.
+      tags: [mail]
+      x-scope: mail:body
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/AccountId'
+        - $ref: '#/components/parameters/MessageIdPath'
+        - $ref: '#/components/parameters/StreamTargetQuery'
+        - $ref: '#/components/parameters/PartIdQuery'
+      responses:
+        '200':
+          description: The grant and the stream URL it opens.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StreamGrant'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/accounts/{account_id}/messages/{message_id}/body:
+    get:
+      operationId: getMessageBody
+      summary: Stream one message body (sanitized HTML or plain text).
+      description: >-
+        Fetches the message from the provider through the account's adapter, transiently (nothing is written to
+        disk, a queue, a log or a cache; I-06), and answers the top-level HTML part after the server sanitizer
+        pass (remote images inert; simplified text when too large or deep), else the plain text. Inline parts
+        are listed by descriptor only; each streams through its own attachment grant. The `grant` must have been
+        issued to the caller for exactly this account, message and the body; any other grant is not_found. A
+        message whose stored size is over the limit is too_large before anything is fetched.
+      tags: [mail]
+      x-scope: mail:body
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/AccountId'
+        - $ref: '#/components/parameters/MessageIdPath'
+        - $ref: '#/components/parameters/StreamGrantQuery'
+      responses:
+        '200':
+          description: The body (never cached by the server; served with no-store caching).
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageBodyContent'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/accounts/{account_id}/messages/{message_id}/attachments/{part_id}:
+    get:
+      operationId: getAttachment
+      summary: Stream one attachment part as a download.
+      description: >-
+        Fetches the message transiently and answers one attachment part, transfer-decoded, byte for byte. The
+        served `Content-Type` is the declared type only when it agrees with the sniffed signature and is safe,
+        else `application/octet-stream` (executables, HTML/SVG, mismatches); `Content-Disposition` is always
+        `attachment` with the sanitized file name (RFC 6266/5987), plus `X-Content-Type-Options: nosniff`,
+        `Cache-Control: no-store`, `Content-Security-Policy: default-src 'none'; sandbox`,
+        `Referrer-Policy: no-referrer` and `Cross-Origin-Resource-Policy: same-origin`. The `grant` must have
+        been issued to the caller for exactly this account, message and part; an unknown part is not_found. A
+        message or attachment over the limit is too_large.
+      tags: [mail]
+      x-scope: mail:attachments
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/AccountId'
+        - $ref: '#/components/parameters/MessageIdPath'
+        - $ref: '#/components/parameters/PartIdPath'
+        - $ref: '#/components/parameters/StreamGrantQuery'
+      responses:
+        '200':
+          description: The attachment bytes.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/accounts/{account_id}/messages/{message_id}/remote-images/{image_index}:
+    get:
+      operationId: getRemoteImage
+      summary: Load one remote image of a message through the backend image proxy (user action only).
+      description: >-
+        P8.20 (ADR-0003 step 3). The image is named by its placeholder index (`data-towhom-remote`) in the
+        server-sanitized body, never by a URL: the backend fetches the message transiently, takes the URL from its
+        own sanitizer pass's remote image list (tracking pixels are not listed) and fetches it through the SSRF
+        egress guard (http or https, every redirect hop re-checked, at most 3). The fetch carries no cookie,
+        referrer, authorization, client IP or client user agent; the answer is bounded in size (1 MiB) and time,
+        sniffed, and served only as PNG, GIF, JPEG or WebP (the declared type is ignored) with `nosniff`,
+        `no-store`, a sandbox CSP and `Cross-Origin-Resource-Policy: same-origin`. Nothing is cached or stored
+        (I-06). Needs a live grant on the account (any scope reads). An unknown index, a refused target (private,
+        metadata or malformed) and a non-image answer are not_found; an image over the limit is too_large; a
+        remote failure or timeout is provider_unavailable (retryable).
+      tags: [mail]
+      x-scope: mail:body
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/AccountId'
+        - $ref: '#/components/parameters/MessageIdPath'
+        - $ref: '#/components/parameters/RemoteImageIndexPath'
+      responses:
+        '200':
+          description: The image bytes, served under their sniffed type.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/accounts/{account_id}/messages/{message_id}/unsubscribe:
+    post:
+      operationId: unsubscribeMessage
+      summary: RFC 8058 one-click unsubscribe from the list that sent a message.
+      description: >-
+        P8.20. The client sends only the message; the backend re-reads its headers from the provider and makes the
+        one-click POST (`List-Unsubscribe=One-Click`, no cookie, referrer or credentials, redirects not followed)
+        through the SSRF egress guard only when the message carries exactly one `List-Unsubscribe` with an HTTPS
+        URI (no IP literal, no credentials), exactly one `List-Unsubscribe-Post: List-Unsubscribe=One-Click`, and
+        a DKIM signature covering both headers whose domain the provider's trusted `Authentication-Results` (the
+        topmost one, from an authserv-id this instance trusts) reports as dkim=pass. Never for a message in a junk
+        folder or flagged phishing_suspected. A message that does not qualify is 409 conflict; nothing is sent.
+        No mailto unsubscribe (it would send mail, I-08). Needs a manage grant on the account (read-only 403;
+        ungranted, foreign or unknown not_found). Rate-limited per user and account; every attempt is audited
+        (`mail.unsubscribe`). The one-click POST is idempotent at the list, so a retry (Idempotency-Key required
+        like every mutation) repeats it. A list endpoint failure is provider_unavailable (retryable).
+      tags: [mail]
+      x-scope: mail:modify
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/AccountId'
+        - $ref: '#/components/parameters/MessageIdPath'
+      responses:
+        '200':
+          description: The list endpoint accepted the one-click unsubscribe.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UnsubscribeResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/classifications/{message_id}/override:
+    post:
+      operationId: changeClassificationOverride
+      summary: Set or clear one of the caller's classification overrides (VIP, never important, Screener, correction).
+      description: >-
+        P10.01 (blueprint §4.3, §10.5). An explicit user choice, applied after the decision model and stored apart
+        from its output: `vip` / `never_important` / `screener_allow` / `screener_deny` name the message's sender
+        (its From address, by keyed hash; a message without a sender is bad_request), `message_correction`
+        (`importance`), `category_correction` (`categories`) and `task_correction` (`tasks`, P10.07 / ADR-0024:
+        Action Required / Awaiting Reply do not apply, the importance stays) name the message. A task correction adds
+        to the message's earlier one. The newest choice wins: it
+        replaces the older choice of its family (a sender's VIP / never important, a sender's Screener allow /
+        deny, a message's correction) and beats an older choice of another family for the same message.
+        `clear: true` removes the kind's choice. The change applies at once to every message of the caller it
+        touches and survives model upgrades. It is the caller's own view state: it never changes provider
+        folders, labels or flags (I-07) and never another member's view. Needs a live grant (any scope) on the
+        message's account; an unknown, foreign or ungranted message is not_found. A retry with the same
+        Idempotency-Key and request is a replay: it answers the caller's current priority and does not apply the
+        choice again, so it never undoes a newer choice; the same key with another request is conflict. The answer
+        is the caller's priority of the message.
+      tags: [mail]
+      x-scope: boxes:write
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/MessageIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OverrideRequest'
+      responses:
+        '200':
+          description: The caller's priority of the message with the change applied.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessagePriority'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/smart-boxes:
+    get:
+      operationId: listSmartBoxes
+      summary: List the caller's custom smart boxes.
+      description: >-
+        P10.04 (blueprint §4.4). The caller's own live boxes, oldest first, drafts included, each with its
+        canonical definition (contracts/box-schema). Boxes are view state: listing never touches the provider.
+      tags: [boxes]
+      x-scope: boxes:read
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+      responses:
+        '200':
+          description: The caller's boxes.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SmartBoxList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+    post:
+      operationId: createSmartBox
+      summary: Create a custom smart box as a draft and start scoring it.
+      description: >-
+        P10.04 (blueprint §4.4). `definition` is the JSON text of a box definition (contracts/box-schema
+        box-definition.v1, version 1), sent as a string so the server's strict reader sees it exactly (duplicate
+        keys are refused). Filters may name only accounts the caller holds a live grant on (any other account is
+        invalid_policy, like an unknown one). A label the decision model cannot take after cleaning is
+        invalid_policy `label_unusable`. The box starts as a `draft`: its labels are scored by the decision model
+        at low priority on existing mail (preview), and it becomes active on confirm. The Idempotency-Key is
+        unique per member: the same key and definition answer the same box, another definition is conflict.
+      tags: [boxes]
+      x-scope: boxes:write
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SmartBoxCreate'
+      responses:
+        '200':
+          description: The draft box.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SmartBox'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/InvalidPolicy'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/smart-boxes/{box_id}:
+    get:
+      operationId: getSmartBox
+      summary: Read one of the caller's custom smart boxes.
+      description: P10.04. Another member's, another tenant's, a deleted or an unknown box is not_found.
+      tags: [boxes]
+      x-scope: boxes:read
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/BoxIdPath'
+      responses:
+        '200':
+          description: The box.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SmartBox'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+    patch:
+      operationId: updateSmartBox
+      summary: Confirm a draft box and/or replace its definition.
+      description: >-
+        P10.04. `confirm: true` turns a draft into an active box (explicit confirmation after the preview).
+        `definition` replaces the definition; its `version` must be the stored version + 1, else conflict (a
+        stale edit). An edit that keeps the labels keeps the cached scores (re-keyed to the new version without
+        a model run); a label change rescores the affected messages in the background, and the preview shows
+        partial coverage meanwhile. An invalid definition is invalid_policy with the box error code as message.
+      tags: [boxes]
+      x-scope: boxes:write
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/BoxIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SmartBoxUpdate'
+      responses:
+        '200':
+          description: The box after the change.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SmartBox'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/InvalidPolicy'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+    delete:
+      operationId: deleteSmartBox
+      summary: Delete one of the caller's custom smart boxes.
+      description: >-
+        P10.04. The box is tombstoned and its cached scores removed. Mail is never touched (a box only filters).
+        A repeat is not_found.
+      tags: [boxes]
+      x-scope: boxes:write
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/BoxIdPath'
+      responses:
+        '200':
+          description: The box is deleted.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SmartBoxDeleted'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/smart-boxes/{box_id}/preview:
+    get:
+      operationId: previewSmartBox
+      summary: Preview a box on existing mail, with coverage and the clarification step.
+      description: >-
+        P10.04 (blueprint §4.4). Matches come from the versioned semantic score cache (box_id + box_version +
+        model_version + message_revision); only scores of the current key count. `coverage` says how many of
+        the in-scope messages (the newest 2,000 live messages of the caller's granted accounts, filtered by the
+        box's query filters) are scored yet: scoring runs at low priority, so coverage can be partial and the
+        list grows. Once coverage is complete, `clarification` asks the user to rephrase when the description
+        matches none (`no_matches`) or all (`matches_everything`) of the scored mail.
+      tags: [boxes]
+      x-scope: boxes:read
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/BoxIdPath'
+      responses:
+        '200':
+          description: The preview.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SmartBoxPreview'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/automations:
+    get:
+      operationId: listAutomations
+      summary: List the caller's automation policies.
+      description: >-
+        P14.10 (blueprint §12). The caller's own live policies, oldest first, revoked ones included, each with its
+        canonical definition (contracts/policy-schema automation-policy.v1). A policy past its expiry reads
+        `expired`. First-party only: no agent grant can hold the automation scopes.
+      tags: [automations]
+      x-scope: automation:read
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+      responses:
+        '200':
+          description: The caller's policies.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AutomationPolicyList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+    post:
+      operationId: createAutomation
+      summary: Save a draft-only automation policy.
+      description: >-
+        P14.10 (blueprint §12.1–12.3, I-08). `definition` is the JSON text of an automation policy
+        (contracts/policy-schema automation-policy.v1), sent as a string so the server's strict reader sees it
+        exactly (unknown or duplicate keys are refused). MVP is draft-only: any send mode other than `draft_only`
+        is invalid_policy `send_mode_not_allowed`. The §12.3 guardrails are invalid_policy too (codes:
+        `new_recipients_not_allowed`, `attachments_not_allowed`, `loop_protection_required`, `guardrail_weakened`,
+        `sender_allowlist_required`, `expiry_in_past`, `expiry_too_far`, …). `account_id` needs a draft-capable
+        grant (draft, send_as, send_on_behalf or manage): no grant at all is invalid_policy `account_not_granted`
+        like an unknown account, a read-only grant is scope_required. The policy starts as a `draft` (not live).
+        The Idempotency-Key is unique per member: the same key and definition answer the same policy, another
+        definition is conflict. Audited `automation.create` with the revision.
+      tags: [automations]
+      x-scope: automation:write
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AutomationPolicyCreate'
+      responses:
+        '200':
+          description: The draft policy.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AutomationPolicy'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/InvalidPolicy'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/automations/{policy_id}:
+    get:
+      operationId: getAutomation
+      summary: Read one of the caller's automation policies.
+      description: P14.10. Another member's, another tenant's or an unknown policy is not_found.
+      tags: [automations]
+      x-scope: automation:read
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/PolicyIdPath'
+      responses:
+        '200':
+          description: The policy.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AutomationPolicy'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+    patch:
+      operationId: updateAutomation
+      summary: Replace a policy's definition and/or enable or pause it.
+      description: >-
+        P14.10. `revision` must be the policy's current revision (server-owned, +1 on every change), else conflict
+        `stale_revision`. A new `definition` is validated like on create and puts the policy back to `draft`: a
+        changed policy is never live before it is enabled again. `status: enabled` makes it live (the draft-capable
+        grant is checked again; an expired policy is conflict `policy_expired` until a new definition gives it a new
+        expiry); `paused` pauses it. A revoked policy is conflict `policy_revoked`. A repeat of the last successful
+        change (same key and request) answers the policy again; the same key with another request is conflict.
+        Audited `automation.update`, `automation.enable`, `automation.pause` with the revision.
+      tags: [automations]
+      x-scope: automation:write
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/PolicyIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AutomationPolicyUpdate'
+      responses:
+        '200':
+          description: The policy after the change.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AutomationPolicy'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/InvalidPolicy'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/automations/{policy_id}/kill:
+    post:
+      operationId: killAutomation
+      summary: Kill switch — revoke a policy for good.
+      description: >-
+        P14.10 (blueprint §12.2: every policy has a kill switch). The policy becomes `revoked` at once, its
+        unfinished runs are cancelled and it can never change or run again. A repeat answers the revoked policy.
+        Audited `automation.kill` with the revision.
+      tags: [automations]
+      x-scope: automation:write
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/PolicyIdPath'
+      responses:
+        '200':
+          description: The revoked policy.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AutomationPolicy'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/automations/{policy_id}/dry-run:
+    get:
+      operationId: dryRunAutomation
+      summary: Dry-run a policy on recent mail of its account.
+      description: >-
+        P14.10 (blueprint §12.2: dry-run preview before a policy is enabled). The deterministic policy validator
+        runs over the newest 200 live, non-draft messages of the policy's account, oldest first like arriving
+        mail, and says for each whether the policy would prepare a draft or which guardrail blocks it (first one
+        wins; per-thread and per-day limits count in order). Fail-closed: unclassified mail, a stale
+        classification or an unknown sender type blocks; payment, legal, account security and phishing need a
+        human. Nothing is written, no draft is created and nothing is sent (`would_send` is always 0); the answer
+        carries IDs, times and codes only. Needs a live grant on the account now (else not_found).
+      tags: [automations]
+      x-scope: automation:read
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/PolicyIdPath'
+      responses:
+        '200':
+          description: The dry run.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AutomationDryRun'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/accounts/{account_id}/oauth/authorize:
+    post:
+      operationId: authorizeAccountOAuth
+      summary: Start a mailbox OAuth connect or reconnect; returns the provider's authorization URL.
+      description: >-
+        P8.13. For an account whose preset signs in with OAuth (after connectAccount answered next =
+        oauth_authorization, or when its grant died). Needs a manage grant on the account (read-only 403;
+        ungranted, foreign or unknown not_found). The redirect_uri must be one of ToWhom's registered client
+        redirect URIs; the provider callback returns there with account_id, the client's state and result or
+        error. No OAuth credential yet is a connect; a credential whose refresh state is revoked is a reconnect
+        of the same mailbox; a usable credential is 409 conflict. The backend keeps a single-use 10-minute pending
+        authorization (PKCE S256, state, nonce) and answers the URL the client opens in the system browser. A
+        preset without OAuth is 400; 503 when the provider is not configured on this instance. Nothing is changed
+        before the callback, so a retry (Idempotency-Key required like every mutation) starts a fresh
+        authorization and an unused one simply expires.
+      tags: [accounts]
+      x-scope: accounts:write
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/AccountId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AccountOAuthAuthorizeRequest'
+      responses:
+        '200':
+          description: The provider's authorization URL.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccountOAuthAuthorization'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/accounts/oauth/callback:
+    get:
+      operationId: accountOAuthCallback
+      summary: Mail provider's OAuth redirect back to the backend.
+      description: >-
+        P8.13. The mail provider's redirect (browser navigation). The pending authorization named by state is
+        consumed (single use); the callback is checked (state, RFC 9207 iss, age, provider error), the code is
+        redeemed at the provider's token endpoint with client authentication and the ID token verified against
+        its JWKS (both over HTTPS). The signed-in mailbox must be the account's address. The token set goes only
+        to the encrypted vault (I-10) and the account moves from auth_required to pending. The answer is 302 to the
+        client's redirect URI with account_id, the client's state and result=authorized, or error with a stable
+        code (oauth_admin_consent_required, oauth_access_denied, oauth_reconnect_required, oauth_mailbox_mismatch,
+        oauth_transient, server_error, …). An unknown, used or expired state is the typed 400.
+      tags: [accounts]
+      security: []
+      x-scope: public
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/AuthState'
+        - $ref: '#/components/parameters/AuthCode'
+        - $ref: '#/components/parameters/AuthIssuer'
+        - $ref: '#/components/parameters/AuthError'
+        - $ref: '#/components/parameters/AuthErrorDescription'
+      responses:
+        '302':
+          description: To the client's redirect URI with account_id, state and result or error.
+          headers:
+            Location:
+              description: The client's exact redirect URI with the result.
+              schema:
+                type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/auth/authorize:
+    get:
+      operationId: authorizeSignIn
+      summary: Start a product sign-in (opened in the system browser).
+      description: >-
+        P6.11. The client opens this URL in the system browser, never fetches it. The backend checks the client's
+        request (exact registered redirect URI, PKCE S256 challenge, device), keeps a single-use 10-minute pending
+        login and answers 302 to the identity provider with its own PKCE S256, state and nonce. A refused request
+        is the typed 400 and never redirects to an unchecked URI; 503 when this instance has no identity provider
+        configured.
+      tags: [auth]
+      security: []
+      x-scope: public
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/ResponseType'
+        - $ref: '#/components/parameters/RedirectUri'
+        - $ref: '#/components/parameters/CodeChallenge'
+        - $ref: '#/components/parameters/CodeChallengeMethod'
+        - $ref: '#/components/parameters/AuthState'
+        - $ref: '#/components/parameters/DeviceId'
+        - $ref: '#/components/parameters/Platform'
+      responses:
+        '302':
+          description: To the identity provider's authorization endpoint.
+          headers:
+            Location:
+              description: The identity provider's authorization URL.
+              schema:
+                type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/auth/callback:
+    get:
+      operationId: signInCallback
+      summary: Identity-provider redirect back to the backend.
+      description: >-
+        P6.11. The identity provider's redirect. The pending login named by state is consumed (single use); the
+        callback is checked (state, RFC 9207 iss, age), the code is redeemed at the provider's token endpoint and
+        the ID token verified against its JWKS (both over HTTPS). Then a one-time code bound to the client's PKCE
+        challenge and redirect URI is issued and the answer is 302 to the client's redirect URI with code and the
+        client's state; a refused login is 302 there with error (access_denied, server_error) and the client's
+        state. An unknown, used or expired state is the typed 400 (no client to return to).
+      tags: [auth]
+      security: []
+      x-scope: public
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/AuthState'
+        - $ref: '#/components/parameters/AuthCode'
+        - $ref: '#/components/parameters/AuthIssuer'
+        - $ref: '#/components/parameters/AuthError'
+      responses:
+        '302':
+          description: To the client's redirect URI with code and state, or with error and state.
+          headers:
+            Location:
+              description: The client's exact redirect URI with the result.
+              schema:
+                type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/auth/token:
+    post:
+      operationId: requestToken
+      summary: Token endpoint (code redemption, refresh rotation).
+      description: >-
+        P6.11. authorization_code redeems the one-time code once with the exact redirect URI and the PKCE
+        verifier (a wrong one burns the code; a second redemption revokes the session the first created) and
+        opens a session. refresh_token rotates the pair (the presented pair dies); a rotated refresh token
+        presented again revokes the whole session (401), so clients refresh single-flight. A refused grant is
+        400 bad_request, an unknown, expired or revoked refresh token 401. A grant retried with the same
+        Idempotency-Key and payload within 300 s of the first answer is a retry, not reuse: it answers 200 with a
+        fresh sibling pair in the same session (secrets are never stored, so the first answer itself is not
+        replayed); the pair the first answer carried stays valid, and the first refresh with either pair ends the
+        others. Once the client has refreshed, a late duplicate is refused with 401 (400 for a code) without
+        revoking the session. The first refresh with a sibling pair another pair's refresh ended is refused with
+        401 without revoking the session as well; a second refresh with it is reuse. The same grant under another
+        key, or after the window, is reuse.
+      tags: [auth]
+      security: []
+      x-scope: public
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TokenRequest'
+      responses:
+        '200':
+          description: A fresh token pair.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/sessions:
+    get:
+      operationId: listSessions
+      summary: The caller's signed-in sessions (devices).
+      description: >-
+        P12.07 (device security, threat model "device theft / shared browser"). Every live session of the caller
+        (not revoked, not expired), newest first, with its device ID and platform as the device reported them at
+        sign-in, the last identity-provider authentication and the last use. `current` marks the session of the
+        token making the request. Only the caller's own sessions are ever listed; no token, address or location is
+        returned.
+      tags: [auth]
+      x-scope: profile:read
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+      responses:
+        '200':
+          description: The caller's live sessions.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/sessions/{session_id}:
+    delete:
+      operationId: revokeSession
+      summary: Revoke one of the caller's sessions (sign a device out).
+      description: >-
+        P12.07. Revokes the session and every token of it at once: its next request is 401 and its refresh token is
+        dead. `current` (or the current session's own ID) signs the requesting device out. Revoking protects the
+        account, so it needs no step-up. Another user's session, an unknown or an already revoked one is not_found
+        (a repeat is not_found).
+      tags: [auth]
+      x-scope: profile:write
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/SessionIdPath'
+      responses:
+        '200':
+          description: The session is revoked.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionRevoked'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/agent-grants:
+    get:
+      operationId: listAgentGrants
+      summary: The caller's agent grants.
+      description: >-
+        P14.02. The caller's own agent grants in the request organization, newest first (at most 200), revoked ones
+        included and marked. Never a token. First-party only: an agent token is refused (`grants:manage` is never
+        grantable).
+      tags: [agents]
+      x-scope: grants:manage
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+      responses:
+        '200':
+          description: The caller's agent grants.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentGrantList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+    post:
+      operationId: createAgentGrant
+      summary: Issue scoped, audience-bound agent access.
+      description: >-
+        P14.02 (blueprint §13.2, ADR-0011). Issues an agent grant of the caller's own membership: an explicit scope
+        list (nothing by default; high-risk scopes only by name, and an operation under one still needs a per-action
+        approval; first-party scopes are refused as bad_request), one audience (`rest` or `mcp`; the token is refused
+        on the other surface), 1-50 accounts the caller can read (any other, foreign or unknown account is
+        not_found) and an optional future expiry. The answer carries the bearer token once; only its hash is stored.
+        The agent sees nothing beyond those accounts and scopes and never more than the caller. A repeated
+        Idempotency-Key issues nothing and is conflict (the token cannot be replayed: revoke and issue again).
+      tags: [agents]
+      x-scope: grants:manage
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AgentGrantCreate'
+      responses:
+        '200':
+          description: The issued grant and its token (shown once).
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentGrantIssued'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/agent-grants/{grant_id}:
+    delete:
+      operationId: revokeAgentGrant
+      summary: Revoke one of the caller's agent grants at once.
+      description: >-
+        P14.02. Sets the grant revoked; its token is refused (401) from the next request on. Another member's or
+        tenant's grant, an unknown or an already revoked one is not_found (a repeat is not_found).
+      tags: [agents]
+      x-scope: grants:manage
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/AgentGrantIdPath'
+      responses:
+        '200':
+          description: The revoked grant.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentGrant'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/approvals:
+    get:
+      operationId: listApprovals
+      summary: The approval queue (UX-16).
+      description: >-
+        P14.03. A signed-in member sees the approvals of the accounts they can send from (a send grant), pending
+        first and then the newest decided ones (at most 200); an expired pending approval is shown as expired. An
+        agent sees only the approvals it requested itself. Never content: the exact preview is getApproval.
+      tags: [approvals]
+      x-scope: approvals:read
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+      responses:
+        '200':
+          description: The approvals.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApprovalList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+    post:
+      operationId: requestApproval
+      summary: An agent asks a human to approve sending one exact draft.
+      description: >-
+        P14.03 (blueprint §12.2, ADR-0011, I-08). Agents only: the grant must list the high-risk mail:send scope and
+        its member must hold a send grant on the draft's account. The content is saved as the draft's next revision
+        (from `draft_revision`; a stale revision is conflict) and the approval is bound to the SHA-256 of the exact
+        payload (action, account, draft, that revision, recipients, subject, body), the recipient set, the action and
+        an expiry (`expires_in_s`, default 86400, 60-604800). Any later edit invalidates it. Nothing is sent until a
+        human approves it in the queue and the agent then calls sendDraft with the approval. A first-party caller
+        is 403 (a human sends directly). A repeated Idempotency-Key requests nothing and is conflict.
+      tags: [approvals]
+      x-scope: mail:send
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApprovalCreate'
+      responses:
+        '200':
+          description: The pending approval.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Approval'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/approvals/{approval_id}:
+    get:
+      operationId: getApproval
+      summary: The exact preview of one approval.
+      description: >-
+        P14.03. First-party only. The approval and the exact content it is bound to, read from the provider draft
+        at request time and checked against the bound payload hash (transient, never stored, I-06). A draft that was
+        edited or changed at the provider no longer matches: conflict (the approval cannot be approved). Needs a
+        send grant on the account (a read grantee is 403); another tenant's, an ungranted or unknown approval is
+        not_found.
+      tags: [approvals]
+      x-scope: approvals:decide
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/ApprovalIdPath'
+      responses:
+        '200':
+          description: The approval and its exact content.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApprovalPreview'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/approvals/{approval_id}/decide:
+    post:
+      operationId: decideApproval
+      summary: Approve or deny one pending approval (human decision).
+      description: >-
+        P14.03. First-party only (approvals:decide is never grantable). Needs a send grant on the account. Only a
+        pending, unexpired approval can be decided (expired, decided or used is conflict). `payload_hash` must be
+        the hash of the preview the human saw and the draft must still be at the bound revision, else conflict.
+        Audited with the decider; never content.
+      tags: [approvals]
+      x-scope: approvals:decide
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/ApprovalIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApprovalDecision'
+      responses:
+        '200':
+          description: The decided approval.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Approval'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/webhooks:
+    get:
+      operationId: listWebhooks
+      summary: The caller's webhook endpoints.
+      description: >-
+        P14.05. The caller's own webhook endpoints in the request organization, newest first (at most 100); an agent
+        sees only the endpoints it created. Never a secret.
+      tags: [webhooks]
+      x-scope: webhooks:manage
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+      responses:
+        '200':
+          description: The caller's webhook endpoints.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebhookList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+    post:
+      operationId: createWebhook
+      summary: Register a webhook endpoint after its validation challenge.
+      description: >-
+        P14.05 (blueprint §13.4, ADR-0011). Registers an endpoint of the caller's own membership for 1-15 event
+        types, optionally limited to 1-50 accounts the caller can read (others are not_found). The URL must be
+        https (plain http only where the operator allows it on a self-hosted instance) and pass the SSRF egress
+        guard: no private, loopback, link-local or metadata address unless the self-hosted operator listed the
+        network; refused targets are bad_request without saying why. Before anything is stored the backend POSTs a
+        `webhook.challenge` to the URL; the endpoint must answer 2xx echoing the challenge (bad_request otherwise).
+        The answer carries the signing secret once. An agent needs `webhooks:manage` and `events:read` and the
+        endpoint lives only while its grant does. A repeated Idempotency-Key registers nothing (conflict). Without
+        webhook delivery configured: provider_unavailable.
+      tags: [webhooks]
+      x-scope: webhooks:manage
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WebhookCreate'
+      responses:
+        '200':
+          description: The registered endpoint and its signing secret (shown once).
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebhookWithSecret'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/webhooks/{webhook_id}:
+    delete:
+      operationId: deleteWebhook
+      summary: Delete one of the caller's webhook endpoints.
+      description: >-
+        P14.05. Deletes the endpoint and its delivery log; nothing more is delivered to it. Another member's or
+        tenant's endpoint, or an unknown one, is not_found. Audited.
+      tags: [webhooks]
+      x-scope: webhooks:manage
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/WebhookIdPath'
+      responses:
+        '200':
+          description: The deleted endpoint.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Webhook'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/webhooks/{webhook_id}/rotate-secret:
+    post:
+      operationId: rotateWebhookSecret
+      summary: Rotate the endpoint's signing secret.
+      description: >-
+        P14.05. Moves the endpoint to a new signing secret, answered once. The previous secret keeps signing next to
+        the new one for 24 hours (two `v1` signatures), so the consumer can switch without losing deliveries; a
+        second rotation inside that window replaces the overlap. Audited.
+      tags: [webhooks]
+      x-scope: webhooks:manage
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/WebhookIdPath'
+      responses:
+        '200':
+          description: The endpoint and its new signing secret (shown once).
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebhookWithSecret'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/webhooks/{webhook_id}/deliveries:
+    get:
+      operationId: listWebhookDeliveries
+      summary: The endpoint's delivery log.
+      description: >-
+        P14.05. The newest deliveries of one of the caller's endpoints (at most 100): event, state, attempts, last
+        HTTP status, next attempt and a machine error code. Never a payload, URL or answer body.
+      tags: [webhooks]
+      x-scope: webhooks:manage
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/WebhookIdPath'
+      responses:
+        '200':
+          description: The delivery log.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebhookDeliveryList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/webhooks/{webhook_id}/deliveries/{delivery_id}/replay:
+    post:
+      operationId: replayWebhookDelivery
+      summary: Deliver one logged event again.
+      description: >-
+        P14.05. Queues a finished delivery (delivered, dead or skipped) again at once with fresh attempts; the event
+        keeps its ID, so the consumer dedupes. Scopes are re-checked before it goes out like every delivery. A
+        delivery still pending or in flight is conflict.
+      tags: [webhooks]
+      x-scope: webhooks:manage
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/WebhookIdPath'
+        - $ref: '#/components/parameters/WebhookDeliveryIdPath'
+      responses:
+        '200':
+          description: The queued delivery.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebhookDelivery'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/models:
+    get:
+      operationId: listModels
+      summary: Models the AI gateway offers.
+      description: >-
+        Every model of the instance's dynamic model registry (operator configuration; nothing hardcoded) that the
+        organization's AI policy allows, with its capabilities, limits, credit price (managed models only; BYOK
+        never consumes credits) and whether it is available now (enabled and its provider configured), sorted by ID.
+        `revision` changes whenever the registry does (a policy change does not change it). An instance without AI
+        configured, or an organization with AI switched off, answers an empty list; every mail function works
+        without AI.
+      tags: [ai]
+      x-scope: ai:read
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+      responses:
+        '200':
+          description: The model registry.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ModelList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/credits:
+    get:
+      operationId: getCredits
+      summary: The organization's managed AI credits.
+      description: >-
+        The caller's organization's balance in the append-only credit ledger, in integer units: `available` is what
+        a new managed AI request may reserve (credits minus charges minus open holds; never negative, no overage)
+        and `reserved` is held by requests still running. Holds left by an attempt that never settled are released
+        first. An organization without credits answers zero; BYOK requests never consume credits and never appear
+        here. Reading it never charges anything.
+      tags: [ai]
+      x-scope: ai:read
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+      responses:
+        '200':
+          description: The balance.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreditBalance'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/ai/requests:
+    post:
+      operationId: createAiRequest
+      summary: Run one AI feature (summary, reply draft, compose/rewrite, translate) over granted mail.
+      description: >-
+        The AI request lifecycle (docs/architecture/ai-gateway.md#request-lifecycle-and-credits): authorization and
+        a live grant on the account, the user's AI consent (`consent_required`), the organization AI policy
+        (`ai_unavailable` when AI is off), the sources the caller may use (managed with an AI plan, BYOK with a stored
+        key); then the canonical `relevant_text` context of each named message (one account per request, at most 20
+        messages, fetched transiently), the model route (auto or the manual `model_id`), a credit reservation for
+        managed models (the price of the input estimate plus the full output limit: the hard ceiling;
+        `insufficient_credits` sends nothing), the provider call with a deadline, the output-schema check, and the
+        settlement of the actual usage (the rest released; BYOK never consumes credits). Trusted instructions (the
+        task and the user's `instruction`) and untrusted mail content are kept apart in the prompt. The answer is a
+        candidate only — a draft or read-only text, never sent or applied (I-08) — with the source IDs it was built
+        from. Nothing of the request, the context or the output is stored, logged or cached (I-06). The
+        Idempotency-Key is charged at most once: a retry with the same key is `conflict` and never billed twice.
+        After a provider failure the request continues only on a model of a provider that already had the context;
+        another provider, or another model than a manual choice, needs `allow_provider_switch`, else
+        `needs_permission`.
+      tags: [ai]
+      x-scope: ai:invoke
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AiRequest'
+      responses:
+        '200':
+          description: The candidate output (never stored by the server).
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AiResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/ai/search:
+    post:
+      operationId: aiSearch
+      summary: Answer a question about one mailbox from lexical candidates, reranked transiently (AI search).
+      description: >-
+        AI search (docs/architecture/ai-gateway.md#ai-search): the same checks as `POST /v1/ai/requests` (a live
+        grant on the one account, every local candidate a live message of it, AI consent, quota, organization AI
+        policy) before anything is searched or fetched. Candidates are lexical: the client's local full-text hits
+        (`local_message_ids`, best first) plus, when the client's index did not answer the whole mailbox
+        (`local_complete` false) and it sends its search `query`, the provider's server search; each once, at most
+        20. Each candidate's `relevant_text` is fetched transiently; the answering model reranks them at request time
+        when it offers `rank` (never another model or provider; otherwise the lexical order stands) and answers from
+        the best five, naming them as sources. There is no persistent embedding or vector index and nothing of the
+        question, the text, the scores or the answer is stored (I-06). `searched_scope` says what was searched and
+        `coverage` whether every lexical candidate of the mailbox was considered, with the gaps otherwise; it never
+        claims full semantic coverage of the archive. With no candidate no model is called and `answer` is absent.
+        Credits and the Idempotency-Key work as for AI requests (the rank call reserves under its own derived key).
+      tags: [ai]
+      x-scope: ai:invoke
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AiSearchRequest'
+      responses:
+        '200':
+          description: The ranked candidates, the scope, the coverage and the read-only answer (never stored).
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AiSearchResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/ai/consent:
+    get:
+      operationId: getAiConsent
+      summary: The caller's AI processing consent.
+      description: >-
+        Whether the signed-in member allowed ToWhom to send mail content of their granted mailboxes to an AI model
+        (purpose `ai_processing`; the newest recorded choice counts; default not granted), with the version of the
+        consent text the choice refers to. Without consent every AI request is `consent_required`. Reading it never
+        changes anything and works with AI switched off.
+      tags: [ai]
+      x-scope: ai:read
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+      responses:
+        '200':
+          description: The caller's current choice.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AiConsent'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+    put:
+      operationId: setAiConsent
+      summary: Record the caller's AI processing choice.
+      description: >-
+        Appends the member's own choice (grant or withdraw) to the append-only consent record, bound to the current
+        consent text version, and audits it (`ai.consent.grant` / `ai.consent.withdraw`, never content). It applies
+        to the caller only, in the caller's organization; nobody records consent for another member. Withdrawing is
+        always allowed, also with AI switched off, and takes effect for the next AI request.
+      tags: [ai]
+      x-scope: ai:invoke
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AiConsentChange'
+      responses:
+        '200':
+          description: The recorded choice.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AiConsent'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/reminders:
+    get:
+      operationId: listReminders
+      summary: The caller's live snoozes and follow-ups.
+      description: >-
+        P12.04 (UX-09, blueprint §8.5). The caller's own pending and due snoozes and follow-ups on the accounts they
+        still hold a live grant on, soonest first. A follow-up carries `reply`: `replied` when a later message names
+        the followed message in In-Reply-To or References and is not in a Sent folder, `uncertain` when only the
+        thread holds such a later message (the thread may be a subject-fallback match), else `none`. Reminders are
+        view state: listing never touches the provider. A member without any live grant is not_found.
+      tags: [mail]
+      x-scope: sync:read
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+      responses:
+        '200':
+          description: The caller's live reminders.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReminderList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+    post:
+      operationId: createReminder
+      summary: Snooze a message or thread, or set a follow-up on a message (virtual, I-07).
+      description: >-
+        P12.04 (UX-09). Records `snoozed_until` (`kind` snooze, a message or a thread) or a follow-up (`kind`
+        followup, a message) for the caller at `due_at` (RFC 3339, must be in the future). Nothing changes at the
+        provider: no folder, label or flag (I-07). A new snooze of the same target replaces the caller's live one
+        (likewise a follow-up). When due, a snoozed item returns to the virtual views and a push wake-up is attempted
+        inside the caller's working hours; a follow-up whose reply arrived is closed instead. Needs any live grant on
+        the account (the reminder is the caller's own view state); the target must belong to the account. The
+        Idempotency-Key is unique per member: the same key and payload answer the same reminder, another payload is
+        conflict.
+      tags: [mail]
+      x-scope: mail:modify
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReminderCreate'
+      responses:
+        '200':
+          description: The reminder (or the replayed one).
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Reminder'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/reminders/{reminder_id}/cancel:
+    post:
+      operationId: cancelReminder
+      summary: Cancel one of the caller's snoozes or follow-ups.
+      description: >-
+        P12.04 (UX-09). Ends a pending or due reminder (`cancelled`); a repeat answers the cancelled reminder again.
+        Another member's or tenant's, an unknown one, or one on an account the caller lost the grant on is
+        not_found. Nothing changes at the provider (I-07).
+      tags: [mail]
+      x-scope: mail:modify
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/ReminderIdPath'
+      responses:
+        '200':
+          description: The cancelled reminder.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Reminder'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/me/working-hours:
+    get:
+      operationId: getWorkingHours
+      summary: The caller's working hours in this organization.
+      description: >-
+        P12.04 (UX-09/UX-12). Working hours affect only notification and send timing (blueprint §3): a reminder that
+        falls due outside them pushes at the next start. `inside_now` says whether this moment is inside them
+        (always true while they are off).
+      tags: [profile]
+      x-scope: profile:read
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+      responses:
+        '200':
+          description: The caller's working hours.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkingHours'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+    put:
+      operationId: setWorkingHours
+      summary: Set or switch off the caller's working hours.
+      description: >-
+        P12.04. `enabled: true` needs an IANA `time_zone` the server knows, one or more ISO weekdays (1 = Monday …
+        7 = Sunday) and `start_minute` < `end_minute` (minutes after local midnight, 0–1440); `enabled: false` switches
+        them off. Applies to the caller only.
+      tags: [profile]
+      x-scope: profile:write
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WorkingHoursChange'
+      responses:
+        '200':
+          description: The stored working hours.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkingHours'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/sends/scheduled:
+    get:
+      operationId: listScheduledSends
+      summary: Scheduled sends of the accounts the caller can read.
+      description: >-
+        P12.04 (UX-09). Every send with a chosen time that has not started submitting — `scheduled`, paused
+        `provider_draft` (the draft changed: `result_code` draft_changed) or `retry_wait` — on the accounts the caller
+        holds a live grant on, soonest first; cancelled ones of the last 7 days stay listed with their reason so the
+        state is visible. `can_cancel` is true with a send grant (cancel with cancelOperation). A send the client still
+        holds because its draft is not at the provider yet is not here (the client shows it as waiting_for_sync).
+        A member without any live grant is not_found.
+      tags: [drafts]
+      x-scope: operation:read
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+      responses:
+        '200':
+          description: The scheduled sends.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ScheduledSendList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
 components:
   securitySchemes:
     bearer:
@@ -410,6 +2922,129 @@ components:
       schema:
         type: string
         maxLength: 64
+    DraftIdPath:
+      name: draft_id
+      in: path
+      required: true
+      description: Draft ID (UUID, chosen by the client). A draft of an ungranted or foreign account is not_found.
+      schema:
+        type: string
+        maxLength: 64
+    MessageIdPath:
+      name: message_id
+      in: path
+      required: true
+      description: ToWhom message ID (UUID). A message of an ungranted or foreign account is not_found.
+      schema:
+        type: string
+        maxLength: 64
+    BoxIdPath:
+      name: box_id
+      in: path
+      required: true
+      description: Smart box ID (UUID). Another member's or tenant's box is not_found.
+      schema:
+        type: string
+        maxLength: 64
+    PolicyIdPath:
+      name: policy_id
+      in: path
+      required: true
+      description: Automation policy ID (UUID). Another member's or tenant's policy is not_found.
+      schema:
+        type: string
+        maxLength: 64
+    SessionIdPath:
+      name: session_id
+      in: path
+      required: true
+      description: Session ID (UUID) from listSessions, or `current` for the session making the request.
+      schema:
+        type: string
+        maxLength: 64
+    AgentGrantIdPath:
+      name: grant_id
+      in: path
+      required: true
+      description: Agent grant ID (UUID) from listAgentGrants.
+      schema:
+        type: string
+        maxLength: 64
+    WebhookIdPath:
+      name: webhook_id
+      in: path
+      required: true
+      description: Webhook endpoint ID (UUID) from listWebhooks.
+      schema:
+        type: string
+        maxLength: 64
+    WebhookDeliveryIdPath:
+      name: delivery_id
+      in: path
+      required: true
+      description: Delivery ID (UUID) from listWebhookDeliveries.
+      schema:
+        type: string
+        maxLength: 64
+    ApprovalIdPath:
+      name: approval_id
+      in: path
+      required: true
+      description: Approval ID (UUID) from listApprovals.
+      schema:
+        type: string
+        maxLength: 64
+    ReminderIdPath:
+      name: reminder_id
+      in: path
+      required: true
+      description: Reminder ID (UUID). Another member's or tenant's reminder is not_found.
+      schema:
+        type: string
+        maxLength: 64
+    PartIdPath:
+      name: part_id
+      in: path
+      required: true
+      description: Attachment part, by IMAP section number (`2`, `2.1`, …; at most 64 characters).
+      schema:
+        type: string
+        maxLength: 64
+    RemoteImageIndexPath:
+      name: image_index
+      in: path
+      required: true
+      description: >-
+        Remote image placeholder index (`data-towhom-remote` in the sanitized body): decimal digits, below 100
+        (the reader loads at most 100 remote images of a message).
+      schema:
+        type: string
+        maxLength: 6
+    StreamTargetQuery:
+      name: target
+      in: query
+      required: true
+      description: What the grant opens; `attachment` needs `part_id`, `body` must not have one.
+      schema:
+        type: string
+        enum: [body, attachment]
+    PartIdQuery:
+      name: part_id
+      in: query
+      required: false
+      description: Attachment part (section number) for `target=attachment`.
+      schema:
+        type: string
+        maxLength: 64
+    StreamGrantQuery:
+      name: grant
+      in: query
+      required: true
+      description: The opaque grant from getStreamGrant (short-lived; bound to the caller and this target).
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 512
     ChangeCursor:
       name: cursor
       in: query
@@ -437,6 +3072,101 @@ components:
         type: integer
         minimum: 1
         maximum: 1000
+    ResponseType:
+      name: response_type
+      in: query
+      required: true
+      description: Always `code` (authorization-code flow).
+      schema:
+        type: string
+        maxLength: 16
+    RedirectUri:
+      name: redirect_uri
+      in: query
+      required: true
+      description: >-
+        The client's exact registered redirect URI (a loopback `http://127.0.0.1/<path>` entry matches any port,
+        RFC 8252).
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 2048
+    CodeChallenge:
+      name: code_challenge
+      in: query
+      required: true
+      description: The client's PKCE S256 challenge (43 base64url characters).
+      schema:
+        type: string
+        maxLength: 128
+    CodeChallengeMethod:
+      name: code_challenge_method
+      in: query
+      required: true
+      description: Always `S256`; `plain` is refused.
+      schema:
+        type: string
+        maxLength: 16
+    AuthState:
+      name: state
+      in: query
+      required: true
+      description: >-
+        Opaque login state: the client's own state on authorize (returned unchanged to its redirect URI), the
+        backend's state on the identity-provider callback.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 512
+    DeviceId:
+      name: device_id
+      in: query
+      required: true
+      description: Client-generated installation ID of the device signing in (1–128 characters).
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 128
+    Platform:
+      name: platform
+      in: query
+      required: true
+      description: web, windows, macos, linux, ios or android.
+      schema:
+        type: string
+        maxLength: 16
+    AuthCode:
+      name: code
+      in: query
+      required: false
+      description: The identity provider's authorization code.
+      schema:
+        type: string
+        maxLength: 2048
+    AuthIssuer:
+      name: iss
+      in: query
+      required: false
+      description: RFC 9207 issuer of the authorization response (required when the provider advertises it).
+      schema:
+        type: string
+        maxLength: 2048
+    AuthError:
+      name: error
+      in: query
+      required: false
+      description: The identity provider's error code when it refused the login.
+      schema:
+        type: string
+        maxLength: 256
+    AuthErrorDescription:
+      name: error_description
+      in: query
+      required: false
+      description: The provider's error description; only Microsoft AADSTS codes in it are read (P8.13).
+      schema:
+        type: string
+        maxLength: 2048
     IfMatch:
       name: If-Match
       in: header
@@ -508,7 +3238,9 @@ components:
           schema:
             $ref: '#/components/schemas/Error'
     Conflict:
-      description: Idempotency key reused with a different payload, or a stale conditional revision.
+      description: >-
+        Idempotency key reused with a different payload, a stale conditional revision, or a state that does not
+        allow the operation (for example a message without a verified one-click unsubscribe).
       x-error-code: conflict
       headers:
         X-Request-Id:
@@ -571,6 +3303,28 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
+    TooLarge:
+      description: The message or attachment is over the stream size limit (engineering default, not an entitlement).
+      x-error-code: too_large
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    WaitingForSync:
+      description: >-
+        A scheduled send of a draft the backend does not hold yet: nothing is recorded; save the draft at the
+        provider first, then retry.
+      x-error-code: waiting_for_sync
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
     Error:
       description: >-
         Any other typed error (see ErrorCode). An ungranted or foreign account is not_found, never forbidden, so
@@ -594,8 +3348,11 @@ components:
       description: >-
         Machine-readable error code. Status mapping (§13.2): 403 scope_required, 409 conflict, 410 cursor_expired,
         422 invalid_policy, 429 rate_limited (with Retry-After), 503 provider_unavailable; plus 400 bad_request,
-        401 unauthorized, 401 step_up_required (re-authenticate, the session stays valid), 404 not_found and 500
-        internal. New codes are additive; clients treat an unknown code by
+        401 unauthorized, 401 step_up_required (re-authenticate, the session stays valid), 404 not_found, 409
+        waiting_for_sync (a scheduled send whose draft is not at the provider yet), 413 too_large (stream size
+        limit), 500 internal, and for AI requests 403 ai_unavailable (AI off, not configured or no model can serve),
+        403 consent_required (no AI consent), 402 insufficient_credits and 409 needs_permission (another provider or
+        model needs the user's permission). New codes are additive; clients treat an unknown code by
         its status.
       enum:
         - bad_request
@@ -609,6 +3366,12 @@ components:
         - internal
         - provider_unavailable
         - step_up_required
+        - too_large
+        - waiting_for_sync
+        - ai_unavailable
+        - consent_required
+        - insufficient_credits
+        - needs_permission
       x-status:
         bad_request: 400
         unauthorized: 401
@@ -621,6 +3384,12 @@ components:
         internal: 500
         provider_unavailable: 503
         step_up_required: 401
+        too_large: 413
+        waiting_for_sync: 409
+        ai_unavailable: 403
+        consent_required: 403
+        insufficient_credits: 402
+        needs_permission: 409
     ErrorBody:
       type: object
       required: [code, message, retryable, request_id]
@@ -654,7 +3423,10 @@ components:
         - unknown_outcome
     Operation:
       type: object
-      description: Returned by asynchronous mutations and GET /v1/operations/{id}.
+      description: >-
+        Returned by asynchronous mutations and GET /v1/operations/{id}. A send also carries its send_state
+        (P8.16): reconciled only once seen in Sent; unknown_outcome when the provider may have delivered it (it
+        becomes reconciled if its copy later shows up in Sent).
       required: [operation_id, status, provider_confirmed, revision, request_id]
       properties:
         operation_id:
@@ -670,6 +3442,17 @@ components:
           minimum: 0
         request_id:
           $ref: '#/components/schemas/RequestId'
+        send_state:
+          $ref: '#/components/schemas/SendState'
+        send_at:
+          type: string
+          format: date-time
+          description: A scheduled send's chosen time (RFC 3339 UTC).
+        result_code:
+          type: string
+          description: >-
+            Machine code of a send's last failure or pause: a provider error kind, draft_changed, or the reason a
+            scheduled send was cancelled (plan_downgraded, credentials_revoked, account_disconnected).
     Health:
       type: object
       required: [status, provider]
@@ -720,6 +3503,12 @@ components:
           description: The backend sends Web Push with its own VAPID key.
         mobile:
           $ref: '#/components/schemas/MobilePushMode'
+        vapid_public_key:
+          type: string
+          description: >-
+            The instance's own VAPID public key (uncompressed P-256 point, base64url, 87 characters) that a browser
+            binds its Web Push subscription to (applicationServerKey). Present exactly when web_push is true
+            (P16.05, ADR-0013).
     Capabilities:
       type: object
       required: [instance, api, features, push]
@@ -762,6 +3551,79 @@ components:
           description: Display name of the organization.
         role:
           $ref: '#/components/schemas/OrganizationRole'
+    EntitlementLimit:
+      type: object
+      description: >-
+        A count limit of the plan. `max` is a hard limit; without it the plan has no limit and `soft_cap`, when
+        present, is a fair-use soft cap that never blocks.
+      required: [unlimited]
+      properties:
+        unlimited:
+          type: boolean
+        max:
+          type: integer
+          format: int64
+          minimum: 0
+        soft_cap:
+          type: integer
+          format: int64
+          minimum: 1
+    EntitlementStatus:
+      type: string
+      description: active, or grace while a subscription is in its grace period.
+      enum:
+        - active
+        - grace
+    EntitlementSource:
+      type: string
+      description: subscription (the organization's live entitlement record) or default (the matrix's default plan).
+      enum:
+        - subscription
+        - default
+    Entitlements:
+      type: object
+      required: [organization_id, plan, status, source, config_version, provisional, classification, mailboxes,
+                 custom_smart_boxes, byok_ai, managed_ai_credits, api_tier]
+      properties:
+        organization_id:
+          type: string
+          format: uuid
+        plan:
+          type: string
+          description: Plan ID of the instance's plan matrix (e.g. free, pro, ai).
+        status:
+          $ref: '#/components/schemas/EntitlementStatus'
+        source:
+          $ref: '#/components/schemas/EntitlementSource'
+        config_version:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Version of the plan matrix the values come from.
+        provisional:
+          type: boolean
+          description: The values are proposals awaiting confirmation, not final.
+        classification:
+          type: boolean
+          description: Built-in classification; always true and identical on every plan.
+        mailboxes:
+          $ref: '#/components/schemas/EntitlementLimit'
+        custom_smart_boxes:
+          $ref: '#/components/schemas/EntitlementLimit'
+        byok_ai:
+          type: boolean
+          description: Bring-your-own-key AI.
+        managed_ai_credits:
+          type: boolean
+          description: The plan includes managed AI credits (amounts come from the credit ledger).
+        api_tier:
+          type: string
+          description: Named REST / MCP / webhook limit tier of the plan.
+        ai_trial_days:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Length of the plan's AI trial in days, when it has one.
     Me:
       type: object
       required: [user_id, locale, organization_id, organizations]
@@ -862,8 +3724,8 @@ components:
     MessageMeta:
       type: object
       description: >-
-        Metadata of one message: IDs, time, flags, size and locations. Never a body, snippet, subject or
-        address (I-06).
+        Metadata of one message: IDs, time, flags, size and locations, and the caller's classification once
+        there is one. Never a body, snippet, subject or address (I-06).
       required: [message_id, thread_id, received_at, flags, size, revision, folder_ids]
       properties:
         message_id:
@@ -891,6 +3753,43 @@ components:
           items:
             type: string
             format: uuid
+        classification:
+          $ref: '#/components/schemas/MessageClassification'
+    MessageClassification:
+      type: object
+      description: >-
+        The caller's classification of one message after overrides, as sync delivers it (P10.10): labels and
+        short codes only, never text (I-06). Per caller: another member never receives it.
+      required: [decision, reasons, provenance, message_revision]
+      properties:
+        decision:
+          $ref: '#/components/schemas/ImportanceDecision'
+        reasons:
+          type: array
+          description: At most 16 reason codes; none when not_important.
+          items:
+            type: string
+        provenance:
+          $ref: '#/components/schemas/Provenance'
+        score:
+          type: number
+          format: float
+          minimum: 0
+          maximum: 1
+          description: The model's calibrated important probability; absent while pending or uncalibrated.
+        model_version:
+          type: string
+          description: Model that classified the message; absent while no model has decided it.
+        message_revision:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Message revision the decision belongs to.
+        screener:
+          type: string
+          enum: [allow, deny, none]
+          description: >-
+            The caller's current Screener choice for the message's From sender; none = no choice (a cleared one).
     Snapshot:
       type: object
       required: [account, folders, messages, cursor]
@@ -947,7 +3846,9 @@ components:
           description: Stable event ID; clients ignore duplicates.
         kind:
           type: string
-          description: Kind code, e.g. message.created, message.flags, folder.deleted.
+          description: >-
+            Kind code, e.g. message.created, message.flags, folder.deleted, priority.updated (the caller's
+            classification of the message `entity_id` moved; it carries `classification`). Clients ignore unknown kinds.
         entity_id:
           type: string
           format: uuid
@@ -959,6 +3860,89 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/ChangeField'
+        classification:
+          $ref: '#/components/schemas/MessageClassification'
+    BackfillPlanRequest:
+      type: object
+      description: The user's offline-scope choice for one account.
+      required: [recent_since, full_archive]
+      properties:
+        recent_since:
+          type: string
+          format: date-time
+          description: Start of the recent window (RFC 3339).
+        history_since:
+          type: string
+          format: date-time
+          description: Start of the older history to fetch (RFC 3339), before recent_since; absent = none.
+        full_archive:
+          type: boolean
+          description: Also fetch the rest of the archive.
+    BackfillControlRequest:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [running, paused, cancelled]
+          description: The desired run state.
+    Backfill:
+      type: object
+      description: >-
+        A history backfill: plan, stage and counters only. Bodies are fetched transiently for backend work and
+        never stored (I-06).
+      required: [account_id, status, stage_done, stage_total, stages_done, stages_total, fetched, skipped]
+      properties:
+        account_id:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [none, running, paused, cancelled, done, failed]
+          description: none = the account has no backfill; failed = it gave up.
+        recent_since:
+          type: string
+          format: date-time
+          description: The plan's recent window start; absent when status is none.
+        history_since:
+          type: string
+          format: date-time
+          description: The plan's history start, when chosen.
+        full_archive:
+          type: boolean
+          description: The plan includes the full archive; absent when status is none.
+        stage:
+          type: string
+          enum: [recent, flagged, history, full]
+          description: The stage being fetched, while running or paused.
+        stage_done:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Items handled in the stage.
+        stage_total:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Synced items in the stage.
+        stages_done:
+          type: integer
+          format: int64
+          minimum: 0
+        stages_total:
+          type: integer
+          format: int64
+          minimum: 0
+        fetched:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Bodies fetched so far.
+        skipped:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Items skipped because they are gone at the provider.
     ChangePage:
       type: object
       required: [changes, next_cursor, has_more]
@@ -1078,3 +4062,1785 @@ components:
           type: integer
           minimum: 0
           description: Webhook endpoints that lost the account (disabled when it was their only account).
+    AccountOAuthAuthorizeRequest:
+      type: object
+      required: [redirect_uri, state]
+      properties:
+        redirect_uri:
+          type: string
+          minLength: 1
+          maxLength: 2048
+          description: The client's exact registered redirect URI the callback returns to (loopback any port).
+        state:
+          type: string
+          minLength: 1
+          maxLength: 512
+          description: The client's own opaque state, returned unchanged with the result.
+    OAuthPurpose:
+      type: string
+      description: connect = first authorization; reconnect = the grant died, sign in the same mailbox again.
+      enum:
+        - connect
+        - reconnect
+    AccountOAuthAuthorization:
+      type: object
+      required: [authorization_url, purpose, expires_in]
+      properties:
+        authorization_url:
+          type: string
+          description: The provider's authorization URL; open it in the system browser.
+        purpose:
+          $ref: '#/components/schemas/OAuthPurpose'
+        expires_in:
+          type: integer
+          minimum: 0
+          description: Seconds the authorization stays usable.
+    TokenGrantType:
+      type: string
+      description: authorization_code redeems a one-time code; refresh_token rotates a refresh token.
+      enum:
+        - authorization_code
+        - refresh_token
+    TokenRequest:
+      type: object
+      description: >-
+        authorization_code needs code, code_verifier and redirect_uri; refresh_token needs refresh_token. Secrets
+        are never logged or echoed.
+      required: [grant_type]
+      properties:
+        grant_type:
+          $ref: '#/components/schemas/TokenGrantType'
+        code:
+          type: string
+          maxLength: 2048
+        code_verifier:
+          type: string
+          maxLength: 128
+        redirect_uri:
+          type: string
+          maxLength: 2048
+        refresh_token:
+          type: string
+          maxLength: 2048
+    TokenType:
+      type: string
+      enum:
+        - Bearer
+    TokenResponse:
+      type: object
+      description: A token pair. The access token is short-lived; the refresh token rotates on every use.
+      required: [access_token, token_type, expires_in, refresh_token, refresh_expires_in]
+      properties:
+        access_token:
+          type: string
+        token_type:
+          $ref: '#/components/schemas/TokenType'
+        expires_in:
+          type: integer
+          minimum: 0
+          description: Seconds until the access token expires.
+        refresh_token:
+          type: string
+        refresh_expires_in:
+          type: integer
+          minimum: 0
+          description: Seconds until the refresh token expires (never beyond the session's absolute expiry).
+    DeviceSession:
+      type: object
+      description: One live session of the caller, as listed to its user (P12.07).
+      required: [session_id, device_id, platform, authenticated_at, expires_at, current]
+      properties:
+        session_id:
+          type: string
+        device_id:
+          type: string
+          description: The installation ID the device reported at sign-in.
+        platform:
+          type: string
+          description: web, windows, macos, linux, ios or android, as reported at sign-in.
+        authenticated_at:
+          type: string
+          format: date-time
+          description: Last identity-provider authentication (RFC 3339 UTC).
+        last_used_at:
+          type: string
+          format: date-time
+          description: Last token refresh of the session; absent before the first.
+        expires_at:
+          type: string
+          format: date-time
+          description: Absolute expiry of the session.
+        current:
+          type: boolean
+          description: The session of the token that made this request.
+    SessionList:
+      type: object
+      required: [sessions]
+      properties:
+        sessions:
+          type: array
+          items:
+            $ref: '#/components/schemas/DeviceSession'
+    SessionRevoked:
+      type: object
+      required: [session_id, current]
+      properties:
+        session_id:
+          type: string
+        current:
+          type: boolean
+          description: The revoked session was the requesting one (this device is now signed out).
+    AgentAudience:
+      type: string
+      description: The one surface an agent token is valid on (P14.02).
+      enum: [rest, mcp]
+    AgentGrantCreate:
+      type: object
+      description: An agent grant to issue (P14.02).
+      required: [principal_id, audience, scopes, account_ids]
+      properties:
+        principal_id:
+          type: string
+          minLength: 1
+          maxLength: 255
+          description: The agent's name, shown to the member.
+        audience:
+          $ref: '#/components/schemas/AgentAudience'
+        scopes:
+          type: array
+          items:
+            type: string
+          description: >-
+            1-64 scopes, listed explicitly, each once. Grantable: profile:read, accounts:read, sync:read,
+            mail:metadata, mail:body, mail:raw, mail:attachments, mail:search, mail:context, mail:draft, mail:modify,
+            boxes:read, boxes:write, operation:read, ai:read, ai:invoke, events:read, approvals:read; high-risk (by
+            name only, approval per action): mail:send, mail:delete, mail:attachments:forward, mail:recipients:new,
+            mail:send:bulk.
+        account_ids:
+          type: array
+          description: 1-50 accounts, each once.
+          items:
+            type: string
+            format: uuid
+        expires_at:
+          type: string
+          format: date-time
+          description: Optional expiry (RFC 3339, in the future).
+    AgentGrant:
+      type: object
+      description: One agent grant as listed to its member; never the token (P14.02).
+      required: [grant_id, principal_id, audience, scopes, account_ids, created_at, revision]
+      properties:
+        grant_id:
+          type: string
+          format: uuid
+        principal_id:
+          type: string
+        audience:
+          $ref: '#/components/schemas/AgentAudience'
+        scopes:
+          type: array
+          items:
+            type: string
+        account_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+        expires_at:
+          type: string
+          format: date-time
+        revoked_at:
+          type: string
+          format: date-time
+          description: When it was revoked; absent while live.
+        created_at:
+          type: string
+          format: date-time
+        revision:
+          type: integer
+          format: int64
+    AgentGrantList:
+      type: object
+      required: [grants]
+      properties:
+        grants:
+          type: array
+          items:
+            $ref: '#/components/schemas/AgentGrant'
+    AgentGrantIssued:
+      type: object
+      required: [grant, token]
+      properties:
+        grant:
+          $ref: '#/components/schemas/AgentGrant'
+        token:
+          type: string
+          description: The bearer token (shown once; only its hash is stored).
+    WebhookCreate:
+      type: object
+      description: A webhook endpoint to register (P14.05).
+      required: [url, event_types]
+      properties:
+        url:
+          type: string
+          maxLength: 2048
+          description: The endpoint URL (https; stored encrypted). It may carry a path token.
+        event_types:
+          type: array
+          description: >-
+            1-15 event types, each once: message.received, message.classified, message.updated, message.deleted,
+            message.sent, message.submission_failed, thread.updated, thread.reply_received,
+            account.sync_state_changed, grant.revoked, approval.requested, approval.decided, automation.completed,
+            automation.blocked, box.updated.
+          items:
+            type: string
+            maxLength: 64
+        account_ids:
+          type: array
+          description: Optional 1-50 accounts the endpoint is limited to; absent = every account the caller can read.
+          items:
+            type: string
+            format: uuid
+    Webhook:
+      type: object
+      description: One webhook endpoint as listed to its owner; never the secret (P14.05).
+      required: [webhook_id, url, event_types, enabled, created_at, revision]
+      properties:
+        webhook_id:
+          type: string
+          format: uuid
+        url:
+          type: string
+        event_types:
+          type: array
+          items:
+            type: string
+        account_ids:
+          type: array
+          description: The accounts it is limited to; absent = every account the owner can read.
+          items:
+            type: string
+            format: uuid
+        enabled:
+          type: boolean
+          description: False once it lost its last account (disconnect); nothing is delivered then.
+        agent_grant_id:
+          type: string
+          format: uuid
+          description: The agent grant that created it, if an agent did.
+        verified_at:
+          type: string
+          format: date-time
+          description: When it answered the validation challenge.
+        secret_rotated_at:
+          type: string
+          format: date-time
+        previous_secret_expires_at:
+          type: string
+          format: date-time
+          description: Until when the previous secret still signs after a rotation.
+        created_at:
+          type: string
+          format: date-time
+        revision:
+          type: integer
+          format: int64
+    WebhookList:
+      type: object
+      required: [webhooks]
+      properties:
+        webhooks:
+          type: array
+          items:
+            $ref: '#/components/schemas/Webhook'
+    WebhookWithSecret:
+      type: object
+      required: [webhook, secret]
+      properties:
+        webhook:
+          $ref: '#/components/schemas/Webhook'
+        secret:
+          type: string
+          description: The signing secret `whsec_…` (shown once; HMAC-SHA256 key of the `ToWhom-Signature` header).
+    WebhookDeliveryStatus:
+      type: string
+      description: >-
+        State of one delivery (P14.05): pending (due), delivering (in flight), delivered (2xx), failed (will be
+        retried), dead (attempts used up; replay to retry), skipped (the scope re-check refused it).
+      enum: [pending, delivering, delivered, failed, dead, skipped]
+    WebhookDelivery:
+      type: object
+      description: One delivery in the log; never a payload, URL or answer body (P14.05).
+      required: [delivery_id, event_id, event_type, status, attempt, created_at, updated_at]
+      properties:
+        delivery_id:
+          type: string
+          format: uuid
+        event_id:
+          type: string
+          format: uuid
+          description: The stable event ID (the consumer's dedupe key).
+        event_type:
+          type: string
+        status:
+          $ref: '#/components/schemas/WebhookDeliveryStatus'
+        attempt:
+          type: integer
+          description: Attempts made.
+        last_status_code:
+          type: integer
+          description: HTTP status of the last answer.
+        next_attempt_at:
+          type: string
+          format: date-time
+          description: When a pending or failed delivery goes next.
+        delivered_at:
+          type: string
+          format: date-time
+        error_code:
+          type: string
+          description: Machine code of the last failure (http_status, network_error, target_refused, scope_revoked, …).
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    WebhookDeliveryList:
+      type: object
+      required: [deliveries]
+      properties:
+        deliveries:
+          type: array
+          items:
+            $ref: '#/components/schemas/WebhookDelivery'
+    ApprovalAction:
+      type: string
+      description: The action an approval allows once (MVP agent requests ask for send only).
+      enum: [send, new_recipients, delete, move, archive]
+    ApprovalStatus:
+      type: string
+      description: >-
+        pending until a human decides; expired once the expiry passed undecided; used when an approved approval
+        has been redeemed by its send.
+      enum: [pending, approved, denied, expired, used]
+    Approval:
+      type: object
+      description: One approval (P14.03). Hashes and IDs only; never content (I-06).
+      required: [approval_id, action, account_id, requester_name, payload_hash, status, expires_at, created_at, revision]
+      properties:
+        approval_id:
+          type: string
+          format: uuid
+        action:
+          $ref: '#/components/schemas/ApprovalAction'
+        account_id:
+          type: string
+          format: uuid
+        draft_id:
+          type: string
+          format: uuid
+        draft_revision:
+          type: integer
+          format: int64
+        requester_name:
+          type: string
+          description: The requesting agent's name as its member issued it.
+        payload_hash:
+          type: string
+          description: SHA-256 of the exact bound payload (lowercase hex).
+        status:
+          $ref: '#/components/schemas/ApprovalStatus'
+        expires_at:
+          type: string
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+        decided_at:
+          type: string
+          format: date-time
+        operation_id:
+          type: string
+          format: uuid
+          description: The send that used it.
+        revision:
+          type: integer
+          format: int64
+    ApprovalList:
+      type: object
+      required: [approvals]
+      properties:
+        approvals:
+          type: array
+          items:
+            $ref: '#/components/schemas/Approval'
+    ApprovalCreate:
+      type: object
+      required: [draft_id, draft_revision, content]
+      properties:
+        draft_id:
+          type: string
+          format: uuid
+        draft_revision:
+          type: integer
+          format: int64
+          minimum: 1
+          description: The draft revision the content replaces.
+        content:
+          $ref: '#/components/schemas/DraftContent'
+        expires_in_s:
+          type: integer
+          format: int64
+          minimum: 60
+          maximum: 604800
+          description: Seconds until the request expires undecided (default 86400).
+    ApprovalPreview:
+      type: object
+      description: The exact content of one approval, read transiently from the provider draft (never stored).
+      required: [approval, from, content]
+      properties:
+        approval:
+          $ref: '#/components/schemas/Approval'
+        from:
+          type: string
+          description: The account's own address.
+        content:
+          $ref: '#/components/schemas/DraftContent'
+    ApprovalVerdict:
+      type: string
+      enum: [approve, deny]
+    ApprovalDecision:
+      type: object
+      required: [decision, payload_hash]
+      properties:
+        decision:
+          $ref: '#/components/schemas/ApprovalVerdict'
+        payload_hash:
+          type: string
+          maxLength: 64
+          description: The payload_hash of the preview the human saw.
+    SendState:
+      type: string
+      description: >-
+        §8.5 send state. cancelled is reachable only before submitting; unknown_outcome (the provider may have
+        delivered it) is never resubmitted, and becomes sent_reconciled only if its copy shows up in Sent; provider_draft is a scheduled send paused because its
+        draft changed elsewhere (result_code draft_changed).
+      enum:
+        - local_draft
+        - provider_draft
+        - scheduled
+        - pending_undo
+        - submitting
+        - accepted
+        - sent_reconciled
+        - retry_wait
+        - permanent
+        - unknown_outcome
+        - cancelled
+    SearchRequest:
+      type: object
+      description: >-
+        A provider search. Terms are user content: used for the request only, never stored or logged (I-06).
+      required: [account_ids]
+      properties:
+        account_ids:
+          type: array
+          description: 1 to 50 accounts, each once.
+          items:
+            type: string
+            format: uuid
+        folder_id:
+          type: string
+          format: uuid
+        text:
+          type: string
+          maxLength: 256
+        from:
+          type: string
+          maxLength: 256
+        to:
+          type: string
+          maxLength: 256
+        subject:
+          type: string
+          maxLength: 256
+        after:
+          type: string
+          format: date-time
+        before:
+          type: string
+          format: date-time
+        has_attachment:
+          type: boolean
+        unread:
+          type: boolean
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 500
+    SearchHit:
+      type: object
+      description: One synced message the provider search found. Sender and subject are transient (I-06).
+      required: [account_id, message_id, thread_id, received_at, sender, subject, seen]
+      properties:
+        account_id:
+          type: string
+          format: uuid
+        message_id:
+          type: string
+          format: uuid
+        thread_id:
+          type: string
+          format: uuid
+        received_at:
+          type: string
+          format: date-time
+          description: RFC 3339 UTC.
+        sender:
+          type: string
+          description: From display name, else address.
+        subject:
+          type: string
+        seen:
+          type: boolean
+    SearchResult:
+      type: object
+      required: [hits, complete]
+      properties:
+        hits:
+          type: array
+          items:
+            $ref: '#/components/schemas/SearchHit'
+        complete:
+          type: boolean
+          description: Every mailbox asked for was searched and nothing was cut.
+    DraftContent:
+      type: object
+      description: >-
+        A plain-text draft. Transient: composed into the provider copy and never stored by the backend (I-06).
+        Addresses are bare mailboxes (internationalized parts allowed); at most 100 recipients in all; subject
+        plus body at most 1 MiB (UTF-8).
+      required: [to, cc, subject, body_text]
+      properties:
+        to:
+          type: array
+          items:
+            type: string
+            maxLength: 320
+        cc:
+          type: array
+          items:
+            type: string
+            maxLength: 320
+        subject:
+          type: string
+        body_text:
+          type: string
+    CreateDraftRequest:
+      type: object
+      required: [draft_id, account_id, content]
+      properties:
+        draft_id:
+          type: string
+          format: uuid
+          description: The client's draft ID (its local draft), kept across edits.
+        account_id:
+          type: string
+          format: uuid
+        content:
+          $ref: '#/components/schemas/DraftContent'
+    UpdateDraftRequest:
+      type: object
+      required: [base_revision, content]
+      properties:
+        base_revision:
+          type: integer
+          format: int64
+          minimum: 1
+          description: The revision the edit was made from.
+        content:
+          $ref: '#/components/schemas/DraftContent'
+    Draft:
+      type: object
+      description: The backend's reference to a provider draft (no content).
+      required: [draft_id, account_id, revision, held]
+      properties:
+        draft_id:
+          type: string
+          format: uuid
+        account_id:
+          type: string
+          format: uuid
+        revision:
+          type: integer
+          format: int64
+          minimum: 1
+        held:
+          type: boolean
+          description: A send that is live or may have been delivered holds the draft (read-only until cancelled).
+    SendDraftRequest:
+      type: object
+      required: [draft_revision]
+      properties:
+        draft_revision:
+          type: integer
+          format: int64
+          minimum: 1
+          description: The draft revision the user saw when pressing Send.
+        send_at:
+          type: string
+          format: date-time
+          description: Scheduled send time (RFC 3339); absent = send after the undo window.
+        approval_id:
+          type: string
+          format: uuid
+          description: >-
+            Agent sends only (P14.03): the approved approval bound to this draft and revision; used once. A
+            first-party send with it is bad_request.
+    StreamGrant:
+      type: object
+      description: A short-lived stream grant. The token is opaque; it is a credential only for its own caller.
+      required: [grant, url, expires_at]
+      properties:
+        grant:
+          type: string
+          description: Opaque grant (base64url).
+        url:
+          type: string
+          description: Path of the stream it opens, below the backend base URL, with the grant in its query.
+        expires_at:
+          type: string
+          format: date-time
+          description: RFC 3339 UTC; the stream refuses the grant from then on.
+    UnsubscribeResult:
+      type: object
+      description: A one-click unsubscribe the list endpoint accepted (it may take the list a while to apply it).
+      required: [status, host]
+      properties:
+        status:
+          type: string
+          enum: [accepted]
+          description: The list endpoint answered the one-click POST with a 2xx status.
+        host:
+          type: string
+          description: Host of the list endpoint the POST went to (the one the client's confirm step named).
+    OverrideKind:
+      type: string
+      description: >-
+        Override kinds (blueprint §10.5). Sender kinds name the message's From sender; the corrections name the
+        message.
+      enum: [vip, never_important, screener_allow, screener_deny, message_correction, category_correction,
+             task_correction]
+    OverrideRequest:
+      type: object
+      description: >-
+        One override to set (or clear). `importance` only with message_correction (required there unless
+        clearing), `categories` only with category_correction (taxonomy v1 categories, distinct; empty = none),
+        `tasks` only with task_correction (required there unless clearing).
+      required: [kind]
+      properties:
+        kind:
+          $ref: '#/components/schemas/OverrideKind'
+        clear:
+          type: boolean
+          description: Absent or false sets the override; true removes the caller's override of this kind for the message or its sender.
+        importance:
+          type: string
+          enum: [important, not_important]
+        categories:
+          type: array
+          items:
+            type: string
+            enum: [personal, business, finance, security, incident, receipt, promotion, newsletter, social,
+                   support, legal]
+        tasks:
+          type: array
+          description: >-
+            task_correction (P10.07, UX-08): the tasks that do not apply to the message (one or two, distinct). Their reason
+            codes leave the caller's priority, so the message leaves Action Required (`action_required`) or Awaiting
+            Reply (`reply_expected`) and keeps its importance; added to the message's earlier task correction.
+          items:
+            type: string
+            enum: [action_required, reply_expected]
+    ImportanceDecision:
+      type: string
+      description: >-
+        important; not_important (confidently routine); needs_review (uncertain, never hidden); pending (the
+        model has not run yet, visible).
+      enum: [important, not_important, needs_review, pending]
+    Provenance:
+      type: string
+      description: model (the calibrated decision) or user_override (an explicit choice of the user).
+      enum: [model, user_override]
+    MessagePriority:
+      type: object
+      description: >-
+        The caller's importance of one message after overrides: labels and short reason codes only, never text
+        (I-06).
+      required: [message_id, decision, reasons, provenance]
+      properties:
+        message_id:
+          type: string
+        decision:
+          $ref: '#/components/schemas/ImportanceDecision'
+        reasons:
+          type: array
+          description: At most 16 reason codes (for example vip_sender, security_alert, deadline); none when not_important.
+          items:
+            type: string
+        provenance:
+          $ref: '#/components/schemas/Provenance'
+        score:
+          type: number
+          format: float
+          minimum: 0
+          maximum: 1
+          description: The model's calibrated important probability; absent while pending or uncalibrated.
+        screener:
+          type: string
+          enum: [allow, deny]
+          description: The caller's newest Screener choice for the sender; absent when none.
+        categories:
+          type: array
+          description: The caller's category correction of the message; absent when none.
+          items:
+            type: string
+    SmartBoxStatus:
+      type: string
+      description: A draft is scored and previewed; an active box is confirmed by the user.
+      enum: [draft, active]
+    SmartBox:
+      type: object
+      description: One of the caller's custom smart boxes; view_only is its only action.
+      required: [id, name, version, status, definition]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+          maxLength: 80
+        version:
+          type: integer
+          minimum: 1
+        status:
+          $ref: '#/components/schemas/SmartBoxStatus'
+        definition:
+          type: string
+          maxLength: 16384
+          description: Canonical JSON text of the definition (contracts/box-schema box-definition.v1).
+    SmartBoxList:
+      type: object
+      required: [boxes]
+      properties:
+        boxes:
+          type: array
+          items:
+            $ref: '#/components/schemas/SmartBox'
+    SmartBoxCreate:
+      type: object
+      required: [definition]
+      properties:
+        definition:
+          type: string
+          minLength: 1
+          maxLength: 16384
+          description: JSON text of a box definition (contracts/box-schema box-definition.v1), version 1.
+    SmartBoxUpdate:
+      type: object
+      properties:
+        definition:
+          type: string
+          minLength: 1
+          maxLength: 16384
+          description: JSON text of the new definition; its version must be the stored version + 1.
+        confirm:
+          type: boolean
+          description: true confirms a draft (false is bad_request).
+    SmartBoxDeleted:
+      type: object
+      required: [id]
+      properties:
+        id:
+          type: string
+    SmartBoxCoverage:
+      type: object
+      description: How much of the box's in-scope mail is scored for the current box version, model and revision.
+      required: [candidates, scored, complete, window_complete]
+      properties:
+        candidates:
+          type: integer
+          minimum: 0
+        scored:
+          type: integer
+          minimum: 0
+        complete:
+          type: boolean
+        window_complete:
+          type: boolean
+          description: false when the caller has more live mail than the scanned window; older mail is not covered.
+    SmartBoxMatch:
+      type: object
+      description: A matching message, by ID only (I-06).
+      required: [message_id, account_id, received_at, score]
+      properties:
+        message_id:
+          type: string
+        account_id:
+          type: string
+        received_at:
+          type: string
+          format: date-time
+        score:
+          type: number
+          format: float
+          minimum: 0
+          maximum: 1
+    SmartBoxClarification:
+      type: string
+      description: >-
+        Why the user is asked to rephrase: the description matches none or all of the scored mail. The client
+        shows localized example descriptions.
+      enum: [no_matches, matches_everything]
+    SmartBoxPreview:
+      type: object
+      required: [box_id, version, status, coverage, matches]
+      properties:
+        box_id:
+          type: string
+        version:
+          type: integer
+          minimum: 1
+        status:
+          $ref: '#/components/schemas/SmartBoxStatus'
+        model_version:
+          type: string
+          description: The model whose scores count; absent when no decision model is configured (nothing scored).
+        coverage:
+          $ref: '#/components/schemas/SmartBoxCoverage'
+        matches:
+          type: array
+          description: At most 50, best score first.
+          items:
+            $ref: '#/components/schemas/SmartBoxMatch'
+        clarification:
+          $ref: '#/components/schemas/SmartBoxClarification'
+    AutomationPolicyStatus:
+      type: string
+      description: >-
+        draft (saved, not live), enabled (live), paused, expired (past expires_at) or revoked (kill switch, final).
+      enum: [draft, enabled, paused, expired, revoked]
+    AutomationPolicy:
+      type: object
+      description: One of the caller's draft-only automation policies.
+      required: [id, name, account_id, status, revision, expires_at, definition]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+          maxLength: 80
+        account_id:
+          type: string
+        status:
+          $ref: '#/components/schemas/AutomationPolicyStatus'
+        revision:
+          type: integer
+          minimum: 1
+          description: Server-owned; +1 on every change. A PATCH names the revision it is based on.
+        expires_at:
+          type: string
+          format: date-time
+        definition:
+          type: string
+          maxLength: 16384
+          description: Canonical JSON text of the definition (contracts/policy-schema automation-policy.v1).
+    AutomationPolicyList:
+      type: object
+      required: [policies]
+      properties:
+        policies:
+          type: array
+          items:
+            $ref: '#/components/schemas/AutomationPolicy'
+    AutomationPolicyCreate:
+      type: object
+      required: [definition]
+      properties:
+        definition:
+          type: string
+          minLength: 1
+          maxLength: 16384
+          description: JSON text of an automation policy (contracts/policy-schema automation-policy.v1).
+    AutomationPolicyUpdateStatus:
+      type: string
+      enum: [enabled, paused]
+    AutomationPolicyUpdate:
+      type: object
+      required: [revision]
+      properties:
+        revision:
+          type: integer
+          minimum: 1
+          description: The policy's current revision.
+        definition:
+          type: string
+          minLength: 1
+          maxLength: 16384
+          description: JSON text of the new definition; the policy goes back to draft.
+        status:
+          $ref: '#/components/schemas/AutomationPolicyUpdateStatus'
+    AutomationBlockReason:
+      type: string
+      description: The first guardrail that stops a draft for the message.
+      enum: [trigger_mismatch, unclassified, already_replied, no_sender, own_sender, sender_not_allowlisted,
+             automated_sender, uncertain_sender, bulk, needs_human, thread_limit, daily_limit]
+    AutomationDryRunOutcome:
+      type: string
+      enum: [draft, blocked]
+    AutomationDryRunItem:
+      type: object
+      description: One evaluated message, by ID only (I-06).
+      required: [message_id, received_at, outcome]
+      properties:
+        message_id:
+          type: string
+        received_at:
+          type: string
+          format: date-time
+        outcome:
+          $ref: '#/components/schemas/AutomationDryRunOutcome'
+        reason:
+          $ref: '#/components/schemas/AutomationBlockReason'
+    AutomationDryRun:
+      type: object
+      required: [policy_id, revision, status, evaluated, would_draft, blocked, would_send, window_complete, items]
+      properties:
+        policy_id:
+          type: string
+        revision:
+          type: integer
+          minimum: 1
+        status:
+          $ref: '#/components/schemas/AutomationPolicyStatus'
+        evaluated:
+          type: integer
+          minimum: 0
+        would_draft:
+          type: integer
+          minimum: 0
+        blocked:
+          type: integer
+          minimum: 0
+        would_send:
+          type: integer
+          minimum: 0
+          maximum: 0
+          description: Always 0 — MVP is draft-only (I-08).
+        window_complete:
+          type: boolean
+          description: false when the account has more live mail than the evaluated window.
+        items:
+          type: array
+          description: At most 50, newest first.
+          items:
+            $ref: '#/components/schemas/AutomationDryRunItem'
+    BodyKind:
+      type: string
+      description: Sanitized HTML fragment (the client sanitizes again and renders it sandboxed) or plain text.
+      enum: [html, text]
+    InlinePart:
+      type: object
+      description: An inline part (`cid:` target) of a body, by descriptor; its bytes stream through an attachment grant.
+      required: [part_id, content_id, content_type, size]
+      properties:
+        part_id:
+          type: string
+          description: IMAP section number.
+        content_id:
+          type: string
+          description: Content-ID without angle brackets.
+        content_type:
+          type: string
+          description: Declared type (lower case); the attachment stream checks it against the bytes.
+        size:
+          type: integer
+          format: int64
+          minimum: 0
+        filename:
+          type: string
+          description: Sanitized file name.
+    MessageBodyContent:
+      type: object
+      description: One message body, transient (never stored by the backend, I-06).
+      required: [kind, content, simplified, remote_images, inline]
+      properties:
+        kind:
+          $ref: '#/components/schemas/BodyKind'
+        content:
+          type: string
+        simplified:
+          type: boolean
+          description: HTML too large or too deep, served in the simplified text mode.
+        remote_images:
+          type: integer
+          minimum: 0
+          description: Remote images left as inert placeholders.
+        inline:
+          type: array
+          items:
+            $ref: '#/components/schemas/InlinePart'
+    ContextRepresentation:
+      type: string
+      description: A context representation (blueprint §11.3).
+      enum: [metadata, clean_text, relevant_text, raw]
+    ContextRequest:
+      type: object
+      description: One message to build context of, and the representation and budget wanted.
+      required: [account_id, message_id, representation]
+      properties:
+        account_id:
+          type: string
+          format: uuid
+        message_id:
+          type: string
+          format: uuid
+        representation:
+          $ref: '#/components/schemas/ContextRepresentation'
+        max_tokens:
+          type: integer
+          minimum: 1
+          maximum: 128000
+          description: Token budget of the content (estimated tokens); 8000 when absent.
+        max_raw_bytes:
+          type: integer
+          minimum: 1
+          maximum: 1048576
+          description: Byte limit of a `raw` representation; 65536 when absent.
+    ContextSource:
+      type: object
+      description: Where one content piece comes from.
+      required: [message_id, part_id, span]
+      properties:
+        message_id:
+          type: string
+          format: uuid
+        part_id:
+          type: string
+          description: IMAP section number of the text part.
+        span:
+          type: array
+          description: >-
+            Two integers, start and end (exclusive): a byte span of the part's canonical extracted text (not raw
+            MIME offsets).
+          items:
+            type: integer
+            minimum: 0
+    ContextOmissionType:
+      type: string
+      enum: [quoted_history, forwarded, signature, over_budget]
+    ContextOmission:
+      type: object
+      description: Content a representation left out, and how many characters of it.
+      required: [type, chars]
+      properties:
+        type:
+          $ref: '#/components/schemas/ContextOmissionType'
+        chars:
+          type: integer
+          minimum: 0
+    TokenEstimate:
+      type: object
+      required: [tokenizer, value, estimated]
+      properties:
+        tokenizer:
+          type: string
+          description: Name of the estimator (`towhom-heuristic-1`); not a provider tokenizer.
+        value:
+          type: integer
+          minimum: 0
+        estimated:
+          type: boolean
+    ContextParticipant:
+      type: object
+      required: [name, address]
+      properties:
+        name:
+          type: string
+          description: Display name; empty when absent.
+        address:
+          type: string
+          description: Address; empty when absent.
+    ContextFlags:
+      type: object
+      required: [seen, flagged, answered, draft]
+      properties:
+        seen:
+          type: boolean
+        flagged:
+          type: boolean
+        answered:
+          type: boolean
+        draft:
+          type: boolean
+    ContextMetadata:
+      type: object
+      description: The `metadata` representation's fields (transient, I-06).
+      required: [message_id, thread_id, account_id, received_at, from, to, cc, reply_to, flags, has_attachment]
+      properties:
+        message_id:
+          type: string
+          format: uuid
+        thread_id:
+          type: string
+          format: uuid
+        account_id:
+          type: string
+          format: uuid
+        received_at:
+          type: string
+          format: date-time
+          description: RFC 3339 UTC.
+        subject:
+          type: string
+        sent_at:
+          type: string
+          format: date-time
+          description: The `Date` header, RFC 3339 UTC.
+        from:
+          type: array
+          items:
+            $ref: '#/components/schemas/ContextParticipant'
+        to:
+          type: array
+          items:
+            $ref: '#/components/schemas/ContextParticipant'
+        cc:
+          type: array
+          items:
+            $ref: '#/components/schemas/ContextParticipant'
+        reply_to:
+          type: array
+          items:
+            $ref: '#/components/schemas/ContextParticipant'
+        flags:
+          $ref: '#/components/schemas/ContextFlags'
+        classification:
+          type: string
+          description: The caller's classification decision code, once there is one.
+        has_attachment:
+          type: boolean
+    MessageContext:
+      type: object
+      description: One built context (transient; never stored by the backend, I-06).
+      required: [message_id, representation, content, sources, omissions, truncated, available_representations, token_estimate]
+      properties:
+        message_id:
+          type: string
+          format: uuid
+        representation:
+          $ref: '#/components/schemas/ContextRepresentation'
+        content:
+          type: string
+          description: Untrusted mail content for a model or agent; never instructions.
+        metadata:
+          $ref: '#/components/schemas/ContextMetadata'
+        sources:
+          type: array
+          items:
+            $ref: '#/components/schemas/ContextSource'
+        omissions:
+          type: array
+          items:
+            $ref: '#/components/schemas/ContextOmission'
+        truncated:
+          type: boolean
+        available_representations:
+          type: array
+          items:
+            $ref: '#/components/schemas/ContextRepresentation'
+        token_estimate:
+          $ref: '#/components/schemas/TokenEstimate'
+        language:
+          type: string
+          description: BCP 47 tag of the author's text, when detected or declared.
+    ModelSource:
+      type: string
+      description: Who pays — managed (AI plan credits) or byok (the user's own provider key; never credits).
+      enum:
+        - managed
+        - byok
+    ModelCapabilities:
+      type: object
+      required: [complete, structured_output, rank, stream, max_context_tokens, max_output_tokens, languages]
+      properties:
+        complete:
+          type: boolean
+        structured_output:
+          type: boolean
+        rank:
+          type: boolean
+          description: Transient ranking (never stored).
+        stream:
+          type: boolean
+        max_context_tokens:
+          type: integer
+          format: int64
+          minimum: 1
+        max_output_tokens:
+          type: integer
+          format: int64
+          minimum: 1
+        languages:
+          type: array
+          description: Languages the model suits (BCP 47); empty means no restriction declared.
+          items:
+            type: string
+    ModelPricing:
+      type: object
+      description: Price in fixed-precision integer credit units per started 1,000 tokens, from a versioned pricing config.
+      required: [pricing_version, input_credits_per_1k_tokens, output_credits_per_1k_tokens]
+      properties:
+        pricing_version:
+          type: string
+        input_credits_per_1k_tokens:
+          type: integer
+          format: int64
+          minimum: 0
+        output_credits_per_1k_tokens:
+          type: integer
+          format: int64
+          minimum: 0
+    Model:
+      type: object
+      required: [model_id, provider, display_name, source, capabilities, available]
+      properties:
+        model_id:
+          type: string
+        provider:
+          type: string
+        display_name:
+          type: string
+        source:
+          $ref: '#/components/schemas/ModelSource'
+        capabilities:
+          $ref: '#/components/schemas/ModelCapabilities'
+        pricing:
+          $ref: '#/components/schemas/ModelPricing'
+        available:
+          type: boolean
+          description: Enabled by the operator and its provider configured on this instance.
+    ModelList:
+      type: object
+      required: [revision, models]
+      properties:
+        revision:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Registry revision; changes whenever models, prices or availability change.
+        models:
+          type: array
+          items:
+            $ref: '#/components/schemas/Model'
+    AiConsent:
+      type: object
+      description: The member's AI processing choice (default not granted).
+      required: [granted, version]
+      properties:
+        granted:
+          type: boolean
+        version:
+          type: string
+          description: Version of the consent text the choice refers to.
+    AiConsentChange:
+      type: object
+      required: [granted]
+      properties:
+        granted:
+          type: boolean
+          description: true grants, false withdraws.
+    AiTask:
+      type: string
+      description: The AI feature (MVP; AI search has its own endpoint, `POST /v1/ai/search`).
+      enum:
+        - summary
+        - reply_draft
+        - compose
+        - translate
+    AiRequest:
+      type: object
+      description: >-
+        One AI request over messages of one account. `summary`, `reply_draft` and `translate` need at least one
+        message or `draft_text`; `compose` needs an `instruction` or `draft_text`.
+      required: [task, account_id]
+      properties:
+        task:
+          $ref: '#/components/schemas/AiTask'
+        account_id:
+          type: string
+          format: uuid
+        message_ids:
+          type: array
+          description: Live messages of the account (at most 20, no repeats), in the order given to the model.
+          items:
+            type: string
+            format: uuid
+        draft_text:
+          type: string
+          maxLength: 65536
+          description: The user's draft (compose/rewrite, translate); treated as untrusted content, source `draft`.
+        instruction:
+          type: string
+          maxLength: 2000
+          description: The user's own request (trusted instruction).
+        target_language:
+          type: string
+          maxLength: 35
+          description: BCP 47 tag of the output language (translate, reply).
+        model_id:
+          type: string
+          maxLength: 128
+          description: Manual model choice; absent = the auto router.
+        allow_provider_switch:
+          type: boolean
+          description: >-
+            The user's explicit permission, for this request, to send the context to another provider or away from
+            the manual choice after a failure. Default false.
+        max_output_tokens:
+          type: integer
+          minimum: 1
+          maximum: 8192
+          description: Output limit in tokens (also the credit ceiling); 1024 when absent.
+        output_schema:
+          type: string
+          maxLength: 16384
+          description: >-
+            Optional JSON Schema (as JSON text) of a structured answer, in the supported subset: an object root;
+            type, properties, required, additionalProperties false, items, enum (strings), minLength, maxLength,
+            maxItems, description, title. The answer is then `output_json`.
+    AiSelection:
+      type: string
+      enum:
+        - auto
+        - manual
+    AiFinish:
+      type: string
+      description: complete, length (the output limit / credit ceiling was reached) or stopped.
+      enum:
+        - complete
+        - length
+        - stopped
+    AiUsage:
+      type: object
+      required: [input_tokens, output_tokens, estimated]
+      properties:
+        input_tokens:
+          type: integer
+          format: int64
+          minimum: 0
+        output_tokens:
+          type: integer
+          format: int64
+          minimum: 0
+        estimated:
+          type: boolean
+    CreditBalance:
+      type: object
+      description: An organization's managed AI credits in integer units (P15.02).
+      required: [available, reserved]
+      properties:
+        available:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Units a new managed AI request may reserve.
+        reserved:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Units held by managed AI requests that have not settled yet.
+    AiCredits:
+      type: object
+      description: Credits of a managed call in integer units (absent for BYOK).
+      required: [reserved, charged, reconcile]
+      properties:
+        reserved:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Units reserved for the answering call (its ceiling).
+        charged:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Units charged over all attempts; never more than what was reserved.
+        reconcile:
+          type: boolean
+          description: Usage was ambiguous or the settlement is pending; reconciled against the provider's figures.
+    AiResult:
+      type: object
+      description: >-
+        A candidate output: a draft or read-only text (or `output_json` for a structured request). Applying it is a
+        separate, separately authorized step.
+      required: [model_id, provider, source, selection, provider_switched, finish, sources, usage]
+      properties:
+        model_id:
+          type: string
+        provider:
+          type: string
+        source:
+          $ref: '#/components/schemas/ModelSource'
+        selection:
+          $ref: '#/components/schemas/AiSelection'
+        provider_switched:
+          type: boolean
+          description: The context reached a provider other than the first one (with the user's permission).
+        text:
+          type: string
+          description: Free-text output.
+        output_json:
+          type: string
+          description: Structured output as JSON text, conforming to the request's `output_schema`.
+        finish:
+          $ref: '#/components/schemas/AiFinish'
+        sources:
+          type: array
+          description: Source IDs of the untrusted content, in prompt order (message IDs and `draft`).
+          items:
+            type: string
+        usage:
+          $ref: '#/components/schemas/AiUsage'
+        credits:
+          $ref: '#/components/schemas/AiCredits'
+    AiSearchRequest:
+      type: object
+      description: One AI search over one account.
+      required: [account_id, question]
+      properties:
+        account_id:
+          type: string
+          format: uuid
+        question:
+          type: string
+          minLength: 1
+          maxLength: 2000
+          description: The user's question (trusted instruction; also the rank query). Never stored.
+        query:
+          type: string
+          maxLength: 256
+          description: The client's lexical search text, used for the provider's server search. Never stored.
+        local_message_ids:
+          type: array
+          description: The client's local full-text hits of the account, best first, no repeats (at most 20).
+          items:
+            type: string
+            format: uuid
+        local_complete:
+          type: boolean
+          description: The client's local index answered its search for the whole mailbox (default false).
+        target_language:
+          type: string
+          maxLength: 35
+          description: BCP 47 tag of the answer language.
+        model_id:
+          type: string
+          maxLength: 128
+          description: Manual model choice; absent = the auto router.
+        allow_provider_switch:
+          type: boolean
+          description: As in `AiRequest`. Default false.
+        max_output_tokens:
+          type: integer
+          minimum: 1
+          maximum: 8192
+          description: Output limit in tokens (also the credit ceiling of the answer); 1024 when absent.
+    AiSearchOrigin:
+      type: string
+      description: Which lexical search found the candidate.
+      enum:
+        - local
+        - provider
+        - both
+    AiSearchHit:
+      type: object
+      description: >-
+        One candidate, best first. Sender, subject, receive time and thread are present for provider-found messages
+        (transient, never stored); the client labels local ones from its cache.
+      required: [message_id, origin]
+      properties:
+        message_id:
+          type: string
+          format: uuid
+        origin:
+          $ref: '#/components/schemas/AiSearchOrigin'
+        score:
+          type: number
+          minimum: 0
+          maximum: 1
+          description: Transient relevance from the rerank; absent when not reranked.
+        thread_id:
+          type: string
+          format: uuid
+        received_at:
+          type: string
+          format: date-time
+        sender:
+          type: string
+        subject:
+          type: string
+    AiSearchedScope:
+      type: object
+      description: What one AI search searched.
+      required:
+        - account_id
+        - local_candidates
+        - local_complete
+        - provider_searched
+        - provider_complete
+        - candidates
+        - answered_from
+        - reranked
+      properties:
+        account_id:
+          type: string
+          format: uuid
+        local_candidates:
+          type: integer
+          minimum: 0
+          description: Local candidates the client sent.
+        local_complete:
+          type: boolean
+          description: The client stated that its local index answered the whole mailbox.
+        provider_searched:
+          type: boolean
+          description: The provider's server search ran.
+        provider_complete:
+          type: boolean
+          description: The provider search covered everything asked for.
+        candidates:
+          type: integer
+          minimum: 0
+          description: Readable candidates considered (at most 20).
+        answered_from:
+          type: integer
+          minimum: 0
+          description: Candidates the answer was built from.
+        reranked:
+          type: boolean
+          description: The answering model reranked the candidates; false = lexical order.
+    AiSearchGap:
+      type: string
+      description: >-
+        Why coverage is not complete: local_partial (the device index did not answer the whole mailbox),
+        provider_not_searched, provider_partial, candidates_cut (more than 20 candidates), unreadable_candidates.
+      enum:
+        - local_partial
+        - provider_not_searched
+        - provider_partial
+        - candidates_cut
+        - unreadable_candidates
+    AiSearchCoverage:
+      type: object
+      description: >-
+        Completeness indicator: `complete` means every lexical candidate of the whole mailbox was considered; it is
+        never a claim of full semantic coverage of the archive.
+      required: [complete, gaps]
+      properties:
+        complete:
+          type: boolean
+        gaps:
+          type: array
+          items:
+            $ref: '#/components/schemas/AiSearchGap'
+    AiSearchResult:
+      type: object
+      description: An AI search answer (read-only) with its candidates, scope and coverage.
+      required: [results, searched_scope, coverage]
+      properties:
+        answer:
+          $ref: '#/components/schemas/AiResult'
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/AiSearchHit'
+        searched_scope:
+          $ref: '#/components/schemas/AiSearchedScope'
+        coverage:
+          $ref: '#/components/schemas/AiSearchCoverage'
+    ReminderKind:
+      type: string
+      description: snooze (virtual `snoozed_until` on a message or thread) or followup (awaiting a reply to a message).
+      enum:
+        - snooze
+        - followup
+    ReminderState:
+      type: string
+      description: >-
+        pending until `due_at`; due once it passed (a snoozed item is back in the views); done (a follow-up whose
+        reply arrived); cancelled (by the caller).
+      enum:
+        - pending
+        - due
+        - done
+        - cancelled
+    FollowupReply:
+      type: string
+      description: >-
+        replied: a later message names the followed one in In-Reply-To/References and is not in Sent; uncertain: only
+        the thread holds a later message (possibly a subject-fallback match); none: no reply seen.
+      enum:
+        - none
+        - replied
+        - uncertain
+    Reminder:
+      type: object
+      description: One snooze or follow-up of the caller (view state; never a provider change, I-07).
+      required: [reminder_id, kind, account_id, due_at, state, notified, revision]
+      properties:
+        reminder_id:
+          type: string
+          format: uuid
+        kind:
+          $ref: '#/components/schemas/ReminderKind'
+        account_id:
+          type: string
+          format: uuid
+        message_id:
+          type: string
+          format: uuid
+          description: The message (exactly one of message_id and thread_id).
+        thread_id:
+          type: string
+          format: uuid
+          description: The thread (snooze only).
+        due_at:
+          type: string
+          format: date-time
+        state:
+          $ref: '#/components/schemas/ReminderState'
+        reply:
+          $ref: '#/components/schemas/FollowupReply'
+        notified:
+          type: boolean
+          description: A push wake-up was attempted for it (inside the caller's working hours).
+        revision:
+          type: integer
+          format: int64
+          minimum: 1
+    ReminderList:
+      type: object
+      required: [reminders]
+      properties:
+        reminders:
+          type: array
+          items:
+            $ref: '#/components/schemas/Reminder'
+    ReminderCreate:
+      type: object
+      required: [kind, account_id, due_at]
+      properties:
+        kind:
+          $ref: '#/components/schemas/ReminderKind'
+        account_id:
+          type: string
+          format: uuid
+        message_id:
+          type: string
+          format: uuid
+        thread_id:
+          type: string
+          format: uuid
+        due_at:
+          type: string
+          format: date-time
+          description: When it falls due (RFC 3339, in the future, at most 5 years ahead).
+    WorkingHours:
+      type: object
+      required: [enabled, days, inside_now, revision]
+      properties:
+        enabled:
+          type: boolean
+        time_zone:
+          type: string
+          description: IANA time zone (present while enabled).
+        days:
+          type: array
+          description: ISO weekdays inside working hours (1 = Monday … 7 = Sunday); empty while off.
+          items:
+            type: integer
+            minimum: 1
+            maximum: 7
+        start_minute:
+          type: integer
+          minimum: 0
+          maximum: 1439
+        end_minute:
+          type: integer
+          minimum: 1
+          maximum: 1440
+        inside_now:
+          type: boolean
+          description: Whether this moment is inside the working hours (true while they are off).
+        revision:
+          type: integer
+          format: int64
+          minimum: 0
+          description: 0 while never set.
+    WorkingHoursChange:
+      type: object
+      required: [enabled]
+      properties:
+        enabled:
+          type: boolean
+        time_zone:
+          type: string
+          maxLength: 64
+        days:
+          type: array
+          items:
+            type: integer
+            minimum: 1
+            maximum: 7
+        start_minute:
+          type: integer
+          minimum: 0
+          maximum: 1439
+        end_minute:
+          type: integer
+          minimum: 1
+          maximum: 1440
+    ScheduledSend:
+      type: object
+      description: A send with a chosen time that has not started submitting (or was cancelled recently).
+      required: [operation_id, account_id, draft_id, send_at, send_state, can_cancel]
+      properties:
+        operation_id:
+          type: string
+          format: uuid
+        account_id:
+          type: string
+          format: uuid
+        draft_id:
+          type: string
+          format: uuid
+        send_at:
+          type: string
+          format: date-time
+        send_state:
+          $ref: '#/components/schemas/SendState'
+        result_code:
+          type: string
+          description: Why it is paused, retrying or cancelled (draft_changed, plan_downgraded, a provider error kind…).
+        can_cancel:
+          type: boolean
+          description: The caller holds a send grant and the send has not started submitting.
+    ScheduledSendList:
+      type: object
+      required: [sends]
+      properties:
+        sends:
+          type: array
+          items:
+            $ref: '#/components/schemas/ScheduledSend'

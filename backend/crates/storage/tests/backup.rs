@@ -1,0 +1,406 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! P16.02 acceptance — encrypted backup and restore (`storage::backup`; ADR-0015, I-06, I-10).
+//!
+//! * a backup of a database holding a row in every table (the upgrade seeds) restores into a fresh database with
+//!   every table's content identical, and `inspect` reports the same row counts without a database;
+//! * a restore re-applies a newer replay set: a tombstone, a session revocation (with its reason) and the hard
+//!   deletes made after the backup come back as deleted — a revoked credential, a withdrawn BYOK key and a
+//!   disconnected account (with its credential, metadata and agent-grant access) and a deleted webhook endpoint
+//!   (with its delivery log) do not return; `verify` passes,
+//!   and fails on a restore without the replay set;
+//! * refused: a replay set older than the backup, a replay file as the backup, a wrong key, any flipped,
+//!   truncated or appended byte, a non-empty target (left untouched), a backup by a role under forced RLS, a
+//!   restore by a non-superuser; a failed restore leaves the target empty.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use sqlx::postgres::PgPool;
+use sqlx::{AssertSqlSafe, Executor};
+use storage::backup::{self, BackupError, BackupKey, Kind};
+use storage::harness::{self, Seeds, TestServer};
+
+const ORG: &str = "01900000-0000-7000-8000-00000000b002";
+const USER_B: &str = "01900000-0000-7000-8000-00000000a002";
+const SESSION: &str = "01900000-0000-7000-8000-0000000c5001";
+const ACCT_1: &str = "01900000-0000-7000-8000-0000000a0001";
+const SECRET_1: &str = "01900000-0000-7000-8000-0000000a0003";
+const BYOK: &str = "01900000-0000-7000-8000-0000000f1a01";
+const ACCT_2: &str = "01900000-0000-7000-8000-0000001b0001";
+const SECRET_2: &str = "01900000-0000-7000-8000-0000001b0002";
+const GRANT_2: &str = "01900000-0000-7000-8000-0000001b0003";
+const WEBHOOK_1: &str = "01900000-0000-7000-8000-0000000b0014";
+const WEBHOOK_2: &str = "01900000-0000-7000-8000-0000001b0004";
+
+async fn seeded(server: &TestServer) -> PgPool {
+    let seeds =
+        Seeds::from_dir(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/seeds")).expect("seeds");
+    let db = server
+        .seeded_db(&storage::MIGRATOR, &seeds)
+        .await
+        .expect("seeded db");
+    // A second mailbox account with its credential, the only account of one agent grant.
+    db.execute(AssertSqlSafe(format!(
+        "INSERT INTO mailbox_accounts (id, organization_id, kind, provider_preset, protocol, external_identity_hash,
+                                       identity_key_version, email_enc, connection_state)
+         VALUES ('{ACCT_2}', '{ORG}', 'shared', 'fastmail', 'jmap', decode(repeat('a2', 32), 'hex'), 1,
+                 decode('01' || repeat('00', 60), 'hex'), 'connected');
+         INSERT INTO provider_secrets (id, organization_id, mailbox_account_id, ciphertext, nonce, key_version, auth_method)
+         VALUES ('{SECRET_2}', '{ORG}', '{ACCT_2}', decode(repeat('5f', 48), 'hex'), decode(repeat('0f', 24), 'hex'), 1,
+                 'app_password');
+         INSERT INTO agent_grants (id, organization_id, grant_scope, membership_id, principal_id, scopes, allowed_accounts)
+         VALUES ('{GRANT_2}', '{ORG}', 'user', '01900000-0000-7000-8000-00000000c002', 'agent-client-3',
+                 '{{mail:read}}', '{{{ACCT_2}}}');
+         INSERT INTO webhook_endpoints (id, organization_id, membership_id, url_enc, secret_ref)
+         VALUES ('{WEBHOOK_2}', '{ORG}', '01900000-0000-7000-8000-00000000c002',
+                 decode('01' || repeat('56', 50), 'hex'), 'gen:1');"
+    )))
+    .await
+    .expect("second account");
+    db
+}
+
+/// Content fingerprint of every table: an md5 over the sorted text of all rows.
+async fn fingerprint(db: &PgPool) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    for t in harness::row_counts(db).await.expect("tables").keys() {
+        let h: String = sqlx::query_scalar(AssertSqlSafe(format!(
+            "SELECT coalesce(md5(string_agg(x::text, E'\\n' ORDER BY x::text)), '') FROM public.\"{t}\" x"
+        )))
+        .fetch_one(db)
+        .await
+        .expect("fingerprint");
+        out.insert(t.clone(), h);
+    }
+    out
+}
+
+async fn backup_bytes(db: &PgPool, key: &BackupKey) -> Vec<u8> {
+    let mut out = Vec::new();
+    backup::create(db, key, &mut out).await.expect("backup");
+    out
+}
+
+async fn replay_bytes(db: &PgPool, key: &BackupKey) -> Vec<u8> {
+    let mut out = Vec::new();
+    backup::export_replay(db, key, &mut out)
+        .await
+        .expect("replay export");
+    out
+}
+
+async fn exists(db: &PgPool, sql: &str) -> bool {
+    sqlx::query_scalar(AssertSqlSafe(format!("SELECT EXISTS ({sql})")))
+        .fetch_one(db)
+        .await
+        .expect("exists")
+}
+
+#[tokio::test]
+async fn backup_restore_replay_and_refusals() {
+    let server = TestServer::start().await.expect("test database");
+    let source = seeded(&server).await;
+    let key = BackupKey::generate().expect("key");
+
+    // Round trip: every table, identical content.
+    let file = backup_bytes(&source, &key).await;
+    let summary = backup::inspect(&key, file.as_slice()).expect("inspect");
+    assert_eq!(summary.manifest.kind, Kind::Full);
+    assert_eq!(
+        summary.manifest.schema_version,
+        backup::embedded_schema_version()
+    );
+    let counts = harness::row_counts(&source).await.expect("counts");
+    let copied: BTreeMap<String, i64> = summary
+        .rows
+        .iter()
+        .map(|(t, n)| (t.clone(), i64::try_from(*n).unwrap()))
+        .collect();
+    assert_eq!(copied, counts, "inspect counts every table's rows");
+    assert!(
+        counts.values().all(|n| *n > 0),
+        "the seeds fill every table"
+    );
+    for plain in [
+        &b"seed-user-a"[..],
+        b"5e5e5e5e5e5e5e5e",
+        b"provider_secrets",
+    ] {
+        assert!(
+            !file.windows(plain.len()).any(|w| w == plain),
+            "the file is sealed: no plaintext row or name"
+        );
+    }
+
+    let target = server.fresh_db().await.expect("target");
+    let report = backup::restore(&target, &key, file.as_slice(), &[])
+        .await
+        .expect("restore");
+    assert_eq!(report.rows, summary.total_rows());
+    assert_eq!(
+        fingerprint(&target).await,
+        fingerprint(&source).await,
+        "restored content is identical"
+    );
+
+    // Changes after the backup: a tombstone, a revocation, a revoked credential, a withdrawn BYOK key and a
+    // disconnected account (credential first, then the account, as the disconnect does).
+    source
+        .execute(AssertSqlSafe(format!(
+            "UPDATE users SET deleted_at = now() WHERE id = '{USER_B}';
+             UPDATE auth_sessions SET revoked_at = now(), revoke_reason = 'sign_out' WHERE id = '{SESSION}';
+             DELETE FROM provider_secrets WHERE id = '{SECRET_1}';
+             DELETE FROM byok_secrets WHERE id = '{BYOK}';
+             DELETE FROM provider_secrets WHERE id = '{SECRET_2}';
+             UPDATE agent_grants SET allowed_accounts = array_remove(allowed_accounts, '{ACCT_2}'::uuid),
+                                     revoked_at = now() WHERE id = '{GRANT_2}';
+             DELETE FROM mailbox_accounts WHERE id = '{ACCT_2}';
+             DELETE FROM webhook_endpoints WHERE id = '{WEBHOOK_1}';"
+        )))
+        .await
+        .expect("changes after the backup");
+    let replay_file = replay_bytes(&source, &key).await;
+    let replay_summary = backup::inspect(&key, replay_file.as_slice()).expect("inspect replay");
+    assert_eq!(replay_summary.manifest.kind, Kind::Replay);
+    assert!(replay_summary.manifest.tables.is_empty() && replay_summary.rows.is_empty());
+    let replay = backup::read_replay(&key, replay_file.as_slice()).expect("replay");
+
+    // Without the replay set the old state is back, and verify says so.
+    let failures = backup::verify(&target, &replay).await.expect("verify");
+    assert!(
+        failures.iter().any(|f| f.starts_with("users:"))
+            && failures
+                .iter()
+                .any(|f| f.starts_with("auth_sessions.revoked_at:"))
+            && failures.iter().any(|f| f.starts_with("provider_secrets:"))
+            && failures.iter().any(|f| f.starts_with("byok_secrets:"))
+            && failures.iter().any(|f| f.starts_with("mailbox_accounts:"))
+            && failures.iter().any(|f| f.starts_with("webhook_endpoints:")),
+        "verify catches every resurrected row: {failures:?}"
+    );
+
+    // With it, nothing deleted comes back.
+    let restored = server.fresh_db().await.expect("restored");
+    let report = backup::restore(
+        &restored,
+        &key,
+        file.as_slice(),
+        std::slice::from_ref(&replay),
+    )
+    .await
+    .expect("restore with replay");
+    assert_eq!(report.replays, 1);
+    assert!(
+        report.tombstones_applied >= 1 && report.revocations_applied >= 2,
+        "{report}"
+    );
+    assert_eq!(
+        (
+            report.accounts_deleted,
+            report.secrets_deleted,
+            report.byok_deleted,
+            report.webhooks_deleted
+        ),
+        (1, 1, 1, 1),
+        "{report}"
+    );
+    assert!(
+        exists(
+            &restored,
+            &format!("SELECT 1 FROM users WHERE id = '{USER_B}' AND deleted_at IS NOT NULL")
+        )
+        .await
+    );
+    assert!(
+        exists(
+            &restored,
+            &format!("SELECT 1 FROM auth_sessions WHERE id = '{SESSION}' AND revoked_at IS NOT NULL AND revoke_reason = 'sign_out'")
+        )
+        .await
+    );
+    assert!(
+        !exists(&restored, "SELECT 1 FROM provider_secrets").await,
+        "no deleted credential returns"
+    );
+    assert!(
+        !exists(
+            &restored,
+            &format!("SELECT 1 FROM byok_secrets WHERE id = '{BYOK}'")
+        )
+        .await
+    );
+    assert!(
+        !exists(
+            &restored,
+            &format!("SELECT 1 FROM mailbox_accounts WHERE id = '{ACCT_2}'")
+        )
+        .await
+    );
+    assert!(
+        exists(
+            &restored,
+            &format!("SELECT 1 FROM mailbox_accounts WHERE id = '{ACCT_1}'")
+        )
+        .await
+    );
+    assert!(
+        !exists(
+            &restored,
+            &format!("SELECT 1 FROM webhook_endpoints WHERE id = '{WEBHOOK_1}'")
+        )
+        .await,
+        "a webhook deleted after the backup does not come back"
+    );
+    assert!(
+        !exists(
+            &restored,
+            &format!("SELECT 1 FROM webhook_deliveries WHERE endpoint_id = '{WEBHOOK_1}'")
+        )
+        .await,
+        "nor does its delivery log"
+    );
+    assert!(
+        exists(
+            &restored,
+            &format!("SELECT 1 FROM webhook_endpoints WHERE id = '{WEBHOOK_2}' AND enabled")
+        )
+        .await,
+        "a webhook the live set lists stays"
+    );
+    assert!(
+        exists(
+            &restored,
+            &format!("SELECT 1 FROM agent_grants WHERE id = '{GRANT_2}' AND revoked_at IS NOT NULL AND cardinality(allowed_accounts) = 0")
+        )
+        .await,
+        "the disconnected account's agent access is revoked"
+    );
+    assert_eq!(
+        backup::verify(&restored, &replay).await.expect("verify"),
+        Vec::<String>::new()
+    );
+    // A tombstone stays final after the restore.
+    let revive = restored
+        .execute(AssertSqlSafe(format!(
+            "UPDATE users SET deleted_at = NULL WHERE id = '{USER_B}'"
+        )))
+        .await;
+    assert!(revive.is_err(), "a re-applied tombstone cannot be revived");
+
+    // A replay set older than the backup is refused.
+    let newer_backup = backup_bytes(&source, &key).await;
+    let stale = backup::restore(
+        &server.fresh_db().await.unwrap(),
+        &key,
+        newer_backup.as_slice(),
+        &[backup::read_replay(&key, file.as_slice()).expect("old replay")],
+    )
+    .await;
+    assert!(matches!(stale, Err(BackupError::StaleReplay)), "{stale:?}");
+
+    // A replay file is not a backup.
+    let not_backup = backup::restore(
+        &server.fresh_db().await.unwrap(),
+        &key,
+        replay_file.as_slice(),
+        &[],
+    )
+    .await;
+    assert!(
+        matches!(not_backup, Err(BackupError::Schema(_))),
+        "{not_backup:?}"
+    );
+
+    // Wrong key, flipped bytes, truncation, appended bytes.
+    let other = BackupKey::generate().unwrap();
+    assert!(matches!(
+        backup::inspect(&other, file.as_slice()),
+        Err(BackupError::WrongKey)
+    ));
+    for pos in [0, 9, 20, 47, 48, 60, file.len() / 2, file.len() - 1] {
+        let mut bad = file.clone();
+        bad[pos] ^= 0x01;
+        let r = backup::inspect(&key, bad.as_slice());
+        assert!(
+            matches!(r, Err(BackupError::Corrupt(_) | BackupError::WrongKey)),
+            "flip at {pos}: {r:?}"
+        );
+    }
+    for cut in [10, 48, 52, file.len() - 1] {
+        let r = backup::inspect(&key, &file[..cut]);
+        assert!(
+            matches!(r, Err(BackupError::Corrupt(_))),
+            "cut at {cut}: {r:?}"
+        );
+    }
+    let mut appended = file.clone();
+    appended.extend_from_slice(&replay_file[48..]);
+    assert!(matches!(
+        backup::inspect(&key, appended.as_slice()),
+        Err(BackupError::Corrupt(_))
+    ));
+
+    // A failed restore (corrupt tail) leaves the target empty.
+    let empty = server.fresh_db().await.unwrap();
+    let mut tail = file.clone();
+    let last = tail.len() - 1;
+    tail[last] ^= 0x80;
+    assert!(
+        backup::restore(&empty, &key, tail.as_slice(), &[])
+            .await
+            .is_err()
+    );
+    assert!(
+        harness::row_counts(&empty)
+            .await
+            .unwrap()
+            .values()
+            .all(|n| *n == 0),
+        "nothing applied"
+    );
+
+    // A non-empty target is refused and left untouched.
+    let before = fingerprint(&restored).await;
+    let again = backup::restore(&restored, &key, file.as_slice(), &[]).await;
+    assert!(
+        matches!(again, Err(BackupError::TargetNotEmpty(_))),
+        "{again:?}"
+    );
+    assert_eq!(fingerprint(&restored).await, before);
+
+    // Roles: forced RLS would hide tenant rows from the application role, so it may not back up; a restore needs
+    // a superuser.
+    let app = harness::login_pool(&source, storage::APP_ROLE)
+        .await
+        .expect("app role");
+    let denied = backup::create(&app, &key, &mut Vec::new()).await;
+    assert!(
+        matches!(denied, Err(BackupError::Permission(_))),
+        "{denied:?}"
+    );
+    let fresh = server.fresh_db().await.unwrap();
+    storage::migrate(&fresh).await.unwrap();
+    let app_fresh = harness::login_pool(&fresh, storage::APP_ROLE)
+        .await
+        .expect("app role");
+    let denied = backup::restore(&app_fresh, &key, file.as_slice(), &[]).await;
+    assert!(
+        matches!(denied, Err(BackupError::Permission(_))),
+        "{denied:?}"
+    );
+}
+
+#[test]
+fn key_hex_round_trip_and_rejects() {
+    let k = BackupKey::generate().unwrap();
+    let hex = k.to_hex();
+    assert_eq!(hex.len(), 65);
+    let back = BackupKey::from_hex(&hex).unwrap();
+    assert_eq!(back.to_hex().as_str(), hex.as_str());
+    for bad in ["", "abc", &"g".repeat(64), &"0".repeat(63), &"0".repeat(65)] {
+        assert!(
+            matches!(BackupKey::from_hex(bad), Err(BackupError::Key(_))),
+            "{bad:?}"
+        );
+    }
+}

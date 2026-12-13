@@ -1,0 +1,286 @@
+// @vitest-environment jsdom
+// SPDX-License-Identifier: AGPL-3.0-only
+// P12.02 acceptance (composer UI over the real local store): compose safety and Undo Send. Expected behaviour from
+// docs/product/ux.md ("Compose"; "Mail actions and undo": Undo Send is a 5–30 s configurable pre-submission delay)
+// and I-08 (nothing is sent without the user's action):
+//   * Send with nothing to confirm queues the draft held for the user's window; Undo within it makes it a draft
+//     again; when the window ends the send is the dispatcher's (onQueued) and only Cancel sending remains;
+//   * an organization mailbox sending outside its domains, a long visible list across domains, and every Reply all
+//     show a review first (Reply all lists exactly who receives it, the user's own addresses never among them, and
+//     warns when the original came as Bcc); "Back to editing" queues nothing;
+//   * the window is a device setting chosen in the composer (5/10/20/30 s);
+//   * over the mailbox's message limit Send is blocked, near it a warning shows;
+//   * pasted text loses control characters; typing does no store work (typing budget);
+//   * English and Turkish.
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Composer, type ComposerProps } from '../src/features/mail/Composer';
+import { I18nProvider } from '../src/i18n/I18nProvider';
+import type { Locale } from '../src/i18n';
+import { MemoryKeyStore } from '../src/store/keyStore';
+import { LocalStore } from '../src/store/localStore';
+import type { MailStoreCaller } from '../src/store/mailbox';
+import { account, memDb, wrapDb } from './store-support';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const D1 = '00000000-0000-4000-8000-0000000000d1';
+const ME = 'ayse@acme.com.tr';
+
+/** jsdom swaps the typed-array constructors; re-wrap bound bytes for SQLite WASM (test plumbing only). */
+async function jsdomDb() {
+  const real = await memDb();
+  const fix = (bind: unknown) => (Array.isArray(bind)
+    ? bind.map((v) => (ArrayBuffer.isView(v) ? new Uint8Array(v.buffer, v.byteOffset, v.byteLength) : v)) : bind);
+  return wrapDb(real, {
+    exec: ((sql: string, opts?: { bind?: unknown }) => (opts ? real.exec(sql, { ...opts, bind: fix(opts.bind) } as never) : real.exec(sql))) as never,
+  });
+}
+
+async function openStore() {
+  const store = await LocalStore.open({ db: await jsdomDb(), profile: { instanceId: 'https://mail.example.org', organizationId: 'org-1' }, keyStore: new MemoryKeyStore() });
+  await store.upsertAccount(account('acc-1'));
+  return store;
+}
+
+function caller(store: LocalStore, calls: string[] = []): MailStoreCaller {
+  return {
+    call: (m: string, ...a: unknown[]) => {
+      calls.push(m);
+      return (store as unknown as Record<string, (...x: unknown[]) => Promise<unknown>>)[m]?.(...a);
+    },
+  } as unknown as MailStoreCaller;
+}
+
+let host: HTMLDivElement | null = null;
+afterEach(() => {
+  host?.remove();
+  host = null;
+  vi.useRealTimers();
+});
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+  vi.setSystemTime(new Date('2026-12-13T10:00:00Z'));
+});
+
+// The store seals with WebCrypto (thread pool): let real time pass until the composer's DOM is quiet.
+const settle = () => act(async () => {
+  let last = '';
+  let quiet = 0;
+  for (let i = 0; i < 400 && quiet < 5; i++) {
+    await new Promise((r) => setTimeout(r, 2));
+    const now = host?.innerHTML ?? '';
+    quiet = now === last ? quiet + 1 : 0;
+    last = now;
+  }
+});
+
+async function render(props: ComposerProps, locale: Locale = 'en') {
+  host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  await act(async () => root.render(<I18nProvider locale={locale}><Composer newId={() => D1} {...props} /></I18nProvider>));
+  await settle();
+  const el = host;
+  const click = async (sel: string) => {
+    const b = el.querySelector<HTMLElement>(sel);
+    if (!b) throw new Error(`missing ${sel}`);
+    await act(async () => b.click());
+    await settle();
+  };
+  const type = async (sel: string, value: string) => {
+    const i = el.querySelector<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>(sel);
+    if (!i) throw new Error(`missing ${sel}`);
+    const proto = i instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : i instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(proto, 'value')?.set?.call(i, value);
+      i.dispatchEvent(new Event(i instanceof HTMLSelectElement ? 'change' : 'input', { bubbles: true }));
+    });
+  };
+  const send = () => click('.composer button[type="submit"]');
+  const step = () => el.querySelector('.composer')?.getAttribute('data-composer');
+  const text = (sel: string) => el.querySelector(sel)?.textContent ?? null;
+  const advance = async (ms: number) => {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+    await settle();
+  };
+  return { el, click, type, send, step, text, advance, unmount: () => act(() => root.unmount()) };
+}
+
+describe('Undo Send', () => {
+  it('Send holds the message for the window; Undo makes it a draft again and nothing can be dispatched', async () => {
+    const store = await openStore();
+    const onQueued = vi.fn();
+    const ui = await render({ store: caller(store), accountId: 'acc-1', own: [ME], onQueued });
+    await ui.type('#composer-to', 'can@acme.com.tr');
+    await ui.type('#composer-body', 'Toplantı 15:00');
+    await ui.send();
+    expect(ui.step()).toBe('holding');
+    expect(ui.text('[data-part="countdown"]')).toBe('Sending in 10 s.');
+    const held = await store.getDraft(D1);
+    expect(held).toMatchObject({ status: 'pending_send', sendAfter: '2026-12-13T10:00:10.000Z' });
+    expect(await store.claimSend(D1, held?.sendKey as string)).toBeNull();
+    expect((ui.el.querySelector('#composer-body') as HTMLTextAreaElement).readOnly).toBe(true);
+    await ui.advance(4_000);
+    expect(ui.text('[data-part="countdown"]')).toBe('Sending in 6 s.');
+    await ui.click('[data-action="undo-send"]');
+    expect(ui.step()).toBe('undone');
+    expect(ui.text('[role="status"]')).toBe('Sending undone. The message is a draft again.');
+    expect(await store.getDraft(D1)).toMatchObject({ status: 'draft', sendKey: null, sendAfter: null });
+    expect((ui.el.querySelector('#composer-body') as HTMLTextAreaElement).readOnly).toBe(false);
+    await ui.advance(30_000);
+    expect(onQueued).not.toHaveBeenCalled();
+    await ui.unmount();
+  });
+
+  it('when the window ends the send is handed to the runtime once; then only Cancel sending remains', async () => {
+    const store = await openStore();
+    const onQueued = vi.fn();
+    const ui = await render({ store: caller(store), accountId: 'acc-1', own: [ME], onQueued, undoSendSeconds: 5 });
+    await ui.type('#composer-to', 'can@acme.com.tr');
+    await ui.send();
+    expect(ui.text('[data-part="countdown"]')).toBe('Sending in 5 s.');
+    await ui.advance(4_900);
+    expect(onQueued).not.toHaveBeenCalled();
+    await ui.advance(200);
+    expect(ui.step()).toBe('queued');
+    expect(onQueued).toHaveBeenCalledTimes(1);
+    expect(onQueued.mock.calls[0]?.[0]).toMatchObject({ draftId: D1, status: 'pending_send' });
+    expect(ui.el.querySelector('[data-action="undo-send"]')).toBeNull();
+    const q = await store.getDraft(D1);
+    expect(await store.claimSend(D1, q?.sendKey as string)).not.toBeNull();
+    await ui.advance(10_000);
+    expect(onQueued).toHaveBeenCalledTimes(1);
+    await ui.unmount();
+  });
+
+  it('the window is a device setting chosen in the composer; a reopened held send keeps counting down', async () => {
+    const store = await openStore();
+    await store.setSetting('compose.undoSendSeconds', 20);
+    const ui = await render({ store: caller(store), accountId: 'acc-1', own: [ME] });
+    const select = () => ui.el.querySelector<HTMLSelectElement>('#composer-undo');
+    expect(select()?.value).toBe('20');
+    expect([...(select()?.options ?? [])].map((o) => o.textContent)).toEqual(['5 s', '10 s', '20 s', '30 s']);
+    await ui.type('#composer-undo', '30');
+    expect(await store.getSetting('compose.undoSendSeconds')).toBe(30);
+    await ui.type('#composer-to', 'can@acme.com.tr');
+    await ui.send();
+    expect(ui.text('[data-part="countdown"]')).toBe('Sending in 30 s.');
+    await ui.unmount();
+    await ui.advance(12_000);
+    const draft = await store.getDraft(D1);
+    const again = await render({ store: caller(store), accountId: 'acc-1', own: [ME], draft: draft ?? undefined } as ComposerProps, 'tr');
+    expect(again.step()).toBe('holding');
+    expect(again.text('[data-part="countdown"]')).toBe('18 sn içinde gönderilecek.');
+    expect(again.text('[data-action="undo-send"]')).toBe('Geri al');
+    await again.unmount();
+  });
+});
+
+describe('send review', () => {
+  it('outside recipients of an organization mailbox are listed; Back to editing queues nothing; Send then holds', async () => {
+    const store = await openStore();
+    const ui = await render({ store: caller(store), accountId: 'acc-1', own: [ME] });
+    await ui.type('#composer-to', 'can@acme.com.tr, bora@client.example');
+    await ui.send();
+    expect(ui.step()).toBe('review');
+    expect(ui.text('#composer-review-title')).toBe('Check before sending');
+    expect(document.activeElement?.id).toBe('composer-review-title');
+    expect([...ui.el.querySelectorAll('[data-review="external"] li')].map((l) => l.textContent)).toEqual(['bora@client.example']);
+    await ui.click('[data-action="review-back"]');
+    expect(ui.step()).toBe('editing');
+    expect((await store.getDraft(D1))?.status).toBe('draft');
+    await ui.send();
+    await ui.click('[data-action="confirm-send"]');
+    expect(ui.step()).toBe('holding');
+    expect((await store.getDraft(D1))?.status).toBe('pending_send');
+    await ui.unmount();
+  });
+
+  it('a personal mailbox writing to one person sends straight to the hold (no needless warning)', async () => {
+    const store = await openStore();
+    const ui = await render({ store: caller(store), accountId: 'acc-1', own: ['ayse@gmail.com'] });
+    await ui.type('#composer-to', 'bora@client.example');
+    await ui.send();
+    expect(ui.step()).toBe('holding');
+    await ui.unmount();
+  });
+
+  it('a long visible list across domains suggests Bcc (Turkish)', async () => {
+    const store = await openStore();
+    const ui = await render({ store: caller(store), accountId: 'acc-1', own: ['ayse@gmail.com'] }, 'tr');
+    await ui.type('#composer-to', Array.from({ length: 10 }, (_, i) => `k${i}@d${i % 4}.example`).join(', '));
+    await ui.send();
+    expect(ui.text('[data-review="bcc-leak"]')).toBe('Kime ve Bilgi alanındaki herkes birbirinin adresini görür. Alıcıları Gizli alanına taşımayı düşünün.');
+    expect(ui.el.querySelector('[data-review="external"]')).toBeNull();
+    await ui.unmount();
+  });
+
+  it('Reply all: prefilled without the user, previewed exactly, warns when the original came as Bcc', async () => {
+    const store = await openStore();
+    const original = { from: ['Bora <bora@client.example>'], to: ['can@acme.com.tr'], cc: ['deniz@partner.example'] };
+    const ui = await render({ store: caller(store), accountId: 'acc-1', own: [ME], replyAllOf: original });
+        // bare addresses (the draft model); an email field drops the spaces around commas (HTML value sanitization)
+    expect(ui.el.querySelector<HTMLInputElement>('#composer-to')?.value).toBe('bora@client.example,can@acme.com.tr');
+    expect(ui.el.querySelector<HTMLInputElement>('#composer-cc')?.value).toBe('deniz@partner.example');
+    await ui.send();
+    expect(ui.step()).toBe('review');
+    expect([...ui.el.querySelectorAll('[data-review="reply-all"] li')].map((l) => l.textContent))
+      .toEqual(['bora@client.example', 'can@acme.com.tr', 'deniz@partner.example']);
+    expect(ui.text('[data-review="reveals-bcc"]')).toBe('You received the original as Bcc. Replying to all shows everyone that you got a copy.');
+    await ui.unmount();
+  });
+
+  it('own addresses come from the store when not given (From of cached sent mail)', async () => {
+    const store = await openStore();
+    await store.upsertFolders('acc-1', [{ folder_id: 'sent', name: 'Sent', role: 'sent', revision: 1 }]);
+    await store.upsertMessages('acc-1', [{ message_id: 's1', thread_id: 't', received_at: '2026-12-01T00:00:00Z', flags: { seen: true, flagged: false, answered: false, draft: false }, size: 1, revision: 1, folder_ids: ['sent'] }]);
+    await store.putEnvelope('s1', { sender: 'Ayşe', subject: 'x', snippet: '' }, [{ role: 'from', address: ME }]);
+    const original = { from: ['bora@client.example'], to: [ME], cc: [] };
+    const ui = await render({ store: caller(store), accountId: 'acc-1', replyAllOf: original });
+    expect(ui.el.querySelector<HTMLInputElement>('#composer-to')?.value).toBe('bora@client.example');
+    await ui.send();
+    expect(ui.el.querySelector('[data-review="reveals-bcc"]')).toBeNull();
+    expect([...ui.el.querySelectorAll('[data-review="external"] li')].map((l) => l.textContent)).toEqual(['bora@client.example']);
+    await ui.unmount();
+  });
+});
+
+describe('size limit, paste and typing', () => {
+  it('near the limit warns; over it Send is blocked and nothing is queued', async () => {
+    const store = await openStore();
+    const ui = await render({ store: caller(store), accountId: 'acc-1', own: [ME], messageLimitBytes: 50_000 });
+    await ui.type('#composer-to', 'can@acme.com.tr');
+    await ui.type('#composer-body', 'ş'.repeat(21_000));
+    expect(ui.text('[data-size="near"]')).toBe('This message is 0.0 MB; the limit for this mailbox is 0.1 MB.');
+    await ui.type('#composer-body', 'ş'.repeat(30_000));
+    expect(ui.text('[data-size="over"]')).toBe('This message is 0.1 MB, over the 0.1 MB limit for this mailbox. Remove something to send it.');
+    expect(ui.el.querySelector<HTMLButtonElement>('.composer button[type="submit"]')?.disabled).toBe(true);
+    await act(async () => ui.el.querySelector('form')?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })));
+    await settle();
+    expect(await store.getDraft(D1)).toBeNull();
+    await ui.unmount();
+  });
+
+  it('pasted text loses control characters at the caret; typing makes no store calls', async () => {
+    const store = await openStore();
+    const calls: string[] = [];
+    // P12.01: the signature is given too (else the composer reads the mailbox signature setting when it opens).
+    const ui = await render({ store: caller(store, calls), accountId: 'acc-1', own: [ME], undoSendSeconds: 10, signature: '' });
+    expect(calls).toEqual([]);
+    await ui.type('#composer-body', 'Merhaba  dünya');
+    const ta = ui.el.querySelector<HTMLTextAreaElement>('#composer-body') as HTMLTextAreaElement;
+    ta.setSelectionRange(8, 8);
+    const ev = new Event('paste', { bubbles: true, cancelable: true }) as Event & { clipboardData: unknown };
+    ev.clipboardData = { getData: (k: string) => (k === 'text/plain' ? 'ılık\u0000\u001b\r\nsu' : '') };
+    await act(async () => ta.dispatchEvent(ev));
+    expect(ev.defaultPrevented).toBe(true);
+    expect(ta.value).toBe('Merhaba ılık\nsu dünya');
+    for (const ch of 'yazıyorum') await ui.type('#composer-body', ta.value + ch);
+    expect(calls).toEqual([]);
+    await ui.unmount();
+  });
+});

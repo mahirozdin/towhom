@@ -211,6 +211,39 @@ impl BackfillState {
             status: BackfillStatus::Running,
         }
     }
+
+    /// The stage this state is in under `plan` (`None` once done or cancelled, or past the last stage).
+    pub fn active_stage(&self, plan: &BackfillPlan) -> Option<BackfillStage> {
+        match self.status {
+            BackfillStatus::Running | BackfillStatus::Paused => {
+                plan.stages().get(self.stage).copied()
+            }
+            BackfillStatus::Cancelled | BackfillStatus::Done => None,
+        }
+    }
+
+    /// Progress under `plan`, given the item count of [`Self::active_stage`] (`0` when there is none).
+    pub fn progress(&self, plan: &BackfillPlan, stage_total: u64) -> BackfillProgress {
+        let stages = plan.stages().len();
+        let stage = self.active_stage(plan);
+        let stage_total = if stage.is_some() { stage_total } else { 0 };
+        BackfillProgress {
+            stage,
+            stage_done: if stage.is_some() {
+                self.stage_done.min(stage_total)
+            } else {
+                0
+            },
+            stage_total,
+            stages_done: if self.status == BackfillStatus::Done {
+                stages
+            } else {
+                self.stage.min(stages)
+            },
+            stages_total: stages,
+            status: self.status,
+        }
+    }
 }
 
 /// Progress for the UI.
@@ -310,13 +343,7 @@ where
 
     /// Progress of the current stage.
     pub async fn progress(&self) -> Result<BackfillProgress, SyncError> {
-        let stages = self.plan.stages();
-        let active = matches!(
-            self.state.status,
-            BackfillStatus::Running | BackfillStatus::Paused
-        );
-        let stage = if active { self.current_stage() } else { None };
-        let stage_total = match stage {
+        let stage_total = match self.state.active_stage(&self.plan) {
             Some(s) => {
                 self.source
                     .backfill_count(&self.account, &self.plan.filter(s))
@@ -324,18 +351,7 @@ where
             }
             None => 0,
         };
-        Ok(BackfillProgress {
-            stage,
-            stage_done: if stage.is_some() {
-                self.state.stage_done.min(stage_total)
-            } else {
-                0
-            },
-            stage_total,
-            stages_done: self.state.stage.min(stages.len()),
-            stages_total: stages.len(),
-            status: self.state.status,
-        })
+        Ok(self.state.progress(&self.plan, stage_total))
     }
 
     /// Fetches the next batch. Paused, cancelled or done: nothing happens. A provider failure other

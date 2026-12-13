@@ -4,7 +4,11 @@
 //   node scripts/native.cjs ios                 # iOS project (any host; building it needs the Mac, MV-01)
 // Steps: client build (skip with TOWHOM_SKIP_CLIENT_BUILD=1; a mobile build needs VITE_TOWHOM_BACKEND and
 // TOWHOM_BACKEND_ORIGIN, the page origin is https://localhost / capacitor://localhost) → policy check → `cap add` when
-// the project is missing → `cap sync` → configuration patches (src/nativePatch.cjs) → optional Gradle assembleDebug.
+// the project is missing → `cap sync` → configuration patches (src/nativePatch.cjs) and the iOS privacy manifest
+// (src/privacy.cjs) → Android permission allowlist on the app manifest → optional Gradle assembleDebug, after which
+// the merged manifest (Firebase and plugin permissions included) is checked against the same allowlist.
+// Store packaging (AAB/APK, iOS archive, signing): `pnpm --filter shell-capacitor run package:<android|ios>`, which
+// runs the G-09 scripts (spikes/G-09/scripts/sign.mjs) with this script as its `stage:<target>` build step.
 // android/ and ios/ are generated and gitignored; nothing native is committed (I-01).
 // Env (Android): JAVA_HOME (default ~/Android/jdk), ANDROID_HOME (default ~/Android/Sdk).
 'use strict';
@@ -14,6 +18,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { checkConfig, checkPackage } = require('../src/policy.cjs');
 const patch = require('../src/nativePatch.cjs');
+const privacy = require('../src/privacy.cjs');
 
 const ROOT = path.resolve(__dirname, '..');
 const REPO = path.resolve(ROOT, '..', '..');
@@ -31,6 +36,12 @@ function rewrite(file, fn) {
   const before = fs.readFileSync(file, 'utf8');
   const after = fn(before);
   if (after !== before) fs.writeFileSync(file, after);
+}
+
+function findFiles(dir, name) {
+  if (!fs.existsSync(dir)) return [];
+  return fs.readdirSync(dir, { recursive: true }).map((f) => path.join(dir, String(f)))
+    .filter((f) => path.basename(f) === name);
 }
 
 if (platform !== 'android' && platform !== 'ios') die('usage: native.cjs android|ios [--build]');
@@ -52,14 +63,23 @@ if (platform === 'android') {
   rewrite(path.join(ROOT, 'android/app/src/main/AndroidManifest.xml'), patch.patchManifest);
   rewrite(path.join(ROOT, 'android/gradle/wrapper/gradle-wrapper.properties'), patch.patchGradleWrapper);
   fs.writeFileSync(path.join(ROOT, 'android/local.properties'), patch.localProperties(sdk));
+  const perms = privacy.checkPermissions([fs.readFileSync(path.join(ROOT, 'android/app/src/main/AndroidManifest.xml'), 'utf8')]);
+  if (perms.length) die(`permissions:\n  ${perms.join('\n  ')}`);
   if (flags.includes('--build')) {
     const env = { ...process.env, ANDROID_HOME: sdk, JAVA_HOME: process.env.JAVA_HOME || path.join(os.homedir(), 'Android', 'jdk') };
     run('./gradlew', ['--quiet', 'assembleDebug'], { cwd: path.join(ROOT, 'android'), env });
     const apk = path.join(ROOT, 'android/app/build/outputs/apk/debug/app-debug.apk');
     if (!fs.existsSync(apk)) die('assembleDebug produced no APK');
     console.log(`APK ${path.relative(REPO, apk)} (${fs.statSync(apk).size} bytes)`);
+    const merged = findFiles(path.join(ROOT, 'android/app/build/intermediates'), 'AndroidManifest.xml')
+      .filter((f) => f.includes(`${path.sep}merged_manifest`));
+    if (!merged.length) die('no merged AndroidManifest.xml to check the permissions of');
+    const bad = privacy.checkPermissions(merged.map((f) => fs.readFileSync(f, 'utf8')));
+    if (bad.length) die(`merged manifest permissions:\n  ${bad.join('\n  ')}`);
   }
 } else {
   rewrite(path.join(ROOT, 'ios/App/App/Info.plist'), patch.patchInfoPlist);
+  fs.writeFileSync(path.join(ROOT, 'ios/App/App', patch.PRIVACY_FILE), privacy.privacyManifest());
+  rewrite(path.join(ROOT, 'ios/App/App.xcodeproj/project.pbxproj'), patch.patchPbxproj);
   console.log('iOS project apps/shell-capacitor/ios/App (build and sign on the Mac, MV-01 / M07)');
 }

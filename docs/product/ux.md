@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-09 — P11.09
+> Last updated: 2026-12-13 — P12.02, P12.04, P12.06, P12.09, P14.06, P10.07
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -25,6 +25,18 @@ emits CSS custom properties where OS preferences apply until `applyAppearance()`
 `resolveAppearance()` gives the same values to code that cannot read CSS. The contrast rules and the stylesheet are
 locked by `apps/client/tests/design-tokens.test.ts` (with snapshots).
 
+**Accessibility and Turkish in code (P12.08):** `<html lang>` and `dir` follow the UI language (`src/i18n/document.ts`,
+set by `App`; RTL scripts mirror the logical-property layout). `apps/client/e2e/a11y.spec.ts` runs axe-core
+(WCAG 2.0–2.2 A/AA, no serious or critical violation allowed) on the start page and the workspace, reader, inbox,
+Smart Boxes and Screener harnesses in EN/TR, light/dark, more contrast, RTL, phone width and text scale 2; it also
+checks Tab order (sidebar → list → reader, RTL too) with a visible focus ring, OS reduced motion / more contrast /
+reduced transparency applied without an app setting, and no sideways scroll at text scale 2.
+`apps/client/tests/accessibility.test.tsx` runs axe in jsdom (structure rules; contrast stays in the browser) on
+sign-in, onboarding, the workspace with the command palette open and the composer (EN/TR), and fails on any Turkish
+text left equal to English outside a reviewed list of names and formats. Appearance follows the OS and browser
+(contrast, motion, transparency, text size); there is no in-app appearance setting. Settings is audited when it is
+mounted in the app (P12.13).
+
 <sub>Blueprint §3.1</sub>
 
 ## Onboarding flow
@@ -35,6 +47,28 @@ locked by `apps/client/tests/design-tokens.test.ts` (with snapshots).
 4. **First usable inbox:** newest page loads without blocking; metadata and classification results stream in; progress of history coverage visible; offline cache scope and notification permission asked in context.
 5. **Important and All Inbox** introduced; first category explanation; VIP senders; pending classification is always visible, never silently hidden.
 6. **Optional AI setup:** BYOK key or AI plan trial, with data-transfer consent. Nothing sends automatically. (I-08; [commercial model](commercial-model.md))
+
+**Onboarding in code (P12.06):** `apps/client/src/features/onboarding/`, mounted in the signed-in view (steps 1–2 are
+the sign-in screen) with "Step n of 6". **Step 3** (`ConnectMailbox.tsx`, `presets.ts`, `mailboxConnect.ts`): picker
+Gmail, Google Workspace, Outlook.com, Microsoft 365, iCloud, Yahoo, Fastmail, Other. Gmail/Workspace run the G-08 guided
+flow (`gmailFlow.ts`: Advanced Protection dead end, 2-Step Verification, Workspace admin block with a ready message,
+16 letters with spaces ignored, account-password hint); iCloud/Yahoo/Fastmail name where the app password is made. The
+credential note (vault on the server, never on the device or in logs, revocable, deleted on disconnect) is shown before
+every password field; the secret goes once in the `POST /v1/accounts` body and the field is cleared. Microsoft presets
+have no password field: connect with `oauth2`, `POST …/oauth/authorize` with the surface's redirect URI, the https
+authorization URL opens outside the app, and the step continues when the account's connection state (snapshot) leaves
+`auth_required`; callback error codes (admin consent, denied, mismatch, transient) and `503` (not configured on this
+server, M05) are explained. A redirect naming an `account_id` is a mailbox sign-in, never a product sign-in; a web tab
+without a session that receives one says it can be closed. Other: a provider's own domain opens that preset; a custom
+domain offers Workspace / Microsoft 365 and says other servers cannot be connected yet — autodiscovery and manual
+settings need a backend endpoint (P12.12, [ADR-0021](../adr/0021-onboarding-other-preset-and-journeys-deferred.md)). **Step 4** (`Onboarding.tsx`): the inbox can be opened at once; connection
+state and history coverage (`GET …/backfill`, never 100 % while running); the offline scope (surface default) saved as
+the backfill plan; notifications asked in context (only where the surface can show them); all skippable. **Step 5**:
+Important, All Inbox, categories, VIP, visible pending classification. **Step 6**: BYOK pointer, the plan's AI trial
+(entitlements), consent only on an explicit click (`/v1/ai/consent`); skip sends nothing. Locked by
+`apps/client/tests/onboarding.test.ts` and `onboarding-ui.test.tsx` (journeys against a fake API). In the browsers and
+Electron the shipped app runs steps 1–6 (iCloud app password) in `verify:smoke` (`apps/client/e2e/journeys*.spec.ts`,
+P12.09); devices are MV-03; MV-02 usability is still owner-run.
 
 <sub>Blueprint §3.2</sub>
 
@@ -55,7 +89,7 @@ locked by `apps/client/tests/design-tokens.test.ts` (with snapshots).
 | UX-11 | Contacts / Attachment explorer | Locally searchable correspondent history and attachment metadata; no attachment copies on the server |
 | UX-12 | Settings | Server address, accounts, offline cache scope, notifications, working hours, signatures, AI/BYOK, agent access, privacy, plan, export/delete |
 | UX-13 | Connection / sync health | Offline state, last successful sync, pending operations, reconnect, provider outage, retry, human-readable errors |
-| UX-14 | AI panel | Summary, draft, rewrite, translate, AI search with sources; model selection; credit indicator; preview then apply |
+| UX-14 | AI panel | Summary, draft, rewrite, translate, AI search with sources; model selection; credit indicator; preview then apply (built P13.06; AI search over search results P13.07: [AI panel](../architecture/ai-gateway.md#ai-features), [AI search](../architecture/ai-gateway.md#ai-search)) |
 | UX-15 | Developer settings | Tokens and scopes, MCP connection instructions, webhook secret rotation, delivery log, revoke |
 | UX-16 | Approval queue | Pending agent or automation actions that need the user's confirmation (send, new recipient, destructive change) with exact content preview |
 
@@ -65,7 +99,119 @@ of every active mailbox (all but `disabled`) found in a provider inbox, newest f
 account filter narrows to one mailbox; "Needs review" holds `needs_review`, `pending` and not-yet-classified inbox mail,
 each marked; the Important tab counts unread Important mail and the review tab its size; every row has "Why important?"
 (reason codes in plain EN/TR words, unknown codes as "another signal", always with the caveat that they are signals,
-not certainties). Results reach the client store through the sync contract of TODO P10.10.
+not certainties). Results reach the client store through sync (P10.10: snapshot messages and `priority.updated`
+changes carry the user's classification; [classification in sync](../architecture/sync.md#classification-in-sync-p1010)).
+
+**UX-07 in code (P10.05):** `apps/client/src/features/boxes/SmartBoxes.tsx` over `/v1/smart-boxes`
+(`apps/client/src/sync/smartBoxes.ts`): create from a name and one sentence, preview on existing mail with coverage
+and per-match "Why here?" (model score as an estimate), explicit "Save box", correction as a new box version,
+clarification with EN/TR examples, drag reorder with Move up / Move down as the keyboard alternative (device-local
+order). Details: [smart boxes](smart-boxes.md#smart-boxes-ui-p1005-ux-07-e10).
+
+**UX-06 in code (P12.03):** `apps/client/src/features/commands/` wired into the mail workspace (`commands` prop with
+the PlatformAdapter's `devicePlatform()`). The palette (Mod+K or the "Open commands" button) lists only the commands
+available now (compose, search, archive / mark read on the open message or selection, snooze (P12.04),
+next / previous message, Important / Needs review / All Inbox, one "Show only <mailbox>" per mailbox, all mailboxes,
+keyboard shortcuts) and matches without case or accents, Turkish i forms folded, the other language's label as a
+keyword. Mod = Cmd on macOS/iOS, Ctrl elsewhere; letters come from the physical key (Turkish layouts, Alt on macOS);
+single-key shortcuts never fire in a text field or during IME composition. Remaps are stored on the device
+(`commands.shortcuts`, differences only) and refused when another command holds the chord, when the browser keeps it
+(web: tabs, windows, reload, zoom, find, devtools) or when the OS / editing / focus keys keep it (every surface); the
+palette always keeps a shortcut. Touch/pen swipes on a row archive (towards the start) or toggle read (towards the
+end), mirrored in RTL; each also has a shortcut, a palette entry and an action-bar button. Locked by
+`apps/client/tests/commands.test.ts` and `apps/client/tests/commands-ui.test.tsx`.
+
+**UX-09 in code (P12.04):** `apps/client/src/features/reminders/` wired into the mail workspace (`reminders` prop:
+a `RemindersSource` from `apps/client/src/sync/reminders.ts` and whether the server can push to this device). Snooze
+and Follow up buttons on the open message (Snooze also from the palette and the H shortcut, on the open message or the
+selection) open a picker with Later today (+3 h), Tomorrow and Next week, each moved to the next working start when
+working hours are set, plus a custom time (a past time is refused). A live snooze hides its row; the row comes back by
+itself at its time, also offline. The sidebar panel has three tabs: **Snoozed** (subject, until when, Unsnooze, and
+whether this device gets a notification or the item only reappears in the list), **Scheduled** (server-held sends with
+state, the pause / cancel reason and Cancel only for a member who may send; a read-only mailbox lists without Cancel)
+and **Follow-ups** (waiting, overdue, replied, or "maybe replied" for an uncertain thread match; Stop). The working
+hours editor (UX-12 setting) stores days, a daily window and a time zone. Nothing here changes provider state
+(**I-07**). Backend: [snooze, follow-up and working hours](../architecture/sync.md#snooze-follow-up-and-working-hours).
+Locked by `apps/client/tests/reminders.test.ts` and `apps/client/tests/reminders-ui.test.tsx`. Not yet wired:
+choosing a send time in the composer (TODO follow-up of P12.04) and mounting the prop in the app shell.
+
+**UX-12 in code (P12.05):** `apps/client/src/features/settings/Settings.tsx` (sources in `settings.ts`), one section per
+area under its own heading, linked from a section list. **Server:** the server in use (official, or custom by name and
+address with the I-12 note that nothing goes to the official cloud); another address is checked first (the sign-in
+handshake, not remembered) and a verified different server offers "Switch and sign in" (sign out here, sign in there;
+each server keeps its own local data, ADR-0002). **Mailboxes:** every local mailbox with its connection state;
+Disconnect is confirmed first, then `DELETE /v1/accounts/{account_id}` (the §9.2 cascade, fresh Idempotency-Key) and,
+once the backend no longer holds the mailbox (also `not_found` on a repeat), its copy on this device is purged;
+step-up, missing permission and other errors keep it and say why. **Offline mail:** the per-mailbox scope list
+(`features/mail/OfflineScopeList.tsx`, shared with the sync health details). **Notifications:** sender and subject
+only with the member's `notification_previews` opt-in (default off), read and written only through a
+`NotificationPreviewSource`; until P10.13 supplies its REST façade the section says the server does not offer it.
+**AI:** AI processing consent (allow / withdraw) and the server's available models, each managed or BYOK, with the
+note that BYOK is free on every plan. **Privacy:** remote images blocked until loaded per message, no training on
+user mail, previews and AI off until turned on. **Plan:** the P15.06 plan panel with the mailbox count. Locked by
+`apps/client/tests/settings.test.tsx`. **Agent access** (P14.06): the UX-15 developer settings below, as a section
+after AI, shown only when a `DeveloperSource` is passed. Not yet here, each with its owner: signatures (P12.01),
+working hours (P12.04), BYOK key management and account export / deletion (P12.11: no
+REST façade exists yet). The app does not mount Settings yet (P12.13). These slices and the no-placeholder fallback
+are [ADR-0020](../adr/0020-settings-ux12-delivered-in-slices.md).
+
+**UX-15 in code (P14.06):** `apps/client/src/features/developer/DeveloperSettings.tsx` (source and rules in
+`developerSettings.ts`), reached from Settings (Agent access). Everything goes through the first-party REST façade
+([agent grants](../api/rest.md#agent-grants-and-scopes), [webhooks](../api/webhooks.md)). **Agent tokens:** every
+grant of the member with audience, scopes, mailboxes, expiry and state (active / revoked / expired); a new token takes
+a name, one audience (MCP or REST, refused on the other), explicit scopes with nothing preselected, high-risk scopes in
+their own group saying each such action still waits for approval (**I-08**), 1–50 mailboxes and an expiry (7, 30
+(default) or 90 days, or none); the form is checked before any request; the token is shown once and leaves the screen
+with "Done"; Revoke is confirmed first. **MCP:** this server's `…/mcp` and `…/mcp/read-only` addresses (the REST base
+with `/v1` replaced; served only when the operator enabled MCP, [MCP](../api/mcp.md)) and the three steps to connect
+with an MCP token. **Webhooks:** endpoints with events, mailbox limit, state and last rotation; a new endpoint must pass
+the validation challenge (a refused address or failed challenge says so and stores nothing; a server without webhook
+delivery says so); its secret and a rotated secret are shown once, a rotation says until when the previous secret
+still signs; Rotate and Delete are confirmed first. **Delivery log:** event, state, attempts, HTTP status, error code
+and next try or time — never a payload — with "Send again" only for delivered, dead or skipped deliveries (a conflict
+says so). Tokens and secrets stay only in component state. Locked by `apps/client/tests/developer-settings.test.tsx`
+and `apps/client/tests/settings.test.tsx`; no browser e2e (the app does not mount Settings until P12.13).
+
+**Compose safety and Undo Send in code (P12.02):** library-agnostic pieces in `apps/client/src/composer/` used by the
+composer (`apps/client/src/features/mail/Composer.tsx`). On Send the guards run once, never per keystroke
+(`guards.ts`): a **Reply all** is always previewed (Reply-To or From plus To, Cc kept, the mailbox's own addresses and
+duplicates removed; a warning when the user got the original only as Bcc, since replying to all would reveal it);
+an **organization mailbox** (own address not at a public mail service) lists recipients outside its domains; a
+visible list of ≥ 10 recipients across ≥ 3 outside domains suggests Bcc. The review is confirmed with Send or left
+with "Back to editing" (nothing queued). Own addresses: the From addresses of the mailbox's cached Sent mail
+(store `ownAddresses`); none known = no external/Bcc-copy warning. **Undo Send** (`undoSend.ts`): the window is a
+device setting (`compose.undoSendSeconds`, 5/10/20/30 s, default 10 s, chosen in the composer); the queued draft
+stores `sendAfter` and no dispatcher claims it earlier, so Undo always takes it back and the hold survives closing
+the composer and restarts; when it ends the composer kicks the mail runtime. **Size** (`size.ts`): the estimate
+counts text as UTF-8 and binary parts base64-encoded; with the mailbox's limit known the composer warns from 90 %
+and blocks Send over it. **Paste** (`paste.ts`): the ADR-0004 paste policy for the rich editor (formatting kept as
+elements, active content and remote images dropped, pasted raster images turned into `cid:` inline parts ≤ 256 KB,
+only referenced parts sent, outgoing blocks `dir="auto"`); the plain composer drops control characters from pasted
+text. Locked by `apps/client/tests/composer-guards.test.ts`, `composer-paste.test.ts` and `composer-safety.test.tsx`.
+Not yet wired: Reply / Reply all buttons, Bcc field, rich editor and attachments are P12.01 (they pass `replyAllOf`,
+the Bcc list, the HTML and parts to these functions); the mailbox's message limit is not in the client API yet
+(`attachment_size_limit` stays in the backend capabilities), so `messageLimitBytes` is unset in the workspace and only
+the 1 MiB local draft bound applies. Typing ≤ 30 ms stays a `[TARGET]` measured by E19 (P17): the composer does no
+store work while typing (tested), no reference-device measurement in this task.
+
+**UX-10 in code (P10.06):** `apps/client/src/features/mail/Screener.tsx` in the workspace, over
+`apps/client/src/store/screener.ts`. A sidebar switch, **off by default**; switching it on records the moment. While
+on, a message waits in the **Screener** view (a View, with its count in the tree) when its From sender is new: no
+allow/deny for the sender, no mail from them received before the switch was turned on, and the user never wrote to
+them (To/Cc/Bcc of a message in a Sent folder); the same address is one sender across mailboxes and letter case. Mail
+received after the switch whose sender is not synced yet waits too (Allow / Deny stay disabled until the sender is
+known), so new mail never skips the Screener; older mail without a sender is not screened. Waiting mail and mail from denied senders stay out of
+Important, Needs review and All Inbox; denied senders' mail is listed in **Screened out**, where it can still be
+allowed. Allow / Deny on a row sends the override `screener_allow` / `screener_deny`
+(`POST /v1/classifications/{message_id}/override`, `apps/client/src/sync/screener.ts`) and the local store records
+the backend's answer by the sender's keyed address hash; a failed request says so and changes nothing. Switching it off
+shows everything again and keeps the choices. Nothing is deleted, moved or queued at the provider (I-07). Choices made
+on another device reach this one with the classification sync (P10.10), also when the sender becomes known later.
+
+**UX-08 in code (P10.07):** Action Required, Awaiting Reply and Possibly missed in the workspace tree
+(`apps/client/src/features/mail/ActionViews.tsx`), with a date filter and the one-action correction "Doesn't need
+action" / "No reply needed" (a `task_correction` override, [ADR-0024](../adr/0024-task-correction-override.md)); the
+message leaves only that view and stays in Important. Semantics: [smart boxes — action views](smart-boxes.md#action-views-and-safety-net-p1007-ux-08).
 
 **UX-02 and the layouts in code (P11.02):** `apps/client/src/features/mail/MailWorkspace.tsx` with the sidebar
 `MailboxTree.tsx` ([client](../architecture/client.md#client-rules)). The tree keeps **Views** (Important, Needs review,
@@ -88,7 +234,7 @@ address always shows next to the display name; a display name showing another ad
 shows whenever replies would not go to the sender. **Quoted history** (`src/reader/quotes.ts`, same markers as the
 server segmentation) is collapsed behind "Show quoted text" and opens in its own sandboxed frame. **Headers** show as
 bounded text and the **source** escaped in the sandboxed frame; both report when this copy has none (the local cache
-keeps body text only). Body, headers and source arrive with the backend body stream (TODO P8.15); the message's
+keeps body text only). The body arrives with the backend body stream (P8.15); headers and source are not served by it yet; the message's
 attachments are listed from its metadata as in UX-11 (P11.08), inline parts excluded.
 
 **Mail actions in code (P11.06):** the workspace action bar acts on the open message or a selection: Archive, Delete
@@ -99,6 +245,7 @@ actions back to the previous state (read/star value, previous inbox folder). A s
 action per mailbox and at most 100 messages per action; messages that cannot change (removed by sync meanwhile, a
 folder of another mailbox) are counted in the notice ("Archived: 2 of 3 messages. 1 could not be changed: …").
 **Mark-read preference** "When I open a message": mark it as read (default), after 3 seconds, or leave it unread.
+The automatic mark-read is quiet: no notice, and it keeps the ticked rows and the selection bar (P11.12).
 Rolled-back actions after the backend answered surface with the pending-operations view of UX-13 (P11.09).
 
 **Search in code (P11.07, UX-05):** a search form over the list (free text plus Filters: From, To, Subject, From date /
@@ -112,8 +259,8 @@ for free text) the server-side provider search is asked; what it adds is listed 
 "From the server", never twice; the line then says how many it added and whether the search is complete, or that the
 server search is unavailable / failed and the results are this device's only. Filters on metadata alone (dates, unread,
 attachment) never need the server. A search with no term and no narrowing filter, an end date before the start date
-or an invalid date is explained and not run. The backend endpoint is not built yet (TODO P8.21): until then the line
-says server search is not available.
+or an invalid date is explained and not run. The backend endpoint is `POST /v1/search` (P8.21); a backend without a
+configured search answers `provider_unavailable` and the line says server search is not available.
 
 **Attachments and contacts in code (P11.08, UX-11):** `AttachmentExplorer.tsx`, `ContactsExplorer.tsx` and the
 reader's attachment list (`Attachments.tsx`) ([client](../architecture/client.md#client-rules)). The **attachment
@@ -133,8 +280,8 @@ download and the app never opens any file. **Contacts** lists everyone who sent 
 entry per address, case-insensitive; the last display name seen), most recent contact first with the message count,
 searchable by words of the name or address; a contact shows their messages newest first with the role they had (from
 them / to them / Cc / Bcc; "Show older" pages back) and the files they sent. Everything is read from the local
-store; the attachment bytes come with the backend stream (TODO P8.15): until then preview and save say the file is not
-available from the server. Search matches whole words, not prefixes. Not mounted in the app shell yet (P6.11).
+store; the attachment bytes come with the backend stream (P8.15); a refused stream makes preview and save say the file is
+not available from the server. Search matches whole words, not prefixes. Not mounted in the app shell yet (P6.11).
 
 **Connection and sync health in code (P11.09, UX-13):** `SyncHealth.tsx` over the model in `syncHealth.ts`
 ([client](../architecture/client.md#local-storage-and-offline)), shown over the mail list when the workspace gets
@@ -162,13 +309,24 @@ is offered only for exactly one `List-Unsubscribe` with a safe HTTPS URI, exactl
 `List-Unsubscribe-Post: List-Unsubscribe=One-Click` and a DKIM signature covering both; never for mail in a junk
 folder, flagged `phishing_suspected` or with a spoofed display name (a notice says why), and never before the
 account's folders are known. A confirm step names the target host; the backend makes the POST from the message ID
-alone. No mailto unsubscribe (it would send mail, I-08). The proxy and unsubscribe endpoints are TODO P8.20; until
-then both report "not available yet". P8.20 scope: contract + backend; the proxy fetches by message + placeholder index
+alone. No mailto unsubscribe (it would send mail, I-08). P8.20 scope: contract + backend; the proxy fetches by message + placeholder index
 from the server pass's `remote_images` list (never a client URL) through the P7.04 egress guard, forwards no cookies,
 referrer, client IP or user agent, enforces size/time/type limits with sniffing and keeps no cache (I-06); the
 unsubscribe POST (`List-Unsubscribe=One-Click`) re-reads and re-checks the headers from the provider (DKIM through the
 provider's trusted `Authentication-Results`, never for junk/phishing-flagged mail), goes through the egress guard and
 is rate-limited and audited; SSRF and cross-tenant negative tests.
+
+**Image proxy and unsubscribe endpoints (P8.20):** `GET /v1/accounts/{id}/messages/{mid}/remote-images/{n}` and
+`POST …/messages/{mid}/unsubscribe` (`backend/crates/service/src/remote.rs`; outbound
+`service/src/remote_http.rs`, every hop through the egress guard; client sources `apps/client/src/sync/remoteContent.ts`).
+Images: http(s), at most 3 redirects, 1 MiB, 10 s, fixed `User-Agent: ToWhom`, served only as sniffed PNG/GIF/JPEG/WebP
+with `nosniff`, sandbox CSP, `Cross-Origin-Resource-Policy: same-origin`; unknown index, refused target or non-image
+→ 404, over the limit → 413, remote failure → 503. Unsubscribe needs a `manage` grant; the POST is HTTPS only, follows
+no redirect, is limited to 30 per user and 30 per account per hour (engineering defaults) and audited as
+`mail.unsubscribe` (succeeded/denied/failed). The "trusted `Authentication-Results`" is the topmost one, and only when
+its authserv-id is in the deployment's `trusted_authserv_ids` list; with an empty list nothing qualifies (fail closed),
+and a message that does not qualify is 409 `conflict` (the client shows "not available"). `towhom-api --real-providers` wires
+the account adapters and takes the list from `TOWHOM_TRUSTED_AUTHSERV_IDS`; without them the endpoints answer 503.
 
 Invariants behind specific rows: UX-10 never mutates the provider (I-07, [ADR-0019](../adr/0019-virtual-boxes-never-mutate-provider.md)); UX-11 keeps no attachment copies on the server (I-06); UX-16 is the human approval point of the draft-only MVP (I-08, [automation](../architecture/automation.md)). Box semantics behind UX-01, UX-02, UX-07, UX-08: [smart boxes](smart-boxes.md).
 
@@ -212,5 +370,4 @@ Invariants behind specific rows: UX-10 never mutates the provider (I-07, [ADR-00
 
 ## Known gaps (P11 phase review)
 
-- Automatic mark-read on open (`MailWorkspace.tsx:269`, P11.12): the quiet `act(set_read, [open], quiet=true)` still runs `startTransition(() => setSelected(new Set()))`, so ticking 3 rows and then opening a fourth unread row clears the selection and hides the ActionBar. A quiet automatic action must not touch user-owned state; regression test required.
-- Search coverage (`apps/client/src/store/search.ts:167`, P11.13): a has-attachment-only or unread-only search has no text term, so `mailboxComplete` returns true for a live mailbox whose envelopes have not arrived (`indexed = 0`, `has_attachments` NULL); the UI reports a complete empty result and no server completion runs. The has-attachment filter needs `indexed === messages` like the text filters.
+None open: the P11.12 and P11.13 gaps are fixed.

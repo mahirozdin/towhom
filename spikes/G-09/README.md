@@ -22,7 +22,7 @@ never printed; key files must live outside the repository. P16.09 and P18.03 reu
 | File | What it proves |
 |---|---|
 | [tests/plan.test.mjs](tests/plan.test.mjs) | Five targets × two modes, no signing step in unsigned mode, signing + verify steps in signed mode, CI refusal, credential path rules, host rules, secrets never in a plan |
-| [tests/preflight.test.mjs](tests/preflight.test.mjs) | Capacitor and Electron blockers; the G-01 spike's current debug configuration |
+| [tests/preflight.test.mjs](tests/preflight.test.mjs) | Capacitor and Electron blockers (release logging per platform); the G-01 spike's current debug configuration |
 | [tests/checksums.test.mjs](tests/checksums.test.mjs) | SHA-256 vectors, sorted `SHA256SUMS`, tamper and missing-file detection |
 | [tests/cli.test.mjs](tests/cli.test.mjs) | Dry runs, exit codes 2/3/4/5, no secret on stdout/stderr |
 
@@ -31,7 +31,7 @@ never printed; key files must live outside the repository. P16.09 and P18.03 reu
 ```bash
 npm --prefix spikes/G-09 test                                   # = K1 target spikes/G-09
 node spikes/G-09/scripts/sign.mjs all --dry-run                 # plans + preflight, executes nothing
-node spikes/G-09/scripts/sign.mjs android                       # unsigned AAB (Linux/Mac with Android SDK)
+node spikes/G-09/scripts/sign.mjs android                       # unsigned AAB + APK (Linux/Mac with Android SDK)
 TOWHOM_ANDROID_KEYSTORE=/abs/outside/repo.jks … node spikes/G-09/scripts/sign.mjs android --mode signed
 ```
 

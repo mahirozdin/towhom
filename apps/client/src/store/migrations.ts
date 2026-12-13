@@ -271,13 +271,57 @@ CREATE TABLE sync_health (
   problem TEXT
 ) WITHOUT ROWID;`,
   },
+  {
+    version: 8,
+    name: 'time-keyed message IDs for newest-first search (P11.11)',
+    // A new message's ID is the Unix second of received_at × 2^20 plus a slot (syncApply.timeKey), so the FTS rowid
+    // order is time order and a search reads the newest hits without sorting all of them. `key_stale` = 1 marks a row
+    // whose ID says nothing about its time: every row from before this version, a row whose instant has no key, and
+    // (trigger) a row whose received_at moved to another second; search re-checks those rows one by one, and over
+    // MAX_STALE_KEYS of them LocalStore.open re-keys them (syncApply.rekeyStaleTx, P11 review r1). The partial
+    // index on unindexed rows lets the search coverage count them without reading every row; the received_at index
+    // lets the views across every mailbox (All Inbox, Important) read their newest page without sorting every row.
+    sql: `
+ALTER TABLE messages ADD COLUMN key_stale INTEGER NOT NULL DEFAULT 0;
+UPDATE messages SET key_stale = 1;
+CREATE INDEX messages_key_stale_idx ON messages (id) WHERE key_stale = 1;
+CREATE INDEX messages_unindexed_idx ON messages (account_id) WHERE envelope IS NULL;
+CREATE INDEX messages_received_idx ON messages (received_at DESC, message_id DESC);
+CREATE TRIGGER messages_key_moved AFTER UPDATE OF received_at ON messages
+WHEN new.key_stale = 0 AND (new.id / 1048576) IS NOT CAST(strftime('%s', new.received_at) AS INTEGER)
+BEGIN
+  UPDATE messages SET key_stale = 1 WHERE id = new.id;
+END;`,
+  },
+  {
+    version: 9,
+    name: 'Screener sender choices (P10.06)',
+    // UX-10: the user's Screener allow / deny per sender, as the backend's override answer recorded it. `addr_key` is
+    // the sender's keyed address hash (correspondents.addr_key), so the table holds no address; the switch itself is
+    // the sealed setting `screener` (screener.ts). Choices are view state only: nothing at the provider changes (I-07).
+    sql: `
+CREATE TABLE screener_senders (
+  addr_key TEXT PRIMARY KEY,
+  choice TEXT NOT NULL CHECK (choice IN ('allow', 'deny')),
+  decided_at TEXT NOT NULL
+) WITHOUT ROWID;`,
+  },
+  {
+    version: 10,
+    name: 'synced Screener state per classification (P10.10)',
+    // The backend's classification of a message arrives through sync with the user's current Screener choice for its
+    // From sender (allow / deny / none). It is kept beside the result so a choice made on another device also applies
+    // once the sender becomes known here (the envelope arrives after the classification). NULL = not from sync.
+    sql: `
+ALTER TABLE classifications ADD COLUMN screener TEXT CHECK (screener IN ('allow', 'deny', 'none'));`,
+  },
 ];
 
 /** Every table of the client schema, in an order that deletes children before parents. */
 export const DATA_TABLES = [
   'fts_messages', 'body_cache', 'attachment_cache', 'attachments', 'message_correspondents', 'correspondents',
   'classifications', 'user_overrides', 'participants',
-  'overlay_locations', 'message_overlay', 'message_locations', 'messages', 'threads', 'pending_action_messages', 'pending_actions', 'local_drafts', 'sync_events', 'sync_cursors', 'smart_boxes', 'offline_scopes', 'sync_health',
+  'overlay_locations', 'message_overlay', 'message_locations', 'messages', 'threads', 'pending_action_messages', 'pending_actions', 'local_drafts', 'sync_events', 'sync_cursors', 'smart_boxes', 'offline_scopes', 'sync_health', 'screener_senders',
   'folders', 'accounts', 'settings',
 ] as const;
 

@@ -77,11 +77,13 @@ never sees mail, account or user identifiers; the backend never sees the raw dev
 
 Applies to official mobile binaries on a self-hosted backend without path A, and to any surface when the relay
 fails. The backend advertises push support in `GET /v1/capabilities` ([REST](../api/rest.md)); the client shows
-the surface's mode in notification settings.
+the surface's mode in notification settings. Built in P16.05: `push.web_push` with `push.vapid_public_key`,
+`push.mobile: none` by default, client modes `push` / `tray` / `mobileDegraded` / `openOnly`
+([deployment](../self-hosting/deployment.md#push-on-a-self-hosted-instance)).
 
 | Surface | Self-hosted backend, no relay | Basis |
 |---|---|---|
-| Web / PWA (Chromium, Firefox) | Not degraded: the backend's own VAPID key, delivered through the browser's push service | Measured (P2.09) |
+| Web / PWA (Chromium, Firefox) | Not degraded: the backend's own VAPID key, delivered through the browser's push service | Measured (P2.09); production sender and key config P16.05 |
 | Web / PWA (Safari) | Expected the same (Web Push via Apple; iOS only for a Home-Screen web app) | NOT RUN, no Apple hardware in this run |
 | Desktop (Electron) | Not degraded while the tray process runs (WebSocket to the backend + OS notifications); nothing after quit | Design ([client](../architecture/client.md)); no APNs/FCM involved |
 | Android (official binary) | No FCM: live while in the foreground; in the background only periodic sync deferred by the OS (Doze, App Standby), so notifications arrive late or on open | OS scheduling, not measured; P2.10 |

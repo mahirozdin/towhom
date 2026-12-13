@@ -1,0 +1,55 @@
+{
+  "$comment": "SPDX-License-Identifier: AGPL-3.0-only. ToWhom MCP tool contract (docs/api/mcp.md); file stem = tool name.",
+  "name": "mail.snooze.set",
+  "title": "Snooze",
+  "operation": "createReminder",
+  "scope": "mail:modify",
+  "write": true,
+  "untrusted_output": false,
+  "description": "Snoozes a message or a thread of a granted mailbox until `until`. Side effects: ToWhom's own snooze state only, never a provider change (I-07); replaces an earlier snooze of the same target. Limits: `until` in the future, at most 5 years ahead. Failures: `not_found`, `conflict` for a reused key, `bad_request`, `rate_limited`. Approval: not needed.",
+  "inputSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "idempotency_key",
+      "account_id",
+      "until"
+    ],
+    "oneOf": [
+      {
+        "required": [
+          "message_id"
+        ]
+      },
+      {
+        "required": [
+          "thread_id"
+        ]
+      }
+    ],
+    "properties": {
+      "idempotency_key": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 255,
+        "description": "Idempotency key: the same key with the same arguments answers the same result; with other arguments it is a conflict."
+      },
+      "account_id": {
+        "type": "string",
+        "format": "uuid"
+      },
+      "message_id": {
+        "type": "string",
+        "format": "uuid"
+      },
+      "thread_id": {
+        "type": "string",
+        "format": "uuid"
+      },
+      "until": {
+        "type": "string",
+        "format": "date-time"
+      }
+    }
+  }
+}

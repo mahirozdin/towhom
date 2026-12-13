@@ -1,0 +1,201 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# ToWhom production compose (P16.01, blueprint §15.2): docs/self-hosting/deployment.md#production-compose.
+#
+#   bash infra/compose/init-secrets.sh            # once: random secrets in infra/compose/secrets/ (no defaults)
+#   cp infra/compose/.env.example infra/compose/.env && edit it   # domain, image references
+#   docker compose -f infra/compose/compose.yaml --env-file infra/compose/.env up -d
+#
+# Start order: postgres (healthy) → decision-model (model verified) + migrate (schema + logins, one-shot) → api
+# (healthy) + worker → proxy (TLS). Every container runs as a non-root uid with a read-only root file system, no
+# capabilities, no-new-privileges and resource limits. Networks: `edge` (proxy ↔ api), `data` (internal, no
+# internet: PostgreSQL), `egress` (api and worker reach mail providers and the identity provider).
+# Third-party images are pinned by digest. The ToWhom images default to a local build (`docker compose build`,
+# tags `towhom-*:local`); a release deployment names them by digest (TOWHOM_*_IMAGE=`…/towhom-backend@sha256:…`).
+# TOWHOM_DOMAIN defaults to `localhost` (certificate from Caddy's internal CA); set the public host name.
+name: towhom
+
+x-hardening: &hardening
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  tmpfs: ["/tmp:size=64m"]
+  restart: unless-stopped
+
+x-backend-env: &backend-env
+  DATABASE_URL_FILE: /run/secrets/db_app_url
+  TOWHOM_VAULT_DATABASE_URL_FILE: /run/secrets/db_vault_url
+  TOWHOM_KEK_FILE: /run/secrets/kek
+  TOWHOM_FIELD_ROOTS_FILE: /run/secrets/field_roots
+  TOWHOM_EGRESS: self_hosted
+  TOWHOM_DB_MAX_CONNECTIONS: ${TOWHOM_DB_MAX_CONNECTIONS:-16}
+
+services:
+  postgres:
+    <<: *hardening
+    image: postgres:18.6@sha256:e3d24f6906d0760bf4da0dae872415391ededefad23fd471c47dc53b0ddf3c42
+    user: "999:999"
+    environment:
+      POSTGRES_USER: towhom_owner
+      POSTGRES_DB: towhom
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+    secrets: [postgres_password]
+    volumes:
+      # PostgreSQL 18 images keep PGDATA in a major-version subdirectory of /var/lib/postgresql.
+      - db_data:/var/lib/postgresql
+    tmpfs: ["/tmp:size=64m", "/var/run/postgresql:uid=999,gid=999,mode=0775"]
+    shm_size: 256m
+    networks: [data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U towhom_owner -d towhom"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 30s
+    deploy:
+      resources:
+        limits: {cpus: "${TOWHOM_POSTGRES_CPUS:-2}", memory: "${TOWHOM_POSTGRES_MEMORY:-2g}", pids: 512}
+
+  # Verifies the pinned decision-model files (size + SHA-256, models/image/Dockerfile) and exits; the worker starts
+  # only after it succeeded. No network.
+  decision-model:
+    <<: *hardening
+    image: ${TOWHOM_DECISION_MODEL_IMAGE:-towhom-decision-model:local}
+    build:
+      context: ../..
+      dockerfile: models/image/Dockerfile
+    restart: "no"
+    network_mode: none
+    deploy:
+      resources:
+        limits: {cpus: "1", memory: 2g, pids: 64}
+
+  # One-shot: applies the migrations as the owner and provisions the app and vault logins from their URL files.
+  migrate:
+    <<: *hardening
+    image: ${TOWHOM_BACKEND_IMAGE:-towhom-backend:local}
+    build:
+      context: ../..
+      dockerfile: infra/images/backend.Dockerfile
+    command: ["towhom-migrate"]
+    restart: "no"
+    environment:
+      DATABASE_URL_FILE: /run/secrets/db_owner_url
+      TOWHOM_APP_DATABASE_URL_FILE: /run/secrets/db_app_url
+      TOWHOM_VAULT_DATABASE_URL_FILE: /run/secrets/db_vault_url
+    secrets: [db_owner_url, db_app_url, db_vault_url]
+    networks: [data]
+    depends_on:
+      postgres: {condition: service_healthy}
+    deploy:
+      resources:
+        limits: {cpus: "1", memory: 256m, pids: 64}
+
+  api:
+    <<: *hardening
+    image: ${TOWHOM_BACKEND_IMAGE:-towhom-backend:local}
+    command: ["towhom-api", "--real-providers", "--listen", "0.0.0.0:8080"]
+    environment:
+      <<: *backend-env
+      TOWHOM_CURSOR_KEYS_FILE: /run/secrets/cursor_keys
+      TOWHOM_STREAM_KEYS_FILE: /run/secrets/stream_keys
+      TOWHOM_INSTANCE_NAME: ${TOWHOM_INSTANCE_NAME:-ToWhom}
+      TOWHOM_TRUSTED_AUTHSERV_IDS: ${TOWHOM_TRUSTED_AUTHSERV_IDS:-}
+      TOWHOM_QUOTA_ORGANIZATION: ${TOWHOM_QUOTA_ORGANIZATION:-}
+      TOWHOM_QUOTA_USER: ${TOWHOM_QUOTA_USER:-}
+      TOWHOM_QUOTA_AGENT: ${TOWHOM_QUOTA_AGENT:-}
+      TOWHOM_QUOTA_MAILBOX: ${TOWHOM_QUOTA_MAILBOX:-}
+      # Product sign-in (empty = not configured: the sign-in endpoints answer 503).
+      TOWHOM_OIDC_ISSUER: ${TOWHOM_OIDC_ISSUER:-}
+      TOWHOM_OIDC_CLIENT_ID: ${TOWHOM_OIDC_CLIENT_ID:-}
+      TOWHOM_OIDC_AUTHORIZATION_ENDPOINT: ${TOWHOM_OIDC_AUTHORIZATION_ENDPOINT:-}
+      TOWHOM_OIDC_TOKEN_ENDPOINT: ${TOWHOM_OIDC_TOKEN_ENDPOINT:-}
+      TOWHOM_OIDC_JWKS_URI: ${TOWHOM_OIDC_JWKS_URI:-}
+      TOWHOM_OIDC_REDIRECT_URI: ${TOWHOM_OIDC_REDIRECT_URI:-}
+      TOWHOM_OIDC_ISS_PARAMETER_SUPPORTED: ${TOWHOM_OIDC_ISS_PARAMETER_SUPPORTED:-}
+      TOWHOM_SIGNIN_REDIRECT_URIS: ${TOWHOM_SIGNIN_REDIRECT_URIS:-}
+      TOWHOM_SIGNIN_DATA_REGION: ${TOWHOM_SIGNIN_DATA_REGION:-}
+      TOWHOM_SIGNIN_LOCALE: ${TOWHOM_SIGNIN_LOCALE:-}
+      TOWHOM_SIGNIN_ORGANIZATION_NAME: ${TOWHOM_SIGNIN_ORGANIZATION_NAME:-}
+      # Remote MCP server (empty = not served).
+      TOWHOM_MCP_PUBLIC_ORIGIN: ${TOWHOM_MCP_PUBLIC_ORIGIN:-}
+      TOWHOM_MCP_AUTHORIZATION_SERVERS: ${TOWHOM_MCP_AUTHORIZATION_SERVERS:-}
+      TOWHOM_MCP_ALLOWED_ORIGINS: ${TOWHOM_MCP_ALLOWED_ORIGINS:-}
+    secrets: [db_app_url, db_vault_url, kek, field_roots, cursor_keys, stream_keys]
+    networks: [edge, data, egress]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    healthcheck:
+      # No HTTP client in the image: a bash /dev/tcp request to GET /health must answer 200.
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET /health HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && head -n 1 <&3 | grep -q ' 200 '"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+    deploy:
+      resources:
+        limits: {cpus: "${TOWHOM_API_CPUS:-2}", memory: "${TOWHOM_API_MEMORY:-1g}", pids: 512}
+
+  worker:
+    <<: *hardening
+    image: ${TOWHOM_BACKEND_IMAGE:-towhom-backend:local}
+    command: ["towhom-worker"]
+    environment:
+      <<: *backend-env
+      TOWHOM_WORKER_ID: ${TOWHOM_WORKER_ID:-worker-1}
+    secrets: [db_app_url, db_vault_url, kek, field_roots]
+    networks: [data, egress]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      decision-model: {condition: service_completed_successfully}
+    # No listening port: liveness is the process itself (restart policy); the lease table shows its progress.
+    stop_grace_period: 30s
+    deploy:
+      resources:
+        limits: {cpus: "${TOWHOM_WORKER_CPUS:-2}", memory: "${TOWHOM_WORKER_MEMORY:-2g}", pids: 512}
+
+  proxy:
+    <<: *hardening
+    image: ${TOWHOM_PROXY_IMAGE:-towhom-proxy:local}
+    build:
+      context: ../..
+      dockerfile: infra/images/proxy.Dockerfile
+    environment:
+      TOWHOM_DOMAIN: ${TOWHOM_DOMAIN:-localhost}
+    ports:
+      - "${TOWHOM_BIND_ADDRESS:-0.0.0.0}:${TOWHOM_HTTP_PORT:-80}:8080"
+      - "${TOWHOM_BIND_ADDRESS:-0.0.0.0}:${TOWHOM_HTTPS_PORT:-443}:8443"
+    volumes:
+      - proxy_data:/data
+    networks: [edge]
+    depends_on:
+      api: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:8081/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    deploy:
+      resources:
+        limits: {cpus: "1", memory: 256m, pids: 256}
+
+networks:
+  edge: {}
+  data:
+    internal: true
+  egress: {}
+
+volumes:
+  db_data: {}
+  proxy_data: {}
+
+# Secret files (bash infra/compose/init-secrets.sh): the directory is 0700, the files 0644 so the container uids
+# can read their bind mount. TOWHOM_SECRETS_DIR moves them elsewhere.
+secrets:
+  postgres_password: {file: "${TOWHOM_SECRETS_DIR:-./secrets}/postgres_password"}
+  db_owner_url: {file: "${TOWHOM_SECRETS_DIR:-./secrets}/db_owner_url"}
+  db_app_url: {file: "${TOWHOM_SECRETS_DIR:-./secrets}/db_app_url"}
+  db_vault_url: {file: "${TOWHOM_SECRETS_DIR:-./secrets}/db_vault_url"}
+  kek: {file: "${TOWHOM_SECRETS_DIR:-./secrets}/kek"}
+  field_roots: {file: "${TOWHOM_SECRETS_DIR:-./secrets}/field_roots"}
+  cursor_keys: {file: "${TOWHOM_SECRETS_DIR:-./secrets}/cursor_keys"}
+  stream_keys: {file: "${TOWHOM_SECRETS_DIR:-./secrets}/stream_keys"}

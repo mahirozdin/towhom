@@ -49,3 +49,23 @@ test('Gradle wrapper: the machine single Gradle 9.8.2 -bin distribution', () => 
   assert.throws(() => p.patchGradleWrapper('x=1'), /distributionUrl/);
   assert.equal(p.localProperties('/sdk'), 'sdk.dir=/sdk\n');
 });
+
+test('project.pbxproj: PrivacyInfo.xcprivacy in the App group and Resources phase of both iOS templates; idempotent', () => {
+  for (const tpl of ['ios-spm-template.tar.gz', 'ios-pods-template.tar.gz']) {
+    const dir = fs.mkdtempSync(path.join(tmp, 'pbx-'));
+    execFileSync('tar', ['xzf', path.join(ASSETS, tpl), '-C', dir]);
+    const src = fs.readFileSync(path.join(dir, 'App/App.xcodeproj/project.pbxproj'), 'utf8');
+    assert.doesNotMatch(src, /PrivacyInfo\.xcprivacy/, `${tpl} gained its own privacy manifest: revisit the patch`);
+    const out = p.patchPbxproj(src);
+    assert.match(out, /\/\* PrivacyInfo\.xcprivacy in Resources \*\/ = \{isa = PBXBuildFile; fileRef = (\w{24}) /);
+    assert.match(out, /\w{24} \/\* PrivacyInfo\.xcprivacy \*\/ = \{isa = PBXFileReference; .*path = PrivacyInfo\.xcprivacy;/);
+    const group = out.slice(out.indexOf('/* App */ = {\n\t\t\tisa = PBXGroup;'));
+    assert.match(group.slice(0, group.indexOf('};')), /\/\* PrivacyInfo\.xcprivacy \*\/,/, `${tpl}: in the App group`);
+    const res = out.slice(out.indexOf('/* Begin PBXResourcesBuildPhase section */'), out.indexOf('/* End PBXResourcesBuildPhase section */'));
+    assert.match(res, /\/\* PrivacyInfo\.xcprivacy in Resources \*\/,/, `${tpl}: in the Resources phase`);
+    assert.equal(p.patchPbxproj(out), out);
+    assert.equal(out.split('\n').length, src.split('\n').length + 4);
+  }
+  assert.throws(() => p.patchPbxproj('/* Begin PBXBuildFile section */\n'), /PBXFileReference section/);
+  assert.throws(() => p.patchPbxproj('x PrivacyInfo.xcprivacy'), /already references/);
+});

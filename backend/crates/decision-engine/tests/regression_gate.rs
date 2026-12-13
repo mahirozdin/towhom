@@ -489,6 +489,76 @@ fn a_changed_sample_or_another_holdout_is_not_compared() {
 }
 
 #[test]
+fn the_gate_requires_the_replaced_models_valid_record_as_baseline() {
+    // P9.11: a wrong, missing, unexpected or invalid baseline must block, not pass.
+    let both = both_languages();
+    let cand = record("m@2", Some("m@1"), &both);
+
+    // The candidate names m@1 but no baseline record is given.
+    assert_eq!(
+        gate(&cand, None, &ctx("m@2")),
+        vec![GateFinding::BaselineMissing {
+            expected: "m@1".into()
+        }]
+    );
+
+    // A record of another model is not the baseline, even with identical metrics.
+    let wrong = record("m@0", None, &both);
+    assert_eq!(
+        gate(&cand, Some(&wrong), &ctx("m@2")),
+        vec![GateFinding::BaselineMismatch {
+            expected: Some("m@1".into()),
+            actual: "m@0".into()
+        }]
+    );
+
+    // A first model (no previous) compared with some record: the record claims no baseline.
+    let first = record("m@2", None, &both);
+    let base = record("m@1", None, &both);
+    assert_eq!(
+        gate(&first, Some(&base), &ctx("m@2")),
+        vec![GateFinding::BaselineMismatch {
+            expected: None,
+            actual: "m@1".into()
+        }]
+    );
+
+    // The baseline record itself is invalid (no Turkish cohort): not a usable baseline.
+    let mut en_only = record("m@1", None, &hand_set("en"));
+    en_only.dataset.sha256 = HOLDOUT.into();
+    assert_eq!(
+        gate(&cand, Some(&en_only), &ctx("m@2")),
+        vec![GateFinding::BaselineInvalid(EvalError::MissingLanguage(
+            "tr".into()
+        ))]
+    );
+
+    // An empty or self-referencing previous model makes the candidate record invalid.
+    for prev in ["", "  ", "m@2"] {
+        let r = record("m@2", Some(prev), &both);
+        assert!(
+            matches!(r.validate(), Err(EvalError::Invalid(_))),
+            "previous {prev:?}"
+        );
+        let f = gate(&r, Some(&base), &ctx("m@2"));
+        assert!(
+            f.iter()
+                .any(|x| matches!(x, GateFinding::Invalid(EvalError::Invalid(_)))),
+            "previous {prev:?}: {f:?}"
+        );
+        assert!(!f.is_empty());
+    }
+    let json = record("m@2", Some("m@1"), &both).to_json().replace(
+        "\"previous_model_version\": \"m@1\"",
+        "\"previous_model_version\": \"\"",
+    );
+    assert!(matches!(
+        EvalRecord::from_json(&json),
+        Err(EvalError::Invalid(_))
+    ));
+}
+
+#[test]
 fn a_record_without_turkish_latency_or_on_another_split_is_invalid() {
     let english_only = record("m@1", None, &hand_set("en"));
     assert_eq!(

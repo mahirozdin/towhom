@@ -3,7 +3,8 @@
 // in-memory "public computer" profile), seeded through the Worker protocol with what sync would have put there: three
 // mailboxes (one disabled), the providers' folders (one Gmail folder literally called "Important"), message metadata,
 // envelopes and the decision model's results. Query parameters: `locale=tr`, `theme=light|dark`,
-// `density=compact|comfortable`, `dir=rtl` (layout mirroring; the strings stay EN/TR).
+// `density=compact|comfortable`, `dir=rtl` (layout mirroring; the strings stay EN/TR); P12.08 adds
+// `contrast=standard|more|system`, `motion=full|reduced|system`, `transparency=…` and `textScale=0.85…2`.
 import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { MailWorkspace } from '../../src/features/mail/MailWorkspace';
@@ -78,11 +79,15 @@ Object.assign(globalThis, {
 
 const params = new URLSearchParams(globalThis.location.search);
 const locale: Locale = params.get('locale') === 'tr' ? 'tr' : 'en';
+const choice = <T extends string>(name: string, allowed: readonly T[], fallback: T): T =>
+  (allowed as readonly string[]).includes(params.get(name) ?? '') ? (params.get(name) as T) : fallback;
 applyAppearance(document.documentElement, {
   theme: params.get('theme') === 'dark' ? 'dark' : 'light',
-  contrast: 'standard',
+  contrast: choice('contrast', ['standard', 'more', 'system'], 'standard'),
   density: params.get('density') === 'compact' ? 'compact' : 'comfortable',
-  motion: 'reduced',
+  motion: choice('motion', ['full', 'reduced', 'system'], 'reduced'),
+  transparency: choice('transparency', ['full', 'reduced', 'system'], 'system'),
+  textScale: Number(params.get('textScale') ?? '1'),
 });
 document.documentElement.dir = params.get('dir') === 'rtl' ? 'rtl' : 'ltr';
 document.documentElement.lang = locale;

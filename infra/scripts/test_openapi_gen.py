@@ -197,6 +197,81 @@ class ContractLint(unittest.TestCase):
         self.assertIn('  body: MailActionRequest;', ts)
         self.assertIn("call<Operation>(options, 'POST', `/v1/actions`, headers, true, opts.signal, opts.body)", ts)
 
+    # P6.11: product sign-in — two 302 browser navigations and the token endpoint.
+    def test_contract_declares_the_p6_11_sign_in_operations(self):
+        ops = {op['id']: op for op in openapi_gen.operations(SPEC)}
+        expected = {  # docs/api/rest.md "Product sign-in"
+            'authorizeSignIn': ('GET', '/v1/auth/authorize', True),
+            'signInCallback': ('GET', '/v1/auth/callback', True),
+            'requestToken': ('POST', '/v1/auth/token', False),
+        }
+        for op_id, (method, path, redirect) in expected.items():
+            self.assertEqual((ops[op_id]['method'], ops[op_id]['path'], ops[op_id]['redirect']),
+                             (method, path, redirect), op_id)
+            self.assertTrue(ops[op_id]['public'], op_id)
+        self.assertEqual([p['name'] for p in ops['authorizeSignIn']['query']],
+                         ['response_type', 'redirect_uri', 'code_challenge', 'code_challenge_method', 'state',
+                          'device_id', 'platform'])
+        self.assertEqual(ops['requestToken']['body'], 'TokenRequest')
+        self.assertEqual(ops['requestToken']['result'], 'TokenResponse')
+
+    def test_redirect_rules_are_red(self):
+        op = lambda s: s['paths']['/v1/auth/authorize']['get']  # noqa: E731
+        def with_2xx(s):
+            op(s)['responses']['200'] = copy.deepcopy(s['paths']['/health']['get']['responses']['200'])
+        self.assertTrue(has(lint(with_2xx), 'no 2xx'))
+        self.assertTrue(has(lint(lambda s: op(s).update(security=[{'bearer': []}], **{'x-scope': 'x:y'})),
+                            'public GET navigations'))
+        self.assertTrue(has(lint(lambda s: op(s)['responses']['302'].pop('headers')), 'Location'))
+        self.assertTrue(has(lint(lambda s: op(s)['responses']['302'].update(content={'application/json': {}})),
+                            'no content'))
+        def on_post(s):
+            s['paths']['/v1/auth/authorize']['post'] = s['paths']['/v1/auth/authorize'].pop('get')
+        self.assertTrue(has(lint(on_post), 'public GET navigations'))
+
+    def test_redirects_are_url_builders_not_fetches(self):
+        ts = openapi_gen.render_ts(SPEC)
+        self.assertIn('export function authorizeSignInUrl(baseUrl: string, opts: AuthorizeSignInOptions): string {',
+                      ts)
+        api = ts.split('export interface ApiClient {', 1)[1].split('\n}\n', 1)[0]
+        self.assertNotIn('authorizeSignIn(', api)
+        self.assertIn('requestToken(options: RequestTokenOptions): Promise<TokenResponse>;', api)
+        rust = openapi_gen.render_rust(SPEC)
+        self.assertIn("pub fn authorize_sign_in_decode(response: &Response<'_>) -> Result<String, ClientError> {\n"
+                      '    decode_redirect(response)', rust)
+
+    def test_binary_download_rules_are_red(self):
+        # P8.15: the attachment stream is the one binary response — a GET whose only content is
+        # application/octet-stream with a string/binary schema.
+        path = '/v1/accounts/{account_id}/messages/{message_id}/attachments/{part_id}'
+        op = lambda s: s['paths'][path]['get']  # noqa: E731
+        self.assertEqual(lint(lambda s: None), [])
+        def as_json_too(s):
+            op(s)['responses']['200']['content']['application/json'] = {
+                'schema': {'$ref': '#/components/schemas/Operation'}}
+        self.assertTrue(has(lint(as_json_too), 'binary response'))
+        def wrong_schema(s):
+            op(s)['responses']['200']['content']['application/octet-stream']['schema'] = {'type': 'string'}
+        self.assertTrue(has(lint(wrong_schema), 'binary response'))
+        def on_post(s):
+            moved = s['paths'][path].pop('get')
+            moved['parameters'].append({'$ref': '#/components/parameters/IdempotencyKey'})
+            s['paths'][path]['post'] = moved
+        self.assertTrue(has(lint(on_post), 'binary response'))
+
+    def test_binary_downloads_return_bytes(self):
+        ops = {o['id']: o for o in openapi_gen.operations(SPEC)}
+        self.assertTrue(ops['getAttachment']['binary'])
+        self.assertFalse(ops['getMessageBody']['binary'])
+        ts = openapi_gen.render_ts(SPEC)
+        api = ts.split('export interface ApiClient {', 1)[1].split('\n}\n', 1)[0]
+        self.assertIn('getAttachment(options: GetAttachmentOptions): Promise<BinaryResponse>;', api)
+        self.assertIn('getMessageBody(options: GetMessageBodyOptions): Promise<MessageBodyContent>;', api)
+        self.assertIn('return callBinary(options, ', ts)
+        rust = openapi_gen.render_rust(SPEC)
+        self.assertIn("pub fn get_attachment_decode(response: &Response<'_>) -> Result<Vec<u8>, ClientError> {\n"
+                      '    decode_binary(response)', rust)
+
 
 class Generation(unittest.TestCase):
     def test_committed_clients_match_fresh_generation(self):

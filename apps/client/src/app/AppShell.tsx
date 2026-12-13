@@ -1,9 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // App shell (P6.07): without a session the sign-in screen (P6.06), with one the basic mail screen (inbox, reader,
-// plain composer) over the opened local profile. A session needs the backend token endpoints (TODO P6.11); until
-// then the shell always shows sign-in.
+// plain composer) over the opened local profile. P6 review r1: a completed product sign-in (tokens from the
+// backend token endpoint, P6.11) without a mail session yet shows who is signed in and a sign-out; the mail
+// session itself needs a connected mailbox account (P8). P12.06: the signed-in view runs onboarding (steps 3–6) when
+// `onboarding` is given; a tab that only received a mailbox sign-in redirect (web: the provider page opened in a new
+// tab) says it can be closed. P12.07: the signed-in view gets the device security wiring (`security`). P14.03: and the
+// approval queue (`approvals`).
 import { MailScreen } from '../features/mail/MailScreen';
 import { SignInScreen } from '../features/signin/SignInScreen';
+import { SignedInView } from '../features/signin/SignedInView';
+import type { OnboardingProps } from '../features/onboarding/Onboarding';
+import type { DeviceSecurityProps } from '../features/security/DeviceSecurity';
+import type { ApprovalQueueProps } from '../features/approvals/ApprovalQueue';
+import { useT } from '../i18n/I18nProvider';
+import type { MessageKey } from '../i18n';
 import type { ServerIdentity } from '../session/handshake';
 import type { BodySource, MailStoreCaller } from '../store/mailbox';
 
@@ -15,12 +25,45 @@ export interface MailSession {
 
 export interface AppShellProps {
   session: MailSession | null;
+  /** The signed-in product session's server, when sign-in completed. */
+  signedIn?: ServerIdentity | null;
+  /** Why the last sign-in failed after the browser returned. */
+  signInError?: MessageKey | null;
   initialAddress: string;
   connect(input: string): Promise<ServerIdentity>;
-  signIn(server: ServerIdentity): void;
+  signIn(server: ServerIdentity, opts?: { publicComputer: boolean }): void;
+  signOut?(): void;
+  /** Device security for the signed-in view (P12.07). */
+  security?: DeviceSecurityProps | undefined;
+  /** The approval queue for the signed-in view (P14.03). */
+  approvals?: ApprovalQueueProps | undefined;
+  /** Onboarding wiring for the signed-in view (P12.06). */
+  onboarding?: Omit<OnboardingProps, 'onFinish'> | undefined;
+  /** This tab only received a mailbox sign-in redirect and has no session of its own. */
+  mailboxReturned?: boolean;
 }
 
-export function AppShell({ session, initialAddress, connect, signIn }: AppShellProps) {
+function MailboxReturned() {
+  const t = useT();
+  return (
+    <section className="mailbox-returned" data-mailbox-callback="returned" aria-labelledby="mailbox-returned-title">
+      <h1 id="mailbox-returned-title">{t('onboarding.callback.title')}</h1>
+      <p>{t('onboarding.callback.body')}</p>
+    </section>
+  );
+}
+
+export function AppShell({ session, signedIn, signInError, initialAddress, connect, signIn, signOut, onboarding, mailboxReturned, security, approvals }: AppShellProps) {
   if (session) return <MailScreen store={session.store} accountId={session.accountId} bodySource={session.bodySource} />;
-  return <SignInScreen initialAddress={initialAddress} connect={connect} signIn={signIn} />;
+  if (signedIn) return <SignedInView server={signedIn} onSignOut={() => signOut?.()} onboarding={onboarding} security={security} approvals={approvals} />;
+  if (mailboxReturned) return <MailboxReturned />;
+  return (
+    <SignInScreen
+      key={signInError ?? ''}
+      initialAddress={initialAddress}
+      connect={connect}
+      signIn={signIn}
+      initialError={signInError ?? undefined}
+    />
+  );
 }

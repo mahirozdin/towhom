@@ -756,3 +756,101 @@ fn adapter_futures_are_send() {
     let (_, c) = bootstrap_all(&p, &a_ref());
     check(&p, &a_ref(), c);
 }
+
+#[test]
+fn find_by_message_id_reads_the_folder_at_the_provider_and_returns_every_match() {
+    // P8 review r3: the pre-submission Sent check asks the provider (never the synced state) which messages of a
+    // folder carry a Message-ID. Not unique: every match comes back. Another folder, another id or another tenant's
+    // account never matches.
+    let p = provider();
+    let sent = folder(ARCHIVE);
+    let in_sent = |uid: u32, headers_only_in_raw: bool| {
+        let mut m = msg(imap_key(uid), 5_000 + i64::from(uid));
+        m.locations = vec![sent];
+        let raw = if headers_only_in_raw {
+            b"Message-ID: <dup@example.test>\r\nSubject: s\r\n\r\nbody\r\n".to_vec()
+        } else {
+            m.headers.message_id = Some("dup@example.test".to_owned());
+            b"x".to_vec()
+        };
+        p.deliver(&a_ref(), m, raw);
+    };
+    assert!(
+        run(p.find_by_message_id(&a_ref(), sent, "dup@example.test"))
+            .expect("lookup")
+            .is_empty()
+    );
+    in_sent(10, false);
+    in_sent(11, true);
+    let mut elsewhere = msg(imap_key(12), 6_000);
+    elsewhere.headers.message_id = Some("dup@example.test".to_owned());
+    p.deliver(&a_ref(), elsewhere, b"x".to_vec());
+    assert_eq!(
+        run(p.find_by_message_id(&a_ref(), sent, "dup@example.test")).expect("lookup"),
+        vec![imap_key(10), imap_key(11)]
+    );
+    assert!(
+        run(p.find_by_message_id(&a_ref(), sent, "other@example.test"))
+            .expect("lookup")
+            .is_empty()
+    );
+    assert!(
+        run(p.find_by_message_id(&b_ref(), sent, "dup@example.test"))
+            .expect("lookup")
+            .is_empty()
+    );
+    let foreign = AccountRef::new(org(ORG_B), acct(ACCT_A));
+    assert_eq!(
+        kind(run(p.find_by_message_id(
+            &foreign,
+            sent,
+            "dup@example.test"
+        ))),
+        ProviderErrorKind::NotFound
+    );
+    p.script(
+        &a_ref(),
+        Op::FindByMessageId,
+        ScriptedFailure::new(ProviderErrorKind::Transient),
+    );
+    assert_eq!(
+        kind(run(p.find_by_message_id(
+            &a_ref(),
+            sent,
+            "dup@example.test"
+        ))),
+        ProviderErrorKind::Transient
+    );
+}
+
+#[test]
+fn find_by_message_id_treats_ids_differing_only_in_case_or_brackets_as_one() {
+    // P8 review r2 (P8-R2-3): the reconciliation hash normalizes a Message-ID (`domain::mail::normalize_message_id`:
+    // trimmed, without angle brackets, lowercased), so the provider lookup must match the same ids, or an older Sent
+    // copy with `M8@…` would pass the pre-submission check of a draft with `m8@…` and later confirm it.
+    let p = provider();
+    let sent = folder(ARCHIVE);
+    let mut upper = msg(imap_key(20), 7_000);
+    upper.locations = vec![sent];
+    upper.headers.message_id = Some("M8@Example.TEST".to_owned());
+    p.deliver(&a_ref(), upper, b"x".to_vec());
+    let mut raw_only = msg(imap_key(21), 7_001);
+    raw_only.locations = vec![sent];
+    p.deliver(
+        &a_ref(),
+        raw_only,
+        b"Message-ID:  <M8@EXAMPLE.test> \r\nSubject: s\r\n\r\n".to_vec(),
+    );
+    for wanted in ["m8@example.test", "<m8@example.test>", " M8@example.TEST "] {
+        assert_eq!(
+            run(p.find_by_message_id(&a_ref(), sent, wanted)).expect("lookup"),
+            vec![imap_key(20), imap_key(21)],
+            "{wanted}"
+        );
+    }
+    assert!(
+        run(p.find_by_message_id(&a_ref(), sent, "m9@example.test"))
+            .expect("lookup")
+            .is_empty()
+    );
+}

@@ -87,8 +87,68 @@ const OK_ELEMENTS: &[&str] = &[
     "style",
 ];
 
+/// Decodes CSS once, as a browser's tokenizer does (CSS Syntax Level 3 §3.3 preprocessing and §4.3.7 escapes):
+/// `\72` / `\000072 ` / `\R` resolve to their code point, `\\` to a literal backslash that escapes nothing
+/// further, comments separate tokens, and a backslash before a newline is not an escape. The policy is checked on
+/// this decoded text, so an escape the browser resolves can never hide a fetching construct from the oracle.
+pub fn decode_css(css: &str) -> String {
+    let pre = css
+        .replace("\r\n", "\n")
+        .replace(['\r', '\x0c'], "\n")
+        .replace('\0', "\u{fffd}");
+    let s: Vec<char> = pre.chars().collect();
+    let mut out = String::with_capacity(pre.len());
+    let mut i = 0;
+    while i < s.len() {
+        if s[i] == '/' && s.get(i + 1) == Some(&'*') {
+            i += 2;
+            while i < s.len() && !(s[i] == '*' && s.get(i + 1) == Some(&'/')) {
+                i += 1;
+            }
+            i = (i + 2).min(s.len());
+            out.push(' ');
+        } else if s[i] == '\\' {
+            match s.get(i + 1) {
+                None => {
+                    out.push('\u{fffd}');
+                    i += 1;
+                }
+                Some('\n') => {
+                    out.push(' ');
+                    i += 2;
+                }
+                Some(c) if c.is_ascii_hexdigit() => {
+                    let start = i + 1;
+                    let mut j = start;
+                    while j < s.len() && j - start < 6 && s[j].is_ascii_hexdigit() {
+                        j += 1;
+                    }
+                    let hex: String = s[start..j].iter().collect();
+                    let cp = u32::from_str_radix(&hex, 16).unwrap_or(0);
+                    out.push(match cp {
+                        0 => '\u{fffd}',
+                        _ => char::from_u32(cp).unwrap_or('\u{fffd}'),
+                    });
+                    if matches!(s.get(j), Some(' ' | '\t' | '\n')) {
+                        j += 1;
+                    }
+                    i = j;
+                }
+                Some(&c) => {
+                    out.push(c);
+                    i += 2;
+                }
+            }
+        } else {
+            out.push(s[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
 fn css_ok(css: &str) -> bool {
-    let lower = css.to_lowercase();
+    let lower = decode_css(css).to_lowercase();
     !has_at_rule(&lower, "@import")
         && !lower.contains("expression(")
         && !has_property(&lower, "behavior")

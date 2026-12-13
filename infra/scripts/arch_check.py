@@ -19,7 +19,8 @@ client feature sources. Rules — each hit prints `RULE path:line: message`:
   ARCH-VAULT     I-10  credentials are decrypted only in connection-manager: only that crate enables the
                        `storage` feature `vault-open` (no other crate, no other storage feature or default
                        enables it); every SQL statement on `provider_secrets` in backend sources lives in
-                       `backend/crates/storage/src/vault.rs` (single writer; tests/ fixtures excluded)
+                       `backend/crates/storage/src/vault.rs`, and on `byok_secrets` (BYOK keys, P13.04) in
+                       `backend/crates/storage/src/vault/byok.rs` (single writer; tests/ fixtures excluded)
   ARCH-PARSE     —     an unreadable Cargo.toml, or the backend workspace without the crates the rules
                        name (a gate that cannot find its subject is not a pass)
 
@@ -88,6 +89,9 @@ VAULT_DECRYPTOR = 'connection-manager'
 VAULT_MODULE = 'backend/crates/storage/src/vault.rs'
 VAULT_SQL = re.compile(r'\b(?:insert\s+into|update|delete\s+from|from|join|truncate(?:\s+table)?|copy)\s+'
                        r'(?:public\.)?"?provider_secrets\b', re.I)
+BYOK_MODULE = 'backend/crates/storage/src/vault/byok.rs'
+BYOK_SQL = re.compile(r'\b(?:insert\s+into|update|delete\s+from|from|join|truncate(?:\s+table)?|copy)\s+'
+                      r'(?:public\.)?"?byok_secrets\b', re.I)
 
 
 def default_root():
@@ -235,16 +239,20 @@ def check_vault(root, crates, hits):
         dirs[:] = sorted(x for x in dirs if x not in {'target', 'node_modules', '.git', 'tests'})
         for fname in files:
             rel = os.path.relpath(os.path.join(d, fname), root).replace(os.sep, '/')
-            if not fname.endswith('.rs') or rel == VAULT_MODULE:
+            if not fname.endswith('.rs'):
                 continue
             with open(os.path.join(root, rel), encoding='utf-8', errors='replace') as fh:
                 # Rust comments (lifetimes like 'a rule out the JS-style string-aware stripper).
                 src = re.sub(r'/\*.*?\*/', lambda b: re.sub(r'[^\n]', ' ', b.group(0)), fh.read(), flags=re.S)
                 code = re.sub(r'//[^\n]*', '', src)
-            for m in VAULT_SQL.finditer(code):
-                hits.add('ARCH-VAULT', rel, code.count('\n', 0, m.start()) + 1,
-                         f'SQL on provider_secrets outside {VAULT_MODULE} — the vault is the single reader and '
-                         f'writer of credentials (I-10)')
+            for table, rx, module in (('provider_secrets', VAULT_SQL, VAULT_MODULE),
+                                      ('byok_secrets', BYOK_SQL, BYOK_MODULE)):
+                if rel == module:
+                    continue
+                for m in rx.finditer(code):
+                    hits.add('ARCH-VAULT', rel, code.count('\n', 0, m.start()) + 1,
+                             f'SQL on {table} outside {module} — the vault is the single reader and '
+                             f'writer of credentials (I-10)')
 
 
 def strip_comments(src):

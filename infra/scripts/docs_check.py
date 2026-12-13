@@ -17,6 +17,8 @@ Checks (stable codes, printed with every failure):
       contiguous from G-01; every gate has an Outcome cell with pass, fail + fallback or "pending M.."
       (an M/MV row, never a bare "pending"); every gate row links its ADR, whose Status line names the
       gate and follows the same outcome rule
+  D8  open TODO.md tasks state their work: a `- [ ] **Pn.nn — Title.**` line carries a description
+      beyond `Kritik yol.`/`Kaynak:` and a bare `See [..](..)` pointer (a deferral is never an empty stub)
 
 Usage: docs_check.py [--root DIR]      Exit: 0 clean · 1 violation(s)
 Stdlib only.
@@ -542,8 +544,41 @@ def check_gates(root, rep):
                      f'in the plan and their ADRs')
 
 
+OPEN_TASK = re.compile(r'^- \[ \] (?:⛓\S+ )*\*\*(P\d+\.\d+) — [^*]*\*\*(.*)$')
+
+
+def task_description_problem(rest):
+    """Why an open task's text after the bold title is not a description (D8), or None."""
+    text = re.sub(r'\bKaynak:[^.]*\.', '', rest)
+    text = re.sub(r'\bKritik yol\.', '', text).strip()
+    if not text:
+        return 'no description'
+    if re.fullmatch(r'See (?:\[[^\]]*\]\([^)]*\)(?:,\s*|\s+and\s+)?)+\.?', text):
+        return 'only a pointer elsewhere, no acceptance wording'
+    return None
+
+
+def check_todo_tasks(root, rep):
+    path = os.path.join(root, 'TODO.md')
+    if not os.path.isfile(path):
+        return
+    bad, count = [], 0
+    for n, line in enumerate(read(path).splitlines(), 1):
+        m = OPEN_TASK.match(line)
+        if not m:
+            continue
+        count += 1
+        problem = task_description_problem(m.group(2))
+        if problem:
+            bad.append(f'TODO.md:{n}: {m.group(1)} {problem}')
+    if bad:
+        rep.fail('D8', f'{len(bad)} open task(s) without a stated scope', bad)
+    else:
+        rep.ok('D8', f'{count} open tasks state their work')
+
+
 def main():
-    ap = argparse.ArgumentParser(description='ToWhom documentation consistency gate (D0–D7)')
+    ap = argparse.ArgumentParser(description='ToWhom documentation consistency gate (D0–D8)')
     ap.add_argument('--root', default=default_root())
     a = ap.parse_args()
     root = os.path.abspath(a.root)
@@ -557,11 +592,12 @@ def main():
     check_headers(root, files, rep)
     check_root_contract(root, rep, missing)
     check_gates(root, rep)
+    check_todo_tasks(root, rep)
     print('\n'.join(rep.lines))
     if rep.failures:
         print(f'✗ docs:check FAILED: {", ".join(sorted(set(rep.failures)))}')
         return 1
-    print('✓ docs:check passed (D0–D7)')
+    print('✓ docs:check passed (D0–D8)')
     return 0
 
 

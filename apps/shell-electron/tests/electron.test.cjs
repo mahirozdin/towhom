@@ -16,8 +16,15 @@ const { spawnSync } = require('node:child_process');
 
 const electronBin = require('electron');
 
+// Chromium puts its singleton socket under TMPDIR and refuses a socket path longer than sun_path (108 bytes):
+// a deep workspace TMPDIR (verify runs in a worktree's .faz/tmp) gets a short private directory for the child.
+const MAX_CHILD_TMPDIR = 60;
+
 function probe() {
   const userData = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'towhom-shell-'));
+  const childTmp = (process.env.TMPDIR || os.tmpdir()).length > MAX_CHILD_TMPDIR && process.platform !== 'win32'
+    ? fs.mkdtempSync(path.join('/tmp', 'towhom-e-'))
+    : null;
   try {
     const args = [electronBin, '--no-sandbox', path.join(__dirname, 'fixtures', 'probe-main.cjs')];
     const cmd = process.platform === 'linux' ? 'xvfb-run' : args.shift();
@@ -29,6 +36,7 @@ function probe() {
       PROBE_USER_DATA: userData,
       DBUS_SESSION_BUS_ADDRESS: `unix:path=${path.join(userData, 'no-session-bus')}`,
     };
+    if (childTmp) env.TMPDIR = childTmp;
     if (process.platform === 'linux') {
       delete env.WAYLAND_DISPLAY;
       Object.assign(env, { XDG_SESSION_TYPE: 'x11', ELECTRON_OZONE_PLATFORM_HINT: 'x11' });
@@ -43,6 +51,7 @@ function probe() {
     return JSON.parse(line.slice('SHELL_PROBE '.length));
   } finally {
     fs.rmSync(userData, { recursive: true, force: true });
+    if (childTmp) fs.rmSync(childTmp, { recursive: true, force: true });
   }
 }
 

@@ -29,7 +29,7 @@ test('all --dry-run --json: five unsigned plans plus the preflight of the app', 
   const j = JSON.parse(r.stdout);
   assert.deepEqual(j.plans.map((p) => p.target).sort(), ['android', 'ios', 'linux', 'macos', 'windows']);
   assert.ok(j.plans.every((p) => p.mode === 'unsigned' && typeof p.hostOk === 'boolean'));
-  assert.equal(j.preflight.blockers, 2);
+  assert.equal(j.preflight.blockers, 1);
 });
 
 test('human dry run prints the commands and says nothing was executed', () => {
@@ -37,6 +37,15 @@ test('human dry run prints the commands and says nothing was executed', () => {
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /bundleRelease/);
   assert.match(r.stdout, /dry run: nothing executed/);
+});
+
+test('a mobile target is preflighted on its Capacitor config only (P16.09)', () => {
+  const j = JSON.parse(run(['android', '--dry-run', '--json']).stdout);
+  assert.deepEqual(j.preflight.electron, []);
+  assert.deepEqual(j.preflight.capacitor.filter((f) => f.severity === 'blocker').map((f) => f.id), ['cap-webview-debuggable']);
+  const d = JSON.parse(run(['linux', '--dry-run', '--json']).stdout);
+  assert.deepEqual(d.preflight.capacitor, []);
+  assert.equal(d.preflight.blockers, 0);
 });
 
 test('CI refuses with exit 3, even a dry run', () => {

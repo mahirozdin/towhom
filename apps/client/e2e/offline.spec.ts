@@ -3,10 +3,12 @@
 // exactly once", on the web (Chromium, Vite dev server) and in the Electron shell (app://towhom test build), in
 // verify:smoke. The real client parts run in the page (store Worker on OPFS, key store of the surface, network layer,
 // mail runtime, mail screen; e2e/harness/offline.tsx); the backend is the fake provider (e2e/fake-backend.ts).
-// Flow: sync online → connection lost → archive a message and send a composed message → restart (reload / relaunch)
+// Flow: sync online → connection lost → archive a message and send a composed message (held by Undo Send, P12.02,
+// then queued) → restart (reload / relaunch)
 // while still offline → both are still pending, once → connection back, first action response lost → the archive is
 // applied at the provider exactly once (one resend with the same idempotency key, replayed) and leaves the outbox;
-// the queued send is still exactly one, with its send key unchanged (its server leg is the send chain, TODO P8.09).
+// the queued send reaches the backend exactly once, under its unchanged send key, and leaves the local queue (the
+// mail runtime dispatches queued sends on every run, P8 review r1).
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -18,7 +20,7 @@ const ACCOUNT = 'acc-e2e';
 const HARNESS = '/e2e/harness/offline.html';
 
 interface E2EState {
-  actions: { state: string; idempotencyKey: string; kind: string; messageIds: string[] }[];
+  actions: { state: string; idempotencyKey: string; kind: string; messageIds: string[]; attempts: number }[];
   drafts: { status: string; sendKey: string | null; subject: string }[];
 }
 
@@ -53,8 +55,11 @@ async function roundTrip(first: Page, fake: E2EBackend, restart: () => Promise<P
   await first.locator('#composer-to').fill('ayse.yilmaz@example.com.tr');
   await first.locator('#composer-subject').fill('Teklif: çğıöşü — 東京');
   await first.locator('#composer-body').fill('Merhaba,\nçevrimdışı yazıldı.');
+  // P12.02 Undo Send: the send is held for the chosen window (shortest, 5 s) before it is queued for the dispatcher
+  await first.locator('#composer-undo').selectOption('5');
   await first.getByRole('button', { name: 'Send', exact: true }).click();
-  await expect(first.locator('form.composer')).toHaveAttribute('data-composer', 'queued');
+  await expect(first.locator('form.composer')).toHaveAttribute('data-composer', 'holding');
+  await expect(first.locator('form.composer')).toHaveAttribute('data-composer', 'queued', { timeout: 15_000 });
   const before = await state(first);
   expect(before.actions).toHaveLength(1);
   expect(before.actions[0]).toMatchObject({ kind: 'archive', messageIds: [target] });
@@ -62,6 +67,12 @@ async function roundTrip(first: Page, fake: E2EBackend, restart: () => Promise<P
   expect(before.drafts.filter((d) => d.status === 'pending_send')).toHaveLength(1);
   const sendKey = before.drafts[0]?.sendKey;
   expect(sendKey).toBeTruthy();
+  expect(fake.b.received).toHaveLength(0);
+  // a long outage: the archive is resent (and fails) more often than the outbox's default budget of 8 sends allows,
+  // yet it stays pending with its key (P6 review r1: an e2e run slower than the harness's short backoff used to
+  // exhaust the retries before the restart, roll the archive back and show the message again)
+  await expect.poll(async () => (await state(first)).actions.map((a) => [a.state, a.idempotencyKey, a.attempts > 8]),
+    { timeout: 20_000 }).toEqual([['RETRY_WAIT', key, true]]);
   expect(fake.b.received).toHaveLength(0);
 
   // 3. restart while still offline: both are still pending, once, with the same keys
@@ -74,6 +85,7 @@ async function roundTrip(first: Page, fake: E2EBackend, restart: () => Promise<P
   expect(after.actions.map((a) => [a.kind, a.idempotencyKey])).toEqual([['archive', key]]);
   expect(after.drafts.map((d) => [d.status, d.sendKey, d.subject])).toEqual([['pending_send', sendKey, 'Teklif: çğıöşü — 東京']]);
   expect(fake.b.received).toHaveLength(0);
+  expect(fake.sends).toHaveLength(0);
   expect(fake.foldersOf(target as string)).toEqual([fake.inbox]);
 
   // 4. connection back; the first answer to the action is lost after the backend applied it
@@ -88,11 +100,13 @@ async function roundTrip(first: Page, fake: E2EBackend, restart: () => Promise<P
   await expect(page.locator(`.inbox-row[data-message-id="${target}"]`)).toHaveCount(0);
   await expect(page.locator('.inbox-row[data-pending="true"]')).toHaveCount(0);
 
-  // 5. later runs send nothing again; the queued send stays exactly one with its key
+  // 5. the queued send went out once under its send key and left the local queue; later runs send nothing again
+  await expect.poll(async () => (await state(page)).drafts.length, { timeout: 20_000 }).toBe(0);
+  expect(fake.sends.map((x) => x.key)).toEqual([sendKey]);
   const sends = fake.b.received.length;
   await page.waitForTimeout(1500);
   expect(fake.b.received).toHaveLength(sends);
-  expect((await state(page)).drafts.map((d) => [d.status, d.sendKey])).toEqual([['pending_send', sendKey]]);
+  expect(fake.sends).toHaveLength(1);
   expect(errors).toEqual([]);
 }
 

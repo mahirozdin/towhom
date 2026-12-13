@@ -26,9 +26,9 @@ use domain::id::{
     DraftId, FolderId, MailboxAccountId, MembershipId, OperationId, OrganizationId, Uuid,
 };
 use domain::mail::Timestamp;
-use provider_core::AccountRef;
 use provider_core::DraftMessage;
 use provider_core::fake::{FakeAccount, FakeProvider, Op, ScriptedFailure};
+use provider_core::{AccountRef, ProviderError};
 use provider_sync::pg::PgSendStore;
 use provider_sync::send::{
     MemorySendStore, ScheduleCancel, SendConfig, SendEngine, SendError, SendRequest, SendStore,
@@ -370,6 +370,84 @@ async fn an_externally_changed_draft_pauses_its_scheduled_send() {
     );
     let r5 = e.submit_one(&a, op(5), Timestamp(AT)).await.unwrap();
     assert_eq!(r5.state, SendState::Accepted);
+}
+
+#[tokio::test]
+async fn a_scheduled_send_waiting_to_retry_still_pauses_on_an_external_draft_change() {
+    // P8 unpark r3: a scheduled send postponed at its time (a pre-submission check that may heal) or whose
+    // submission failed before anything was sent waits in `retry_wait` without having been submitted. A draft
+    // changed by another client meanwhile pauses it (`provider_draft`, `draft_changed`) like a send still in
+    // `scheduled`, whether sync reports the vanished copy or the retry finds it gone; it never fails as `not_found`.
+    let p = provider();
+    let store = MemorySendStore::new();
+    let e = SendEngine::new(&p, &store, CONFIG);
+    let a = account();
+    let transient = ProviderError::new(ProviderErrorKind::Transient);
+    let mut waiting = Vec::new();
+    for n in 1..=4u64 {
+        e.create_draft(&a, draft_id(n), member(), &raw("retry"))
+            .await
+            .unwrap();
+        let s = e
+            .schedule_send(
+                &a,
+                &request(n, n, 1, &format!("r{n}"), n as u8),
+                Timestamp(AT),
+                Timestamp(T0),
+            )
+            .await
+            .unwrap();
+        let r = if n % 2 == 1 {
+            // Postponed by the pre-submission check.
+            e.postpone(&a, op(n), Timestamp(AT), transient)
+                .await
+                .unwrap()
+        } else {
+            // The submission itself failed before anything was sent.
+            p.script(
+                &a,
+                Op::Submit,
+                ScriptedFailure::new(ProviderErrorKind::Transient),
+            );
+            e.submit_one(&a, op(n), Timestamp(AT)).await.unwrap()
+        };
+        assert_eq!(r.state, SendState::RetryWait, "op {n}");
+        waiting.push(s);
+    }
+    let sent_before = p.sent_count(&a);
+
+    // (1) Sync reports the vanished copies of ops 1 and 2.
+    for s in &waiting[..2] {
+        p.vanish(&a, &s.draft_key);
+    }
+    let vanished: Vec<_> = waiting[..2].iter().map(|s| s.draft_key.clone()).collect();
+    let mut paused = e.pause_changed_drafts(&a, &vanished).await.unwrap();
+    paused.sort_by_key(|r| r.operation);
+    assert_eq!(
+        paused.iter().map(|r| r.operation).collect::<Vec<_>>(),
+        vec![op(1), op(2)]
+    );
+    for r in &paused {
+        assert_eq!(r.state, SendState::ProviderDraft);
+        assert_eq!(r.result_code.as_deref(), Some("draft_changed"));
+    }
+
+    // (2) Ops 3 and 4: the change is only discovered when the retry is due.
+    for s in &waiting[2..] {
+        p.vanish(&a, &s.draft_key);
+    }
+    let retried = e.submit_due(&a, Timestamp(AT + 60_000), 10).await.unwrap();
+    assert_eq!(retried.len(), 2, "{retried:?}");
+    for r in &retried {
+        assert_eq!(r.state, SendState::ProviderDraft, "{r:?}");
+        assert_eq!(r.result_code.as_deref(), Some("draft_changed"));
+        assert_eq!(r.attempts, 1, "the retry submitted nothing");
+    }
+    assert_eq!(p.sent_count(&a), sent_before);
+    // A paused send frees its draft: the user edits it and schedules again.
+    e.update_draft(&a, draft_id(3), 1, &raw("edited"))
+        .await
+        .expect("paused draft is editable");
 }
 
 #[tokio::test]

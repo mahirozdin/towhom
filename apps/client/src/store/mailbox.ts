@@ -35,7 +35,7 @@ export interface MessageHeader {
   value: string;
 }
 
-/** Fetches one message body through the backend (I-03). Production: the scoped body stream of P8.08. */
+/** Fetches one message body through the backend (I-03). Production: `createBodySource` (src/sync/streams.ts, P8.15). */
 export type BodySource = (accountId: string, messageId: string, signal?: AbortSignal) => Promise<MessageBody>;
 
 export class BodyUnavailableError extends Error {
@@ -45,7 +45,7 @@ export class BodyUnavailableError extends Error {
   }
 }
 
-/** Body source used until the backend serves message bodies (TODO P8.08): every uncached open reports unavailable. */
+/** Body source without a backend session: every uncached open reports unavailable. */
 export const unavailableBodySource: BodySource = () => Promise.reject(new BodyUnavailableError());
 
 export interface PagerState {
@@ -162,7 +162,9 @@ export async function openBody(store: MailStoreCaller, source: BodySource, msg: 
 // ── Drafts (plain compose, offline pending send) ─────────────────────────────────────────────────────────────
 
 export const saveDraft = (store: MailStoreCaller, d: DraftInput) => store.call('saveDraft', d);
-export const queueSend = (store: MailStoreCaller, draftId: string) => store.call('queueSend', draftId);
+/** Queues a draft for sending; `holdMs` is the Undo Send window (P12.02), during which a cancel takes it back. */
+export const queueSend = (store: MailStoreCaller, draftId: string, holdMs = 0) =>
+  holdMs > 0 ? store.call('queueSend', draftId, new Date().toISOString(), holdMs) : store.call('queueSend', draftId);
 export const cancelSend = (store: MailStoreCaller, draftId: string) => store.call('cancelSend', draftId);
 export const listPendingSends = async (store: MailStoreCaller, accountId: string): Promise<LocalDraft[]> =>
   (await store.call('listDrafts', accountId)).filter((d) => d.status === 'pending_send');

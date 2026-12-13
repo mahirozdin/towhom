@@ -1,0 +1,247 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Keyboard shortcuts of the command layer (P12.03, UX-06; docs/product/ux.md design system): platform-appropriate
+// chords ("Mod" = Cmd on macOS/iOS, Ctrl elsewhere), user-remappable, with a collision check against the other
+// bindings and against shortcuts the browser or the OS keeps (on the web: tab/window/zoom/devtools chords; on every
+// surface: editing chords, app quit/hide, focus keys). Pure logic: the workspace reads key events through
+// `chordFromEvent` and the remap settings validate through `checkBinding`.
+//   - A chord is a canonical string: modifiers in the order Mod, Alt, Shift, then the key ("Mod+K", "Shift+I", "E").
+//   - Letters and digits come from the physical key (`code`), so a Turkish layout (ı/İ), Alt on macOS (which changes
+//     `key`) and Caps Lock give the same chord; other keys use `key`.
+//   - A key event with the platform's other modifier (Ctrl on macOS, the Windows/Super key elsewhere), a repeat, an IME
+//     composition or a bare modifier is no chord.
+//   - A chord without Mod/Alt ("single key") never fires while the focus is in a text field, so typing is never eaten.
+import type { DevicePlatform } from '../../platform/adapter';
+
+export type KeyPlatform = 'mac' | 'other';
+
+/** What the collision check compares with: the key platform and whether the app runs in a browser tab. */
+export interface ShortcutEnv {
+  keys: KeyPlatform;
+  web: boolean;
+}
+
+export function shortcutEnv(device: DevicePlatform, web: boolean = device === 'web'): ShortcutEnv {
+  return { keys: device === 'macos' || device === 'ios' ? 'mac' : 'other', web };
+}
+
+/** Every command of the palette that can carry a shortcut (UX-06: switch account, search, compose, archive, snooze, filter, navigate). */
+export const COMMAND_IDS = [
+  'palette.open', 'compose.new', 'search.focus', 'mail.archive', 'mail.toggleRead', 'mail.snooze',
+  'nav.next', 'nav.previous', 'nav.important', 'nav.review', 'nav.all', 'filter.allAccounts', 'shortcuts.open',
+] as const;
+export type CommandId = (typeof COMMAND_IDS)[number];
+
+export const DEFAULT_BINDINGS: Readonly<Record<CommandId, string | null>> = {
+  'palette.open': 'Mod+K',
+  'compose.new': 'C',
+  'search.focus': '/',
+  'mail.archive': 'E',
+  'mail.toggleRead': 'U',
+  'mail.snooze': 'H',
+  'nav.next': 'J',
+  'nav.previous': 'K',
+  'nav.important': 'Shift+I',
+  'nav.review': 'Shift+R',
+  'nav.all': 'Shift+A',
+  'filter.allAccounts': null,
+  'shortcuts.open': null,
+};
+
+/** The device setting holding the user's remaps: `{ [CommandId]: chord | null }` (null = no shortcut). */
+export const SHORTCUTS_SETTING = 'commands.shortcuts';
+
+export interface KeyLike {
+  key: string;
+  code?: string;
+  metaKey: boolean;
+  ctrlKey: boolean;
+  altKey: boolean;
+  shiftKey: boolean;
+  repeat?: boolean;
+  isComposing?: boolean;
+}
+
+const MODIFIER_KEYS = new Set(['Meta', 'Control', 'Alt', 'AltGraph', 'Shift', 'OS', 'Super', 'Hyper', 'CapsLock', 'Fn', 'Dead', 'Process', 'Unidentified']);
+const NAMED: Record<string, string> = { ' ': 'Space', Spacebar: 'Space', Esc: 'Escape', Del: 'Delete', Left: 'ArrowLeft', Right: 'ArrowRight', Up: 'ArrowUp', Down: 'ArrowDown' };
+
+function keyName(e: KeyLike): string | null {
+  const code = e.code ?? '';
+  const letter = /^Key([A-Z])$/.exec(code);
+  if (letter) return letter[1] ?? null;
+  const digit = /^(?:Digit|Numpad)([0-9])$/.exec(code);
+  if (digit) return digit[1] ?? null;
+  if (MODIFIER_KEYS.has(e.key) || e.key === '') return null;
+  const named = NAMED[e.key] ?? e.key;
+  if (named.length === 1 && code === '') {
+    // no physical code (synthetic events): letters by their base form, Turkish dotless/dotted i included
+    const base = named.normalize('NFD').replace(/\p{M}/gu, '');
+    if (base === 'ı' || base === 'i' || base === 'I') return 'I';
+    return /^[a-z]$/i.test(base) ? base.toUpperCase() : named;
+  }
+  return named;
+}
+
+/** The chord of a key event, or null when it is none (see the module comment). */
+export function chordFromEvent(e: KeyLike, keys: KeyPlatform): string | null {
+  if (e.repeat || e.isComposing) return null;
+  const mod = keys === 'mac' ? e.metaKey : e.ctrlKey;
+  const foreign = keys === 'mac' ? e.ctrlKey : e.metaKey;
+  if (foreign) return null;
+  const name = keyName(e);
+  if (name === null) return null;
+  return [mod ? 'Mod' : null, e.altKey ? 'Alt' : null, e.shiftKey ? 'Shift' : null, name].filter(Boolean).join('+');
+}
+
+/** Parses a stored chord into its canonical form; null when it is not a valid chord. */
+export function normalizeChord(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const parts = raw.split('+');
+  const key = parts.pop();
+  if (key === undefined || key === '' || key.length > 12 || MODIFIER_KEYS.has(key)) return null;
+  const canon: Record<string, string> = { mod: 'Mod', alt: 'Alt', shift: 'Shift' };
+  const mods = new Set(parts.map((p) => canon[p.toLowerCase()] ?? p));
+  if (parts.length !== mods.size || [...mods].some((m) => m !== 'Mod' && m !== 'Alt' && m !== 'Shift')) return null;
+  const name = /^[a-z]$/.test(key) ? key.toUpperCase() : key;
+  return [mods.has('Mod') ? 'Mod' : null, mods.has('Alt') ? 'Alt' : null, mods.has('Shift') ? 'Shift' : null, name].filter(Boolean).join('+');
+}
+
+/** A chord without Mod or Alt: typed text, so it never fires inside a text field. */
+export function isSingleKey(chord: string): boolean {
+  return !chord.startsWith('Mod+') && !chord.includes('Alt+');
+}
+
+const MAC_GLYPH: Record<string, string> = { Mod: '⌘', Alt: '⌥', Shift: '⇧' };
+const KEY_GLYPH: Record<string, string> = { ArrowUp: '↑', ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→', Escape: 'Esc', Delete: 'Del', Backspace: '⌫' };
+
+/** How a chord is shown: "⌘K" / "⇧I" on macOS, "Ctrl+K" / "Shift+I" elsewhere (key-cap names, not translated). */
+export function formatChord(chord: string, keys: KeyPlatform): string {
+  const parts = chord.split('+');
+  const key = parts.pop() ?? '';
+  const shown = KEY_GLYPH[key] ?? key;
+  if (keys === 'mac') return parts.map((p) => MAC_GLYPH[p] ?? p).join('') + shown;
+  return [...parts.map((p) => (p === 'Mod' ? 'Ctrl' : p)), shown].join('+');
+}
+
+const range = (prefix: string, from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => `${prefix}${from + i}`);
+
+/** Kept by every surface: editing (text fields), focus movement and dialog keys (accessibility). */
+const EVERYWHERE = ['Mod+A', 'Mod+C', 'Mod+V', 'Mod+X', 'Mod+Z', 'Mod+Shift+Z', 'Mod+Y', 'Tab', 'Shift+Tab', 'Escape', 'Enter', 'Space', 'Mod+Tab', 'Mod+Shift+Tab'];
+const OS: Record<KeyPlatform, string[]> = {
+  mac: ['Mod+Q', 'Mod+H', 'Mod+Alt+H', 'Mod+M', 'Mod+Space', 'Mod+Alt+Escape', 'Mod+,', 'Mod+`', 'Mod+Shift+3', 'Mod+Shift+4', 'Mod+Shift+5'],
+  other: ['Alt+F4', 'Alt+Tab', 'Alt+Shift+Tab', 'Alt+Space', 'Mod+Alt+Delete', 'Mod+Escape', 'Mod+Shift+Escape'],
+};
+/** A browser tab cannot take these (tabs, windows, address bar, history, zoom, find, print, save, devtools, reload). */
+const BROWSER: Record<KeyPlatform, string[]> = {
+  mac: [
+    'Mod+T', 'Mod+W', 'Mod+N', 'Mod+Shift+N', 'Mod+Shift+T', 'Mod+Shift+W', 'Mod+L', 'Mod+R', 'Mod+Shift+R', 'Mod+F', 'Mod+G',
+    'Mod+Shift+G', 'Mod+P', 'Mod+S', 'Mod+D', 'Mod+O', 'Mod+Y', 'Mod+Shift+J', 'Mod+Shift+B', 'Mod+Shift+Delete', 'Mod+=',
+    'Mod+-', 'Mod+0', 'Mod+[', 'Mod+]', 'Mod+ArrowLeft', 'Mod+ArrowRight', 'Mod+Alt+I', 'Mod+Alt+J', 'Mod+Alt+C', 'Mod+Alt+U',
+    'Mod+Shift+[', 'Mod+Shift+]', 'Mod+Shift+F', ...range('Mod+', 1, 9),
+  ],
+  other: [
+    'Mod+T', 'Mod+W', 'Mod+N', 'Mod+Shift+N', 'Mod+Shift+T', 'Mod+Shift+W', 'Mod+Shift+Q', 'Mod+L', 'Mod+R', 'Mod+Shift+R',
+    'Mod+F', 'Mod+G', 'Mod+Shift+G', 'Mod+P', 'Mod+S', 'Mod+D', 'Mod+O', 'Mod+H', 'Mod+J', 'Mod+U', 'Mod+E', 'Mod+Shift+I',
+    'Mod+Shift+J', 'Mod+Shift+C', 'Mod+Shift+B', 'Mod+Shift+Delete', 'Mod+=', 'Mod+-', 'Mod+0', 'Mod+PageUp', 'Mod+PageDown',
+    'Alt+ArrowLeft', 'Alt+ArrowRight', 'Alt+Home', 'Alt+D', 'Alt+F', 'Alt+E', ...range('Mod+', 1, 9), ...range('Alt+', 1, 9),
+    'F1', 'F3', 'F5', 'F6', 'F7', 'F11', 'F12', 'Mod+F5', 'Shift+F5', 'Shift+F3',
+  ],
+};
+/** The shortcuts the surface keeps for itself, which a command may not take. */
+export function reservedChords(env: ShortcutEnv): ReadonlySet<string> {
+  return new Set([...EVERYWHERE, ...OS[env.keys], ...(env.web ? BROWSER[env.keys] : [])]);
+}
+
+export type Bindings = Readonly<Record<CommandId, string | null>>;
+export type BindingCheck =
+  | { ok: true }
+  | { ok: false; reason: 'invalid' }
+  | { ok: false; reason: 'reserved' }
+  | { ok: false; reason: 'conflict'; with: CommandId };
+
+/** Whether `command` may take `chord` given the other bindings and the surface (the remap UI's collision check). */
+export function checkBinding(bindings: Bindings, command: CommandId, chord: string | null, env: ShortcutEnv): BindingCheck {
+  const c = normalizeChord(chord);
+  if (c === null) return { ok: false, reason: 'invalid' };
+  if (reservedChords(env).has(c)) return { ok: false, reason: 'reserved' };
+  const other = COMMAND_IDS.find((id) => id !== command && bindings[id] === c);
+  return other === undefined ? { ok: true } : { ok: false, reason: 'conflict', with: other };
+}
+
+function isCommandId(k: string): k is CommandId {
+  return (COMMAND_IDS as readonly string[]).includes(k);
+}
+
+/**
+ * Effective bindings: the defaults with the user's stored remaps over them. A stored value that is malformed, reserved
+ * on this surface or already taken is ignored (the command keeps its default if that is still free, else none);
+ * unknown command ids are dropped; the palette cannot be left without one. Defaults that collide with the surface (none today) are dropped too.
+ */
+export function resolveBindings(stored: unknown, env: ShortcutEnv): Bindings {
+  const reserved = reservedChords(env);
+  const remaps = new Map<CommandId, string | null>();
+  if (stored !== null && typeof stored === 'object' && !Array.isArray(stored)) {
+    for (const [k, v] of Object.entries(stored as Record<string, unknown>)) {
+      if (!isCommandId(k)) continue;
+      if (v === null) {
+        // the palette always keeps a shortcut (it is the keyboard way to every command, the remap dialog included)
+        if (k !== 'palette.open') remaps.set(k, null);
+      }
+      else {
+        const c = normalizeChord(v);
+        if (c !== null && !reserved.has(c)) remaps.set(k, c);
+      }
+    }
+  }
+  const out = {} as Record<CommandId, string | null>;
+  const taken = new Set<string>();
+  // remaps claim their chord first (the user's choice wins over a default)
+  for (const id of COMMAND_IDS) {
+    const r = remaps.get(id);
+    if (r !== undefined && r !== null && !taken.has(r)) {
+      out[id] = r;
+      taken.add(r);
+    }
+  }
+  for (const id of COMMAND_IDS) {
+    if (id in out) continue;
+    if (remaps.get(id) === null) {
+      out[id] = null;
+      continue;
+    }
+    const d = DEFAULT_BINDINGS[id];
+    out[id] = d !== null && !taken.has(d) && !reserved.has(d) ? d : null;
+    if (out[id] !== null) taken.add(d as string);
+  }
+  return out;
+}
+
+/** What to store: only the commands whose binding differs from the default. */
+export function remapsToStore(bindings: Bindings): Partial<Record<CommandId, string | null>> {
+  const out: Partial<Record<CommandId, string | null>> = {};
+  for (const id of COMMAND_IDS) if (bindings[id] !== DEFAULT_BINDINGS[id]) out[id] = bindings[id];
+  return out;
+}
+
+/** The command bound to `chord`, if any. */
+export function commandFor(bindings: Bindings, chord: string): CommandId | undefined {
+  return COMMAND_IDS.find((id) => bindings[id] === chord);
+}
+
+export interface TargetLike {
+  tagName?: string;
+  isContentEditable?: boolean;
+  type?: string;
+  getAttribute?(name: string): string | null;
+}
+
+const NON_TEXT_INPUTS = new Set(['checkbox', 'radio', 'button', 'submit', 'reset', 'range', 'color', 'file', 'image']);
+
+/** The focus is in a field that takes typed text (single-key shortcuts then stay off). */
+export function isTypingTarget(t: TargetLike | null | undefined): boolean {
+  if (!t) return false;
+  if (t.isContentEditable) return true;
+  const tag = (t.tagName ?? '').toUpperCase();
+  if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  if (tag === 'INPUT') return !NON_TEXT_INPUTS.has((t.type ?? 'text').toLowerCase());
+  return t.getAttribute?.('role') === 'textbox' || t.getAttribute?.('role') === 'combobox';
+}

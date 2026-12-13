@@ -2,8 +2,9 @@
 // Playwright for the client performance benches (P11.10, E19; docs/benchmarks/client-perf.md): 100k-message list, open,
 // search and scroll-frame budgets with the regression gate of e2e/perf-baseline.json, in Chromium, Firefox and WebKit
 // (e2e/perf.spec.ts) and in the Electron shell (e2e/perf-electron.spec.ts); verify:smoke runs it after the UX e2e.
-// One worker: a parallel run would measure the other surfaces' load. infra/smoke/run.sh starts the Vite server and
-// passes SMOKE_WEB_URL; nothing here starts servers. Browsers: e2e/browsers.ts.
+// One worker: a parallel run would measure the other surfaces' load. Every surface runs a Vite production build of the
+// harness that its spec builds itself (browsers: vite preview on a free port; Electron: app://), so SMOKE_WEB_URL is
+// not needed here. Browsers: e2e/browsers.ts.
 import { defineConfig } from '@playwright/test';
 import { chromePath, webkitExecutable } from './e2e/browsers';
 

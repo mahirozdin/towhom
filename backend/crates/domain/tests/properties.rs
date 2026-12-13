@@ -23,7 +23,7 @@ use domain::id::{
 };
 use domain::mail::{
     KnownThread, MessageFlags, MessageMeta, Revision, Thread, ThreadConfidence, ThreadStatus,
-    ThreadingInput, Timestamp, match_thread, normalize_subject,
+    ThreadingInput, Timestamp, match_thread, normalize_message_id, normalize_subject,
 };
 use domain::provider::{ImapKey, JmapKey, OpaqueCursor, OpaqueId, ProviderKey, ProviderValueError};
 
@@ -654,9 +654,13 @@ fn send_state_machine_never_resends_after_unknown_outcome() {
     ] {
         s = s.transition(next).unwrap();
     }
-    assert!(UnknownOutcome.is_terminal());
-    assert!(
-        !UnknownOutcome.can_transition(Submitting),
+    // P8 review r2: an ambiguous submission is never resent; its only exit is the reconciliation against Sent.
+    assert_eq!(
+        SEND_STATES
+            .iter()
+            .filter(|&&n| UnknownOutcome.can_transition(n))
+            .collect::<Vec<_>>(),
+        vec![&SentReconciled],
         "ambiguous submission is never resent"
     );
     assert!(
@@ -678,7 +682,8 @@ fn send_state_machine_never_resends_after_unknown_outcome() {
                 if n == Cancelled {
                     assert_ne!(s, Submitting);
                 }
-                assert!(s != UnknownOutcome && s != SentReconciled);
+                assert!(s != SentReconciled);
+                assert!(s != UnknownOutcome || n == SentReconciled);
                 s = n;
             }
         }
@@ -809,4 +814,23 @@ fn api_error_codes_match_the_openapi_contract() {
         );
     }
     assert_eq!(statuses.len(), API_ERROR_CODES.len());
+}
+
+#[test]
+fn normalize_message_id_drops_brackets_and_whitespace_and_case() {
+    // P8 review r2 (P8-R2-3): one normalized form for the keyed hash and every provider lookup.
+    for id in [
+        "m8@example.test",
+        "M8@Example.TEST",
+        " <m8@EXAMPLE.test> ",
+        "<M8@example.test>",
+    ] {
+        assert_eq!(normalize_message_id(id), "m8@example.test", "{id:?}");
+    }
+    assert_ne!(
+        normalize_message_id("m8@example.test"),
+        normalize_message_id("m9@example.test")
+    );
+    assert_eq!(normalize_message_id("<İd@örnek.tr>"), "i\u{307}d@örnek.tr");
+    assert_eq!(normalize_message_id("<>"), "");
 }

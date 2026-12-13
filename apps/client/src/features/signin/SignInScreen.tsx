@@ -2,7 +2,8 @@
 // Sign-in screen (P6.06, UX onboarding step 1, ADR-0013): the server address control sits top right; empty means
 // the official cloud. After a successful capability handshake the instance identity is shown and sign-in
 // continues in the system browser — the product-account password is never collected here.
-import { type FormEvent, useState } from 'react';
+// P12.07: before continuing the user can say this is a public or shared computer ("public computer" mode, ADR-0002).
+import { type FormEvent, useRef, useState } from 'react';
 import { useT } from '../../i18n/I18nProvider';
 import type { MessageKey } from '../../i18n';
 import { HandshakeError, type ServerIdentity } from '../../session/handshake';
@@ -27,10 +28,13 @@ export interface SignInViewProps {
   onAddressChange(value: string): void;
   onConnect(): void;
   onContinue(server: ServerIdentity): void;
+  /** "Public computer" choice (P12.07); omitted = the choice is not offered. */
+  publicComputer?: boolean;
+  onPublicComputerChange?(value: boolean): void;
 }
 
 /** Stateless view (rendered in tests for every state). */
-export function SignInView({ state, address, onAddressChange, onConnect, onContinue }: SignInViewProps) {
+export function SignInView({ state, address, onAddressChange, onConnect, onContinue, publicComputer, onPublicComputerChange }: SignInViewProps) {
   const t = useT();
   const submit = (e: FormEvent) => {
     e.preventDefault();
@@ -72,6 +76,21 @@ export function SignInView({ state, address, onAddressChange, onConnect, onConti
       </div>
       {state.step === 'verified' && (
         <>
+          {onPublicComputerChange && (
+            <p>
+              <label>
+                <input
+                  type="checkbox"
+                  data-signin="public-computer"
+                  checked={!!publicComputer}
+                  aria-describedby="signin-public-hint"
+                  onChange={(e) => onPublicComputerChange(e.target.checked)}
+                />{' '}
+                {t('signin.public.label')}
+              </label>
+              <span id="signin-public-hint"> {t('signin.public.hint')}</span>
+            </p>
+          )}
           <button type="button" onClick={() => onContinue(state.server)}>
             {t('signin.continue')}
           </button>
@@ -85,17 +104,31 @@ export function SignInView({ state, address, onAddressChange, onConnect, onConti
 export interface SignInScreenProps {
   initialAddress: string;
   connect(input: string): Promise<ServerIdentity>;
-  signIn(server: ServerIdentity): void;
+  /** Continues in the system browser; `publicComputer` is the user's "public computer" choice (P12.07). */
+  signIn(server: ServerIdentity, opts?: { publicComputer: boolean }): void;
+  /** Why the last sign-in failed after the browser returned (shown until the user acts). */
+  initialError?: MessageKey | undefined;
 }
 
-export function SignInScreen({ initialAddress, connect, signIn }: SignInScreenProps) {
+export function SignInScreen({ initialAddress, connect, signIn, initialError }: SignInScreenProps) {
   const [address, setAddress] = useState(initialAddress);
-  const [state, setState] = useState<SignInState>({ step: 'idle' });
+  const [publicComputer, setPublicComputer] = useState(false);
+  const [state, setState] = useState<SignInState>(
+    initialError ? { step: 'error', message: initialError } : { step: 'idle' },
+  );
+  // Token of the handshake whose answer may still decide the screen (P6.12): editing the address or starting a
+  // newer check moves it on, so a late answer for an address the user has left is dropped, never shown.
+  const current = useRef(0);
   const run = () => {
+    const token = ++current.current;
     setState({ step: 'checking' });
     connect(address).then(
-      (server) => setState({ step: 'verified', server }),
-      (e: unknown) => setState({ step: 'error', message: errorMessage(e) }),
+      (server) => {
+        if (token === current.current) setState({ step: 'verified', server });
+      },
+      (e: unknown) => {
+        if (token === current.current) setState({ step: 'error', message: errorMessage(e) });
+      },
     );
   };
   return (
@@ -103,11 +136,14 @@ export function SignInScreen({ initialAddress, connect, signIn }: SignInScreenPr
       state={state}
       address={address}
       onAddressChange={(v) => {
+        current.current++;
         setAddress(v);
         setState({ step: 'idle' });
       }}
       onConnect={run}
-      onContinue={signIn}
+      onContinue={(server) => signIn(server, { publicComputer })}
+      publicComputer={publicComputer}
+      onPublicComputerChange={setPublicComputer}
     />
   );
 }

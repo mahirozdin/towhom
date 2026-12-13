@@ -9,7 +9,7 @@
 // one-click unsubscribe (offered only for the full header pair, never for suspected spam/phishing, after a confirm
 // step; reader/unsubscribe.ts). Links already open only on click, in the system browser (ReaderFrame). P11.08 lists the
 // message's attachments from its metadata (Attachments.tsx): sandboxed preview and save on click, never auto-open.
-import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
+import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useLocale, useT } from '../../i18n/I18nProvider';
 import { ReaderFrame } from '../../reader/ReaderFrame';
 import { splitQuoted } from '../../reader/quotes';
@@ -270,13 +270,19 @@ function CollapsedMessage({ message, onExpand }: { message: StoredMessage; onExp
   const when = useDateText(message.receivedAt);
   const facts = senderFacts(message.envelope?.sender ?? '');
   const name = facts.name || facts.address || t('mail.message.noSender');
+  const hint = useId();
+  // P12.08 (WCAG 2.5.3 label in name): the accessible name is the visible sender/date/snippet, so voice control can
+  // say what is seen; the action ("show the message from …") is the description.
   return (
-    <button type="button" className="reader-collapsed" data-action="expand" data-message-id={message.messageId} aria-expanded={false}
-      aria-label={t('mail.reader.expand', { sender: name })} onClick={onExpand}>
-      <span className="reader-collapsed-sender">{name}</span>
-      {when ? <time dateTime={message.receivedAt}>{when}</time> : null}
-      <span className="reader-collapsed-snippet">{message.envelope?.snippet ?? ''}</span>
-    </button>
+    <>
+      <button type="button" className="reader-collapsed" data-action="expand" data-message-id={message.messageId} aria-expanded={false}
+        aria-describedby={hint} onClick={onExpand}>
+        <span className="reader-collapsed-sender">{name}</span>
+        {when ? <time dateTime={message.receivedAt}>{when}</time> : null}
+        <span className="reader-collapsed-snippet">{message.envelope?.snippet ?? ''}</span>
+      </button>
+      <span id={hint} className="visually-hidden">{t('mail.reader.expand', { sender: name })}</span>
+    </>
   );
 }
 

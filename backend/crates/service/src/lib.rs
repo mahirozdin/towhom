@@ -18,15 +18,59 @@
 //! 5. the work itself, in that transaction.
 //!
 //! Modules: [`sync`] (snapshot and change feed), [`actions`] (idempotent actions and operations), [`accounts`]
-//! (connect and disconnect, P8.04). Responses carry
-//! IDs, codes, flags, times and counts — never a body, subject or address (I-06, I-15). Errors are
+//! (connect and disconnect, P8.04), [`mailbox_oauth`] (mailbox OAuth authorize and provider callback over
+//! `auth::mailbox_oauth`, P8.13), [`streams`] (body and attachment streams through short-lived grants over
+//! `provider_sync::stream`, P8.15), [`drafts`] (draft create/edit, send, scheduled send and cancel over
+//! `provider_sync::send`, P8.16), [`search`] (provider search completing the client's local search, P8.21),
+//! [`backfill`] (history backfill plan, progress, pause/resume/cancel, P8.23), [`overrides`] (VIP, never
+//! important, Screener and corrections applied at once to the caller's priorities, P10.01), [`smart_boxes`] (custom
+//! smart boxes: draft, preview with coverage and clarification, confirm, versioned score cache, P10.04),
+//! [`signin`] (product sign-in: authorize, identity-provider callback and token endpoint over `auth`, P6.11), [`push`]
+//! (push subscriptions, preview consent and opaque wake-up delivery, P10.08), [`models`] (the AI gateway's model
+//! registry, P13.02), [`entitlements`] (the organization's plan from the config-driven matrix, P15.01), [`sessions`]
+//! (the caller's own sessions listed and revoked over `auth::session`, P12.07), [`agents`] (agent grants, audience-bound
+//! agent tokens, scopes and per-agent limits applied to every call an agent makes, P14.02), [`approvals`] (the approval
+//! queue: agent send requests bound to the exact draft payload, first-party exact preview and decision, single-use
+//! redemption by the agent's send, P14.03), [`webhooks`] (webhook endpoints with validation challenge, derived and
+//! rotatable signing secrets, the event outbox, scope-re-checked signed delivery with retries, dead letter, log and
+//! replay, P14.05; transport through the SSRF guard in [`webhook_http`]), [`automations`] (draft-only automation
+//! policies: strict definition with the §12.3 guardrails, revision, expiry, pause, kill switch and a dry run of the
+//! deterministic validator, P14.10).
+//! Responses carry IDs, codes, flags, times and counts — never a body, subject or address (I-06, I-15) — except the
+//! transient content a granted reader asks for (stream bodies, search hits' sender and subject). Errors are
 //! [`ServiceError`]: codes of the contract's `ErrorCode`, never an internal message.
 
 pub mod accounts;
 pub mod actions;
+pub mod agents;
+pub mod ai_requests;
+pub mod ai_search;
+pub mod approvals;
+pub mod automations;
+pub mod backfill;
+pub mod byok;
+pub mod context;
+pub mod credits;
+pub mod drafts;
+pub mod entitlements;
 #[cfg(feature = "harness")]
 pub mod harness;
+pub mod mailbox_oauth;
+pub mod models;
+pub mod overrides;
+pub mod push;
+pub mod reminders;
+pub mod remote;
+pub mod remote_http;
+pub mod search;
+pub mod sessions;
+pub mod signin;
+pub mod smart_boxes;
+pub mod streams;
 pub mod sync;
+pub mod webhook_http;
+pub mod webhooks;
+pub mod webpush;
 
 use std::sync::Arc;
 
@@ -68,6 +112,34 @@ pub enum ServiceError {
     AlreadyConnected,
     /// A backend dependency this call needs is not configured or not reachable (503).
     Unavailable,
+    /// The message or attachment is over the stream size limit (413).
+    TooLarge,
+    /// A stale draft revision, or an idempotency key reused with another send payload (409 `conflict`).
+    DraftConflict,
+    /// The draft has a live or possibly delivered send; cancel it first (409 `conflict`).
+    DraftBusy,
+    /// The send is already submitting or finished: too late to cancel (409 `conflict`).
+    TooLate,
+    /// A scheduled send of a draft that is not at the provider yet (409 `waiting_for_sync`).
+    WaitingForSync,
+    /// The message does not qualify for a verified one-click unsubscribe, or it is suspected spam (409 `conflict`).
+    NotOffered,
+    /// The account has no running or paused backfill to change (409 `conflict`).
+    NoLiveBackfill,
+    /// An invalid custom box definition (422 `invalid_policy`); the detail is the box error code.
+    InvalidBox(&'static str),
+    /// An invalid automation policy definition (422 `invalid_policy`, P14.10); the detail is the policy error code.
+    InvalidPolicy(&'static str),
+    /// The automation policy's state refuses the change: stale revision, revoked or expired (409 `conflict`).
+    PolicyState(&'static str),
+    /// AI is off, not configured, or no model can serve the request (403 `ai_unavailable`); the detail is static.
+    AiUnavailable(&'static str),
+    /// The user has not consented to AI processing (403 `consent_required`).
+    ConsentRequired,
+    /// The credit balance does not cover the reservation; nothing was sent (402 `insufficient_credits`).
+    InsufficientCredits,
+    /// Continuing needs the user's permission to switch provider or model (409 `needs_permission`).
+    NeedsPermission,
 }
 
 impl ServiceError {
@@ -85,6 +157,16 @@ impl ServiceError {
             Self::StepUpRequired => ApiErrorCode::StepUpRequired,
             Self::AlreadyConnected => ApiErrorCode::Conflict,
             Self::Unavailable => ApiErrorCode::ProviderUnavailable,
+            Self::TooLarge => ApiErrorCode::TooLarge,
+            Self::DraftConflict | Self::DraftBusy | Self::TooLate => ApiErrorCode::Conflict,
+            Self::WaitingForSync => ApiErrorCode::WaitingForSync,
+            Self::NotOffered | Self::NoLiveBackfill => ApiErrorCode::Conflict,
+            Self::InvalidBox(_) | Self::InvalidPolicy(_) => ApiErrorCode::InvalidPolicy,
+            Self::PolicyState(_) => ApiErrorCode::Conflict,
+            Self::AiUnavailable(_) => ApiErrorCode::AiUnavailable,
+            Self::ConsentRequired => ApiErrorCode::ConsentRequired,
+            Self::InsufficientCredits => ApiErrorCode::InsufficientCredits,
+            Self::NeedsPermission => ApiErrorCode::NeedsPermission,
         }
     }
 
@@ -110,6 +192,22 @@ impl ServiceError {
             Self::StepUpRequired => "Recent authentication required; re-authenticate and retry",
             Self::AlreadyConnected => "This mailbox is already connected",
             Self::Unavailable => "Service unavailable; try again later",
+            Self::TooLarge => "The message or attachment is too large to stream",
+            Self::DraftConflict => {
+                "The draft changed since this revision, or the key was reused with another payload"
+            }
+            Self::DraftBusy => "The draft has a send in progress; cancel it first",
+            Self::TooLate => "The send is already submitting or finished",
+            Self::WaitingForSync => "The draft is not at the provider yet; save it first",
+            Self::NotOffered => "The message does not offer a verified one-click unsubscribe",
+            Self::NoLiveBackfill => "The account has no running or paused backfill",
+            Self::InvalidBox(code) | Self::InvalidPolicy(code) | Self::PolicyState(code) => code,
+            Self::AiUnavailable(detail) => detail,
+            Self::ConsentRequired => "AI processing needs the user's consent",
+            Self::InsufficientCredits => "Not enough AI credits for this request",
+            Self::NeedsPermission => {
+                "Continuing needs permission to send the context to another provider or model"
+            }
         }
     }
 }
@@ -168,6 +266,19 @@ pub struct Service {
     quota: Arc<Quota>,
     hub: Arc<LiveHub>,
     accounts: Option<Arc<accounts::AccountsConfig>>,
+    sign_in: Option<Arc<signin::SignInState>>,
+    mailbox_oauth: Option<Arc<mailbox_oauth::MailboxOAuthState>>,
+    streams: Option<Arc<streams::StreamsConfig>>,
+    drafts: Option<Arc<drafts::DraftsConfig>>,
+    remote: Option<Arc<remote::RemoteConfig>>,
+    search: Option<Arc<search::SearchConfig>>,
+    smart_boxes: Option<Arc<smart_boxes::SmartBoxConfig>>,
+    push: Option<Arc<push::PushConfig>>,
+    models: Option<Arc<ai_gateway::ModelRegistry>>,
+    byok: Option<Arc<byok::ByokConfig>>,
+    ai: Option<Arc<ai_requests::AiConfig>>,
+    webhooks: Option<Arc<webhooks::WebhookConfig>>,
+    entitlements: Arc<billing::entitlements::EntitlementMatrix>,
 }
 
 impl std::fmt::Debug for Service {
@@ -215,6 +326,19 @@ impl Service {
             quota: Arc::new(Quota::new(config.quota)),
             hub: LiveHub::new(),
             accounts: None,
+            sign_in: None,
+            mailbox_oauth: None,
+            streams: None,
+            drafts: None,
+            remote: None,
+            search: None,
+            smart_boxes: None,
+            push: None,
+            models: None,
+            byok: None,
+            ai: None,
+            webhooks: None,
+            entitlements: Arc::new(billing::entitlements::EntitlementMatrix::proposed()),
         }
     }
 
@@ -270,7 +394,24 @@ impl Service {
         permission: Permission,
     ) -> Result<Authorized, ServiceError> {
         let organization = self.organization(caller).await?;
-        Ok(tenancy::authz::authorize(&self.pool, organization, caller.user, permission).await?)
+        let agent = agents::current_agent();
+        if let Some(a) = &agent
+            && (a.organization != organization || a.user != caller.user)
+        {
+            return Err(ServiceError::NotFound);
+        }
+        let mut auth =
+            tenancy::authz::authorize(&self.pool, organization, caller.user, permission).await?;
+        if let Some(a) = agent {
+            // P14.02: every grant lookup in this transaction sees only the agent grant's accounts.
+            let ids: Vec<String> = a.accounts.iter().map(ToString::to_string).collect();
+            sqlx::query("SELECT set_config($1, $2, true)")
+                .bind(agents::AGENT_ACCOUNTS_SETTING)
+                .bind(format!("agent:{}", ids.join(",")))
+                .execute(&mut *auth.tx)
+                .await?;
+        }
+        Ok(auth)
     }
 
     /// Step 4, after the authorization (and the account grant, when there is one): counts the request against the
@@ -285,6 +426,13 @@ impl Service {
             Subject::User(auth.context.user),
         ];
         subjects.extend(account.map(Subject::Mailbox));
+        if let Some(a) = agents::current_agent() {
+            // P14.02: an account the agent grant does not list is invisible, like a foreign one.
+            if account.is_some_and(|acc| !a.accounts.contains(&acc)) {
+                return Err(ServiceError::NotFound);
+            }
+            subjects.push(Subject::Agent(a.grant));
+        }
         self.quota
             .check(&subjects, now_ms() as u64)
             .map_err(|e| ServiceError::RateLimited {
@@ -345,7 +493,13 @@ impl Service {
     /// Forwards committed change-feed appends to this process's live sessions until the connection fails
     /// (`events::live::listen`). The composition root runs it once and restarts it on error.
     pub async fn run_live_listener(&self) -> Result<(), ServiceError> {
-        events::live::listen(&self.pool, self.hub.clone())
+        self.run_live_listener_on(&self.pool).await
+    }
+
+    /// [`Service::run_live_listener`] on a dedicated `pool`: the `LISTEN` session holds one connection for its whole
+    /// life, so the composition root gives it its own pool and request handlers never wait for that connection.
+    pub async fn run_live_listener_on(&self, pool: &PgPool) -> Result<(), ServiceError> {
+        events::live::listen(pool, self.hub.clone())
             .await
             .map_err(|_| ServiceError::Internal("live_listener"))
     }
@@ -373,7 +527,7 @@ pub(crate) async fn has_grant(
     scopes: &[&str],
 ) -> Result<bool, ServiceError> {
     let scopes: Vec<String> = scopes.iter().map(|s| (*s).to_owned()).collect();
-    Ok(sqlx::query_scalar(
+    Ok(sqlx::query_scalar(concat!(
         "SELECT EXISTS (
              SELECT 1 FROM mailbox_grants g
               WHERE g.mailbox_account_id = $1::uuid AND g.revoked_at IS NULL
@@ -382,8 +536,10 @@ pub(crate) async fn has_grant(
                 AND ((g.grantee_type = 'member' AND g.grantee_membership_id = $2::uuid)
                   OR (g.grantee_type = 'team' AND EXISTS (
                           SELECT 1 FROM team_members tm
-                           WHERE tm.team_id = g.grantee_team_id AND tm.membership_id = $2::uuid))))",
-    )
+                           WHERE tm.team_id = g.grantee_team_id AND tm.membership_id = $2::uuid)))",
+        agents::agent_account_filter!(),
+        ")"
+    ))
     .bind(account.to_string())
     .bind(membership.to_string())
     .bind(scopes)
@@ -411,7 +567,7 @@ pub(crate) fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-fn now_s() -> i64 {
+pub(crate) fn now_s() -> i64 {
     now_ms() / 1000
 }
 

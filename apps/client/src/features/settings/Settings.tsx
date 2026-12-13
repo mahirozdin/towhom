@@ -1,0 +1,427 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Settings (P12.05, UX-12; docs/product/ux.md). One screen, one section per area, each under its own heading:
+//   - server: the server this device uses (official or custom, with the I-12 note) and a checked switch to another
+//     one — switching signs out here and signs in there; each server keeps its own local data (ADR-0002, E03);
+//   - mailboxes: every connected mailbox with its state and Disconnect, confirmed first; the backend runs the §9.2
+//     cascade (step-up protected), then this device drops the mailbox's local copy; nothing changes at the provider;
+//   - offline cache scope per mailbox (OfflineScopeList.tsx, shared with the sync health details);
+//   - notifications: how notifications reach this device on this server (push, tray, degraded or only while open;
+//     P16.05, notificationMode.ts), and sender and subject on the lock screen only with the member's opt-in (default
+//     off);
+//   - AI: the AI processing consent (allow / withdraw, also with AI off) and the models this server offers, managed
+//     or with the member's own key (BYOK);
+//   - privacy: what stays blocked or out of training by design;
+//   - agent access (P14.06, UX-15): the developer settings — agent tokens and scopes, MCP connection instructions,
+//     webhooks with secret rotation and the delivery log (features/developer/DeveloperSettings.tsx); shown only
+//     with a DeveloperSource, i.e. when the REST façade is available (ADR-0020);
+//   - plan: the plan and credit panel (P15.06).
+// Signatures (P12.01), working hours (P12.04), BYOK key management and account export / deletion (P12.11) add their
+// sections here when their backends exist.
+import { type FormEvent, type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
+import { useT } from '../../i18n/I18nProvider';
+import type { MessageKey } from '../../i18n';
+import type { AiConsent, ConnectionState, Model } from '../../generated/api';
+import type { ServerIdentity } from '../../session/handshake';
+import { addressText } from '../../session/serverAddress';
+import type { MailboxAccount } from '../../store/importance';
+import type { MailStoreCaller } from '../../store/mailbox';
+import type { MailboxScope } from '../../store/offlineScope';
+import type { AiSource } from '../ai/aiPanel';
+import { DeveloperSettings } from '../developer/DeveloperSettings';
+import type { DeveloperSource } from '../developer/developerSettings';
+import { OfflineScopeList } from '../mail/OfflineScopeList';
+import { PlanPanel } from '../plan/PlanPanel';
+import type { PlanSource } from '../plan/planPanel';
+import { errorMessage } from '../signin/SignInScreen';
+import type { PlatformCapabilities } from '../../platform/adapter';
+import { notificationMode } from './notificationMode';
+import { type AccountDisconnector, type DisconnectOutcome, type NotificationPreviewSource, disconnectOutcome } from './settings';
+
+export interface SettingsProps {
+  store: MailStoreCaller;
+  /** The server this device is signed in to. */
+  server: ServerIdentity;
+  /** Verifies another server address without remembering it (connectToServer with remember: false). */
+  checkServer(input: string): Promise<ServerIdentity>;
+  /** Switches to a verified server: sign out here, then sign in there. */
+  onSwitchServer(server: ServerIdentity): void;
+  /** Mailbox labels by account ID (default: the provider preset). */
+  labels?: ReadonlyMap<string, string>;
+  /** Disconnects a mailbox at the backend (`createAccountDisconnector`); omitted = no Disconnect button. */
+  disconnect?: AccountDisconnector;
+  /** This surface's capability flags (`PlatformAdapter.capabilities`); omitted = the delivery mode is not shown. */
+  surface?: Pick<PlatformCapabilities, 'webPush' | 'nativePush' | 'tray'>;
+  /** Notification preview consent (P10.13); omitted = the server does not offer it yet. */
+  notifications?: NotificationPreviewSource;
+  /** AI consent and models (`createAiSource`); omitted = AI is not offered by this server. */
+  ai?: Pick<AiSource, 'consent' | 'setConsent' | 'listModels'>;
+  /** Agent access (`createDeveloperSource`, UX-15); omitted = no agent access section. */
+  developer?: DeveloperSource;
+  /** Plan and credits (`createPlanSource`); omitted = no plan section. */
+  plan?: PlanSource;
+  now?: () => Date;
+  /** Called after Settings changed the local store (a mailbox removed, a scope saved). */
+  onChanged?(): void;
+}
+
+function Section({ id, title, children }: { id: string; title: string; children: ReactNode }) {
+  return (
+    <section className="settings-section" id={`settings-${id}`} data-section={id} aria-labelledby={`settings-${id}-title`}>
+      <h2 id={`settings-${id}-title`}>{title}</h2>
+      {children}
+    </section>
+  );
+}
+
+export function Settings(props: SettingsProps) {
+  const t = useT();
+  const { store, labels, onChanged } = props;
+  const [accounts, setAccounts] = useState<MailboxAccount[] | null>(null);
+  const [scopes, setScopes] = useState<MailboxScope[] | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [reload, setReload] = useState(0);
+
+  useEffect(() => {
+    let live = true;
+    void Promise.all([store.call('listAccounts'), store.call('listOfflineScopes')]).then(([a, s]) => {
+      if (!live) return;
+      setAccounts(a);
+      setScopes(s);
+      setLoadFailed(false);
+    }, () => live && setLoadFailed(true));
+    return () => {
+      live = false;
+    };
+  }, [store, reload]);
+
+  const changed = useCallback(() => {
+    setReload((n) => n + 1);
+    onChanged?.();
+  }, [onChanged]);
+  const label = (id: string) => labels?.get(id) ?? accounts?.find((a) => a.accountId === id)?.providerPreset ?? id;
+
+  const sections: { id: string; title: MessageKey }[] = [
+    { id: 'server', title: 'settings.server.title' },
+    { id: 'mailboxes', title: 'settings.mailboxes.title' },
+    { id: 'offline', title: 'settings.offline.title' },
+    { id: 'notifications', title: 'settings.notifications.title' },
+    { id: 'ai', title: 'settings.ai.title' },
+    ...(props.developer ? [{ id: 'developer', title: 'settings.developer.title' as MessageKey }] : []),
+    { id: 'privacy', title: 'settings.privacy.title' },
+  ];
+
+  return (
+    <div className="settings" aria-labelledby="settings-title">
+      <h1 id="settings-title">{t('settings.title')}</h1>
+      <nav aria-label={t('settings.nav')}>
+        <ul>
+          {sections.map((s) => <li key={s.id}><a href={`#settings-${s.id}`}>{t(s.title)}</a></li>)}
+          {props.plan ? <li><a href="#plan-panel-title">{t('plan.title')}</a></li> : null}
+        </ul>
+      </nav>
+      <Section id="server" title={t('settings.server.title')}>
+        <ServerSettings server={props.server} checkServer={props.checkServer} onSwitchServer={props.onSwitchServer} />
+      </Section>
+      <Section id="mailboxes" title={t('settings.mailboxes.title')}>
+        {loadFailed ? <p role="alert">{t('settings.loadFailed')}</p> : null}
+        {accounts ? (
+          <MailboxSettings store={store} accounts={accounts} label={label} disconnect={props.disconnect} onChanged={changed} />
+        ) : null}
+      </Section>
+      <Section id="offline" title={t('settings.offline.title')}>
+        <p>{t('mail.health.scopeNote')}</p>
+        {scopes ? <OfflineScopeList store={store} scopes={scopes} label={label} {...(props.now ? { now: props.now } : {})} onChanged={changed} /> : null}
+      </Section>
+      <Section id="notifications" title={t('settings.notifications.title')}>
+        {props.surface ? <NotificationModeNote server={props.server} surface={props.surface} /> : null}
+        <NotificationSettings source={props.notifications} />
+      </Section>
+      <Section id="ai" title={t('settings.ai.title')}>
+        <AiSettings source={props.ai} />
+      </Section>
+      {props.developer ? (
+        <Section id="developer" title={t('settings.developer.title')}>
+          <p>{t('settings.developer.intro')}</p>
+          <DeveloperSettings source={props.developer} server={props.server}
+            accounts={(accounts ?? []).map((a) => ({ id: a.accountId, label: label(a.accountId) }))}
+            {...(props.now ? { now: props.now } : {})} />
+        </Section>
+      ) : null}
+      <Section id="privacy" title={t('settings.privacy.title')}>
+        <p>{t('settings.privacy.remoteImages')}</p>
+        <p>{t('settings.privacy.noTraining')}</p>
+        <p>{t('settings.privacy.choices')}</p>
+      </Section>
+      {props.plan ? <PlanPanel source={props.plan} {...(accounts ? { mailboxCount: accounts.length } : {})} /> : null}
+    </div>
+  );
+}
+
+type CheckState =
+  | { readonly step: 'idle' }
+  | { readonly step: 'checking' }
+  | { readonly step: 'verified'; readonly server: ServerIdentity }
+  | { readonly step: 'error'; readonly message: MessageKey };
+
+function serverName(t: ReturnType<typeof useT>, s: ServerIdentity): string {
+  return s.official ? t('settings.server.official') : t('settings.server.custom', { name: s.name });
+}
+
+function ServerSettings({ server, checkServer, onSwitchServer }: Pick<SettingsProps, 'server' | 'checkServer' | 'onSwitchServer'>) {
+  const t = useT();
+  const [address, setAddress] = useState('');
+  const [state, setState] = useState<CheckState>({ step: 'idle' });
+  // Only the latest check may decide the screen (as on the sign-in screen, P6.12).
+  const current = useRef(0);
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    const token = ++current.current;
+    setState({ step: 'checking' });
+    checkServer(address).then(
+      (s) => token === current.current && setState({ step: 'verified', server: s }),
+      (err: unknown) => token === current.current && setState({ step: 'error', message: errorMessage(err) }),
+    );
+  };
+  const same = state.step === 'verified' && state.server.instanceId === server.instanceId;
+  return (
+    <>
+      <p data-current-server={server.official ? 'official' : 'custom'}>
+        {serverName(t, server)}
+        {server.official ? null : <>{' '}<span dir="ltr">{addressText(server.address)}</span></>}
+      </p>
+      {server.official ? null : <p>{t('settings.server.customNote')}</p>}
+      <form className="settings-server" onSubmit={submit}>
+        <label htmlFor="settings-server-address">{t('settings.server.change')}</label>
+        <input id="settings-server-address" type="url" inputMode="url" autoComplete="url" spellCheck={false} value={address}
+          placeholder={t('signin.server.placeholder')} aria-describedby="settings-server-hint" aria-invalid={state.step === 'error'}
+          onChange={(e) => {
+            current.current++;
+            setAddress(e.target.value);
+            setState({ step: 'idle' });
+          }} />
+        <button type="submit" disabled={state.step === 'checking'}>{t('signin.server.check')}</button>
+        <p id="settings-server-hint">{t('signin.server.hint')}</p>
+      </form>
+      <div role="status" aria-live="polite">
+        {state.step === 'checking' ? <p>{t('signin.server.checking')}</p> : null}
+        {state.step === 'error' ? <p role="alert">{t(state.message)}</p> : null}
+        {state.step === 'verified' ? (
+          <p data-checked-server={state.server.official ? 'official' : 'custom'}>
+            {same ? t('settings.server.same') : serverName(t, state.server)}
+          </p>
+        ) : null}
+      </div>
+      {state.step === 'verified' && !same ? (
+        <>
+          <p>{t('settings.server.switchNote')}</p>
+          <button type="button" data-action="server-switch" onClick={() => onSwitchServer(state.server)}>
+            {t('settings.server.switch')}
+          </button>
+        </>
+      ) : null}
+    </>
+  );
+}
+
+type DisconnectStep =
+  | { readonly step: 'confirm' }
+  | { readonly step: 'working' }
+  | { readonly step: 'done'; readonly outcome: Exclude<DisconnectOutcome, 'disconnected'> };
+
+const STATE_KEYS: Record<ConnectionState, MessageKey> = {
+  pending: 'settings.mailboxes.state.pending',
+  connected: 'settings.mailboxes.state.connected',
+  degraded: 'settings.mailboxes.state.degraded',
+  auth_required: 'settings.mailboxes.state.auth_required',
+  disabled: 'settings.mailboxes.state.disabled',
+};
+
+function MailboxSettings({ store, accounts, label, disconnect, onChanged }: {
+  store: MailStoreCaller;
+  accounts: readonly MailboxAccount[];
+  label(id: string): string;
+  disconnect: AccountDisconnector | undefined;
+  onChanged(): void;
+}) {
+  const t = useT();
+  const [steps, setSteps] = useState<Readonly<Record<string, DisconnectStep>>>({});
+  const [removed, setRemoved] = useState<string | null>(null);
+  const setStep = (id: string, s: DisconnectStep | null) =>
+    setSteps((m) => (s ? { ...m, [id]: s } : Object.fromEntries(Object.entries(m).filter(([k]) => k !== id))));
+
+  const run = async (a: MailboxAccount) => {
+    if (!disconnect) return;
+    setStep(a.accountId, { step: 'working' });
+    let outcome: DisconnectOutcome;
+    try {
+      await disconnect(a.accountId);
+      outcome = 'disconnected';
+    } catch (e) {
+      outcome = disconnectOutcome(e);
+    }
+    if (outcome !== 'disconnected') {
+      setStep(a.accountId, { step: 'done', outcome });
+      return;
+    }
+    // The backend no longer holds the mailbox: drop this device's copy too (a failure here only leaves rows behind
+    // that the next sync no longer refreshes).
+    const name = label(a.accountId);
+    await store.call('purgeAccount', a.accountId).catch(() => undefined);
+    setStep(a.accountId, null);
+    setRemoved(name);
+    onChanged();
+  };
+
+  return (
+    <>
+      {removed !== null ? <p role="status">{t('settings.mailboxes.disconnected', { mailbox: removed })}</p> : null}
+      {accounts.length === 0 ? <p>{t('settings.mailboxes.none')}</p> : null}
+      <ul className="settings-mailboxes">
+        {accounts.map((a) => {
+          const step = steps[a.accountId];
+          return (
+            <li key={a.accountId} data-account-id={a.accountId} data-state={a.connectionState}>
+              <span dir="auto">{label(a.accountId)}</span>{' '}
+              <span className="mailbox-state">{t(STATE_KEYS[a.connectionState])}</span>
+              {disconnect && step === undefined ? (
+                <button type="button" data-action="mailbox-disconnect" onClick={() => setStep(a.accountId, { step: 'confirm' })}>
+                  {t('settings.mailboxes.disconnect')}
+                </button>
+              ) : null}
+              {step?.step === 'confirm' || step?.step === 'working' ? (
+                <div role="alertdialog" aria-label={t('settings.mailboxes.confirmTitle', { mailbox: label(a.accountId) })}>
+                  <p>{t('settings.mailboxes.confirm')}</p>
+                  <button type="button" data-action="mailbox-disconnect-confirm" disabled={step.step === 'working'} onClick={() => void run(a)}>
+                    {step.step === 'working' ? t('settings.mailboxes.disconnecting') : t('settings.mailboxes.confirmYes')}
+                  </button>
+                  <button type="button" data-action="mailbox-disconnect-cancel" disabled={step.step === 'working'} onClick={() => setStep(a.accountId, null)}>
+                    {t('settings.mailboxes.confirmNo')}
+                  </button>
+                </div>
+              ) : null}
+              {step?.step === 'done' ? (
+                <p role="alert">
+                  {t(`settings.mailboxes.problem.${step.outcome}`)}{' '}
+                  <button type="button" data-action="mailbox-disconnect-dismiss" onClick={() => setStep(a.accountId, null)}>
+                    {t('settings.dismiss')}
+                  </button>
+                </p>
+              ) : null}
+            </li>
+          );
+        })}
+      </ul>
+    </>
+  );
+}
+
+function NotificationModeNote({ server, surface }: { server: ServerIdentity; surface: NonNullable<SettingsProps['surface']> }) {
+  const t = useT();
+  const mode = notificationMode(server, surface);
+  return <p data-push-mode={mode}>{t(`settings.notifications.mode.${mode}`)}</p>;
+}
+
+type Loadable<T> = { readonly step: 'loading' } | { readonly step: 'failed' } | { readonly step: 'ready'; readonly value: T };
+
+function NotificationSettings({ source }: { source: NotificationPreviewSource | undefined }) {
+  const t = useT();
+  const [state, setState] = useState<Loadable<boolean>>({ step: 'loading' });
+  const [saving, setSaving] = useState(false);
+  const [saveFailed, setSaveFailed] = useState(false);
+  useEffect(() => {
+    if (!source) return undefined;
+    const ctl = new AbortController();
+    source.get(ctl.signal).then(
+      (v) => !ctl.signal.aborted && setState({ step: 'ready', value: v === true }),
+      () => !ctl.signal.aborted && setState({ step: 'failed' }),
+    );
+    return () => ctl.abort();
+  }, [source]);
+
+  const choose = (allowed: boolean) => {
+    if (!source) return;
+    setSaving(true);
+    setSaveFailed(false);
+    source.set(allowed).then(
+      (v) => setState({ step: 'ready', value: v === true }),
+      () => setSaveFailed(true),
+    ).finally(() => setSaving(false));
+  };
+
+  return (
+    <>
+      <p>{t('settings.notifications.default')}</p>
+      {!source ? <p data-notifications="unavailable">{t('settings.notifications.unavailable')}</p> : null}
+      {source && state.step === 'failed' ? <p role="alert">{t('settings.notifications.failed')}</p> : null}
+      {source && state.step === 'ready' ? (
+        <label>
+          <input type="checkbox" name="notification-previews" checked={state.value} disabled={saving}
+            aria-describedby="settings-previews-hint" onChange={(e) => choose(e.currentTarget.checked)} />
+          {t('settings.notifications.previews')}
+        </label>
+      ) : null}
+      {source ? <p id="settings-previews-hint">{t('settings.notifications.previewsHint')}</p> : null}
+      {saveFailed ? <p role="alert">{t('settings.notifications.failed')}</p> : null}
+    </>
+  );
+}
+
+function AiSettings({ source }: { source: SettingsProps['ai'] }) {
+  const t = useT();
+  const [consent, setConsent] = useState<Loadable<AiConsent>>({ step: 'loading' });
+  const [models, setModels] = useState<Model[] | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [saveFailed, setSaveFailed] = useState(false);
+  useEffect(() => {
+    if (!source) return undefined;
+    const ctl = new AbortController();
+    source.consent(ctl.signal).then(
+      (c) => !ctl.signal.aborted && setConsent({ step: 'ready', value: c }),
+      () => !ctl.signal.aborted && setConsent({ step: 'failed' }),
+    );
+    source.listModels(ctl.signal).then(
+      (l) => !ctl.signal.aborted && setModels(l.models.filter((m) => m.available)),
+      () => !ctl.signal.aborted && setModels(null),
+    );
+    return () => ctl.abort();
+  }, [source]);
+
+  if (!source) return <p data-ai="unavailable">{t('settings.ai.unavailable')}</p>;
+  const choose = (granted: boolean) => {
+    setSaving(true);
+    setSaveFailed(false);
+    source.setConsent(granted).then(
+      (c) => setConsent({ step: 'ready', value: c }),
+      () => setSaveFailed(true),
+    ).finally(() => setSaving(false));
+  };
+  return (
+    <>
+      <p>{t('ai.consent.text')}</p>
+      {consent.step === 'failed' || saveFailed ? <p role="alert">{t('ai.consent.failed')}</p> : null}
+      {consent.step === 'ready' ? (
+        <>
+          <p data-ai-consent={consent.value.granted ? 'granted' : 'not_granted'}>
+            {consent.value.granted ? t('settings.ai.allowed') : t('settings.ai.notAllowed')}
+          </p>
+          <button type="button" data-action={consent.value.granted ? 'ai-withdraw' : 'ai-allow'} disabled={saving}
+            onClick={() => choose(!consent.value.granted)}>
+            {consent.value.granted ? t('ai.consent.withdraw') : t('ai.consent.allow')}
+          </button>
+        </>
+      ) : null}
+      <h3>{t('settings.ai.models')}</h3>
+      {models === null ? null : models.length === 0 ? <p>{t('settings.ai.noModels')}</p> : (
+        <ul className="settings-models">
+          {models.map((m) => (
+            <li key={m.model_id} data-model-id={m.model_id} data-source={m.source}>
+              <span dir="auto">{m.display_name}</span>{' '}
+              <span>{m.source === 'byok' ? t('settings.ai.source.byok') : t('settings.ai.source.managed')}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      <p>{t('settings.ai.byokNote')}</p>
+    </>
+  );
+}

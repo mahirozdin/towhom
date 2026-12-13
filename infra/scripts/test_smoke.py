@@ -93,9 +93,40 @@ for outcome, want_rc in (('true', 0), ('exit 1', 1), ('return 3', 1)):
         time.sleep(0.2)
         check(label + ' → trap stops every server', not alive(os.path.join(pids, 'b')), 'server b survived')
 
+# P5 review r1: the smoke backend is the database-free stub even when the caller's shell exports a database
+# configuration (DATABASE_URL / DATABASE_URL_FILE select the PostgreSQL composition root, which then exits 2 without
+# TOWHOM_CURSOR_KEYS_FILE). The real towhom-smoke-api start line of infra/smoke/run.sh runs against a fake binary that
+# reports what it inherited.
+RUN_SH = os.path.join(HERE, '..', 'smoke', 'run.sh')
+lines, start = open(RUN_SH).read().splitlines(), None
+for i, line in enumerate(lines):
+    if line.startswith('start_server towhom-smoke-api '):
+        start = i
+        break
+check('run.sh starts towhom-smoke-api', start is not None, RUN_SH)
+if start is not None:
+    cmd = [lines[start]]
+    while cmd[-1].rstrip().endswith('\\') or cmd[-1].rstrip().endswith('||'):
+        start += 1
+        cmd.append(lines[start])
+    with tempfile.TemporaryDirectory() as root:
+        fake = os.path.join(root, 'towhom-api')
+        open(fake, 'w').write('#!/usr/bin/env bash\n'
+                              'echo "DATABASE_URL=${DATABASE_URL-unset} DATABASE_URL_FILE=${DATABASE_URL_FILE-unset}"\n'
+                              'echo "ARGS=$*"\n')
+        os.chmod(fake, 0o755)
+        script = ('start_server() { shift; [ "$1" = "--" ] && shift; "$@"; }\n'
+                  'smoke_fail() { echo "SMOKE_FAIL $1"; }\n'
+                  f'API_BIN={fake}; API_PORT=1\n' + '\n'.join(cmd) + '\n')
+        env = dict(os.environ, DATABASE_URL='postgres://u:p@127.0.0.1:1/db', DATABASE_URL_FILE='/nonexistent')
+        r = subprocess.run(['bash', '-c', script], capture_output=True, text=True, env=env, timeout=30)
+        check('smoke backend ignores an exported database configuration',
+              'DATABASE_URL=unset DATABASE_URL_FILE=unset' in r.stdout and '--fake-provider' in r.stdout,
+              r.stdout + r.stderr)
+
 if failures:
     print('FAIL test_smoke.py')
     for f in failures:
         print('  ' + f)
     raise SystemExit(1)
-print('PASS test_smoke.py (5 scenarios)')
+print('PASS test_smoke.py (6 scenarios)')

@@ -1,6 +1,6 @@
 # Smart boxes and views
 
-> Last updated: 2026-12-03 — P0.02
+> Last updated: 2026-12-13 — P10.05, P15.01, P10.07
 > Source: blueprint §4.1–§4.4 · Owner of: virtual boxes vs provider folders, box groups, classification taxonomy as the user sees it, importance policy and natural-language custom boxes
 
 The model that answers every question on this page: [decision engine](../architecture/decision-engine.md) (I-05). Storage of model outputs, overrides and box definitions: [data model](../architecture/data-model.md).
@@ -60,25 +60,33 @@ Thresholds and launch languages are decided by gate G-06 ([implementation plan](
 
 <sub>Blueprint §4.3</sub>
 
+## Action views and safety net (P10.07, UX-08)
+
+- **Action Required / Awaiting Reply:** provider-inbox mail of the active mailboxes whose classification carries the
+  reason code `action_required` / `reply_expected` (the decision model's task above the calibrated reason cut-off),
+  newest first, account filter and Screener as in the other inbox views. Uncertain results (`needs_review`) are listed
+  and marked "Needs review", never presented as certain; not-important and pending results carry no codes. Date
+  filter: any time, last 7 or 30 days.
+- **One-action correction** (owner decision KR38, [ADR-0024](../adr/0024-task-correction-override.md)): "Doesn't need
+  action" / "No reply needed" stores the per-message override `task_correction` for that task; the backend removes
+  only that reason code from the user's view, so the message leaves only that view and stays in Important (or Needs
+  review), synced to the user's other devices; it survives model upgrades and never touches the provider (I-07).
+- **Possibly missed** (§4.3 item 6): `needs_review` mail with a calibrated score — the band just below the Important
+  cut-off — received in the last 7 days by default (3 / 7 / 14 days on request; the default window is **[PROPOSED]**,
+  the blueprint gives no number), with "Why is this here?".
+- **Code:** views in `apps/client/src/store/importance.ts` (`inboxWhere`), screen parts in
+  `apps/client/src/features/mail/ActionViews.tsx` inside `MailWorkspace` (prop `actionViews`, shown when a corrector
+  is wired), the request in `apps/client/src/sync/taskCorrection.ts`, the store side `LocalStore.recordPriority`.
+  Counts per action view in the tree and wiring into the shipped app shell come with box groups (P10.11) and the
+  shell wiring (P10.14).
+- **Tests:** `apps/client/tests/action-views.test.ts`, `apps/client/tests/action-views-ui.test.tsx`,
+  `apps/client/e2e/action-views.spec.ts`; backend `decision-engine/tests/overrides.rs`, `server-api/tests/overrides.rs`.
+
 ## Custom smart boxes — [DECISION] natural language, free, no LLM
 
 A custom box is defined by a natural-language label description that the decision model scores as an additional task, optionally combined with plain query filters chosen in the UI (mailbox, date range, sender/domain, has attachment, unread). Query filters are ordinary list filters, not classification rules. (No LLM: I-05. Free on every plan, count limits per plan: [commercial model](commercial-model.md).)
 
-```json
-{
-  "name": "Customer invoices awaiting payment",
-  "version": 1,
-  "semantic": [
-    {"label": "a customer asks for payment or sends an invoice that must be paid", "min_score": 0.8}
-  ],
-  "filters": {"all": [
-    {"field": "received_at", "op": "last_days", "value": 30},
-    {"field": "account_id", "op": "in", "value": ["acc_01"]}
-  ]},
-  "sort": [{"field": "received_at", "direction": "desc"}],
-  "action": "view_only"
-}
-```
+Example (the contract's own, checked by the tests): [`contracts/box-schema/examples/customer-invoices.json`](../../contracts/box-schema/examples/customer-invoices.json).
 
 ### Constraints
 
@@ -88,6 +96,34 @@ A custom box is defined by a natural-language label description that the decisio
 - Semantic scores are cached by `box_id + box_version + model_version + message_revision`. Editing a box rescores only affected data at low priority; partial coverage is shown.
 - `view_only` is the only action a box can have. Outbound automation is a separate policy system ([automation](../architecture/automation.md); I-08).
 
-The box schema contract lives in `contracts/box-schema/`.
+### Box schema contract (P10.03)
+
+- **Schema:** [`contracts/box-schema/box-definition.v1.schema.json`](../../contracts/box-schema/box-definition.v1.schema.json) (JSON Schema 2020-12). Keys: `name` (≤ 80 chars), `version` (≥ 1), `semantic` (1–4 labels of ≤ 300 chars, `min_score` 0–1), optional `filters`, optional `sort` (`received_at` / `score`, ≤ 2 keys; absent = newest first), `action` = `view_only` (required, the only value).
+- **Filter AST:** nodes `{"all": [...]}`, `{"any": [...]}`, `{"not": node}` or a predicate `{"field", "op", "value"}` from a closed table: `account_id` in/not_in; `received_at` last_days (1–3650) / after / before (RFC 3339 UTC); `sender_address` and `sender_domain` eq/in/not_in (exact, case-insensitive, any script, no wildcard); `has_attachment`, `unread` eq. No subject, body or header text field.
+- **Limits** (`x-towhom-limits`): 16 KiB text, JSON nesting 16, 4 nested combinators, 32 predicates, 50 values per list.
+- **Decoder:** [`domain::smart_box`](../../backend/crates/domain/src/smart_box.rs) — its own strict JSON reader (duplicate keys rejected, so no last-key-wins smuggling of `action`), typed AST, canonical JSON for storage. Unknown keys, fields and operators are errors (`unknown_key`, `unknown_field`, `unknown_operator`, …); error paths name schema keys and indices only, never user text.
+- **Tenant isolation (I-09):** the definition carries no owner; the owner and the granted accounts come from the caller. An `account_id` outside the caller's grants fails as `account_not_granted`, the same as an unknown or malformed ID.
+- **Tests:** `backend/crates/domain/tests/smart_box.rs` — schema ↔ Rust allowlist drift, every forbidden shape, multilingual values, and deterministic fuzz (generated definitions and byte mutations: no panic, bounded time, accepted ⇒ valid JSON, round trip, granted accounts only). The REST surface (`/v1/smart-boxes`) and scoring are P10.04 (below).
+
+### Scoring and API (P10.04)
+
+- **Label as model task:** a box's labels are custom labels of the decision model ([decision engine — custom box scoring](../architecture/decision-engine.md#custom-box-scoring)). A message matches when **any** label reaches its own `min_score` (labels are alternative descriptions, e.g. the same question in English and Turkish); the box score is the highest label score. Assumption recorded in P10.04 (the blueprint example has one label).
+- **Lifecycle:** `POST /v1/smart-boxes` stores a **draft** and enqueues a background-lane `box.rescore` job per granted account; `GET …/{id}/preview` shows it on existing mail; `PATCH {confirm: true}` makes it **active** (explicit confirmation). An edit carries version + 1 (stale edit → `409`).
+- **Preview and partial coverage:** in-scope mail = the newest 2,000 live messages of the caller's granted accounts that pass the query filters (`window_complete: false` when the caller has more). `coverage.scored` counts those whose cached key is current (box version, active model, message revision); pending ones are counted, never guessed. Matches come best first (at most 50), IDs and scores only.
+- **Clarification step:** once coverage is complete, a description matching **none** (`no_matches`) or **all** (`matches_everything`, at least two messages) of the scored mail does not tell mail apart, and the client asks the user to rephrase with localized examples (P10.05). A label the model cannot take after cleaning (e.g. invisible characters only) is refused at save as `label_unusable`. No other heuristic decides ambiguity: the model's scores on the user's own mail are the signal.
+- **Rescoring only affected data:** the job (`Service::rescore_smart_box`) asks the model only for in-scope messages whose key is not current and commits through the versioned commit (stale results discarded). A threshold, filter, sort or name edit re-keys the cached label scores without a model run; a label change leaves them stale. Query filters run on metadata (account, receive time, unread, attachment, sender address/domain — the From address is decrypted transiently for the comparison).
+- **Not built yet:** the worker does not run `box.rescore` jobs: the production `BoxScorer` (transient body fetch → state → model pool background lane → calibration) is wired together with the classification worker (P10.12); until then coverage stays partial and preview shows pending. The plan's custom box count per member is enforced at create from the entitlement matrix (P15.01; Free 3, [PROPOSED] until M11): one more is `422 invalid_policy` `plan_limit_reached`; the engineering bound of 200 boxes per member still applies. Team/organization-shared boxes are not exposed.
+- **Tests:** `backend/crates/decision-engine/tests/boxes.rs` (task, score, versioned cache, stale discards, re-key, tenant isolation), `backend/crates/server-api/tests/smart_boxes.rs` (HTTP lifecycle, coverage, clarification, filters, isolation, I-07).
+
+### Smart boxes UI (P10.05, UX-07, E10)
+
+- **Code:** `apps/client/src/features/boxes/SmartBoxes.tsx` (screen), `apps/client/src/sync/smartBoxes.ts` (the only way to `/v1/smart-boxes`, through the generated client), `apps/client/src/store/smartBoxes.ts` (input limits, box order).
+- **Create from natural language:** a name and one sentence; the client sends a version-1 definition with that sentence as the only label, no filters, newest first, `view_only`. Empty or too long text (80 / 300 characters, counted in characters of any script) is refused on the device. The label cut-off sent is `DEFAULT_MIN_SCORE` = 0.8, the contract example's value, **[PROPOSED]** until the calibration record (G-06) gives a measured one; an edit keeps the stored cut-off.
+- **Preview and explanation:** the draft's preview lists the backend's matches best first, by sender and subject from this device (a match not synced here yet is shown as such), with the coverage (`n of m checked so far` while scoring is partial, a note when older mail is outside the window) and a "Check again" button. The box explains itself as "mail the decision model scores as matching your description" and "Why here?" gives a match's score as an estimate, never a certainty. "Save box" is the explicit confirmation (draft → active).
+- **Clarification:** `no_matches` / `matches_everything` show a localized request to rephrase with three example descriptions and a "Rephrase" button into the correction form; `label_unusable` at save says so with an example.
+- **Correction:** "Change description" edits name and first label as version + 1 (other labels, filters, sort kept) and previews again; a stale edit (`409`) reloads the box, a deleted one leaves the screen. Per-message corrections of box membership are not in the P10.04 contract; a box is corrected through its description (assumption recorded in P10.05).
+- **Drag reorder:** boxes reorder by drag and drop and by Move up / Move down (keyboard). The order is the device-local setting `smart_boxes.order` (box IDs; unknown boxes follow in server order). Delete removes the box only.
+- **Not built yet:** filter controls (mailbox, date range, sender/domain, attachment, unread) — the contract accepts them, the UI sends none; the box's place in the Library group of the mail tree and opening a box as a mail list come with box groups (P10.11); the app shell wiring with the other workspace options.
+- **Tests:** `apps/client/tests/smart-boxes.test.tsx` (contract shape, limits, correction, refusal kinds, order, EN/TR preview texts), `apps/client/e2e/boxes.spec.ts` (E10 in a browser: create → partial → complete preview, explanation, confirm, correction, both clarifications, drag + keyboard reorder, delete; the inbox unchanged and no provider action queued, I-07).
 
 <sub>Blueprint §4.4</sub>

@@ -169,10 +169,22 @@ pub enum ApiErrorCode {
     ProviderUnavailable,
     /// 401: a high-risk operation needs a recent authentication (step-up); the session stays valid.
     StepUpRequired,
+    /// 413: the message or attachment is over the stream size limit (P8.15).
+    TooLarge,
+    /// 409: a scheduled send of a draft that is not at the provider yet; nothing was recorded (P8.16).
+    WaitingForSync,
+    /// 403: AI is off for the organization, not configured, or no model can serve the request (P13.05).
+    AiUnavailable,
+    /// 403: the user has not consented to AI processing (P13.05).
+    ConsentRequired,
+    /// 402: the credit balance does not cover the request's reservation; nothing was sent (P13.05).
+    InsufficientCredits,
+    /// 409: continuing needs the user's permission to send the context to another provider or model (P13.05).
+    NeedsPermission,
 }
 
 /// All API error codes, for exhaustive tests.
-pub const API_ERROR_CODES: [ApiErrorCode; 11] = [
+pub const API_ERROR_CODES: [ApiErrorCode; 17] = [
     ApiErrorCode::BadRequest,
     ApiErrorCode::Unauthorized,
     ApiErrorCode::ScopeRequired,
@@ -184,6 +196,12 @@ pub const API_ERROR_CODES: [ApiErrorCode; 11] = [
     ApiErrorCode::Internal,
     ApiErrorCode::ProviderUnavailable,
     ApiErrorCode::StepUpRequired,
+    ApiErrorCode::TooLarge,
+    ApiErrorCode::WaitingForSync,
+    ApiErrorCode::AiUnavailable,
+    ApiErrorCode::ConsentRequired,
+    ApiErrorCode::InsufficientCredits,
+    ApiErrorCode::NeedsPermission,
 ];
 
 impl ApiErrorCode {
@@ -201,6 +219,12 @@ impl ApiErrorCode {
             Self::Internal => "internal",
             Self::ProviderUnavailable => "provider_unavailable",
             Self::StepUpRequired => "step_up_required",
+            Self::TooLarge => "too_large",
+            Self::WaitingForSync => "waiting_for_sync",
+            Self::AiUnavailable => "ai_unavailable",
+            Self::ConsentRequired => "consent_required",
+            Self::InsufficientCredits => "insufficient_credits",
+            Self::NeedsPermission => "needs_permission",
         }
     }
 
@@ -218,6 +242,12 @@ impl ApiErrorCode {
             Self::Internal => 500,
             Self::ProviderUnavailable => 503,
             Self::StepUpRequired => 401,
+            Self::TooLarge => 413,
+            Self::WaitingForSync => 409,
+            Self::AiUnavailable => 403,
+            Self::ConsentRequired => 403,
+            Self::InsufficientCredits => 402,
+            Self::NeedsPermission => 409,
         }
     }
 }

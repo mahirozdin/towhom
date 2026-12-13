@@ -391,6 +391,14 @@ impl ProviderAdapter for Watched<'_> {
         }
         std::future::ready(result)
     }
+    fn find_by_message_id(
+        &self,
+        account: &AccountRef,
+        folder: FolderId,
+        message_id: &str,
+    ) -> impl Future<Output = ProviderResult<Vec<ProviderKey>>> + Send {
+        self.inner.find_by_message_id(account, folder, message_id)
+    }
 }
 
 // ---------------------------------------------------------------- client projection

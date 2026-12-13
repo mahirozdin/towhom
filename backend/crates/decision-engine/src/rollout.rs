@@ -376,10 +376,17 @@ pub struct RolloutMetrics {
     pub served: BTreeMap<String, BTreeMap<String, DecisionCounts>>,
 }
 
-/// A 2–3 letter lower-case language code, else `other`: a tag is never stored as given.
+/// The lower-cased 2–3 letter primary subtag of a well-formed language tag (`tr-TR` → `tr`,
+/// `en_US` → `en`), else `other`: only the primary subtag is kept, a tag is never stored as given.
 fn language_bucket(tag: &str) -> String {
-    if (2..=3).contains(&tag.len()) && tag.bytes().all(|b| b.is_ascii_lowercase()) {
-        tag.to_owned()
+    let mut subtags = tag.split(['-', '_']);
+    let primary = subtags.next().unwrap_or_default();
+    let primary_ok =
+        (2..=3).contains(&primary.len()) && primary.bytes().all(|b| b.is_ascii_alphabetic());
+    let rest_ok =
+        subtags.all(|s| (1..=8).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric()));
+    if primary_ok && rest_ok {
+        primary.to_ascii_lowercase()
     } else {
         "other".to_owned()
     }

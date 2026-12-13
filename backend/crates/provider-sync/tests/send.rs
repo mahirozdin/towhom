@@ -15,7 +15,8 @@
 //!   restarts: no send operation is ever submitted again after a submission that may have delivered it, at most
 //!   one send per draft may be delivered, and a possibly delivered send is never reported as cancelled, failed
 //!   before delivery or waiting to retry;
-//! * the PostgreSQL store keeps the same rules (dedupe, conflict, busy draft, one winner of concurrent claims),
+//! * the PostgreSQL store keeps the same rules (dedupe, conflict, busy draft, one winner of concurrent claims;
+//!   P8.17: concurrent retries of one key that queue on the draft lock replay instead of reporting a busy draft),
 //!   stores no draft content (I-06) and shows nothing to another organization (I-09).
 //!
 //! The PostgreSQL part needs `TOWHOM_TEST_DATABASE_URL`, else a throwaway `postgres:18.6` container (Docker).
@@ -36,12 +37,13 @@ use domain::provider::ProviderKey;
 use provider_core::fake::{Effect, FakeAccount, FakeProvider, Op, ScriptedFailure};
 use provider_core::{
     AccountRef, ChangePage, CommandOutcome, DraftMessage, FetchFields, MessagePayload,
-    OpaqueCursor, ProviderAdapter, ProviderCommand, ProviderDraftRef, ProviderQuery, ProviderRef,
-    Result, SearchPage, SnapshotPage, SubmissionOutcome,
+    OpaqueCursor, ProviderAdapter, ProviderCommand, ProviderDraftRef, ProviderError, ProviderQuery,
+    ProviderRef, Result, SearchPage, SnapshotPage, SubmissionOutcome,
 };
 use provider_sync::pg::PgSendStore;
 use provider_sync::send::{
-    MemorySendStore, SendConfig, SendEngine, SendError, SendRecord, SendRequest, SendStore,
+    DraftRecord, MemorySendStore, SendChange, SendConfig, SendEngine, SendError, SendRecord,
+    SendRequest, SendStore, SendStoreError,
 };
 use sqlx::postgres::{PgPool, PgPoolOptions};
 use sqlx::{AssertSqlSafe, Executor};
@@ -59,6 +61,8 @@ const TRASH: &str = "01900000-0000-7000-8000-0000000000f2";
 const DRAFTS: &str = "01900000-0000-7000-8000-0000000000f3";
 /// 2026-12-09T08:00:00Z.
 const T0: i64 = 1_796_803_200_000;
+/// One hour later: a scheduled time.
+const AT_SCHEDULED: i64 = T0 + 3_600_000;
 const CANARY: &str = "CANARY-DRAFT-9d1e";
 
 fn org(s: &str) -> OrganizationId {
@@ -245,6 +249,16 @@ impl ProviderAdapter for Watched<'_> {
             return std::future::pending().await;
         }
         result
+    }
+    async fn find_by_message_id(
+        &self,
+        account: &AccountRef,
+        folder: FolderId,
+        message_id: &str,
+    ) -> Result<Vec<ProviderKey>> {
+        self.inner
+            .find_by_message_id(account, folder, message_id)
+            .await
     }
 }
 
@@ -586,6 +600,144 @@ async fn a_crash_mid_submission_ends_in_unknown_outcome_never_a_resend() {
             1,
             "{crash:?}: submitted exactly once"
         );
+        assert_eq!(e.recover(&a).await, Ok(0));
+    }
+}
+
+/// A [`MemorySendStore`] whose account lease is lost after `transitions` more state changes: every later
+/// change is [`SendStoreError::Fenced`] and changes nothing (the worker died or was taken over between two writes).
+struct LeaseLostAfter<'a> {
+    inner: &'a MemorySendStore,
+    transitions: Mutex<usize>,
+}
+
+impl SendStore for LeaseLostAfter<'_> {
+    fn draft(
+        &self,
+        account: &AccountRef,
+        id: DraftId,
+    ) -> impl Future<Output = std::result::Result<Option<DraftRecord>, SendStoreError>> + Send {
+        self.inner.draft(account, id)
+    }
+    fn insert_draft(
+        &self,
+        record: &DraftRecord,
+    ) -> impl Future<Output = std::result::Result<DraftRecord, SendStoreError>> + Send {
+        self.inner.insert_draft(record)
+    }
+    fn draft_held(
+        &self,
+        account: &AccountRef,
+        id: DraftId,
+    ) -> impl Future<Output = std::result::Result<bool, SendStoreError>> + Send {
+        self.inner.draft_held(account, id)
+    }
+    fn replace_draft_key(
+        &self,
+        account: &AccountRef,
+        id: DraftId,
+        expected: i64,
+        key: &ProviderKey,
+    ) -> impl Future<Output = std::result::Result<DraftRecord, SendStoreError>> + Send {
+        self.inner.replace_draft_key(account, id, expected, key)
+    }
+    fn insert_send(
+        &self,
+        account: &AccountRef,
+        request: &SendRequest,
+        due_at: Timestamp,
+        scheduled: bool,
+    ) -> impl Future<Output = std::result::Result<(SendRecord, bool), SendStoreError>> + Send {
+        self.inner.insert_send(account, request, due_at, scheduled)
+    }
+    fn send(
+        &self,
+        account: &AccountRef,
+        operation: OperationId,
+    ) -> impl Future<Output = std::result::Result<Option<SendRecord>, SendStoreError>> + Send {
+        self.inner.send(account, operation)
+    }
+    async fn transition(
+        &self,
+        account: &AccountRef,
+        operation: OperationId,
+        change: &SendChange,
+    ) -> std::result::Result<Option<SendRecord>, SendStoreError> {
+        {
+            let mut left = self.transitions.lock().unwrap();
+            if *left == 0 {
+                return Err(SendStoreError::Fenced);
+            }
+            *left -= 1;
+        }
+        self.inner.transition(account, operation, change).await
+    }
+    fn due(
+        &self,
+        account: &AccountRef,
+        now: Timestamp,
+        limit: u32,
+    ) -> impl Future<Output = std::result::Result<Vec<OperationId>, SendStoreError>> + Send {
+        self.inner.due(account, now, limit)
+    }
+    fn in_state(
+        &self,
+        account: &AccountRef,
+        state: SendState,
+    ) -> impl Future<Output = std::result::Result<Vec<OperationId>, SendStoreError>> + Send {
+        self.inner.in_state(account, state)
+    }
+}
+
+#[tokio::test]
+async fn a_postponed_send_is_never_left_where_recovery_takes_it_for_submitted() {
+    // P8 unpark r3: a postponed send never reached the provider, so a lease lost (or a crash) while postponing
+    // must never leave it in `submitting`, which recovery turns into `unknown_outcome`.
+    for (n, start) in [(1u64, None), (2, Some(AT_SCHEDULED))] {
+        let p = provider();
+        let w = Watched::new(&p);
+        let store = MemorySendStore::new();
+        let e = SendEngine::new(&w, &store, CONFIG);
+        let a = account();
+        e.create_draft(&a, draft_id(n), member(MEMBER_A), &raw("m"))
+            .await
+            .unwrap();
+        let req = request(n, n, 1, &format!("pp{n}"), 1);
+        let due = match start {
+            None => {
+                e.request_send(&a, &req, Timestamp(T0)).await.unwrap();
+                T0 + CONFIG.undo_window_ms
+            }
+            Some(at) => {
+                e.schedule_send(&a, &req, Timestamp(at), Timestamp(T0))
+                    .await
+                    .unwrap();
+                at
+            }
+        };
+        // The lease is lost right after the first state change of the postponement.
+        let lossy = LeaseLostAfter {
+            inner: &store,
+            transitions: Mutex::new(1),
+        };
+        let dying = SendEngine::new(&w, &lossy, CONFIG);
+        let transient = ProviderError::new(ProviderErrorKind::Transient);
+        let _ = dying.postpone(&a, op(n), Timestamp(due), transient).await;
+        let r = store.send(&a, op(n)).await.unwrap().unwrap();
+        assert_ne!(r.state, SendState::Submitting, "{start:?}: {r:?}");
+        // The next worker takes the account: nothing may be taken for a possibly delivered submission.
+        assert_eq!(e.recover(&a).await, Ok(0), "{start:?}");
+        let r = store.send(&a, op(n)).await.unwrap().unwrap();
+        assert_eq!(r.state, SendState::RetryWait, "{start:?}");
+        assert_eq!(r.attempts, 1);
+        assert_eq!(r.due_at, Timestamp(due + CONFIG.retry_base_ms));
+        assert_eq!(r.result_code.as_deref(), Some("transient"));
+        // Postponed until the attempts run out, then permanent; never submitted, never `unknown_outcome`.
+        let r = e.postpone(&a, op(n), r.due_at, transient).await.unwrap();
+        assert_eq!((r.state, r.attempts), (SendState::RetryWait, 2));
+        let r = e.postpone(&a, op(n), r.due_at, transient).await.unwrap();
+        assert_eq!((r.state, r.attempts), (SendState::Permanent, 3));
+        assert_eq!(*w.submits.lock().unwrap(), 0);
         assert_eq!(e.recover(&a).await, Ok(0));
     }
 }
@@ -1027,4 +1179,103 @@ async fn tenancy_tx(
         .await
         .unwrap();
     tx
+}
+
+/// Takes the draft row lock in its own transaction. Called before the concurrent requests start, so they can only
+/// queue behind it (a lock taken after them could lose the race under load and see no waiters).
+async fn lock_draft(db: &PgPool, draft: DraftId) -> sqlx::Transaction<'static, sqlx::Postgres> {
+    let mut holder = db.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM provider_drafts WHERE id = $1::uuid FOR UPDATE")
+        .bind(draft.to_string())
+        .fetch_one(&mut *holder)
+        .await
+        .unwrap();
+    holder
+}
+
+/// Keeps the held draft lock until `waiters` requests wait on it, then releases it.
+async fn release_after_waiters(
+    db: &PgPool,
+    holder: sqlx::Transaction<'static, sqlx::Postgres>,
+    waiters: i64,
+) {
+    let mut waiting = 0;
+    for _ in 0..3000 {
+        waiting = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_stat_activity
+              WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%FROM provider_drafts%FOR UPDATE%'",
+        )
+        .fetch_one(db)
+        .await
+        .unwrap();
+        if waiting >= waiters {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(waiting, waiters, "both requests wait on the draft lock");
+    holder.commit().await.unwrap();
+}
+
+/// P8.17 acceptance: two concurrent retries of one Send (same idempotency key) that both miss the key lookup and
+/// queue on the draft lock: the same payload replays the first's send (never `DraftBusy`), another payload is a
+/// conflict (409, the dedupe rule), and exactly one send row exists.
+#[tokio::test]
+async fn postgres_concurrent_send_retries_replay_through_the_draft_lock() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let (s1, s2) = (
+        PgSendStore::new(pool.clone()),
+        PgSendStore::new(pool.clone()),
+    );
+    let p = provider();
+    let (e1, e2) = (
+        SendEngine::new(&p, &s1, CONFIG),
+        SendEngine::new(&p, &s2, CONFIG),
+    );
+    let a = account();
+
+    for (n, other_digest) in [(1u64, false), (2, false), (3, true)] {
+        e1.create_draft(&a, draft_id(n), member(MEMBER_A), &raw("c"))
+            .await
+            .expect("create");
+        let key = format!("retry-{n}");
+        let first = request(10 * n, n, 1, &key, 1);
+        let retry = request(10 * n + 1, n, 1, &key, if other_digest { 2 } else { 1 });
+        let holder = lock_draft(&db, draft_id(n)).await;
+        let (r1, r2, ()) = tokio::join!(
+            e1.request_send(&a, &first, Timestamp(T0)),
+            e2.request_send(&a, &retry, Timestamp(T0)),
+            release_after_waiters(&db, holder, 2),
+        );
+        let rows: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM operation_dedupe WHERE action = 'send' AND draft_id = $1::uuid",
+        )
+        .bind(draft_id(n).to_string())
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(rows, 1, "one send row for the key");
+        if other_digest {
+            let mut r = [
+                r1.clone().map(|s| s.operation),
+                r2.clone().map(|s| s.operation),
+            ];
+            r.sort_by_key(|x| x.is_err());
+            assert!(
+                matches!(r, [Ok(_), Err(SendError::Conflict)]),
+                "same key + other payload is a conflict: {r1:?} {r2:?}"
+            );
+        } else {
+            let (r1, r2) = (
+                r1.expect("first"),
+                r2.expect("retry replays, not DraftBusy"),
+            );
+            assert_eq!(r1, r2, "both return the one recorded send");
+            assert_eq!(r1.state, SendState::PendingUndo);
+            assert!([op(10 * n), op(10 * n + 1)].contains(&r1.operation));
+        }
+    }
 }

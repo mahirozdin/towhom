@@ -104,6 +104,7 @@ def test_env_finds_pinned_node():
         assert r.returncode == 0, r.stderr
         out = r.stdout
         assert out.startswith('export PATH='), out
+        assert 'export CARGO_INCREMENTAL=0' in out.splitlines(), out
         path = out.split('export PATH=', 1)[1].splitlines()[0].strip("'\"")
         parts = path.split(':')
         assert good in parts and os.path.join(home, '.cargo', 'bin') in parts, parts

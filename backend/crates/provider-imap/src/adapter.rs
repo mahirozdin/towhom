@@ -1,0 +1,1235 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! The canonical [`ProviderAdapter`] over IMAP + SMTP for one account (P8.22; blueprint §7.1, §7.5, §8.1–§8.5;
+//! ADR-0006; `.claude/rules/sync-send.md`).
+//!
+//! [`ImapAdapter`] drives one leased account with one command connection (plus one IDLE connection for
+//! [`ImapAdapter::wait_for_change`]); a broken connection is dropped and opened again on the next call. The
+//! credential is asked of the [`LoginSource`] for every new connection and dropped after the login (I-10).
+//!
+//! * **Folder map:** [`ImapAdapter::list_folders`] lists the selectable mailboxes (special use); the sync layer
+//!   turns them into folders and hands the map back ([`ImapAdapter::use_folder_map`]). Keys carry the ToWhom
+//!   folder id, the folder's UIDVALIDITY and the UID (plus `X-GM-MSGID` on Gmail).
+//! * **Snapshot** ([`ProviderAdapter::bootstrap`]): every mapped folder is listed (`EXAMINE`, `UID FETCH` of
+//!   flags, size, internal date; threading header fields read with `BODY.PEEK`), all messages are ordered newest
+//!   first and served in pages. The per-folder cursors and the known UIDs are taken with the listing, so the
+//!   delta cursor of the last page covers mail that arrived during the snapshot (a duplicate is harmless).
+//! * **Delta** ([`ProviderAdapter::changes`]): QRESYNC / CONDSTORE / full compare per folder ([`ImapSession::delta`])
+//!   against the known UIDs. Per-folder cursors and known UIDs live in this adapter's memory only: the opaque
+//!   account cursor names this adapter instance and its generation, so a cursor of another process, of an older
+//!   generation (a page the store did not commit) or a UIDVALIDITY change is `cursor_invalid`, and the sync
+//!   layer takes a controlled snapshot (the worker also takes one whenever it takes the account).
+//! * **Actions:** desired-state flags, move (`UID MOVE` or copy + safe delete), archive per [`archive_target`],
+//!   trash; label membership is `unsupported` here.
+//! * **Drafts and submission:** `APPEND` to `\Drafts`; a submission fetches the draft, submits it over SMTP
+//!   (587 STARTTLS / 465 TLS through the SSRF guard), appends the sender's copy to Sent exactly once when the
+//!   provider keeps none, and removes the draft. A lost final SMTP reply is `ambiguous_submission`.
+//!
+//! Nothing here is persisted: payloads go to the caller (I-06); errors are taxonomy kinds only.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::future::Future;
+use std::num::NonZeroU32;
+use std::sync::{Arc, Mutex as StdMutex};
+use std::time::Duration;
+
+use domain::capability::SentCopy;
+use domain::id::{FolderId, OperationId};
+use domain::mail::{MessageFlags, Timestamp};
+use domain::provider::{ImapKey, OpaqueId};
+use egress::{EgressGuard, Resolve};
+use provider_core::{
+    AccountRef, Capabilities, ChangePage, CommandOutcome, DraftMessage, FetchFields,
+    MessagePayload, OpaqueCursor, ProviderAction, ProviderAdapter, ProviderCommand,
+    ProviderDraftRef, ProviderError, ProviderErrorKind, ProviderKey, ProviderQuery, ProviderRef,
+    RemoteChange, RemoteMessage, SearchPage, SnapshotPage, SubmissionOutcome, ThreadHeaders,
+};
+use tokio::sync::Mutex;
+
+use crate::delta::{DeltaOutcome, DeltaStrategy, FolderCursor, FolderTarget, KnownMessages};
+use crate::error::ImapError;
+use crate::fetch::RawSection;
+use crate::mailbox::{Mailbox, MailboxName, SpecialUse};
+use crate::mutate::{ArchiveTarget, SystemFlag, archive_target};
+use crate::search::SearchQuery;
+use crate::session::{Credentials, ImapServer, ImapSession, OAuthBearer};
+use crate::smtp::{Envelope, OutgoingMessage, SmtpConfig, SmtpServer, SmtpSession};
+use crate::tls::TlsTrust;
+use crate::wire::Limits;
+
+/// How the account signs in, asked for every new connection and dropped after the login.
+pub enum Login {
+    /// Account or app password.
+    Password(Credentials),
+    /// OAuth 2.0 access token (XOAUTH2).
+    XOAuth2(OAuthBearer),
+}
+
+/// The account's credential, read from the vault (or the token store) when a connection opens.
+pub trait LoginSource: Send + Sync {
+    /// The current credential. `unauthorized` when it is revoked or gone.
+    fn login(&self) -> impl Future<Output = Result<Login, ProviderError>> + Send;
+}
+
+/// Servers and settings of one account.
+#[derive(Clone, Debug)]
+pub struct AdapterConfig {
+    /// The IMAP server.
+    pub imap: ImapServer,
+    /// The submission server; `None`: submission is `unsupported`.
+    pub smtp: Option<SmtpServer>,
+    /// Trust roots for both.
+    pub trust: TlsTrust,
+    /// IMAP connection bounds (`max_response` must hold the largest message fetched whole).
+    pub limits: Limits,
+    /// SMTP bounds.
+    pub smtp_config: SmtpConfig,
+    /// Whether the provider keeps the sender's copy itself.
+    pub sent_copy: SentCopy,
+    /// The archive folder the preset or the user chose (see [`archive_target`]).
+    pub archive: Option<MailboxName>,
+    /// Messages per snapshot page.
+    pub page_size: usize,
+}
+
+impl AdapterConfig {
+    /// Settings for `imap` (and `smtp`) with the engineering defaults: 50 MiB responses, 500 messages per page.
+    pub fn new(imap: ImapServer, smtp: Option<SmtpServer>) -> Self {
+        Self {
+            imap,
+            smtp,
+            trust: TlsTrust::default(),
+            limits: Limits {
+                max_response: 50 << 20,
+                ..Limits::default()
+            },
+            smtp_config: SmtpConfig::default(),
+            sent_copy: SentCopy::default(),
+            archive: None,
+            page_size: 500,
+        }
+    }
+}
+
+/// What the adapter remembers of one message (metadata only).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Known {
+    flags: MessageFlags,
+    size: u64,
+    received_at: Timestamp,
+    gm_msgid: Option<u64>,
+    gm_thrid: Option<u64>,
+}
+
+/// One mapped folder.
+#[derive(Clone, Debug)]
+struct Folder {
+    name: MailboxName,
+    special: Option<SpecialUse>,
+    cursor: Option<FolderCursor>,
+    known: BTreeMap<NonZeroU32, Known>,
+}
+
+#[derive(Debug, Default)]
+struct State {
+    mailboxes: Vec<Mailbox>,
+    folders: BTreeMap<FolderId, Folder>,
+    /// Bumped with every snapshot and committed change page; the account cursor names it.
+    generation: u64,
+    /// The per-folder cursors and known UIDs are valid (a snapshot ran in this instance).
+    synced: bool,
+    snapshot: Option<Snapshot>,
+    next_snapshot: u64,
+}
+
+#[derive(Debug)]
+struct Snapshot {
+    id: u64,
+    messages: Vec<RemoteMessage>,
+}
+
+/// One IMAP + SMTP account.
+pub struct ImapAdapter<R, L> {
+    account: AccountRef,
+    guard: Arc<EgressGuard<R>>,
+    config: AdapterConfig,
+    login: L,
+    instance: u64,
+    session: Mutex<Option<ImapSession>>,
+    idle: Mutex<Option<ImapSession>>,
+    state: StdMutex<State>,
+}
+
+impl<R, L> std::fmt::Debug for ImapAdapter<R, L> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ImapAdapter")
+            .field("account", &self.account)
+            .finish_non_exhaustive()
+    }
+}
+
+fn err(kind: ProviderErrorKind) -> ProviderError {
+    ProviderError::new(kind)
+}
+
+fn invalid() -> ProviderError {
+    err(ProviderErrorKind::CursorInvalid)
+}
+
+/// Connection-level failures: the connection is dropped and opened again on the next call.
+fn broken(e: &ImapError) -> bool {
+    matches!(
+        e,
+        ImapError::ConnectionClosed
+            | ImapError::Io
+            | ImapError::Timeout
+            | ImapError::Protocol
+            | ImapError::ResponseTooLarge
+            | ImapError::TlsHandshake
+    )
+}
+
+/// A process-unique instance number (time and address mixed), so a cursor of another process never matches.
+fn instance_id(seed: usize) -> u64 {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos() as u64);
+    let mut x = nanos ^ (seed as u64).rotate_left(29) ^ u64::from(std::process::id()) << 40;
+    // splitmix64 finalizer.
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^ (x >> 31)
+}
+
+fn cursor_text(instance: u64, generation: u64) -> OpaqueCursor {
+    OpaqueCursor::new(format!("imapacct1.{instance:016x}.{generation}")).expect("short ASCII")
+}
+
+fn parse_cursor(c: &OpaqueCursor) -> Option<(u64, u64)> {
+    let mut p = c.expose().split('.');
+    if p.next()? != "imapacct1" {
+        return None;
+    }
+    let instance = u64::from_str_radix(p.next()?, 16).ok()?;
+    let generation = p.next()?.parse().ok()?;
+    p.next().is_none().then_some((instance, generation))
+}
+
+fn page_text(instance: u64, snapshot: u64, offset: usize) -> OpaqueCursor {
+    OpaqueCursor::new(format!("imapsnap1.{instance:016x}.{snapshot}.{offset}"))
+        .expect("short ASCII")
+}
+
+fn parse_page(c: &OpaqueCursor) -> Option<(u64, u64, usize)> {
+    let mut p = c.expose().split('.');
+    if p.next()? != "imapsnap1" {
+        return None;
+    }
+    let instance = u64::from_str_radix(p.next()?, 16).ok()?;
+    let snapshot = p.next()?.parse().ok()?;
+    let offset = p.next()?.parse().ok()?;
+    p.next().is_none().then_some((instance, snapshot, offset))
+}
+
+/// The threading headers of a fetched header block (values parsed by [`mime::parse`]).
+pub fn thread_headers(block: &[u8]) -> ThreadHeaders {
+    let mut raw = block.to_vec();
+    if !raw.ends_with(b"\r\n\r\n") {
+        raw.extend_from_slice(b"\r\n");
+    }
+    match mime::parse(&raw, &mime::Limits::default()) {
+        Ok(m) => ThreadHeaders {
+            message_id: m.headers.message_id,
+            in_reply_to: m.headers.in_reply_to,
+            references: m.headers.references,
+            subject: m.headers.subject,
+        },
+        Err(_) => ThreadHeaders::default(),
+    }
+}
+
+/// The SMTP envelope of a draft: the first `From` address and every `To`/`Cc`/`Bcc` address.
+pub fn draft_envelope(raw: &[u8]) -> Result<Envelope, ProviderError> {
+    let parsed = mime::parse(raw, &mime::Limits::default())
+        .map_err(|_| err(ProviderErrorKind::Permanent))?;
+    let h = parsed.headers;
+    let from = h
+        .from
+        .iter()
+        .find_map(|m| m.address.clone())
+        .ok_or(err(ProviderErrorKind::Permanent))?;
+    let recipients: Vec<String> =
+        h.to.iter()
+            .chain(&h.cc)
+            .chain(&h.bcc)
+            .filter_map(|m| m.address.clone())
+            .collect();
+    Envelope::new(from, recipients).map_err(ProviderError::from)
+}
+
+fn remote(key: ImapKey, k: &Known, headers: ThreadHeaders) -> RemoteMessage {
+    RemoteMessage {
+        key: ProviderKey::Imap(key),
+        thread: k.gm_thrid.and_then(|t| OpaqueId::new(t.to_string()).ok()),
+        locations: vec![key.folder],
+        flags: k.flags,
+        received_at: k.received_at,
+        size: k.size,
+        headers,
+    }
+}
+
+impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
+    /// An adapter for `account`. No connection is opened until the first call.
+    pub fn new(
+        account: AccountRef,
+        guard: Arc<EgressGuard<R>>,
+        config: AdapterConfig,
+        login: L,
+    ) -> Self {
+        let instance = instance_id(&account as *const _ as usize);
+        Self {
+            account,
+            guard,
+            config,
+            login,
+            instance,
+            session: Mutex::new(None),
+            idle: Mutex::new(None),
+            state: StdMutex::new(State::default()),
+        }
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn check(&self, account: &AccountRef) -> Result<(), ProviderError> {
+        if *account == self.account {
+            Ok(())
+        } else {
+            Err(err(ProviderErrorKind::NotFound))
+        }
+    }
+
+    fn imap_key<'a>(&self, key: &'a ProviderKey) -> Result<&'a ImapKey, ProviderError> {
+        match key {
+            ProviderKey::Imap(k) if k.account == self.account.account() => Ok(k),
+            _ => Err(err(ProviderErrorKind::NotFound)),
+        }
+    }
+
+    /// Opens and authenticates a new connection.
+    async fn open(&self) -> Result<ImapSession, ProviderError> {
+        let mut s = ImapSession::connect(
+            &self.guard,
+            &self.config.imap,
+            &self.config.trust,
+            self.config.limits,
+        )
+        .await?;
+        match self.login.login().await? {
+            Login::Password(c) => s.login(&c).await?,
+            Login::XOAuth2(b) => s.login_xoauth2(&b).await?,
+        }
+        Ok(s)
+    }
+
+    /// Runs `f` on the command connection (opened on demand; dropped when it broke).
+    async fn with_session<T>(
+        &self,
+        f: impl AsyncFnOnce(&mut ImapSession) -> Result<T, ImapError>,
+    ) -> Result<T, ProviderError> {
+        let mut guard = self.session.lock().await;
+        if guard.is_none() {
+            *guard = Some(self.open().await?);
+        }
+        let Some(session) = guard.as_mut() else {
+            return Err(err(ProviderErrorKind::Transient));
+        };
+        match f(session).await {
+            Ok(v) => Ok(v),
+            Err(e) => {
+                if broken(&e) {
+                    *guard = None;
+                }
+                Err(e.into())
+            }
+        }
+    }
+
+    /// The account's selectable mailboxes as folders for the sync layer: `(provider id = mailbox name, display
+    /// name, special use, UIDVALIDITY)`. A name that is not valid UTF-8 is left out.
+    pub async fn list_folders(
+        &self,
+        account: &AccountRef,
+    ) -> Result<Vec<(OpaqueId, String, Option<SpecialUse>, Option<NonZeroU32>)>, ProviderError>
+    {
+        self.check(account)?;
+        let boxes = self
+            .with_session(async |s| s.list_mailboxes().await)
+            .await?;
+        let mut out = Vec::new();
+        for m in boxes.iter().filter(|m| m.selectable()) {
+            let Ok(name) = std::str::from_utf8(m.name().as_bytes()) else {
+                continue;
+            };
+            let Ok(id) = OpaqueId::new(name) else {
+                continue;
+            };
+            out.push((id, m.display_name(), m.special_use(), None));
+        }
+        self.state().mailboxes = boxes;
+        Ok(out)
+    }
+
+    /// The folder map after enumeration: provider mailbox name → ToWhom folder. A changed map invalidates the
+    /// in-memory delta state (the next delta is a controlled snapshot).
+    pub fn use_folder_map<'a>(&self, map: impl IntoIterator<Item = (&'a str, FolderId)>) {
+        let mut st = self.state();
+        let mut folders = BTreeMap::new();
+        for (name, folder) in map {
+            let name = MailboxName::new(name.as_bytes().to_vec());
+            let special = st
+                .mailboxes
+                .iter()
+                .find(|m| m.name() == &name)
+                .and_then(Mailbox::special_use);
+            let previous = st.folders.get(&folder).filter(|f| f.name == name);
+            folders.insert(
+                folder,
+                Folder {
+                    special,
+                    cursor: previous.and_then(|f| f.cursor),
+                    known: previous.map(|f| f.known.clone()).unwrap_or_default(),
+                    name,
+                },
+            );
+        }
+        let same = folders.len() == st.folders.len()
+            && folders
+                .iter()
+                .all(|(id, f)| st.folders.get(id).is_some_and(|o| o.name == f.name));
+        if !same {
+            st.synced = false;
+            st.generation += 1;
+        }
+        st.folders = folders;
+    }
+
+    /// Waits at most `max` for an IDLE change notice on INBOX (a second connection). `false` on timeout, on a
+    /// server without IDLE (after waiting `max`: the caller polls) and on a failure (the connection is dropped).
+    pub async fn wait_for_change(&self, max: Duration) -> bool {
+        let mut guard = self.idle.lock().await;
+        if guard.is_none() {
+            let opened = async {
+                let mut s = self.open().await.ok()?;
+                s.examine(&MailboxName::new(b"INBOX".to_vec())).await.ok()?;
+                Some(s)
+            }
+            .await;
+            match opened {
+                Some(s) => *guard = Some(s),
+                None => {
+                    drop(guard);
+                    tokio::time::sleep(max).await;
+                    return false;
+                }
+            }
+        }
+        let Some(s) = guard.as_mut() else {
+            return false;
+        };
+        if !s.supports_idle() {
+            drop(guard);
+            tokio::time::sleep(max).await;
+            return false;
+        }
+        match s.idle(max).await {
+            Ok(crate::idle::IdleEvent::Changed) => true,
+            Ok(crate::idle::IdleEvent::Timeout) => false,
+            Err(_) => {
+                *guard = None;
+                drop(guard);
+                tokio::time::sleep(max).await;
+                false
+            }
+        }
+    }
+
+    fn folder(&self, id: FolderId) -> Result<Folder, ProviderError> {
+        self.state()
+            .folders
+            .get(&id)
+            .cloned()
+            .ok_or(err(ProviderErrorKind::NotFound))
+    }
+
+    fn special(&self, use_: SpecialUse) -> Option<(FolderId, MailboxName)> {
+        self.state()
+            .folders
+            .iter()
+            .find(|(_, f)| f.special == Some(use_))
+            .map(|(id, f)| (*id, f.name.clone()))
+    }
+
+    fn folder_of_name(&self, name: &MailboxName) -> Option<FolderId> {
+        self.state()
+            .folders
+            .iter()
+            .find(|(_, f)| &f.name == name)
+            .map(|(id, _)| *id)
+    }
+
+    /// Lists every mapped folder for a snapshot; commits the cursors and known UIDs.
+    async fn take_snapshot(&self) -> Result<Snapshot, ProviderError> {
+        let folders: Vec<(FolderId, Folder)> = self
+            .state()
+            .folders
+            .iter()
+            .map(|(id, f)| (*id, f.clone()))
+            .collect();
+        let account = self.account.account();
+        let mut listed: Vec<(FolderId, Folder)> = Vec::new();
+        let mut messages: Vec<RemoteMessage> = Vec::new();
+        for (id, folder) in folders {
+            let target = FolderTarget {
+                account,
+                folder: id,
+                mailbox: folder.name.clone(),
+            };
+            let previous = folder.known.clone();
+            let outcome = self
+                .with_session(async |s| {
+                    s.delta(&target, None, &KnownMessages::new(), DeltaStrategy::Auto)
+                        .await
+                })
+                .await;
+            let delta = match outcome {
+                Ok(DeltaOutcome::Delta(d)) => d,
+                // A folder that went away since the enumeration: the next enumeration tombstones it.
+                Err(e) if e.kind() == ProviderErrorKind::NotFound => continue,
+                Ok(DeltaOutcome::UidValidityChanged { .. }) => return Err(invalid()),
+                Err(e) => return Err(e),
+            };
+            let mut known = BTreeMap::new();
+            for c in &delta.changes {
+                let Some(new) = c.new else {
+                    continue;
+                };
+                known.insert(
+                    c.key.uid,
+                    Known {
+                        flags: c.flags,
+                        size: new.size,
+                        received_at: new.received_at,
+                        gm_msgid: c.key.gm_msgid,
+                        gm_thrid: new.gm_thrid,
+                    },
+                );
+            }
+            // Threading headers: only for UIDs this instance has not read before in the same epoch.
+            let same_epoch = folder
+                .cursor
+                .is_some_and(|c| c.uidvalidity == delta.cursor.uidvalidity);
+            let wanted: Vec<NonZeroU32> = known
+                .keys()
+                .filter(|u| !(same_epoch && previous.contains_key(u)))
+                .copied()
+                .collect();
+            let uidvalidity = delta.cursor.uidvalidity;
+            let blocks = self
+                .with_session(async |s| {
+                    s.fetch_thread_headers(&target.mailbox, uidvalidity, &wanted)
+                        .await
+                })
+                .await?;
+            for (uid, k) in &known {
+                let key = ImapKey {
+                    account,
+                    folder: id,
+                    uidvalidity,
+                    uid: *uid,
+                    gm_msgid: k.gm_msgid,
+                };
+                let headers = blocks
+                    .get(uid)
+                    .map(|b| thread_headers(b))
+                    .unwrap_or_default();
+                messages.push(remote(key, k, headers));
+            }
+            listed.push((
+                id,
+                Folder {
+                    cursor: Some(delta.cursor),
+                    known,
+                    ..folder
+                },
+            ));
+        }
+        messages.sort_by(|a, b| {
+            b.received_at
+                .cmp(&a.received_at)
+                .then_with(|| a.key.cmp(&b.key))
+        });
+        let mut st = self.state();
+        for (id, f) in listed {
+            if let Some(slot) = st.folders.get_mut(&id) {
+                *slot = f;
+            }
+        }
+        st.generation += 1;
+        st.synced = true;
+        st.next_snapshot += 1;
+        Ok(Snapshot {
+            id: st.next_snapshot,
+            messages,
+        })
+    }
+
+    async fn do_bootstrap(
+        &self,
+        page: Option<OpaqueCursor>,
+    ) -> Result<SnapshotPage, ProviderError> {
+        let offset = match &page {
+            None => {
+                let snap = self.take_snapshot().await?;
+                self.state().snapshot = Some(snap);
+                0
+            }
+            Some(token) => {
+                let (instance, id, offset) = parse_page(token).ok_or_else(invalid)?;
+                let st = self.state();
+                if instance != self.instance || st.snapshot.as_ref().is_none_or(|s| s.id != id) {
+                    return Err(invalid());
+                }
+                offset
+            }
+        };
+        let mut st = self.state();
+        let generation = st.generation;
+        let snap = st.snapshot.as_ref().ok_or_else(invalid)?;
+        let end = offset
+            .saturating_add(self.config.page_size.max(1))
+            .min(snap.messages.len());
+        let messages = snap.messages.get(offset..end).unwrap_or_default().to_vec();
+        let id = snap.id;
+        if end < snap.messages.len() {
+            Ok(SnapshotPage {
+                messages,
+                next_page: Some(page_text(self.instance, id, end)),
+                delta_cursor: None,
+            })
+        } else {
+            st.snapshot = None;
+            Ok(SnapshotPage {
+                messages,
+                next_page: None,
+                delta_cursor: Some(cursor_text(self.instance, generation)),
+            })
+        }
+    }
+
+    async fn do_changes(&self, cursor: OpaqueCursor) -> Result<ChangePage, ProviderError> {
+        let (instance, generation) = parse_cursor(&cursor).ok_or_else(invalid)?;
+        let folders: Vec<(FolderId, Folder)> = {
+            let st = self.state();
+            if instance != self.instance || generation != st.generation || !st.synced {
+                return Err(invalid());
+            }
+            st.folders.iter().map(|(id, f)| (*id, f.clone())).collect()
+        };
+        let account = self.account.account();
+        let mut changes = Vec::new();
+        let mut updated: Vec<(FolderId, Folder)> = Vec::new();
+        for (id, folder) in folders {
+            let target = FolderTarget {
+                account,
+                folder: id,
+                mailbox: folder.name.clone(),
+            };
+            let known: KnownMessages = folder
+                .known
+                .iter()
+                .map(|(uid, k)| {
+                    (
+                        *uid,
+                        crate::delta::KnownMessage {
+                            flags: k.flags,
+                            gm_msgid: k.gm_msgid,
+                        },
+                    )
+                })
+                .collect();
+            let cursor = folder.cursor;
+            let outcome = self
+                .with_session(async |s| {
+                    s.delta(&target, cursor.as_ref(), &known, DeltaStrategy::Auto)
+                        .await
+                })
+                .await;
+            let delta = match outcome {
+                Ok(DeltaOutcome::Delta(d)) => d,
+                // UIDVALIDITY changed or the folder is gone: a controlled snapshot (and a new enumeration).
+                Ok(DeltaOutcome::UidValidityChanged { .. }) => {
+                    self.state().synced = false;
+                    return Err(invalid());
+                }
+                Err(e) if e.kind() == ProviderErrorKind::NotFound => {
+                    self.state().synced = false;
+                    return Err(invalid());
+                }
+                Err(e) => return Err(e),
+            };
+            let mut next = folder.known.clone();
+            let uidvalidity = delta.cursor.uidvalidity;
+            let new_uids: Vec<NonZeroU32> = delta
+                .changes
+                .iter()
+                .filter(|c| c.new.is_some())
+                .map(|c| c.key.uid)
+                .collect();
+            let blocks = self
+                .with_session(async |s| {
+                    s.fetch_thread_headers(&target.mailbox, uidvalidity, &new_uids)
+                        .await
+                })
+                .await?;
+            for c in &delta.changes {
+                let k = match (c.new, next.get(&c.key.uid)) {
+                    (Some(n), _) => Known {
+                        flags: c.flags,
+                        size: n.size,
+                        received_at: n.received_at,
+                        gm_msgid: c.key.gm_msgid,
+                        gm_thrid: n.gm_thrid,
+                    },
+                    (None, Some(old)) => Known {
+                        flags: c.flags,
+                        ..*old
+                    },
+                    // A change of a message this instance does not know: take a snapshot.
+                    (None, None) => {
+                        self.state().synced = false;
+                        return Err(invalid());
+                    }
+                };
+                next.insert(c.key.uid, k);
+                let headers = blocks
+                    .get(&c.key.uid)
+                    .map(|b| thread_headers(b))
+                    .unwrap_or_default();
+                changes.push(RemoteChange::Upsert(remote(c.key, &k, headers)));
+            }
+            for v in &delta.vanished {
+                next.remove(&v.uid);
+                changes.push(RemoteChange::Vanished(ProviderKey::Imap(*v)));
+            }
+            updated.push((
+                id,
+                Folder {
+                    cursor: Some(delta.cursor),
+                    known: next,
+                    ..folder
+                },
+            ));
+        }
+        let mut st = self.state();
+        if st.generation != generation {
+            return Err(invalid());
+        }
+        for (id, f) in updated {
+            if let Some(slot) = st.folders.get_mut(&id) {
+                *slot = f;
+            }
+        }
+        st.generation += 1;
+        Ok(ChangePage {
+            changes,
+            cursor: cursor_text(self.instance, st.generation),
+            more: false,
+        })
+    }
+
+    async fn do_fetch(
+        &self,
+        message: &ProviderRef,
+        fields: FetchFields,
+    ) -> Result<MessagePayload, ProviderError> {
+        self.check(message.account())?;
+        let key = *self.imap_key(message.key())?;
+        let folder = self.folder(key.folder)?;
+        let section = match fields {
+            FetchFields::Headers => RawSection::Header,
+            FetchFields::Full => RawSection::Full,
+        };
+        let found = self
+            .with_session(async |s| {
+                s.fetch_raw(&folder.name, key.uidvalidity, key.uid, section)
+                    .await
+            })
+            .await?;
+        let (flags, raw) = found.ok_or(err(ProviderErrorKind::NotFound))?;
+        Ok(MessagePayload::new(message.key().clone(), flags, raw))
+    }
+
+    async fn do_search(&self, query: ProviderQuery) -> Result<SearchPage, ProviderError> {
+        let folders: Vec<(FolderId, MailboxName)> = {
+            let st = self.state();
+            let mut v: Vec<(FolderId, &Folder)> = st
+                .folders
+                .iter()
+                .filter(|(id, _)| query.folder.is_none_or(|f| f == **id))
+                .map(|(id, f)| (*id, f))
+                .collect();
+            // INBOX first, then the rest in folder order.
+            v.sort_by_key(|(_, f)| !f.name.is_inbox());
+            v.into_iter().map(|(id, f)| (id, f.name.clone())).collect()
+        };
+        if query.folder.is_some() && folders.is_empty() {
+            return Err(err(ProviderErrorKind::NotFound));
+        }
+        let limit = usize::try_from(query.limit.max(1)).unwrap_or(usize::MAX);
+        let account = self.account.account();
+        let text = SearchQuery::Text(query.text.clone());
+        let mut hits = Vec::new();
+        for (id, name) in folders {
+            if hits.len() >= limit {
+                break;
+            }
+            let want = limit - hits.len();
+            let found = self
+                .with_session(async |s| {
+                    s.examine(&name).await?;
+                    s.search(&text, want).await
+                })
+                .await?;
+            let gm = self.state().folders.get(&id).map(|f| f.known.clone());
+            for uid in found.uids.iter().rev() {
+                hits.push(ProviderKey::Imap(ImapKey {
+                    account,
+                    folder: id,
+                    uidvalidity: found.uidvalidity,
+                    uid: *uid,
+                    gm_msgid: gm
+                        .as_ref()
+                        .and_then(|k| k.get(uid))
+                        .and_then(|k| k.gm_msgid),
+                }));
+            }
+        }
+        Ok(SearchPage {
+            hits,
+            next_page: None,
+        })
+    }
+
+    async fn do_apply(&self, command: &ProviderCommand) -> Result<CommandOutcome, ProviderError> {
+        if !command.target.is_consistent() {
+            return Err(err(ProviderErrorKind::NotFound));
+        }
+        self.check(command.target.account())?;
+        let key = *self.imap_key(command.target.key())?;
+        let folder = self.folder(key.folder)?;
+        let known = folder.known.get(&key.uid).copied();
+        let set_flag = |flag: SystemFlag, value: bool| {
+            let name = folder.name.clone();
+            async move {
+                self.with_session(async |s| {
+                    let state = s.select(&name).await?;
+                    if state.uidvalidity != key.uidvalidity {
+                        return Err(ImapError::UidValidityMismatch);
+                    }
+                    s.set_flag(key.uidvalidity, &[key.uid], flag, value).await
+                })
+                .await
+            }
+        };
+        let moved = |dest: MailboxName| {
+            let name = folder.name.clone();
+            async move {
+                if dest == name {
+                    return Ok(CommandOutcome {
+                        applied: false,
+                        new_key: None,
+                    });
+                }
+                let outcome = self
+                    .with_session(async |s| {
+                        s.select(&name).await?;
+                        s.move_messages(key.uidvalidity, &[key.uid], &dest).await
+                    })
+                    .await?;
+                Ok(self.moved_key(key, &dest, &outcome))
+            }
+        };
+        match command.action {
+            ProviderAction::SetSeen(v) => {
+                if known.is_some_and(|k| k.flags.seen == v) {
+                    return Ok(CommandOutcome {
+                        applied: false,
+                        new_key: None,
+                    });
+                }
+                set_flag(SystemFlag::Seen, v).await?;
+                Ok(CommandOutcome {
+                    applied: true,
+                    new_key: None,
+                })
+            }
+            ProviderAction::SetFlagged(v) => {
+                if known.is_some_and(|k| k.flags.flagged == v) {
+                    return Ok(CommandOutcome {
+                        applied: false,
+                        new_key: None,
+                    });
+                }
+                set_flag(SystemFlag::Flagged, v).await?;
+                Ok(CommandOutcome {
+                    applied: true,
+                    new_key: None,
+                })
+            }
+            ProviderAction::Move { to } => moved(self.folder(to)?.name).await,
+            ProviderAction::Trash => {
+                let (_, trash) = self
+                    .special(SpecialUse::Trash)
+                    .ok_or(err(ProviderErrorKind::Unsupported))?;
+                moved(trash).await
+            }
+            ProviderAction::Archive => {
+                let name = folder.name.clone();
+                let chosen = self.config.archive.clone();
+                let outcome = self
+                    .with_session(async |s| {
+                        let boxes = s.list_mailboxes().await?;
+                        let target = archive_target(s.capabilities(), &boxes, chosen.as_ref());
+                        if matches!(target, ArchiveTarget::Unavailable) {
+                            return Err(ImapError::Unsupported);
+                        }
+                        s.select(&name).await?;
+                        let moved = s.archive(key.uidvalidity, &[key.uid], &target).await?;
+                        Ok((target, moved))
+                    })
+                    .await?;
+                Ok(match outcome {
+                    (ArchiveTarget::Folder(dest), Some(m)) => self.moved_key(key, &dest, &m),
+                    (_, None) => CommandOutcome {
+                        applied: !matches!(&outcome.0, ArchiveTarget::Folder(d) if *d == folder.name),
+                        new_key: None,
+                    },
+                    _ => CommandOutcome {
+                        applied: true,
+                        new_key: None,
+                    },
+                })
+            }
+            ProviderAction::SetLabel { .. } => Err(err(ProviderErrorKind::Unsupported)),
+        }
+    }
+
+    fn moved_key(
+        &self,
+        key: ImapKey,
+        dest: &MailboxName,
+        outcome: &crate::mutate::MoveOutcome,
+    ) -> CommandOutcome {
+        let new_key = match (
+            self.folder_of_name(dest),
+            outcome.dest_uidvalidity,
+            outcome.mapping.iter().find(|(src, _)| *src == key.uid),
+        ) {
+            (Some(folder), Some(uidvalidity), Some((_, uid))) => Some(ProviderKey::Imap(ImapKey {
+                folder,
+                uidvalidity,
+                uid: *uid,
+                ..key
+            })),
+            _ => None,
+        };
+        CommandOutcome {
+            applied: true,
+            new_key,
+        }
+    }
+
+    async fn do_save_draft(
+        &self,
+        draft: &DraftMessage,
+        replaces: Option<&ProviderKey>,
+    ) -> Result<ProviderKey, ProviderError> {
+        let (folder, drafts) = self
+            .special(SpecialUse::Drafts)
+            .ok_or(err(ProviderErrorKind::Unsupported))?;
+        let replaces = match replaces {
+            None => None,
+            Some(k) => {
+                let k = self.imap_key(k)?;
+                (k.folder == folder).then_some((k.uidvalidity, k.uid))
+            }
+        };
+        let raw = draft.raw().to_vec();
+        let message_id = mime::message_id(&raw);
+        let (uidvalidity, uid) = self
+            .with_session(async |s| {
+                let saved = s.save_draft(&drafts, &raw, replaces).await?;
+                if let Some(pair) = saved.appended {
+                    return Ok(pair);
+                }
+                // No UIDPLUS: the newest copy with the draft's Message-ID.
+                let id = message_id.as_deref().ok_or(ImapError::Unsupported)?;
+                let state = s.examine(&drafts).await?;
+                let uids = s.find_by_message_id(&drafts, id, None).await?;
+                let uid = uids.into_iter().max().ok_or(ImapError::CommandRefused)?;
+                Ok((state.uidvalidity, uid))
+            })
+            .await?;
+        Ok(ProviderKey::Imap(ImapKey {
+            account: self.account.account(),
+            folder,
+            uidvalidity,
+            uid,
+            gm_msgid: None,
+        }))
+    }
+
+    async fn do_submit(
+        &self,
+        draft: &ProviderDraftRef,
+        _key: OperationId,
+    ) -> Result<SubmissionOutcome, ProviderError> {
+        if !draft.is_consistent() {
+            return Err(err(ProviderErrorKind::NotFound));
+        }
+        self.check(draft.account())?;
+        let smtp = self
+            .config
+            .smtp
+            .clone()
+            .ok_or(err(ProviderErrorKind::Unsupported))?;
+        let key = *self.imap_key(draft.key())?;
+        let folder = self.folder(key.folder)?;
+        let (_, raw) = self
+            .with_session(async |s| {
+                s.fetch_raw(&folder.name, key.uidvalidity, key.uid, RawSection::Full)
+                    .await
+            })
+            .await?
+            .ok_or(err(ProviderErrorKind::NotFound))?;
+        let envelope = draft_envelope(&raw)?;
+        let message = OutgoingMessage::prepare(&raw).map_err(ProviderError::from)?;
+        let mut smtp_session = SmtpSession::connect(
+            &self.guard,
+            &smtp,
+            &self.config.trust,
+            self.config.smtp_config.clone(),
+        )
+        .await?;
+        match self.login.login().await? {
+            Login::Password(c) => smtp_session.login(&c).await?,
+            Login::XOAuth2(b) => smtp_session.login_xoauth2(&b).await?,
+        }
+        let submitted = smtp_session.submit(&envelope, &message).await?;
+        smtp_session.quit().await;
+        // After a definite accept: the sender's copy (exactly once) and the draft's removal, best effort — the
+        // submission itself stands either way.
+        let sent = self.special(SpecialUse::Sent);
+        let client_appends = self.config.sent_copy == SentCopy::ClientAppends;
+        let _ = self
+            .with_session(async |s| {
+                if client_appends && let Some((_, sent)) = &sent {
+                    s.append_sent_copy(sent, &raw, &submitted.message_id, None)
+                        .await?;
+                }
+                let state = s.select(&folder.name).await?;
+                if state.uidvalidity == key.uidvalidity {
+                    s.delete_permanently(key.uidvalidity, &[key.uid]).await?;
+                }
+                Ok(())
+            })
+            .await;
+        Ok(SubmissionOutcome::Accepted)
+    }
+
+    async fn do_find(
+        &self,
+        folder: FolderId,
+        message_id: &str,
+    ) -> Result<Vec<ProviderKey>, ProviderError> {
+        let f = self.folder(folder)?;
+        let account = self.account.account();
+        let (uidvalidity, uids) = self
+            .with_session(async |s| {
+                let state = s.examine(&f.name).await?;
+                let uids = s.find_by_message_id(&f.name, message_id, None).await?;
+                Ok((state.uidvalidity, uids))
+            })
+            .await?;
+        Ok(uids
+            .into_iter()
+            .map(|uid| {
+                ProviderKey::Imap(ImapKey {
+                    account,
+                    folder,
+                    uidvalidity,
+                    uid,
+                    gm_msgid: f.known.get(&uid).and_then(|k| k.gm_msgid),
+                })
+            })
+            .collect())
+    }
+
+    async fn do_capabilities(&self) -> Result<Capabilities, ProviderError> {
+        let sent_copy = self.config.sent_copy;
+        let mut caps = self
+            .with_session(async |s| {
+                let boxes = s.list_mailboxes().await?;
+                Ok(s.domain_capabilities(Some(&boxes)))
+            })
+            .await?;
+        caps.sent_copy = sent_copy;
+        Ok(caps)
+    }
+
+    /// Message UIDs this instance knows in `folder` (tests and diagnostics).
+    pub fn known_uids(&self, folder: FolderId) -> BTreeSet<NonZeroU32> {
+        self.state()
+            .folders
+            .get(&folder)
+            .map(|f| f.known.keys().copied().collect())
+            .unwrap_or_default()
+    }
+}
+
+impl<R: Resolve + 'static, L: LoginSource> ProviderAdapter for ImapAdapter<R, L> {
+    async fn capabilities(&self, account: &AccountRef) -> provider_core::Result<Capabilities> {
+        self.check(account)?;
+        self.do_capabilities().await
+    }
+
+    async fn bootstrap(
+        &self,
+        account: &AccountRef,
+        page: Option<OpaqueCursor>,
+    ) -> provider_core::Result<SnapshotPage> {
+        self.check(account)?;
+        self.do_bootstrap(page).await
+    }
+
+    async fn changes(
+        &self,
+        account: &AccountRef,
+        cursor: OpaqueCursor,
+    ) -> provider_core::Result<ChangePage> {
+        self.check(account)?;
+        self.do_changes(cursor).await
+    }
+
+    async fn fetch_message(
+        &self,
+        message: &ProviderRef,
+        fields: FetchFields,
+    ) -> provider_core::Result<MessagePayload> {
+        self.do_fetch(message, fields).await
+    }
+
+    async fn search(
+        &self,
+        account: &AccountRef,
+        query: ProviderQuery,
+    ) -> provider_core::Result<SearchPage> {
+        self.check(account)?;
+        self.do_search(query).await
+    }
+
+    async fn apply(&self, command: &ProviderCommand) -> provider_core::Result<CommandOutcome> {
+        self.do_apply(command).await
+    }
+
+    async fn save_draft(
+        &self,
+        account: &AccountRef,
+        draft: &DraftMessage,
+        replaces: Option<&ProviderKey>,
+    ) -> provider_core::Result<ProviderKey> {
+        self.check(account)?;
+        self.do_save_draft(draft, replaces).await
+    }
+
+    async fn submit(
+        &self,
+        draft: &ProviderDraftRef,
+        key: OperationId,
+    ) -> provider_core::Result<SubmissionOutcome> {
+        self.do_submit(draft, key).await
+    }
+
+    async fn find_by_message_id(
+        &self,
+        account: &AccountRef,
+        folder: FolderId,
+        message_id: &str,
+    ) -> provider_core::Result<Vec<ProviderKey>> {
+        self.check(account)?;
+        self.do_find(folder, message_id).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn account_cursors_round_trip_and_refuse_anything_else() {
+        let c = cursor_text(0xdead_beef, 7);
+        assert_eq!(parse_cursor(&c), Some((0xdead_beef, 7)));
+        let p = page_text(1, 2, 3);
+        assert_eq!(parse_page(&p), Some((1, 2, 3)));
+        for bad in [
+            "imapacct1.zz.1",
+            "imapacct1.1",
+            "imap1.1.2.3",
+            "imapacct1.1.2.3",
+        ] {
+            assert_eq!(
+                parse_cursor(&OpaqueCursor::new(bad).unwrap()),
+                None,
+                "{bad}"
+            );
+        }
+        assert_eq!(parse_page(&c), None);
+        assert_eq!(parse_cursor(&p), None);
+    }
+
+    #[test]
+    fn two_instances_never_share_an_instance_id() {
+        assert_ne!(instance_id(1), instance_id(2));
+    }
+
+    #[test]
+    fn thread_headers_come_from_the_fetched_header_block() {
+        let h = thread_headers(
+            b"Message-ID: <a@x.test>\r\nIn-Reply-To: <b@x.test>\r\nReferences: <c@x.test>\r\n <b@x.test>\r\nSubject: =?UTF-8?Q?=C3=87ay?=\r\n\r\n",
+        );
+        assert_eq!(h.message_id.as_deref(), Some("a@x.test"));
+        assert_eq!(h.in_reply_to, vec!["b@x.test".to_owned()]);
+        assert_eq!(
+            h.references,
+            vec!["c@x.test".to_owned(), "b@x.test".to_owned()]
+        );
+        assert_eq!(h.subject.as_deref(), Some("Çay"));
+        assert!(thread_headers(b"").is_empty());
+    }
+
+    #[test]
+    fn a_draft_envelope_takes_from_and_every_recipient_including_bcc() {
+        let raw = b"From: Ana <ana@x.test>\r\nTo: b@x.test, C <c@x.test>\r\nCc: d@x.test\r\nBcc: e@x.test\r\nMessage-ID: <m@x.test>\r\n\r\nhi\r\n";
+        assert!(draft_envelope(raw).is_ok());
+        let no_rcpt = b"From: ana@x.test\r\nMessage-ID: <m@x.test>\r\n\r\nhi\r\n";
+        assert!(draft_envelope(no_rcpt).is_err());
+        let no_from = b"To: b@x.test\r\nMessage-ID: <m@x.test>\r\n\r\nhi\r\n";
+        assert_eq!(
+            draft_envelope(no_from).unwrap_err().kind(),
+            ProviderErrorKind::Permanent
+        );
+    }
+}

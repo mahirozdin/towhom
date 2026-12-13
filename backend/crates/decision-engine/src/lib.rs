@@ -31,11 +31,24 @@
 //! stable per-account canary, promotion, instant rollback), [`reprocess_lane`] (no forced reprocessing, never in
 //! the new-mail lane), aggregate-only [`RolloutMetrics`], and the [`CapacityRecord`] of throughput, peak RSS and
 //! cost per 1M measured by [`measure_capacity`].
+//!
+//! P10.01 adds user overrides ([`apply_overrides`], pipeline step H): VIP, never-important, Screener and corrections
+//! stored apart from model outputs, newest wins, applied last by the commit and at once by [`change_override`].
+//!
+//! P10.04 adds custom box scoring ([`BoxTask`], pipeline step F): a box's labels as custom model labels, the box
+//! score (any label at its `min_score`), and the versioned semantic score cache ([`commit_box_score`],
+//! [`cached_score`], [`rekey_box_scores`]) keyed by `box_id + box_version + model_version + message_revision`.
+//!
+//! P10.10 announces every moved priority row on the account's change feed ([`announce_priority`], kind
+//! [`PRIORITY_CHANGED`]) so the client's sync delivers the user's classification and Screener choices.
 
+mod announce;
 mod artifact;
+mod boxes;
 mod calibration;
 mod capacity;
 mod commit;
+mod overrides;
 mod preprocess;
 mod regression;
 mod rollout;
@@ -44,10 +57,15 @@ mod serving;
 mod state;
 mod tasks;
 
+pub use announce::{PRIORITY_CHANGED, PRIORITY_USER_KEY, announce_priority};
 pub use artifact::{
     ArtifactError, ArtifactLicense, ArtifactSource, ArtifactStatus, FileRole, MANIFEST_FILE,
     MANIFEST_SCHEMA, ModelArtifact, ModelManifest, PERMISSIVE_LICENSES, PinnedFile,
     TokenizerRecord,
+};
+pub use boxes::{
+    BoxCommit, BoxScore, BoxScoreError, BoxScoreTarget, BoxStale, BoxTask, ScoreKey, box_scores,
+    cached_score, commit_box_score, custom_labels, rekey_box_scores,
 };
 pub use calibration::{
     CALIBRATION_SCHEMA, CUSTOM_KEY, CalibratedResult, Calibration, CalibrationError,
@@ -61,6 +79,13 @@ pub use capacity::{
 };
 pub use commit::{
     ActiveModel, CommitOutcome, CommitTarget, Stale, check_current, commit_classification,
+};
+pub use overrides::{
+    Applied, CORRECTABLE_TASKS, MAX_PRIORITY_REASONS, OverrideChange, OverrideError,
+    OverrideFamily, OverrideKind, OverrideTarget, OverrideValue, PriorityView, Provenance,
+    ScreenerChoice, UserOverride, VIP_REASON, apply_overrides, category_labels, change_override,
+    correctable_task, corrections_from, overrides_for_message, parse_decision, priority_view,
+    user_corrections,
 };
 pub use preprocess::{
     PreprocessConfig, PreprocessError, PreprocessInput, TRUNCATION_MARKER, preprocess,

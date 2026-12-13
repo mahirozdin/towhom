@@ -11,11 +11,21 @@
 //!   organization or account, under a retired key, below the pruned floor or beyond the head is `CursorExpired`
 //!   (410): take a snapshot. The answer is the same in every case, so it never tells whether another tenant's
 //!   account exists.
+//! * **Classification** (P10.10): a snapshot message carries the caller's classification once the caller has a
+//!   priority row for it (decision, reason codes, provenance, score, model and message revision, and the caller's
+//!   current Screener choice for its From sender). The feed's content-free `priority.updated` change names only the
+//!   user whose row moved: another member's change is left out of the caller's page (the cursor still moves past it),
+//!   the caller's own change carries the caller's classification as it is when the page is served. Codes only (I-06);
+//!   one user's decisions never reach another member (I-09).
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use domain::id::{FolderId, MailboxAccountId, MessageId, ThreadId, Uuid};
+use std::collections::HashMap;
+
+use decision_engine::{PRIORITY_CHANGED, PRIORITY_USER_KEY};
+use domain::id::{FolderId, MailboxAccountId, MessageId, ThreadId, UserId, Uuid};
 use sqlx::Row;
+use sqlx::postgres::PgConnection;
 use storage::changes::{self, ChangeError};
 use tenancy::authz::Permission;
 
@@ -87,7 +97,7 @@ impl Flags {
 }
 
 /// Metadata of one live message (no content, I-06).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct MessageMeta {
     /// The message.
     pub message: MessageId,
@@ -103,10 +113,42 @@ pub struct MessageMeta {
     pub revision: i64,
     /// Folders holding the message.
     pub folders: Vec<FolderId>,
+    /// The caller's classification, once the caller has a priority row for the message.
+    pub classification: Option<Classification>,
+}
+
+/// The caller's Screener choice for a message's From sender.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScreenerState {
+    /// Allowed in.
+    Allow,
+    /// Screened out.
+    Deny,
+    /// No choice (none made, or cleared).
+    None,
+}
+
+/// The caller's classification of one message after overrides (P10.10): codes only.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Classification {
+    /// `important`, `not_important`, `needs_review` or `pending`.
+    pub decision: String,
+    /// Reason codes shown.
+    pub reasons: Vec<String>,
+    /// `model` or `user_override`.
+    pub provenance: String,
+    /// Calibrated `important` probability; `None` while pending or uncalibrated.
+    pub score: Option<f32>,
+    /// Model of the shared classification; `None` while no model decided the message.
+    pub model_version: Option<String>,
+    /// Message revision the decision belongs to.
+    pub message_revision: i64,
+    /// The caller's current Screener choice for the From sender.
+    pub screener: ScreenerState,
 }
 
 /// One snapshot page.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Snapshot {
     /// The account.
     pub account: AccountSummary,
@@ -145,7 +187,7 @@ pub struct ChangeField {
 }
 
 /// One change as the client receives it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Change {
     /// Position in the account's feed.
     pub seq: i64,
@@ -159,10 +201,12 @@ pub struct Change {
     pub entity_revision: i64,
     /// Payload fields.
     pub fields: Vec<ChangeField>,
+    /// `priority.updated`: the caller's classification of the message now.
+    pub classification: Option<Classification>,
 }
 
 /// One change page.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ChangePage {
     /// Changes in ascending `seq`.
     pub changes: Vec<Change>,
@@ -208,13 +252,8 @@ impl PageToken {
         else {
             return Err(bad());
         };
-        // `received_at` is our own RFC 3339 text: digits, '-', ':', 'T', '.', 'Z' only.
-        if received_at.is_empty()
-            || received_at.len() > 40
-            || !received_at
-                .bytes()
-                .all(|b| b.is_ascii_digit() || matches!(b, b'-' | b':' | b'T' | b'.' | b'Z'))
-        {
+        // `received_at` is our own UTC text and is bound as `timestamptz`: a value Postgres refuses would be a 500.
+        if !is_utc_timestamp(received_at) {
             return Err(bad());
         }
         Ok(PageToken {
@@ -223,6 +262,70 @@ impl PageToken {
             message: message.parse().map_err(|_| bad())?,
         })
     }
+}
+
+/// `YYYY-MM-DDTHH:MM:SS[.f{1,6}]Z` naming a real instant (calendar day checked, no leap second): the form the
+/// snapshot emits, and nothing Postgres would refuse as `timestamptz` (P5.17). The year is 0001–9999 in four digits
+/// or, as `to_char(…, 'YYYY')` prints a later year, 10000 up to Postgres' largest year 294276 in five or six digits
+/// without a leading zero (P5.18).
+fn is_utc_timestamp(s: &str) -> bool {
+    /// Postgres' largest `timestamptz` year (its last instant is `294276-12-31T23:59:59.999999Z`).
+    const MAX_YEAR: u32 = 294_276;
+    let digits = |d: &[u8]| -> Option<u32> {
+        d.iter()
+            .all(u8::is_ascii_digit)
+            .then(|| d.iter().fold(0, |n, c| n * 10 + u32::from(c - b'0')))
+    };
+    let full = s.as_bytes();
+    // The year is everything before the first `-`.
+    let Some(y) = full.iter().position(|&c| c == b'-') else {
+        return false;
+    };
+    if !(4..=6).contains(&y) || (y > 4 && full[0] == b'0') {
+        return false;
+    }
+    let year = digits(&full[..y]);
+    // From here the layout is the four-digit one shifted by the extra year digits.
+    let b = &full[y - 4..];
+    let num = |r: std::ops::Range<usize>| b.get(r).and_then(digits);
+    let shape = b.len() >= 20
+        && b[4] == b'-'
+        && b[7] == b'-'
+        && b[10] == b'T'
+        && b[13] == b':'
+        && b[16] == b':';
+    let tail = match b.get(19..) {
+        Some(b"Z") => true,
+        Some([b'.', frac @ .., b'Z']) => {
+            (1..=6).contains(&frac.len()) && frac.iter().all(u8::is_ascii_digit)
+        }
+        _ => false,
+    };
+    let (Some(year), Some(month), Some(day), Some(hour), Some(minute), Some(second)) = (
+        year,
+        num(5..7),
+        num(8..10),
+        num(11..13),
+        num(14..16),
+        num(17..19),
+    ) else {
+        return false;
+    };
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return false,
+    };
+    shape
+        && tail
+        && (1..=MAX_YEAR).contains(&year)
+        && (1..=days).contains(&day)
+        && hour < 24
+        && minute < 60
+        && second < 60
 }
 
 fn parse_id<T: std::str::FromStr>(s: &str) -> Result<T, ServiceError> {
@@ -278,6 +381,66 @@ fn fields(payload_json: &str) -> Result<Vec<ChangeField>, ServiceError> {
         });
     }
     Ok(out)
+}
+
+/// The caller's classifications of `messages` (P10.10), read in the caller's tenant transaction: the caller's own
+/// priority rows only, with the shared row's model and the newest Screener override of the message's first From sender.
+pub(crate) async fn classifications_of(
+    conn: &mut PgConnection,
+    user: UserId,
+    messages: &[MessageId],
+) -> Result<HashMap<MessageId, Classification>, ServiceError> {
+    if messages.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let ids: Vec<String> = messages.iter().map(ToString::to_string).collect();
+    let rows = sqlx::query(
+        "SELECT p.message_id::text, p.decision, p.reason_codes, p.provenance, p.score,
+                COALESCE(p.message_revision, m.revision), c.model_version,
+                (SELECT o.kind FROM user_overrides o
+                   JOIN participants pa ON pa.keyed_lookup_hash = o.sender_hash
+                                       AND pa.lookup_key_version = o.sender_key_version
+                  WHERE o.user_id = p.user_id AND o.kind IN ('screener_allow', 'screener_deny')
+                    AND pa.message_id = p.message_id AND pa.role = 'from'
+                    AND pa.position = (SELECT min(q.position) FROM participants q
+                                        WHERE q.message_id = p.message_id AND q.role = 'from')
+                  ORDER BY o.updated_at DESC, o.id DESC LIMIT 1)
+           FROM priorities p
+           JOIN messages m ON m.id = p.message_id AND m.deleted_at IS NULL
+           LEFT JOIN classifications c ON c.message_id = p.message_id
+          WHERE p.user_id = $1::uuid AND p.message_id = ANY($2::uuid[])",
+    )
+    .bind(user.to_string())
+    .bind(&ids)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut out = HashMap::with_capacity(rows.len());
+    for r in rows {
+        let screener = match r.get::<Option<String>, _>(7).as_deref() {
+            Some("screener_allow") => ScreenerState::Allow,
+            Some("screener_deny") => ScreenerState::Deny,
+            _ => ScreenerState::None,
+        };
+        out.insert(
+            parse_id(r.get::<&str, _>(0))?,
+            Classification {
+                decision: r.get(1),
+                reasons: r.get(2),
+                provenance: r.get(3),
+                score: r.get(4),
+                message_revision: r.get(5),
+                model_version: r.get(6),
+                screener,
+            },
+        );
+    }
+    Ok(out)
+}
+
+/// The user a stored `priority.updated` payload names, if any.
+fn priority_user(payload_json: &str) -> Option<UserId> {
+    let value: serde_json::Value = serde_json::from_str(payload_json).ok()?;
+    value.get(PRIORITY_USER_KEY)?.as_str()?.parse().ok()
 }
 
 impl Service {
@@ -381,7 +544,13 @@ impl Service {
                     .iter()
                     .map(|f| parse_id(f))
                     .collect::<Result<_, _>>()?,
+                classification: None,
             });
+        }
+        let ids: Vec<MessageId> = messages.iter().map(|m| m.message).collect();
+        let mut found = classifications_of(&mut auth.tx, auth.context.user, &ids).await?;
+        for m in &mut messages {
+            m.classification = found.remove(&m.message);
         }
         let next_page_token = match (more, messages.last()) {
             (true, Some(last)) => Some(
@@ -423,20 +592,38 @@ impl Service {
         let page = changes::changes_after(&mut auth.tx, account, after, limit)
             .await
             .map_err(change_error)?;
-        let changes = page
-            .changes
-            .into_iter()
-            .map(|c| {
-                Ok(Change {
-                    seq: c.seq,
-                    event_id: c.event_id,
-                    kind: c.kind,
-                    entity_id: c.entity_id,
-                    entity_revision: c.entity_revision,
-                    fields: fields(&c.payload_json)?,
-                })
-            })
-            .collect::<Result<Vec<_>, ServiceError>>()?;
+        // P10.10: another member's priority change is left out; the caller's own carries their classification now.
+        let user = auth.context.user;
+        let mut changes = Vec::with_capacity(page.changes.len());
+        let mut wanted = Vec::new();
+        for c in page.changes {
+            let priority = c.kind == PRIORITY_CHANGED;
+            if priority {
+                if priority_user(&c.payload_json) != Some(user) {
+                    continue;
+                }
+                wanted.push(MessageId::from_uuid(c.entity_id));
+            }
+            changes.push(Change {
+                seq: c.seq,
+                event_id: c.event_id,
+                kind: c.kind,
+                entity_id: c.entity_id,
+                entity_revision: c.entity_revision,
+                fields: if priority {
+                    Vec::new()
+                } else {
+                    fields(&c.payload_json)?
+                },
+                classification: None,
+            });
+        }
+        let found = classifications_of(&mut auth.tx, user, &wanted).await?;
+        for c in &mut changes {
+            if c.kind == PRIORITY_CHANGED {
+                c.classification = found.get(&MessageId::from_uuid(c.entity_id)).cloned();
+            }
+        }
         Ok(ChangePage {
             changes,
             next_cursor: self.keyring().issue(organization, account, page.next_seq),
@@ -471,6 +658,64 @@ mod tests {
             &URL_SAFE_NO_PAD.encode("s1|c|2026|01900000-0000-7000-8000-0000000a0006|x"),
         ] {
             assert!(PageToken::decode(bad).is_err(), "{bad}");
+        }
+    }
+
+    /// P5.17: `received_at` must be a real UTC timestamp, else Postgres fails the `timestamptz` bind (500).
+    #[test]
+    fn page_token_received_at_is_a_real_timestamp() {
+        let token = |at: &str| {
+            URL_SAFE_NO_PAD.encode(format!("s1|c|{at}|01900000-0000-7000-8000-0000000a0006"))
+        };
+        for good in [
+            "2026-12-09T08:00:00.000000Z",
+            "2026-12-09T08:00:00Z",
+            "2024-02-29T23:59:59.999999Z",
+            "0001-01-01T00:00:00.0Z",
+            // P5.18: Postgres `to_char(…, 'YYYY')` prints a year past 9999 with more digits; up to its largest instant.
+            "10000-01-01T00:00:00.000000Z",
+            "99999-12-31T23:59:59.999999Z",
+            "294276-12-31T23:59:59.999999Z",
+            "200000-02-29T00:00:00Z",
+        ] {
+            let t = PageToken::decode(&token(good)).unwrap_or_else(|_| panic!("{good}"));
+            assert_eq!(t.received_at, good);
+        }
+        for bad in [
+            "2026-99-99T00:00:00Z",
+            "2026-00-10T00:00:00Z",
+            "2026-12-00T00:00:00Z",
+            "2026-12-32T00:00:00Z",
+            "2026-04-31T00:00:00Z",
+            "2025-02-29T00:00:00Z",
+            "1900-02-29T00:00:00Z",
+            "0000-01-01T00:00:00Z",
+            "2026-12-09T24:00:00Z",
+            "2026-12-09T08:60:00Z",
+            "2026-12-09T08:00:60Z",
+            "2026-12-09T08:00:00",
+            "2026-12-09 08:00:00Z",
+            "2026-12-09T08:00:00.Z",
+            "2026-12-09T08:00:00.0000000Z",
+            "2026-12-09T08:00:00.000000ZZ",
+            "2026-12-9T08:00:00Z",
+            "294277-01-01T00:00:00Z",
+            "999999-12-31T23:59:59Z",
+            "1000000-01-01T00:00:00Z",
+            "010000-01-01T00:00:00Z",
+            "02026-12-09T08:00:00Z",
+            "10001-02-29T00:00:00Z",
+            "10000-1-01T00:00:00Z",
+            "-2026-12-09T08:00:00Z",
+            "+10000-01-01T00:00:00Z",
+            "2026-12-09T8:00:00Z",
+            "2026-12-09T08:00Z",
+            "2026-12-09",
+            "--::TZ",
+            "2026",
+            "",
+        ] {
+            assert!(PageToken::decode(&token(bad)).is_err(), "{bad}");
         }
     }
 

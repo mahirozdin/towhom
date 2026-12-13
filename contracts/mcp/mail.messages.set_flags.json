@@ -1,0 +1,53 @@
+{
+  "$comment": "SPDX-License-Identifier: AGPL-3.0-only. ToWhom MCP tool contract (docs/api/mcp.md); file stem = tool name.",
+  "name": "mail.messages.set_flags",
+  "title": "Set read or flagged",
+  "operation": "createAction",
+  "scope": "mail:modify",
+  "write": true,
+  "untrusted_output": false,
+  "description": "Sets `\\Seen` (`flag: read`) or `\\Flagged` (`flag: flagged`) to `value` on messages of a granted mailbox. Side effects: a provider flag change, applied asynchronously (`accepted` until reconciled); non-destructive. Limits: 1-100 distinct messages. Failures: `not_found`, `scope_required` without a modify grant on the account, `conflict` for a reused key, `bad_request`, `rate_limited`. Approval: not needed.",
+  "inputSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "idempotency_key",
+      "account_id",
+      "message_ids",
+      "flag",
+      "value"
+    ],
+    "properties": {
+      "idempotency_key": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 255,
+        "description": "Idempotency key: the same key with the same arguments answers the same result; with other arguments it is a conflict."
+      },
+      "account_id": {
+        "type": "string",
+        "format": "uuid"
+      },
+      "message_ids": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 100,
+        "uniqueItems": true,
+        "items": {
+          "type": "string",
+          "format": "uuid"
+        }
+      },
+      "flag": {
+        "type": "string",
+        "enum": [
+          "read",
+          "flagged"
+        ]
+      },
+      "value": {
+        "type": "boolean"
+      }
+    }
+  }
+}

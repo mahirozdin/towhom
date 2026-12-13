@@ -1,0 +1,74 @@
+{
+  "$comment": "SPDX-License-Identifier: AGPL-3.0-only. ToWhom MCP tool contract (docs/api/mcp.md); file stem = tool name.",
+  "name": "mail.drafts.update",
+  "title": "Update a draft",
+  "operation": "updateDraft",
+  "scope": "mail:draft",
+  "write": true,
+  "untrusted_output": false,
+  "description": "Replaces the content of a draft edited from `base_revision`; answers the new revision. Side effects: the provider draft is replaced; nothing is sent; a pending approval of an older revision stops matching. Limits: as `mail.drafts.create`. Failures: `conflict` when the draft changed since `base_revision` or has a send in progress, `not_found`, `bad_request`, `rate_limited`. Approval: not needed.",
+  "inputSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "idempotency_key",
+      "draft_id",
+      "base_revision",
+      "content"
+    ],
+    "properties": {
+      "idempotency_key": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 255,
+        "description": "Idempotency key: the same key with the same arguments answers the same result; with other arguments it is a conflict."
+      },
+      "draft_id": {
+        "type": "string",
+        "format": "uuid"
+      },
+      "base_revision": {
+        "type": "integer",
+        "minimum": 1
+      },
+      "content": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "to",
+          "cc",
+          "subject",
+          "body_text"
+        ],
+        "properties": {
+          "to": {
+            "type": "array",
+            "maxItems": 100,
+            "items": {
+              "type": "string",
+              "minLength": 3,
+              "maxLength": 320
+            }
+          },
+          "cc": {
+            "type": "array",
+            "maxItems": 100,
+            "items": {
+              "type": "string",
+              "minLength": 3,
+              "maxLength": 320
+            }
+          },
+          "subject": {
+            "type": "string",
+            "maxLength": 998
+          },
+          "body_text": {
+            "type": "string",
+            "description": "Plain-text body."
+          }
+        }
+      }
+    }
+  }
+}

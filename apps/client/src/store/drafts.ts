@@ -2,7 +2,7 @@
 // Local drafts and the offline pending send (P6.07, blueprint §8.4/§8.5, docs/architecture/sync.md). A plain-text
 // draft lives sealed in `local_drafts`; pressing Send (a human action, I-08) marks it `pending_send` with one stable
 // send key (the idempotency key of the later send request), whether or not the device is online. Nothing here talks
-// to the network: the dispatch to `/v1/drafts` + send is P8.09 (send state machine, operation_dedupe).
+// to the network: the dispatch to `/v1/drafts` + send is `sync/drafts.ts` (P8.16; send state machine P8.09).
 
 export type DraftStatus = 'draft' | 'pending_send';
 
@@ -23,6 +23,38 @@ export interface LocalDraft extends DraftInput {
   sendKey: string | null;
   queuedAt: string | null;
   updatedAt: string;
+  /** When a dispatcher claimed this queued send (`claimSend`); a live claim refuses a cancel. */
+  claimedAt?: string | null;
+  /**
+   * The backend draft revision this send key was first submitted with (`pinSendRevision`, set before the send
+   * request): a retry replays exactly that request, so a lost response never turns into a different payload.
+   */
+  sendRevision?: number | null;
+  /**
+   * Undo Send (P12.02, docs/product/ux.md "Mail actions and undo"): the send is held on the device until this moment;
+   * no dispatcher claims it before, so the user's cancel always succeeds within the hold. Absent = no hold.
+   */
+  sendAfter?: string | null;
+}
+
+/** Longest Undo Send hold the store accepts (the configurable window is 5–30 s). */
+export const MAX_SEND_HOLD_MS = 30_000;
+
+/** Whether the Undo Send hold of `d` is still running at `now`. */
+export function holdRunning(d: Pick<LocalDraft, 'sendAfter'>, now: string): boolean {
+  if (!d.sendAfter) return false;
+  const left = Date.parse(d.sendAfter) - Date.parse(now);
+  return Number.isFinite(left) && left > 0;
+}
+
+/** How long a dispatcher's claim on a queued send lasts; a dispatcher that died is superseded after it. */
+export const SEND_CLAIM_MS = 10 * 60 * 1000;
+
+/** Whether `d` is held by a live dispatcher claim at `now`. */
+export function claimLive(d: LocalDraft, now: string): boolean {
+  if (!d.claimedAt) return false;
+  const age = Date.parse(now) - Date.parse(d.claimedAt);
+  return Number.isFinite(age) && age < SEND_CLAIM_MS;
 }
 
 export type DraftProblem = 'no_recipient' | 'bad_address' | 'too_many_recipients' | 'too_large' | 'not_editable' | 'unknown_draft';

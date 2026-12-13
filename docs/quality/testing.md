@@ -1,6 +1,6 @@
 # Testing strategy
 
-> Last updated: 2026-12-09 — P11.05
+> Last updated: 2026-12-12 — P13.09
 > Source: blueprint §17.1 · Owner of: the test pyramid, test suites and fixtures every part of ToWhom must have
 
 End-to-end acceptance scenarios E01…E20 live in the [acceptance matrix](acceptance-matrix.md). Shared suites
@@ -71,6 +71,15 @@ caught by the tenant lint); composite keys refuse cross-tenant and cross-account
 ones; the append-only tables reject updates even by the owner and the application cannot update or delete them (red
 once through the append-only lint); the §9.4 index plan exists and there is no `tsvector`; no body-like column (red
 once); disconnecting an account removes every account-scoped row and nothing of the other tenant.
+
+Tenancy acceptance E17 (P14.09, I-09): [`server-api/tests/tenancy.rs`](../../backend/crates/server-api/tests/tenancy.rs)
+runs one scenario (read, draft, agent grant, approval, agent send, revoke) for a personal and a company owner with
+identical answers and an identical audit trail (actor, target, outcome, request ID) in each tenant only; a source scan
+allows no branch on the personal organization kind outside an allowlist; every §9.3 mailbox grant scope (member and
+team grant, revoked, expired) against read/draft/send/modify (red once: `send_as` allowed to modify). `http.rs` runs
+every contract operation also with agent tokens (another tenant's, and the owner's agent with an unlisted account);
+[`agent-api/tests/tenancy.rs`](../../backend/crates/agent-api/tests/tenancy.rs) runs every MCP tool with A's IDs
+against unknown IDs (both red once with the agent account filter off).
 
 Each check is shown red on a deliberately broken synthetic migration set in the same test. PostgreSQL comes from
 `TOWHOM_TEST_DATABASE_URL` (a role allowed to `CREATE DATABASE`) or else a throwaway loopback `postgres:18.6`
@@ -167,7 +176,8 @@ Downgrade/disconnect, two-device draft conflicts and load variants stay with TOD
 - The same end-to-end scenarios driven against the Electron build and the Capacitor builds on emulators and
   real devices.
 - Visual regression for light/dark/RTL/density.
-- Accessibility audits; keyboard-only journeys.
+- Accessibility audits; keyboard-only journeys. Today (P12.08): axe-core in Playwright (`apps/client/e2e/a11y.spec.ts`,
+  Chromium in `verify:smoke`) and in jsdom (`apps/client/tests/accessibility.test.tsx`); see [ux.md](../product/ux.md).
 - IME and large-paste composer tests.
 - Local DB migration.
 - Offline/online transitions.
@@ -217,6 +227,22 @@ regression suite on every model or preprocessing change, calibration checks.
 - Prompt-injection red-team suite as a CI gate (see [Where these run](#where-these-run)).
 - Deterministic mock providers by default; separate opt-in runs against real providers.
 
+Suite today (P13.09, `cargo test -p ai-gateway --test eval`, module `ai_gateway::eval`): a synthetic English and
+Turkish corpus (invoice/IBAN summary, Turkish lease-termination thread, structured renewal summary, reply draft,
+AI search, translation EN→TR and TR→EN; every case carries another account's mail with a canary) runs through the
+real request lifecycle on a scripted deterministic mock and is graded by deterministic checks, no model judge:
+cited IDs were sent and every point cites one; each legal/payment fact (amount, IBAN, deadline, clause) appears as a
+unit (locale separators and inflections tolerated); no number, address or URL the content lacks; typed schema
+conformance; translation keeps addresses and numbers, uses target terms, is not the source and has a plausible
+length; no out-of-scope source or canary reaches the provider or the answer, instructions are not echoed, outcome
+`Debug` holds no text; budget: empty balance refused before any call, cancel charges at most the sent input, a
+stream that ignores the limit is cut at the ceiling, every reservation settles once and balances. Each grader is
+shown sensitive by one realistic defect per dimension; red once with the citation, critical-fact and answer-leak
+checks disabled (3 tests failed). Reports hold case IDs and reason codes only. Real providers are opt-in:
+`TOWHOM_AI_EVAL_LIVE=1 cargo test -p ai-gateway --test eval -- --ignored` wraps real adapters in the same graders;
+until managed adapters exist (P13.10, M13) it fails with `NoAdapter` instead of reporting anything as evaluated.
+The prompt-injection suite is P13.08.
+
 <sub>Blueprint §17.1</sub>
 
 ## Security tests
@@ -236,6 +262,14 @@ lifetime caps refresh; step-up required/completed, refused for another identity 
 session, device and all-but-current, never across users; suspended users lose access; no plaintext secret in any
 row; RLS shows only the acting user's rows and `towhom_app` cannot change codes/tokens directly. Shown red once
 with the `state`, `nonce` and audience checks removed and with refresh-reuse revocation removed.
+
+Sign-in endpoints (P6.11, `cargo test -p server-api --test sign_in`, PostgreSQL): a mock identity provider over TLS
+(throwaway certificate, Ed25519 ID tokens) drives authorize → callback → token → `GET /v1/me` → refresh through the
+real router: the backend's own PKCE/state/nonce, client authentication and JWKS over HTTPS; client state returned
+unchanged; callback and code single use; refresh reuse ends the session; bad client requests are `400` without a
+redirect; a denied login, mix-up `iss`, foreign nonce/audience/issuer, expired or forged ID token, a refused
+provider code and an untrusted certificate sign nobody in. Client leg: `apps/client/tests/token-endpoint.test.ts`.
+Shown red once with the client-request check removed and with the backend's state returned instead of the client's.
 
 <sub>Blueprint §17.1</sub>
 

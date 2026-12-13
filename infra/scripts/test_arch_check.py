@@ -128,6 +128,10 @@ VIOLATIONS = [
      'pub const Q: &str = "SELECT ciphertext FROM provider_secrets";\n', 'outside backend/crates/storage/src/vault.rs'),
     ('ARCH-VAULT', 'backend/crates/connection-manager/src/lib.rs',
      'const U: &str = "UPDATE provider_secrets SET key_version = 2";\n', 'single reader and writer'),
+    ('ARCH-VAULT', 'backend/crates/service/src/lib.rs',  # P13.04: BYOK keys have their own single writer
+     'const B: &str = "SELECT ciphertext FROM byok_secrets";\n', 'outside backend/crates/storage/src/vault/byok.rs'),
+    ('ARCH-VAULT', 'backend/crates/storage/src/vault.rs',
+     'const B: &str = "DELETE FROM byok_secrets";\n', 'SQL on byok_secrets'),
     ('ARCH-FEATURE', 'apps/client/src/features/inbox/InboxView.tsx',
      "export const load = () => fetch('/api/v1/messages');\n", 'fetch()'),
     ('ARCH-FEATURE', 'apps/client/src/features/inbox/InboxView.tsx',

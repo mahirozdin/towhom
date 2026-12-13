@@ -2,6 +2,7 @@
 //! One IMAP connection: guarded connect, TLS (implicit or STARTTLS, never plaintext), CAPABILITY, login,
 //! special-use `LIST`, `EXAMINE` (UIDVALIDITY) and UID-keyed identity reads.
 
+use std::collections::HashSet;
 use std::fmt;
 use std::num::NonZeroU32;
 
@@ -703,7 +704,10 @@ impl ImapSession {
         if done.status != Status::Ok {
             return Err(refusal(done.status, &done.code, ImapError::CommandRefused));
         }
+        // A hash set keeps de-duplication linear: up to `Limits::max_untagged` lines from a hostile or huge
+        // server must not cost a scan of every earlier mailbox each (P7.10).
         let mut out: Vec<Mailbox> = Vec::new();
+        let mut seen: HashSet<MailboxName> = HashSet::new();
         for u in done.untagged {
             if let Untagged::List {
                 attributes,
@@ -712,7 +716,7 @@ impl ImapSession {
             } = u
             {
                 let mailbox = Mailbox::from_list(attributes, delimiter, name);
-                if !out.iter().any(|m| m.name() == mailbox.name()) {
+                if seen.insert(mailbox.name().clone()) {
                     out.push(mailbox);
                 }
             }

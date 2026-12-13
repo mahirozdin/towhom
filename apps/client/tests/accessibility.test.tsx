@@ -1,0 +1,216 @@
+// @vitest-environment jsdom
+// SPDX-License-Identifier: AGPL-3.0-only
+// P12.08 acceptance (component layer) — accessibility and Turkish (docs/product/ux.md: screen readers, focus order,
+// RTL; I-14 English + Turkish). The browser layer (axe on every mail screen, Tab order, OS contrast/motion/
+// transparency, text scale) is e2e/a11y.spec.ts. Expected:
+//   * <html lang> is the UI language and dir follows its script: tr/en → ltr; Arabic, Hebrew, Persian, Urdu and any
+//     Arabic/Hebrew-script tag → rtl; a Latin-script tag of an RTL language → ltr; empty/unknown → ltr;
+//   * the Turkish catalogue is complete: a Turkish text equal to the English one is allowed only for brand and
+//     product names, pure {placeholder} formats and words that are the same in Turkish (reviewed list below);
+//   * axe-core (WCAG A/AA, structure rules; colour contrast is the browser layer's job) finds no serious or critical
+//     violation on the sign-in screen in every state, the onboarding provider step, the workspace with the command
+//     palette open and the composer, in English and Turkish.
+import axe from 'axe-core';
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { Composer } from '../src/features/mail/Composer';
+import { MailWorkspace } from '../src/features/mail/MailWorkspace';
+import { Onboarding } from '../src/features/onboarding/Onboarding';
+import type { OnboardingApi } from '../src/features/onboarding/mailboxConnect';
+import { SignInView, type SignInState } from '../src/features/signin/SignInScreen';
+import { type Locale, catalogues } from '../src/i18n';
+import { I18nProvider } from '../src/i18n/I18nProvider';
+import { applyDocumentLanguage, textDirection } from '../src/i18n/document';
+import type { ServerIdentity } from '../src/session/handshake';
+import { type MailboxAccount, pendingImportance } from '../src/store/importance';
+import { MemoryKeyStore } from '../src/store/keyStore';
+import { LocalStore, type StoredMessage } from '../src/store/localStore';
+import type { BodySource, MailStoreCaller } from '../src/store/mailbox';
+import type { MailboxFolder } from '../src/store/mailboxes';
+import { account, memDb, wrapDb } from './store-support';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+describe('document language and direction', () => {
+  it('maps language tags to their writing direction', () => {
+    const cases: [string, 'ltr' | 'rtl'][] = [
+      ['tr', 'ltr'], ['en', 'ltr'], ['tr-TR', 'ltr'], ['en-GB', 'ltr'], ['de', 'ltr'], ['ja', 'ltr'],
+      ['ar', 'rtl'], ['ar-EG', 'rtl'], ['he', 'rtl'], ['he-IL', 'rtl'], ['iw', 'rtl'], ['fa-IR', 'rtl'], ['ur', 'rtl'],
+      ['ckb', 'rtl'], ['AR_sa', 'rtl'], ['az-Arab', 'rtl'], ['pa-Arab-PK', 'rtl'], ['ku-Latn', 'ltr'], ['ar-Latn', 'ltr'],
+      ['', 'ltr'], ['  ', 'ltr'], ['x-unknown', 'ltr'],
+    ];
+    for (const [tag, dir] of cases) expect([tag, textDirection(tag)]).toEqual([tag, dir]);
+  });
+
+  it('writes lang and dir on the root element', () => {
+    const root = document.createElement('html');
+    applyDocumentLanguage(root, 'tr');
+    expect([root.getAttribute('lang'), root.getAttribute('dir')]).toEqual(['tr', 'ltr']);
+    applyDocumentLanguage(root, 'ar');
+    expect([root.getAttribute('lang'), root.getAttribute('dir')]).toEqual(['ar', 'rtl']);
+    applyDocumentLanguage(root, 'en');
+    expect([root.getAttribute('lang'), root.getAttribute('dir')]).toEqual(['en', 'ltr']);
+  });
+});
+
+// Reviewed: brand/product names, pure placeholder formats, and words Turkish shares with English.
+const SAME_IN_TURKISH = new Set([
+  'app.name', 'plan.name.pro', 'plan.name.ai',
+  'onboarding.preset.gmail', 'onboarding.preset.google_workspace', 'onboarding.preset.outlook_com',
+  'onboarding.preset.icloud', 'onboarding.preset.yahoo', 'onboarding.preset.fastmail', 'onboarding.preset.thundermail',
+  'mail.unified.account', 'commands.shortcuts.saved', 'mail.attachments.kindSize', 'mail.attachments.where',
+  'mail.attachments.whereMailbox',
+  'mail.attachments.kind.pdf', 'mail.attachments.kind.video', 'mail.attachments.kind.executable', 'ai.model',
+  'security.platform.windows', 'security.platform.macos', 'security.platform.linux', 'security.platform.android',
+  'developer.audience.mcp', 'developer.audience.rest', 'developer.none',
+]);
+
+describe('Turkish catalogue is complete', () => {
+  it('has no English text left in Turkish outside the reviewed list', () => {
+    const untranslated = Object.entries(catalogues.en)
+      .filter(([k, v]) => catalogues.tr[k] === v && !SAME_IN_TURKISH.has(k))
+      .map(([k]) => k);
+    expect(untranslated).toEqual([]);
+  });
+
+  it('keeps the reviewed list honest: every entry still exists and is still the same text', () => {
+    for (const k of SAME_IN_TURKISH) expect([k, catalogues.tr[k]]).toEqual([k, catalogues.en[k]]);
+  });
+});
+
+let root: ReturnType<typeof createRoot> | null = null;
+let host: HTMLElement | null = null;
+afterEach(() => {
+  act(() => root?.unmount());
+  host?.remove();
+  root = null;
+  host = null;
+});
+
+const settle = () => act(async () => {
+  for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 5));
+});
+
+async function mount(node: React.ReactNode, locale: Locale): Promise<HTMLElement> {
+  document.documentElement.lang = locale;
+  host = document.createElement('main');
+  document.body.append(host);
+  root = createRoot(host);
+  await act(async () => root?.render(<I18nProvider locale={locale}>{node}</I18nProvider>));
+  await settle();
+  return host;
+}
+
+async function serious(el: HTMLElement): Promise<string[]> {
+  const r = await axe.run(el, {
+    runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'] },
+    rules: { 'color-contrast': { enabled: false } },
+  });
+  return r.violations
+    .filter((v) => v.impact === 'serious' || v.impact === 'critical')
+    .map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`);
+}
+
+const server: ServerIdentity = {
+  address: { kind: 'custom', address: 'https://mail.example.org' },
+  endpoint: { httpBase: 'https://mail.example.org/v1', wsBase: 'wss://mail.example.org/v1' } as ServerIdentity['endpoint'],
+  instanceId: 'https://mail.example.org/v1', name: 'Örnek Posta', official: false, apiVersion: '1',
+  features: [], webPush: false, mobilePush: 'none' as ServerIdentity['mobilePush'],
+};
+
+describe('axe on the component screens', { timeout: 30_000 }, () => {
+  it('the audit is live: a planted unnamed button and an unlabelled field are flagged', async () => {
+    const el = await mount(<form><button type="button" /><input type="text" /></form>, 'en');
+    expect((await serious(el)).map((v) => v.split(':')[0]).sort()).toEqual(['button-name', 'label']);
+  });
+
+  const states: SignInState[] = [
+    { step: 'idle' }, { step: 'checking' }, { step: 'verified', server }, { step: 'error', message: 'signin.error.unreachable' },
+  ];
+  for (const locale of ['en', 'tr'] as const) {
+    for (const state of states) {
+      it(`sign-in (${state.step}, ${locale})`, async () => {
+        const el = await mount(
+          <SignInView state={state} address="mail.example.org" onAddressChange={() => {}} onConnect={() => {}} onContinue={() => {}} />, locale);
+        expect(await serious(el)).toEqual([]);
+      });
+    }
+
+    it(`onboarding provider step (${locale})`, async () => {
+      const pending = () => new Promise<never>(() => {});
+      const api = Object.fromEntries(
+        ['connectAccount', 'authorizeAccountOAuth', 'getAccountSnapshot', 'getBackfill', 'setBackfillPlan', 'getAiConsent', 'setAiConsent', 'getEntitlements']
+          .map((k) => [k, vi.fn(pending)]),
+      ) as unknown as OnboardingApi;
+      const el = await mount(
+        <Onboarding api={api} openExternal={vi.fn(async () => true)} redirectUri="https://app.example/auth/callback" defaultScope={30}
+          notificationsAvailable enableNotifications={vi.fn(async () => true)} onFinish={vi.fn()} />, locale);
+      expect(el.querySelectorAll('button').length).toBeGreaterThan(1);
+      expect(await serious(el)).toEqual([]);
+    });
+
+    it(`workspace with the command palette open (${locale})`, async () => {
+      const el = await mount(
+        <MailWorkspace store={workspaceStore()} bodySource={body} width={1280} actions={{}} search={{}} commands={{ device: 'web' }} />, locale);
+      const open = el.querySelector<HTMLElement>('[data-action="palette"]');
+      expect(open).not.toBeNull();
+      await act(async () => open?.click());
+      await settle();
+      expect(el.querySelector('[role="dialog"].command-palette')).not.toBeNull();
+      expect(await serious(el)).toEqual([]);
+    });
+
+    it(`composer (${locale})`, async () => {
+      const store = await LocalStore.open({ db: await jsdomDb(), profile: { instanceId: 'https://mail.example.org', organizationId: 'org-1' }, keyStore: new MemoryKeyStore() });
+      await store.upsertAccount(account('acc-1'));
+      const caller = { call: (m: string, ...a: unknown[]) => (store as unknown as Record<string, (...x: unknown[]) => Promise<unknown>>)[m]?.(...a) } as unknown as MailStoreCaller;
+      const el = await mount(<Composer store={caller} accountId="acc-1" own={['ayse@example.org']} newId={() => '00000000-0000-4000-8000-0000000000d1'} />, locale);
+      expect(el.querySelector('form, [role="form"], textarea, [contenteditable]')).not.toBeNull();
+      expect(await serious(el)).toEqual([]);
+    });
+  }
+});
+
+const msg = (n: number, subject: string): StoredMessage => ({
+  messageId: `m${n}`, accountId: 'acc-a', threadId: `t-m${n}`, receivedAt: `2026-12-0${n}T09:00:00Z`,
+  flags: { seen: n !== 1, flagged: false, answered: false, draft: false }, size: 1, revision: 1, folderIds: ['acc-a-in'],
+  envelope: { sender: `Gönderen ${n} <g${n}@example.org>`, subject, snippet: 'özet' }, pending: false, importance: pendingImportance(),
+});
+const body: BodySource = () => Promise.resolve({ kind: 'text', content: 'gövde', headers: [] });
+
+function workspaceStore(): MailStoreCaller {
+  const messages = [msg(2, 'İkinci'), msg(1, 'Birinci')];
+  const api: Record<string, (...a: never[]) => unknown> = {
+    listAccounts: (): MailboxAccount[] => [{ accountId: 'acc-a', providerPreset: 'gmail', connectionState: 'connected' }],
+    listMailboxFolders: (): MailboxFolder[] => [{ accountId: 'acc-a', folderId: 'acc-a-in', name: 'Inbox', role: 'inbox', unread: 1, total: 2 }],
+    inboxCounts: () => ({ importantUnread: 0, review: 0 }),
+    listInbox: () => messages,
+    listMessages: () => messages,
+    getSetting: () => null,
+    setSetting: () => undefined,
+    getBody: () => 'gövde',
+    putBody: () => undefined,
+    getParticipants: () => [],
+    listFolders: () => [],
+    listThread: () => [],
+    listAttachments: () => [],
+    enqueueAction: () => undefined,
+  };
+  return {
+    call: (method: string, ...args: never[]) => {
+      const f = api[method];
+      return f ? Promise.resolve(f(...args)) : Promise.reject(new Error(`unexpected ${method}`));
+    },
+  } as unknown as MailStoreCaller;
+}
+
+/** jsdom swaps the typed-array constructors; re-wrap bound bytes for SQLite WASM (test plumbing, as in composer-safety). */
+async function jsdomDb() {
+  const real = await memDb();
+  const fix = (bind: unknown) => (Array.isArray(bind)
+    ? bind.map((v) => (ArrayBuffer.isView(v) ? new Uint8Array(v.buffer, v.byteOffset, v.byteLength) : v)) : bind);
+  return wrapDb(real, {
+    exec: ((sql: string, opts?: { bind?: unknown }) => (opts ? real.exec(sql, { ...opts, bind: fix(opts.bind) } as never) : real.exec(sql))) as never,
+  });
+}

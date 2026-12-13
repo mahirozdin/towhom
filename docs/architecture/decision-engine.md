@@ -1,6 +1,6 @@
 # Decision Model Engine (classification)
 
-> Last updated: 2026-12-09 — P9.09
+> Last updated: 2026-12-13 — P9.11, P9.12, P9.13, P10.01, P10.07
 > Source: blueprint §10.1–§10.6 · Owner of: how messages are classified — decisions and constraints, candidate models, the pipeline, personalization, user overrides, and the training/evaluation plan
 
 Related decisions: [ADR-0008 decision model](../adr/0008-decision-model.md) (constraints accepted; model choice pending gate G-06).
@@ -157,10 +157,31 @@ No `DecisionBackend` binding to a real model ships yet: the interim GLiNER2 sche
 - *Commit* ([sync rule](sync.md#cursor-and-commit-rules)) inside the caller's `tenancy::scoped` transaction: model and
   task set must equal the active ones (else discarded without a query), the live message row is share-locked and
   its `revision` must equal the result's `message_revision` (else `MessageRevision`; deleted or other tenant →
-  `MessageGone`), then `classifications` is upserted (newer revision wins; `pending` never replaces a classified
-  row of the same revision → `Superseded`) and the user's `priorities` row written. Probabilities rounded to 4
-  places, labels and reason codes only (I-06). Not built yet: applying user overrides (pipeline step H), the
-  change-feed event for a commit, and the semantic box score cache.
+  `MessageGone`), then `classifications` (one row per message, shared by every member) is upserted (newer revision
+  wins; at the same revision only a classified result replaces a `pending` row or another model's row, so another
+  member's classified row is never overwritten by this user's calibration) and the user's `priorities` row is
+  written separately with its `message_revision` (P9.12): another member's classified result never discards this
+  user's decision or visible `pending`, and a `pending` never replaces the user's own classified priority of the
+  same revision → `Superseded`. Probabilities rounded to 4
+  places, labels and reason codes only (I-06). Overrides are applied by the commit (step H, P10.01; [User overrides](#user-overrides)). Not built yet: the
+  change-feed event for a commit. The semantic box score cache is built (P10.04, [Custom box scoring](#custom-box-scoring)).
+
+### Custom box scoring
+
+**As built (P10.04, [`boxes.rs`](../../backend/crates/decision-engine/src/boxes.rs)):** pipeline step F. A saved box
+becomes a `BoxTask`: its labels as `CustomLabel`s (cleaned like every custom label; a label left empty by cleaning
+is refused at save) and their `min_score`s. `custom_labels` lays the user's boxes out as one request's custom
+labels, box after box; `box_scores` reads the calibrated answers back per box (`pending` → nothing cached). A message
+matches when **any** label reaches its own `min_score` (the labels are alternative descriptions); the box score is
+the highest label score; scores are kept to four places and the match is decided on the kept value. Malformed output
+(count, range, NaN) is refused, never read as zero. The cache (`semantic_box_matches`) holds one row per box and
+message, valid only for `box_id + box_version + model_version + message_revision` (`cached_score` answers only the
+whole key). `commit_box_score` writes inside the tenant transaction only while the message is live at the scored
+revision, the scoring model is the active one and the box is live at the scored version (rows share-locked);
+otherwise `BoxStale` and nothing is written; an equal or older key never replaces a newer one. An edit that keeps the
+labels (`same_labels`) runs `rekey_box_scores`: the rows move to the new version and `matched` is re-decided from the
+stored label scores, without a model run. Rescoring runs in the background lane ([smart boxes](../product/smart-boxes.md#scoring-and-api-p1004)).
+Acceptance: [`tests/boxes.rs`](../../backend/crates/decision-engine/tests/boxes.rs).
 
 ### Availability and overload
 
@@ -228,7 +249,38 @@ The `sender_context` table is defined in [data-model.md](data-model.md#postgresq
 ## User overrides
 
 - `user_overrides` are stored separately from model outputs, applied last, explained in the UI (`provenance: user_override`), and survive model upgrades.
-- Kinds: `vip`, `never_important`, `screener_allow`, `screener_deny`, `message_correction`, `category_correction`.
+- Kinds: `vip`, `never_important`, `screener_allow`, `screener_deny`, `message_correction`, `category_correction`, and `task_correction` (P10.07, [ADR-0024](../adr/0024-task-correction-override.md)).
+
+**As built (P10.01; [`overrides.rs`](../../backend/crates/decision-engine/src/overrides.rs)):**
+
+- *Targets.* Sender kinds (`vip`, `never_important`, `screener_*`) name the message's `From` sender by its keyed
+  lookup hash (never an address); `message_correction` (`importance`: important / not_important, plus the model's
+  decision at that moment), `category_correction` (taxonomy categories) and `task_correction` (P10.07: the tasks
+  `action_required` / `reply_expected` that do not apply) name one message.
+- *Newest wins.* One row per user, target and family (sender importance, sender Screener, each message kind;
+  unique indexes): a new choice replaces the family's older one. Among the sender's VIP / never-important and the
+  message's correction, the newest set one decides the message's importance.
+- *Applied last.* `priorities` keeps `model_decision` / `model_reason_codes` beside the shown `decision` /
+  `reason_codes` and `provenance` (`model` / `user_override`). VIP → `important` with `vip_sender` before the
+  model's codes; correction to important keeps the model's codes; never-important / correction to not important →
+  `not_important`, no codes. Screener and category corrections never change importance. A task correction removes
+  only the corrected task's reason code from the shown codes (decision and provenance stay), so the message leaves
+  Action Required / Awaiting Reply and keeps its place in Important; a new one adds to the message's earlier one, and
+  it is not an input of the per-user threshold shift (owner decision KR38, ADR-0024).
+- *Survives upgrades.* Nothing reads a model version: every commit (any model) re-applies the user's overrides;
+  clearing one shows the newest model decision.
+- *Immediate, per user.* `change_override` writes the choice and re-applies it to every priority row of that user it
+  touches (a sender kind: all the sender's messages); the named message gets a visible `pending` row when the model
+  has not decided it yet. Other members and tenants are untouched; no provider state is written (I-07).
+- *Ordered against commits.* A per-user transaction advisory lock (exclusive for `change_override`, shared for
+  `commit_classification`) makes a commit read the overrides before a change starts (the change re-applies its
+  row) or after it committed, so a result computed without a newer choice is never written last (review P10-R0-7).
+  Commit one user per transaction; a deadlock error is retried like any other failed commit.
+- *Retries.* The API records the `Idempotency-Key` per user: a retry is a replay, never a newer choice.
+- *Per-user shift input.* `corrections_from` counts only `message_correction`s against the model.
+- *API.* `POST /v1/classifications/{message_id}/override` ([REST](../api/rest.md)). Acceptance:
+  [`tests/overrides.rs`](../../backend/crates/decision-engine/tests/overrides.rs),
+  `backend/crates/server-api/tests/overrides.rs`.
 
 How overrides surface to the user (importance policy, Screener) is in [smart-boxes.md](../product/smart-boxes.md) and [ux.md](../product/ux.md).
 
@@ -316,7 +368,9 @@ hold-out and compared with the record of the model it replaces.
   Against the previous model's record on the same hold-out (same n per language) a safety metric (critical
   recall, important actionable recall, Important false negatives) may not get worse by a single message; the
   other gated metrics allow 0.01 absolute (engineering default). Latency is recorded, not gated (only comparable
-  on one machine). The gate reports aggregates only; nothing is tuned on the hold-out.
+  on one machine). The baseline must be exactly the valid record of `previous_model_version` (non-empty, not the
+  model itself; `null` only for the first selected model): a missing, other-model or invalid baseline blocks. The
+  gate reports aggregates only; nothing is tuned on the hold-out.
 - **Fast subset in K2** (`cargo test -p decision-engine --test regression_gate`): metric and gate tests, the
   preprocessing fingerprint (SHA-256 of the serialized states of seven EN/TR probe messages) against the pin in
   `models/eval/gate.json` — any preprocessing or state-format change fails until the hold-out is re-run and the
@@ -350,7 +404,8 @@ hold-out and compared with the record of the model it replaces.
   stays visible until then (`reprocess_lane`).
 - **Aggregates only** (`RolloutMetrics`): shadow agreement per language (decision and per-task top label, n and
   Wilson 95 %), lost/gained Important, pending pairs skipped; served decision counts per model and language.
-  Language tags outside a 2–3 letter code become `other`; no account, message, revision or content.
+  Language tags are bucketed by their lower-cased 2–3 letter primary subtag (`tr-TR`, `TR` → `tr`); a malformed tag
+  becomes `other`; no account, message, revision or content.
 - **Throughput, RSS, cost per 1M:** `measure_capacity` (pool cold start, back-pressured run, process `VmHWM`) →
   `towhom.capacity/1` record in [models/capacity](../../models/capacity/README.md). Cost per 1M =
   hourly price ÷ (per-worker throughput × 3600) × 10⁶, only from an owner-given price with source and currency;

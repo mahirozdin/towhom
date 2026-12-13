@@ -1,0 +1,631 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://towhom.app/contracts/event-schemas/webhook-event.v1.schema.json",
+  "title": "ToWhom webhook event v1",
+  "description": "Envelope of one webhook delivery (blueprint §13.4, docs/api/webhooks.md). Minimal metadata only: never a body, subject, address or attachment (I-06). Signed with HMAC-SHA256 over '<t>.' + raw body (ToWhom-Signature). At-least-once: dedupe by id.",
+  "type": "object",
+  "required": [
+    "id",
+    "type",
+    "schema_version",
+    "occurred_at",
+    "sequence",
+    "data"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "type": "string",
+      "format": "uuid",
+      "description": "Stable event ID; the same on every retry and replay."
+    },
+    "type": {
+      "type": "string",
+      "enum": [
+        "message.received",
+        "message.classified",
+        "message.updated",
+        "message.deleted",
+        "message.sent",
+        "message.submission_failed",
+        "thread.updated",
+        "thread.reply_received",
+        "account.sync_state_changed",
+        "grant.revoked",
+        "approval.requested",
+        "approval.decided",
+        "automation.completed",
+        "automation.blocked",
+        "box.updated"
+      ]
+    },
+    "schema_version": {
+      "type": "integer",
+      "const": 1
+    },
+    "occurred_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "account_id": {
+      "type": "string",
+      "format": "uuid",
+      "description": "The account the event is about, if any."
+    },
+    "sequence": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Monotonic, gaps allowed; best-effort per-account ordering."
+    },
+    "data": {
+      "type": "object"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "message.received"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/message.received"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "message.classified"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/message.classified"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "message.updated"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/message.updated"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "message.deleted"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/message.deleted"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "message.sent"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/message.sent"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "message.submission_failed"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/message.submission_failed"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "thread.updated"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/thread.updated"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "thread.reply_received"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/thread.reply_received"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "account.sync_state_changed"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/account.sync_state_changed"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "grant.revoked"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/grant.revoked"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "approval.requested"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/approval.requested"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "approval.decided"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/approval.decided"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "automation.completed"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/automation.completed"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "automation.blocked"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/automation.blocked"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "box.updated"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/box.updated"
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "message.received": {
+      "type": "object",
+      "description": "A new message was synced.",
+      "required": [
+        "message_id",
+        "revision"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "message_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "thread_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "message.classified": {
+      "type": "object",
+      "description": "The decision model classified a message (the caller's own decision).",
+      "required": [
+        "message_id",
+        "revision",
+        "important"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "message_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "important": {
+          "type": "boolean"
+        },
+        "categories": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "maxItems": 16
+        }
+      }
+    },
+    "message.updated": {
+      "type": "object",
+      "description": "Flags, folders or metadata of a message changed.",
+      "required": [
+        "message_id",
+        "revision"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "message_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "message.deleted": {
+      "type": "object",
+      "description": "A message was removed from the account.",
+      "required": [
+        "message_id"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "message_id": {
+          "type": "string",
+          "format": "uuid"
+        }
+      }
+    },
+    "message.sent": {
+      "type": "object",
+      "description": "Provider submission confirmed (not recipient delivery).",
+      "required": [
+        "operation_id"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "operation_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "draft_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "message_id": {
+          "type": "string",
+          "format": "uuid"
+        }
+      }
+    },
+    "message.submission_failed": {
+      "type": "object",
+      "description": "A send could not be submitted.",
+      "required": [
+        "operation_id",
+        "error_code"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "operation_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "draft_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "error_code": {
+          "type": "string",
+          "maxLength": 64
+        }
+      }
+    },
+    "thread.updated": {
+      "type": "object",
+      "description": "A conversation changed.",
+      "required": [
+        "thread_id",
+        "revision"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "thread_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "thread.reply_received": {
+      "type": "object",
+      "description": "A reply arrived in a conversation.",
+      "required": [
+        "thread_id",
+        "message_id"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "thread_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "message_id": {
+          "type": "string",
+          "format": "uuid"
+        }
+      }
+    },
+    "account.sync_state_changed": {
+      "type": "object",
+      "description": "The account's sync state changed.",
+      "required": [
+        "state"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "state": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "error_code": {
+          "type": "string",
+          "maxLength": 64
+        }
+      }
+    },
+    "grant.revoked": {
+      "type": "object",
+      "description": "An agent grant of the endpoint's member was revoked.",
+      "required": [
+        "grant_id"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "grant_id": {
+          "type": "string",
+          "format": "uuid"
+        }
+      }
+    },
+    "approval.requested": {
+      "type": "object",
+      "description": "An agent asked for a per-action approval (UX-16).",
+      "required": [
+        "approval_id",
+        "action",
+        "expires_at"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "approval_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "action": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "draft_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "draft_revision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "expires_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "approval.decided": {
+      "type": "object",
+      "description": "A human approved or denied an approval.",
+      "required": [
+        "approval_id",
+        "action",
+        "decision"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "approval_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "action": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "decision": {
+          "type": "string",
+          "enum": [
+            "approved",
+            "denied"
+          ]
+        }
+      }
+    },
+    "automation.completed": {
+      "type": "object",
+      "description": "An automation run finished (post-MVP send modes).",
+      "required": [
+        "automation_id",
+        "run_id"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "automation_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "run_id": {
+          "type": "string",
+          "format": "uuid"
+        }
+      }
+    },
+    "automation.blocked": {
+      "type": "object",
+      "description": "An automation run was blocked by a guardrail.",
+      "required": [
+        "automation_id",
+        "run_id",
+        "reason_code"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "automation_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "run_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "reason_code": {
+          "type": "string",
+          "maxLength": 64
+        }
+      }
+    },
+    "box.updated": {
+      "type": "object",
+      "description": "A smart box definition or its matches changed.",
+      "required": [
+        "box_id",
+        "revision"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "box_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    }
+  }
+}

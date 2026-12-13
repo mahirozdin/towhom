@@ -20,7 +20,12 @@ scope (`x-scope`; `public` ⇔ `security: []`), takes X-Request-Id, mutations ta
 The generator supports a deliberate subset; anything outside it is a lint error ("unsupported"), never
 silently dropped — extend this script in the task that first needs the construct. P5.13 adds path parameters
 (`{name}` in the path, required, string/integer), query parameters (string/integer) and a required JSON request
-body (`requestBody` → application/json schema $ref to an object) on POST/PUT/PATCH.
+body (`requestBody` → application/json schema $ref to an object) on POST/PUT/PATCH. P6.11 adds redirect
+operations: a public GET browser navigation whose only success is `302` with a `Location` header and no content
+(TypeScript: a `<operationId>Url(baseUrl, opts)` builder instead of a fetch method; Rust: `<op>_decode` returns
+the `Location`). P8.15 adds binary downloads: a GET whose only 2xx response is `application/octet-stream` with a
+`{type: string, format: binary}` schema (TypeScript: the method resolves to a `BinaryResponse` with the bytes, the
+served type and disposition; Rust: `<op>_decode` returns the body bytes).
 Requires PyYAML.
 """
 import os
@@ -53,6 +58,16 @@ SCHEMA_KEYS = {'type', 'properties', 'required', 'items', 'enum', '$ref', 'descr
 TYPES = {'object', 'string', 'integer', 'number', 'boolean', 'array'}
 PARAM_LOCATIONS = ('header', 'path', 'query')
 BODY_METHODS = ('post', 'put', 'patch')
+# P6.11: the one non-JSON success — a public GET browser navigation answering `302` + `Location`.
+REDIRECT = 302
+# P8.15: the one non-JSON body — a GET download answered as `application/octet-stream`.
+BINARY = 'application/octet-stream'
+
+
+def binary_content(response):
+    content = (response or {}).get('content') or {}
+    return (set(content) == {BINARY}
+            and (content[BINARY] or {}).get('schema') == {'type': 'string', 'format': 'binary'})
 RUST_KEYWORDS = {'type', 'match', 'ref', 'move', 'fn', 'impl', 'mod', 'use', 'self', 'super', 'crate', 'struct',
                  'enum', 'trait', 'where', 'loop', 'async', 'await', 'dyn', 'static', 'const', 'in', 'for'}
 
@@ -257,14 +272,27 @@ def lint(spec):
             if 'default' not in rs:
                 problems.append(f'{where}: missing default error response')
             ok = [k for k in rs if str(k).startswith('2')]
-            if len(ok) != 1:
+            if str(REDIRECT) in {str(k) for k in rs}:
+                # P6.11: a browser navigation (authorization flow) answers `302` with `Location` and no body.
+                r302 = next(v for k, v in rs.items() if str(k) == str(REDIRECT)) or {}
+                if ok:
+                    problems.append(f'{where}: a redirect operation has no 2xx response')
+                if method != 'get' or op.get('security') != []:
+                    problems.append(f'{where}: redirect operations are public GET navigations')
+                if 'content' in r302 or 'Location' not in (r302.get('headers') or {}):
+                    problems.append(f'{where}: the 302 response carries a Location header and no content')
+            elif len(ok) != 1:
                 problems.append(f'{where}: exactly one 2xx response is supported')
+            elif BINARY in (rs[ok[0]].get('content') or {}):
+                if method != 'get' or not binary_content(rs[ok[0]]):
+                    problems.append(f'{where}: a binary response is a GET whose only content is {BINARY} with '
+                                    f'schema {{type: string, format: binary}}')
             else:
                 sch = ((rs[ok[0]].get('content') or {}).get('application/json') or {}).get('schema') or {}
                 if ref_name(sch.get('$ref'), 'schemas') not in schemas:
                     problems.append(f'{where}: the 2xx response must be application/json with a schema $ref')
             for k, r in rs.items():
-                if str(k).startswith('2'):
+                if str(k).startswith('2') or str(k) == str(REDIRECT):
                     continue
                 n = ref_name(r.get('$ref'), 'responses')
                 if n not in responses:
@@ -324,15 +352,18 @@ def operations(spec):
     comp = spec['components']
     for path, item in spec['paths'].items():
         for method, op in item.items():
-            ok = next(k for k in op['responses'] if str(k).startswith('2'))
-            ref = op['responses'][ok]['content']['application/json']['schema']['$ref']
+            redirect = str(REDIRECT) in {str(k) for k in op['responses']}
+            ok = None if redirect else next(k for k in op['responses'] if str(k).startswith('2'))
+            binary = not redirect and binary_content(op['responses'][ok])
+            ref = None if redirect or binary else op['responses'][ok]['content']['application/json']['schema']['$ref']
             allp = [comp['parameters'][ref_name(p['$ref'], 'parameters')] for p in op.get('parameters') or []]
             ordered = [p for p in allp if p.get('required')] + [p for p in allp if not p.get('required')]
             body = op.get('requestBody')
             yield {
                 'path': path, 'method': method.upper(), 'id': op['operationId'], 'scope': op['x-scope'],
                 'summary': one_line(op.get('summary') or op['operationId']), 'public': op.get('security') == [],
-                'result': ref_name(ref, 'schemas'),
+                'result': None if redirect or binary else ref_name(ref, 'schemas'), 'redirect': redirect,
+                'binary': binary,
                 'params': [p for p in ordered if p['in'] == 'header'],
                 'path_params': [p for p in allp if p['in'] == 'path'],
                 'query': [p for p in ordered if p['in'] == 'query'],
@@ -406,16 +437,30 @@ def render_ts(spec):
             out += ts_doc(p.get('description'), '  ')
             ty = 'number' if p['schema']['type'] == 'integer' else 'string'
             out.append(f'  {camel(p["name"])}{"" if p.get("required") else "?"}: {ty};')
+        if op['redirect']:
+            out += ['}', '']  # a navigation carries no headers and is not aborted by the client
+            continue
         for p in op['params']:
             out += ts_doc(p.get('description'), '  ')
             out.append(f'  {header_key_ts(p["name"])}{"" if p.get("required") else "?"}: string;')
         if op['body']:
             out += ['  /** JSON request body. */', f'  body: {op["body"]};']
         out += ['  /** Aborts the request. */', '  signal?: AbortSignal;', '}', '']
+    for op, oname, _ in [o for o in opts_names if o[0]['redirect']]:
+        # P6.11: a browser navigation is never fetched — the client opens this URL in the system browser.
+        path = re.sub(r'\{([a-z0-9_]+)\}', lambda m: f'${{encodeURIComponent(opts.{camel(m.group(1))})}}',
+                      op['path'])
+        qs = ', '.join(f"['{p['name']}', opts.{camel(p['name'])}]" for p in op['query'])
+        url = f'`{path}`' + (f' + query([{qs}])' if op['query'] else '')
+        out += [f'/** URL of {op["summary"]} `{op["method"]} {op["path"]}` (opened in the browser, answers 302). */',
+                f'export function {op["id"]}Url(baseUrl: string, opts: {oname}): string {{',
+                f"  return baseUrl.replace(/\\/+$/, '') + {url};", '}', '']
+    opts_names = [o for o in opts_names if not o[0]['redirect']]
     out += ['/** One method per contract operation. */', 'export interface ApiClient {']
     for op, oname, required in opts_names:
         out.append(f'  /** {op["summary"]} `{op["method"]} {op["path"]}` · scope `{op["scope"]}`. */')
-        out.append(f'  {op["id"]}(options{"" if required else "?"}: {oname}): Promise<{op["result"]}>;')
+        result = 'BinaryResponse' if op['binary'] else op['result']
+        out.append(f'  {op["id"]}(options{"" if required else "?"}: {oname}): Promise<{result}>;')
     out += ['}', '', '/** Creates a client bound to one ToWhom backend (I-03, I-12). */',
             'export function createApiClient(options: ApiClientOptions): ApiClient {', '  return {']
     for op, oname, required in opts_names:
@@ -436,8 +481,12 @@ def render_ts(spec):
         qs = ', '.join(f"['{p['name']}', opts.{camel(p['name'])}]" for p in op['query'])
         url = f'`{path}`' + (f' + query([{qs}])' if op['query'] else '')
         body = 'opts.body' if op['body'] else 'undefined'
-        out.append(f"      return call<{op['result']}>(options, '{op['method']}', {url}, headers, "
-                   f"{'false' if op['public'] else 'true'}, opts.signal, {body});")
+        if op['binary']:
+            out.append(f"      return callBinary(options, '{op['method']}', {url}, headers, "
+                       f"{'false' if op['public'] else 'true'}, opts.signal);")
+        else:
+            out.append(f"      return call<{op['result']}>(options, '{op['method']}', {url}, headers, "
+                       f"{'false' if op['public'] else 'true'}, opts.signal, {body});")
         out.append('    },')
     out += ['  };', '}', '']
     return '\n'.join(out)
@@ -505,6 +554,75 @@ function query(params: ReadonlyArray<readonly [string, string | number | undefin
     .filter((p): p is readonly [string, string | number] => p[1] !== undefined)
     .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(String(v))}`);
   return parts.length ? `?${parts.join('&')}` : '';
+}
+
+/** A binary download: the bytes and the type and disposition the server declared. */
+export interface BinaryResponse {
+  bytes: Uint8Array;
+  /** `Content-Type` as served ('application/octet-stream' when absent). */
+  contentType: string;
+  /** `Content-Disposition` as served, if any. */
+  contentDisposition: string | undefined;
+}
+
+function authorize(options: ApiClientOptions, h: Headers, authenticated: boolean): void {
+  if (!authenticated) return;
+  const token = options.token?.();
+  if (token) h.set('Authorization', `Bearer ${token}`);
+}
+
+async function fail(res: Response, text: string): Promise<never> {
+  let body: unknown;
+  let json = true;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    json = false;
+  }
+  const retryAfter = res.headers.get(HEADERS.retryAfter);
+  const retryAfterSeconds = retryAfter !== null && /^\d+$/.test(retryAfter.trim()) ? Number(retryAfter.trim()) : undefined;
+  const err = json ? asErrorBody(body) : undefined;
+  if (!err) {
+    throw new ApiError({
+      status: res.status,
+      code: 'unexpected_response',
+      message: `Unexpected ${res.status} response`,
+      retryable: false,
+      requestId: res.headers.get(HEADERS.requestId) ?? undefined,
+      retryAfterSeconds,
+    });
+  }
+  throw new ApiError({
+    status: res.status,
+    code: ERROR_CODES.has(err.code) ? err.code : 'unexpected_response',
+    message: err.message,
+    retryable: err.retryable,
+    requestId: err.request_id,
+    retryAfterSeconds,
+  });
+}
+
+async function callBinary(
+  options: ApiClientOptions,
+  method: string,
+  path: string,
+  headers: Record<string, string>,
+  authenticated: boolean,
+  signal: AbortSignal | undefined,
+): Promise<BinaryResponse> {
+  const fetchFn = options.fetch ?? globalThis.fetch.bind(globalThis);
+  const h = new Headers(headers);
+  h.set('Accept', 'application/octet-stream, application/json');
+  authorize(options, h, authenticated);
+  const init: RequestInit = { method, headers: h };
+  if (signal) init.signal = signal;
+  const res = await fetchFn(options.baseUrl.replace(/\/+$/, '') + path, init);
+  if (!res.ok) return fail(res, await res.text());
+  return {
+    bytes: new Uint8Array(await res.arrayBuffer()),
+    contentType: res.headers.get('Content-Type') ?? 'application/octet-stream',
+    contentDisposition: res.headers.get('Content-Disposition') ?? undefined,
+  };
 }
 
 async function call<T>(
@@ -614,6 +732,12 @@ def rs_enum(name, s):
     return out
 
 
+def rs_result(op):
+    if op['binary']:
+        return 'Vec<u8>'
+    return op['result'] or 'String'
+
+
 def render_rust(spec):
     schemas = spec['components']['schemas']
     out = [
@@ -683,8 +807,10 @@ def render_rust(spec):
         sig += [f'{a}: &str' if p.get('required') else f'{a}: Option<&str>' for a, p in args]
         if op['body']:
             sig.append(f'body: &{op["body"]}')
-        out += ['', f'/// {op["summary"]} `{op["method"]} {op["path"]}` · scope `{op["scope"]}`.',
-                f'pub fn {fn}_request({", ".join(sig)}) -> Request {{']
+        out += ['', f'/// {op["summary"]} `{op["method"]} {op["path"]}` · scope `{op["scope"]}`.']
+        if len(sig) > 7:  # one argument per contract parameter (P6.11 authorize has eight)
+            out.append('#[allow(clippy::too_many_arguments)]')
+        out.append(f'pub fn {fn}_request({", ".join(sig)}) -> Request {{')
         req_items = [f'(headers::{header_const_rust(p["name"])}, {a}.to_string())' for a, p in args if p.get('required')]
         opt = [(a, p) for a, p in args if not p.get('required')]
         init = f'vec![{", ".join(req_items)}]' if req_items else 'Vec::new()'
@@ -714,8 +840,9 @@ def render_rust(spec):
                 '        headers: hdrs,', f'        body: {body_expr},',
                 f'        authenticated: {"false" if op["public"] else "true"},', '    }',
                 '}', '', f'/// Decodes the response of [`{fn}_request`].',
-                f'pub fn {fn}_decode(response: &Response<\'_>) -> Result<{op["result"]}, ClientError> {{',
-                '    decode(response)', '}']
+                f'pub fn {fn}_decode(response: &Response<\'_>) -> Result<{rs_result(op)}, ClientError> {{',
+                ('    decode_redirect(response)' if op['redirect']
+                 else '    decode_binary(response)' if op['binary'] else '    decode(response)'), '}']
     out.append('')
     return rustfmt('\n'.join(out))
 
@@ -815,6 +942,22 @@ pub enum ClientError {
         /// Seconds from `Retry-After` (429).
         retry_after: Option<u64>,
     },
+    /// A typed JSON error whose `code` this client does not know yet. Codes are additive, so the envelope
+    /// is kept and the caller treats it by its status (the TypeScript client's `unexpected_response` rule).
+    UnknownCode {
+        /// HTTP status code.
+        status: u16,
+        /// The unknown wire code, e.g. `quota_exceeded`.
+        code: String,
+        /// Human-readable message.
+        message: String,
+        /// Whether a retry can succeed.
+        retryable: bool,
+        /// Correlation ID of the failed request.
+        request_id: String,
+        /// Seconds from `Retry-After` (429).
+        retry_after: Option<u64>,
+    },
     /// A response that does not match the contract.
     Unexpected {
         /// HTTP status code.
@@ -830,6 +973,12 @@ impl std::fmt::Display for ClientError {
             ClientError::Api { status, error, .. } => {
                 write!(f, "{status} {}: {}", error.code.as_str(), error.message)
             }
+            ClientError::UnknownCode {
+                status,
+                code,
+                message,
+                ..
+            } => write!(f, "{status} {code}: {message}"),
             ClientError::Unexpected { status, reason } => write!(f, "{status}: {reason}"),
         }
     }
@@ -845,19 +994,86 @@ fn decode<T: DeserializeOwned>(response: &Response<'_>) -> Result<T, ClientError
             reason: format!("body does not match the contract: {e}"),
         });
     }
-    match serde_json::from_slice::<Error>(response.body) {
-        Ok(envelope) => Err(ClientError::Api {
+    let retry_after = response
+        .header(headers::RETRY_AFTER)
+        .and_then(|v| v.trim().parse().ok());
+    // The typed JSON error is an object whose `error` is an object: serde would otherwise read a JSON array
+    // positionally into the struct fields (`{"error":["code","msg",true,"req"]}`), which is not the contract.
+    let Some(envelope) = serde_json::from_slice::<serde_json::Value>(response.body)
+        .ok()
+        .filter(|v| v.get("error").is_some_and(serde_json::Value::is_object))
+    else {
+        return Err(ClientError::Unexpected {
             status,
-            error: envelope.error,
-            retry_after: response
-                .header(headers::RETRY_AFTER)
-                .and_then(|v| v.trim().parse().ok()),
+            reason: "error response is not the typed JSON error".to_string(),
+        });
+    };
+    if let Ok(typed) = serde_json::from_value::<Error>(envelope.clone()) {
+        return Err(ClientError::Api {
+            status,
+            error: typed.error,
+            retry_after,
+        });
+    }
+    match serde_json::from_value::<OpenError>(envelope) {
+        Ok(OpenError { error: e }) if !e.code.is_empty() => Err(ClientError::UnknownCode {
+            status,
+            code: e.code,
+            message: e.message,
+            retryable: e.retryable,
+            request_id: e.request_id,
+            retry_after,
         }),
-        Err(_) => Err(ClientError::Unexpected {
+        _ => Err(ClientError::Unexpected {
             status,
             reason: "error response is not the typed JSON error".to_string(),
         }),
     }
+}
+
+/// The `Location` of a `302` answer (a browser-navigation operation); any other answer is an error.
+#[allow(dead_code)]
+fn decode_redirect(response: &Response<'_>) -> Result<String, ClientError> {
+    let status = response.status;
+    if status == 302 {
+        return response
+            .header("Location")
+            .map(str::to_owned)
+            .ok_or(ClientError::Unexpected {
+                status,
+                reason: "redirect without Location".to_string(),
+            });
+    }
+    if (200..400).contains(&status) {
+        return Err(ClientError::Unexpected {
+            status,
+            reason: "expected a 302 redirect".to_string(),
+        });
+    }
+    decode::<serde::de::IgnoredAny>(response).map(|_| String::new())
+}
+
+/// The body bytes of a `2xx` binary download; any other answer is decoded as the typed error.
+#[allow(dead_code)]
+fn decode_binary(response: &Response<'_>) -> Result<Vec<u8>, ClientError> {
+    if (200..300).contains(&response.status) {
+        return Ok(response.body.to_vec());
+    }
+    decode::<serde::de::IgnoredAny>(response).map(|_| Vec::new())
+}
+
+/// The typed JSON error with an open `code`, read when the closed [`ErrorCode`] does not know the code.
+#[derive(Deserialize)]
+struct OpenError {
+    error: OpenErrorBody,
+}
+
+#[derive(Deserialize)]
+struct OpenErrorBody {
+    code: String,
+    message: String,
+    retryable: bool,
+    request_id: String,
 }"""
 
 

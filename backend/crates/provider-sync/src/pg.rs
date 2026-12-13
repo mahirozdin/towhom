@@ -205,6 +205,20 @@ impl PgSyncStore {
         }
     }
 
+    /// The own `Message-ID` of a raw header block (a transient `FetchFields::Headers` fetch; nothing is kept), without
+    /// angle brackets, and its keyed hash (this store's keys, purpose `message-id`, current key version). The id is
+    /// transient input for a provider lookup only; only the hash may be stored (I-06). `None` without a usable one.
+    pub fn own_message_id(
+        &self,
+        header_block: &[u8],
+    ) -> Option<(String, storage::field::KeyedHash)> {
+        let parsed = mime::parse(header_block, &mime::Limits::default()).ok()?;
+        let headers = crate::threading::thread_headers(&parsed.headers);
+        let id = headers.message_id.clone()?;
+        let hash = ThreadKeys::derive(&self.keys, &headers).own?;
+        Some((id, hash))
+    }
+
     /// Replaces the clock (Unix ms) used for the lease fence and `last_ok_at` (tests).
     pub fn with_clock(mut self, clock: impl Fn() -> i64 + Send + Sync + 'static) -> Self {
         self.clock = Arc::new(clock);
@@ -694,6 +708,7 @@ impl PgSyncStore {
         .execute(&mut *conn)
         .await
         .map_err(unavailable)?;
+        // A kept location takes the message's current flags (a read/flag change without a move, P8.18).
         let bits = flag_bits(meta.flags);
         for folder in folders {
             let uid = match &meta.key {
@@ -704,7 +719,8 @@ impl PgSyncStore {
                 "INSERT INTO message_locations (id, organization_id, mailbox_account_id, message_id, folder_id,
                                                 provider_uid, flags)
                  VALUES (uuidv7(), $1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, $6)
-                 ON CONFLICT (folder_id, message_id) DO NOTHING",
+                 ON CONFLICT (folder_id, message_id) DO UPDATE SET flags = EXCLUDED.flags
+                  WHERE message_locations.flags IS DISTINCT FROM EXCLUDED.flags",
             )
             .bind(self.lease.organization.to_string())
             .bind(self.lease.account.to_string())
@@ -1206,22 +1222,11 @@ impl BackfillSource for PgSyncStore {
                 return Err(StoreError::Fenced);
             }
             let mut tx = self.scoped().await?;
-            let n: i64 = sqlx::query_scalar(
-                "SELECT count(*) FROM messages
-                  WHERE mailbox_account_id = $1::uuid AND deleted_at IS NULL
-                    AND ($2::bigint IS NULL OR received_at >= to_timestamp(0) + $2 * interval '1 millisecond')
-                    AND ($3::bigint IS NULL OR received_at < to_timestamp(0) + $3 * interval '1 millisecond')
-                    AND ($4::boolean IS NULL OR ((flags & 2) <> 0) = $4)",
-            )
-            .bind(self.lease.account.to_string())
-            .bind(filter.since.map(|t| t.0))
-            .bind(filter.before.map(|t| t.0))
-            .bind(filter.flagged)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(unavailable)?;
+            let n = crate::backfill_job::stage_count(&mut tx, self.lease.account, &filter)
+                .await
+                .map_err(unavailable)?;
             tx.commit().await.map_err(unavailable)?;
-            Ok(u64::try_from(n).unwrap_or(0))
+            Ok(n)
         }
     }
 }

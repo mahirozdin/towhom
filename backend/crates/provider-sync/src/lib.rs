@@ -17,7 +17,8 @@
 //!   plus the folder map from mailbox enumeration ([`folders`]).
 //! * [`pipeline`] (P8.07, blueprint §8.3) — hint coalescing, the delta run, reconciliation policy.
 //! * [`backfill`] (P8.07, blueprint §8.2) — staged history backfill with pause, resume, progress and
-//!   cancel.
+//!   cancel; [`backfill_job`] (P8.23) keeps it in its job record and serves the user's plan, pause, resume,
+//!   cancel and progress.
 //! * [`batch`] (P8.07, blueprint §3.4) — batch actions split per mailbox with partial success.
 //! * [`threading`] (P8.08, blueprint §8.6) — provider thread id → header chain → normalized subject, as
 //!   tenant-keyed hashes; threads are never merged across accounts.
@@ -32,6 +33,7 @@
 //! I-03); bodies are handed to a [`BodySink`] in memory and never reach the store (I-06).
 
 pub mod backfill;
+pub mod backfill_job;
 pub mod batch;
 mod engine;
 pub mod folders;

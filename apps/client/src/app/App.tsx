@@ -4,13 +4,40 @@
 // P6.03: through the backend-only network layer (src/sync/network.ts, I-03).
 // P6 review r1: the check goes to the saved server address (custom → never the official backend, I-12).
 // P6.07: mounts the app shell (sign-in until a session exists, then inbox / reader / composer).
-import { useEffect, useMemo, useState } from 'react';
+// P6 review r1: product sign-in end to end — the authorize request carries this device's ID and platform, the
+// redirect the surface delivers is redeemed at the saved server's token endpoint, and the session's tokens stay in
+// memory; a refused refresh or sign-out returns to the sign-in screen.
+// P6 review r2: the callback verifies the server the pending login was started against (the address setting is
+// shared by every tab of the origin and may have changed meanwhile), without changing that setting.
+// P6.14: a pending login from before r2 (no address) is verified against its own instanceId, not the shared setting.
+// P12.06: the signed-in view runs onboarding over the session's backend client; a redirect naming an account_id is a
+// mailbox sign-in (never a product sign-in): with a session it is handed to the onboarding flow, without one (the web
+// tab the provider page opened in) the tab says it can be closed.
+// P12.07: sign-out revokes this session at the backend (`DELETE /v1/sessions/current`, best effort) before the tokens
+// are dropped; the signed-in view lists the devices and offers the app lock; a "public computer" sign-in (chosen on
+// the sign-in screen, carried in the pending-login storage) uses a one-off device ID and offers no app lock.
+// P12.08: <html lang> and dir follow the resolved UI language.
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { I18nProvider } from '../i18n/I18nProvider';
-import { resolveLocale } from '../i18n';
-import { platform } from '../platform';
+import { type MessageKey, resolveLocale, translate } from '../i18n';
+import { applyDocumentLanguage } from '../i18n/document';
+import type { OnboardingProps } from '../features/onboarding/Onboarding';
+import type { DeviceSecurityProps } from '../features/security/DeviceSecurity';
+import type { ApprovalQueueProps } from '../features/approvals/ApprovalQueue';
+import { createApprovalsSource } from '../features/approvals/approvalQueue';
+import {
+  AppLockStore, createSessionsSource, publicComputerChosen, publicDeviceIdentity, rememberPublicComputer,
+} from '../features/security/deviceSecurity';
+import { type MailboxCallback, parseMailboxCallback } from '../features/onboarding/mailboxConnect';
+import { defaultOfflineScope } from '../store/offlineScope';
+import { type PlatformAdapter, platform } from '../platform';
 import { connectToServer } from '../session/connect';
-import { type KeyValueStorage, ServerAddressStore, addressText } from '../session/serverAddress';
-import { beginSignIn } from '../session/signIn';
+import type { ServerIdentity } from '../session/handshake';
+import { type SignedIn, deviceIdentity, finishSignIn, signInProblem } from '../session/productSession';
+import { type KeyValueStorage, ServerAddressStore, addressText, endpointFor } from '../session/serverAddress';
+import { beginSignIn, pendingServerAddress } from '../session/signIn';
+import { createTokenEndpoint } from '../session/tokenEndpoint';
+import { createBackendClient } from '../sync/network';
 import { AppShell } from './AppShell';
 import { type BackendStatus, checkConfiguredBackend } from './backendStatus';
 
@@ -22,34 +49,199 @@ function storage(kind: 'localStorage' | 'sessionStorage'): KeyValueStorage | und
   }
 }
 
-export function App() {
+/** The official backend's instance ID (REST base) on this page; undefined when it cannot be resolved here. */
+function officialInstanceId(pageOrigin: string): string | undefined {
+  try {
+    return endpointFor({ kind: 'official' }, pageOrigin).httpBase;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The sign-in screen's message for a failed completion. */
+export function signInErrorMessage(e: unknown): MessageKey {
+  const p = signInProblem(e);
+  switch (p) {
+    case 'denied':
+    case 'expired':
+    case 'rejected':
+    case 'unreachable':
+      return `signin.error.${p}`;
+    default:
+      return 'signin.error.failed';
+  }
+}
+
+export interface AppProps {
+  /** The surface (tests); default the detected one. */
+  adapter?: PlatformAdapter;
+  /** Fetch for the backend calls (tests); default the global one. */
+  fetch?: typeof fetch;
+}
+
+export function App({ adapter, fetch: fetchFn }: AppProps = {}) {
+  const surface = useMemo(() => adapter ?? platform(), [adapter]);
   const [backend, setBackend] = useState<BackendStatus>('checking');
   const addresses = useMemo(() => new ServerAddressStore(storage('localStorage')), []);
+  const pending = useMemo(() => storage('sessionStorage'), []);
+  const [signedIn, setSignedIn] = useState<SignedIn | null>(null);
+  const [publicComputer, setPublicComputer] = useState(false);
+  const [signInError, setSignInError] = useState<MessageKey | null>(null);
+  const session = useRef<SignedIn | null>(null);
+  const [mailboxCallback, setMailboxCallback] = useState<MailboxCallback | null>(null);
+  const [mailboxReturned, setMailboxReturned] = useState(false);
+  // Read during render: absent when rendered outside a browser (static markup).
+  const pageOrigin = globalThis.location?.origin ?? '';
+  const connect = useCallback(
+    (input: string) => connectToServer(input, { store: addresses, pageOrigin, ...(fetchFn ? { fetch: fetchFn } : {}) }),
+    [addresses, pageOrigin, fetchFn],
+  );
+
   useEffect(() => {
     const ctrl = new AbortController();
     // I-12: the saved server address decides which backend is asked; a custom one means never the official backend.
-    void checkConfiguredBackend(addresses.load(), { pageOrigin: globalThis.location.origin, signal: ctrl.signal }).then((s) => {
+    void checkConfiguredBackend(addresses.load(), {
+      pageOrigin,
+      signal: ctrl.signal,
+      ...(fetchFn ? { fetch: fetchFn } : {}),
+    }).then((s) => {
       if (!ctrl.signal.aborted) setBackend(s);
     });
     return () => ctrl.abort();
-  }, [addresses]);
+  }, [addresses, pageOrigin, fetchFn]);
+
+  // The redirect back from the system browser: redeem the code once, keep the tokens in memory.
+  useEffect(() => {
+    if (!pending) return;
+    let live = true;
+    const stop = surface.onAuthCallback((url) => {
+      const mailbox = parseMailboxCallback(url, pending);
+      if (mailbox) {
+        if (session.current) setMailboxCallback(mailbox);
+        else setMailboxReturned(true);
+        return;
+      }
+      void finishSignIn(url, {
+        connect: () =>
+          connectToServer(pendingServerAddress(pending, officialInstanceId(pageOrigin)) ?? addressText(addresses.load()), {
+            store: addresses,
+            pageOrigin,
+            remember: false,
+            ...(fetchFn ? { fetch: fetchFn } : {}),
+          }),
+        tokenEndpoint: (server: ServerIdentity) =>
+          createTokenEndpoint(createBackendClient(server.endpoint, fetchFn ? { fetch: fetchFn } : {})),
+        pending,
+        onSignedOut: () => {
+          session.current = null;
+          setSignedIn(null);
+        },
+      }).then(
+        (s) => {
+          session.current?.tokens.signOut();
+          session.current = s;
+          const shared = publicComputerChosen(pending);
+          rememberPublicComputer(pending, false);
+          if (live) {
+            setSignInError(null);
+            setPublicComputer(shared);
+            setSignedIn(s);
+          } else {
+            s.tokens.signOut();
+          }
+        },
+        (e: unknown) => {
+          if (live) setSignInError(signInErrorMessage(e));
+        },
+      );
+    });
+    return () => {
+      live = false;
+      stop();
+    };
+  }, [surface, pending, addresses, pageOrigin, fetchFn]);
+
   const locale = useMemo(() => resolveLocale(globalThis.navigator?.languages ?? []), []);
-  const pending = storage('sessionStorage');
+  // P12.08: <html lang/dir> follow the UI language (screen-reader pronunciation, mirrored layout for RTL scripts).
+  useEffect(() => {
+    if (globalThis.document) applyDocumentLanguage(globalThis.document.documentElement, locale);
+  }, [locale]);
+  const api = useMemo(() => (signedIn
+    ? createBackendClient(signedIn.server.endpoint, {
+      // P12 review r1: refresh through the session (600 s access TTL), never a sync read that expires silently.
+      session: signedIn.tokens,
+      ...(fetchFn ? { fetch: fetchFn } : {}),
+    })
+    : null), [signedIn, fetchFn]);
+  const dropSession = useCallback(() => {
+    session.current?.tokens.signOut();
+    session.current = null;
+    setSignedIn(null);
+    setPublicComputer(false);
+  }, []);
+  const security = useMemo<DeviceSecurityProps | undefined>(() => {
+    if (!signedIn || !api) return undefined;
+    return {
+      sessions: createSessionsSource(api),
+      appLock: publicComputer ? undefined : new AppLockStore(storage('localStorage'), signedIn.server.instanceId),
+      publicComputer,
+      onSignedOut: dropSession,
+    };
+  }, [signedIn, api, publicComputer, dropSession]);
+  // P14.03: the approval queue over the session's backend client.
+  const approvals = useMemo<ApprovalQueueProps | undefined>(
+    () => (api ? { approvals: createApprovalsSource(api) } : undefined),
+    [api],
+  );
+  const onboarding = useMemo<Omit<OnboardingProps, 'onFinish'> | undefined>(() => {
+    if (!signedIn || !api) return undefined;
+    return {
+      api,
+      openExternal: (url) => surface.openExternalLink(url),
+      redirectUri: surface.authRedirectUri(),
+      pending,
+      defaultScope: defaultOfflineScope(surface.capabilities),
+      notificationsAvailable: surface.capabilities.notifications,
+      enableNotifications: () => surface.notify({ title: translate(locale, 'onboarding.first.notifyShown') }),
+    };
+  }, [signedIn, api, surface, pending, locale]);
   return (
     <main id="app-root" data-backend={backend}>
       <I18nProvider locale={locale}>
         <AppShell
           session={null}
+          onboarding={onboarding ? { ...onboarding, callback: mailboxCallback } : undefined}
+          mailboxReturned={mailboxReturned}
+          signedIn={signedIn?.server ?? null}
+          signInError={signInError}
           initialAddress={addressText(addresses.load())}
-          connect={(input) => connectToServer(input, { store: addresses, pageOrigin: globalThis.location.origin })}
-          signIn={(server) => {
+          connect={connect}
+          security={security}
+          approvals={approvals}
+          signIn={(server, opts) => {
             if (!pending) return;
+            setSignInError(null);
+            const shared = opts?.publicComputer ?? false;
+            rememberPublicComputer(pending, shared);
             void beginSignIn(server, {
               pending,
-              openSystemBrowser: (url) => platform().openSystemBrowser(url),
-              redirectUri: platform().authRedirectUri(),
-              device: { id: crypto.randomUUID(), platform: 'client' },
+              openSystemBrowser: (url) => surface.openSystemBrowser(url),
+              redirectUri: surface.authRedirectUri(),
+              device: shared
+                ? publicDeviceIdentity(surface.devicePlatform())
+                : deviceIdentity(storage('localStorage'), surface.devicePlatform()),
             });
+          }}
+          signOut={() => {
+            // The backend revokes this session first (a copied token dies with it); the tokens leave memory either way.
+            // The view signs out at once, but the tokens stay until the revoke settled: the revoke may first refresh an
+            // expired access token (P12 review r1), and dropping them earlier would send it unauthenticated.
+            const ending = session.current;
+            const revoke = api?.revokeSession({ sessionId: 'current', idempotencyKey: crypto.randomUUID() });
+            session.current = null;
+            setSignedIn(null);
+            setPublicComputer(false);
+            void (revoke ?? Promise.resolve()).catch(() => undefined).finally(() => ending?.tokens.signOut());
           }}
         />
       </I18nProvider>

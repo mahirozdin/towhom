@@ -17,8 +17,8 @@ export const HEADERS = {
 /** Opaque correlation ID, e.g. req_123. */
 export type RequestId = string;
 
-/** Machine-readable error code. Status mapping (§13.2): 403 scope_required, 409 conflict, 410 cursor_expired, 422 invalid_policy, 429 rate_limited (with Retry-After), 503 provider_unavailable; plus 400 bad_request, 401 unauthorized, 401 step_up_required (re-authenticate, the session stays valid), 404 not_found and 500 internal. New codes are additive; clients treat an unknown code by its status. */
-export type ErrorCode = 'bad_request' | 'unauthorized' | 'scope_required' | 'not_found' | 'conflict' | 'cursor_expired' | 'invalid_policy' | 'rate_limited' | 'internal' | 'provider_unavailable' | 'step_up_required';
+/** Machine-readable error code. Status mapping (§13.2): 403 scope_required, 409 conflict, 410 cursor_expired, 422 invalid_policy, 429 rate_limited (with Retry-After), 503 provider_unavailable; plus 400 bad_request, 401 unauthorized, 401 step_up_required (re-authenticate, the session stays valid), 404 not_found, 409 waiting_for_sync (a scheduled send whose draft is not at the provider yet), 413 too_large (stream size limit), 500 internal, and for AI requests 403 ai_unavailable (AI off, not configured or no model can serve), 403 consent_required (no AI consent), 402 insufficient_credits and 409 needs_permission (another provider or model needs the user's permission). New codes are additive; clients treat an unknown code by its status. */
+export type ErrorCode = 'bad_request' | 'unauthorized' | 'scope_required' | 'not_found' | 'conflict' | 'cursor_expired' | 'invalid_policy' | 'rate_limited' | 'internal' | 'provider_unavailable' | 'step_up_required' | 'too_large' | 'waiting_for_sync' | 'ai_unavailable' | 'consent_required' | 'insufficient_credits' | 'needs_permission';
 
 export interface ErrorBody {
   code: ErrorCode;
@@ -36,13 +36,18 @@ export interface Error {
 /** Server-side state of an asynchronous mutation. accepted never means delivered (provider_confirmed stays false until reconciled). */
 export type OperationStatus = 'accepted' | 'reconciled' | 'conflict' | 'failed' | 'unknown_outcome';
 
-/** Returned by asynchronous mutations and GET /v1/operations/{id}. */
+/** Returned by asynchronous mutations and GET /v1/operations/{id}. A send also carries its send_state (P8.16): reconciled only once seen in Sent; unknown_outcome when the provider may have delivered it (it becomes reconciled if its copy later shows up in Sent). */
 export interface Operation {
   operation_id: string;
   status: OperationStatus;
   provider_confirmed: boolean;
   revision: number;
   request_id: RequestId;
+  send_state?: SendState;
+  /** A scheduled send's chosen time (RFC 3339 UTC). */
+  send_at?: string;
+  /** Machine code of a send's last failure or pause: a provider error kind, draft_changed, or the reason a scheduled send was cancelled (plan_downgraded, credentials_revoked, account_disconnected). */
+  result_code?: string;
 }
 
 export interface Health {
@@ -72,6 +77,8 @@ export interface PushSupport {
   /** The backend sends Web Push with its own VAPID key. */
   web_push: boolean;
   mobile: MobilePushMode;
+  /** The instance's own VAPID public key (uncompressed P-256 point, base64url, 87 characters) that a browser binds its Web Push subscription to (applicationServerKey). Present exactly when web_push is true (P16.05, ADR-0013). */
+  vapid_public_key?: string;
 }
 
 export interface Capabilities {
@@ -94,6 +101,43 @@ export interface OrganizationMembership {
   /** Display name of the organization. */
   name: string;
   role: OrganizationRole;
+}
+
+/** A count limit of the plan. `max` is a hard limit; without it the plan has no limit and `soft_cap`, when present, is a fair-use soft cap that never blocks. */
+export interface EntitlementLimit {
+  unlimited: boolean;
+  max?: number;
+  soft_cap?: number;
+}
+
+/** active, or grace while a subscription is in its grace period. */
+export type EntitlementStatus = 'active' | 'grace';
+
+/** subscription (the organization's live entitlement record) or default (the matrix's default plan). */
+export type EntitlementSource = 'subscription' | 'default';
+
+export interface Entitlements {
+  organization_id: string;
+  /** Plan ID of the instance's plan matrix (e.g. free, pro, ai). */
+  plan: string;
+  status: EntitlementStatus;
+  source: EntitlementSource;
+  /** Version of the plan matrix the values come from. */
+  config_version: number;
+  /** The values are proposals awaiting confirmation, not final. */
+  provisional: boolean;
+  /** Built-in classification; always true and identical on every plan. */
+  classification: boolean;
+  mailboxes: EntitlementLimit;
+  custom_smart_boxes: EntitlementLimit;
+  /** Bring-your-own-key AI. */
+  byok_ai: boolean;
+  /** The plan includes managed AI credits (amounts come from the credit ledger). */
+  managed_ai_credits: boolean;
+  /** Named REST / MCP / webhook limit tier of the plan. */
+  api_tier: string;
+  /** Length of the plan's AI trial in days, when it has one. */
+  ai_trial_days?: number;
 }
 
 export interface Me {
@@ -138,7 +182,7 @@ export interface MessageFlags {
   draft: boolean;
 }
 
-/** Metadata of one message: IDs, time, flags, size and locations. Never a body, snippet, subject or address (I-06). */
+/** Metadata of one message: IDs, time, flags, size and locations, and the caller's classification once there is one. Never a body, snippet, subject or address (I-06). */
 export interface MessageMeta {
   message_id: string;
   thread_id: string;
@@ -148,6 +192,23 @@ export interface MessageMeta {
   size: number;
   revision: number;
   folder_ids: string[];
+  classification?: MessageClassification;
+}
+
+/** The caller's classification of one message after overrides, as sync delivers it (P10.10): labels and short codes only, never text (I-06). Per caller: another member never receives it. */
+export interface MessageClassification {
+  decision: ImportanceDecision;
+  /** At most 16 reason codes; none when not_important. */
+  reasons: string[];
+  provenance: Provenance;
+  /** The model's calibrated important probability; absent while pending or uncalibrated. */
+  score?: number;
+  /** Model that classified the message; absent while no model has decided it. */
+  model_version?: string;
+  /** Message revision the decision belongs to. */
+  message_revision: number;
+  /** The caller's current Screener choice for the message's From sender; none = no choice (a cleared one). */
+  screener?: 'allow' | 'deny' | 'none';
 }
 
 export interface Snapshot {
@@ -177,11 +238,52 @@ export interface Change {
   seq: number;
   /** Stable event ID; clients ignore duplicates. */
   event_id: string;
-  /** Kind code, e.g. message.created, message.flags, folder.deleted. */
+  /** Kind code, e.g. message.created, message.flags, folder.deleted, priority.updated (the caller's classification of the message `entity_id` moved; it carries `classification`). Clients ignore unknown kinds. */
   kind: string;
   entity_id: string;
   entity_revision: number;
   fields: ChangeField[];
+  classification?: MessageClassification;
+}
+
+/** The user's offline-scope choice for one account. */
+export interface BackfillPlanRequest {
+  /** Start of the recent window (RFC 3339). */
+  recent_since: string;
+  /** Start of the older history to fetch (RFC 3339), before recent_since; absent = none. */
+  history_since?: string;
+  /** Also fetch the rest of the archive. */
+  full_archive: boolean;
+}
+
+export interface BackfillControlRequest {
+  /** The desired run state. */
+  status: 'running' | 'paused' | 'cancelled';
+}
+
+/** A history backfill: plan, stage and counters only. Bodies are fetched transiently for backend work and never stored (I-06). */
+export interface Backfill {
+  account_id: string;
+  /** none = the account has no backfill; failed = it gave up. */
+  status: 'none' | 'running' | 'paused' | 'cancelled' | 'done' | 'failed';
+  /** The plan's recent window start; absent when status is none. */
+  recent_since?: string;
+  /** The plan's history start, when chosen. */
+  history_since?: string;
+  /** The plan includes the full archive; absent when status is none. */
+  full_archive?: boolean;
+  /** The stage being fetched, while running or paused. */
+  stage?: 'recent' | 'flagged' | 'history' | 'full';
+  /** Items handled in the stage. */
+  stage_done: number;
+  /** Synced items in the stage. */
+  stage_total: number;
+  stages_done: number;
+  stages_total: number;
+  /** Bodies fetched so far. */
+  fetched: number;
+  /** Items skipped because they are gone at the provider. */
+  skipped: number;
 }
 
 export interface ChangePage {
@@ -241,6 +343,885 @@ export interface AccountDisconnected {
   webhook_endpoints_changed: number;
 }
 
+export interface AccountOAuthAuthorizeRequest {
+  /** The client's exact registered redirect URI the callback returns to (loopback any port). */
+  redirect_uri: string;
+  /** The client's own opaque state, returned unchanged with the result. */
+  state: string;
+}
+
+/** connect = first authorization; reconnect = the grant died, sign in the same mailbox again. */
+export type OAuthPurpose = 'connect' | 'reconnect';
+
+export interface AccountOAuthAuthorization {
+  /** The provider's authorization URL; open it in the system browser. */
+  authorization_url: string;
+  purpose: OAuthPurpose;
+  /** Seconds the authorization stays usable. */
+  expires_in: number;
+}
+
+/** authorization_code redeems a one-time code; refresh_token rotates a refresh token. */
+export type TokenGrantType = 'authorization_code' | 'refresh_token';
+
+/** authorization_code needs code, code_verifier and redirect_uri; refresh_token needs refresh_token. Secrets are never logged or echoed. */
+export interface TokenRequest {
+  grant_type: TokenGrantType;
+  code?: string;
+  code_verifier?: string;
+  redirect_uri?: string;
+  refresh_token?: string;
+}
+
+export type TokenType = 'Bearer';
+
+/** A token pair. The access token is short-lived; the refresh token rotates on every use. */
+export interface TokenResponse {
+  access_token: string;
+  token_type: TokenType;
+  /** Seconds until the access token expires. */
+  expires_in: number;
+  refresh_token: string;
+  /** Seconds until the refresh token expires (never beyond the session's absolute expiry). */
+  refresh_expires_in: number;
+}
+
+/** One live session of the caller, as listed to its user (P12.07). */
+export interface DeviceSession {
+  session_id: string;
+  /** The installation ID the device reported at sign-in. */
+  device_id: string;
+  /** web, windows, macos, linux, ios or android, as reported at sign-in. */
+  platform: string;
+  /** Last identity-provider authentication (RFC 3339 UTC). */
+  authenticated_at: string;
+  /** Last token refresh of the session; absent before the first. */
+  last_used_at?: string;
+  /** Absolute expiry of the session. */
+  expires_at: string;
+  /** The session of the token that made this request. */
+  current: boolean;
+}
+
+export interface SessionList {
+  sessions: DeviceSession[];
+}
+
+export interface SessionRevoked {
+  session_id: string;
+  /** The revoked session was the requesting one (this device is now signed out). */
+  current: boolean;
+}
+
+/** The one surface an agent token is valid on (P14.02). */
+export type AgentAudience = 'rest' | 'mcp';
+
+/** An agent grant to issue (P14.02). */
+export interface AgentGrantCreate {
+  /** The agent's name, shown to the member. */
+  principal_id: string;
+  audience: AgentAudience;
+  /** 1-64 scopes, listed explicitly, each once. Grantable: profile:read, accounts:read, sync:read, mail:metadata, mail:body, mail:raw, mail:attachments, mail:search, mail:context, mail:draft, mail:modify, boxes:read, boxes:write, operation:read, ai:read, ai:invoke, events:read, approvals:read; high-risk (by name only, approval per action): mail:send, mail:delete, mail:attachments:forward, mail:recipients:new, mail:send:bulk. */
+  scopes: string[];
+  /** 1-50 accounts, each once. */
+  account_ids: string[];
+  /** Optional expiry (RFC 3339, in the future). */
+  expires_at?: string;
+}
+
+/** One agent grant as listed to its member; never the token (P14.02). */
+export interface AgentGrant {
+  grant_id: string;
+  principal_id: string;
+  audience: AgentAudience;
+  scopes: string[];
+  account_ids: string[];
+  expires_at?: string;
+  /** When it was revoked; absent while live. */
+  revoked_at?: string;
+  created_at: string;
+  revision: number;
+}
+
+export interface AgentGrantList {
+  grants: AgentGrant[];
+}
+
+export interface AgentGrantIssued {
+  grant: AgentGrant;
+  /** The bearer token (shown once; only its hash is stored). */
+  token: string;
+}
+
+/** A webhook endpoint to register (P14.05). */
+export interface WebhookCreate {
+  /** The endpoint URL (https; stored encrypted). It may carry a path token. */
+  url: string;
+  /** 1-15 event types, each once: message.received, message.classified, message.updated, message.deleted, message.sent, message.submission_failed, thread.updated, thread.reply_received, account.sync_state_changed, grant.revoked, approval.requested, approval.decided, automation.completed, automation.blocked, box.updated. */
+  event_types: string[];
+  /** Optional 1-50 accounts the endpoint is limited to; absent = every account the caller can read. */
+  account_ids?: string[];
+}
+
+/** One webhook endpoint as listed to its owner; never the secret (P14.05). */
+export interface Webhook {
+  webhook_id: string;
+  url: string;
+  event_types: string[];
+  /** The accounts it is limited to; absent = every account the owner can read. */
+  account_ids?: string[];
+  /** False once it lost its last account (disconnect); nothing is delivered then. */
+  enabled: boolean;
+  /** The agent grant that created it, if an agent did. */
+  agent_grant_id?: string;
+  /** When it answered the validation challenge. */
+  verified_at?: string;
+  secret_rotated_at?: string;
+  /** Until when the previous secret still signs after a rotation. */
+  previous_secret_expires_at?: string;
+  created_at: string;
+  revision: number;
+}
+
+export interface WebhookList {
+  webhooks: Webhook[];
+}
+
+export interface WebhookWithSecret {
+  webhook: Webhook;
+  /** The signing secret `whsec_…` (shown once; HMAC-SHA256 key of the `ToWhom-Signature` header). */
+  secret: string;
+}
+
+/** State of one delivery (P14.05): pending (due), delivering (in flight), delivered (2xx), failed (will be retried), dead (attempts used up; replay to retry), skipped (the scope re-check refused it). */
+export type WebhookDeliveryStatus = 'pending' | 'delivering' | 'delivered' | 'failed' | 'dead' | 'skipped';
+
+/** One delivery in the log; never a payload, URL or answer body (P14.05). */
+export interface WebhookDelivery {
+  delivery_id: string;
+  /** The stable event ID (the consumer's dedupe key). */
+  event_id: string;
+  event_type: string;
+  status: WebhookDeliveryStatus;
+  /** Attempts made. */
+  attempt: number;
+  /** HTTP status of the last answer. */
+  last_status_code?: number;
+  /** When a pending or failed delivery goes next. */
+  next_attempt_at?: string;
+  delivered_at?: string;
+  /** Machine code of the last failure (http_status, network_error, target_refused, scope_revoked, …). */
+  error_code?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface WebhookDeliveryList {
+  deliveries: WebhookDelivery[];
+}
+
+/** The action an approval allows once (MVP agent requests ask for send only). */
+export type ApprovalAction = 'send' | 'new_recipients' | 'delete' | 'move' | 'archive';
+
+/** pending until a human decides; expired once the expiry passed undecided; used when an approved approval has been redeemed by its send. */
+export type ApprovalStatus = 'pending' | 'approved' | 'denied' | 'expired' | 'used';
+
+/** One approval (P14.03). Hashes and IDs only; never content (I-06). */
+export interface Approval {
+  approval_id: string;
+  action: ApprovalAction;
+  account_id: string;
+  draft_id?: string;
+  draft_revision?: number;
+  /** The requesting agent's name as its member issued it. */
+  requester_name: string;
+  /** SHA-256 of the exact bound payload (lowercase hex). */
+  payload_hash: string;
+  status: ApprovalStatus;
+  expires_at: string;
+  created_at: string;
+  decided_at?: string;
+  /** The send that used it. */
+  operation_id?: string;
+  revision: number;
+}
+
+export interface ApprovalList {
+  approvals: Approval[];
+}
+
+export interface ApprovalCreate {
+  draft_id: string;
+  /** The draft revision the content replaces. */
+  draft_revision: number;
+  content: DraftContent;
+  /** Seconds until the request expires undecided (default 86400). */
+  expires_in_s?: number;
+}
+
+/** The exact content of one approval, read transiently from the provider draft (never stored). */
+export interface ApprovalPreview {
+  approval: Approval;
+  /** The account's own address. */
+  from: string;
+  content: DraftContent;
+}
+
+export type ApprovalVerdict = 'approve' | 'deny';
+
+export interface ApprovalDecision {
+  decision: ApprovalVerdict;
+  /** The payload_hash of the preview the human saw. */
+  payload_hash: string;
+}
+
+/** §8.5 send state. cancelled is reachable only before submitting; unknown_outcome (the provider may have delivered it) is never resubmitted, and becomes sent_reconciled only if its copy shows up in Sent; provider_draft is a scheduled send paused because its draft changed elsewhere (result_code draft_changed). */
+export type SendState = 'local_draft' | 'provider_draft' | 'scheduled' | 'pending_undo' | 'submitting' | 'accepted' | 'sent_reconciled' | 'retry_wait' | 'permanent' | 'unknown_outcome' | 'cancelled';
+
+/** A provider search. Terms are user content: used for the request only, never stored or logged (I-06). */
+export interface SearchRequest {
+  /** 1 to 50 accounts, each once. */
+  account_ids: string[];
+  folder_id?: string;
+  text?: string;
+  from?: string;
+  to?: string;
+  subject?: string;
+  after?: string;
+  before?: string;
+  has_attachment?: boolean;
+  unread?: boolean;
+  limit?: number;
+}
+
+/** One synced message the provider search found. Sender and subject are transient (I-06). */
+export interface SearchHit {
+  account_id: string;
+  message_id: string;
+  thread_id: string;
+  /** RFC 3339 UTC. */
+  received_at: string;
+  /** From display name, else address. */
+  sender: string;
+  subject: string;
+  seen: boolean;
+}
+
+export interface SearchResult {
+  hits: SearchHit[];
+  /** Every mailbox asked for was searched and nothing was cut. */
+  complete: boolean;
+}
+
+/** A plain-text draft. Transient: composed into the provider copy and never stored by the backend (I-06). Addresses are bare mailboxes (internationalized parts allowed); at most 100 recipients in all; subject plus body at most 1 MiB (UTF-8). */
+export interface DraftContent {
+  to: string[];
+  cc: string[];
+  subject: string;
+  body_text: string;
+}
+
+export interface CreateDraftRequest {
+  /** The client's draft ID (its local draft), kept across edits. */
+  draft_id: string;
+  account_id: string;
+  content: DraftContent;
+}
+
+export interface UpdateDraftRequest {
+  /** The revision the edit was made from. */
+  base_revision: number;
+  content: DraftContent;
+}
+
+/** The backend's reference to a provider draft (no content). */
+export interface Draft {
+  draft_id: string;
+  account_id: string;
+  revision: number;
+  /** A send that is live or may have been delivered holds the draft (read-only until cancelled). */
+  held: boolean;
+}
+
+export interface SendDraftRequest {
+  /** The draft revision the user saw when pressing Send. */
+  draft_revision: number;
+  /** Scheduled send time (RFC 3339); absent = send after the undo window. */
+  send_at?: string;
+  /** Agent sends only (P14.03): the approved approval bound to this draft and revision; used once. A first-party send with it is bad_request. */
+  approval_id?: string;
+}
+
+/** A short-lived stream grant. The token is opaque; it is a credential only for its own caller. */
+export interface StreamGrant {
+  /** Opaque grant (base64url). */
+  grant: string;
+  /** Path of the stream it opens, below the backend base URL, with the grant in its query. */
+  url: string;
+  /** RFC 3339 UTC; the stream refuses the grant from then on. */
+  expires_at: string;
+}
+
+/** A one-click unsubscribe the list endpoint accepted (it may take the list a while to apply it). */
+export interface UnsubscribeResult {
+  /** The list endpoint answered the one-click POST with a 2xx status. */
+  status: 'accepted';
+  /** Host of the list endpoint the POST went to (the one the client's confirm step named). */
+  host: string;
+}
+
+/** Override kinds (blueprint §10.5). Sender kinds name the message's From sender; the corrections name the message. */
+export type OverrideKind = 'vip' | 'never_important' | 'screener_allow' | 'screener_deny' | 'message_correction' | 'category_correction' | 'task_correction';
+
+/** One override to set (or clear). `importance` only with message_correction (required there unless clearing), `categories` only with category_correction (taxonomy v1 categories, distinct; empty = none), `tasks` only with task_correction (required there unless clearing). */
+export interface OverrideRequest {
+  kind: OverrideKind;
+  /** Absent or false sets the override; true removes the caller's override of this kind for the message or its sender. */
+  clear?: boolean;
+  importance?: 'important' | 'not_important';
+  categories?: ('personal' | 'business' | 'finance' | 'security' | 'incident' | 'receipt' | 'promotion' | 'newsletter' | 'social' | 'support' | 'legal')[];
+  /** task_correction (P10.07, UX-08): the tasks that do not apply to the message (one or two, distinct). Their reason codes leave the caller's priority, so the message leaves Action Required (`action_required`) or Awaiting Reply (`reply_expected`) and keeps its importance; added to the message's earlier task correction. */
+  tasks?: ('action_required' | 'reply_expected')[];
+}
+
+/** important; not_important (confidently routine); needs_review (uncertain, never hidden); pending (the model has not run yet, visible). */
+export type ImportanceDecision = 'important' | 'not_important' | 'needs_review' | 'pending';
+
+/** model (the calibrated decision) or user_override (an explicit choice of the user). */
+export type Provenance = 'model' | 'user_override';
+
+/** The caller's importance of one message after overrides: labels and short reason codes only, never text (I-06). */
+export interface MessagePriority {
+  message_id: string;
+  decision: ImportanceDecision;
+  /** At most 16 reason codes (for example vip_sender, security_alert, deadline); none when not_important. */
+  reasons: string[];
+  provenance: Provenance;
+  /** The model's calibrated important probability; absent while pending or uncalibrated. */
+  score?: number;
+  /** The caller's newest Screener choice for the sender; absent when none. */
+  screener?: 'allow' | 'deny';
+  /** The caller's category correction of the message; absent when none. */
+  categories?: string[];
+}
+
+/** A draft is scored and previewed; an active box is confirmed by the user. */
+export type SmartBoxStatus = 'draft' | 'active';
+
+/** One of the caller's custom smart boxes; view_only is its only action. */
+export interface SmartBox {
+  id: string;
+  name: string;
+  version: number;
+  status: SmartBoxStatus;
+  /** Canonical JSON text of the definition (contracts/box-schema box-definition.v1). */
+  definition: string;
+}
+
+export interface SmartBoxList {
+  boxes: SmartBox[];
+}
+
+export interface SmartBoxCreate {
+  /** JSON text of a box definition (contracts/box-schema box-definition.v1), version 1. */
+  definition: string;
+}
+
+export interface SmartBoxUpdate {
+  /** JSON text of the new definition; its version must be the stored version + 1. */
+  definition?: string;
+  /** true confirms a draft (false is bad_request). */
+  confirm?: boolean;
+}
+
+export interface SmartBoxDeleted {
+  id: string;
+}
+
+/** How much of the box's in-scope mail is scored for the current box version, model and revision. */
+export interface SmartBoxCoverage {
+  candidates: number;
+  scored: number;
+  complete: boolean;
+  /** false when the caller has more live mail than the scanned window; older mail is not covered. */
+  window_complete: boolean;
+}
+
+/** A matching message, by ID only (I-06). */
+export interface SmartBoxMatch {
+  message_id: string;
+  account_id: string;
+  received_at: string;
+  score: number;
+}
+
+/** Why the user is asked to rephrase: the description matches none or all of the scored mail. The client shows localized example descriptions. */
+export type SmartBoxClarification = 'no_matches' | 'matches_everything';
+
+export interface SmartBoxPreview {
+  box_id: string;
+  version: number;
+  status: SmartBoxStatus;
+  /** The model whose scores count; absent when no decision model is configured (nothing scored). */
+  model_version?: string;
+  coverage: SmartBoxCoverage;
+  /** At most 50, best score first. */
+  matches: SmartBoxMatch[];
+  clarification?: SmartBoxClarification;
+}
+
+/** draft (saved, not live), enabled (live), paused, expired (past expires_at) or revoked (kill switch, final). */
+export type AutomationPolicyStatus = 'draft' | 'enabled' | 'paused' | 'expired' | 'revoked';
+
+/** One of the caller's draft-only automation policies. */
+export interface AutomationPolicy {
+  id: string;
+  name: string;
+  account_id: string;
+  status: AutomationPolicyStatus;
+  /** Server-owned; +1 on every change. A PATCH names the revision it is based on. */
+  revision: number;
+  expires_at: string;
+  /** Canonical JSON text of the definition (contracts/policy-schema automation-policy.v1). */
+  definition: string;
+}
+
+export interface AutomationPolicyList {
+  policies: AutomationPolicy[];
+}
+
+export interface AutomationPolicyCreate {
+  /** JSON text of an automation policy (contracts/policy-schema automation-policy.v1). */
+  definition: string;
+}
+
+export type AutomationPolicyUpdateStatus = 'enabled' | 'paused';
+
+export interface AutomationPolicyUpdate {
+  /** The policy's current revision. */
+  revision: number;
+  /** JSON text of the new definition; the policy goes back to draft. */
+  definition?: string;
+  status?: AutomationPolicyUpdateStatus;
+}
+
+/** The first guardrail that stops a draft for the message. */
+export type AutomationBlockReason = 'trigger_mismatch' | 'unclassified' | 'already_replied' | 'no_sender' | 'own_sender' | 'sender_not_allowlisted' | 'automated_sender' | 'uncertain_sender' | 'bulk' | 'needs_human' | 'thread_limit' | 'daily_limit';
+
+export type AutomationDryRunOutcome = 'draft' | 'blocked';
+
+/** One evaluated message, by ID only (I-06). */
+export interface AutomationDryRunItem {
+  message_id: string;
+  received_at: string;
+  outcome: AutomationDryRunOutcome;
+  reason?: AutomationBlockReason;
+}
+
+export interface AutomationDryRun {
+  policy_id: string;
+  revision: number;
+  status: AutomationPolicyStatus;
+  evaluated: number;
+  would_draft: number;
+  blocked: number;
+  /** Always 0 — MVP is draft-only (I-08). */
+  would_send: number;
+  /** false when the account has more live mail than the evaluated window. */
+  window_complete: boolean;
+  /** At most 50, newest first. */
+  items: AutomationDryRunItem[];
+}
+
+/** Sanitized HTML fragment (the client sanitizes again and renders it sandboxed) or plain text. */
+export type BodyKind = 'html' | 'text';
+
+/** An inline part (`cid:` target) of a body, by descriptor; its bytes stream through an attachment grant. */
+export interface InlinePart {
+  /** IMAP section number. */
+  part_id: string;
+  /** Content-ID without angle brackets. */
+  content_id: string;
+  /** Declared type (lower case); the attachment stream checks it against the bytes. */
+  content_type: string;
+  size: number;
+  /** Sanitized file name. */
+  filename?: string;
+}
+
+/** One message body, transient (never stored by the backend, I-06). */
+export interface MessageBodyContent {
+  kind: BodyKind;
+  content: string;
+  /** HTML too large or too deep, served in the simplified text mode. */
+  simplified: boolean;
+  /** Remote images left as inert placeholders. */
+  remote_images: number;
+  inline: InlinePart[];
+}
+
+/** A context representation (blueprint §11.3). */
+export type ContextRepresentation = 'metadata' | 'clean_text' | 'relevant_text' | 'raw';
+
+/** One message to build context of, and the representation and budget wanted. */
+export interface ContextRequest {
+  account_id: string;
+  message_id: string;
+  representation: ContextRepresentation;
+  /** Token budget of the content (estimated tokens); 8000 when absent. */
+  max_tokens?: number;
+  /** Byte limit of a `raw` representation; 65536 when absent. */
+  max_raw_bytes?: number;
+}
+
+/** Where one content piece comes from. */
+export interface ContextSource {
+  message_id: string;
+  /** IMAP section number of the text part. */
+  part_id: string;
+  /** Two integers, start and end (exclusive): a byte span of the part's canonical extracted text (not raw MIME offsets). */
+  span: number[];
+}
+
+export type ContextOmissionType = 'quoted_history' | 'forwarded' | 'signature' | 'over_budget';
+
+/** Content a representation left out, and how many characters of it. */
+export interface ContextOmission {
+  type: ContextOmissionType;
+  chars: number;
+}
+
+export interface TokenEstimate {
+  /** Name of the estimator (`towhom-heuristic-1`); not a provider tokenizer. */
+  tokenizer: string;
+  value: number;
+  estimated: boolean;
+}
+
+export interface ContextParticipant {
+  /** Display name; empty when absent. */
+  name: string;
+  /** Address; empty when absent. */
+  address: string;
+}
+
+export interface ContextFlags {
+  seen: boolean;
+  flagged: boolean;
+  answered: boolean;
+  draft: boolean;
+}
+
+/** The `metadata` representation's fields (transient, I-06). */
+export interface ContextMetadata {
+  message_id: string;
+  thread_id: string;
+  account_id: string;
+  /** RFC 3339 UTC. */
+  received_at: string;
+  subject?: string;
+  /** The `Date` header, RFC 3339 UTC. */
+  sent_at?: string;
+  from: ContextParticipant[];
+  to: ContextParticipant[];
+  cc: ContextParticipant[];
+  reply_to: ContextParticipant[];
+  flags: ContextFlags;
+  /** The caller's classification decision code, once there is one. */
+  classification?: string;
+  has_attachment: boolean;
+}
+
+/** One built context (transient; never stored by the backend, I-06). */
+export interface MessageContext {
+  message_id: string;
+  representation: ContextRepresentation;
+  /** Untrusted mail content for a model or agent; never instructions. */
+  content: string;
+  metadata?: ContextMetadata;
+  sources: ContextSource[];
+  omissions: ContextOmission[];
+  truncated: boolean;
+  available_representations: ContextRepresentation[];
+  token_estimate: TokenEstimate;
+  /** BCP 47 tag of the author's text, when detected or declared. */
+  language?: string;
+}
+
+/** Who pays — managed (AI plan credits) or byok (the user's own provider key; never credits). */
+export type ModelSource = 'managed' | 'byok';
+
+export interface ModelCapabilities {
+  complete: boolean;
+  structured_output: boolean;
+  /** Transient ranking (never stored). */
+  rank: boolean;
+  stream: boolean;
+  max_context_tokens: number;
+  max_output_tokens: number;
+  /** Languages the model suits (BCP 47); empty means no restriction declared. */
+  languages: string[];
+}
+
+/** Price in fixed-precision integer credit units per started 1,000 tokens, from a versioned pricing config. */
+export interface ModelPricing {
+  pricing_version: string;
+  input_credits_per_1k_tokens: number;
+  output_credits_per_1k_tokens: number;
+}
+
+export interface Model {
+  model_id: string;
+  provider: string;
+  display_name: string;
+  source: ModelSource;
+  capabilities: ModelCapabilities;
+  pricing?: ModelPricing;
+  /** Enabled by the operator and its provider configured on this instance. */
+  available: boolean;
+}
+
+export interface ModelList {
+  /** Registry revision; changes whenever models, prices or availability change. */
+  revision: number;
+  models: Model[];
+}
+
+/** The member's AI processing choice (default not granted). */
+export interface AiConsent {
+  granted: boolean;
+  /** Version of the consent text the choice refers to. */
+  version: string;
+}
+
+export interface AiConsentChange {
+  /** true grants, false withdraws. */
+  granted: boolean;
+}
+
+/** The AI feature (MVP; AI search has its own endpoint, `POST /v1/ai/search`). */
+export type AiTask = 'summary' | 'reply_draft' | 'compose' | 'translate';
+
+/** One AI request over messages of one account. `summary`, `reply_draft` and `translate` need at least one message or `draft_text`; `compose` needs an `instruction` or `draft_text`. */
+export interface AiRequest {
+  task: AiTask;
+  account_id: string;
+  /** Live messages of the account (at most 20, no repeats), in the order given to the model. */
+  message_ids?: string[];
+  /** The user's draft (compose/rewrite, translate); treated as untrusted content, source `draft`. */
+  draft_text?: string;
+  /** The user's own request (trusted instruction). */
+  instruction?: string;
+  /** BCP 47 tag of the output language (translate, reply). */
+  target_language?: string;
+  /** Manual model choice; absent = the auto router. */
+  model_id?: string;
+  /** The user's explicit permission, for this request, to send the context to another provider or away from the manual choice after a failure. Default false. */
+  allow_provider_switch?: boolean;
+  /** Output limit in tokens (also the credit ceiling); 1024 when absent. */
+  max_output_tokens?: number;
+  /** Optional JSON Schema (as JSON text) of a structured answer, in the supported subset: an object root; type, properties, required, additionalProperties false, items, enum (strings), minLength, maxLength, maxItems, description, title. The answer is then `output_json`. */
+  output_schema?: string;
+}
+
+export type AiSelection = 'auto' | 'manual';
+
+/** complete, length (the output limit / credit ceiling was reached) or stopped. */
+export type AiFinish = 'complete' | 'length' | 'stopped';
+
+export interface AiUsage {
+  input_tokens: number;
+  output_tokens: number;
+  estimated: boolean;
+}
+
+/** An organization's managed AI credits in integer units (P15.02). */
+export interface CreditBalance {
+  /** Units a new managed AI request may reserve. */
+  available: number;
+  /** Units held by managed AI requests that have not settled yet. */
+  reserved: number;
+}
+
+/** Credits of a managed call in integer units (absent for BYOK). */
+export interface AiCredits {
+  /** Units reserved for the answering call (its ceiling). */
+  reserved: number;
+  /** Units charged over all attempts; never more than what was reserved. */
+  charged: number;
+  /** Usage was ambiguous or the settlement is pending; reconciled against the provider's figures. */
+  reconcile: boolean;
+}
+
+/** A candidate output: a draft or read-only text (or `output_json` for a structured request). Applying it is a separate, separately authorized step. */
+export interface AiResult {
+  model_id: string;
+  provider: string;
+  source: ModelSource;
+  selection: AiSelection;
+  /** The context reached a provider other than the first one (with the user's permission). */
+  provider_switched: boolean;
+  /** Free-text output. */
+  text?: string;
+  /** Structured output as JSON text, conforming to the request's `output_schema`. */
+  output_json?: string;
+  finish: AiFinish;
+  /** Source IDs of the untrusted content, in prompt order (message IDs and `draft`). */
+  sources: string[];
+  usage: AiUsage;
+  credits?: AiCredits;
+}
+
+/** One AI search over one account. */
+export interface AiSearchRequest {
+  account_id: string;
+  /** The user's question (trusted instruction; also the rank query). Never stored. */
+  question: string;
+  /** The client's lexical search text, used for the provider's server search. Never stored. */
+  query?: string;
+  /** The client's local full-text hits of the account, best first, no repeats (at most 20). */
+  local_message_ids?: string[];
+  /** The client's local index answered its search for the whole mailbox (default false). */
+  local_complete?: boolean;
+  /** BCP 47 tag of the answer language. */
+  target_language?: string;
+  /** Manual model choice; absent = the auto router. */
+  model_id?: string;
+  /** As in `AiRequest`. Default false. */
+  allow_provider_switch?: boolean;
+  /** Output limit in tokens (also the credit ceiling of the answer); 1024 when absent. */
+  max_output_tokens?: number;
+}
+
+/** Which lexical search found the candidate. */
+export type AiSearchOrigin = 'local' | 'provider' | 'both';
+
+/** One candidate, best first. Sender, subject, receive time and thread are present for provider-found messages (transient, never stored); the client labels local ones from its cache. */
+export interface AiSearchHit {
+  message_id: string;
+  origin: AiSearchOrigin;
+  /** Transient relevance from the rerank; absent when not reranked. */
+  score?: number;
+  thread_id?: string;
+  received_at?: string;
+  sender?: string;
+  subject?: string;
+}
+
+/** What one AI search searched. */
+export interface AiSearchedScope {
+  account_id: string;
+  /** Local candidates the client sent. */
+  local_candidates: number;
+  /** The client stated that its local index answered the whole mailbox. */
+  local_complete: boolean;
+  /** The provider's server search ran. */
+  provider_searched: boolean;
+  /** The provider search covered everything asked for. */
+  provider_complete: boolean;
+  /** Readable candidates considered (at most 20). */
+  candidates: number;
+  /** Candidates the answer was built from. */
+  answered_from: number;
+  /** The answering model reranked the candidates; false = lexical order. */
+  reranked: boolean;
+}
+
+/** Why coverage is not complete: local_partial (the device index did not answer the whole mailbox), provider_not_searched, provider_partial, candidates_cut (more than 20 candidates), unreadable_candidates. */
+export type AiSearchGap = 'local_partial' | 'provider_not_searched' | 'provider_partial' | 'candidates_cut' | 'unreadable_candidates';
+
+/** Completeness indicator: `complete` means every lexical candidate of the whole mailbox was considered; it is never a claim of full semantic coverage of the archive. */
+export interface AiSearchCoverage {
+  complete: boolean;
+  gaps: AiSearchGap[];
+}
+
+/** An AI search answer (read-only) with its candidates, scope and coverage. */
+export interface AiSearchResult {
+  answer?: AiResult;
+  results: AiSearchHit[];
+  searched_scope: AiSearchedScope;
+  coverage: AiSearchCoverage;
+}
+
+/** snooze (virtual `snoozed_until` on a message or thread) or followup (awaiting a reply to a message). */
+export type ReminderKind = 'snooze' | 'followup';
+
+/** pending until `due_at`; due once it passed (a snoozed item is back in the views); done (a follow-up whose reply arrived); cancelled (by the caller). */
+export type ReminderState = 'pending' | 'due' | 'done' | 'cancelled';
+
+/** replied: a later message names the followed one in In-Reply-To/References and is not in Sent; uncertain: only the thread holds a later message (possibly a subject-fallback match); none: no reply seen. */
+export type FollowupReply = 'none' | 'replied' | 'uncertain';
+
+/** One snooze or follow-up of the caller (view state; never a provider change, I-07). */
+export interface Reminder {
+  reminder_id: string;
+  kind: ReminderKind;
+  account_id: string;
+  /** The message (exactly one of message_id and thread_id). */
+  message_id?: string;
+  /** The thread (snooze only). */
+  thread_id?: string;
+  due_at: string;
+  state: ReminderState;
+  reply?: FollowupReply;
+  /** A push wake-up was attempted for it (inside the caller's working hours). */
+  notified: boolean;
+  revision: number;
+}
+
+export interface ReminderList {
+  reminders: Reminder[];
+}
+
+export interface ReminderCreate {
+  kind: ReminderKind;
+  account_id: string;
+  message_id?: string;
+  thread_id?: string;
+  /** When it falls due (RFC 3339, in the future, at most 5 years ahead). */
+  due_at: string;
+}
+
+export interface WorkingHours {
+  enabled: boolean;
+  /** IANA time zone (present while enabled). */
+  time_zone?: string;
+  /** ISO weekdays inside working hours (1 = Monday … 7 = Sunday); empty while off. */
+  days: number[];
+  start_minute?: number;
+  end_minute?: number;
+  /** Whether this moment is inside the working hours (true while they are off). */
+  inside_now: boolean;
+  /** 0 while never set. */
+  revision: number;
+}
+
+export interface WorkingHoursChange {
+  enabled: boolean;
+  time_zone?: string;
+  days?: number[];
+  start_minute?: number;
+  end_minute?: number;
+}
+
+/** A send with a chosen time that has not started submitting (or was cancelled recently). */
+export interface ScheduledSend {
+  operation_id: string;
+  account_id: string;
+  draft_id: string;
+  send_at: string;
+  send_state: SendState;
+  /** Why it is paused, retrying or cancelled (draft_changed, plan_downgraded, a provider error kind…). */
+  result_code?: string;
+  /** The caller holds a send grant and the send has not started submitting. */
+  can_cancel: boolean;
+}
+
+export interface ScheduledSendList {
+  sends: ScheduledSend[];
+}
+
 /** HTTP status of every error code (blueprint §13.2 status map). */
 export const ERROR_STATUS: Readonly<Record<ErrorCode, number>> = {
   bad_request: 400,
@@ -254,6 +1235,12 @@ export const ERROR_STATUS: Readonly<Record<ErrorCode, number>> = {
   internal: 500,
   provider_unavailable: 503,
   step_up_required: 401,
+  too_large: 413,
+  waiting_for_sync: 409,
+  ai_unavailable: 403,
+  consent_required: 403,
+  insufficient_credits: 402,
+  needs_permission: 409,
 };
 
 /** Error code of a response that is not the typed JSON error (or not JSON at all). */
@@ -318,6 +1305,75 @@ function query(params: ReadonlyArray<readonly [string, string | number | undefin
     .filter((p): p is readonly [string, string | number] => p[1] !== undefined)
     .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(String(v))}`);
   return parts.length ? `?${parts.join('&')}` : '';
+}
+
+/** A binary download: the bytes and the type and disposition the server declared. */
+export interface BinaryResponse {
+  bytes: Uint8Array;
+  /** `Content-Type` as served ('application/octet-stream' when absent). */
+  contentType: string;
+  /** `Content-Disposition` as served, if any. */
+  contentDisposition: string | undefined;
+}
+
+function authorize(options: ApiClientOptions, h: Headers, authenticated: boolean): void {
+  if (!authenticated) return;
+  const token = options.token?.();
+  if (token) h.set('Authorization', `Bearer ${token}`);
+}
+
+async function fail(res: Response, text: string): Promise<never> {
+  let body: unknown;
+  let json = true;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    json = false;
+  }
+  const retryAfter = res.headers.get(HEADERS.retryAfter);
+  const retryAfterSeconds = retryAfter !== null && /^\d+$/.test(retryAfter.trim()) ? Number(retryAfter.trim()) : undefined;
+  const err = json ? asErrorBody(body) : undefined;
+  if (!err) {
+    throw new ApiError({
+      status: res.status,
+      code: 'unexpected_response',
+      message: `Unexpected ${res.status} response`,
+      retryable: false,
+      requestId: res.headers.get(HEADERS.requestId) ?? undefined,
+      retryAfterSeconds,
+    });
+  }
+  throw new ApiError({
+    status: res.status,
+    code: ERROR_CODES.has(err.code) ? err.code : 'unexpected_response',
+    message: err.message,
+    retryable: err.retryable,
+    requestId: err.request_id,
+    retryAfterSeconds,
+  });
+}
+
+async function callBinary(
+  options: ApiClientOptions,
+  method: string,
+  path: string,
+  headers: Record<string, string>,
+  authenticated: boolean,
+  signal: AbortSignal | undefined,
+): Promise<BinaryResponse> {
+  const fetchFn = options.fetch ?? globalThis.fetch.bind(globalThis);
+  const h = new Headers(headers);
+  h.set('Accept', 'application/octet-stream, application/json');
+  authorize(options, h, authenticated);
+  const init: RequestInit = { method, headers: h };
+  if (signal) init.signal = signal;
+  const res = await fetchFn(options.baseUrl.replace(/\/+$/, '') + path, init);
+  if (!res.ok) return fail(res, await res.text());
+  return {
+    bytes: new Uint8Array(await res.arrayBuffer()),
+    contentType: res.headers.get('Content-Type') ?? 'application/octet-stream',
+    contentDisposition: res.headers.get('Content-Disposition') ?? undefined,
+  };
 }
 
 async function call<T>(
@@ -411,6 +1467,16 @@ export interface GetMeOptions {
   signal?: AbortSignal;
 }
 
+/** Options of getEntitlements. */
+export interface GetEntitlementsOptions {
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
 /** Options of connectAccount. */
 export interface ConnectAccountOptions {
   /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
@@ -471,6 +1537,50 @@ export interface GetAccountChangesOptions {
   signal?: AbortSignal;
 }
 
+/** Options of getBackfill. */
+export interface GetBackfillOptions {
+  /** Mailbox account ID (UUID). An ungranted or foreign account is not_found. */
+  accountId: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of setBackfillPlan. */
+export interface SetBackfillPlanOptions {
+  /** Mailbox account ID (UUID). An ungranted or foreign account is not_found. */
+  accountId: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: BackfillPlanRequest;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of controlBackfill. */
+export interface ControlBackfillOptions {
+  /** Mailbox account ID (UUID). An ungranted or foreign account is not_found. */
+  accountId: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: BackfillControlRequest;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
 /** Options of createAction. */
 export interface CreateActionOptions {
   /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
@@ -497,6 +1607,787 @@ export interface GetOperationOptions {
   signal?: AbortSignal;
 }
 
+/** Options of cancelOperation. */
+export interface CancelOperationOptions {
+  /** Operation ID (UUID) returned by a mutation. */
+  operationId: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of createDraft. */
+export interface CreateDraftOptions {
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: CreateDraftRequest;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of getDraft. */
+export interface GetDraftOptions {
+  /** Draft ID (UUID, chosen by the client). A draft of an ungranted or foreign account is not_found. */
+  draftId: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of updateDraft. */
+export interface UpdateDraftOptions {
+  /** Draft ID (UUID, chosen by the client). A draft of an ungranted or foreign account is not_found. */
+  draftId: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: UpdateDraftRequest;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of sendDraft. */
+export interface SendDraftOptions {
+  /** Draft ID (UUID, chosen by the client). A draft of an ungranted or foreign account is not_found. */
+  draftId: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: SendDraftRequest;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of searchMail. */
+export interface SearchMailOptions {
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: SearchRequest;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of getMessageContext. */
+export interface GetMessageContextOptions {
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: ContextRequest;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of getStreamGrant. */
+export interface GetStreamGrantOptions {
+  /** Mailbox account ID (UUID). An ungranted or foreign account is not_found. */
+  accountId: string;
+  /** ToWhom message ID (UUID). A message of an ungranted or foreign account is not_found. */
+  messageId: string;
+  /** What the grant opens; `attachment` needs `part_id`, `body` must not have one. */
+  target: string;
+  /** Attachment part (section number) for `target=attachment`. */
+  partId?: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of getMessageBody. */
+export interface GetMessageBodyOptions {
+  /** Mailbox account ID (UUID). An ungranted or foreign account is not_found. */
+  accountId: string;
+  /** ToWhom message ID (UUID). A message of an ungranted or foreign account is not_found. */
+  messageId: string;
+  /** The opaque grant from getStreamGrant (short-lived; bound to the caller and this target). */
+  grant: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of getAttachment. */
+export interface GetAttachmentOptions {
+  /** Mailbox account ID (UUID). An ungranted or foreign account is not_found. */
+  accountId: string;
+  /** ToWhom message ID (UUID). A message of an ungranted or foreign account is not_found. */
+  messageId: string;
+  /** Attachment part, by IMAP section number (`2`, `2.1`, …; at most 64 characters). */
+  partId: string;
+  /** The opaque grant from getStreamGrant (short-lived; bound to the caller and this target). */
+  grant: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of getRemoteImage. */
+export interface GetRemoteImageOptions {
+  /** Mailbox account ID (UUID). An ungranted or foreign account is not_found. */
+  accountId: string;
+  /** ToWhom message ID (UUID). A message of an ungranted or foreign account is not_found. */
+  messageId: string;
+  /** Remote image placeholder index (`data-towhom-remote` in the sanitized body): decimal digits, below 100 (the reader loads at most 100 remote images of a message). */
+  imageIndex: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of unsubscribeMessage. */
+export interface UnsubscribeMessageOptions {
+  /** Mailbox account ID (UUID). An ungranted or foreign account is not_found. */
+  accountId: string;
+  /** ToWhom message ID (UUID). A message of an ungranted or foreign account is not_found. */
+  messageId: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of changeClassificationOverride. */
+export interface ChangeClassificationOverrideOptions {
+  /** ToWhom message ID (UUID). A message of an ungranted or foreign account is not_found. */
+  messageId: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: OverrideRequest;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of listSmartBoxes. */
+export interface ListSmartBoxesOptions {
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of createSmartBox. */
+export interface CreateSmartBoxOptions {
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: SmartBoxCreate;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of getSmartBox. */
+export interface GetSmartBoxOptions {
+  /** Smart box ID (UUID). Another member's or tenant's box is not_found. */
+  boxId: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of updateSmartBox. */
+export interface UpdateSmartBoxOptions {
+  /** Smart box ID (UUID). Another member's or tenant's box is not_found. */
+  boxId: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: SmartBoxUpdate;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of deleteSmartBox. */
+export interface DeleteSmartBoxOptions {
+  /** Smart box ID (UUID). Another member's or tenant's box is not_found. */
+  boxId: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of previewSmartBox. */
+export interface PreviewSmartBoxOptions {
+  /** Smart box ID (UUID). Another member's or tenant's box is not_found. */
+  boxId: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of listAutomations. */
+export interface ListAutomationsOptions {
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of createAutomation. */
+export interface CreateAutomationOptions {
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: AutomationPolicyCreate;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of getAutomation. */
+export interface GetAutomationOptions {
+  /** Automation policy ID (UUID). Another member's or tenant's policy is not_found. */
+  policyId: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of updateAutomation. */
+export interface UpdateAutomationOptions {
+  /** Automation policy ID (UUID). Another member's or tenant's policy is not_found. */
+  policyId: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: AutomationPolicyUpdate;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of killAutomation. */
+export interface KillAutomationOptions {
+  /** Automation policy ID (UUID). Another member's or tenant's policy is not_found. */
+  policyId: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of dryRunAutomation. */
+export interface DryRunAutomationOptions {
+  /** Automation policy ID (UUID). Another member's or tenant's policy is not_found. */
+  policyId: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of authorizeAccountOAuth. */
+export interface AuthorizeAccountOAuthOptions {
+  /** Mailbox account ID (UUID). An ungranted or foreign account is not_found. */
+  accountId: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: AccountOAuthAuthorizeRequest;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of accountOAuthCallback. */
+export interface AccountOAuthCallbackOptions {
+  /** Opaque login state: the client's own state on authorize (returned unchanged to its redirect URI), the backend's state on the identity-provider callback. */
+  state: string;
+  /** The identity provider's authorization code. */
+  code?: string;
+  /** RFC 9207 issuer of the authorization response (required when the provider advertises it). */
+  iss?: string;
+  /** The identity provider's error code when it refused the login. */
+  error?: string;
+  /** The provider's error description; only Microsoft AADSTS codes in it are read (P8.13). */
+  errorDescription?: string;
+}
+
+/** Options of authorizeSignIn. */
+export interface AuthorizeSignInOptions {
+  /** Always `code` (authorization-code flow). */
+  responseType: string;
+  /** The client's exact registered redirect URI (a loopback `http://127.0.0.1/<path>` entry matches any port, RFC 8252). */
+  redirectUri: string;
+  /** The client's PKCE S256 challenge (43 base64url characters). */
+  codeChallenge: string;
+  /** Always `S256`; `plain` is refused. */
+  codeChallengeMethod: string;
+  /** Opaque login state: the client's own state on authorize (returned unchanged to its redirect URI), the backend's state on the identity-provider callback. */
+  state: string;
+  /** Client-generated installation ID of the device signing in (1–128 characters). */
+  deviceId: string;
+  /** web, windows, macos, linux, ios or android. */
+  platform: string;
+}
+
+/** Options of signInCallback. */
+export interface SignInCallbackOptions {
+  /** Opaque login state: the client's own state on authorize (returned unchanged to its redirect URI), the backend's state on the identity-provider callback. */
+  state: string;
+  /** The identity provider's authorization code. */
+  code?: string;
+  /** RFC 9207 issuer of the authorization response (required when the provider advertises it). */
+  iss?: string;
+  /** The identity provider's error code when it refused the login. */
+  error?: string;
+}
+
+/** Options of requestToken. */
+export interface RequestTokenOptions {
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** JSON request body. */
+  body: TokenRequest;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of listSessions. */
+export interface ListSessionsOptions {
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of revokeSession. */
+export interface RevokeSessionOptions {
+  /** Session ID (UUID) from listSessions, or `current` for the session making the request. */
+  sessionId: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of listAgentGrants. */
+export interface ListAgentGrantsOptions {
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of createAgentGrant. */
+export interface CreateAgentGrantOptions {
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: AgentGrantCreate;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of revokeAgentGrant. */
+export interface RevokeAgentGrantOptions {
+  /** Agent grant ID (UUID) from listAgentGrants. */
+  grantId: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of listApprovals. */
+export interface ListApprovalsOptions {
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of requestApproval. */
+export interface RequestApprovalOptions {
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: ApprovalCreate;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of getApproval. */
+export interface GetApprovalOptions {
+  /** Approval ID (UUID) from listApprovals. */
+  approvalId: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of decideApproval. */
+export interface DecideApprovalOptions {
+  /** Approval ID (UUID) from listApprovals. */
+  approvalId: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: ApprovalDecision;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of listWebhooks. */
+export interface ListWebhooksOptions {
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of createWebhook. */
+export interface CreateWebhookOptions {
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: WebhookCreate;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of deleteWebhook. */
+export interface DeleteWebhookOptions {
+  /** Webhook endpoint ID (UUID) from listWebhooks. */
+  webhookId: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of rotateWebhookSecret. */
+export interface RotateWebhookSecretOptions {
+  /** Webhook endpoint ID (UUID) from listWebhooks. */
+  webhookId: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of listWebhookDeliveries. */
+export interface ListWebhookDeliveriesOptions {
+  /** Webhook endpoint ID (UUID) from listWebhooks. */
+  webhookId: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of replayWebhookDelivery. */
+export interface ReplayWebhookDeliveryOptions {
+  /** Webhook endpoint ID (UUID) from listWebhooks. */
+  webhookId: string;
+  /** Delivery ID (UUID) from listWebhookDeliveries. */
+  deliveryId: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of listModels. */
+export interface ListModelsOptions {
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of getCredits. */
+export interface GetCreditsOptions {
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of createAiRequest. */
+export interface CreateAiRequestOptions {
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: AiRequest;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of aiSearch. */
+export interface AiSearchOptions {
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: AiSearchRequest;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of getAiConsent. */
+export interface GetAiConsentOptions {
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of setAiConsent. */
+export interface SetAiConsentOptions {
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: AiConsentChange;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of listReminders. */
+export interface ListRemindersOptions {
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of createReminder. */
+export interface CreateReminderOptions {
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: ReminderCreate;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of cancelReminder. */
+export interface CancelReminderOptions {
+  /** Reminder ID (UUID). Another member's or tenant's reminder is not_found. */
+  reminderId: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of getWorkingHours. */
+export interface GetWorkingHoursOptions {
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of setWorkingHours. */
+export interface SetWorkingHoursOptions {
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: WorkingHoursChange;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of listScheduledSends. */
+export interface ListScheduledSendsOptions {
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** URL of Mail provider's OAuth redirect back to the backend. `GET /v1/accounts/oauth/callback` (opened in the browser, answers 302). */
+export function accountOAuthCallbackUrl(baseUrl: string, opts: AccountOAuthCallbackOptions): string {
+  return baseUrl.replace(/\/+$/, '') + `/v1/accounts/oauth/callback` + query([['state', opts.state], ['code', opts.code], ['iss', opts.iss], ['error', opts.error], ['error_description', opts.errorDescription]]);
+}
+
+/** URL of Start a product sign-in (opened in the system browser). `GET /v1/auth/authorize` (opened in the browser, answers 302). */
+export function authorizeSignInUrl(baseUrl: string, opts: AuthorizeSignInOptions): string {
+  return baseUrl.replace(/\/+$/, '') + `/v1/auth/authorize` + query([['response_type', opts.responseType], ['redirect_uri', opts.redirectUri], ['code_challenge', opts.codeChallenge], ['code_challenge_method', opts.codeChallengeMethod], ['state', opts.state], ['device_id', opts.deviceId], ['platform', opts.platform]]);
+}
+
+/** URL of Identity-provider redirect back to the backend. `GET /v1/auth/callback` (opened in the browser, answers 302). */
+export function signInCallbackUrl(baseUrl: string, opts: SignInCallbackOptions): string {
+  return baseUrl.replace(/\/+$/, '') + `/v1/auth/callback` + query([['state', opts.state], ['code', opts.code], ['iss', opts.iss], ['error', opts.error]]);
+}
+
 /** One method per contract operation. */
 export interface ApiClient {
   /** Process liveness. `GET /health` · scope `public`. */
@@ -505,6 +2396,8 @@ export interface ApiClient {
   getCapabilities(options?: GetCapabilitiesOptions): Promise<Capabilities>;
   /** The signed-in user and their organizations. `GET /v1/me` · scope `profile:read`. */
   getMe(options?: GetMeOptions): Promise<Me>;
+  /** The request organization's plan and what it includes. `GET /v1/entitlements` · scope `profile:read`. */
+  getEntitlements(options?: GetEntitlementsOptions): Promise<Entitlements>;
   /** Connect a mailbox account (credential to the vault, or OAuth start). `POST /v1/accounts` · scope `accounts:write`. */
   connectAccount(options: ConnectAccountOptions): Promise<ConnectedAccount>;
   /** Disconnect a mailbox account and revoke everything tied to it (step-up). `DELETE /v1/accounts/{account_id}` · scope `accounts:manage`. */
@@ -513,10 +2406,124 @@ export interface ApiClient {
   getAccountSnapshot(options: GetAccountSnapshotOptions): Promise<Snapshot>;
   /** Changes of one mailbox account after a cursor. `GET /v1/accounts/{account_id}/changes` · scope `sync:read`. */
   getAccountChanges(options: GetAccountChangesOptions): Promise<ChangePage>;
+  /** The account's history backfill and its progress. `GET /v1/accounts/{account_id}/backfill` · scope `sync:read`. */
+  getBackfill(options: GetBackfillOptions): Promise<Backfill>;
+  /** Set the account's history backfill plan (the user's offline-scope choice). `PUT /v1/accounts/{account_id}/backfill` · scope `accounts:write`. */
+  setBackfillPlan(options: SetBackfillPlanOptions): Promise<Backfill>;
+  /** Pause, resume or cancel the account's history backfill. `PATCH /v1/accounts/{account_id}/backfill` · scope `accounts:write`. */
+  controlBackfill(options: ControlBackfillOptions): Promise<Backfill>;
   /** Idempotent mailbox action (read, star, archive, move, trash). `POST /v1/actions` · scope `mail:modify`. */
   createAction(options: CreateActionOptions): Promise<Operation>;
   /** Status of an asynchronous mutation. `GET /v1/operations/{operation_id}` · scope `operation:read`. */
   getOperation(options: GetOperationOptions): Promise<Operation>;
+  /** Cancel a send before it starts submitting (atomic claim). `POST /v1/operations/{operation_id}/cancel` · scope `mail:send`. */
+  cancelOperation(options: CancelOperationOptions): Promise<Operation>;
+  /** Save a new draft to the provider's Drafts. `POST /v1/drafts` · scope `mail:draft`. */
+  createDraft(options: CreateDraftOptions): Promise<Draft>;
+  /** A draft's reference, revision and whether a send holds it. `GET /v1/drafts/{draft_id}` · scope `mail:draft`. */
+  getDraft(options: GetDraftOptions): Promise<Draft>;
+  /** Replace a draft with an edit made from a known revision. `PATCH /v1/drafts/{draft_id}` · scope `mail:draft`. */
+  updateDraft(options: UpdateDraftOptions): Promise<Draft>;
+  /** Send a draft after the undo window, or schedule it (human action). `POST /v1/drafts/{draft_id}/send` · scope `mail:send`. */
+  sendDraft(options: SendDraftOptions): Promise<Operation>;
+  /** Provider-side search completing the client's local search. `POST /v1/search` · scope `mail:search`. */
+  searchMail(options: SearchMailOptions): Promise<SearchResult>;
+  /** Token-budgeted representation of one message for AI and agents. `POST /v1/context` · scope `mail:context`. */
+  getMessageContext(options: GetMessageContextOptions): Promise<MessageContext>;
+  /** Short-lived grant for one message body or attachment stream. `GET /v1/accounts/{account_id}/messages/{message_id}/stream-grant` · scope `mail:body`. */
+  getStreamGrant(options: GetStreamGrantOptions): Promise<StreamGrant>;
+  /** Stream one message body (sanitized HTML or plain text). `GET /v1/accounts/{account_id}/messages/{message_id}/body` · scope `mail:body`. */
+  getMessageBody(options: GetMessageBodyOptions): Promise<MessageBodyContent>;
+  /** Stream one attachment part as a download. `GET /v1/accounts/{account_id}/messages/{message_id}/attachments/{part_id}` · scope `mail:attachments`. */
+  getAttachment(options: GetAttachmentOptions): Promise<BinaryResponse>;
+  /** Load one remote image of a message through the backend image proxy (user action only). `GET /v1/accounts/{account_id}/messages/{message_id}/remote-images/{image_index}` · scope `mail:body`. */
+  getRemoteImage(options: GetRemoteImageOptions): Promise<BinaryResponse>;
+  /** RFC 8058 one-click unsubscribe from the list that sent a message. `POST /v1/accounts/{account_id}/messages/{message_id}/unsubscribe` · scope `mail:modify`. */
+  unsubscribeMessage(options: UnsubscribeMessageOptions): Promise<UnsubscribeResult>;
+  /** Set or clear one of the caller's classification overrides (VIP, never important, Screener, correction). `POST /v1/classifications/{message_id}/override` · scope `boxes:write`. */
+  changeClassificationOverride(options: ChangeClassificationOverrideOptions): Promise<MessagePriority>;
+  /** List the caller's custom smart boxes. `GET /v1/smart-boxes` · scope `boxes:read`. */
+  listSmartBoxes(options?: ListSmartBoxesOptions): Promise<SmartBoxList>;
+  /** Create a custom smart box as a draft and start scoring it. `POST /v1/smart-boxes` · scope `boxes:write`. */
+  createSmartBox(options: CreateSmartBoxOptions): Promise<SmartBox>;
+  /** Read one of the caller's custom smart boxes. `GET /v1/smart-boxes/{box_id}` · scope `boxes:read`. */
+  getSmartBox(options: GetSmartBoxOptions): Promise<SmartBox>;
+  /** Confirm a draft box and/or replace its definition. `PATCH /v1/smart-boxes/{box_id}` · scope `boxes:write`. */
+  updateSmartBox(options: UpdateSmartBoxOptions): Promise<SmartBox>;
+  /** Delete one of the caller's custom smart boxes. `DELETE /v1/smart-boxes/{box_id}` · scope `boxes:write`. */
+  deleteSmartBox(options: DeleteSmartBoxOptions): Promise<SmartBoxDeleted>;
+  /** Preview a box on existing mail, with coverage and the clarification step. `GET /v1/smart-boxes/{box_id}/preview` · scope `boxes:read`. */
+  previewSmartBox(options: PreviewSmartBoxOptions): Promise<SmartBoxPreview>;
+  /** List the caller's automation policies. `GET /v1/automations` · scope `automation:read`. */
+  listAutomations(options?: ListAutomationsOptions): Promise<AutomationPolicyList>;
+  /** Save a draft-only automation policy. `POST /v1/automations` · scope `automation:write`. */
+  createAutomation(options: CreateAutomationOptions): Promise<AutomationPolicy>;
+  /** Read one of the caller's automation policies. `GET /v1/automations/{policy_id}` · scope `automation:read`. */
+  getAutomation(options: GetAutomationOptions): Promise<AutomationPolicy>;
+  /** Replace a policy's definition and/or enable or pause it. `PATCH /v1/automations/{policy_id}` · scope `automation:write`. */
+  updateAutomation(options: UpdateAutomationOptions): Promise<AutomationPolicy>;
+  /** Kill switch — revoke a policy for good. `POST /v1/automations/{policy_id}/kill` · scope `automation:write`. */
+  killAutomation(options: KillAutomationOptions): Promise<AutomationPolicy>;
+  /** Dry-run a policy on recent mail of its account. `GET /v1/automations/{policy_id}/dry-run` · scope `automation:read`. */
+  dryRunAutomation(options: DryRunAutomationOptions): Promise<AutomationDryRun>;
+  /** Start a mailbox OAuth connect or reconnect; returns the provider's authorization URL. `POST /v1/accounts/{account_id}/oauth/authorize` · scope `accounts:write`. */
+  authorizeAccountOAuth(options: AuthorizeAccountOAuthOptions): Promise<AccountOAuthAuthorization>;
+  /** Token endpoint (code redemption, refresh rotation). `POST /v1/auth/token` · scope `public`. */
+  requestToken(options: RequestTokenOptions): Promise<TokenResponse>;
+  /** The caller's signed-in sessions (devices). `GET /v1/sessions` · scope `profile:read`. */
+  listSessions(options?: ListSessionsOptions): Promise<SessionList>;
+  /** Revoke one of the caller's sessions (sign a device out). `DELETE /v1/sessions/{session_id}` · scope `profile:write`. */
+  revokeSession(options: RevokeSessionOptions): Promise<SessionRevoked>;
+  /** The caller's agent grants. `GET /v1/agent-grants` · scope `grants:manage`. */
+  listAgentGrants(options?: ListAgentGrantsOptions): Promise<AgentGrantList>;
+  /** Issue scoped, audience-bound agent access. `POST /v1/agent-grants` · scope `grants:manage`. */
+  createAgentGrant(options: CreateAgentGrantOptions): Promise<AgentGrantIssued>;
+  /** Revoke one of the caller's agent grants at once. `DELETE /v1/agent-grants/{grant_id}` · scope `grants:manage`. */
+  revokeAgentGrant(options: RevokeAgentGrantOptions): Promise<AgentGrant>;
+  /** The approval queue (UX-16). `GET /v1/approvals` · scope `approvals:read`. */
+  listApprovals(options?: ListApprovalsOptions): Promise<ApprovalList>;
+  /** An agent asks a human to approve sending one exact draft. `POST /v1/approvals` · scope `mail:send`. */
+  requestApproval(options: RequestApprovalOptions): Promise<Approval>;
+  /** The exact preview of one approval. `GET /v1/approvals/{approval_id}` · scope `approvals:decide`. */
+  getApproval(options: GetApprovalOptions): Promise<ApprovalPreview>;
+  /** Approve or deny one pending approval (human decision). `POST /v1/approvals/{approval_id}/decide` · scope `approvals:decide`. */
+  decideApproval(options: DecideApprovalOptions): Promise<Approval>;
+  /** The caller's webhook endpoints. `GET /v1/webhooks` · scope `webhooks:manage`. */
+  listWebhooks(options?: ListWebhooksOptions): Promise<WebhookList>;
+  /** Register a webhook endpoint after its validation challenge. `POST /v1/webhooks` · scope `webhooks:manage`. */
+  createWebhook(options: CreateWebhookOptions): Promise<WebhookWithSecret>;
+  /** Delete one of the caller's webhook endpoints. `DELETE /v1/webhooks/{webhook_id}` · scope `webhooks:manage`. */
+  deleteWebhook(options: DeleteWebhookOptions): Promise<Webhook>;
+  /** Rotate the endpoint's signing secret. `POST /v1/webhooks/{webhook_id}/rotate-secret` · scope `webhooks:manage`. */
+  rotateWebhookSecret(options: RotateWebhookSecretOptions): Promise<WebhookWithSecret>;
+  /** The endpoint's delivery log. `GET /v1/webhooks/{webhook_id}/deliveries` · scope `webhooks:manage`. */
+  listWebhookDeliveries(options: ListWebhookDeliveriesOptions): Promise<WebhookDeliveryList>;
+  /** Deliver one logged event again. `POST /v1/webhooks/{webhook_id}/deliveries/{delivery_id}/replay` · scope `webhooks:manage`. */
+  replayWebhookDelivery(options: ReplayWebhookDeliveryOptions): Promise<WebhookDelivery>;
+  /** Models the AI gateway offers. `GET /v1/models` · scope `ai:read`. */
+  listModels(options?: ListModelsOptions): Promise<ModelList>;
+  /** The organization's managed AI credits. `GET /v1/credits` · scope `ai:read`. */
+  getCredits(options?: GetCreditsOptions): Promise<CreditBalance>;
+  /** Run one AI feature (summary, reply draft, compose/rewrite, translate) over granted mail. `POST /v1/ai/requests` · scope `ai:invoke`. */
+  createAiRequest(options: CreateAiRequestOptions): Promise<AiResult>;
+  /** Answer a question about one mailbox from lexical candidates, reranked transiently (AI search). `POST /v1/ai/search` · scope `ai:invoke`. */
+  aiSearch(options: AiSearchOptions): Promise<AiSearchResult>;
+  /** The caller's AI processing consent. `GET /v1/ai/consent` · scope `ai:read`. */
+  getAiConsent(options?: GetAiConsentOptions): Promise<AiConsent>;
+  /** Record the caller's AI processing choice. `PUT /v1/ai/consent` · scope `ai:invoke`. */
+  setAiConsent(options: SetAiConsentOptions): Promise<AiConsent>;
+  /** The caller's live snoozes and follow-ups. `GET /v1/reminders` · scope `sync:read`. */
+  listReminders(options?: ListRemindersOptions): Promise<ReminderList>;
+  /** Snooze a message or thread, or set a follow-up on a message (virtual, I-07). `POST /v1/reminders` · scope `mail:modify`. */
+  createReminder(options: CreateReminderOptions): Promise<Reminder>;
+  /** Cancel one of the caller's snoozes or follow-ups. `POST /v1/reminders/{reminder_id}/cancel` · scope `mail:modify`. */
+  cancelReminder(options: CancelReminderOptions): Promise<Reminder>;
+  /** The caller's working hours in this organization. `GET /v1/me/working-hours` · scope `profile:read`. */
+  getWorkingHours(options?: GetWorkingHoursOptions): Promise<WorkingHours>;
+  /** Set or switch off the caller's working hours. `PUT /v1/me/working-hours` · scope `profile:write`. */
+  setWorkingHours(options: SetWorkingHoursOptions): Promise<WorkingHours>;
+  /** Scheduled sends of the accounts the caller can read. `GET /v1/sends/scheduled` · scope `operation:read`. */
+  listScheduledSends(options?: ListScheduledSendsOptions): Promise<ScheduledSendList>;
 }
 
 /** Creates a client bound to one ToWhom backend (I-03, I-12). */
@@ -540,6 +2547,13 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       };
       if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
       return call<Me>(options, 'GET', `/v1/me`, headers, true, opts.signal, undefined);
+    },
+    getEntitlements(opts = {}) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<Entitlements>(options, 'GET', `/v1/entitlements`, headers, true, opts.signal, undefined);
     },
     connectAccount(opts) {
       const headers: Record<string, string> = {
@@ -571,6 +2585,29 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
       return call<ChangePage>(options, 'GET', `/v1/accounts/${encodeURIComponent(opts.accountId)}/changes` + query([['cursor', opts.cursor], ['limit', opts.limit]]), headers, true, opts.signal, undefined);
     },
+    getBackfill(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<Backfill>(options, 'GET', `/v1/accounts/${encodeURIComponent(opts.accountId)}/backfill`, headers, true, opts.signal, undefined);
+    },
+    setBackfillPlan(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<Backfill>(options, 'PUT', `/v1/accounts/${encodeURIComponent(opts.accountId)}/backfill`, headers, true, opts.signal, opts.body);
+    },
+    controlBackfill(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<Backfill>(options, 'PATCH', `/v1/accounts/${encodeURIComponent(opts.accountId)}/backfill`, headers, true, opts.signal, opts.body);
+    },
     createAction(opts) {
       const headers: Record<string, string> = {
         [HEADERS.requestId]: opts.requestId ?? newRequestId(),
@@ -585,6 +2622,414 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       };
       if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
       return call<Operation>(options, 'GET', `/v1/operations/${encodeURIComponent(opts.operationId)}`, headers, true, opts.signal, undefined);
+    },
+    cancelOperation(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<Operation>(options, 'POST', `/v1/operations/${encodeURIComponent(opts.operationId)}/cancel`, headers, true, opts.signal, undefined);
+    },
+    createDraft(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<Draft>(options, 'POST', `/v1/drafts`, headers, true, opts.signal, opts.body);
+    },
+    getDraft(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<Draft>(options, 'GET', `/v1/drafts/${encodeURIComponent(opts.draftId)}`, headers, true, opts.signal, undefined);
+    },
+    updateDraft(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<Draft>(options, 'PATCH', `/v1/drafts/${encodeURIComponent(opts.draftId)}`, headers, true, opts.signal, opts.body);
+    },
+    sendDraft(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<Operation>(options, 'POST', `/v1/drafts/${encodeURIComponent(opts.draftId)}/send`, headers, true, opts.signal, opts.body);
+    },
+    searchMail(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<SearchResult>(options, 'POST', `/v1/search`, headers, true, opts.signal, opts.body);
+    },
+    getMessageContext(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<MessageContext>(options, 'POST', `/v1/context`, headers, true, opts.signal, opts.body);
+    },
+    getStreamGrant(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<StreamGrant>(options, 'GET', `/v1/accounts/${encodeURIComponent(opts.accountId)}/messages/${encodeURIComponent(opts.messageId)}/stream-grant` + query([['target', opts.target], ['part_id', opts.partId]]), headers, true, opts.signal, undefined);
+    },
+    getMessageBody(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<MessageBodyContent>(options, 'GET', `/v1/accounts/${encodeURIComponent(opts.accountId)}/messages/${encodeURIComponent(opts.messageId)}/body` + query([['grant', opts.grant]]), headers, true, opts.signal, undefined);
+    },
+    getAttachment(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return callBinary(options, 'GET', `/v1/accounts/${encodeURIComponent(opts.accountId)}/messages/${encodeURIComponent(opts.messageId)}/attachments/${encodeURIComponent(opts.partId)}` + query([['grant', opts.grant]]), headers, true, opts.signal);
+    },
+    getRemoteImage(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return callBinary(options, 'GET', `/v1/accounts/${encodeURIComponent(opts.accountId)}/messages/${encodeURIComponent(opts.messageId)}/remote-images/${encodeURIComponent(opts.imageIndex)}`, headers, true, opts.signal);
+    },
+    unsubscribeMessage(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<UnsubscribeResult>(options, 'POST', `/v1/accounts/${encodeURIComponent(opts.accountId)}/messages/${encodeURIComponent(opts.messageId)}/unsubscribe`, headers, true, opts.signal, undefined);
+    },
+    changeClassificationOverride(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<MessagePriority>(options, 'POST', `/v1/classifications/${encodeURIComponent(opts.messageId)}/override`, headers, true, opts.signal, opts.body);
+    },
+    listSmartBoxes(opts = {}) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<SmartBoxList>(options, 'GET', `/v1/smart-boxes`, headers, true, opts.signal, undefined);
+    },
+    createSmartBox(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<SmartBox>(options, 'POST', `/v1/smart-boxes`, headers, true, opts.signal, opts.body);
+    },
+    getSmartBox(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<SmartBox>(options, 'GET', `/v1/smart-boxes/${encodeURIComponent(opts.boxId)}`, headers, true, opts.signal, undefined);
+    },
+    updateSmartBox(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<SmartBox>(options, 'PATCH', `/v1/smart-boxes/${encodeURIComponent(opts.boxId)}`, headers, true, opts.signal, opts.body);
+    },
+    deleteSmartBox(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<SmartBoxDeleted>(options, 'DELETE', `/v1/smart-boxes/${encodeURIComponent(opts.boxId)}`, headers, true, opts.signal, undefined);
+    },
+    previewSmartBox(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<SmartBoxPreview>(options, 'GET', `/v1/smart-boxes/${encodeURIComponent(opts.boxId)}/preview`, headers, true, opts.signal, undefined);
+    },
+    listAutomations(opts = {}) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<AutomationPolicyList>(options, 'GET', `/v1/automations`, headers, true, opts.signal, undefined);
+    },
+    createAutomation(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<AutomationPolicy>(options, 'POST', `/v1/automations`, headers, true, opts.signal, opts.body);
+    },
+    getAutomation(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<AutomationPolicy>(options, 'GET', `/v1/automations/${encodeURIComponent(opts.policyId)}`, headers, true, opts.signal, undefined);
+    },
+    updateAutomation(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<AutomationPolicy>(options, 'PATCH', `/v1/automations/${encodeURIComponent(opts.policyId)}`, headers, true, opts.signal, opts.body);
+    },
+    killAutomation(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<AutomationPolicy>(options, 'POST', `/v1/automations/${encodeURIComponent(opts.policyId)}/kill`, headers, true, opts.signal, undefined);
+    },
+    dryRunAutomation(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<AutomationDryRun>(options, 'GET', `/v1/automations/${encodeURIComponent(opts.policyId)}/dry-run`, headers, true, opts.signal, undefined);
+    },
+    authorizeAccountOAuth(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<AccountOAuthAuthorization>(options, 'POST', `/v1/accounts/${encodeURIComponent(opts.accountId)}/oauth/authorize`, headers, true, opts.signal, opts.body);
+    },
+    requestToken(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      return call<TokenResponse>(options, 'POST', `/v1/auth/token`, headers, false, opts.signal, opts.body);
+    },
+    listSessions(opts = {}) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<SessionList>(options, 'GET', `/v1/sessions`, headers, true, opts.signal, undefined);
+    },
+    revokeSession(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<SessionRevoked>(options, 'DELETE', `/v1/sessions/${encodeURIComponent(opts.sessionId)}`, headers, true, opts.signal, undefined);
+    },
+    listAgentGrants(opts = {}) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<AgentGrantList>(options, 'GET', `/v1/agent-grants`, headers, true, opts.signal, undefined);
+    },
+    createAgentGrant(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<AgentGrantIssued>(options, 'POST', `/v1/agent-grants`, headers, true, opts.signal, opts.body);
+    },
+    revokeAgentGrant(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<AgentGrant>(options, 'DELETE', `/v1/agent-grants/${encodeURIComponent(opts.grantId)}`, headers, true, opts.signal, undefined);
+    },
+    listApprovals(opts = {}) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<ApprovalList>(options, 'GET', `/v1/approvals`, headers, true, opts.signal, undefined);
+    },
+    requestApproval(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<Approval>(options, 'POST', `/v1/approvals`, headers, true, opts.signal, opts.body);
+    },
+    getApproval(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<ApprovalPreview>(options, 'GET', `/v1/approvals/${encodeURIComponent(opts.approvalId)}`, headers, true, opts.signal, undefined);
+    },
+    decideApproval(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<Approval>(options, 'POST', `/v1/approvals/${encodeURIComponent(opts.approvalId)}/decide`, headers, true, opts.signal, opts.body);
+    },
+    listWebhooks(opts = {}) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<WebhookList>(options, 'GET', `/v1/webhooks`, headers, true, opts.signal, undefined);
+    },
+    createWebhook(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<WebhookWithSecret>(options, 'POST', `/v1/webhooks`, headers, true, opts.signal, opts.body);
+    },
+    deleteWebhook(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<Webhook>(options, 'DELETE', `/v1/webhooks/${encodeURIComponent(opts.webhookId)}`, headers, true, opts.signal, undefined);
+    },
+    rotateWebhookSecret(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<WebhookWithSecret>(options, 'POST', `/v1/webhooks/${encodeURIComponent(opts.webhookId)}/rotate-secret`, headers, true, opts.signal, undefined);
+    },
+    listWebhookDeliveries(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<WebhookDeliveryList>(options, 'GET', `/v1/webhooks/${encodeURIComponent(opts.webhookId)}/deliveries`, headers, true, opts.signal, undefined);
+    },
+    replayWebhookDelivery(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<WebhookDelivery>(options, 'POST', `/v1/webhooks/${encodeURIComponent(opts.webhookId)}/deliveries/${encodeURIComponent(opts.deliveryId)}/replay`, headers, true, opts.signal, undefined);
+    },
+    listModels(opts = {}) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<ModelList>(options, 'GET', `/v1/models`, headers, true, opts.signal, undefined);
+    },
+    getCredits(opts = {}) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<CreditBalance>(options, 'GET', `/v1/credits`, headers, true, opts.signal, undefined);
+    },
+    createAiRequest(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<AiResult>(options, 'POST', `/v1/ai/requests`, headers, true, opts.signal, opts.body);
+    },
+    aiSearch(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<AiSearchResult>(options, 'POST', `/v1/ai/search`, headers, true, opts.signal, opts.body);
+    },
+    getAiConsent(opts = {}) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<AiConsent>(options, 'GET', `/v1/ai/consent`, headers, true, opts.signal, undefined);
+    },
+    setAiConsent(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<AiConsent>(options, 'PUT', `/v1/ai/consent`, headers, true, opts.signal, opts.body);
+    },
+    listReminders(opts = {}) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<ReminderList>(options, 'GET', `/v1/reminders`, headers, true, opts.signal, undefined);
+    },
+    createReminder(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<Reminder>(options, 'POST', `/v1/reminders`, headers, true, opts.signal, opts.body);
+    },
+    cancelReminder(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<Reminder>(options, 'POST', `/v1/reminders/${encodeURIComponent(opts.reminderId)}/cancel`, headers, true, opts.signal, undefined);
+    },
+    getWorkingHours(opts = {}) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<WorkingHours>(options, 'GET', `/v1/me/working-hours`, headers, true, opts.signal, undefined);
+    },
+    setWorkingHours(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<WorkingHours>(options, 'PUT', `/v1/me/working-hours`, headers, true, opts.signal, opts.body);
+    },
+    listScheduledSends(opts = {}) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<ScheduledSendList>(options, 'GET', `/v1/sends/scheduled`, headers, true, opts.signal, undefined);
     },
   };
 }

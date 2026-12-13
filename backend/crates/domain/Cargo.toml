@@ -8,5 +8,10 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[dev-dependencies]
+# P10.03: the box-schema tests read contracts/box-schema/*.json and cross-check the crate's own strict JSON reader.
+# Dev-only: the library stays std-only (tests/architecture.rs checks normal and build edges).
+serde_json = "1.0.157"
+
 [lints]
 workspace = true

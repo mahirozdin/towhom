@@ -1,6 +1,6 @@
 # Documentation map
 
-> Last updated: 2026-12-09 — P3.03
+> Last updated: 2026-12-13 — P12.09
 > Source: project system ([ADR-0016](adr/0016-project-system.md)) · Owner of: the "if you are asking X, look at Y" map of every project document and the source-priority order
 
 One topic lives in one file. Find your question below, open that file, and follow its links. Agents start
@@ -26,6 +26,7 @@ from the task slice (`npm run next`) and open only what the slice points to.
 | What is the positioning, who are the users, what is in and out of MVP, what is post-MVP, what is removed from the product? | [product/vision-and-scope.md](product/vision-and-scope.md) |
 | Which plans exist, what do they include, how do entitlements, credits and billing events work? | [product/commercial-model.md](product/commercial-model.md) |
 | What is the design system, the onboarding flow, the screen list (UX-01…UX-16) and their acceptance criteria? | [product/ux.md](product/ux.md) |
+| Which capabilities (push, notifications, file dialogs, key storage…) does each surface offer, and where do surfaces differ? | [product/capability-matrix.md](product/capability-matrix.md) |
 | What is a virtual box, the taxonomy, the importance policy, a natural-language custom box? | [product/smart-boxes.md](product/smart-boxes.md) |
 
 ## Architecture
@@ -63,12 +64,14 @@ from the task slice (`npm run next`) and open only what the slice points to.
 | What is the license (AGPL-3.0-only), what may others do with ToWhom, what is the contributor agreement status and the dependency license policy? | [self-hosting/licensing.md](self-hosting/licensing.md) |
 | How is the backend deployed with Compose; how does a custom server address work; how does self-hosted push work? | [self-hosting/deployment.md](self-hosting/deployment.md) |
 | How is each surface packaged, signed and released? | [self-hosting/distribution.md](self-hosting/distribution.md) |
+| How do I build, sign and verify my own ToWhom release? | [self-hosting/own-build.md](self-hosting/own-build.md) |
 
 ## Benchmarks, quality, operations
 
 | If you are asking… | Look at |
 |---|---|
 | Which performance targets exist and how are they measured? (Targets only — nothing is measured yet.) | [benchmarks/performance-budget.md](benchmarks/performance-budget.md) |
+| How much does the context builder's `relevant_text` save against `clean_text`, on which corpus, and with what information loss (P13.01)? | [benchmarks/context-reduction.md](benchmarks/context-reduction.md) |
 | How fast are the 100k-message list, open, search and scroll frame on Chromium, Firefox, WebKit and Electron, and which regression gate guards them (P11.10)? | [benchmarks/client-perf.md](benchmarks/client-perf.md) |
 | Does one client build run in browser, Electron and Capacitor Android (G-01)? | [benchmarks/g01-shell-spike.md](benchmarks/g01-shell-spike.md) |
 | Does a 100k-row list meet the mobile scroll and warm-start budgets in Android WebView (G-01)? | [benchmarks/g01-mobile-scroll-startup.md](benchmarks/g01-mobile-scroll-startup.md) |

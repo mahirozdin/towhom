@@ -181,6 +181,46 @@ async fn snapshot_pages_and_watermark(f: &ApiFixture) {
     assert!(p2.folders.is_empty(), "folders on the first page only");
     assert_eq!(p2.next_page_token, None);
     assert_eq!(p2.cursor, p1.cursor, "every page carries the watermark");
+    // P5.17: a page token with the snapshot's own cursor but an impossible `received_at` is 400, not 500.
+    let forged = {
+        use base64::Engine;
+        let cursor = &p1.cursor;
+        let msg = MSG_A[0];
+        base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(format!("s1|{cursor}|2026-99-99T00:00:00Z|{msg}"))
+    };
+    assert!(
+        matches!(
+            f.service
+                .snapshot(&owner, acct(ACCT_A), Some(&forged), Some(2))
+                .await,
+            Err(ServiceError::BadRequest(_))
+        ),
+        "malformed page_token timestamp is bad_request"
+    );
+    // P5.18: a year past 9999 (as `to_char` emits it) up to Postgres' largest instant is a position, not a 400.
+    for at in [
+        "10000-01-01T00:00:00.000000Z",
+        "294276-12-31T23:59:59.999999Z",
+    ] {
+        let far = {
+            use base64::Engine;
+            let cursor = &p1.cursor;
+            let msg = MSG_A[0];
+            base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .encode(format!("s1|{cursor}|{at}|{msg}"))
+        };
+        let page = f
+            .service
+            .snapshot(&owner, acct(ACCT_A), Some(&far), None)
+            .await
+            .unwrap_or_else(|e| panic!("{at}: {e:?}"));
+        assert_eq!(
+            page.messages.iter().map(|m| m.message).collect::<Vec<_>>(),
+            vec![id(MSG_A[2]), id(MSG_A[1]), id(MSG_A[0])],
+            "{at}: every message is older"
+        );
+    }
     let page = f
         .service
         .changes(&owner, acct(ACCT_A), &p1.cursor, None)

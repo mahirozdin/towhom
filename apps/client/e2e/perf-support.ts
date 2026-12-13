@@ -61,7 +61,7 @@ export function environment(runtime: string): Record<string, string | number> {
     memoryGiB: Math.round(totalmem() / 2 ** 30),
     os: `${platform()} ${release()}`,
     runtime,
-    build: `${git(['rev-parse', '--short', 'HEAD'])}${git(['status', '--porcelain', '--', '.']) === '' ? '' : ' + local changes'} (Vite dev server; Electron: Vite test build)`,
+    build: `${git(['rev-parse', '--short', 'HEAD'])}${git(['status', '--porcelain', '--', '.']) === '' ? '' : ' + local changes'} (Vite production build of the harness: vite preview in the browsers, app:// in Electron)`,
     power,
     corpus: `${ROWS} synthetic EN+TR messages, one mailbox, sealed envelopes indexed, half Important, 200 cached bodies (even messages among the newest 400) (e2e/harness/perf.tsx)`,
     cache: 'warm: in-memory store seeded before measuring; 2 warm-up runs per metric',

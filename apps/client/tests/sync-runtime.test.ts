@@ -13,7 +13,10 @@ import { createStoreHost, type StoreRequest } from '../src/store/host';
 import { MemoryKeyStore } from '../src/store/keyStore';
 import type { LocalProfile } from '../src/store/profile';
 import { MailRuntime, type RuntimeStoreCaller } from '../src/sync/runtime';
-import type { CreateActionOptions, GetAccountChangesOptions, GetAccountSnapshotOptions, GetOperationOptions } from '../src/generated/api';
+import type {
+  CreateActionOptions, CreateDraftOptions, Draft, GetAccountChangesOptions, GetAccountSnapshotOptions, GetDraftOptions,
+  GetOperationOptions, Operation, SendDraftOptions, UpdateDraftOptions,
+} from '../src/generated/api';
 import { memDb, wrapDb, type MemDb } from './store-support';
 import { FakeBackend, rng } from './sync-support';
 
@@ -32,7 +35,34 @@ function network() {
     net.requests++;
     if (!net.online) throw new TypeError('Failed to fetch');
   };
+  // Draft and send endpoints (P8.16): drafts the backend holds, and the send requests it recorded per key.
+  const drafts = new Map<string, Draft>();
+  const sends: { draftId: string; key: string; revision: number }[] = [];
   const api = {
+    createDraft: async (o: CreateDraftOptions): Promise<Draft> => {
+      gate();
+      const d: Draft = { draft_id: o.body.draft_id, account_id: o.body.account_id, revision: 1, held: false };
+      drafts.set(d.draft_id, d);
+      return d;
+    },
+    getDraft: async (o: GetDraftOptions): Promise<Draft> => {
+      gate();
+      const d = drafts.get(o.draftId);
+      if (!d) throw new TypeError('no such draft');
+      return d;
+    },
+    updateDraft: async (o: UpdateDraftOptions): Promise<Draft> => {
+      gate();
+      const d = drafts.get(o.draftId) as Draft;
+      d.revision += 1;
+      return d;
+    },
+    sendDraft: async (o: SendDraftOptions): Promise<Operation> => {
+      gate();
+      sends.push({ draftId: o.draftId, key: o.idempotencyKey, revision: o.body.draft_revision });
+      (drafts.get(o.draftId) as Draft).held = true;
+      return { operation_id: `op-${sends.length}`, status: 'accepted', provider_confirmed: false, revision: 1, request_id: 'req-1', send_state: 'pending_undo' } as Operation;
+    },
     getAccountSnapshot: async (o: GetAccountSnapshotOptions) => (gate(), b.getAccountSnapshot(o)),
     getAccountChanges: async (o: GetAccountChangesOptions) => (gate(), b.getAccountChanges(o)),
     getOperation: async (o: GetOperationOptions) => (gate(), b.getOperation(o)),
@@ -46,7 +76,7 @@ function network() {
       return op;
     },
   };
-  return { b, api, net, inbox, archive, ms };
+  return { b, api, net, inbox, archive, ms, drafts, sends };
 }
 
 /** A store Worker (host ↔ client) over one in-memory database that outlives each "process". */
@@ -204,5 +234,42 @@ describe('mail runtime: offline round trip (P6.10, E04)', () => {
     r.rt.stop();
     expect(again).toMatchObject({ online: true, applied: 0, snapshotPages: 0 });
     expect(r.onChange).not.toHaveBeenCalled();
+  });
+
+  it('a Send pressed offline is dispatched by the first run with a connection (P8 review r1)', async () => {
+    const { api, net, drafts, sends } = network();
+    const dev = await device();
+    const client = await dev.start();
+    const clock = { t: Date.parse('2026-12-09T10:00:00Z') };
+    const r = runtime(client, api, clock);
+    expect((await r.rt.start()).online).toBe(true);
+
+    // Offline: the composer saves the draft and queues it (store/mailbox queueSend); nothing reaches the backend.
+    net.online = false;
+    const draftId = '01900000-0000-7000-8000-0000000de0a1';
+    await client.call('saveDraft', { draftId, accountId: ACC, to: ['ayşe@örnek.tr'], cc: [], subject: 'Toplantı', body: 'Yarın 10:00' });
+    const queued = await client.call('queueSend', draftId);
+    expect(queued.status).toBe('pending_send');
+    clock.t += 60_000;
+    const offline = await r.rt.kick();
+    expect(offline).toMatchObject({ online: false, dispatched: 0 });
+    expect(drafts.size).toBe(0);
+    expect(r.rt.sendResults).toEqual([{ draftId, outcome: 'retry' }]);
+    expect((await client.call('getDraft', draftId))?.status).toBe('pending_send');
+
+    // Reconnected: the runtime's next run creates the draft and sends it with the send key, once.
+    net.online = true;
+    r.onChange.mockClear();
+    clock.t += 60_000;
+    const back = await r.rt.kick();
+    r.rt.stop();
+    expect(back).toMatchObject({ online: true, dispatched: 1 });
+    expect(drafts.get(draftId)).toMatchObject({ account_id: ACC, held: true });
+    expect(sends).toEqual([{ draftId, key: queued.sendKey, revision: 1 }]);
+    expect(await client.call('getDraft', draftId)).toBeNull();
+    expect(r.onChange).toHaveBeenCalled();
+    clock.t += 60_000;
+    await r.rt.kick();
+    expect(sends).toHaveLength(1);
   });
 });

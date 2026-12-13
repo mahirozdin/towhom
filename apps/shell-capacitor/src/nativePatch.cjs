@@ -5,6 +5,7 @@
 //   - AndroidManifest.xml: the towhom://auth/callback deep link on MainActivity, no backup of the encrypted cache
 //     (its Keystore key never leaves the device, a restored copy could not be read), no cleartext traffic;
 //   - Info.plist: the towhom URL scheme for the sign-in redirect;
+//   - project.pbxproj: PrivacyInfo.xcprivacy (src/privacy.cjs) as a resource of the App target (P16.09, S-05);
 //   - gradle-wrapper.properties: the machine's single Gradle 9.8.2 -bin distribution;
 //   - local.properties: the Android SDK location.
 'use strict';
@@ -71,6 +72,38 @@ function patchInfoPlist(xml) {
   return xml.slice(0, end) + URL_TYPES + xml.slice(end);
 }
 
+const PRIVACY_FILE = 'PrivacyInfo.xcprivacy';
+// Fixed object IDs (24 hex digits, a "70F4" prefix no Capacitor template uses) keep the patch idempotent.
+const PRIVACY_REF = '70F400000000000000000001';
+const PRIVACY_BUILD = '70F400000000000000000002';
+
+function insertAfter(text, anchor, insert, what) {
+  const at = text.indexOf(anchor);
+  if (at < 0) fail(`no ${what}`);
+  const end = at + anchor.length;
+  return text.slice(0, end) + insert + text.slice(end);
+}
+
+/** project.pbxproj: PrivacyInfo.xcprivacy in the App group and the App target's Resources phase; idempotent. */
+function patchPbxproj(pbx) {
+  if (pbx.includes(PRIVACY_REF)) return pbx;
+  if (pbx.includes(PRIVACY_FILE)) fail(`project already references another ${PRIVACY_FILE}`);
+  let out = insertAfter(pbx, '/* Begin PBXBuildFile section */\n',
+    `\t\t${PRIVACY_BUILD} /* ${PRIVACY_FILE} in Resources */ = {isa = PBXBuildFile; fileRef = ${PRIVACY_REF} /* ${PRIVACY_FILE} */; };\n`,
+    'PBXBuildFile section');
+  out = insertAfter(out, '/* Begin PBXFileReference section */\n',
+    `\t\t${PRIVACY_REF} /* ${PRIVACY_FILE} */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = ${PRIVACY_FILE}; sourceTree = "<group>"; };\n`,
+    'PBXFileReference section');
+  // The App group lists Info.plist; the Resources phase lists capacitor.config.json (both templates, SPM and pods).
+  const plist = out.match(/\n(\t+)[0-9A-F]{24} \/\* Info\.plist \*\/,\n/);
+  if (!plist) fail('no Info.plist in the App group');
+  out = insertAfter(out, plist[0], `${plist[1]}${PRIVACY_REF} /* ${PRIVACY_FILE} */,\n`, 'Info.plist group entry');
+  const res = out.match(/\n(\t+)[0-9A-F]{24} \/\* capacitor\.config\.json in Resources \*\/,\n/);
+  if (!res) fail('no capacitor.config.json in the Resources phase');
+  out = insertAfter(out, res[0], `${res[1]}${PRIVACY_BUILD} /* ${PRIVACY_FILE} in Resources */,\n`, 'Resources entry');
+  return out;
+}
+
 function patchGradleWrapper(props) {
   if (!/^distributionUrl=/m.test(props)) fail('no distributionUrl');
   return props.replace(/^distributionUrl=.*$/m, `distributionUrl=${GRADLE_DIST}`);
@@ -80,4 +113,6 @@ function localProperties(sdkDir) {
   return `sdk.dir=${sdkDir}\n`;
 }
 
-module.exports = { SCHEME, GRADLE_DIST, MARK, patchManifest, patchInfoPlist, patchGradleWrapper, localProperties };
+module.exports = {
+  SCHEME, GRADLE_DIST, MARK, PRIVACY_FILE, patchManifest, patchInfoPlist, patchPbxproj, patchGradleWrapper, localProperties,
+};

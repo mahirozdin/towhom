@@ -1,0 +1,16 @@
+{
+  "$comment": "SPDX-License-Identifier: AGPL-3.0-only. ToWhom MCP tool contract (docs/api/mcp.md); file stem = tool name.",
+  "name": "mail.boxes.list",
+  "title": "List smart boxes",
+  "operation": "listSmartBoxes",
+  "scope": "boxes:read",
+  "write": false,
+  "untrusted_output": false,
+  "description": "Lists the user's smart boxes (name, version, status, canonical definition). Side effects: none. Limits: the user's live boxes. Failures: `not_found` when no mailbox is granted, `rate_limited`. Approval: not needed.",
+  "inputSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [],
+    "properties": {}
+  }
+}

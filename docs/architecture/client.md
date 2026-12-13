@@ -1,6 +1,6 @@
 # Client architecture — one codebase, six surfaces
 
-> Last updated: 2026-12-09 — P11.09
+> Last updated: 2026-12-12 — P10.10
 > Source: blueprint §6.1–§6.6 · Owner of: ToWhom's single TypeScript/React client, its shells, surface matrix, client rules, local storage/offline, HTML mail rendering and notifications.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model (client SQLite schema)](data-model.md) · [threat model](../security/threat-model.md) · [performance budget](../benchmarks/performance-budget.md)
@@ -89,15 +89,24 @@ The mobile shell choice (Capacitor) and the local store on mobile web views rema
   login in per-tab storage, callback checked for exact redirect URI and constant-time `state` before the code is
   redeemed with the verifier; `SessionTokens` keeps tokens in memory and refreshes single-flight 30 s before expiry, a
   refused refresh signs out. The screen is `src/features/signin/SignInScreen.tsx` (no password field; EN/TR).
-  The backend authorize/token HTTP endpoints and the production `TokenEndpoint` are TODO P6.11; the screen is
+  P6.11: the authorize URL comes from the generated `authorizeSignInUrl`, and the production `TokenEndpoint` is
+  `src/session/tokenEndpoint.ts` (`POST /v1/auth/token` on the generated client, fresh `Idempotency-Key`, the
+  answer's shape checked) over the backend endpoints ([REST → product sign-in](../api/rest.md#product-sign-in)); the screen is
   mounted by the app shell (`src/app/AppShell.tsx`, P6.07), which shows it until a session exists.
+  P6 review r1: the shipped app completes it — the authorize request carries `PlatformAdapter.devicePlatform()` and a
+  stable device ID (`src/session/productSession.ts`), `PlatformAdapter.onAuthCallback` delivers the redirect once
+  (web: the page loaded on `/auth/callback`, the code removed from the address bar at once), the server the pending
+  login was started against is verified again (its stored address; a pending login without one by its `instanceId`,
+  P6.14 — never the address setting another tab may have changed; the saved address only when neither exists) and
+  the code redeemed; signed in without a mailbox the shell shows `SignedInView` with sign-out.
+  The network layer never follows a redirect (`redirect: 'error'`), so a 307/308 cannot carry a token elsewhere.
 - **Basic mail screen (P6.07):** `src/features/mail/` — `InboxList` renders only the visible window
   (`virtualList.ts`: viewport + 5 rows overscan, 64 px rows) of a cursor-paged list from the query/state layer
   (`src/store/mailbox.ts` `MessagePager`: keyset pages of `StoredMessage` DTOs from the store Worker, newest first,
   de-duplicated, single-flight; the next page loads within 10 rows of the end). `MessageReader` opens from the local
   cache; an uncached body shows a skeleton and is fetched through the backend `BodySource`, then cached sealed as
   text (an HTML body reopens from cache as its simplified text). The production body source is the scoped body
-  stream (engine P8.08, endpoint and `BodySource` TODO P8.15); until then an uncached body reports "not available". `Composer` is the plain composer with
+  stream (engine P8.08; endpoints and the production `createBodySource` in `src/sync/streams.ts`, P8.15: grant, then body, inline `cid:` PNG/JPEG/GIF/WebP as data: URLs); a refused stream (`not_found`, `too_large`, `provider_unavailable`) reports "not available". `Composer` is the plain composer with
   the offline pending send ([sync](sync.md#drafts)); rich compose is P12.01.
 - **Important + Unified Inbox (P11.01, UX-01):** `src/features/mail/ImportantInbox.tsx` (header with the view
   buttons, unread/review counters and the mailbox filter; `WhyImportant` explanation; the rows reuse `InboxList` with
@@ -105,8 +114,9 @@ The mobile shell choice (Capacitor) and the local store on mobile web views rema
   (`src/store/importance.ts`: `listAccounts`, `listInbox`, `inboxCounts`; `MessagePager` takes `{ inbox }`): active
   mailboxes only, provider-inbox locations only (optimistic moves included), keyset-paged across mailboxes.
   `applyClassifications` stores the backend model's results (decision + reason codes, validated as codes; an older
-  revision never replaces a newer one); the sync delivery of those results is TODO P10.10. No inference on the
-  client (I-02); nothing here writes provider state (I-07).
+  revision never replaces a newer one); sync delivers those results and the user's Screener choices with every
+  snapshot and `priority.updated` change ([classification in sync](sync.md#classification-in-sync-p1010), P10.10).
+  No inference on the client (I-02); nothing here writes provider state (I-07).
 - **Folders and layouts (P11.02, UX-02):** `src/features/mail/MailWorkspace.tsx` (sidebar + list + reader in one
   tree; `layout.ts` picks three/two/one panes from the width at 1024/640 px and follows window resizes),
   `MailboxTree.tsx` (Views vs per-mailbox provider folders, `buildMailboxTree`), `src/design/layout.ts`
@@ -116,8 +126,8 @@ The mobile shell choice (Capacitor) and the local store on mobile web views rema
   Read-only: selecting a view or folder never writes provider state (I-07). The app shell does not mount the workspace
   yet (it still shows the per-account `MailScreen` until a session exists, P6.11).
 - **Search (P11.07, UX-05):** `MailWorkspace` with `search` on: `MailSearch.tsx` (form, filters, coverage line),
-  `mailSearch.ts` (`runSearch`: `LocalStore.searchMail` first, then a `ServerSearchSource` — `POST /v1/search`, default
-  `unavailableServerSearch` until TODO P8.21 — only for the mailboxes `mailboxComplete` says the device cannot answer;
+  `mailSearch.ts` (`runSearch`: `LocalStore.searchMail` first, then a `ServerSearchSource` — `POST /v1/search`,
+  production `createServerSearchSource` in `sync/search.ts` (P8.21), `unavailableServerSearch` without a backend — only for the mailboxes `mailboxComplete` says the device cannot answer;
   server hits are untrusted: only asked mailboxes, deduplicated against local hits, capped, newest first). Store side:
   `store/search.ts` (`checkSearchQuery`, hashed-token FTS5 MATCH per column, metadata WHERE, coverage per mailbox) and
   `LocalStore.searchMail` (in the Worker). A newer search aborts the older one; the search re-runs after an action or
@@ -125,8 +135,8 @@ The mobile shell choice (Capacitor) and the local store on mobile web views rema
 - **Attachments and contacts (P11.08, UX-11):** `src/features/mail/AttachmentExplorer.tsx` (explorer: name words,
   kind, mailbox), `ContactsExplorer.tsx` (correspondents → history with roles, keyset-paged, + the files they sent),
   `Attachments.tsx` (`AttachmentItem`: preview / save / open message; `AttachmentList` in `MessageCard`, inline parts
-  excluded), `attachmentFiles.ts` (`AttachmentSource` — the backend stream, default `unavailableAttachmentSource`
-  until TODO P8.15; `buildPreview`: `previewKind` + signature sniff (PNG/JPEG/GIF/WebP) + size bounds, text without NUL
+  excluded), `attachmentFiles.ts` (`AttachmentSource` — the backend stream, default `unavailableAttachmentSource`;
+  production `createAttachmentSource` in `src/sync/streams.ts`, P8.15; `buildPreview`: `previewKind` + signature sniff (PNG/JPEG/GIF/WebP) + size bounds, text without NUL
   bytes; `previewDocument` = `readerDocument` under `READER_CSP` in an iframe with `READER_SANDBOX`; `downloadSaver`
   saves an `application/octet-stream` Blob under `saveName`). Pure rules: `src/store/attachments.ts`
   (`displayFilename`, `attachmentKind` — executables first —, `previewKind`, `checkAttachments`, `normalizeAddress`).
@@ -209,6 +219,8 @@ ADR: [ADR-0002 Local store: SQLite WASM/OPFS, FTS tokenizer, encryption per surf
   `SyncHealth.tsx` (`SyncHealthPanel`; `MailWorkspace` `health` prop) — behaviour in [UX](../product/ux.md).
 - Sign-out default: delete the local cache. "Keep locked offline archive" is a separate explicit option.
 - **Implementation (P6.01):** `apps/client/src/store/` — `LocalStore` (`localStore.ts`) runs in the store Worker (`worker.ts`, opfs-sahpool VFS) behind a request/response protocol (`host.ts` ↔ `client.ts`); one database file and one key pair per profile (`profile.ts`: opaque `p-<hash>` of instance + organization; a database bound to another profile is refused); migrations in `PRAGMA user_version`, one transaction per step, a newer database is refused and rebuilt (`migrations.ts`). Purge = one transaction, then crypto-erase by key rotation; lost or mismatched keys wipe the cache on open. "Public computer" = in-memory database + memory keys; the OPFS pool is installed on the first persistent open only, so this mode also opens where OPFS sync access handles are unavailable (Playwright WebKit on Linux; P11.06). Since P6.08 the Worker's persistent key store is the surface's `PlatformAdapter.keyStore()` on the page, reached over the Worker channel (`keyChannel.ts`; keys travel as non-extractable `CryptoKey`s), and a key store whose material is made outside the page implements `KeyStore.create` (Electron `safeStorage`; mobile Keychain/Keystore since P6.09).
+- **Device security (P12.07):** `apps/client/src/features/security/` — the signed-in view lists the member's devices (`GET /v1/sessions`) with a sign-out per device (`DELETE /v1/sessions/{id}`; this device's = `current`, also called by the app's sign-out before the in-memory tokens are dropped). The optional app lock keeps only a salted PBKDF2-SHA-256 hash (600 000 iterations) per server in `localStorage`, never the passcode; after the chosen idle time (1/5/15/60 min, default 5) `AppLockGate` unmounts the signed-in content behind a passcode screen, and five wrong passcodes sign out. It guards an unattended open app and is not encryption. "Public computer" is a sign-in screen choice carried through the redirect in session storage: the sign-in uses a one-off device ID that is never stored, no app lock is offered, and the session's store opens only through `openSessionStore(client, profile, { publicComputer })` (`src/store/client.ts`): in memory with memory keys for a public computer. The app shell starts and opens the store in P12.13 ([ADR-0022](../adr/0022-public-computer-store-open-with-app-shell-store.md)); the server address setting itself is still remembered.
+- **Approval queue (P14.03, UX-16):** `apps/client/src/features/approvals/` — the signed-in view lists the agent requests (`GET /v1/approvals`) with their state; "Review" loads the exact preview (`GET /v1/approvals/{id}`: from, to, cc, subject and the plain-text body shown as text — never rendered, no image or link) and "Approve" sends the payload hash of that preview (`POST /v1/approvals/{id}/decide`); a draft that changed after the request (409) cannot be approved, only denied. Nothing is stored on the device.
 
 <sub>Blueprint §6.4</sub>
 
@@ -243,7 +255,8 @@ a `text` body in the same frame. Header values, addresses and snippets render on
 action through `RemoteImageSource` (indices only, 4 in parallel, at most 100 per message), sniffs the bytes and
 builds bounded `data:` URLs; the sanitizer (`remote` option) fills only `<img data-towhom-remote>` placeholders with
 such URLs and counts the rest as blocked. `reader/unsubscribe.ts` decides the RFC 8058 offer; `UnsubscribeSource`
-sends the message ID only. Production sources: TODO P8.20.
+sends the message ID only. Production sources (P8.20): `sync/remoteContent.ts` (`createRemoteImageSource`,
+`createUnsubscribeSource`; a 409 is "not available").
 
 <sub>Blueprint §6.5</sub>
 
@@ -252,5 +265,18 @@ sends the message ID only. Production sources: TODO P8.20.
 Push delivery and the self-hosted relay are Feasibility gate [G-07](../reference/implementation-plan.md); see [ADR-0013](../adr/0013-self-hosted-push-relay-custom-server.md).
 
 Web Push, APNs and FCM carry an opaque event ID and notification type by default. Sender and subject on the lock screen are opt-in. A notification is a wake-up hint; the client always reconciles by delta on open. Delivery is never guaranteed (force-quit, focus modes, OS limits).
+
+**Backend delivery (P10.08, `events::push`, `service::push`).** A device registers its subscription for its
+platform's only channel (web → Web Push, iOS → APNs, Android → FCM; desktop shells use the tray WebSocket); it is
+stored only as a field envelope bound to the device row. After a classification commit the backend sends one wake-up
+per member whose own decision is `important` and who still holds a grant, to every live device of that member, with
+no client online (E07): `{"v":1,"e":<22-char base64url random ID>,"t":"mail"}` — the same `e` on every device of the
+user, at most once per user and message (`push_events`). With the user's `notification_previews` consent, unless an enabled
+organization policy `notification_previews` is not `{"allowed": true}`, the sender
+(display name, else address) and subject, control characters removed and cut to 100 / 200 characters, are added
+(`"p":{"f","s"}`; APNs: `aps.alert` title/body). Envelopes: Web Push = that JSON (encrypted per RFC 8291 by the
+sender); APNs = `{"aps":{"content-available":1},"towhom":{…}}`; FCM = data-only `{"data":{…strings},"android":
+{"priority":"high"}}`. `gone` answers drop the subscription; failures are not retried. Real senders: Web Push port of
+the G-07 sender and the registration REST endpoints + client wake-up handling are P10.13; APNs/FCM wait for M07/M08.
 
 <sub>Blueprint §6.6</sub>

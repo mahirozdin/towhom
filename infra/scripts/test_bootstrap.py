@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
-"""bootstrap.sh regression test (P4.12): `python3 test_bootstrap.py` (exit 0 = passed).
+"""bootstrap.sh regression test (P4.12, P4.13): `python3 test_bootstrap.py` (exit 0 = passed).
 
 Runs the real bootstrap.sh and dev_env.py against a throwaway repository whose npm, pnpm, cargo, docker,
 node and git are stubs (they log "<tool> <args>"), so the setup flow is proven without installing anything
 or starting containers: dependencies installed from the lockfiles, `.env` rendered once from `.env.example`,
 the development stack (Postgres + Stalwart) started, every gate run, a second run changes nothing,
-`--check` stays read-only, and each failing step makes the run exit 1.
+`--check` stays read-only, each failing step makes the run exit 1, and a missing or broken required tool
+blocks the run.
 """
 import os
 import shutil
@@ -22,6 +23,9 @@ tool=$(basename "$0")
 line="$tool $*"
 printf '%s\n' "$line" >> "$STUB_LOG"
 if [ -n "${STUB_FAIL:-}" ] && [[ "$line" == *"$STUB_FAIL"* ]]; then echo "✗ planted failure in: $line"; exit 1; fi
+if [ -n "${STUB_VERBOSE:-}" ] && [[ "$line" == *"$STUB_VERBOSE"* ]]; then
+  echo "$tool stub 1.0"; for ((i = 0; i < 20000; i++)); do echo "build detail line $i"; done; exit 0
+fi
 case "$line" in
   *" ps "*) printf '%b' "${STUB_PS:-}" ;;
   "git rev-parse --is-inside-work-tree") echo true ;;
@@ -144,6 +148,28 @@ def test_each_step_can_fail_the_run():
             assert 'planted failure' in r.stdout, ('the failing output is shown', needle, r.stdout)
 
 
+def test_missing_or_broken_required_tool_blocks():
+    # P4.13: a missing cargo/pnpm used to print "✓ cargo: bash: cargo: command not found" (head's exit status
+    # was taken and the shell's own error text captured), so required=1 never failed the run.
+    for missing in ('cargo', 'pnpm'):
+        with tempfile.TemporaryDirectory() as d:
+            r, calls = run(d, make_repo(d, stubs=[s for s in STUBS if s != missing]))
+            out = r.stdout + r.stderr
+            assert r.returncode == 1, (missing, out)
+            assert f'✓ {missing}' not in out and 'command not found' not in out, (missing, out)
+            assert f'✗ {missing} — run: npm run toolchain:install' in out, (missing, out)
+            assert '✗ bootstrap: blocking problems above' in out, (missing, out)
+    # A tool that exists but whose version command fails is not "installed" either.
+    with tempfile.TemporaryDirectory() as d:
+        r, _ = run(d, make_repo(d), STUB_FAIL='cargo --version')
+        assert r.returncode == 1 and '✗ cargo — ' in r.stdout and '✓ cargo' not in r.stdout, r.stdout
+    # The verdict is the tool's own exit status: a long version banner (more than a pipe buffer) must not turn
+    # into a failure because the reader stopped after the first line (SIGPIPE under pipefail).
+    with tempfile.TemporaryDirectory() as d:
+        r, _ = run(d, make_repo(d), STUB_VERBOSE='cargo --version')
+        assert r.returncode == 0 and '✓ cargo: cargo stub 1.0' in r.stdout, r.stdout
+
+
 def test_unknown_flag_is_rejected():
     with tempfile.TemporaryDirectory() as d:
         r, calls = run(d, make_repo(d), '--frobnicate')
@@ -158,6 +184,7 @@ def main():
     test_check_mode_reports_the_running_stack()
     test_no_services_flag_and_missing_docker()
     test_each_step_can_fail_the_run()
+    test_missing_or_broken_required_tool_blocks()
     test_unknown_flag_is_rejected()
     print('bootstrap.sh testleri geçti')
 

@@ -1,6 +1,6 @@
 # Threat model and credential security
 
-> Last updated: 2026-12-09 — P9.02
+> Last updated: 2026-12-13 — P14.05, P16.02, P16.07
 > Source: blueprint §14.1–14.3 · Owner of: threats and their controls, the credential vault design, product-account auth and operator access
 
 ToWhom's backend holds full-mailbox credentials for every user, which makes it the highest-value security
@@ -19,8 +19,8 @@ control catalogue that answers it.
 | Prompt injection / data exfiltration | [Prompt-injection defense](../architecture/ai-gateway.md): untrusted-content separation, structured outputs, deterministic policy validator, recipient guard, approvals, CI red-team suite | I-08 |
 | OAuth CSRF / token substitution | PKCE S256, state/nonce, exact redirect URIs, issuer/audience validation, short-lived access tokens, refresh rotation | [Provider authentication](../architecture/providers.md) |
 | Replay / duplicate send | Idempotency keys, event dedupe, timestamped signatures, ambiguous-submission reconciliation | — |
-| Free-tier abuse / spam | Verified account, connection quotas, risk checks, per-user send limits, burst controls | — |
-| Supply chain / model artifact tampering | Lockfiles, signed images and releases, SBOM, checksum-pinned model weights (`models/registry`; refused at fetch and at load on any size or SHA-256 difference, P9.02), license checks, dependency scanning | I-13; [Licensing](../self-hosting/licensing.md) |
+| Free-tier abuse / spam | Verified account, connection quotas, risk checks, per-user send limits, burst controls | [Free-tier abuse controls](../product/commercial-model.md#free-tier-abuse-controls) (`billing::abuse`, P15.07; amounts [TBD]) |
+| Supply chain / model artifact tampering | Lockfiles, signed images and releases, SBOM, checksum-pinned model weights (`models/registry`; refused at fetch and at load on any size or SHA-256 difference, P9.02), desktop updates only from an Ed25519-signed manifest with size + SHA-256 checked artifacts, no downgrade, rollback of a failing version ([desktop auto-update](../self-hosting/distribution.md#desktop-auto-update), P16.07), license checks, dependency scanning | I-13; [Licensing](../self-hosting/licensing.md) |
 | Device theft / shared browser | Encrypted local cache, secret storage per surface, session revoke and device list, optional app lock, explicit "public computer" sign-in mode with no persistent cache | ADR [0002](../adr/0002-local-store.md) (gate G-02) |
 | Push path leaks content or metadata; flooding or forged wake-ups (Web Push, APNs/FCM, self-hosted relay) | Opaque wake-up only (version, 128-bit random event ID, kind), encrypted per RFC 8291; client treats a push as a hint and fetches over its authenticated API; relay threats and controls per option | ADR [0013](../adr/0013-self-hosted-push-relay-custom-server.md#relay-options-threat-analysis-p209) (gate G-07) |
 | Sensitive logs and backups | Allowlisted log schema, no bodies/secrets, encrypted backups, restore-purge tests | I-06, I-10 |
@@ -36,8 +36,10 @@ self-hosted CI — see [ADR-0018](../adr/0018-ci-self-hosted-manual-local-merge-
 
 One guard, `backend/crates/egress` (P7.04), sits in front of every connection whose target came from a user, a
 mail or a discovered document: custom IMAP/SMTP hosts, JMAP session and discovered URLs, webhook endpoints,
-BYOK/custom model URLs and the image proxy. Callers wire it as they are built (P7 adapters, webhooks, AI gateway,
-image proxy); none of them opens a socket by name.
+BYOK/custom model URLs and the image proxy. Callers wire it as they are built (P7 adapters, webhooks, AI gateway;
+the image proxy and the one-click unsubscribe POST since P8.20, `service::remote_http`; webhook challenges and
+deliveries since P14.05, `service::webhook_http`, no redirect followed); none of them opens a socket
+by name.
 
 - **Deny rules.** Only global unicast is reachable. Private (RFC 1918, ULA, site-local), loopback, link-local,
   CGNAT, documentation, benchmarking and reserved ranges are denied; IPv4-mapped and NAT64 (`64:ff9b::/96`)
@@ -71,6 +73,9 @@ Tests: `backend/crates/egress/tests/guard.rs`.
 - Data-encryption keys are wrapped by a KMS/secret-store key that never enters the database.
 - Decryption happens only in connection-manager workers and only in memory.
 - Disconnecting a mailbox deletes its secret immediately.
+- Backups copy vault rows as ciphertext (never opened) inside an encrypted backup file; a restore deletes every
+  credential and BYOK key a newer replay set no longer lists, so a deleted secret never comes back (P16.02,
+  [deployment → backup and restore](../self-hosting/deployment.md#backup-and-restore)).
 - The connect screen states in plain language that the credential is stored encrypted on the chosen backend.
 
 Implementation (P5.08, [`storage::vault`](../../backend/crates/storage/src/vault.rs)):
@@ -94,6 +99,14 @@ Implementation (P5.08, [`storage::vault`](../../backend/crates/storage/src/vault
 - Proofs: `backend/crates/storage/tests/vault.rs` (writer, role separation) and
   `backend/crates/connection-manager/tests/vault.rs` (other tenants, other accounts, copied or tampered rows,
   foreign or revoked KEKs and the application role all fail to decrypt).
+- **BYOK keys (P13.04,** [`storage::vault::byok`](../../backend/crates/storage/src/vault/byok.rs)**):** a member's
+  own model key is sealed the same way in `byok_secrets` (vault role only, organization RLS; one key per
+  organization, user and provider). Associated data also binds the provider and the optional custom URL, so a key
+  moved to another member or provider, or redirected to another URL, does not open. Stored only with explicit
+  consent (the consent-text version and time are kept); revoke is a hard delete, and the row goes with the
+  membership. `ByokWriter` stores, lists metadata and deletes; only `connection_manager::byok` decrypts, right before
+  the AI call. ARCH-VAULT keeps every `byok_secrets` statement in that module. Proofs:
+  `backend/crates/connection-manager/tests/byok.rs`, `backend/crates/service/tests/byok.rs`.
 
 How credentials are collected (TLS only, never logged, explained before submission) is described in
 [provider authentication](../architecture/providers.md).
@@ -130,10 +143,25 @@ Crate [`auth`](../../backend/crates/auth/src/lib.rs) (P5.07), two legs:
   second redemption revokes the session the first created. Access tokens live 10 min; refresh tokens rotate on
   every use (30 days, capped by the 90-day absolute session) and a rotated refresh token presented again revokes
   the whole session — clients serialize refreshes (single-flight). Lifetimes are operator-configurable defaults.
+  A retry of a lost answer is not reuse (P6 review r1, migration `20261209000014_token_retry`): the same grant with
+  the same `Idempotency-Key` within 300 s issues a fresh sibling pair in the same session. The first answer's pair
+  stays valid (a duplicate request must not kill an answer that arrived); the first refresh with any sibling ends
+  the others, so a session has one live branch again, and a duplicate arriving after that is refused without
+  revocation (P6 review r2). A sibling pair superseded that way is refused once without revocation (both answers
+  may have reached the client; a same-key retry of that request too), and presented again it is reuse (P6.15).
+  Token paths lock the session row before token rows, so a redemption retry and a
+  refresh cannot deadlock. Only the SHA-256 of the key is stored; a thief without the key still trips reuse
+  detection.
 - **Client leg (P6.06):** the client opens the backend authorization URL in the system browser with its own PKCE S256
   verifier and a 256-bit `state`, accepts the callback once (pending login consumed first, 10-minute expiry, exact
   redirect URI, constant-time `state`), keeps tokens in memory and serializes refreshes; a custom server is never
-  shown as official ([client → sign-in](../architecture/client.md#client-rules)). HTTP endpoints: TODO P6.11.
+  shown as official ([client → sign-in](../architecture/client.md#client-rules)).
+- **HTTP endpoints (P6.11):** `GET /v1/auth/authorize` refuses a bad client request with `400` before anything
+  reaches the identity provider (no open redirect); the callback consumes the pending login first, fetches the
+  provider's token endpoint and JWKS only over HTTPS with verified certificates, and returns to the client's exact
+  redirect URI with the code and the client's own `state` (failures as `error`, no detail); `POST /v1/auth/token`
+  redeems and rotates ([REST → product sign-in](../api/rest.md#product-sign-in)). Pending logins are held in the
+  API process (sticky routing with several replicas).
 - **Step-up:** high-risk actions call `require_recent_auth` (last provider authentication ≤ 5 min); a step-up login
   sends `prompt=login&max_age=0`, needs an `auth_time` after it started and the session's own issuer + subject.
 - **Revocation:** per session, per device (every session with that installation ID) and all-but-current; a

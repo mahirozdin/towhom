@@ -1,6 +1,6 @@
 # Observability and operations
 
-> Last updated: 2026-12-09 — P5.09
+> Last updated: 2026-12-13 — P5.09, P16.02
 > Source: blueprint §18.3 · Owner of: telemetry, metrics, health/alerting, backup drills, status page and disclosure policy for running ToWhom
 
 ## Telemetry
@@ -54,7 +54,10 @@ Backend logs and telemetry are allowlisted, not redacted after the fact (I-10, I
 
 ## Backup and recovery
 
-Backup-restore drills; proposed RPO/RTO 1 h / 4 h for metadata (to validate).
+Backup-restore drills; proposed RPO/RTO 1 h / 4 h for metadata (to validate). Tooling: `towhom-backup` and the drill
+script `infra/deployment/backup_drill.sh`, which prints the measured restore time
+([deployment → backup and restore](../self-hosting/deployment.md#backup-and-restore), P16.02); RPO/RTO stay unmeasured
+until a drill runs on a real deployment.
 
 <sub>Blueprint §18.3</sub>
 

@@ -178,6 +178,11 @@ describe('sync health records and the runtime (P11.09, UX-13)', () => {
       getAccountChanges: async (o: GetAccountChangesOptions) => (gate(), b.getAccountChanges(o)),
       getOperation: async (o: GetOperationOptions) => (gate(), b.getOperation(o)),
       createAction: async (o: CreateActionOptions) => (gate(), b.createAction(o)),
+      // No draft is queued in this test: the runtime's send dispatch never reaches these.
+      createDraft: () => Promise.reject(new Error('no queued send')),
+      getDraft: () => Promise.reject(new Error('no queued send')),
+      updateDraft: () => Promise.reject(new Error('no queued send')),
+      sendDraft: () => Promise.reject(new Error('no queued send')),
     };
     const clock = { t: Date.parse('2026-12-09T09:00:00Z') };
     const rt = new MailRuntime({ api, store: caller, accountId: 'acc-r', timers: { setInterval: () => 1, clearInterval: () => undefined }, now: () => new Date(clock.t) });

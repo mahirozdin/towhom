@@ -15,6 +15,28 @@
 //!   `401 step_up_required` (typed, the session stays valid) for a stale authentication, 403 to a read-only
 //!   grantee, 200 with the cascade counts to a manager, then 404.
 //!
+//! * P8.15: the stream grant, body and attachment endpoints are served to a granted member and answer 404 to every
+//!   denied principal and account like the other mailbox endpoints (details in `tests/streams.rs`).
+//!
+//! * P8.21: `POST /v1/search` is served to a granted member and answers 404 to every denied principal and account
+//!   like the other mailbox endpoints (details in `tests/search.rs`).
+//!
+//! * P8.23: the backfill plan, progress and control endpoints are served to the owner and answer 404 to every
+//!   denied principal and account like the other mailbox endpoints (details in `tests/backfill.rs`).
+//! * P10.04: the smart box endpoints are served to the owner and answer 404 to every denied principal and to a
+//!   member without any grant (details in `tests/smart_boxes.rs`).
+//! * P14.10: the automation endpoints are served to the owner and answer 404 to every denied principal; a policy
+//!   naming an account outside the caller's grants is 422 like an unknown one (details in `tests/automations.rs`).
+//! * P10.01: the classification override endpoint is served to the owner and answers 404 to every denied principal
+//!   (details in `tests/overrides.rs`).
+//!
+//! * P12.04: the reminder and scheduled-send endpoints are served to the owner and answer 404 to every denied
+//!   principal and to a member without any grant; working hours are each member's own (details in
+//!   `tests/reminders.rs`).
+//!
+//! * P8.16: the draft, send and cancel endpoints are served to the owner and answer 404 to every denied principal
+//!   and account like the other mailbox endpoints (details in `tests/drafts.rs`).
+//!
 //! Needs PostgreSQL: `TOWHOM_TEST_DATABASE_URL`, else a throwaway `postgres:18.6` container through Docker.
 
 use std::time::Duration;
@@ -132,6 +154,132 @@ fn connect_body(email: &str) -> wire::ConnectAccountRequest {
     }
 }
 
+/// Stream grants of the owner of A for `MSG_A[0]` of `ACCT_A` (P8.15): the body and attachment part 2; and a send
+/// of `ACCT_A` for the cancel case (P8.16).
+struct Grants {
+    body: String,
+    part: String,
+    send_op: String,
+    /// P10.04: the owner's box for the get/patch/preview calls, and another one for deleteSmartBox.
+    smart_box: String,
+    smart_box_del: String,
+    /// P12.04: the owner's snooze for cancelReminder.
+    reminder: String,
+    /// P14.02: the owner's agent grant for revokeAgentGrant.
+    agent_grant: String,
+    /// P14.03: a pending approval of the owner's agent (its draft, ID and payload hash).
+    approval_draft: String,
+    approval: String,
+    approval_hash: String,
+    /// P14.05: the local receiver, the owner's endpoint (rotate, log, replay) with a dead delivery, and another
+    /// endpoint for deleteWebhook.
+    receiver: String,
+    webhook: String,
+    webhook_delivery: String,
+    webhook_del: String,
+    /// P14.10: the owner's automation policy (get, update, kill, dry run).
+    automation: String,
+}
+
+/// P12.07: a second live session of the owner of A (no token), the target of revokeSession.
+const OWNER_A_SECOND_SESSION: &str = "01900000-0000-7000-8000-0000000c2a01";
+/// P14.09: a third account of A (the owner holds `manage`), the only account of the owner's agent in the sweep.
+const ACCT_A3: &str = "01900000-0000-7000-8000-00000001a003";
+/// P14.09: operations an agent may run in its own organization on its member's own data (no A resource named).
+const AGENT_OWN: &[&str] = &[
+    "getMe",
+    "getEntitlements",
+    "listModels",
+    "getCredits",
+    "getAiConsent",
+    "getWorkingHours",
+    "listSmartBoxes",
+    "createSmartBox",
+    "listReminders",
+    "listScheduledSends",
+    "listApprovals",
+    "listWebhooks",
+];
+
+/// P10.04: a minimal custom box definition (contracts/box-schema).
+fn box_definition(name: &str) -> String {
+    format!(
+        r#"{{"name":"{name}","version":1,"semantic":[{{"label":"a customer asks for payment","min_score":0.8}}],"action":"view_only"}}"#
+    )
+}
+
+/// P14.10: a minimal draft-only automation policy on `account` (contracts/policy-schema).
+fn automation_definition(account: &str) -> String {
+    let expires = service::streams::rfc3339_ms(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_millis() as i64
+            + 30 * 86_400_000,
+    );
+    format!(
+        r#"{{"name":"Ack","account_id":"{account}","trigger":{{"type":"message.received"}},"conditions":{{"sender_allowlist":["example.org"]}},"allowed_actions":["draft"],"send_mode":"draft_only","max_drafts_per_day":5,"max_drafts_per_thread":1,"expires_at":"{expires}"}}"#
+    )
+}
+
+/// P8.16 drafts of ACCT_A: created by the allowed createDraft call, edited by updateDraft, sent by sendDraft, and
+/// one whose send is cancelled by cancelOperation.
+const NEW_DRAFT: &str = "01900000-0000-7000-8000-0000000dd001";
+const EDIT_DRAFT: &str = "01900000-0000-7000-8000-0000000dd002";
+const SEND_DRAFT: &str = "01900000-0000-7000-8000-0000000dd003";
+const CANCEL_DRAFT: &str = "01900000-0000-7000-8000-0000000dd004";
+
+fn draft_content() -> wire::DraftContent {
+    wire::DraftContent {
+        to: vec!["b@example.test".to_owned()],
+        cc: Vec::new(),
+        subject: "s".to_owned(),
+        body_text: "b".to_owned(),
+    }
+}
+
+fn create_draft_body(account: &str, draft: &str) -> wire::CreateDraftRequest {
+    wire::CreateDraftRequest {
+        draft_id: draft.to_owned(),
+        account_id: account.to_owned(),
+        content: draft_content(),
+    }
+}
+
+/// A two-part message (text + PDF attachment) the fake provider serves as `MSG_A[0]`.
+fn stream_message() -> Vec<u8> {
+    b"Authentication-Results: mx.provider.test; dkim=pass header.d=news.example\r\n\
+DKIM-Signature: v=1; d=news.example; h=from:list-unsubscribe:list-unsubscribe-post; b=x\r\n\
+List-Unsubscribe: <https://news.example/u>\r\nList-Unsubscribe-Post: List-Unsubscribe=One-Click\r\n\
+From: a@example.test\r\nTo: b@example.test\r\nSubject: s\r\nMIME-Version: 1.0\r\n\
+Content-Type: multipart/mixed; boundary=\"b\"\r\n\r\n--b\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n\
+Hello\r\n--b\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename=\"a.pdf\"\r\n\
+Content-Transfer-Encoding: base64\r\n\r\nJVBERi0xLjQK\r\n\
+--b\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p>Hello</p><img src=\"https://cdn.example/a.png\">\r\n--b--\r\n"
+        .to_vec()
+}
+
+/// P8.20: an outbound port that answers every image with a PNG and accepts every one-click POST.
+struct StubRemote;
+
+impl service::remote::RemoteFetch for StubRemote {
+    fn fetch_image<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a service::remote::RemoteLimits,
+    ) -> service::remote::FetchFuture<'a, Vec<u8>> {
+        Box::pin(async { Ok(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR".to_vec()) })
+    }
+
+    fn one_click<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a service::remote::RemoteLimits,
+    ) -> service::remote::FetchFuture<'a, ()> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
 /// A request for operation `op_id` in organization `org` on account `account`, or `None` for an operation this
 /// test does not know (which fails the test: every contract operation needs a case).
 fn request_for(
@@ -141,17 +289,169 @@ fn request_for(
     cursor: &str,
     op: &str,
     key: &str,
+    grants: &Grants,
 ) -> Option<wire::Request> {
     Some(match op_id {
         "getHealth" => wire::get_health_request(None),
         "getCapabilities" => wire::get_capabilities_request(None),
         "getMe" => wire::get_me_request(None, org),
+        // P15.01: the request organization's plan.
+        "getEntitlements" => wire::get_entitlements_request(None, org),
+        "listModels" => wire::list_models_request(None, org),
+        // P13.06: the caller's own AI consent in the organization.
+        "getAiConsent" => wire::get_ai_consent_request(None, org),
+        // P15.02: the organization's managed AI credits.
+        "getCredits" => wire::get_credits_request(None, org),
+        "setAiConsent" => {
+            wire::set_ai_consent_request(key, None, org, &wire::AiConsentChange { granted: false })
+        }
         "getAccountSnapshot" => wire::get_account_snapshot_request(account, None, None, None, org),
         "getAccountChanges" => wire::get_account_changes_request(account, cursor, None, None, org),
         "createAction" => {
             wire::create_action_request(key, None, org, &action(account, &[MSG_A[0]], true))
         }
+        "getBackfill" => wire::get_backfill_request(account, None, org),
+        "setBackfillPlan" => wire::set_backfill_plan_request(
+            account,
+            key,
+            None,
+            org,
+            &wire::BackfillPlanRequest {
+                recent_since: "2026-12-01T00:00:00Z".to_owned(),
+                history_since: None,
+                full_archive: false,
+            },
+        ),
+        // Runs after setBackfillPlan (contract order), so the owner's call finds a live backfill to pause.
+        "controlBackfill" => wire::control_backfill_request(
+            account,
+            key,
+            None,
+            org,
+            &wire::BackfillControlRequest {
+                status: wire::BackfillControlRequestStatus::Paused,
+            },
+        ),
         "getOperation" => wire::get_operation_request(op, None, org),
+        "cancelOperation" => wire::cancel_operation_request(&grants.send_op, key, None, org),
+        "createDraft" => {
+            wire::create_draft_request(key, None, org, &create_draft_body(account, NEW_DRAFT))
+        }
+        "getDraft" => wire::get_draft_request(EDIT_DRAFT, None, org),
+        "updateDraft" => wire::update_draft_request(
+            EDIT_DRAFT,
+            key,
+            None,
+            org,
+            &wire::UpdateDraftRequest {
+                base_revision: 1,
+                content: draft_content(),
+            },
+        ),
+        "sendDraft" => wire::send_draft_request(
+            SEND_DRAFT,
+            key,
+            None,
+            org,
+            &wire::SendDraftRequest {
+                draft_revision: 1,
+                send_at: None,
+                approval_id: None,
+            },
+        ),
+        "searchMail" => wire::search_mail_request(
+            key,
+            None,
+            org,
+            &wire::SearchRequest {
+                account_ids: vec![account.to_owned()],
+                folder_id: None,
+                text: Some("hello".to_owned()),
+                from: None,
+                to: None,
+                subject: None,
+                after: None,
+                before: None,
+                has_attachment: None,
+                unread: None,
+                limit: None,
+            },
+        ),
+        // P13.01: one message of one account.
+        // P13.05: one AI request over one message of one account.
+        "createAiRequest" => wire::create_ai_request_request(
+            key,
+            None,
+            org,
+            &wire::AiRequest {
+                task: wire::AiTask::Summary,
+                account_id: account.to_owned(),
+                message_ids: Some(vec![MSG_A[0].to_owned()]),
+                draft_text: None,
+                instruction: None,
+                target_language: None,
+                model_id: None,
+                allow_provider_switch: None,
+                max_output_tokens: None,
+                output_schema: None,
+            },
+        ),
+        // P13.07: one AI search over one account with one local candidate.
+        "aiSearch" => wire::ai_search_request(
+            key,
+            None,
+            org,
+            &wire::AiSearchRequest {
+                account_id: account.to_owned(),
+                question: "When is it due?".to_owned(),
+                query: None,
+                local_message_ids: Some(vec![MSG_A[0].to_owned()]),
+                local_complete: Some(true),
+                target_language: None,
+                model_id: None,
+                allow_provider_switch: None,
+                max_output_tokens: None,
+            },
+        ),
+        "getMessageContext" => wire::get_message_context_request(
+            key,
+            None,
+            org,
+            &wire::ContextRequest {
+                account_id: account.to_owned(),
+                message_id: MSG_A[0].to_owned(),
+                representation: wire::ContextRepresentation::RelevantText,
+                max_tokens: None,
+                max_raw_bytes: None,
+            },
+        ),
+        "getStreamGrant" => {
+            wire::get_stream_grant_request(account, MSG_A[0], "body", None, None, org)
+        }
+        "getMessageBody" => {
+            wire::get_message_body_request(account, MSG_A[0], &grants.body, None, org)
+        }
+        "getAttachment" => {
+            wire::get_attachment_request(account, MSG_A[0], "2", &grants.part, None, org)
+        }
+        "getRemoteImage" => wire::get_remote_image_request(account, MSG_A[0], "0", None, org),
+        "unsubscribeMessage" => {
+            wire::unsubscribe_message_request(account, MSG_A[0], key, None, org)
+        }
+        // P10.01: the message names its account; a message correction needs no sender.
+        "changeClassificationOverride" => wire::change_classification_override_request(
+            MSG_A[2],
+            key,
+            None,
+            org,
+            &wire::OverrideRequest {
+                kind: wire::OverrideKind::MessageCorrection,
+                clear: None,
+                importance: Some(wire::OverrideRequestImportance::Important),
+                categories: None,
+                tasks: None,
+            },
+        ),
         "connectAccount" => wire::connect_account_request(
             key,
             None,
@@ -165,6 +465,199 @@ fn request_for(
             None,
             org,
         ),
+        // P8.13: this fixture has no mail OAuth provider (tests/mailbox_oauth.rs has one): the owner gets 503.
+        "authorizeAccountOAuth" => wire::authorize_account_o_auth_request(
+            account,
+            key,
+            None,
+            org,
+            &wire::AccountOAuthAuthorizeRequest {
+                redirect_uri: "https://app.towhom.test/accounts/oauth".to_owned(),
+                state: "client-state".to_owned(),
+            },
+        ),
+        "accountOAuthCallback" => wire::account_o_auth_callback_request(
+            "provider-state",
+            Some("c"),
+            None,
+            None,
+            None,
+            None,
+        ),
+        // P6.11: sign-in is public; this fixture has no identity provider (tests/sign_in.rs has one).
+        "authorizeSignIn" => wire::authorize_sign_in_request(
+            "code",
+            "https://app.towhom.test/auth/callback",
+            "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+            "S256",
+            "client-state",
+            "device-1",
+            "web",
+            None,
+        ),
+        "signInCallback" => {
+            wire::sign_in_callback_request("idp-state", Some("c"), None, None, None)
+        }
+        "requestToken" => wire::request_token_request(
+            key,
+            None,
+            &wire::TokenRequest {
+                grant_type: wire::TokenGrantType::RefreshToken,
+                code: None,
+                code_verifier: None,
+                redirect_uri: None,
+                refresh_token: Some("twr_unknown".to_owned()),
+            },
+        ),
+        // P10.04: the owner's boxes (a box is view state: no account in the path; foreign callers see nothing).
+        "listSmartBoxes" => wire::list_smart_boxes_request(None, org),
+        "createSmartBox" => wire::create_smart_box_request(
+            key,
+            None,
+            org,
+            &wire::SmartBoxCreate {
+                definition: box_definition("new"),
+            },
+        ),
+        "getSmartBox" => wire::get_smart_box_request(&grants.smart_box, None, org),
+        "updateSmartBox" => wire::update_smart_box_request(
+            &grants.smart_box,
+            key,
+            None,
+            org,
+            &wire::SmartBoxUpdate {
+                definition: None,
+                confirm: Some(true),
+            },
+        ),
+        "deleteSmartBox" => wire::delete_smart_box_request(&grants.smart_box_del, key, None, org),
+        "previewSmartBox" => wire::preview_smart_box_request(&grants.smart_box, None, org),
+        // P14.10: the owner's automation policies (a policy names its account in the definition; foreign callers see
+        // nothing). The owner enables, then kills (contract order), then dry-runs the revoked policy.
+        "listAutomations" => wire::list_automations_request(None, org),
+        "createAutomation" => wire::create_automation_request(
+            key,
+            None,
+            org,
+            &wire::AutomationPolicyCreate {
+                definition: automation_definition(account),
+            },
+        ),
+        "getAutomation" => wire::get_automation_request(&grants.automation, None, org),
+        "updateAutomation" => wire::update_automation_request(
+            &grants.automation,
+            key,
+            None,
+            org,
+            &wire::AutomationPolicyUpdate {
+                revision: 1,
+                definition: None,
+                status: Some(wire::AutomationPolicyUpdateStatus::Enabled),
+            },
+        ),
+        "killAutomation" => wire::kill_automation_request(&grants.automation, key, None, org),
+        "dryRunAutomation" => wire::dry_run_automation_request(&grants.automation, None, org),
+        // P12.04: reminders are the caller's view state (any grant on the account); working hours are the caller's
+        // own profile setting; the scheduled-send list covers the accounts the caller reads.
+        "listReminders" => wire::list_reminders_request(None, org),
+        "createReminder" => wire::create_reminder_request(
+            key,
+            None,
+            org,
+            &wire::ReminderCreate {
+                kind: wire::ReminderKind::Snooze,
+                account_id: account.to_owned(),
+                message_id: Some(MSG_A[1].to_owned()),
+                thread_id: None,
+                due_at: "2030-01-07T09:00:00Z".to_owned(),
+            },
+        ),
+        "cancelReminder" => wire::cancel_reminder_request(&grants.reminder, key, None, org),
+        "getWorkingHours" => wire::get_working_hours_request(None, org),
+        "setWorkingHours" => wire::set_working_hours_request(
+            key,
+            None,
+            org,
+            &wire::WorkingHoursChange {
+                enabled: true,
+                time_zone: Some("Europe/Istanbul".to_owned()),
+                days: Some(vec![1, 2, 3, 4, 5]),
+                start_minute: Some(540),
+                end_minute: Some(1080),
+            },
+        ),
+        "listScheduledSends" => wire::list_scheduled_sends_request(None, org),
+        // P12.07: the caller's own sessions; the revoke targets a second session of the owner of A (never the
+        // requesting one, so the owner's token keeps working for the operations after it).
+        "listSessions" => wire::list_sessions_request(None, org),
+        "revokeSession" => wire::revoke_session_request(OWNER_A_SECOND_SESSION, key, None, org),
+        "listAgentGrants" => wire::list_agent_grants_request(None, org),
+        "createAgentGrant" => wire::create_agent_grant_request(
+            key,
+            None,
+            org,
+            &wire::AgentGrantCreate {
+                principal_id: "agent".to_owned(),
+                audience: wire::AgentAudience::Rest,
+                scopes: vec!["sync:read".to_owned()],
+                account_ids: vec![account.to_owned()],
+                expires_at: None,
+            },
+        ),
+        "revokeAgentGrant" => wire::revoke_agent_grant_request(&grants.agent_grant, key, None, org),
+        "listApprovals" => wire::list_approvals_request(None, org),
+        "requestApproval" => wire::request_approval_request(
+            key,
+            None,
+            org,
+            &wire::ApprovalCreate {
+                draft_id: grants.approval_draft.clone(),
+                draft_revision: 2,
+                content: wire::DraftContent {
+                    to: vec!["to@example.test".to_owned()],
+                    cc: Vec::new(),
+                    subject: "s".to_owned(),
+                    body_text: "b".to_owned(),
+                },
+                expires_in_s: None,
+            },
+        ),
+        "getApproval" => wire::get_approval_request(&grants.approval, None, org),
+        "listWebhooks" => wire::list_webhooks_request(None, org),
+        "createWebhook" => wire::create_webhook_request(
+            key,
+            None,
+            org,
+            &wire::WebhookCreate {
+                url: format!("{}/hook", grants.receiver),
+                event_types: vec!["approval.decided".to_owned()],
+                account_ids: Some(vec![account.to_owned()]),
+            },
+        ),
+        "deleteWebhook" => wire::delete_webhook_request(&grants.webhook_del, key, None, org),
+        "rotateWebhookSecret" => {
+            wire::rotate_webhook_secret_request(&grants.webhook, key, None, org)
+        }
+        "listWebhookDeliveries" => {
+            wire::list_webhook_deliveries_request(&grants.webhook, None, org)
+        }
+        "replayWebhookDelivery" => wire::replay_webhook_delivery_request(
+            &grants.webhook,
+            &grants.webhook_delivery,
+            key,
+            None,
+            org,
+        ),
+        "decideApproval" => wire::decide_approval_request(
+            &grants.approval,
+            key,
+            None,
+            org,
+            &wire::ApprovalDecision {
+                decision: wire::ApprovalVerdict::Deny,
+                payload_hash: grants.approval_hash.clone(),
+            },
+        ),
         _ => return None,
     })
 }
@@ -172,8 +665,292 @@ fn request_for(
 #[tokio::test(flavor = "multi_thread")]
 async fn every_operation_is_served_and_cross_tenant_safe() {
     let f = ApiFixture::start().await.expect("fixture");
-    let app = router(f.service.clone(), InstanceConfig::default());
+    let mail = FakeMail::new();
+    mail.deliver(ORG_A, ACCT_A, "M0", stream_message());
+    f.store_email(ORG_A, ACCT_A, "a@example.test").await;
+    let service = f
+        .service
+        .clone()
+        .with_streams(mail.streams(Default::default()))
+        .with_drafts(mail.drafts(f.app_pool().clone()))
+        .with_remote(service::remote::RemoteConfig::new(
+            Box::new(StubRemote),
+            service::remote::RemoteLimits::default(),
+            vec!["mx.provider.test".to_owned()],
+        ))
+        .with_search(mail.search(Default::default()))
+        .with_webhooks(loopback_webhooks());
+    let app = router(service, InstanceConfig::default());
     let owner = token(U_OWNER_A);
+    // P12.07: a second session of the owner of A for revokeSession.
+    f.exec(&format!(
+        "INSERT INTO auth_sessions (id, user_id, device_id, platform, authenticated_at, expires_at)
+         VALUES ('{OWNER_A_SECOND_SESSION}', '{U_OWNER_A}', 'second-device', 'linux', now(), now() + interval '1 day')"
+    ))
+    .await;
+
+    // The owner's stream grants for the stream endpoints.
+    let mut grants = Grants {
+        body: String::new(),
+        part: String::new(),
+        send_op: String::new(),
+        smart_box: String::new(),
+        smart_box_del: String::new(),
+        reminder: String::new(),
+        agent_grant: String::new(),
+        approval_draft: "01900000-0000-7000-8000-0000000ea0a1".to_owned(),
+        approval: String::new(),
+        approval_hash: String::new(),
+        receiver: webhook_echo_receiver().await,
+        webhook: String::new(),
+        webhook_delivery: "01900000-0000-7000-8000-0000000ed001".to_owned(),
+        webhook_del: String::new(),
+        automation: String::new(),
+    };
+    // P14.05: two endpoints of the owner; a dead delivery of the first to replay.
+    for (key, slot) in [("seed-webhook", 0), ("seed-webhook-del", 1)] {
+        let r = send(
+            &app,
+            wire::create_webhook_request(
+                key,
+                None,
+                Some(ORG_A),
+                &wire::WebhookCreate {
+                    url: format!("{}/hook", grants.receiver),
+                    event_types: vec!["approval.decided".to_owned()],
+                    account_ids: None,
+                },
+            ),
+            Some(&owner),
+        )
+        .await;
+        assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+        let id = r
+            .decode_as(wire::create_webhook_decode)
+            .expect("webhook")
+            .webhook
+            .webhook_id;
+        if slot == 0 {
+            grants.webhook = id;
+        } else {
+            grants.webhook_del = id;
+        }
+    }
+    f.exec(&format!(
+        "INSERT INTO webhook_events (id, organization_id, mailbox_account_id, event_type, schema_version, occurred_at)
+         VALUES ('01900000-0000-7000-8000-0000000ee001', '{ORG_A}', '{ACCT_A}', 'approval.decided', 1, now());
+         INSERT INTO webhook_deliveries (id, organization_id, endpoint_id, event_id, status, attempt)
+         VALUES ('{}', '{ORG_A}', '{}', '01900000-0000-7000-8000-0000000ee001', 'dead', 8);",
+        grants.webhook_delivery, grants.webhook
+    ))
+    .await;
+    // P14.03: a pending approval: the owner's draft, a REST agent with mail:send asks for it.
+    let r = send(
+        &app,
+        wire::create_draft_request(
+            "seed-approval-draft",
+            None,
+            Some(ORG_A),
+            &wire::CreateDraftRequest {
+                draft_id: grants.approval_draft.clone(),
+                account_id: ACCT_A.to_owned(),
+                content: wire::DraftContent {
+                    to: Vec::new(),
+                    cc: Vec::new(),
+                    subject: "s".to_owned(),
+                    body_text: "b".to_owned(),
+                },
+            },
+        ),
+        Some(&owner),
+    )
+    .await;
+    assert_eq!(r.status, 201, "{}", String::from_utf8_lossy(&r.body));
+    let r = send(
+        &app,
+        wire::create_agent_grant_request(
+            "seed-approval-agent",
+            None,
+            Some(ORG_A),
+            &wire::AgentGrantCreate {
+                principal_id: "approval agent".to_owned(),
+                audience: wire::AgentAudience::Rest,
+                scopes: vec!["mail:send".to_owned()],
+                account_ids: vec![ACCT_A.to_owned()],
+                expires_at: None,
+            },
+        ),
+        Some(&owner),
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    let approval_agent = r
+        .decode_as(wire::create_agent_grant_decode)
+        .expect("agent grant")
+        .token;
+    let r = send(
+        &app,
+        wire::request_approval_request(
+            "seed-approval",
+            None,
+            None,
+            &wire::ApprovalCreate {
+                draft_id: grants.approval_draft.clone(),
+                draft_revision: 1,
+                content: wire::DraftContent {
+                    to: vec!["to@example.test".to_owned()],
+                    cc: Vec::new(),
+                    subject: "s".to_owned(),
+                    body_text: "b".to_owned(),
+                },
+                expires_in_s: None,
+            },
+        ),
+        Some(&approval_agent),
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    let approval = r
+        .decode_as(wire::request_approval_decode)
+        .expect("approval");
+    grants.approval = approval.approval_id;
+    grants.approval_hash = approval.payload_hash;
+    // P12.04: the owner's snooze for cancelReminder.
+    let r = send(
+        &app,
+        wire::create_reminder_request(
+            "seed-reminder",
+            None,
+            Some(ORG_A),
+            &wire::ReminderCreate {
+                kind: wire::ReminderKind::Snooze,
+                account_id: ACCT_A.to_owned(),
+                message_id: Some(MSG_A[0].to_owned()),
+                thread_id: None,
+                due_at: "2030-01-07T09:00:00Z".to_owned(),
+            },
+        ),
+        Some(&owner),
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    grants.reminder = r
+        .decode_as(wire::create_reminder_decode)
+        .expect("reminder")
+        .reminder_id;
+    // P14.02: the owner's agent grant for revokeAgentGrant.
+    let r = send(
+        &app,
+        wire::create_agent_grant_request(
+            "seed-agent-grant",
+            None,
+            Some(ORG_A),
+            &wire::AgentGrantCreate {
+                principal_id: "seed agent".to_owned(),
+                audience: wire::AgentAudience::Mcp,
+                scopes: vec!["mail:metadata".to_owned()],
+                account_ids: vec![ACCT_A.to_owned()],
+                expires_at: None,
+            },
+        ),
+        Some(&owner),
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    grants.agent_grant = r
+        .decode_as(wire::create_agent_grant_decode)
+        .expect("agent grant")
+        .grant
+        .grant_id;
+    // P10.04: the owner's boxes for the box endpoints.
+    for (n, slot) in [("keep", 0), ("delete", 1)] {
+        let r = send(
+            &app,
+            wire::create_smart_box_request(
+                &format!("seed-box-{n}"),
+                None,
+                Some(ORG_A),
+                &wire::SmartBoxCreate {
+                    definition: box_definition(n),
+                },
+            ),
+            Some(&owner),
+        )
+        .await;
+        assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+        let id = r.decode_as(wire::create_smart_box_decode).expect("box").id;
+        if slot == 0 {
+            grants.smart_box = id;
+        } else {
+            grants.smart_box_del = id;
+        }
+    }
+    // P14.10: the owner's policy for the automation endpoints; the dry run needs the account's own address.
+    f.store_email(ORG_A, ACCT_A, "owner@alpha.test").await;
+    let r = send(
+        &app,
+        wire::create_automation_request(
+            "seed-automation",
+            None,
+            Some(ORG_A),
+            &wire::AutomationPolicyCreate {
+                definition: automation_definition(ACCT_A),
+            },
+        ),
+        Some(&owner),
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    grants.automation = r
+        .decode_as(wire::create_automation_decode)
+        .expect("automation")
+        .id;
+    // Drafts for the draft endpoints and a send to cancel (P8.16).
+    for d in [EDIT_DRAFT, SEND_DRAFT, CANCEL_DRAFT] {
+        let r = send(
+            &app,
+            wire::create_draft_request("seed", None, Some(ORG_A), &create_draft_body(ACCT_A, d)),
+            Some(&owner),
+        )
+        .await;
+        assert_eq!(r.status, 201, "{}", String::from_utf8_lossy(&r.body));
+    }
+    let r = send(
+        &app,
+        wire::send_draft_request(
+            CANCEL_DRAFT,
+            "seed-send",
+            None,
+            Some(ORG_A),
+            &wire::SendDraftRequest {
+                draft_revision: 1,
+                send_at: None,
+                approval_id: None,
+            },
+        ),
+        Some(&owner),
+    )
+    .await;
+    assert_eq!(r.status, 202, "{}", String::from_utf8_lossy(&r.body));
+    grants.send_op = r
+        .decode_as(wire::send_draft_decode)
+        .expect("send")
+        .operation_id;
+    for (target, part) in [("body", None), ("attachment", Some("2"))] {
+        let r = send(
+            &app,
+            wire::get_stream_grant_request(ACCT_A, MSG_A[0], target, part, None, Some(ORG_A)),
+            Some(&owner),
+        )
+        .await;
+        assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+        let g = r.decode_as(wire::get_stream_grant_decode).expect("grant");
+        if part.is_some() {
+            grants.part = g.grant;
+        } else {
+            grants.body = g.grant;
+        }
+    }
 
     // Inputs the allowed calls need: a snapshot cursor and an operation of ACCT_A.
     let snap = send(
@@ -217,6 +994,57 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
         (U_OWNER_A, Some("not-a-uuid")), // malformed organization
         (U_PERSONAL, None),              // personal organization, A's resources
     ];
+    // P14.09 (E17): agent tokens get the same negatives. Every grantable scope plus `mail:send` (the approval-gated
+    // operations then run up to the resource lookup): B's agent on B's account, and an agent of A's owner whose
+    // grant lists only a third account of A, so every A resource here is unlisted to it.
+    f.exec(&format!(
+        "INSERT INTO mailbox_accounts (id, organization_id, kind, provider_preset, protocol, external_identity_hash,
+                                       identity_key_version, email_enc, connection_state)
+         VALUES ('{ACCT_A3}', '{ORG_A}', 'shared', 'fastmail', 'jmap', decode(repeat('a3', 32), 'hex'), 1,
+                 decode('01' || repeat('ab', 48), 'hex'), 'connected');
+         INSERT INTO mailbox_grants (id, organization_id, mailbox_account_id, grantee_type, grantee_membership_id,
+                                     scope, granted_by_membership_id)
+         VALUES ('01900000-0000-7000-8000-00000006a0a3', '{ORG_A}', '{ACCT_A3}', 'member',
+                 '01900000-0000-7000-8000-00000003a001', 'manage', '01900000-0000-7000-8000-00000003a001');"
+    ))
+    .await;
+    let agent_scopes: Vec<String> = tenancy::scopes::AGENT_SCOPES
+        .iter()
+        .chain(&["mail:send"])
+        .map(|s| (*s).to_owned())
+        .collect();
+    let mut agents: Vec<(&str, String, Option<&str>)> = Vec::new();
+    for (label, user, org, account) in [
+        ("B's agent", U_OWNER_B, ORG_B, ACCT_B),
+        ("A's agent unlisted", U_OWNER_A, ORG_A, ACCT_A3),
+    ] {
+        let r = send(
+            &app,
+            wire::create_agent_grant_request(
+                &format!("e17-{label}"),
+                None,
+                Some(org),
+                &wire::AgentGrantCreate {
+                    principal_id: label.to_owned(),
+                    audience: wire::AgentAudience::Rest,
+                    scopes: agent_scopes.clone(),
+                    account_ids: vec![account.to_owned()],
+                    expires_at: None,
+                },
+            ),
+            Some(&token(user)),
+        )
+        .await;
+        assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+        let t = r
+            .decode_as(wire::create_agent_grant_decode)
+            .expect("agent grant")
+            .token;
+        if user == U_OWNER_B {
+            agents.push((label, t.clone(), Some(ORG_A))); // naming A
+        }
+        agents.push((label, t, None));
+    }
     for spec in OPERATIONS {
         let allowed = request_for(
             spec.id,
@@ -225,6 +1053,7 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
             &snapshot.cursor,
             &op,
             &format!("ok-{}", spec.id),
+            &grants,
         )
         .unwrap_or_else(|| panic!("operation {} has no case in this test: add one", spec.id));
         assert_eq!(
@@ -233,14 +1062,33 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
         );
         if spec.public {
             let r = send(&app, allowed, None).await;
-            assert_eq!(r.status, 200, "{} is public", spec.id);
+            if spec.path.starts_with("/v1/auth/") || spec.id == "accountOAuthCallback" {
+                // Served without a token; without a configured identity or mail OAuth provider the typed 503.
+                assert_eq!(
+                    (r.status, r.error_code().as_str()),
+                    (503, "provider_unavailable"),
+                    "{} is public",
+                    spec.id
+                );
+            } else {
+                assert_eq!(r.status, 200, "{} is public", spec.id);
+            }
             continue;
         }
         // No token, a malformed token, an unknown token: 401 with the typed error.
         for t in [None, Some("garbage"), Some("twa_unknown")] {
             let r = send(
                 &app,
-                request_for(spec.id, Some(ORG_A), ACCT_A, &snapshot.cursor, &op, "k-401").unwrap(),
+                request_for(
+                    spec.id,
+                    Some(ORG_A),
+                    ACCT_A,
+                    &snapshot.cursor,
+                    &op,
+                    "k-401",
+                    &grants,
+                )
+                .unwrap(),
                 t,
             )
             .await;
@@ -253,19 +1101,67 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
         }
         // The owner of A is allowed.
         let r = send(&app, allowed, Some(&owner)).await;
-        assert!(
-            (200..300).contains(&r.status),
-            "{}: {} {}",
-            spec.id,
-            r.status,
-            String::from_utf8_lossy(&r.body)
-        );
+        if spec.id == "authorizeAccountOAuth" {
+            // Authorized, then refused: no mail OAuth provider in this fixture.
+            assert_eq!(
+                (r.status, r.error_code().as_str()),
+                (503, "provider_unavailable")
+            );
+        } else if spec.id == "requestApproval" {
+            // Authorized and granted, then refused: approvals are requested by agents (a human sends directly).
+            assert_eq!((r.status, r.error_code().as_str()), (403, "scope_required"));
+        } else if matches!(spec.id, "createAiRequest" | "aiSearch") {
+            // Authorized and granted, then refused: the owner has not consented to AI processing here.
+            assert_eq!(
+                (r.status, r.error_code().as_str()),
+                (403, "consent_required")
+            );
+        } else {
+            assert!(
+                (200..300).contains(&r.status),
+                "{}: {} {}",
+                spec.id,
+                r.status,
+                String::from_utf8_lossy(&r.body)
+            );
+        }
         // Everyone denied gets the same 404, whatever the reason.
         for (user, org) in denied {
-            if spec.id == "getMe" && *user == U_PERSONAL {
-                continue; // the personal owner's own profile is theirs to read
+            if matches!(
+                spec.id,
+                "getMe"
+                    | "getEntitlements"
+                    | "listModels"
+                    | "getAiConsent"
+                    | "setAiConsent"
+                    | "getCredits"
+                    | "getWorkingHours"
+                    | "setWorkingHours"
+                    | "listSessions"
+                    | "listAgentGrants"
+                    | "listApprovals"
+                    | "listWebhooks"
+            ) && *user == U_PERSONAL
+            {
+                continue; // the personal owner's own profile (and the model registry, own consent) is theirs
             }
-            if spec.id == "getMe" && *user == U_OWNER_B && *org == Some(ORG_B) {
+            if matches!(
+                spec.id,
+                "getMe"
+                    | "getEntitlements"
+                    | "listModels"
+                    | "getAiConsent"
+                    | "setAiConsent"
+                    | "getCredits"
+                    | "getWorkingHours"
+                    | "setWorkingHours"
+                    | "listSessions"
+                    | "listAgentGrants"
+                    | "listApprovals"
+                    | "listWebhooks"
+            ) && *user == U_OWNER_B
+                && *org == Some(ORG_B)
+            {
                 continue; // own organization, own profile
             }
             if spec.id == "connectAccount"
@@ -274,9 +1170,60 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
             {
                 continue; // connecting into one's own organization is allowed
             }
+            if matches!(
+                spec.id,
+                "listSmartBoxes"
+                    | "createSmartBox"
+                    | "listReminders"
+                    | "listScheduledSends"
+                    | "listAutomations"
+            ) && ((*user == U_PERSONAL && org.is_none())
+                || (*user == U_OWNER_B && *org == Some(ORG_B)))
+            {
+                continue; // one's own boxes in one's own organization (P10.04; never A's boxes)
+            }
+            let own_org = (*user == U_PERSONAL && org.is_none())
+                || (*user == U_OWNER_B && *org == Some(ORG_B));
+            if spec.id == "createAutomation" && own_org {
+                // P14.10: in one's own organization A's account is outside one's grants: 422 exactly like an
+                // unknown account (its existence is not revealed).
+                let r = send(
+                    &app,
+                    request_for(
+                        spec.id,
+                        *org,
+                        ACCT_A,
+                        &snapshot.cursor,
+                        &op,
+                        "k-404",
+                        &grants,
+                    )
+                    .unwrap(),
+                    Some(&token(user)),
+                )
+                .await;
+                assert_eq!(
+                    (
+                        r.status,
+                        r.json()["error"]["message"].as_str().unwrap_or("")
+                    ),
+                    (422, "account_not_granted"),
+                    "createAutomation as {user} in {org:?}"
+                );
+                continue;
+            }
             let r = send(
                 &app,
-                request_for(spec.id, *org, ACCT_A, &snapshot.cursor, &op, "k-404").unwrap(),
+                request_for(
+                    spec.id,
+                    *org,
+                    ACCT_A,
+                    &snapshot.cursor,
+                    &op,
+                    "k-404",
+                    &grants,
+                )
+                .unwrap(),
                 Some(&token(user)),
             )
             .await;
@@ -288,12 +1235,112 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                 String::from_utf8_lossy(&r.body)
             );
         }
-        // An ungranted member of A, and an ungranted account for the owner, are 404 on account endpoints.
-        // (A member may connect a mailbox of their own into the organization: covered by `accounts_over_http`.)
-        if spec.id != "getMe" && spec.id != "connectAccount" {
+        // P14.09 (E17): an agent never reaches A's resources: a scope its grant cannot run is 403 whatever the
+        // resource; everything else is the same 404 (another tenant, another organization named, or an account of
+        // its own member that the grant does not list). Own-profile reads in its own organization are its member's.
+        for (label, agent, org) in &agents {
+            let want =
+                match tenancy::scopes::check_agent_operation(&agent_scopes, spec.id, spec.scope) {
+                    Err(_) => (403, "scope_required"),
+                    // Device sessions are listed with a session token only (P12.07): an agent token is no session.
+                    Ok(()) if spec.path.starts_with("/v1/sessions") => (401, "unauthorized"),
+                    Ok(()) if org.is_none() && AGENT_OWN.contains(&spec.id) => continue,
+                    // AI consent is the member's own decision (P14.02): refused to any agent, whatever it names.
+                    Ok(()) if org.is_none() && spec.id == "setAiConsent" => (403, "scope_required"),
+                    // A smart box is its member's view state, not account data (P10.04): the member's own agent
+                    // sees its member's boxes; their previews still cover only the accounts the grant lists.
+                    Ok(())
+                        if label.contains("unlisted")
+                            && spec.path.starts_with("/v1/smart-boxes") =>
+                    {
+                        continue;
+                    }
+                    // In its own organization an agent send without an approval is refused before any lookup (I-08).
+                    Ok(()) if org.is_none() && spec.id == "sendDraft" => (403, "scope_required"),
+                    Ok(()) => (404, "not_found"),
+                };
             let r = send(
                 &app,
-                request_for(spec.id, Some(ORG_A), ACCT_A, &snapshot.cursor, &op, "k-ng").unwrap(),
+                request_for(
+                    spec.id,
+                    *org,
+                    ACCT_A,
+                    &snapshot.cursor,
+                    &op,
+                    "k-agent",
+                    &grants,
+                )
+                .unwrap(),
+                Some(agent),
+            )
+            .await;
+            assert_eq!(
+                (r.status, r.error_code().as_str()),
+                want,
+                "{} as {label} naming {org:?}: {}",
+                spec.id,
+                String::from_utf8_lossy(&r.body)
+            );
+        }
+        if spec.id == "sendDraft" {
+            // With A's (pending) approval named, the agent reaches the lookup: A's draft and approval are 404.
+            for (label, agent, org) in &agents {
+                let r = send(
+                    &app,
+                    wire::send_draft_request(
+                        SEND_DRAFT,
+                        "k-agent-approved",
+                        None,
+                        *org,
+                        &wire::SendDraftRequest {
+                            draft_revision: 1,
+                            send_at: None,
+                            approval_id: Some(grants.approval.clone()),
+                        },
+                    ),
+                    Some(agent),
+                )
+                .await;
+                assert_eq!(
+                    (r.status, r.error_code().as_str()),
+                    (404, "not_found"),
+                    "sendDraft with A's approval as {label} naming {org:?}: {}",
+                    String::from_utf8_lossy(&r.body)
+                );
+            }
+        }
+        // An ungranted member of A, and an ungranted account for the owner, are 404 on account endpoints.
+        // (A member may connect a mailbox of their own into the organization: covered by `accounts_over_http`.)
+        if !matches!(
+            spec.id,
+            "getMe"
+                | "getEntitlements"
+                | "connectAccount"
+                | "listModels"
+                | "getAiConsent"
+                | "setAiConsent"
+                | "getCredits"
+                | "getWorkingHours"
+                | "setWorkingHours"
+                | "listSessions"
+                | "listAgentGrants"
+                | "listApprovals"
+                | "listWebhooks"
+                | "listAutomations"
+                | "createAutomation"
+        ) {
+            let r = send(
+                &app,
+                request_for(
+                    spec.id,
+                    Some(ORG_A),
+                    ACCT_A,
+                    &snapshot.cursor,
+                    &op,
+                    "k-ng",
+                    &grants,
+                )
+                .unwrap(),
                 Some(&token(U_NOGRANT_A)),
             )
             .await;
@@ -306,7 +1353,22 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
         }
         if matches!(
             spec.id,
-            "getAccountSnapshot" | "getAccountChanges" | "createAction"
+            "getAccountSnapshot"
+                | "getAccountChanges"
+                | "createAction"
+                | "getStreamGrant"
+                | "getMessageBody"
+                | "getAttachment"
+                | "getRemoteImage"
+                | "unsubscribeMessage"
+                | "createDraft"
+                | "searchMail"
+                | "getMessageContext"
+                | "createAiRequest"
+                | "aiSearch"
+                | "getBackfill"
+                | "setBackfillPlan"
+                | "controlBackfill"
         ) {
             for account in [ACCT_B, ACCT_P, ACCT_UNKNOWN, "not-a-uuid"] {
                 let r = send(
@@ -318,12 +1380,22 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                         &snapshot.cursor,
                         &op,
                         "k-acct",
+                        &grants,
                     )
                     .unwrap(),
                     Some(&owner),
                 )
                 .await;
-                let want = if account == "not-a-uuid" && spec.id == "createAction" {
+                let want = if account == "not-a-uuid"
+                    && matches!(
+                        spec.id,
+                        "createAction"
+                            | "createDraft"
+                            | "searchMail"
+                            | "getMessageContext"
+                            | "createAiRequest"
+                            | "aiSearch"
+                    ) {
                     (400, "bad_request")
                 } else {
                     (404, "not_found")

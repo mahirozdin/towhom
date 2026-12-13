@@ -1,6 +1,6 @@
 # ToWhom architecture
 
-> Last updated: 2026-12-09 — P3.08 · Not auto-loaded by agents; read it before touching a module boundary.
+> Last updated: 2026-12-13 — P12.09 · Not auto-loaded by agents; read it before touching a module boundary.
 > Binding sources: [`AGENTS.md`](AGENTS.md) (invariants), [ADRs](docs/adr/README.md), the frozen
 > [blueprint](docs/blueprint/email-client-blueprint-v2.0.md).
 
@@ -114,6 +114,11 @@ Detail: [client architecture](docs/architecture/client.md), [conventions](docs/d
 | [0017](docs/adr/0017-brand-towhom-and-public-repository.md) | Brand "ToWhom" and public repository from day one | Accepted (owner, 2026-12-03); public under AGPL-3.0-only |
 | [0018](docs/adr/0018-ci-self-hosted-manual-local-merge-gate.md) | CI: self-hosted, manual dispatch; local K2 is the merge gate | Accepted (owner standing rule) |
 | [0019](docs/adr/0019-virtual-boxes-never-mutate-provider.md) | Virtual boxes never mutate provider state | Accepted |
+| [0020](docs/adr/0020-settings-ux12-delivered-in-slices.md) | Settings (UX-12) delivered in slices behind their backends | Accepted |
+| [0021](docs/adr/0021-onboarding-other-preset-and-journeys-deferred.md) | Onboarding "Other" autodiscovery and real journeys after P12.06 | Accepted |
+| [0022](docs/adr/0022-public-computer-store-open-with-app-shell-store.md) | "Public computer" store open as a seam; app shell mounts it in P12.13 | Accepted |
+| [0023](docs/adr/0023-e01-journeys-machine-surfaces-android-mobile-smoke-later.md) | E01 journeys on the four machine surfaces; Android `verify:smoke mobile` and the shipped mail session later | Accepted |
+| [0024](docs/adr/0024-task-correction-override.md) | Task correction override for Action Required / Awaiting Reply | Accepted |
 
 ## Deferred decisions
 

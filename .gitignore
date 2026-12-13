@@ -51,3 +51,6 @@ desktop.ini
 
 # Repo-local toolchain shims (Corepack pnpm; infra/scripts/toolchain.py install)
 .tools/
+
+# Production compose secrets and settings (infra/compose/init-secrets.sh, P16.01)
+infra/compose/secrets/

@@ -1,0 +1,324 @@
+// @vitest-environment jsdom
+// SPDX-License-Identifier: AGPL-3.0-only
+// P12.04 acceptance — UX-09 in the mail workspace. Expected (docs/product/ux.md UX-09 "Snoozed, Scheduled and
+// Follow-ups views: capability-aware; state and cancel visible"; blueprint §8.5 snooze is virtual and "When due, the
+// message returns to the virtual view"; follow-up "a matching reply closes it; uncertain thread matches are shown as
+// uncertain"; scheduled send "paused when the draft changed externally"):
+//   * Snooze on the open message (button or the H shortcut) opens a picker; a preset creates one snooze for that message
+//     at the preset time and the row leaves the list without any mail action queued (I-07: no enqueueAction);
+//   * the row comes back when its snooze ends, also without a server round trip;
+//   * Escape closes the picker without a change; a custom time in the past is refused with a message;
+//   * the panel lists snoozes with their subject and Unsnooze, follow-ups with replied / uncertain / waiting, scheduled
+//     sends with their state and reason, Cancel only where the caller may cancel, and says whether push is available;
+//   * working hours: an empty day set or an inverted window is refused; a valid form is saved as entered;
+//   * Turkish strings render (I-14).
+import { act } from 'react';
+import { type Root, createRoot } from 'react-dom/client';
+import { afterEach, describe, expect, it } from 'vitest';
+import { MailWorkspace } from '../src/features/mail/MailWorkspace';
+import { I18nProvider } from '../src/i18n/I18nProvider';
+import type { Locale } from '../src/i18n';
+import { type MailboxAccount, pendingImportance } from '../src/store/importance';
+import type { StoredMessage } from '../src/store/localStore';
+import type { BodySource, MailStoreCaller } from '../src/store/mailbox';
+import type { MailboxFolder } from '../src/store/mailboxes';
+import type {
+  ReminderKind, ReminderTarget, ReminderView, RemindersSource, ScheduledSendView, WorkingHoursInput, WorkingHoursView,
+} from '../src/sync/reminders';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const msg = (n: number, subject: string): StoredMessage => ({
+  messageId: `m${n}`, accountId: 'acc-a', threadId: `t-m${n}`, receivedAt: `2026-12-0${n}T09:00:00Z`,
+  flags: { seen: true, flagged: false, answered: false, draft: false }, size: 1, revision: 1, folderIds: ['acc-a-in'],
+  envelope: { sender: `Gönderen ${n} <g${n}@example.org>`, subject, snippet: '' }, pending: false, importance: pendingImportance(),
+});
+
+function storeFixture() {
+  const MESSAGES = [msg(3, 'Üçüncü'), msg(2, 'İkinci'), msg(1, 'Birinci')];
+  const enqueued: unknown[] = [];
+  const saved: Record<string, unknown> = {};
+  const api: Record<string, (...a: never[]) => unknown> = {
+    listAccounts: (): MailboxAccount[] => [{ accountId: 'acc-a', providerPreset: 'generic', connectionState: 'connected' }],
+    listMailboxFolders: (): MailboxFolder[] => [{ accountId: 'acc-a', folderId: 'acc-a-in', name: 'Inbox', role: 'inbox', unread: 0, total: 3 }],
+    inboxCounts: () => ({ importantUnread: 0, review: 0 }),
+    listInbox: () => MESSAGES,
+    listMessages: () => MESSAGES,
+    getMessage: (...a: never[]) => MESSAGES.find((m) => m.messageId === (a[0] as unknown as string)) ?? null,
+    getSetting: (...a: never[]) => saved[a[0] as unknown as string] ?? null,
+    setSetting: (...a: never[]) => {
+      saved[a[0] as unknown as string] = a[1];
+    },
+    getBody: () => 'gövde',
+    putBody: () => undefined,
+    getParticipants: () => [],
+    listFolders: () => [],
+    listThread: (...a: never[]) => MESSAGES.filter((m) => m.threadId === (a[0] as unknown as string)),
+    listAttachments: () => [],
+    enqueueAction: (...a: never[]) => {
+      enqueued.push(a[0]);
+    },
+  };
+  const store = {
+    call: (method: string, ...args: never[]) => {
+      const f = api[method];
+      return f ? Promise.resolve(f(...args)) : Promise.reject(new Error(`unexpected ${method}`));
+    },
+  } as unknown as MailStoreCaller;
+  const bodySource: BodySource = () => Promise.resolve({ kind: 'text', content: 'gövde', headers: [] });
+  return { store, bodySource, enqueued };
+}
+
+interface Created { kind: ReminderKind; accountId: string; target: ReminderTarget; at: string }
+
+function sourceFixture(init: { reminders?: ReminderView[]; sends?: ScheduledSendView[]; hours?: WorkingHoursView | null } = {}) {
+  let reminders = [...(init.reminders ?? [])];
+  let sends = [...(init.sends ?? [])];
+  let hours: WorkingHoursView = init.hours ?? { enabled: false, timeZone: null, days: [], startMinute: null, endMinute: null, insideNow: true };
+  const created: Created[] = [];
+  const cancelled: string[] = [];
+  const cancelledSends: string[] = [];
+  const savedHours: WorkingHoursInput[] = [];
+  let n = 0;
+  const source: RemindersSource = {
+    list: async () => reminders,
+    create: async (kind, accountId, target, at) => {
+      created.push({ kind, accountId, target, at: at.toISOString() });
+      const r: ReminderView = {
+        id: `new${++n}`, kind, accountId, messageId: 'messageId' in target ? target.messageId : null, threadId: 'threadId' in target ? target.threadId : null,
+        dueAt: at.toISOString(), state: 'pending', reply: kind === 'followup' ? 'none' : null, notified: false,
+      };
+      reminders = [...reminders, r];
+      return r;
+    },
+    cancel: async (id) => {
+      cancelled.push(id);
+      reminders = reminders.map((r) => (r.id === id ? { ...r, state: 'cancelled' } : r));
+      const r = reminders.find((x) => x.id === id);
+      if (!r) throw new Error('missing');
+      return r;
+    },
+    scheduledSends: async () => sends,
+    cancelSend: async (id) => {
+      cancelledSends.push(id);
+      sends = sends.map((s) => (s.operationId === id ? { ...s, state: 'cancelled', canCancel: false } : s));
+    },
+    workingHours: async () => hours,
+    setWorkingHours: async (input) => {
+      savedHours.push(input);
+      hours = input.enabled
+        ? { enabled: true, timeZone: input.timeZone ?? null, days: input.days ?? [], startMinute: input.startMinute ?? null, endMinute: input.endMinute ?? null, insideNow: false }
+        : { enabled: false, timeZone: null, days: [], startMinute: null, endMinute: null, insideNow: true };
+      return hours;
+    },
+  };
+  return { source, created, cancelled, cancelledSends, savedHours };
+}
+
+let host: HTMLElement | null = null;
+let mounted: Root | null = null;
+afterEach(() => {
+  // Unmount too: a mounted workspace keeps its document keydown listener.
+  act(() => mounted?.unmount());
+  mounted = null;
+  host?.remove();
+  host = null;
+});
+const settle = () => act(async () => {
+  for (let i = 0; i < 12; i++) await new Promise((r) => setTimeout(r, 5));
+});
+
+// Thursday 10:00 UTC; working hours in Istanbul so presets do not depend on the test machine's zone.
+const ISTANBUL: WorkingHoursView = {
+  enabled: true, timeZone: 'Europe/Istanbul', days: [1, 2, 3, 4, 5], startMinute: 540, endMinute: 1080, insideNow: true,
+};
+
+async function mount(opts: { locale?: Locale; source?: ReturnType<typeof sourceFixture>; push?: boolean; clock?: { t: number } } = {}) {
+  const f = storeFixture();
+  const s = opts.source ?? sourceFixture({ hours: ISTANBUL });
+  const clock = opts.clock ?? { t: Date.parse('2026-12-10T10:00:00Z') };
+  host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  mounted = root;
+  const reminders = { source: s.source, pushAvailable: opts.push ?? false, now: () => new Date(clock.t) };
+  const render = (refreshKey: number) => root.render(
+    <I18nProvider locale={opts.locale ?? 'en'}>
+      <MailWorkspace store={f.store} bodySource={f.bodySource} width={1280} actions={{}} search={{}}
+        commands={{ device: 'web' }} reminders={reminders} refreshKey={refreshKey} />
+    </I18nProvider>,
+  );
+  await act(async () => render(0));
+  await settle();
+  const el = host;
+  const click = async (sel: string) => {
+    const b = el.querySelector<HTMLElement>(sel);
+    if (!b) throw new Error(`missing ${sel}`);
+    await act(async () => b.click());
+    await settle();
+  };
+  const press = async (k: string, target: Element = document.activeElement ?? document.body) => {
+    await act(async () => {
+      target.dispatchEvent(new KeyboardEvent('keydown', { key: k, code: /^[a-z]$/i.test(k) ? `Key${k.toUpperCase()}` : '', bubbles: true, cancelable: true }));
+    });
+    await settle();
+  };
+  const setValue = async (input: HTMLInputElement, value: string) => {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, value);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await settle();
+  };
+  const rows = () => [...el.querySelectorAll<HTMLElement>('.inbox-row')].map((r) => r.dataset.messageId);
+  const picker = () => el.querySelector('[role="dialog"].reminder-picker');
+  return { el, f, s, clock, click, press, setValue, rows, picker, rerender: (k: number) => act(async () => render(k)) };
+}
+
+describe('snooze and follow up on a message (UX-09)', () => {
+  it('a preset snoozes the open message, hides its row with no provider action, and the row returns at its time', async () => {
+    const r = await mount();
+    expect(r.rows()).toEqual(['m3', 'm2', 'm1']);
+    await r.click('.inbox-row[data-message-id="m2"]');
+    await r.click('[data-action="snooze"]');
+    expect(r.picker()?.getAttribute('data-reminder-picker')).toBe('snooze');
+    await r.click('[data-preset="tomorrow"]');
+    expect(r.picker()).toBeNull();
+    // Friday 09:00 Istanbul.
+    expect(r.s.created).toEqual([{ kind: 'snooze', accountId: 'acc-a', target: { messageId: 'm2' }, at: '2026-12-11T06:00:00.000Z' }]);
+    expect(r.rows()).toEqual(['m3', 'm1']);
+    expect(r.f.enqueued).toEqual([]);
+    // Time passes beyond the snooze; a re-render (any refresh) shows the row again without a new server answer.
+    r.clock.t = Date.parse('2026-12-11T06:00:01Z');
+    await r.rerender(1);
+    await settle();
+    expect(r.rows()).toEqual(['m3', 'm2', 'm1']);
+  });
+
+  it('the H shortcut opens the snooze picker; Escape closes it without a change', async () => {
+    const r = await mount();
+    await r.click('.inbox-row[data-message-id="m1"]');
+    (document.activeElement as HTMLElement | null)?.blur();
+    await r.press('h', document.body);
+    expect(r.picker()).not.toBeNull();
+    await r.press('Escape', r.picker() as Element);
+    expect(r.picker()).toBeNull();
+    expect(r.s.created).toEqual([]);
+    expect(r.rows()).toEqual(['m3', 'm2', 'm1']);
+  });
+
+  it('follow up with a custom time; a time in the past is refused', async () => {
+    const r = await mount();
+    await r.click('.inbox-row[data-message-id="m3"]');
+    await r.click('[data-action="follow-up"]');
+    expect(r.picker()?.getAttribute('data-reminder-picker')).toBe('followup');
+    const input = r.el.querySelector<HTMLInputElement>('#reminder-custom-time') as HTMLInputElement;
+    await r.setValue(input, '2020-01-01T09:00');
+    expect(r.picker()?.querySelector('[role="alert"]')).not.toBeNull();
+    expect(r.el.querySelector<HTMLButtonElement>('[data-action="reminder-custom"]')?.disabled).toBe(true);
+    await r.setValue(input, '2030-01-07T09:00');
+    await r.click('[data-action="reminder-custom"]');
+    expect(r.s.created).toHaveLength(1);
+    expect(r.s.created[0]?.kind).toBe('followup');
+    expect(r.s.created[0]?.target).toEqual({ messageId: 'm3' });
+    expect(new Date(r.s.created[0]?.at ?? '').getFullYear()).toBe(2030);
+    // A follow-up never hides the message.
+    expect(r.rows()).toEqual(['m3', 'm2', 'm1']);
+  });
+});
+
+const rem = (over: Partial<ReminderView>): ReminderView => ({
+  id: 'r', kind: 'snooze', accountId: 'acc-a', messageId: 'm1', threadId: null, dueAt: '2026-12-12T09:00:00Z', state: 'pending',
+  reply: null, notified: false, ...over,
+});
+
+describe('reminders panel (UX-09)', () => {
+  it('shows snoozes with subject and Unsnooze, push availability, and cancelling brings the row back', async () => {
+    const s = sourceFixture({ hours: ISTANBUL, reminders: [rem({ id: 's1', messageId: 'm1' })] });
+    const r = await mount({ source: s, push: false });
+    expect(r.rows()).toEqual(['m3', 'm2']);
+    const item = r.el.querySelector('[data-reminder-id="s1"]');
+    expect(item?.textContent).toContain('Birinci');
+    expect(r.el.querySelector('[data-capability="push"]')?.textContent).toMatch(/cannot notify/i);
+    await r.click('[data-reminder-id="s1"] [data-action="cancel-reminder"]');
+    expect(s.cancelled).toEqual(['s1']);
+    expect(r.rows()).toEqual(['m3', 'm2', 'm1']);
+    expect(r.el.querySelector('[data-reminder-id="s1"] [data-action="cancel-reminder"]')).toBeNull();
+  });
+
+  it('shows follow-up states: replied, uncertain, waiting, overdue', async () => {
+    const s = sourceFixture({
+      hours: ISTANBUL,
+      reminders: [
+        rem({ id: 'f1', kind: 'followup', messageId: 'm1', reply: 'replied', state: 'done' }),
+        rem({ id: 'f2', kind: 'followup', messageId: 'm2', reply: 'uncertain', state: 'due', dueAt: '2026-12-09T09:00:00Z' }),
+        rem({ id: 'f3', kind: 'followup', messageId: 'm3', reply: 'none' }),
+        rem({ id: 'f4', kind: 'followup', messageId: 'm3', reply: 'none', state: 'due', dueAt: '2026-12-09T09:00:00Z' }),
+      ],
+    });
+    const r = await mount({ source: s });
+    await r.click('[data-tab="followups"]');
+    const status = (id: string) => r.el.querySelector(`[data-reminder-id="${id}"]`)?.getAttribute('data-status');
+    expect([status('f1'), status('f2'), status('f3'), status('f4')]).toEqual(['replied', 'uncertain', 'waiting', 'overdue']);
+    // A closed follow-up has nothing to cancel; open ones do.
+    expect(r.el.querySelector('[data-reminder-id="f1"] [data-action="cancel-reminder"]')).toBeNull();
+    expect(r.el.querySelector('[data-reminder-id="f3"] [data-action="cancel-reminder"]')).not.toBeNull();
+    // Follow-ups never hide rows.
+    expect(r.rows()).toEqual(['m3', 'm2', 'm1']);
+  });
+
+  it('shows scheduled sends with state and reason, Cancel only where allowed', async () => {
+    const s = sourceFixture({
+      hours: ISTANBUL,
+      sends: [
+        { operationId: 'o1', accountId: 'acc-a', draftId: 'd1', sendAt: '2030-01-07T09:00:00Z', state: 'scheduled', resultCode: null, canCancel: true },
+        { operationId: 'o2', accountId: 'acc-a', draftId: 'd2', sendAt: '2030-01-07T10:00:00Z', state: 'provider_draft', resultCode: 'draft_changed', canCancel: true },
+        { operationId: 'o3', accountId: 'acc-a', draftId: 'd3', sendAt: '2030-01-07T11:00:00Z', state: 'scheduled', resultCode: null, canCancel: false },
+      ],
+    });
+    const r = await mount({ source: s });
+    await r.click('[data-tab="scheduled"]');
+    expect(r.el.querySelector('[data-capability="scheduled"]')).not.toBeNull();
+    const op = (id: string) => r.el.querySelector(`[data-operation-id="${id}"]`);
+    expect(op('o1')?.getAttribute('data-status')).toBe('scheduled');
+    expect(op('o2')?.getAttribute('data-status')).toBe('paused');
+    expect(op('o2')?.querySelector('.reminder-reason')).not.toBeNull();
+    expect(op('o3')?.querySelector('[data-action="cancel-send"]')).toBeNull();
+    await r.click('[data-operation-id="o1"] [data-action="cancel-send"]');
+    expect(s.cancelledSends).toEqual(['o1']);
+    expect(op('o1')?.getAttribute('data-status')).toBe('cancelled');
+    expect(op('o1')?.querySelector('[data-action="cancel-send"]')).toBeNull();
+  });
+
+  it('working hours refuse no days and an inverted window, then save what was entered', async () => {
+    const s = sourceFixture({ hours: null });
+    const r = await mount({ source: s, push: true });
+    expect(r.el.querySelector('[data-capability="push"]')?.textContent).toMatch(/gets a notification/i);
+    await r.click('#working-hours-enabled');
+    const save = () => r.el.querySelector<HTMLButtonElement>('[data-action="save-hours"]') as HTMLButtonElement;
+    for (const d of [1, 2, 3, 4, 5]) await r.click(`[data-day="${d}"]`);
+    expect(save().disabled).toBe(true);
+    await r.click('[data-day="2"]');
+    await r.click('[data-day="4"]');
+    await r.setValue(r.el.querySelector('#working-hours-start') as HTMLInputElement, '18:00');
+    await r.setValue(r.el.querySelector('#working-hours-end') as HTMLInputElement, '09:00');
+    expect(save().disabled).toBe(true);
+    await r.setValue(r.el.querySelector('#working-hours-start') as HTMLInputElement, '08:30');
+    await r.setValue(r.el.querySelector('#working-hours-end') as HTMLInputElement, '17:15');
+    await r.setValue(r.el.querySelector('#working-hours-zone') as HTMLInputElement, 'Mars/Olympus');
+    expect(save().disabled).toBe(true);
+    await r.setValue(r.el.querySelector('#working-hours-zone') as HTMLInputElement, 'Europe/Istanbul');
+    await r.click('[data-action="save-hours"]');
+    expect(s.savedHours).toEqual([{ enabled: true, timeZone: 'Europe/Istanbul', days: [2, 4], startMinute: 510, endMinute: 1035 }]);
+  });
+
+  it('renders in Turkish', async () => {
+    const s = sourceFixture({ hours: ISTANBUL, reminders: [rem({ id: 's1' })] });
+    const r = await mount({ source: s, locale: 'tr' });
+    await r.click('.inbox-row[data-message-id="m2"]');
+    const snooze = r.el.querySelector('[data-action="snooze"]')?.textContent ?? '';
+    expect(snooze).not.toBe('');
+    expect(snooze).not.toBe('Snooze');
+    expect(r.el.querySelector('#reminders-title')?.textContent).not.toBe('Reminders');
+  });
+});

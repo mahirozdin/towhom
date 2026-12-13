@@ -327,6 +327,14 @@ impl fmt::Debug for Len {
     }
 }
 
+/// The canonical `Message-ID` of a header section (or a whole message) `raw`: exactly the [`Headers::message_id`]
+/// that [`parse`] gives — comments and folding whitespace dropped, no angle brackets — or `None`. The one path from a
+/// `Message-ID` header to an id: the send reconciliation's keyed hash (taken of a parsed header section) and the
+/// IMAP Sent lookup (comparing fetched header values) both go through it, so they never disagree.
+pub fn message_id(raw: &[u8]) -> Option<String> {
+    parse(raw, &Limits::default()).ok()?.headers.message_id
+}
+
 /// Parses one raw RFC 5322 message and canonicalizes it within `limits`.
 ///
 /// Never panics on any input (property-tested); malformed structure and encodings are reported, not fatal.

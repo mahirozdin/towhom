@@ -230,6 +230,18 @@ const SUBJECT_PREFIXES: &[&str] = &[
     "rif",
 ];
 
+/// Normalizes an RFC 5322 `Message-ID` for comparison: surrounding whitespace and angle brackets removed, then
+/// lowercased (locale-independent). Two ids are the same message id for ToWhom exactly when their normalized forms
+/// are equal: the tenant-keyed threading hash is taken of this form, and every provider `Message-ID` lookup
+/// (`ProviderAdapter::find_by_message_id`) compares this form, so a lookup and a hash match never disagree.
+pub fn normalize_message_id(id: &str) -> String {
+    id.trim()
+        .trim_start_matches('<')
+        .trim_end_matches('>')
+        .trim()
+        .to_lowercase()
+}
+
 /// Normalizes a subject for the low-confidence threading fallback: lowercase, collapsed whitespace,
 /// leading reply/forward prefixes (`Re:`, `Fwd:`, `AW:`, `YNT:`, `Re[2]:` …) removed. Idempotent.
 pub fn normalize_subject(subject: &str) -> String {

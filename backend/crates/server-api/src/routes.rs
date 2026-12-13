@@ -23,8 +23,27 @@ pub const ROUTES: &[Declared] = &[
         id: "getCapabilities",
         access: Access::Public,
     },
+    // P6.11: product sign-in runs before any session exists: public, no tenant data, nothing beyond the
+    // caller's own login.
+    Declared {
+        id: "authorizeSignIn",
+        access: Access::Public,
+    },
+    Declared {
+        id: "signInCallback",
+        access: Access::Public,
+    },
+    Declared {
+        id: "requestToken",
+        access: Access::Public,
+    },
     Declared {
         id: "getMe",
+        access: Access::Member(Permission::OrganizationRead),
+    },
+    // P15.01: the request organization's plan, like getMe readable by every active member.
+    Declared {
+        id: "getEntitlements",
         access: Access::Member(Permission::OrganizationRead),
     },
     Declared {
@@ -35,6 +54,17 @@ pub const ROUTES: &[Declared] = &[
         id: "disconnectAccount",
         access: Access::Member(Permission::MailboxModify),
     },
+    // P8.13: starting a mailbox OAuth needs what connecting needs, plus a live `manage` grant on the account
+    // (checked by the service). The provider's callback carries no session (a browser navigation from the
+    // provider): public, bound to the pending authorization its single-use `state` names.
+    Declared {
+        id: "authorizeAccountOAuth",
+        access: Access::Member(Permission::MailboxModify),
+    },
+    Declared {
+        id: "accountOAuthCallback",
+        access: Access::Public,
+    },
     Declared {
         id: "getAccountSnapshot",
         access: Access::Member(Permission::MailboxRead),
@@ -43,12 +73,268 @@ pub const ROUTES: &[Declared] = &[
         id: "getAccountChanges",
         access: Access::Member(Permission::MailboxRead),
     },
+    // P8.15: streams read mail: a live grant on the account (any scope) is checked by the service, and the
+    // stream endpoints verify the short-lived grant against the authenticated caller.
+    Declared {
+        id: "getStreamGrant",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "getMessageBody",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "getAttachment",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    // P8.20: the image proxy reads mail like a stream (any scope); one-click unsubscribe acts for the mailbox
+    // owner at the list, so the service also needs a live `manage` grant on the account.
+    Declared {
+        id: "getRemoteImage",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "unsubscribeMessage",
+        access: Access::Member(Permission::MailboxModify),
+    },
+    // P10.01: an override is the caller's own view state (never a provider change, I-07): a live grant of any scope
+    // on the message's account, checked by the service.
+    Declared {
+        id: "changeClassificationOverride",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    // P10.04: custom smart boxes are the caller's own view state (never a provider change, I-07); every member may
+    // keep boxes, and the service limits their filters to the caller's live grants.
+    Declared {
+        id: "listSmartBoxes",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "createSmartBox",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "getSmartBox",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "updateSmartBox",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "deleteSmartBox",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "previewSmartBox",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    // P14.10: automation policies are the caller's own configuration (draft-only, I-08); every member may keep them,
+    // and the service requires a draft-capable grant on the policy's account to save or enable one.
+    Declared {
+        id: "listAutomations",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "createAutomation",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "getAutomation",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "updateAutomation",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "killAutomation",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "dryRunAutomation",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    // P12.04: snoozes and follow-ups are the caller's own view state (never a provider change, I-07): any live
+    // grant on the target's account, checked by the service; a member without any grant gets 404 on the list.
+    // The scheduled-send list shows sends of the accounts the caller reads. Working hours are the caller's own
+    // profile setting, like getMe readable and writable by every active member.
+    Declared {
+        id: "listReminders",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "createReminder",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "cancelReminder",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "listScheduledSends",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    // P12.07: the caller's own sessions (devices); every role holds OwnDevicesManage, the rows are the user's own.
+    Declared {
+        id: "listSessions",
+        access: Access::Member(Permission::OwnDevicesManage),
+    },
+    Declared {
+        id: "revokeSession",
+        access: Access::Member(Permission::OwnDevicesManage),
+    },
+    // P14.02: agent grants are issued, listed and revoked by the member for their own membership (every role;
+    // the accounts must be readable by the member). First-party only: no agent can hold `grants:manage`.
+    Declared {
+        id: "listAgentGrants",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "createAgentGrant",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "revokeAgentGrant",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    // P14.05: webhook endpoints belong to the member (every role; account limits must be readable by the member);
+    // an agent with `webhooks:manage` manages only the endpoints it created.
+    Declared {
+        id: "listWebhooks",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "createWebhook",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "deleteWebhook",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "rotateWebhookSecret",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "listWebhookDeliveries",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "replayWebhookDelivery",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    // P14.03: the approval queue. Listing is any member (only approvals of accounts they can send from) or an agent
+    // (its own requests); requesting is an agent with mail:send and a sending member; preview and decision are
+    // first-party only and need a send grant on the account.
+    Declared {
+        id: "listApprovals",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "requestApproval",
+        access: Access::Member(Permission::MailboxModify),
+    },
+    Declared {
+        id: "getApproval",
+        access: Access::Member(Permission::MailboxModify),
+    },
+    Declared {
+        id: "decideApproval",
+        access: Access::Member(Permission::MailboxModify),
+    },
+    Declared {
+        id: "getWorkingHours",
+        access: Access::Member(Permission::OrganizationRead),
+    },
+    Declared {
+        id: "setWorkingHours",
+        access: Access::Member(Permission::OrganizationRead),
+    },
+    // P8.23: the backfill's progress is read like the change feed (any grant); setting the plan or pausing, resuming
+    // or cancelling it changes the account's sync, so the service also needs a live `manage` grant.
+    Declared {
+        id: "getBackfill",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "setBackfillPlan",
+        access: Access::Member(Permission::MailboxModify),
+    },
+    Declared {
+        id: "controlBackfill",
+        access: Access::Member(Permission::MailboxModify),
+    },
     Declared {
         id: "createAction",
         access: Access::Member(Permission::MailboxModify),
     },
     Declared {
         id: "getOperation",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    // P8.21: provider search reads mail: the service checks a live grant (any scope) on every named account.
+    Declared {
+        id: "searchMail",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    // P13.01: context reads one message: the service checks a live grant (any scope) on its account.
+    Declared {
+        id: "getMessageContext",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    // P8.16: drafts and sends change mailbox state: the service also needs a live grant with a draft scope
+    // (draft, send_as, send_on_behalf, manage) or a send scope (send_as, send_on_behalf, manage) on the account.
+    Declared {
+        id: "createDraft",
+        access: Access::Member(Permission::MailboxModify),
+    },
+    Declared {
+        id: "getDraft",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "updateDraft",
+        access: Access::Member(Permission::MailboxModify),
+    },
+    Declared {
+        id: "sendDraft",
+        access: Access::Member(Permission::MailboxModify),
+    },
+    Declared {
+        id: "cancelOperation",
+        access: Access::Member(Permission::MailboxModify),
+    },
+    // P13.02: the model registry is instance configuration, not mail: any active member of the request's
+    // organization may read it (organization AI policy narrows it in P13.03).
+    Declared {
+        id: "listModels",
+        access: Access::Member(Permission::OrganizationRead),
+    },
+    // P13.05: an AI request reads mail of one account: the service checks a live grant (any scope) on it, the
+    // user's AI consent and the organization AI policy. The answer is a candidate; nothing changes.
+    Declared {
+        id: "createAiRequest",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    // P13.07: AI search reads mail of one account like an AI request (grant, consent, AI policy in the service).
+    Declared {
+        id: "aiSearch",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    // P13.06: every member reads and records only their own AI processing choice in the organization (no mailbox
+    // involved; every role holds MailboxRead).
+    Declared {
+        id: "getAiConsent",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "setAiConsent",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    // P15.02: every member sees the organization's managed AI credits (the AI panel's credit indicator).
+    Declared {
+        id: "getCredits",
         access: Access::Member(Permission::MailboxRead),
     },
 ];

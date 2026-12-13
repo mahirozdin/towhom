@@ -22,9 +22,13 @@
 //! * **Push** ([`JmapClient::event_source`]): EventSource as a wake-up hint only.
 //! * **Blobs** ([`JmapClient::download_blob`], [`JmapClient::upload_blob`]): streamed, never stored (I-06).
 //!
+//! * **Adapter** ([`JmapAdapter`], P8.22): the canonical `ProviderAdapter` the worker drives (anchored snapshot,
+//!   `Email/changes` delta, `ifInState` actions, drafts, `EmailSubmission/set`, EventSource notices).
+//!
 //! Errors are typed codes without server text, URLs, ids or credentials ([`JmapError`]); `Debug` of
 //! credentials, sessions, emails and filters is redacted.
 
+pub mod adapter;
 pub mod blob;
 pub mod client;
 pub mod error;
@@ -33,6 +37,7 @@ pub mod mail;
 pub mod push;
 pub mod session;
 
+pub use adapter::{JmapAdapter, ListedMailbox};
 pub use blob::UploadedBlob;
 pub use client::{Invocation, JmapClient, MethodResponse, response_for};
 pub use error::{JmapError, MethodErrorType, Result};

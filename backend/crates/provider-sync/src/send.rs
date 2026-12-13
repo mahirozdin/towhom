@@ -16,9 +16,10 @@
 //! * **Submission** ([`SendEngine::submit_one`], [`SendEngine::submit_due`]): an atomic claim moves a due
 //!   `pending_undo` / `retry_wait` send to `submitting` (cancel is impossible from then on), then the adapter
 //!   submits the draft under the operation key. A definite accept is `accepted`; a lost final reply after
-//!   `DATA` (`ambiguous_submission`) is `unknown_outcome` — terminal, reconciled against Sent, **never
-//!   resubmitted**; a failure before `DATA` that may heal is `retry_wait` with backoff (bounded attempts); the
-//!   rest is `permanent`.
+//!   `DATA` (`ambiguous_submission`) is `unknown_outcome` — reconciled against Sent (its only exit is
+//!   `sent_reconciled`, once its copy shows up there), **never resubmitted**; a failure before `DATA` that may heal is `retry_wait` with backoff (bounded attempts); the
+//!   rest is `permanent`. A send whose pre-submission check failed in a way that may heal is postponed on the
+//!   same retry path without reaching the provider ([`SendEngine::postpone`]).
 //! * **Cancel** ([`SendEngine::cancel`]) is the same atomic claim towards `cancelled`, so a cancel and a
 //!   submission of one send never both win.
 //! * **Recovery** ([`SendEngine::recover`]): a send found in `submitting` when a worker takes the account
@@ -36,7 +37,8 @@
 //! * **External edit** ([`SendEngine::pause_changed_drafts`], and the fetch at the due time): IMAP and JMAP
 //!   messages are immutable, so a draft edited by another client is a new message and the scheduled copy is gone.
 //!   The send is paused (`scheduled → provider_draft`, result `draft_changed`) instead of sent or failed; the
-//!   worker notifies the user, who edits and schedules again.
+//!   worker notifies the user, who edits and schedules again. A scheduled send waiting in `retry_wait` has
+//!   submitted nothing, so it pauses the same way, and its retry checks the draft first.
 //! * **Revoke** ([`SendEngine::cancel_scheduled`]): downgrade, credential revocation or disconnect cancels the
 //!   account's scheduled sends — scheduled, paused, or waiting to retry — with the reason as result code.
 //!
@@ -183,6 +185,9 @@ pub struct SendChange {
     pub from: Vec<SendState>,
     /// The new state.
     pub to: SendState,
+    /// A state the change passes through without storing it (both steps must be legal): a postponed send takes the
+    /// claim and the failure of a submission in one atomic change, so it never rests in `submitting`.
+    pub via: Option<SendState>,
     /// Applies only when `due_at <= due_by` (the claim of a due send).
     pub due_by: Option<Timestamp>,
     /// New `due_at`, if any.
@@ -198,6 +203,7 @@ impl SendChange {
         Self {
             from: from.to_vec(),
             to,
+            via: None,
             due_by: None,
             due_at: None,
             count_attempt: false,
@@ -217,6 +223,8 @@ pub enum SendStoreError {
     NotFound,
     /// The store could not be reached; nothing is known to have changed.
     Unavailable,
+    /// The store writes behind an account lease that is no longer held (expired or taken over): nothing changed.
+    Fenced,
 }
 
 /// The persistence port of the send engine. Every method is scoped to the account (and its organization,
@@ -312,6 +320,8 @@ pub enum SendError {
     Provider(ProviderError),
     /// The store could not be reached.
     Unavailable,
+    /// The account lease the store writes behind is no longer held: nothing changed, nothing may reach the provider.
+    Fenced,
 }
 
 impl From<SendStoreError> for SendError {
@@ -321,6 +331,7 @@ impl From<SendStoreError> for SendError {
             SendStoreError::Busy => Self::DraftBusy,
             SendStoreError::NotFound => Self::NotFound,
             SendStoreError::Unavailable => Self::Unavailable,
+            SendStoreError::Fenced => Self::Fenced,
         }
     }
 }
@@ -335,6 +346,7 @@ impl fmt::Display for SendError {
             Self::WaitingForSync => f.write_str("draft not at the provider yet"),
             Self::Provider(e) => write!(f, "provider: {e}"),
             Self::Unavailable => f.write_str("send store unavailable"),
+            Self::Fenced => f.write_str("account lease lost"),
         }
     }
 }
@@ -377,6 +389,8 @@ const SCHEDULED_CANCELLABLE: [SendState; 3] = [
     SendState::ProviderDraft,
     SendState::RetryWait,
 ];
+/// States a scheduled send is paused from when its provider draft changed externally: it has submitted nothing.
+const PAUSABLE: [SendState; 2] = [SendState::Scheduled, SendState::RetryWait];
 /// States a cancel starts from (before `submitting`; a paused scheduled send included).
 const CANCELLABLE: [SendState; 4] = [
     SendState::ProviderDraft,
@@ -496,7 +510,9 @@ impl<'a, A: ProviderAdapter + Sync, S: SendStore + Sync> SendEngine<'a, A, S> {
     }
 
     /// Sync saw these provider keys vanish (another client edited or deleted the draft): every scheduled send
-    /// of one of them is paused (`provider_draft`, [`DRAFT_CHANGED`]) and returned so the user can be told.
+    /// of one of them that has submitted nothing — waiting for its time, or waiting to retry after a postponement or
+    /// a failure before anything was sent — is paused (`provider_draft`, [`DRAFT_CHANGED`]) and returned so the user
+    /// can be told.
     pub async fn pause_changed_drafts(
         &self,
         account: &AccountRef,
@@ -506,14 +522,17 @@ impl<'a, A: ProviderAdapter + Sync, S: SendStore + Sync> SendEngine<'a, A, S> {
         if vanished.is_empty() {
             return Ok(out);
         }
-        for op in self.store.in_state(account, SendState::Scheduled).await? {
-            let Some(s) = self.store.send(account, op).await? else {
-                continue;
-            };
-            if vanished.contains(&s.draft_key)
-                && let Some(r) = self.pause(account, op).await?
-            {
-                out.push(r);
+        for state in PAUSABLE {
+            for op in self.store.in_state(account, state).await? {
+                let Some(s) = self.store.send(account, op).await? else {
+                    continue;
+                };
+                if s.scheduled_for.is_some()
+                    && vanished.contains(&s.draft_key)
+                    && let Some(r) = self.pause(account, op).await?
+                {
+                    out.push(r);
+                }
             }
         }
         Ok(out)
@@ -526,7 +545,7 @@ impl<'a, A: ProviderAdapter + Sync, S: SendStore + Sync> SendEngine<'a, A, S> {
     ) -> Result<Option<SendRecord>, SendError> {
         let change = SendChange {
             result_code: Some(DRAFT_CHANGED),
-            ..SendChange::new(&[SendState::Scheduled], SendState::ProviderDraft)
+            ..SendChange::new(&PAUSABLE, SendState::ProviderDraft)
         };
         Ok(self.store.transition(account, operation, &change).await?)
     }
@@ -595,44 +614,34 @@ impl<'a, A: ProviderAdapter + Sync, S: SendStore + Sync> SendEngine<'a, A, S> {
         Ok(out)
     }
 
-    /// Claims the send if it is due and submits it once. A send that is not due, already claimed or finished is
-    /// returned unchanged (nothing is submitted).
+    /// Claims the send if it is due and submits it once. A scheduled send — at its time or on a retry — first
+    /// checks its provider draft ([`Self::check_scheduled_draft`]). A send that is not due, already claimed or
+    /// finished is returned unchanged (nothing is submitted).
     pub async fn submit_one(
         &self,
         account: &AccountRef,
         operation: OperationId,
         now: Timestamp,
     ) -> Result<SendRecord, SendError> {
-        let claim = |from: &[SendState]| SendChange {
+        let current = self
+            .store
+            .send(account, operation)
+            .await?
+            .ok_or(SendError::NotFound)?;
+        if !CLAIMABLE.contains(&current.state) || current.due_at > now {
+            return Ok(current);
+        }
+        if current.scheduled_for.is_some()
+            && let Some(paused) = self.check_scheduled_draft(account, &current).await?
+        {
+            return Ok(paused);
+        }
+        let claim = SendChange {
             due_by: Some(now),
             count_attempt: true,
-            ..SendChange::new(from, SendState::Submitting)
+            ..SendChange::new(&[current.state], SendState::Submitting)
         };
-        let mut claimed = self
-            .store
-            .transition(
-                account,
-                operation,
-                &claim(&[SendState::PendingUndo, SendState::RetryWait]),
-            )
-            .await?;
-        if claimed.is_none() {
-            let current = self
-                .store
-                .send(account, operation)
-                .await?
-                .ok_or(SendError::NotFound)?;
-            if current.state != SendState::Scheduled || current.due_at > now {
-                return Ok(current);
-            }
-            if let Some(paused) = self.check_scheduled_draft(account, &current).await? {
-                return Ok(paused);
-            }
-            claimed = self
-                .store
-                .transition(account, operation, &claim(&[SendState::Scheduled]))
-                .await?;
-        }
+        let claimed = self.store.transition(account, operation, &claim).await?;
         let Some(claimed) = claimed else {
             return self
                 .store
@@ -657,8 +666,58 @@ impl<'a, A: ProviderAdapter + Sync, S: SendStore + Sync> SendEngine<'a, A, S> {
         }
     }
 
-    /// A due `scheduled` send: fetch its provider copy transiently (headers only, never stored). Gone → the draft
-    /// was changed externally → paused. Any other fetch failure lets the submission run its normal course.
+    /// Postpones the due send `operation` without submitting it: its pre-submission check (the worker's Sent check)
+    /// failed with `error`, a failure that may heal ([`retryable_before_submission`]). The send takes the transient
+    /// retry path of a failed submission — one attempt counted, then `retry_wait` with the same backoff, or
+    /// `permanent` once the attempts are used up — in **one** atomic change that passes through `submitting` without
+    /// storing it ([`SendChange::via`]): a crash or a lost lease can never leave a send that reached nothing in
+    /// `submitting`, which [`Self::recover`] would take for possibly delivered. Nothing reaches the provider. A send
+    /// that is not due, already claimed or finished is returned unchanged.
+    pub async fn postpone(
+        &self,
+        account: &AccountRef,
+        operation: OperationId,
+        now: Timestamp,
+        error: ProviderError,
+    ) -> Result<SendRecord, SendError> {
+        let current = self
+            .store
+            .send(account, operation)
+            .await?
+            .ok_or(SendError::NotFound)?;
+        if !CLAIMABLE.contains(&current.state) || current.due_at > now {
+            return Ok(current);
+        }
+        // The decision a failed submission of this attempt would get (its claim counts the attempt).
+        let claimed = SendRecord {
+            attempts: current.attempts.saturating_add(1),
+            ..current.clone()
+        };
+        let mut change = SendChange {
+            from: vec![current.state],
+            via: Some(SendState::Submitting),
+            due_by: Some(now),
+            count_attempt: true,
+            ..self.failure(&claimed, error, now)
+        };
+        if change.to == SendState::UnknownOutcome {
+            // Nothing was submitted, so nothing can have been delivered.
+            change.to = SendState::Permanent;
+        }
+        match self.store.transition(account, operation, &change).await? {
+            Some(r) => Ok(r),
+            // Claimed, cancelled or postponed meanwhile: that decision stands.
+            None => self
+                .store
+                .send(account, operation)
+                .await?
+                .ok_or(SendError::NotFound),
+        }
+    }
+
+    /// A due scheduled send (`scheduled`, or `retry_wait` after a postponement or a failure before anything was
+    /// sent): fetch its provider copy transiently (headers only, never stored). Gone → the draft was changed
+    /// externally → paused. Any other fetch failure lets the submission run its normal course.
     async fn check_scheduled_draft(
         &self,
         account: &AccountRef,
@@ -698,12 +757,7 @@ impl<'a, A: ProviderAdapter + Sync, S: SendStore + Sync> SendEngine<'a, A, S> {
                 change.to = SendState::UnknownOutcome;
                 return change;
             }
-            // Refused at login, before anything was submitted: wait for re-authentication.
-            ProviderErrorKind::Unauthorized => true,
-            _ => matches!(
-                e.recovery(),
-                RecoveryPolicy::Backoff | RecoveryPolicy::RetryAfter
-            ),
+            _ => retryable_before_submission(&e),
         };
         if before_data && claimed.attempts < self.config.max_attempts {
             let shift = claimed.attempts.saturating_sub(1).min(20);
@@ -737,13 +791,16 @@ impl<'a, A: ProviderAdapter + Sync, S: SendStore + Sync> SendEngine<'a, A, S> {
         Ok(n)
     }
 
-    /// The accepted send was found in Sent.
+    /// The accepted (or `unknown_outcome`: delivered after all) send was found in Sent.
     pub async fn reconcile_sent(
         &self,
         account: &AccountRef,
         operation: OperationId,
     ) -> Result<SendRecord, SendError> {
-        let change = SendChange::new(&[SendState::Accepted], SendState::SentReconciled);
+        let change = SendChange::new(
+            &[SendState::Accepted, SendState::UnknownOutcome],
+            SendState::SentReconciled,
+        );
         if let Some(r) = self.store.transition(account, operation, &change).await? {
             return Ok(r);
         }
@@ -760,9 +817,25 @@ impl<'a, A: ProviderAdapter + Sync, S: SendStore + Sync> SendEngine<'a, A, S> {
     }
 }
 
-/// Checks a change against the domain transition table (stores refuse an illegal one as "no match").
+/// Whether a provider failure before anything was submitted may heal, so the send waits and retries
+/// (`retry_wait`, bounded attempts): a refusal at login (wait for re-authentication), a transient failure or a
+/// rate limit. Used for a submission that failed before `DATA` and for a failed pre-submission check.
+pub fn retryable_before_submission(e: &ProviderError) -> bool {
+    e.kind() == ProviderErrorKind::Unauthorized
+        || matches!(
+            e.recovery(),
+            RecoveryPolicy::Backoff | RecoveryPolicy::RetryAfter
+        )
+}
+
+/// Checks a change against the domain transition table (stores refuse an illegal one as "no match"); a change
+/// [`via`](SendChange::via) a state is legal when both of its steps are.
 pub fn legal(from: SendState, change: &SendChange) -> bool {
-    change.from.contains(&from) && from.can_transition(change.to)
+    change.from.contains(&from)
+        && match change.via {
+            Some(via) => from.can_transition(via) && via.can_transition(change.to),
+            None => from.can_transition(change.to),
+        }
 }
 
 #[derive(Default)]

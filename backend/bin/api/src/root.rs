@@ -1,0 +1,671 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! The API composition root (P5.16; blueprint §5.6, docs/architecture/overview.md).
+//!
+//! Wires the layers of one stateless API process and holds no request handler of its own: the `server-api`
+//! router ([`server_api::http::router`]) over the shared service layer ([`service::Service`]), on a PostgreSQL
+//! pool, a change-feed cursor keyring and request quotas read from the environment and secret files
+//! ([`RootConfig::from_env`]); the `LISTEN` task that feeds `WS /v1/live` ([`service::Service::run_live_listener`],
+//! restarted with backoff); and a graceful shutdown on `SIGTERM`/`SIGINT` (stop accepting, drain in-flight requests
+//! for at most [`SHUTDOWN_GRACE`], stop the listener task, close the pool).
+//!
+//! Configuration (docs/self-hosting/deployment.md#api-process-configuration):
+//!
+//! | Variable | Meaning |
+//! |---|---|
+//! | `DATABASE_URL` or `DATABASE_URL_FILE` | `postgres://…` of a login role that is a member of `towhom_app` (the pool acts as it with `SET ROLE`); the file form is a secret file. Unset → no composition root |
+//! | `TOWHOM_CURSOR_KEYS_FILE` | secret file of cursor signing keys, one `<id>:<64 hex>` per line; the first signs, the others still verify (rotation); `#` comments and blank lines ignored |
+//! | `TOWHOM_DB_MAX_CONNECTIONS` | request pool size (default [`DEFAULT_MAX_CONNECTIONS`]); the live listener has one more, dedicated connection |
+//! | `TOWHOM_QUOTA_ORGANIZATION`, `_USER`, `_AGENT`, `_MAILBOX` | `<requests>/<seconds>` per subject; unset = unlimited (plan limits are an open item) |
+//! | `TOWHOM_BILLING` | `self_hosted` (default: the local entitlement provider, everything unlocked, no billing) or `official_cloud` (plan matrix, P15.07) |
+//! | `TOWHOM_ENTITLEMENT_MATRIX_FILE` | `official_cloud` only: the plan matrix JSON (default: the §2.1 proposal); refused on a self-hosted instance |
+//! | `TOWHOM_INSTANCE_NAME` | name shown by `GET /v1/capabilities` (default `ToWhom`) |
+//! | `TOWHOM_VAPID_PRIVATE_KEY_FILE`, `TOWHOM_VAPID_SUBJECT` | the instance's own Web Push identity (P16.05, `service::webpush`): a PKCS#8 PEM P-256 secret file and the operator's `mailto:`/`https:` contact; both or neither. Set → `GET /v1/capabilities` reports `push.web_push: true` with `push.vapid_public_key`; unset → no Web Push |
+//! | `TOWHOM_WEB_ROOT` | directory of the built web client (`apps/client/dist`, holds `index.html`); set → served at `/` for every path no route answers (P16.01, `server_api::web`); unset → API only |
+//! | `TOWHOM_OIDC_ISSUER` | the identity provider product sign-in uses (P6.11); unset → sign-in answers `503` and every other `TOWHOM_OIDC_*` / `TOWHOM_SIGNIN_*` variable must be unset too |
+//! | `TOWHOM_OIDC_CLIENT_ID`, `TOWHOM_OIDC_CLIENT_SECRET_FILE` | the backend's client at the provider; the secret file is optional (without it a public client relying on PKCE) |
+//! | `TOWHOM_OIDC_AUTHORIZATION_ENDPOINT`, `TOWHOM_OIDC_TOKEN_ENDPOINT`, `TOWHOM_OIDC_JWKS_URI` | the provider's discovery values (HTTPS) |
+//! | `TOWHOM_OIDC_REDIRECT_URI` | the backend's exact registered callback, `https://<api>/v1/auth/callback` |
+//! | `TOWHOM_OIDC_ISS_PARAMETER_SUPPORTED` | `true` when the provider sends RFC 9207 `iss` (default `false`) |
+//! | `TOWHOM_SIGNIN_REDIRECT_URIS` | the exact redirect URIs of ToWhom's own clients, separated by spaces or commas (web `https://<app>/auth/callback`, shells `towhom://auth/callback`, desktop loopback `http://127.0.0.1/<path>`) |
+//! | `TOWHOM_SIGNIN_DATA_REGION` | data region of a first sign-in's personal organization (required with sign-in) |
+//! | `TOWHOM_SIGNIN_LOCALE`, `TOWHOM_SIGNIN_ORGANIZATION_NAME` | a first sign-in's locale (default `en`) and personal organization name (default `Personal`) |
+//! | `TOWHOM_MCP_PUBLIC_ORIGIN` | `https://<api>` origin of this API; set → the remote MCP server (`/mcp`, `/mcp/read-only`, RFC 9728 metadata) is served (P14.04); unset → no MCP endpoint |
+//! | `TOWHOM_MCP_AUTHORIZATION_SERVERS`, `TOWHOM_MCP_ALLOWED_ORIGINS` | with `TOWHOM_MCP_PUBLIC_ORIGIN`: authorization server URLs named in the metadata, and browser origins allowed to call the MCP endpoint (spaces or commas); default none |
+//! | `TOWHOM_VAULT_DATABASE_URL_FILE` and the other mailbox variables | the mailbox services of `--real-providers` ([`crate::mail`]); refused with `--fake-provider` |
+//!
+//! TLS to PostgreSQL follows the URL's `sslmode` (rustls, Mozilla roots; `sslrootcert` names a private CA).
+//! An empty variable counts as unset. Nothing secret is ever printed: errors name the variable, never its value, the URL or a database message
+//! (I-10, I-15).
+
+use std::future::Future;
+use std::time::{Duration, Instant};
+
+use events::cursor::{CursorKey, CursorKeyring};
+use std::sync::Arc;
+
+use auth::oidc::OidcProvider;
+use auth::session::{NewAccountDefaults, RedirectUris, SessionPolicy};
+use server_api::http::{InstanceConfig, router};
+use service::entitlements::{Deployment, DeploymentError, EntitlementMatrix};
+use service::signin::{ClientSecret, HttpsIdentityProvider, SignInConfig};
+use service::{Limit, QuotaConfig, Service, ServiceConfig};
+use sqlx::postgres::PgPoolOptions;
+use sqlx::{AssertSqlSafe, Executor};
+
+use crate::ProviderMode;
+use crate::mail::{MailSettings, parse_mail, with_mail};
+
+/// Pool size when `TOWHOM_DB_MAX_CONNECTIONS` is not set.
+pub const DEFAULT_MAX_CONNECTIONS: u32 = 16;
+/// Longest wait for in-flight requests after a shutdown signal.
+pub const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
+/// Longest wait for the first database connection at start.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// First and longest pause before the live listener is restarted.
+const LISTENER_BACKOFF: (Duration, Duration) = (Duration::from_secs(1), Duration::from_secs(30));
+/// A listener run this long resets the backoff.
+const LISTENER_HEALTHY: Duration = Duration::from_secs(60);
+
+/// The composition root's configuration (environment + secret files). `Debug` never shows a secret.
+pub struct RootConfig {
+    database_url: String,
+    /// Pool size.
+    pub max_connections: u32,
+    keys: Vec<(u8, [u8; 32])>,
+    /// Request quotas.
+    pub quota: QuotaConfig,
+    /// `GET /v1/capabilities` instance name.
+    pub instance_name: String,
+    /// The entitlement provider (P15.07): local all-unlocked on a self-hosted instance.
+    pub entitlements: EntitlementMatrix,
+    /// Product sign-in (P6.11); `None` = not configured (the sign-in endpoints answer `503`).
+    pub sign_in: Option<SignInSettings>,
+    /// The mailbox services (accounts, streams, search, drafts, remote content, mailbox OAuth) of
+    /// `--real-providers`; `None` with `--fake-provider`.
+    pub mail: Option<MailSettings>,
+    /// The remote MCP server (P14.04); `None` = not served.
+    pub mcp: Option<agent_api::mcp::McpConfig>,
+    /// The built web client served at `/` (P16.01); `None` = API only.
+    pub web_root: Option<std::path::PathBuf>,
+    /// Web origins granted cross-origin REST access (P16.03, `TOWHOM_CORS_ORIGINS`); empty = none.
+    pub cors_origins: Vec<String>,
+    /// The instance's own VAPID identity (P16.05); `None` = no Web Push.
+    pub web_push: Option<service::webpush::WebPushSettings>,
+}
+
+/// Product sign-in as configured: the login and its identity-provider transport. `Debug` never shows the client
+/// secret.
+#[derive(Clone, Debug)]
+pub struct SignInSettings {
+    /// Provider, client redirect URIs, lifetimes and first-sign-in defaults.
+    pub config: SignInConfig,
+    /// The provider's token endpoint and JWKS over verified HTTPS.
+    pub transport: HttpsIdentityProvider,
+}
+
+/// Every sign-in variable; with `TOWHOM_OIDC_ISSUER` unset all of them must be unset.
+const SIGN_IN_VARS: &[&str] = &[
+    "TOWHOM_OIDC_ISSUER",
+    "TOWHOM_OIDC_CLIENT_ID",
+    "TOWHOM_OIDC_CLIENT_SECRET_FILE",
+    "TOWHOM_OIDC_AUTHORIZATION_ENDPOINT",
+    "TOWHOM_OIDC_TOKEN_ENDPOINT",
+    "TOWHOM_OIDC_JWKS_URI",
+    "TOWHOM_OIDC_REDIRECT_URI",
+    "TOWHOM_OIDC_ISS_PARAMETER_SUPPORTED",
+    "TOWHOM_SIGNIN_REDIRECT_URIS",
+    "TOWHOM_SIGNIN_DATA_REGION",
+    "TOWHOM_SIGNIN_LOCALE",
+    "TOWHOM_SIGNIN_ORGANIZATION_NAME",
+];
+
+/// Reads the product sign-in configuration through `var` (empty values already filtered out).
+pub fn parse_sign_in(
+    var: impl Fn(&str) -> Option<String>,
+) -> Result<Option<SignInSettings>, String> {
+    let Some(issuer) = var("TOWHOM_OIDC_ISSUER") else {
+        if let Some(set) = SIGN_IN_VARS.iter().find(|v| var(v).is_some()) {
+            return Err(format!(
+                "{set} is set but TOWHOM_OIDC_ISSUER is not: set the whole sign-in configuration or none of it"
+            ));
+        }
+        return Ok(None);
+    };
+    let required = |name: &str| {
+        var(name)
+            .map(|v| v.trim().to_owned())
+            .ok_or_else(|| format!("{name} is required when TOWHOM_OIDC_ISSUER is set"))
+    };
+    let client_id = required("TOWHOM_OIDC_CLIENT_ID")?;
+    let authorization_endpoint = required("TOWHOM_OIDC_AUTHORIZATION_ENDPOINT")?;
+    let token_endpoint = required("TOWHOM_OIDC_TOKEN_ENDPOINT")?;
+    let jwks_uri = required("TOWHOM_OIDC_JWKS_URI")?;
+    let callback = required("TOWHOM_OIDC_REDIRECT_URI")?;
+    let iss_supported = match var("TOWHOM_OIDC_ISS_PARAMETER_SUPPORTED")
+        .map(|v| v.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        None | Some("false") => false,
+        Some("true") => true,
+        Some(_) => {
+            return Err("TOWHOM_OIDC_ISS_PARAMETER_SUPPORTED must be true or false".to_owned());
+        }
+    };
+    let client_secret = match var("TOWHOM_OIDC_CLIENT_SECRET_FILE") {
+        None => None,
+        Some(path) => {
+            let secret = ClientSecret::new(read_secret(&path, "TOWHOM_OIDC_CLIENT_SECRET_FILE")?);
+            let trimmed = ClientSecret::new(secret.trim().to_owned());
+            if trimmed.is_empty() {
+                return Err("TOWHOM_OIDC_CLIENT_SECRET_FILE: the file is empty".to_owned());
+            }
+            Some(trimmed)
+        }
+    };
+    let provider = OidcProvider::new(
+        issuer.trim(),
+        &client_id,
+        &authorization_endpoint,
+        &callback,
+        iss_supported,
+    )
+    .map_err(|e| format!("TOWHOM_OIDC_*: {e}"))?;
+    let transport =
+        HttpsIdentityProvider::new(&token_endpoint, &jwks_uri, &client_id, client_secret)
+            .map_err(|e| format!("TOWHOM_OIDC_TOKEN_ENDPOINT / TOWHOM_OIDC_JWKS_URI: {e}"))?;
+    let redirect_uris: Vec<String> = required("TOWHOM_SIGNIN_REDIRECT_URIS")?
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .filter(|u| !u.is_empty())
+        .map(str::to_owned)
+        .collect();
+    if redirect_uris.is_empty() {
+        return Err("TOWHOM_SIGNIN_REDIRECT_URIS holds no redirect URI".to_owned());
+    }
+    if redirect_uris
+        .iter()
+        .any(|u| u.len() > 2048 || u.contains('#') || !u.contains(':'))
+    {
+        return Err(
+            "TOWHOM_SIGNIN_REDIRECT_URIS: every entry must be an absolute URI without a fragment"
+                .to_owned(),
+        );
+    }
+    let data_region = required("TOWHOM_SIGNIN_DATA_REGION")?;
+    if data_region.len() > 64 {
+        return Err("TOWHOM_SIGNIN_DATA_REGION must be 1-64 characters".to_owned());
+    }
+    let locale = var("TOWHOM_SIGNIN_LOCALE")
+        .map(|v| v.trim().to_owned())
+        .unwrap_or_else(|| "en".to_owned());
+    let organization_name = var("TOWHOM_SIGNIN_ORGANIZATION_NAME")
+        .map(|v| v.trim().to_owned())
+        .unwrap_or_else(|| "Personal".to_owned());
+    Ok(Some(SignInSettings {
+        config: SignInConfig {
+            provider,
+            client_redirect_uris: RedirectUris(redirect_uris),
+            policy: SessionPolicy::default(),
+            defaults: NewAccountDefaults {
+                locale,
+                organization_name,
+                data_region,
+            },
+        },
+        transport,
+    }))
+}
+
+/// `TOWHOM_WEB_ROOT` (P16.01): unset → `None`; set → an existing directory holding `index.html`, else a configuration
+/// error naming the variable.
+pub fn parse_web_root(
+    var: impl Fn(&str) -> Option<String>,
+) -> Result<Option<std::path::PathBuf>, String> {
+    let Some(dir) = var("TOWHOM_WEB_ROOT").map(|d| d.trim().to_owned()) else {
+        return Ok(None);
+    };
+    let dir = std::path::PathBuf::from(dir);
+    if !dir.join("index.html").is_file() {
+        return Err(
+            "TOWHOM_WEB_ROOT must be a directory holding the built web client (index.html)"
+                .to_owned(),
+        );
+    }
+    Ok(Some(dir))
+}
+
+impl std::fmt::Debug for RootConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RootConfig")
+            .field("database_url", &"<redacted>")
+            .field("max_connections", &self.max_connections)
+            .field("cursor_key_ids", &self.key_ids())
+            .field("quota", &self.quota)
+            .field("instance_name", &self.instance_name)
+            .field("entitlements_local", &self.entitlements.is_local())
+            .field("sign_in", &self.sign_in)
+            .field("mail", &self.mail)
+            .field("web_root", &self.web_root)
+            .field("cors_origins", &self.cors_origins)
+            .field(
+                "web_push",
+                &self.web_push.as_ref().map(|w| w.key.public_key()),
+            )
+            .finish()
+    }
+}
+
+impl RootConfig {
+    /// Reads the configuration through `var` (the process environment in production). `Ok(None)` when no database
+    /// is configured (`DATABASE_URL` and `DATABASE_URL_FILE` both unset): the process then has no composition root.
+    /// An empty value counts as unset.
+    pub fn from_env(var: impl Fn(&str) -> Option<String>) -> Result<Option<RootConfig>, String> {
+        let var = |name: &str| var(name).filter(|v| !v.trim().is_empty());
+        let database_url = match (var("DATABASE_URL"), var("DATABASE_URL_FILE")) {
+            (None, None) => return Ok(None),
+            (Some(_), Some(_)) => {
+                return Err("set DATABASE_URL or DATABASE_URL_FILE, not both".to_owned());
+            }
+            (Some(url), None) => url,
+            (None, Some(path)) => read_secret(&path, "DATABASE_URL_FILE")?,
+        };
+        let database_url = database_url.trim().to_owned();
+        if !(database_url.starts_with("postgres://") || database_url.starts_with("postgresql://")) {
+            return Err("DATABASE_URL must be a postgres:// URL".to_owned());
+        }
+        let keys_path = var("TOWHOM_CURSOR_KEYS_FILE")
+            .ok_or("TOWHOM_CURSOR_KEYS_FILE is required: the change-feed cursor signing keys")?;
+        let keys = parse_cursor_keys(&read_secret(&keys_path, "TOWHOM_CURSOR_KEYS_FILE")?)?;
+        let max_connections = match var("TOWHOM_DB_MAX_CONNECTIONS") {
+            None => DEFAULT_MAX_CONNECTIONS,
+            Some(v) => v
+                .trim()
+                .parse::<u32>()
+                .ok()
+                .filter(|n| (1..=1000).contains(n))
+                .ok_or("TOWHOM_DB_MAX_CONNECTIONS must be an integer from 1 to 1000")?,
+        };
+        let limit = |name: &str| var(name).map(|v| parse_limit(&v, name)).transpose();
+        let quota = QuotaConfig {
+            organization: limit("TOWHOM_QUOTA_ORGANIZATION")?,
+            user: limit("TOWHOM_QUOTA_USER")?,
+            agent: limit("TOWHOM_QUOTA_AGENT")?,
+            mailbox: limit("TOWHOM_QUOTA_MAILBOX")?,
+        };
+        let instance_name = var("TOWHOM_INSTANCE_NAME")
+            .map(|n| n.trim().to_owned())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| InstanceConfig::default().name);
+        let entitlements = parse_billing(var)?;
+        let sign_in = parse_sign_in(var)?;
+        let mail = parse_mail(var)?;
+        let mcp = parse_mcp(var)?;
+        let web_root = parse_web_root(var)?;
+        let cors_origins = parse_cors(var)?;
+        let web_push = parse_web_push(var)?;
+        Ok(Some(RootConfig {
+            database_url,
+            max_connections,
+            keys,
+            quota,
+            instance_name,
+            entitlements,
+            sign_in,
+            mail,
+            mcp,
+            web_root,
+            cors_origins,
+            web_push,
+        }))
+    }
+
+    /// Checks the configuration against the provider mode: `--real-providers` needs the mailbox services
+    /// (`TOWHOM_VAULT_DATABASE_URL_FILE` …), `--fake-provider` refuses them (it never reaches a mail provider).
+    pub fn check_provider(&self, provider: ProviderMode) -> Result<(), String> {
+        match (provider, &self.mail) {
+            (ProviderMode::Real, None) => Err(
+                "--real-providers needs the mailbox services: TOWHOM_VAULT_DATABASE_URL_FILE is required".to_owned(),
+            ),
+            (ProviderMode::Fake, Some(_)) => Err(
+                "TOWHOM_VAULT_DATABASE_URL_FILE is set but the process runs --fake-provider: use --real-providers"
+                    .to_owned(),
+            ),
+            _ => Ok(()),
+        }
+    }
+
+    /// The cursor key IDs, signing key first.
+    pub fn key_ids(&self) -> Vec<u8> {
+        self.keys.iter().map(|(id, _)| *id).collect()
+    }
+
+    fn keyring(&self) -> CursorKeyring {
+        let mut it = self.keys.iter();
+        let (id, secret) = it
+            .next()
+            .expect("parse_cursor_keys returns at least one key");
+        it.fold(
+            CursorKeyring::new(CursorKey::new(*id, *secret)),
+            |ring, (id, secret)| ring.with_previous(CursorKey::new(*id, *secret)),
+        )
+    }
+}
+
+/// The MCP server settings (`TOWHOM_MCP_*`): served only with `TOWHOM_MCP_PUBLIC_ORIGIN`, an `https://` origin
+/// without a path; the other two variables need it.
+pub fn parse_mcp(
+    var: impl Fn(&str) -> Option<String>,
+) -> Result<Option<agent_api::mcp::McpConfig>, String> {
+    let list = |name: &str| -> Vec<String> {
+        var(name)
+            .map(|v| {
+                v.split([' ', ','])
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let servers = list("TOWHOM_MCP_AUTHORIZATION_SERVERS");
+    let origins = list("TOWHOM_MCP_ALLOWED_ORIGINS");
+    let Some(origin) = var("TOWHOM_MCP_PUBLIC_ORIGIN") else {
+        if !servers.is_empty() || !origins.is_empty() {
+            return Err("TOWHOM_MCP_AUTHORIZATION_SERVERS and TOWHOM_MCP_ALLOWED_ORIGINS need TOWHOM_MCP_PUBLIC_ORIGIN".to_owned());
+        }
+        return Ok(None);
+    };
+    let origin = origin.trim().trim_end_matches('/').to_owned();
+    let host = origin.strip_prefix("https://").unwrap_or("");
+    if host.is_empty() || host.contains(['/', '?', '#', ' ']) {
+        return Err(
+            "TOWHOM_MCP_PUBLIC_ORIGIN must be an https:// origin without a path".to_owned(),
+        );
+    }
+    if servers.iter().any(|s| !s.starts_with("https://")) {
+        return Err("TOWHOM_MCP_AUTHORIZATION_SERVERS must be https:// URLs".to_owned());
+    }
+    Ok(Some(agent_api::mcp::McpConfig {
+        public_origin: origin,
+        authorization_servers: servers,
+        allowed_origins: origins,
+    }))
+}
+
+/// The CORS allowlist (P16.03, ADR-0013): `TOWHOM_CORS_ORIGINS` unset or blank → the official web origin(s)
+/// (default on); `none` → off; otherwise comma-separated exact origins. An error names the variable, never the value.
+pub fn parse_cors(var: impl Fn(&str) -> Option<String>) -> Result<Vec<String>, String> {
+    match var("TOWHOM_CORS_ORIGINS").filter(|v| !v.trim().is_empty()) {
+        None => Ok(server_api::http::OFFICIAL_WEB_ORIGINS
+            .iter()
+            .map(|o| (*o).to_owned())
+            .collect()),
+        Some(v) => server_api::http::parse_cors_origins(&v),
+    }
+}
+
+/// The instance's Web Push identity from `TOWHOM_VAPID_PRIVATE_KEY_FILE` (PKCS#8 PEM secret file) and
+/// `TOWHOM_VAPID_SUBJECT` (P16.05): both unset → `None`; one of them, an unreadable file, a malformed key or contact
+/// → an error naming the variable, never the key. Blank values count as unset.
+pub fn parse_web_push(
+    var: impl Fn(&str) -> Option<String>,
+) -> Result<Option<service::webpush::WebPushSettings>, String> {
+    let var = |name: &str| var(name).filter(|v| !v.trim().is_empty());
+    let pem = var("TOWHOM_VAPID_PRIVATE_KEY_FILE")
+        .map(|path| {
+            read_secret(path.trim(), "TOWHOM_VAPID_PRIVATE_KEY_FILE").map(zeroize::Zeroizing::new)
+        })
+        .transpose()?;
+    let subject = var("TOWHOM_VAPID_SUBJECT");
+    service::webpush::WebPushSettings::from_values(
+        pem.as_deref().map(String::as_str),
+        subject.as_deref(),
+    )
+    .map_err(|e| {
+        let name = match e {
+            service::webpush::WebPushError::InvalidSubject => "TOWHOM_VAPID_SUBJECT",
+            service::webpush::WebPushError::Incomplete => {
+                "TOWHOM_VAPID_PRIVATE_KEY_FILE / TOWHOM_VAPID_SUBJECT"
+            }
+            _ => "TOWHOM_VAPID_PRIVATE_KEY_FILE",
+        };
+        format!("{name}: {e}")
+    })
+}
+
+/// The entitlement provider from `TOWHOM_BILLING` and `TOWHOM_ENTITLEMENT_MATRIX_FILE` (P15.07): unset → a
+/// self-hosted instance with the local all-unlocked provider; `official_cloud` → the matrix file or the §2.1
+/// proposal. A matrix file on a self-hosted instance is refused rather than enforced. Blank values count as unset.
+pub fn parse_billing(var: impl Fn(&str) -> Option<String>) -> Result<EntitlementMatrix, String> {
+    let var = |name: &str| var(name).filter(|v| !v.trim().is_empty());
+    let deployment = Deployment::parse(var("TOWHOM_BILLING").as_deref())
+        .map_err(|_| "TOWHOM_BILLING must be self_hosted or official_cloud".to_owned())?;
+    let matrix = var("TOWHOM_ENTITLEMENT_MATRIX_FILE")
+        .map(|path| {
+            let text = std::fs::read_to_string(path.trim()).map_err(|_| {
+                "TOWHOM_ENTITLEMENT_MATRIX_FILE: cannot read the file it names".to_owned()
+            })?;
+            EntitlementMatrix::from_json(&text)
+                .map_err(|e| format!("TOWHOM_ENTITLEMENT_MATRIX_FILE: {e}"))
+        })
+        .transpose()?;
+    deployment.entitlements(matrix).map_err(|e| match e {
+        DeploymentError::MatrixOnSelfHosted => {
+            "TOWHOM_ENTITLEMENT_MATRIX_FILE is set but TOWHOM_BILLING is self_hosted: a self-hosted instance has no plan limits".to_owned()
+        }
+        DeploymentError::UnknownDeployment => {
+            "TOWHOM_BILLING must be self_hosted or official_cloud".to_owned()
+        }
+    })
+}
+
+pub(crate) fn read_secret(path: &str, var: &str) -> Result<String, String> {
+    std::fs::read_to_string(path).map_err(|_| format!("{var}: cannot read the file it names"))
+}
+
+/// Parses a cursor key file: one `<id>:<64 hex>` per line (`id` 0–255), first = signing key, no duplicate IDs.
+pub fn parse_cursor_keys(text: &str) -> Result<Vec<(u8, [u8; 32])>, String> {
+    parse_keys(text, "TOWHOM_CURSOR_KEYS_FILE")
+}
+
+/// Parses a signing key file of `var` (cursor or stream grant keys): one `<id>:<64 hex>` per line (`id` 0–255),
+/// first = signing key, no duplicate IDs, no all-zero key.
+pub fn parse_keys(text: &str, var: &str) -> Result<Vec<(u8, [u8; 32])>, String> {
+    let mut keys: Vec<(u8, [u8; 32])> = Vec::new();
+    for (n, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let bad = || format!("{var} line {}: expected <id>:<64 hex>", n + 1);
+        let (id, hex) = line.split_once(':').ok_or_else(bad)?;
+        let id: u8 = id.trim().parse().map_err(|_| bad())?;
+        let hex = hex.trim().as_bytes();
+        if hex.len() != 64 || !hex.iter().all(u8::is_ascii_hexdigit) {
+            return Err(bad());
+        }
+        let mut secret = [0u8; 32];
+        for (i, pair) in hex.chunks(2).enumerate() {
+            let s = std::str::from_utf8(pair).map_err(|_| bad())?;
+            secret[i] = u8::from_str_radix(s, 16).map_err(|_| bad())?;
+        }
+        if secret.iter().all(|b| *b == 0) {
+            return Err(format!("{var} line {}: an all-zero key", n + 1));
+        }
+        if keys.iter().any(|(k, _)| *k == id) {
+            return Err(format!("{var}: key id {id} appears twice"));
+        }
+        keys.push((id, secret));
+    }
+    if keys.is_empty() {
+        return Err(format!("{var} holds no key"));
+    }
+    Ok(keys)
+}
+
+/// Parses a quota limit `<requests>/<seconds>` (`requests` ≥ 0, `seconds` ≥ 1).
+pub fn parse_limit(value: &str, var: &str) -> Result<Limit, String> {
+    let bad = || format!("{var} must be <requests>/<seconds>, e.g. 600/60");
+    let (requests, seconds) = value.trim().split_once('/').ok_or_else(bad)?;
+    let requests: u32 = requests.trim().parse().map_err(|_| bad())?;
+    let seconds: u64 = seconds.trim().parse().map_err(|_| bad())?;
+    if seconds == 0 || seconds > 86_400 {
+        return Err(bad());
+    }
+    Ok(Limit {
+        requests,
+        window_ms: seconds * 1000,
+    })
+}
+
+/// Why the composition root stopped.
+#[derive(Debug, PartialEq, Eq)]
+pub enum RootError {
+    /// No database connection at start (exit 1). The database error itself is not shown (it may echo the URL).
+    Database,
+    /// The listening socket failed (exit 1).
+    Serve,
+}
+
+impl std::fmt::Display for RootError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            RootError::Database => "cannot connect to the database (check DATABASE_URL)",
+            RootError::Serve => "the listening socket failed",
+        })
+    }
+}
+
+/// Runs the API process on `listener` until `shutdown` resolves, then shuts down gracefully.
+pub async fn run(
+    config: RootConfig,
+    provider: ProviderMode,
+    listener: tokio::net::TcpListener,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) -> Result<(), RootError> {
+    let options: sqlx::postgres::PgConnectOptions = config
+        .database_url
+        .parse()
+        .map_err(|_| RootError::Database)?;
+    // The login role is a NOINHERIT member of towhom_app: every connection acts as that role (no superuser, no
+    // BYPASSRLS), so row-level security and the explicit check are both live (I-09).
+    let pool_options = |max_connections: u32| {
+        PgPoolOptions::new()
+            .max_connections(max_connections)
+            .acquire_timeout(CONNECT_TIMEOUT)
+            .after_connect(|conn, _| {
+                Box::pin(async move {
+                    conn.execute(AssertSqlSafe(format!("SET ROLE {}", storage::APP_ROLE)))
+                        .await
+                        .map(|_| ())
+                })
+            })
+    };
+    let pool = pool_options(config.max_connections)
+        .connect_with(options.clone())
+        .await
+        .map_err(|_| RootError::Database)?;
+    // The `LISTEN` session holds its connection for its whole life: it gets its own one-connection pool, so request
+    // handlers never wait for it (with `TOWHOM_DB_MAX_CONNECTIONS=1` it would otherwise take the only connection).
+    let listen_pool = pool_options(1).connect_lazy_with(options);
+
+    let mut service = Service::new(
+        pool.clone(),
+        config.keyring(),
+        ServiceConfig {
+            quota: config.quota,
+        },
+    );
+    service = service.with_entitlements(config.entitlements.clone());
+    if let Some(sign_in) = config.sign_in.clone() {
+        service = service.with_sign_in(sign_in.config, Arc::new(sign_in.transport));
+    }
+    let (service, vault_pool) = match &config.mail {
+        Some(mail) if provider == ProviderMode::Real => {
+            let (service, vault) = with_mail(service, mail, pool.clone()).await?;
+            (service, Some(vault))
+        }
+        _ => (service, None),
+    };
+    let instance = InstanceConfig {
+        name: config.instance_name.clone(),
+        provider_mode: provider.name().to_owned(),
+        web_root: config.web_root.clone(),
+        cors_origins: config.cors_origins.clone(),
+        web_push: config.web_push.is_some(),
+        vapid_public_key: config.web_push.as_ref().map(|w| w.key.public_key()),
+        ..InstanceConfig::default()
+    };
+
+    let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+    let listener_task = tokio::spawn(live_listener(
+        service.clone(),
+        listen_pool.clone(),
+        stop_rx.clone(),
+    ));
+    let mut drain = stop_rx;
+    let mut server = tokio::spawn(server_api::http::serve_until(
+        listener,
+        match config.mcp.clone() {
+            Some(mcp) => {
+                router(service.clone(), instance).merge(agent_api::mcp::router(service, mcp))
+            }
+            None => router(service, instance),
+        },
+        async move {
+            let _ = drain.wait_for(|s| *s).await;
+        },
+    ));
+
+    let shutdown = std::pin::pin!(shutdown);
+    let result = tokio::select! {
+        // `axum::serve` only returns on its own when the socket fails.
+        r = &mut server => match r {
+            Ok(Ok(())) => Ok(()),
+            _ => Err(RootError::Serve),
+        },
+        () = shutdown => {
+            // Stop accepting, let in-flight requests finish, but never wait longer than SHUTDOWN_GRACE.
+            let _ = stop_tx.send(true);
+            match tokio::time::timeout(SHUTDOWN_GRACE, &mut server).await {
+                Ok(Ok(Ok(()))) => Ok(()),
+                Ok(_) => Err(RootError::Serve),
+                Err(_) => {
+                    server.abort();
+                    Ok(())
+                }
+            }
+        }
+    };
+    let _ = stop_tx.send(true);
+    let _ = tokio::time::timeout(SHUTDOWN_GRACE, listener_task).await;
+    let _ = tokio::time::timeout(SHUTDOWN_GRACE, listen_pool.close()).await;
+    let _ = tokio::time::timeout(SHUTDOWN_GRACE, pool.close()).await;
+    if let Some(vault) = vault_pool {
+        let _ = tokio::time::timeout(SHUTDOWN_GRACE, vault.close()).await;
+    }
+    result
+}
+
+/// Runs the change-feed `LISTEN` loop on `pool` (its own connection) until `stop`, restarting it with exponential
+/// backoff after a failure.
+async fn live_listener(
+    service: Service,
+    pool: sqlx::PgPool,
+    mut stop: tokio::sync::watch::Receiver<bool>,
+) {
+    let mut backoff = LISTENER_BACKOFF.0;
+    loop {
+        let started = Instant::now();
+        tokio::select! {
+            _ = stop.wait_for(|s| *s) => return,
+            _ = service.run_live_listener_on(&pool) => {}
+        }
+        if started.elapsed() >= LISTENER_HEALTHY {
+            backoff = LISTENER_BACKOFF.0;
+        }
+        tokio::select! {
+            _ = stop.wait_for(|s| *s) => return,
+            _ = tokio::time::sleep(backoff) => {}
+        }
+        backoff = (backoff * 2).min(LISTENER_BACKOFF.1);
+    }
+}

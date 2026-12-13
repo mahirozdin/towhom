@@ -632,7 +632,23 @@ async fn disconnect_cascade(f: &ApiFixture) {
             ('01900000-0000-7000-8000-0000000fc002', '{ORG_A}', '01900000-0000-7000-8000-00000003a001', {url_enc},
              'whsec-2', '{{\"account_ids\": [\"{ACCT_A}\", \"{ACCT_A2}\"]}}'),
             ('01900000-0000-7000-8000-0000000fc003', '{ORG_A}', '01900000-0000-7000-8000-00000003a001', {url_enc},
-             'whsec-3', '{{}}');"
+             'whsec-3', '{{}}');
+         INSERT INTO provider_drafts (id, organization_id, mailbox_account_id, created_by_membership_id, provider_key)
+         VALUES ('01900000-0000-7000-8000-0000000fd001', '{ORG_A}', '{ACCT_A}', '01900000-0000-7000-8000-00000003a001',
+                 'draft-key-1'),
+                ('01900000-0000-7000-8000-0000000fd002', '{ORG_A}', '{ACCT_A}', '01900000-0000-7000-8000-00000003a001',
+                 'draft-key-2');
+         INSERT INTO operation_dedupe (id, organization_id, mailbox_account_id, dedupe_key, payload_digest, action,
+                                       requested_by_membership_id, draft_id, provider_ref, send_state, due_at,
+                                       scheduled_for) VALUES
+            ('01900000-0000-7000-8000-0000000fe001', '{ORG_A}', '{ACCT_A}', 'send-sched-live',
+             decode(repeat('e1', 32), 'hex'), 'send', '01900000-0000-7000-8000-00000003a001',
+             '01900000-0000-7000-8000-0000000fd001', 'draft-key-1', 'scheduled', now() + interval '1 hour',
+             now() + interval '1 hour'),
+            ('01900000-0000-7000-8000-0000000fe002', '{ORG_A}', '{ACCT_A}', 'send-sched-cancelled',
+             decode(repeat('e2', 32), 'hex'), 'send', '01900000-0000-7000-8000-00000003a001',
+             '01900000-0000-7000-8000-0000000fd002', 'draft-key-2', 'cancelled', NULL,
+             now() + interval '2 hours');"
     ))
     .await;
     let vault_login = harness::login_pool(f.admin_pool(), storage::VAULT_ROLE)
@@ -668,7 +684,10 @@ async fn disconnect_cascade(f: &ApiFixture) {
         .expect("disconnect");
     assert_eq!(d.account, id(ACCT_A));
     assert!(d.credential_deleted);
-    assert_eq!(d.jobs_cancelled, 2, "one queued job and one scheduled send");
+    assert_eq!(
+        d.jobs_cancelled, 3,
+        "one queued job, one scheduled action and one scheduled send (the already cancelled send is not counted)"
+    );
     assert_eq!(d.agent_grants_changed, 2);
     assert_eq!(d.webhook_endpoints_changed, 2);
 

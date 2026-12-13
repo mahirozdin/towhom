@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Attachment bytes on the client (P11.08, UX-11; docs/architecture/sync.md#attachments). Bytes come only through the
-// backend stream (I-03: AttachmentSource; production TODO P8.15, until then unavailable) and are never cached by this
+// backend stream (I-03: AttachmentSource; production `createAttachmentSource` in src/sync/streams.ts, P8.15) and are never cached by this
 // module. Two things can happen to them, both only after a click:
 //   - **preview**, for the kinds store/attachments.ts `previewKind` allows (raster images, plain text): the bytes are
 //     checked again here — an image must carry a PNG/JPEG/GIF/WebP signature (a program renamed "photo.png" is
@@ -43,7 +43,7 @@ export class AttachmentUnavailableError extends Error {
   }
 }
 
-/** Source used until the backend serves attachment streams (TODO P8.15): preview and save report unavailable. */
+/** Source without a backend session: preview and save report unavailable. */
 export const unavailableAttachmentSource: AttachmentSource = () => Promise.reject(new AttachmentUnavailableError());
 
 /** Saves through the browser's download path as an opaque binary, so nothing renders or runs it. */

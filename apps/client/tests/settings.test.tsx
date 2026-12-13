@@ -1,0 +1,409 @@
+// @vitest-environment jsdom
+// SPDX-License-Identifier: AGPL-3.0-only
+// P12.05 acceptance — Settings (UX-12: server address, accounts, offline cache scope, notifications, AI/BYOK,
+// privacy, plan) over a real LocalStore. Expected behaviour comes from docs/product/ux.md, ADR-0013 (I-12),
+// contracts/openapi.yaml (`disconnectAccount`, `getAiConsent`/`setAiConsent`, `listModels`) and the P10.08 consent
+// rule for notification previews (default not granted):
+//   * the server section names the server in use; a custom one says nothing goes to the official cloud; another
+//     address is checked first, a refused one shows the sign-in error, the same server offers no switch, a different
+//     one offers "Switch and sign in" which hands the verified server over;
+//   * every mailbox is listed with its state; Disconnect is confirmed first (Keep it changes nothing); a confirmed
+//     disconnect calls the backend once with an Idempotency-Key and then removes the mailbox from this device;
+//     step-up, permission and other errors say so and keep the mailbox; not_found (already gone) counts as done;
+//   * offline scope per mailbox narrows only after confirmation (shared with the sync health panel);
+//   * notification previews are off by default, change only through the backend choice, and say so when the server
+//     does not offer them; a failed save keeps the old state;
+//   * AI consent can be granted and withdrawn; only available models are listed, each managed or BYOK;
+//   * every string exists in English and Turkish.
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { Settings, type SettingsProps } from '../src/features/settings/Settings';
+import type { DeveloperSource } from '../src/features/developer/developerSettings';
+import { createAccountDisconnector, disconnectOutcome, type NotificationPreviewSource } from '../src/features/settings/settings';
+import { ApiError, type AiConsent, type Model, type ModelList } from '../src/generated/api';
+import { I18nProvider } from '../src/i18n/I18nProvider';
+import { type Locale, catalogues } from '../src/i18n';
+import { HandshakeError, type ServerIdentity } from '../src/session/handshake';
+import { MemoryKeyStore } from '../src/store/keyStore';
+import { LocalStore } from '../src/store/localStore';
+import type { MailStoreCaller } from '../src/store/mailbox';
+import { account, folder, memDb, message, wrapDb } from './store-support';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const NOW = new Date('2026-12-13T12:00:00.000Z');
+const days = (d: number) => new Date(NOW.getTime() - d * 86_400_000).toISOString();
+
+const apiError = (status: number, code: ApiError['code']) =>
+  new ApiError({ status, code, message: 'x', retryable: false, requestId: undefined, retryAfterSeconds: undefined });
+
+function identity(over: Partial<ServerIdentity> = {}): ServerIdentity {
+  return {
+    address: { kind: 'custom', address: 'https://mail.example.org' },
+    endpoint: { httpBase: 'https://mail.example.org/v1', wsBase: 'wss://mail.example.org/v1' } as ServerIdentity['endpoint'],
+    instanceId: 'https://mail.example.org/v1', name: 'Örnek Posta', official: false, apiVersion: '1',
+    features: [], webPush: false, mobilePush: 'none' as ServerIdentity['mobilePush'], ...over,
+  };
+}
+
+/** jsdom swaps the typed-array constructors; re-wrap bind values for SQLite WASM (test plumbing, as in sync-health-ui). */
+async function jsdomDb() {
+  const real = await memDb();
+  const fix = (bind: unknown) => (Array.isArray(bind)
+    ? bind.map((v) => (ArrayBuffer.isView(v) ? new Uint8Array(v.buffer, v.byteOffset, v.byteLength) : v)) : bind);
+  return wrapDb(real, {
+    exec: ((sql: string, opts?: { bind?: unknown }) => (opts ? real.exec(sql, { ...opts, bind: fix(opts.bind) } as never) : real.exec(sql))) as never,
+  });
+}
+
+async function seededStore() {
+  const store = await LocalStore.open({ db: await jsdomDb(), profile: { instanceId: 'https://mail.example.org/v1', organizationId: 'org-1' }, keyStore: new MemoryKeyStore() });
+  await store.upsertAccount(account('acc-a'));
+  await store.upsertAccount({ ...account('acc-b'), provider_preset: 'outlook', connection_state: 'auth_required' });
+  await store.upsertFolders('acc-a', [folder('a-in', 'Gelen Kutusu', 'inbox')]);
+  await store.upsertFolders('acc-b', [folder('b-in', 'INBOX', 'inbox')]);
+  await store.setOfflineScopeDefault('full');
+  for (const [id, d] of [['a1', 2], ['a2', 40], ['a3', 120]] as const) {
+    await store.upsertMessages('acc-a', [message(id, days(d), ['a-in'])]);
+    await store.putBody(id, `gövde ${id}`, NOW.toISOString());
+  }
+  await store.upsertMessages('acc-b', [message('b1', days(3), ['b-in'])]);
+  return store;
+}
+
+const caller = (store: LocalStore): MailStoreCaller =>
+  ({ call: (m: string, ...a: unknown[]) => (store as unknown as Record<string, (...x: unknown[]) => Promise<unknown>>)[m]?.(...a) }) as MailStoreCaller;
+
+let host: HTMLElement | null = null;
+let root: ReturnType<typeof createRoot> | null = null;
+afterEach(() => {
+  act(() => root?.unmount());
+  host?.remove();
+  host = null;
+  root = null;
+});
+
+const settle = async () => {
+  for (let i = 0; i < 5; i++) await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+};
+
+type Extra = Partial<Omit<SettingsProps, 'store'>> & { locale?: Locale };
+
+async function render(store: LocalStore, extra: Extra = {}) {
+  const { locale = 'en', ...rest } = extra;
+  host = document.createElement('div');
+  document.body.append(host);
+  root = createRoot(host);
+  const props: SettingsProps = {
+    store: caller(store),
+    server: identity(),
+    checkServer: vi.fn(() => Promise.resolve(identity())),
+    onSwitchServer: vi.fn(),
+    labels: new Map([['acc-a', 'Gmail (iş)'], ['acc-b', 'Outlook']]),
+    now: () => NOW,
+    ...rest,
+  };
+  await act(async () => root?.render(<I18nProvider locale={locale}><Settings {...props} /></I18nProvider>));
+  await settle();
+  const el = host;
+  const q = (sel: string) => el.querySelector<HTMLElement>(sel);
+  return {
+    el, props,
+    text: (sel: string) => q(sel)?.textContent ?? '',
+    click: async (sel: string) => {
+      const b = q(sel);
+      if (!b) throw new Error(`no ${sel}`);
+      await act(async () => b.click());
+      await settle();
+    },
+  };
+}
+
+/** The element, or a test failure naming the missing one. */
+function must<T>(el: T | null): T {
+  if (el === null) throw new Error('element missing');
+  return el;
+}
+
+async function typeInto(input: HTMLInputElement, value: string) {
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+  await act(async () => {
+    setter?.call(input, value);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+}
+
+async function submit(form: HTMLFormElement) {
+  await act(async () => form.requestSubmit());
+  await settle();
+}
+
+describe('Settings sections (UX-12)', () => {
+  it('shows every section under its own heading, in English and Turkish', async () => {
+    const store = await seededStore();
+    const r = await render(store, { locale: 'tr' });
+    const ids = [...r.el.querySelectorAll('[data-section]')].map((s) => s.getAttribute('data-section'));
+    expect(ids).toEqual(['server', 'mailboxes', 'offline', 'notifications', 'ai', 'privacy']);
+    expect(r.text('h1')).toBe('Ayarlar');
+    expect(r.text('#settings-mailboxes-title')).toBe('Posta kutuları');
+    // Every section heading is linked from the section list.
+    expect([...r.el.querySelectorAll('nav a')].map((a) => a.getAttribute('href'))).toEqual(ids.map((i) => `#settings-${i}`));
+  });
+
+  it('has every settings string in both catalogues', () => {
+    const en = Object.keys(catalogues.en).filter((k) => k.startsWith('settings.'));
+    const tr = Object.keys(catalogues.tr).filter((k) => k.startsWith('settings.'));
+    expect(en.length).toBeGreaterThan(40);
+    expect(tr.sort()).toEqual(en.sort());
+    for (const k of en) expect((catalogues.tr as Record<string, string>)[k]).not.toBe((catalogues.en as Record<string, string>)[k]);
+  });
+});
+
+describe('Server address (I-12)', () => {
+  it('names a custom server and says nothing goes to the official cloud', async () => {
+    const r = await render(await seededStore());
+    expect(r.text('[data-current-server]')).toContain('Örnek Posta');
+    expect(r.text('[data-current-server]')).toContain('https://mail.example.org');
+    expect(r.text('[data-section="server"]')).toContain('Nothing is sent to the official ToWhom cloud');
+  });
+
+  it('names the official cloud without the custom-server note', async () => {
+    const r = await render(await seededStore(), { server: identity({ official: true, address: { kind: 'official' } }) });
+    expect(r.el.querySelector('[data-current-server]')?.getAttribute('data-current-server')).toBe('official');
+    expect(r.text('[data-section="server"]')).not.toContain('Nothing is sent to the official ToWhom cloud');
+  });
+
+  it('checks another address first and hands over only a verified, different server', async () => {
+    const other = identity({ instanceId: 'https://other.example.net/v1', name: 'Diğer', address: { kind: 'custom', address: 'https://other.example.net' } });
+    const checkServer = vi.fn((input: string) => Promise.resolve(input.includes('other') ? other : identity()));
+    const onSwitchServer = vi.fn();
+    const r = await render(await seededStore(), { checkServer, onSwitchServer });
+    const input = must(r.el.querySelector<HTMLInputElement>('#settings-server-address'));
+    const form = must(r.el.querySelector<HTMLFormElement>('form.settings-server'));
+
+    await typeInto(input, 'https://mail.example.org');
+    await submit(form);
+    expect(r.text('[data-checked-server]')).toBe('This is the server you use now.');
+    expect(r.el.querySelector('[data-action="server-switch"]')).toBeNull();
+
+    await typeInto(input, 'https://other.example.net');
+    await submit(form);
+    expect(checkServer).toHaveBeenLastCalledWith('https://other.example.net');
+    expect(r.text('[data-checked-server]')).toContain('Diğer');
+    expect(onSwitchServer).not.toHaveBeenCalled();
+    await r.click('[data-action="server-switch"]');
+    expect(onSwitchServer).toHaveBeenCalledWith(other);
+  });
+
+  it('shows the sign-in error for a refused address and offers no switch', async () => {
+    const checkServer = vi.fn(() => Promise.reject(new HandshakeError('not_towhom', 'x')));
+    const r = await render(await seededStore(), { checkServer });
+    await typeInto(must(r.el.querySelector<HTMLInputElement>('#settings-server-address')), 'https://example.com');
+    await submit(must(r.el.querySelector<HTMLFormElement>('form.settings-server')));
+    expect(r.text('[data-section="server"] [role="alert"]')).toBe(catalogues.en['signin.error.not_towhom']);
+    expect(r.el.querySelector('[data-action="server-switch"]')).toBeNull();
+  });
+});
+
+describe('Mailboxes and disconnect', () => {
+  it('lists every mailbox with its state; no Disconnect without a backend source', async () => {
+    const r = await render(await seededStore());
+    const rows = [...r.el.querySelectorAll('.settings-mailboxes li')];
+    expect(rows.map((li) => li.getAttribute('data-account-id'))).toEqual(['acc-a', 'acc-b']);
+    expect(rows[0]?.textContent).toContain('Gmail (iş)');
+    expect(rows[0]?.textContent).toContain('Connected');
+    expect(rows[1]?.textContent).toContain('Sign-in needed');
+    expect(r.el.querySelector('[data-action="mailbox-disconnect"]')).toBeNull();
+  });
+
+  it('confirms first; Keep it changes nothing', async () => {
+    const store = await seededStore();
+    const disconnect = vi.fn(() => Promise.resolve({ account_id: 'acc-a', credential_deleted: true, jobs_cancelled: 0, agent_grants_changed: 0, webhook_endpoints_changed: 0 }));
+    const r = await render(store, { disconnect });
+    await r.click('[data-account-id="acc-a"] [data-action="mailbox-disconnect"]');
+    expect(r.text('[data-account-id="acc-a"] [role="alertdialog"]')).toContain('Your mail at the provider does not change');
+    await r.click('[data-action="mailbox-disconnect-cancel"]');
+    expect(disconnect).not.toHaveBeenCalled();
+    expect((await store.listAccounts()).map((a) => a.accountId)).toEqual(['acc-a', 'acc-b']);
+  });
+
+  it('a confirmed disconnect calls the backend, then removes the mailbox and its mail from this device', async () => {
+    const store = await seededStore();
+    const onChanged = vi.fn();
+    const disconnect = vi.fn(() => Promise.resolve({ account_id: 'acc-a', credential_deleted: true, jobs_cancelled: 1, agent_grants_changed: 0, webhook_endpoints_changed: 0 }));
+    const r = await render(store, { disconnect, onChanged });
+    await r.click('[data-account-id="acc-a"] [data-action="mailbox-disconnect"]');
+    await r.click('[data-action="mailbox-disconnect-confirm"]');
+    expect(disconnect).toHaveBeenCalledTimes(1);
+    expect(disconnect).toHaveBeenCalledWith('acc-a');
+    expect((await store.listAccounts()).map((a) => a.accountId)).toEqual(['acc-b']);
+    expect(await store.getMessage('a1')).toBeNull();
+    expect(await store.getMessage('b1')).not.toBeNull();
+    expect(r.text('[data-section="mailboxes"] [role="status"]')).toBe('Gmail (iş) is disconnected.');
+    expect(r.el.querySelector('.settings-mailboxes [data-account-id="acc-a"]')).toBeNull();
+    expect(onChanged).toHaveBeenCalled();
+  });
+
+  it.each([
+    ['step_up_required', 401, 'sign in again'],
+    ['scope_required', 403, 'do not have permission'],
+    ['internal', 500, 'Nothing changed'],
+  ] as const)('%s keeps the mailbox and says why', async (code, status, words) => {
+    const store = await seededStore();
+    const disconnect = vi.fn(() => Promise.reject(apiError(status, code)));
+    const r = await render(store, { disconnect });
+    await r.click('[data-account-id="acc-a"] [data-action="mailbox-disconnect"]');
+    await r.click('[data-action="mailbox-disconnect-confirm"]');
+    expect(r.text('[data-account-id="acc-a"] [role="alert"]')).toContain(words);
+    expect((await store.listAccounts()).map((a) => a.accountId)).toEqual(['acc-a', 'acc-b']);
+    expect(await store.getMessage('a1')).not.toBeNull();
+  });
+
+  it('maps answers: not_found (already disconnected) is done, a network failure is a failure', () => {
+    expect(disconnectOutcome(apiError(404, 'not_found'))).toBe('disconnected');
+    expect(disconnectOutcome(apiError(401, 'step_up_required'))).toBe('step_up');
+    expect(disconnectOutcome(apiError(403, 'scope_required'))).toBe('not_allowed');
+    expect(disconnectOutcome(new TypeError('fetch failed'))).toBe('failed');
+  });
+
+  it('the production disconnector sends one DELETE with a fresh Idempotency-Key and the organization', async () => {
+    const api = { disconnectAccount: vi.fn(() => Promise.resolve({ account_id: 'acc-a', credential_deleted: true, jobs_cancelled: 0, agent_grants_changed: 0, webhook_endpoints_changed: 0 })) };
+    let n = 0;
+    const d = createAccountDisconnector(api, { organizationId: 'org-9', newKey: () => `k-${++n}` });
+    await d('acc-a');
+    await d('acc-a');
+    expect(api.disconnectAccount.mock.calls).toEqual([
+      [{ accountId: 'acc-a', idempotencyKey: 'k-1', organizationId: 'org-9' }],
+      [{ accountId: 'acc-a', idempotencyKey: 'k-2', organizationId: 'org-9' }],
+    ]);
+  });
+});
+
+describe('Offline cache scope', () => {
+  it('narrowing asks first and removes only after confirmation', async () => {
+    const store = await seededStore();
+    const r = await render(store);
+    const select = must(r.el.querySelector<HTMLSelectElement>('[data-section="offline"] [data-account-id="acc-a"] select'));
+    expect(select.value).toBe('full');
+    await act(async () => {
+      select.value = '30';
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await settle();
+    expect(r.text('[data-section="offline"] [role="alertdialog"]')).toContain('2');
+    expect(await store.getBody('a2')).not.toBeNull();
+    await r.click('[data-section="offline"] [data-action="scope-confirm"]');
+    expect(await store.getBody('a2')).toBeNull();
+    expect(await store.getBody('a1')).not.toBeNull();
+  });
+});
+
+describe('Notification previews (opt-in)', () => {
+  const source = (initial: boolean, setFails = false) => {
+    let value = initial;
+    return {
+      get: vi.fn(() => Promise.resolve(value)),
+      set: vi.fn((v: boolean) => (setFails ? Promise.reject(new Error('down')) : Promise.resolve((value = v)))),
+    } satisfies NotificationPreviewSource;
+  };
+
+  it('says previews are not offered when the server has no consent endpoint', async () => {
+    const r = await render(await seededStore());
+    expect(r.el.querySelector('[data-notifications="unavailable"]')).not.toBeNull();
+    expect(r.el.querySelector('input[name="notification-previews"]')).toBeNull();
+  });
+
+  it('is off by default and turns on only through the backend choice', async () => {
+    const s = source(false);
+    const r = await render(await seededStore(), { notifications: s });
+    const box = must(r.el.querySelector<HTMLInputElement>('input[name="notification-previews"]'));
+    expect(box.checked).toBe(false);
+    await r.click('input[name="notification-previews"]');
+    expect(s.set).toHaveBeenCalledWith(true);
+    expect(must(r.el.querySelector<HTMLInputElement>('input[name="notification-previews"]')).checked).toBe(true);
+  });
+
+  it('a failed save keeps the previous choice and says so', async () => {
+    const s = source(false, true);
+    const r = await render(await seededStore(), { notifications: s });
+    await r.click('input[name="notification-previews"]');
+    expect(must(r.el.querySelector<HTMLInputElement>('input[name="notification-previews"]')).checked).toBe(false);
+    expect(r.text('[data-section="notifications"] [role="alert"]')).toContain('could not be loaded or saved');
+  });
+});
+
+describe('AI consent and models', () => {
+  const model = (id: string, source: Model['source'], available = true): Model => ({
+    model_id: id, provider: 'p', display_name: `Model ${id}`, source, available,
+    capabilities: { complete: true, structured_output: true, rank: false, stream: false, max_context_tokens: 1000 } as Model['capabilities'],
+  });
+  const aiSource = (granted: boolean) => {
+    let c: AiConsent = { granted, version: 'v1' };
+    const list: ModelList = { revision: 1, models: [model('m1', 'managed'), model('m2', 'byok'), model('m3', 'managed', false)] };
+    return {
+      consent: vi.fn(() => Promise.resolve(c)),
+      setConsent: vi.fn((g: boolean) => Promise.resolve((c = { granted: g, version: 'v1' }))),
+      listModels: vi.fn(() => Promise.resolve(list)),
+    };
+  };
+
+  it('says AI is not offered without a source', async () => {
+    const r = await render(await seededStore());
+    expect(r.el.querySelector('[data-ai="unavailable"]')).not.toBeNull();
+  });
+
+  it('grants and withdraws consent through the backend', async () => {
+    const ai = aiSource(false);
+    const r = await render(await seededStore(), { ai });
+    expect(r.el.querySelector('[data-ai-consent]')?.getAttribute('data-ai-consent')).toBe('not_granted');
+    await r.click('[data-action="ai-allow"]');
+    expect(ai.setConsent).toHaveBeenLastCalledWith(true);
+    expect(r.el.querySelector('[data-ai-consent]')?.getAttribute('data-ai-consent')).toBe('granted');
+    await r.click('[data-action="ai-withdraw"]');
+    expect(ai.setConsent).toHaveBeenLastCalledWith(false);
+    expect(r.el.querySelector('[data-ai-consent]')?.getAttribute('data-ai-consent')).toBe('not_granted');
+  });
+
+  it('lists only available models, each managed or BYOK', async () => {
+    const r = await render(await seededStore(), { ai: aiSource(true) });
+    const rows = [...r.el.querySelectorAll('.settings-models li')];
+    expect(rows.map((li) => [li.getAttribute('data-model-id'), li.getAttribute('data-source')])).toEqual([['m1', 'managed'], ['m2', 'byok']]);
+    expect(rows[1]?.textContent).toContain('Uses your own key');
+  });
+});
+
+// P14.06: agent access (UX-15) is reached from Settings only when its REST façade (a DeveloperSource) is passed.
+describe('Agent access (P14.06, ADR-0020 slice)', () => {
+  const developer = (): DeveloperSource => ({
+    listGrants: vi.fn(() => Promise.resolve([])),
+    issueGrant: vi.fn(() => Promise.reject(new Error('unused'))),
+    revokeGrant: vi.fn(() => Promise.reject(new Error('unused'))),
+    listWebhooks: vi.fn(() => Promise.resolve([])),
+    createWebhook: vi.fn(() => Promise.reject(new Error('unused'))),
+    rotateSecret: vi.fn(() => Promise.reject(new Error('unused'))),
+    deleteWebhook: vi.fn(() => Promise.reject(new Error('unused'))),
+    deliveries: vi.fn(() => Promise.resolve([])),
+    replay: vi.fn(() => Promise.reject(new Error('unused'))),
+  });
+
+  it('adds the agent access section after AI, linked from the section list, with the local mailboxes to grant', async () => {
+    const source = developer();
+    const r = await render(await seededStore(), { developer: source, locale: 'tr' });
+    const ids = [...r.el.querySelectorAll('[data-section]')].map((s) => s.getAttribute('data-section'));
+    expect(ids).toEqual(['server', 'mailboxes', 'offline', 'notifications', 'ai', 'developer', 'privacy']);
+    expect(r.text('#settings-developer-title')).toBe('Ajan erişimi');
+    expect([...r.el.querySelectorAll('nav a')].map((a) => a.getAttribute('href'))).toContain('#settings-developer');
+    expect(source.listGrants).toHaveBeenCalled();
+    expect(source.listWebhooks).toHaveBeenCalled();
+    const grantable = [...r.el.querySelectorAll<HTMLInputElement>('input[name="grant-account"]')].map((i) => i.value);
+    expect(grantable.sort()).toEqual(['acc-a', 'acc-b']);
+    expect(r.text('[data-mcp="full"]')).toBe('https://mail.example.org/mcp');
+  });
+
+  it('has no agent access section without a source', async () => {
+    const r = await render(await seededStore());
+    expect(r.el.querySelector('[data-section="developer"]')).toBeNull();
+    expect(r.el.querySelector('[data-developer]')).toBeNull();
+  });
+});

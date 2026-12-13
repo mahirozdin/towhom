@@ -30,8 +30,11 @@ export async function virtualDisplay(): Promise<{ display: string; stop(): void 
   return { display: `:${n}`, stop: () => void x.kill() };
 }
 
-/** Builds one harness page (e.g. `e2e/harness/offline.html`) into `outDir` against `backend` (an origin, `/api` added). */
-export async function buildHarness(outDir: string, page: string, backend: string): Promise<void> {
+/**
+ * Builds one harness page (e.g. `e2e/harness/offline.html`), or several pages into one build (P12.09: the shipped
+ * `index.html` beside a harness), into `outDir` against `backend` (an origin, `/api` added).
+ */
+export async function buildHarness(outDir: string, page: string | string[], backend: string): Promise<void> {
   const prev = { b: process.env['VITE_TOWHOM_BACKEND'], o: process.env['TOWHOM_BACKEND_ORIGIN'] };
   process.env['VITE_TOWHOM_BACKEND'] = `${backend}/api`;
   process.env['TOWHOM_BACKEND_ORIGIN'] = backend;
@@ -41,7 +44,7 @@ export async function buildHarness(outDir: string, page: string, backend: string
       configFile: join(CLIENT, 'vite.config.ts'),
       root: CLIENT,
       logLevel: 'warn',
-      build: { outDir, emptyOutDir: true, sourcemap: false, rollupOptions: { input: join(CLIENT, page) } },
+      build: { outDir, emptyOutDir: true, sourcemap: false, rollupOptions: { input: (Array.isArray(page) ? page : [page]).map((p) => join(CLIENT, p)) } },
     });
   } finally {
     if (prev.b === undefined) delete process.env['VITE_TOWHOM_BACKEND'];

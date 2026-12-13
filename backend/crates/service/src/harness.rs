@@ -319,6 +319,68 @@ impl ApiFixture {
         seq
     }
 
+    /// Every `sync.backfill` job of `account`, oldest first (P8.23 tests; read as the owner).
+    pub async fn backfill_jobs(&self, account: &str) -> Vec<BackfillJobRow> {
+        let rows: Vec<(String, String, i16, bool, bool, bool)> = sqlx::query_as(
+            "SELECT id::text, status, priority, lease_token IS NULL, next_run_at = 'infinity'::timestamptz,
+                    next_run_at <= now()
+               FROM jobs WHERE mailbox_account_id = $1::uuid AND type = 'sync.backfill'
+              ORDER BY created_at, id",
+        )
+        .bind(account)
+        .fetch_all(&self.admin)
+        .await
+        .expect("backfill jobs");
+        rows.into_iter()
+            .map(
+                |(id, status, priority, unleased, paused, due)| BackfillJobRow {
+                    id,
+                    status,
+                    priority,
+                    unleased,
+                    never_due: paused,
+                    due,
+                },
+            )
+            .collect()
+    }
+
+    /// Moves the stored state of backfill job `job` of `account` in `organization` the way a worker's steps would:
+    /// stage index `stage`, `stage_done` items handled there, `fetched` bodies in all (P8.23 tests).
+    pub async fn store_backfill_progress(
+        &self,
+        organization: &str,
+        account: &str,
+        job: &str,
+        stage: usize,
+        stage_done: u64,
+        fetched: u64,
+    ) {
+        let org: OrganizationId = organization.parse().expect("org");
+        let acct: MailboxAccountId = account.parse().expect("account");
+        let keys = FieldKeyring::derive(org, &[(1, FIELD_ROOT)], 1).expect("keyring");
+        let sealed: Vec<u8> =
+            sqlx::query_scalar("SELECT cursor_hint_enc FROM jobs WHERE id = $1::uuid")
+                .bind(job)
+                .fetch_one(&self.admin)
+                .await
+                .expect("job state");
+        let (plan, mut state) =
+            provider_sync::backfill_job::open(&keys, acct, &sealed).expect("open state");
+        state.stage = stage;
+        state.after = None;
+        state.stage_done = stage_done;
+        state.fetched = fetched;
+        let sealed =
+            provider_sync::backfill_job::seal(&keys, acct, &plan, &state).expect("seal state");
+        sqlx::query("UPDATE jobs SET cursor_hint_enc = $1 WHERE id = $2::uuid")
+            .bind(sealed)
+            .bind(job)
+            .execute(&self.admin)
+            .await
+            .expect("store state");
+    }
+
     /// Stores `subject` as the field-encrypted `messages.subject_enc` of `message` in `organization`, through the
     /// application pool and the tenant transaction, the way sync writes content-derived metadata (P5.14).
     pub async fn store_subject(&self, organization: &str, message: &str, subject: &str) {
@@ -341,6 +403,57 @@ impl ApiFixture {
             .rows_affected();
         assert_eq!(n, 1, "message {message} not found in {organization}");
         tx.commit().await.expect("commit");
+    }
+
+    /// Stores `email` as the field-encrypted `mailbox_accounts.email_enc` of `account` in `organization` (the
+    /// seeded value is an opaque placeholder), as connect writes it (P8.16: the draft `From`).
+    pub async fn store_email(&self, organization: &str, account: &str, email: &str) {
+        let org: OrganizationId = organization.parse().expect("org");
+        let row: Uuid = account.parse().expect("account");
+        let keys = FieldKeyring::derive(org, &[(1, FIELD_ROOT)], 1).expect("keyring");
+        let enc = keys
+            .encrypt(
+                &FieldContext::new("mailbox_accounts.email_enc", row),
+                email.as_bytes(),
+            )
+            .expect("encrypt");
+        self.exec(&format!(
+            "UPDATE mailbox_accounts SET email_enc = decode('{}', 'hex') WHERE id = '{account}'",
+            enc.iter().map(|b| format!("{b:02x}")).collect::<String>()
+        ))
+        .await;
+    }
+
+    /// Stores `address` as the From participant of `message` (field-encrypted with the fixture's key, with its keyed
+    /// lookup hash), like sync does (P10.04 sender filters).
+    pub async fn store_sender(
+        &self,
+        organization: &str,
+        account: &str,
+        message: &str,
+        address: &str,
+    ) {
+        let org: OrganizationId = organization.parse().expect("org");
+        let keys = FieldKeyring::derive(org, &[(1, FIELD_ROOT)], 1).expect("keyring");
+        let id = crate::new_id().expect("id");
+        let enc = keys
+            .encrypt(
+                &FieldContext::new("participants.address_enc", id),
+                address.as_bytes(),
+            )
+            .expect("encrypt");
+        let hash = keys.lookup_hash(storage::field::HashPurpose::Address, address);
+        let hex = |b: &[u8]| b.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        self.exec(&format!(
+            "INSERT INTO participants (id, organization_id, mailbox_account_id, message_id, role, position,
+                                       address_enc, keyed_lookup_hash, lookup_key_version)
+             VALUES ('{id}', '{organization}', '{account}', '{message}', 'from', 0, decode('{}', 'hex'),
+                     decode('{}', 'hex'), {})",
+            hex(&enc),
+            hex(&hash.digest),
+            hash.key_version
+        ))
+        .await;
     }
 
     /// Runs one worker pass on the application pool: claims every due job of every lane and fails each with the
@@ -385,6 +498,24 @@ impl ApiFixture {
             .unwrap_or_else(|e| panic!("fixture count failed: {e}"))
     }
 
+    /// Runs `sql` as the owner and returns the single `text` column of every row it selects (inspection only;
+    /// P14.09 reads audit trails with it).
+    pub async fn texts(&self, sql: &str) -> Vec<String> {
+        sqlx::query_scalar(AssertSqlSafe(sql.to_owned()))
+            .fetch_all(&self.admin)
+            .await
+            .unwrap_or_else(|e| panic!("fixture texts failed: {e}"))
+    }
+
+    /// `provider_drafts.provider_key` of `draft`, read as the owner (inspection only; P8.16).
+    pub async fn draft_key(&self, draft: &str) -> String {
+        sqlx::query_scalar("SELECT provider_key FROM provider_drafts WHERE id = $1::uuid")
+            .bind(draft)
+            .fetch_one(&self.admin)
+            .await
+            .expect("read provider_key")
+    }
+
     /// `messages.subject_enc` of `message`, read as the owner (inspection only).
     pub async fn subject_enc(&self, message: &str) -> Option<Vec<u8>> {
         sqlx::query_scalar("SELECT subject_enc FROM messages WHERE id = $1::uuid")
@@ -402,7 +533,320 @@ impl ApiFixture {
     }
 }
 
+/// One backfill job row as the P8.23 tests inspect it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BackfillJobRow {
+    /// Job ID.
+    pub id: String,
+    /// `ready`, `running`, `retry`, `done`, `dead` or `cancelled`.
+    pub status: String,
+    /// Lane priority (0 = backfill).
+    pub priority: i16,
+    /// No worker holds a job lease.
+    pub unleased: bool,
+    /// Not due until changed (`next_run_at = infinity`).
+    pub never_due: bool,
+    /// Due now.
+    pub due: bool,
+}
+
 /// Deployment root of the fixture's field-encryption keys (test-only).
 pub const FIELD_ROOT: &[u8] = b"fixture-field-root-0123456789abcdef";
 /// Deployment root of the fixture's vault KEK (test-only).
 pub const VAULT_ROOT: &[u8] = b"fixture-vault-root-0123456789abcdef";
+
+/// The fixture's stream grant keyring (key ID 1; test-only secret).
+pub fn stream_keyring() -> provider_sync::stream::StreamKeyring {
+    use provider_sync::stream::{StreamKey, StreamKeyring};
+    StreamKeyring::new(StreamKey::new(1, [0x5a; 32]))
+}
+
+/// The mail provider behind the seeded accounts for the body and attachment streams (P8.15): a
+/// [`provider_core::fake::FakeProvider`] that holds raw messages under the seeded JMAP keys (`jmap:<email id>`).
+pub struct FakeMail {
+    provider: std::sync::Arc<provider_core::fake::FakeProvider>,
+}
+
+impl Default for FakeMail {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl FakeMail {
+    /// A provider that knows every seeded account (no messages yet).
+    pub fn new() -> Self {
+        use provider_core::fake::{FakeAccount, FakeProvider};
+        let provider = FakeProvider::new(50);
+        for (i, (org, acct)) in [
+            (ORG_A, ACCT_A),
+            (ORG_A, ACCT_A2),
+            (ORG_B, ACCT_B),
+            (ORG_P, ACCT_P),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let folder = |n: usize| -> domain::id::FolderId {
+                format!("01900000-0000-7000-8000-0000000ff{i}{n:02}")
+                    .parse()
+                    .expect("folder id")
+            };
+            provider.add_account(
+                FakeAccount::new(
+                    org.parse().expect("org"),
+                    acct.parse().expect("account"),
+                    // P8.21: every account but ACCT_A2 offers server search.
+                    domain::capability::Capabilities {
+                        server_search: *acct != ACCT_A2,
+                        ..domain::capability::Capabilities::default()
+                    },
+                    folder(1),
+                    folder(2),
+                )
+                .with_drafts(folder(3)),
+            );
+        }
+        FakeMail {
+            provider: std::sync::Arc::new(provider),
+        }
+    }
+
+    fn account(org: &str, account: &str) -> provider_core::AccountRef {
+        provider_core::AccountRef::new(org.parse().expect("org"), account.parse().expect("account"))
+    }
+
+    /// Delivers `raw` to `account` of `org` as JMAP Email `email_id` (the seeded `messages.provider_key` is
+    /// `jmap:<email_id>`, e.g. `M0` for [`MSG_A`]`[0]`).
+    pub fn deliver(&self, org: &str, account: &str, email_id: &str, raw: Vec<u8>) {
+        use domain::provider::{JmapKey, OpaqueId, ProviderKey};
+        let acct = Self::account(org, account);
+        let key = ProviderKey::Jmap(JmapKey {
+            account: acct.account(),
+            email_id: OpaqueId::new(email_id).expect("email id"),
+        });
+        self.provider.deliver(
+            &acct,
+            provider_core::RemoteMessage {
+                key,
+                thread: None,
+                locations: Vec::new(),
+                flags: domain::mail::MessageFlags::default(),
+                received_at: domain::mail::Timestamp(0),
+                size: raw.len() as u64,
+                headers: provider_core::ThreadHeaders::default(),
+            },
+            raw,
+        );
+    }
+
+    /// Replaces the provider copy stored under `key` (`provider_drafts.provider_key` text) with `raw`: a change made
+    /// at the provider, outside ToWhom (P14.03).
+    pub fn replace_raw(&self, org: &str, account: &str, key: &str, raw: Vec<u8>) {
+        let acct = Self::account(org, account);
+        let key = provider_sync::key::parse_key(acct.account(), key).expect("provider key");
+        self.provider.deliver(
+            &acct,
+            provider_core::RemoteMessage {
+                key,
+                thread: None,
+                locations: Vec::new(),
+                flags: domain::mail::MessageFlags {
+                    seen: true,
+                    draft: true,
+                    ..domain::mail::MessageFlags::default()
+                },
+                received_at: domain::mail::Timestamp(0),
+                size: raw.len() as u64,
+                headers: provider_core::ThreadHeaders::default(),
+            },
+            raw,
+        );
+    }
+
+    /// The next fetch of `account` fails with a transient provider error.
+    pub fn fail_next_fetch(&self, org: &str, account: &str) {
+        use provider_core::fake::{Op, ScriptedFailure};
+        self.provider.script(
+            &Self::account(org, account),
+            Op::Fetch,
+            ScriptedFailure::new(domain::error::ProviderErrorKind::Transient),
+        );
+    }
+
+    /// The stream configuration over this provider with [`stream_keyring`] and `limits`.
+    pub fn streams(
+        &self,
+        limits: provider_sync::stream::StreamLimits,
+    ) -> crate::streams::StreamsConfig {
+        crate::streams::StreamsConfig {
+            keyring: stream_keyring(),
+            limits,
+            source: Box::new(crate::streams::AdapterStreams::new(self.provider.clone())),
+        }
+    }
+
+    /// The draft and send configuration over this provider (P8.16): the send engine on the PostgreSQL send store
+    /// of `pool` (the application pool) with the default engine settings.
+    pub fn drafts(&self, pool: PgPool) -> crate::drafts::DraftsConfig {
+        crate::drafts::DraftsConfig {
+            port: Box::new(crate::drafts::EngineDrafts::new(
+                self.provider.clone(),
+                provider_sync::pg::PgSendStore::new(pool),
+                provider_sync::send::SendConfig::default(),
+            )),
+        }
+    }
+
+    /// Drafts held in the Drafts folder of `account` of `org`.
+    pub fn draft_count(&self, org: &str, account: &str) -> usize {
+        self.provider.draft_count(&Self::account(org, account))
+    }
+
+    /// The next draft save of `account` fails with a transient provider error.
+    pub fn fail_next_save(&self, org: &str, account: &str) {
+        use provider_core::fake::{Op, ScriptedFailure};
+        self.provider.script(
+            &Self::account(org, account),
+            Op::SaveDraft,
+            ScriptedFailure::new(domain::error::ProviderErrorKind::Transient),
+        );
+    }
+
+    /// The raw provider copy of the message stored under `key` (`provider_drafts.provider_key` text).
+    pub async fn raw(&self, org: &str, account: &str, key: &str) -> Option<Vec<u8>> {
+        use provider_core::ProviderAdapter as _;
+        let acct = Self::account(org, account);
+        let key = provider_sync::key::parse_key(acct.account(), key)?;
+        self.provider
+            .fetch_message(
+                &provider_core::ProviderRef::new(acct, key),
+                provider_core::FetchFields::Full,
+            )
+            .await
+            .ok()
+            .map(|m| m.raw().to_vec())
+    }
+
+    /// The search configuration over this provider (P8.21) with `limits`.
+    pub fn search(&self, limits: crate::search::SearchLimits) -> crate::search::SearchConfig {
+        crate::search::SearchConfig {
+            source: Box::new(crate::search::AdapterSearch::new(self.provider.clone())),
+            limits,
+        }
+    }
+
+    /// The next search of `account` fails with a transient provider error.
+    pub fn fail_next_search(&self, org: &str, account: &str) {
+        use provider_core::fake::{Op, ScriptedFailure};
+        self.provider.script(
+            &Self::account(org, account),
+            Op::Search,
+            ScriptedFailure::new(domain::error::ProviderErrorKind::Transient),
+        );
+    }
+
+    /// [`FakeMail::streams`] with grants that live `ttl_ms`.
+    pub fn streams_with_ttl_ms(
+        &self,
+        limits: provider_sync::stream::StreamLimits,
+        ttl_ms: i64,
+    ) -> crate::streams::StreamsConfig {
+        crate::streams::StreamsConfig {
+            keyring: stream_keyring().with_ttl_ms(ttl_ms),
+            ..self.streams(limits)
+        }
+    }
+}
+
+/// The webhook root key of [`loopback_webhooks`] and [`official_webhooks`] (P14.05).
+pub const WEBHOOK_ROOT: [u8; 32] = [0x5a; 32];
+
+/// Webhook delivery for tests (P14.05): the production guarded transport on a self-hosted policy whose operator
+/// listed only `127.0.0.0/8`, plain `http` allowed, a 5 s deadline — so a local receiver is reachable while
+/// metadata and every other private range stay refused.
+pub fn loopback_webhooks() -> crate::webhooks::WebhookConfig {
+    let policy = egress::EgressPolicy::from_operator_config(
+        egress::Deployment::SelfHosted,
+        &["127.0.0.0/8"],
+    )
+    .expect("policy");
+    crate::webhooks::WebhookConfig {
+        keyring: events::webhooks::WebhookKeyring::new(WEBHOOK_ROOT),
+        transport: Box::new(
+            crate::webhook_http::GuardedWebhookTransport::with_guard(egress::EgressGuard::new(
+                policy,
+            ))
+            .allow_http()
+            .with_timeout(std::time::Duration::from_secs(5)),
+        ),
+        allow_http: true,
+    }
+}
+
+/// Webhook delivery as on the official cloud (P14.05): public addresses only, `https` only.
+pub fn official_webhooks() -> crate::webhooks::WebhookConfig {
+    crate::webhooks::WebhookConfig {
+        keyring: events::webhooks::WebhookKeyring::new(WEBHOOK_ROOT),
+        transport: Box::new(
+            crate::webhook_http::GuardedWebhookTransport::with_guard(egress::EgressGuard::new(
+                egress::EgressPolicy::official_cloud(),
+            ))
+            .with_timeout(std::time::Duration::from_secs(5)),
+        ),
+        allow_http: false,
+    }
+}
+
+/// A minimal local webhook receiver (P14.05): answers the validation challenge with `{"challenge": …}` and every
+/// other POST with `200`. Returns its base URL (`http://127.0.0.1:<port>`); runs until the runtime ends.
+pub async fn webhook_echo_receiver() -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let base = format!("http://{}", listener.local_addr().expect("addr"));
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                // Read the head, then Content-Length bytes of body.
+                let body = loop {
+                    let Ok(n) = socket.read(&mut chunk).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        return;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                    let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") else {
+                        continue;
+                    };
+                    let head = String::from_utf8_lossy(&buf[..end]).to_ascii_lowercase();
+                    let len = head
+                        .lines()
+                        .find_map(|l| l.strip_prefix("content-length:"))
+                        .and_then(|v| v.trim().parse::<usize>().ok())
+                        .unwrap_or(0);
+                    if buf.len() >= end + 4 + len {
+                        break buf[end + 4..end + 4 + len].to_vec();
+                    }
+                };
+                let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+                let answer = match v["challenge"].as_str() {
+                    Some(c) if v["type"] == "webhook.challenge" => {
+                        serde_json::json!({ "challenge": c }).to_string()
+                    }
+                    _ => String::new(),
+                };
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{answer}",
+                    answer.len()
+                );
+                let _ = socket.write_all(reply.as_bytes()).await;
+            });
+        }
+    });
+    base
+}

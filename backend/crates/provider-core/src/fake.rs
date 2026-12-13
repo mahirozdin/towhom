@@ -16,6 +16,9 @@
 //!   UIDPLUS) and logs `Vanished(old)` + `Upsert(new)`.
 //! * Drafts ([`FakeAccount::with_drafts`]) are saved as new messages in the Drafts folder (`\Draft` +
 //!   `\Seen`, next UID); a replaced draft vanishes. [`FakeProvider::draft_count`] counts them.
+//! * [`ProviderAdapter::find_by_message_id`] reads a message's own `Message-ID` from its metadata headers, else
+//!   from its raw header block (a saved draft), and compares the normalized forms
+//!   ([`domain::mail::normalize_message_id`]).
 //! * Submission is deduplicated by operation key; the same key for another draft is `conflict`.
 //!   [`FakeProvider::sent_count`] counts what the provider really accepted (an ambiguous one included).
 //! * Scripted failures ([`FakeProvider::script`]) fire once, in order, per account and [`Op`], with an
@@ -33,7 +36,7 @@ use std::time::Duration;
 use domain::capability::{ArchiveSemantics, Capabilities, Capability};
 use domain::error::ProviderErrorKind;
 use domain::id::{FolderId, MailboxAccountId, OperationId, OrganizationId};
-use domain::mail::{MessageFlags, Timestamp};
+use domain::mail::{MessageFlags, Timestamp, normalize_message_id};
 use domain::provider::{ImapKey, OpaqueCursor, ProviderKey};
 
 use crate::{
@@ -62,6 +65,8 @@ pub enum Op {
     SaveDraft,
     /// `submit`.
     Submit,
+    /// `find_by_message_id`.
+    FindByMessageId,
 }
 
 /// When a scripted failure is reported relative to the operation's effect.
@@ -644,6 +649,48 @@ impl FakeProvider {
             Ok(SubmissionOutcome::Accepted)
         })
     }
+
+    fn do_find_by_message_id(
+        &self,
+        account: &AccountRef,
+        folder: FolderId,
+        message_id: &str,
+    ) -> Result<Vec<ProviderKey>> {
+        let wanted = normalize_message_id(message_id);
+        self.call(account, Op::FindByMessageId, |s, _| {
+            Ok(s.messages
+                .values()
+                .filter(|m| m.meta.locations.contains(&folder))
+                .filter(|m| own_message_id(m).is_some_and(|id| normalize_message_id(&id) == wanted))
+                .map(|m| m.meta.key.clone())
+                .collect())
+        })
+    }
+}
+
+/// The own `Message-ID` of a stored message (without angle brackets): the metadata's header value, else the
+/// `Message-ID:` field of the raw header block (a saved draft keeps its headers only in its raw bytes).
+fn own_message_id(stored: &Stored) -> Option<String> {
+    if let Some(id) = &stored.meta.headers.message_id {
+        return Some(id.clone());
+    }
+    let end = stored
+        .raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .unwrap_or(stored.raw.len());
+    String::from_utf8_lossy(&stored.raw[..end])
+        .split("\r\n")
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.trim().eq_ignore_ascii_case("message-id").then(|| {
+                value
+                    .trim()
+                    .trim_start_matches('<')
+                    .trim_end_matches('>')
+                    .to_owned()
+            })
+        })
 }
 
 fn set_location(locations: &mut Vec<FolderId>, folder: FolderId, present: bool) {
@@ -717,5 +764,14 @@ impl ProviderAdapter for FakeProvider {
         key: OperationId,
     ) -> impl Future<Output = Result<SubmissionOutcome>> + Send {
         ready(self.do_submit(draft, key))
+    }
+
+    fn find_by_message_id(
+        &self,
+        account: &AccountRef,
+        folder: FolderId,
+        message_id: &str,
+    ) -> impl Future<Output = Result<Vec<ProviderKey>>> + Send {
+        ready(self.do_find_by_message_id(account, folder, message_id))
     }
 }

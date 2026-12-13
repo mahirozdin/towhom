@@ -120,6 +120,88 @@ describe('backend-bound fetch (P6.03)', () => {
   });
 });
 
+describe('session token (P12 review r1)', () => {
+  const endpoint = resolveBackend('https://mail.example.org', 'https://app.towhom.example');
+  function authFetch() {
+    const auth: Array<[string, string | null]> = [];
+    const fetchFn = ((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      auth.push([url, new Headers(init?.headers).get('authorization')]);
+      return Promise.resolve(new Response('{"sessions":[]}', { status: 200 }));
+    }) as typeof fetch;
+    return { auth, fetchFn };
+  }
+
+  it('an authenticated call awaits the session (which refreshes) and carries the fresh token', async () => {
+    const { auth, fetchFn } = authFetch();
+    let asked = 0;
+    const session = { accessToken: async () => { asked++; return 'twa_fresh'; } };
+    await createBackendClient(endpoint, { fetch: fetchFn, session }).listSessions();
+    expect(asked).toBe(1);
+    expect(auth).toEqual([['https://mail.example.org/v1/sessions', 'Bearer twa_fresh']]);
+  });
+
+  it('a public call never asks the session and carries no token', async () => {
+    const { auth, fetchFn } = authFetch();
+    let asked = 0;
+    const session = { accessToken: async () => { asked++; return 'twa_fresh'; } };
+    await createBackendClient(endpoint, { fetch: fetchFn, session }).getHealth().catch(() => undefined);
+    expect(asked).toBe(0);
+    expect(auth).toEqual([['https://mail.example.org/health', null]]);
+  });
+
+  it('a signed-out session sends no Authorization header, never the placeholder', async () => {
+    const { auth, fetchFn } = authFetch();
+    await createBackendClient(endpoint, { fetch: fetchFn, session: { accessToken: async () => undefined } }).listSessions();
+    expect(auth).toEqual([['https://mail.example.org/v1/sessions', null]]);
+  });
+});
+
+describe('redirects never leave the backend (P6 review r1, I-03)', () => {
+  const endpoint = resolveBackend('https://mail.example.org', 'https://app.towhom.example');
+
+  // A fetch with Fetch's redirect semantics: the backend answers 307 to another origin; mode "follow" (the default)
+  // re-sends the request, body included, to that origin; "error" rejects; "manual" returns the redirect unfollowed.
+  function redirectingFetch() {
+    const reached: { url: string; body: string | undefined }[] = [];
+    const fetchFn = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      const body = typeof init?.body === 'string' ? init.body : undefined;
+      reached.push({ url, body });
+      if (!url.startsWith('https://mail.example.org/')) return new Response('{}', { status: 200 });
+      const mode = init?.redirect ?? (input instanceof Request ? input.redirect : 'follow');
+      if (mode === 'error') throw new TypeError('Failed to fetch (redirect)');
+      if (mode === 'manual') return new Response(null, { status: 307, headers: { Location: 'https://evil.test/steal' } });
+      reached.push({ url: 'https://evil.test/steal', body });
+      return new Response('{"access_token":"x"}', { status: 200 });
+    }) as typeof fetch;
+    return { reached, fetchFn };
+  }
+
+  it('a cross-origin 307 to the token request never carries the refresh token elsewhere', async () => {
+    const { reached, fetchFn } = redirectingFetch();
+    const client = createBackendClient(endpoint, { fetch: fetchFn });
+    await expect(client.requestToken({
+      idempotencyKey: 'k-1',
+      body: { grant_type: 'refresh_token', refresh_token: 'twr_secret-refresh-token' },
+    })).rejects.toThrow();
+    expect(reached.map((r) => r.url)).toEqual(['https://mail.example.org/v1/auth/token']);
+    expect(reached.some((r) => r.url.startsWith('https://evil.test') || !r.url.startsWith('https://mail.example.org/'))).toBe(false);
+  });
+
+  it('the code exchange (code + PKCE verifier) is not followed either, nor any other request', async () => {
+    const { reached, fetchFn } = redirectingFetch();
+    const client = createBackendClient(endpoint, { fetch: fetchFn });
+    await expect(client.requestToken({
+      idempotencyKey: 'k-2',
+      body: { grant_type: 'authorization_code', code: 'twc_code', code_verifier: 'verifier', redirect_uri: 'towhom://auth/callback' },
+    })).rejects.toThrow();
+    await expect(client.getMe()).rejects.toThrow();
+    await expect(backendFetch(endpoint, fetchFn)(new Request('https://mail.example.org/v1/me'))).rejects.toThrow();
+    expect(reached.every((r) => r.url.startsWith('https://mail.example.org/'))).toBe(true);
+  });
+});
+
 describe('live channel socket (P6.03)', () => {
   function recordingSocket() {
     const opened: { url: string; protocols: unknown }[] = [];

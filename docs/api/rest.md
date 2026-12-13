@@ -1,6 +1,6 @@
 # REST API
 
-> Last updated: 2026-12-09 — P8.04
+> Last updated: 2026-12-13 — P13.01, P13.02, P13.03, P13.05, P13.06, P13.07, P15.01, P15.02, P12.04, P14.02, P14.10, P10.07
 > Source: blueprint §13.1–13.2 · Owner of: agent-access decisions, REST API conventions (headers, status mapping, errors) and the `/v1` endpoint map
 
 Related: [MCP server](mcp.md) · [webhooks](webhooks.md) · [automation and send safety](../architecture/automation.md) · [AI Gateway](../architecture/ai-gateway.md) · [ADR-0011 API contracts, scopes, approvals](../adr/0011-api-contracts-scopes-approvals.md)
@@ -44,8 +44,13 @@ Related: [MCP server](mcp.md) · [webhooks](webhooks.md) · [automation and send
 | `422` | `invalid_policy` |
 | `403` | `scope_required` |
 | `503` | `provider_unavailable` |
+| `413` | `too_large` (stream size limit, P8.15) |
+| `409` | `waiting_for_sync` (scheduled send of a draft not at the provider yet, P8.16) |
+| `403` | `ai_unavailable`, `consent_required` (AI requests, P13.05) |
+| `402` | `insufficient_credits` (AI requests, P13.05) |
+| `409` | `needs_permission` (AI fallback to another provider or model, P13.05) |
 
-Contract choices (P4.06, [`contracts/openapi.yaml`](../../contracts/openapi.yaml)): the 429 code is `rate_limited`; the remaining codes are `400 bad_request`, `401 unauthorized`, `404 not_found` and `500 internal`; P8.04 adds `401 step_up_required` (a high-risk operation needs a recent authentication; the session stays valid, so a client re-authenticates instead of signing out). A stale `If-Match` revision and a reused `Idempotency-Key` with a different payload are both `409 conflict`. An ungranted or foreign account answers `404 not_found`, never `403`, so its existence is not revealed. Every operation names its scope in `x-scope`; `GET /v1/capabilities` and `GET /health` are `public` (no token) because the handshake runs before sign-in. Clients treat an unknown future code by its status.
+Contract choices (P4.06, [`contracts/openapi.yaml`](../../contracts/openapi.yaml)): the 429 code is `rate_limited`; the remaining codes are `400 bad_request`, `401 unauthorized`, `404 not_found` and `500 internal`; P8.04 adds `401 step_up_required` (a high-risk operation needs a recent authentication; the session stays valid, so a client re-authenticates instead of signing out); P8.15 adds `413 too_large` (a message or attachment over the stream size limit); P8.16 adds `409 waiting_for_sync`. A stale `If-Match` revision and a reused `Idempotency-Key` with a different payload are both `409 conflict`. An ungranted or foreign account answers `404 not_found`, never `403`, so its existence is not revealed. Every operation names its scope in `x-scope`; `GET /v1/capabilities` and `GET /health` are `public` (no token) because the handshake runs before sign-in. Clients treat an unknown future code by its status.
 
 <sub>Blueprint §13.2</sub>
 
@@ -53,32 +58,44 @@ Contract choices (P4.06, [`contracts/openapi.yaml`](../../contracts/openapi.yaml
 
 | Method + path | Purpose | Example scope |
 |---|---|---|
-| GET /v1/capabilities | Instance identity, features, versions, push support | public/minimal |
-| GET /v1/me, GET /v1/entitlements | Profile, organizations, plan, credits | profile:read |
+| GET /v1/capabilities | Instance identity, features, versions, push support (`push.web_push`, `push.mobile`, and the instance's `push.vapid_public_key` when it sends Web Push, P16.05) | public/minimal |
+| GET /v1/me, GET /v1/entitlements | Profile, organizations, plan, credits (`GET /v1/entitlements`, P15.01: the request organization's plan from its live entitlement record and the config-driven plan matrix, default plan without one; no request input grants; `provisional` while the values are proposals; `classification` always true; any active member) | profile:read |
 | GET/POST /v1/organizations, /teams, /memberships | Tenancy management (API only in MVP) | org:read / org:manage |
 | GET/POST/DELETE /v1/mailbox-grants | Shared/delegated mailbox access | org:manage |
 | GET/PUT /v1/policies | Organization and user policies | policy:manage |
 | GET/POST /v1/accounts | List / connect mailbox (preset, credentials or OAuth start) | accounts:read/write |
 | DELETE /v1/accounts/{id} | Disconnect and revoke | accounts:manage + step-up |
+| POST /v1/accounts/{id}/oauth/authorize, GET /v1/accounts/oauth/callback | Mailbox OAuth connect/reconnect; provider redirect | accounts:write / public |
 | GET /v1/accounts/{id}/folders | Provider folders + virtual mapping | mail:metadata |
 | GET /v1/messages, GET /v1/messages/{id} | Scoped list; representations metadata/clean/relevant/raw | mail:metadata / body / raw |
 | GET /v1/messages/{id}/attachments/{aid} | Stream attachment | mail:attachments |
+| GET /v1/accounts/{id}/messages/{mid}/stream-grant, …/body, …/attachments/{part} | Short-lived stream grant; body and attachment streams (P8.15) | mail:body / mail:attachments |
+| GET /v1/accounts/{id}/messages/{mid}/remote-images/{n} | Image proxy by placeholder index (P8.20) | mail:body |
+| POST /v1/accounts/{id}/messages/{mid}/unsubscribe | RFC 8058 one-click unsubscribe, backend-checked (P8.20) | mail:modify |
 | GET /v1/threads/{id} | Conversation, paged | mail:metadata / body |
-| POST /v1/search | Scoped provider-side search | mail:search |
-| POST /v1/context | Token-budgeted representation | mail:context + body scope |
+| POST /v1/search | Scoped provider-side search (P8.21) | mail:search |
+| POST /v1/context | Token-budgeted representation (P13.01) | mail:context + body scope |
 | GET /v1/accounts/{id}/snapshot, /changes | Initial/resync metadata, delta after cursor | sync:read |
+| GET/PUT/PATCH /v1/accounts/{id}/backfill | History backfill progress; plan (offline scope); pause/resume/cancel (P8.23) | sync:read / accounts:write |
 | POST /v1/actions | Idempotent read/star/archive/move/trash | mail:modify |
-| POST/PATCH /v1/drafts[/{id}] | Provider draft create/edit | mail:draft |
-| POST /v1/drafts/{id}/send | Submit or schedule | mail:send + policy + approval |
+| POST /v1/drafts, GET/PATCH /v1/drafts/{id} | Provider draft create/read/edit (P8.16) | mail:draft |
+| POST /v1/drafts/{id}/send | Submit or schedule (P8.16) | mail:send + policy + approval |
+| POST /v1/operations/{id}/cancel | Cancel a send before submission (P8.16) | mail:send |
 | GET /v1/operations/{id} | Async status and reconciliation | operation:read |
-| GET/POST/PATCH/DELETE /v1/smart-boxes | Definition, preview, version | boxes:read/write |
-| POST /v1/classifications/{id}/override | Manual correction, VIP, Screener decision | boxes:write |
+| GET /v1/sends/scheduled | The caller's scheduled sends: state, reason, `can_cancel` (P12.04) | operation:read |
+| GET/POST /v1/reminders, POST /v1/reminders/{id}/cancel | Snoozes and follow-ups (P12.04) | sync:read / mail:modify |
+| GET/PUT /v1/me/working-hours | The caller's working hours (P12.04) | profile:read / profile:write |
+| GET /v1/sessions · DELETE /v1/sessions/{session_id} | The caller's signed-in devices; revoke one, `current` = this device (P12.07) | profile:read / profile:write |
+| GET/POST /v1/smart-boxes, GET/PATCH/DELETE /v1/smart-boxes/{id}, GET /v1/smart-boxes/{id}/preview | Definition ([box schema](../../contracts/box-schema/box-definition.v1.schema.json), `422` on an invalid definition), draft → confirm, version, preview with coverage and clarification (P10.04) | boxes:read/write |
+| POST /v1/classifications/{message_id}/override | Manual correction, VIP, Screener decision (P10.01), task correction (P10.07) | boxes:write |
 | GET/POST /v1/approvals, POST /v1/approvals/{id}/decide | Approval queue | approvals:read / decide (first-party only) |
-| GET/POST /v1/automations | Explicit policies (post-MVP send modes) | automation:read/write |
-| POST /v1/ai/requests | Summary, draft, rewrite, translate, search | ai:invoke + mail scopes |
-| GET /v1/models, GET /v1/credits | Registry and ledger | ai:read |
-| GET/POST/DELETE /v1/agent-grants | Issue/revoke scoped agent access | grants:manage |
-| GET/POST/DELETE /v1/webhooks | Endpoint lifecycle | webhooks:manage |
+| GET/POST /v1/automations, GET/PATCH /v1/automations/{id}, POST …/kill, GET …/dry-run | Draft-only explicit policies: strict definition ([policy schema](../../contracts/policy-schema/automation-policy.v1.schema.json)), send modes `422`, revision, expiry, pause, kill switch, dry run (P14.10, [automation policies](#automation-policies)) | automation:read/write (first-party only) |
+| POST /v1/ai/requests | Summary, draft, rewrite, translate (P13.05) | ai:invoke + mail scopes |
+| POST /v1/ai/search | AI search over lexical candidates with transient rerank, `searched_scope` + `coverage` (P13.07) | ai:invoke + mail scopes |
+| GET, PUT /v1/ai/consent | The caller's own AI processing consent (P13.06; read: `ai:read`, record: `ai:invoke`) | ai:read / ai:invoke |
+| GET /v1/models, GET /v1/credits | Registry (`GET /v1/models`, P13.02: every model of the dynamic registry with capabilities, credit price for managed models, availability and the registry `revision`; empty without AI configured; P13.03: only the models the organization AI policy allows, empty with AI off) and ledger (`GET /v1/credits`, P15.02: the organization's `available` and `reserved` credit units; every member; stale holds released first; zero without credits) | ai:read |
+| GET/POST/DELETE /v1/agent-grants | Issue/revoke scoped, audience-bound agent access (P14.02, [agent grants and scopes](#agent-grants-and-scopes)) | grants:manage |
+| GET/POST/DELETE /v1/webhooks, POST /v1/webhooks/{id}/rotate-secret, GET …/deliveries, POST …/deliveries/{id}/replay | Endpoint lifecycle with validation challenge, secret rotation, delivery log and replay (P14.05, [webhooks](webhooks.md#implementation-p1405); agents also need `events:read`) | webhooks:manage |
 | GET /v1/events | Cursor-based replay of safe metadata events | events:read |
 | GET /v1/audit | Audit trail (own events; organization-wide for admins) | audit:read |
 | WS /v1/live | Invalidation with reconnect cursor | sync:read |
@@ -93,19 +110,157 @@ Where each area is specified:
 
 Implemented in P8.04 (`service::accounts`, contract operations `connectAccount` / `disconnectAccount`):
 
-- **Connect** (`POST /v1/accounts`, any member of the organization; the caller gets a `manage` grant on what they connect). The preset table decides the protocol and the MVP auth method ([provider presets](../architecture/providers.md#provider-presets)); a JMAP preset that signs in with an API token (Fastmail) connects over IMAP with an app password until API tokens are accepted. `password` / `app_password` carry the credential, which goes only to the vault and is never echoed; the account starts `pending`. `oauth2` takes no credential: the account starts `auth_required` and `next = oauth_authorization` (the flow is P8.05). The same address and protocol connect once per organization (`409`). The idempotency key is per membership; the compared payload excludes the credential. A failed vault write removes the account again (audited `mailbox.connect` / `failed`).
-- **Disconnect** (`DELETE /v1/accounts/{id}`): a live `manage` grant (read-only `403`, anyone else `404`), then step-up — the session's last identity-provider authentication at most 5 min old (`step_up_required` otherwise, audited `denied`). The cascade: vault credential deleted first, then in one tenant transaction agent grants and webhook endpoints lose the account (revoked / disabled when it was their only one) and the account row is deleted, which removes every account-scoped row ([data model](../architecture/data-model.md#mailbox-and-message-metadata)); audited `mailbox.disconnect`. The response carries counts only. A repeat is `404`.
+- **Connect** (`POST /v1/accounts`, any member of the organization; the caller gets a `manage` grant on what they connect). The preset table decides the protocol and the MVP auth method ([provider presets](../architecture/providers.md#provider-presets)); a JMAP preset that signs in with an API token (Fastmail) connects over IMAP with an app password until API tokens are accepted. `password` / `app_password` carry the credential, which goes only to the vault and is never echoed; the account starts `pending`. `oauth2` takes no credential: the account starts `auth_required` and `next = oauth_authorization` (see Mailbox OAuth below). The same address and protocol connect once per organization (`409`). The idempotency key is per membership; the compared payload excludes the credential. A failed vault write removes the account again (audited `mailbox.connect` / `failed`).
+- **Disconnect** (`DELETE /v1/accounts/{id}`): a live `manage` grant (read-only `403`, anyone else `404`), then step-up — the session's last identity-provider authentication at most 5 min old (`step_up_required` otherwise, audited `denied`). The cascade: vault credential deleted first, then in one tenant transaction agent grants and webhook endpoints lose the account (revoked / disabled when it was their only one) and the account row is deleted, which removes every account-scoped row ([data model](../architecture/data-model.md#mailbox-and-message-metadata)); audited `mailbox.disconnect`. The response carries counts only (`jobs_cancelled`: live jobs, scheduled actions and sends still in `scheduled`, P8.19). A repeat is `404`.
+- **Mailbox OAuth** (P8.13, `service::mailbox_oauth`, operations `authorizeAccountOAuth` / `accountOAuthCallback`): `POST /v1/accounts/{id}/oauth/authorize` (`manage` grant: read-only `403`, anyone else `404`; OAuth preset, else `400`; `redirect_uri` one of the registered client redirect URIs, else `400`) answers `{authorization_url, purpose, expires_in}` for the system browser. No OAuth credential → `connect` (`prompt=select_account`); `refresh_status = revoked` → `reconnect` (`login_hint`, same mailbox); a usable credential → `409`; provider not configured → `503`. The pending authorization (PKCE S256, `state`, `nonce`) lives 10 min in the API process, single use (sticky routing with several replicas, as for sign-in). The provider's `GET /v1/accounts/oauth/callback` consumes it (unknown/used/expired `state` → typed `400`), redeems the code over HTTPS with client authentication, verifies the ID token against the JWKS, requires the signed-in mailbox to be the account's address, re-checks the `manage` grant, seals the token set into the vault and moves the account `auth_required`/`degraded` → `pending`. Answer: `302` to the client's redirect URI with `account_id`, the client's `state` and `result=authorized` or `error=<code>` (`oauth_access_denied`, `oauth_admin_consent_required`, `oauth_reconnect_required`, `oauth_mailbox_mismatch`, `oauth_transient`, `server_error`, …). Every outcome is audited `mailbox.oauth` (`succeeded` / `failed`). The composition root wires it once the Microsoft registration exists (M05).
+
+### Backfill plan
+
+Implemented in P8.23 (`service::backfill` over `provider_sync::backfill_job`; operations `getBackfill`, `setBackfillPlan`, `controlBackfill`):
+
+- **`GET /v1/accounts/{id}/backfill`** (any live grant): the running or paused backfill, else the newest — `status` (`none`, `running`, `paused`, `cancelled`, `done`, `failed`), the plan's dates, the active `stage` (`recent`, `flagged`, `history`, `full`) with `stage_done` / `stage_total` (synced live messages of the stage), `stages_done` / `stages_total`, `fetched`, `skipped`. Counters and dates only (**I-06**).
+- **`PUT …/backfill`** (`manage` grant: read-only `403`, anyone else `404`): `{recent_since, history_since?, full_archive}` in RFC 3339; `history_since` not before `recent_since` → `400`. The same choice as the live backfill keeps it (paused stays paused); another cancels it and enqueues the new plan from the start in the backfill lane ([sync](../architecture/sync.md#sync-worker-wiring-p814)).
+- **`PATCH …/backfill`** (`manage` grant): `{status: running | paused | cancelled}`, a desired state; a repeat changes nothing, cancelling a cancelled backfill answers it again; no backfill, or a finished one asked to run or pause → `409 conflict`.
+- The Idempotency-Key is required (contract rule for mutations) but not stored: both changes are idempotent by their desired state.
+
+### Body and attachment streams
+
+Implemented in P8.15 (`service::streams` over `provider_sync::stream`; operations `getStreamGrant`, `getMessageBody`, `getAttachment`; permission `MailboxRead` plus a live grant on the account, any scope):
+
+- **`GET /v1/accounts/{id}/messages/{mid}/stream-grant?target=body|attachment[&part_id=2.1]`** — a live message of the account (deleted, unknown, foreign or ungranted → `404`; malformed target or part → `400`) gets an opaque HMAC grant bound to organization, account, caller, message and target, 60 s (max 300 s). Answer `{grant, url, expires_at}`; `url` is the stream path with `?grant=`. Nothing is fetched or stored.
+- **`GET …/body?grant=`** — JSON `MessageBodyContent` (`kind` html/text, `content`, `simplified`, `remote_images`, `inline` descriptors of `cid:` parts, each streamed by its own grant). **`GET …/attachments/{part}?grant=`** — `application/octet-stream` contract response with the bytes and the `AttachmentStream` headers (served type, `Content-Disposition: attachment` with the sanitized RFC 5987 name, `nosniff`, `no-store`, `default-src 'none'; sandbox`, `no-referrer`, `same-origin`). Both still need the bearer token and re-check membership and the account grant (a revoked grant closes an issued stream grant); the grant must match the caller and the exact path target, else `404` like an unknown message (another user's, tenant's, message's, part's, expired, altered or missing grant).
+- **Order:** authorization → account grant → live message → grant verification → quota → stored size (`413 too_large` before any fetch) → transaction closed → transient provider fetch through the account's adapter (`service::streams::StreamSource`) → `413` for an over-limit attachment, `404` for an unknown part, `503 provider_unavailable` (retryable) for a provider failure. Bytes stay in memory for the response only (**I-06**).
+- **Wiring:** the API process enables the streams with `Service::with_streams(StreamsConfig { keyring, limits, source })`; without it every stream call is `503`. `towhom-api --real-providers` wires the production `StreamSource` over the IMAP/JMAP adapters (`AdapterStreams` over `worker::routing::ConnectedAccounts`). The client's production sources are `createBodySource` / `createAttachmentSource` (`apps/client/src/sync/streams.ts`). Headers and raw source of a message (UX reader panels) are not part of the body stream.
+- Tests: `backend/crates/server-api/tests/streams.rs`, the stream cases of `tests/http.rs` (every denied principal and account), `apps/client/tests/streams.test.ts`.
+
+### Context
+
+Implemented in P13.01 (`service::context`; operation `getMessageContext`; permission `MailboxRead` plus a live grant,
+any scope, on the account; an ungranted, foreign, unknown or deleted message is `404`). One message of one account per
+request; the representation comes from the canonical context builder ([AI gateway — token-optimized
+representations](../architecture/ai-gateway.md#token-optimized-representations)).
+
+- **Request** (`ContextRequest`): `account_id`, `message_id`, `representation` (`metadata`, `clean_text`,
+  `relevant_text`, `raw`), optional `max_tokens` (1–128000, default 8000) and `max_raw_bytes` (1–1048576, default
+  65536). Out of range or unknown → `400`. The `Idempotency-Key` must be present (POST convention); building context
+  changes nothing.
+- **Answer** (`MessageContext`): `content` (untrusted mail data), `sources` (part and byte span per piece),
+  `omissions` (`quoted_history`, `forwarded`, `signature`, `over_budget` with characters), `truncated`,
+  `available_representations`, `token_estimate` (`estimated: true`), `language`, and `metadata` for the `metadata`
+  representation.
+- **Order:** range checks → authorization → grant → live message, the caller's classification code → quota →
+  transaction closed → stored size admitted (`413 too_large` before any fetch) → raw message fetched transiently
+  through the stream source (`StreamSource::open_raw`) → built in RAM. Provider failure → `503` (retryable); without
+  configured streams every call is `503`. Nothing is stored, logged or cached (**I-06**).
+- Tests: `backend/crates/server-api/tests/context.rs`, `backend/crates/ai-gateway/tests/context.rs`.
+
+### AI requests
+
+Implemented in P13.05 (`service::ai_requests`; operation `createAiRequest`; permission `MailboxRead` plus a live grant,
+any scope, on the account). The lifecycle and credit rules are in [AI gateway — request lifecycle and
+credits](../architecture/ai-gateway.md#request-lifecycle-and-credits).
+
+- **Request** (`AiRequest`): `task` (`summary`, `reply_draft`, `compose`, `translate`), `account_id`, optional
+  `message_ids` (at most 20, no repeats, all live under the account), `draft_text`, `instruction` (≤ 2000 characters),
+  `target_language` (BCP 47), `model_id` (manual choice), `allow_provider_switch`, `max_output_tokens` (1–8192,
+  default 1024), `output_schema` (JSON text in the supported subset). Malformed → `400` before anything is read.
+- **Answer** (`AiResult`): a candidate `text` or `output_json`, `model_id`, `provider`, `source`, `selection`,
+  `provider_switched`, `finish`, `sources`, `usage`, and `credits` (`reserved`, `charged`, `reconcile`) for managed
+  models. Nothing is sent or applied (I-08), and nothing is stored (I-06).
+- **Refusals:** foreign, ungranted or cross-account → `404`; no consent → `403 consent_required`; AI off, not
+  configured, no eligible model or a refused manual choice → `403 ai_unavailable`; short balance →
+  `402 insufficient_credits`; the same `Idempotency-Key` again → `409 conflict` (never billed twice); a fallback that
+  needs permission → `409 needs_permission`; provider failure, deadline or invalid output → `503`.
+- Tests: `backend/crates/server-api/tests/ai_requests.rs`, `backend/crates/ai-gateway/tests/lifecycle.rs`,
+  `backend/crates/server-api/tests/no_body.rs`.
+- **Consent** (P13.06, `getAiConsent` / `setAiConsent`, `Service::ai_consent` / `set_ai_consent`; permission
+  `MailboxRead`, every role): `GET /v1/ai/consent` answers the member's own choice `{granted, version}` (purpose
+  `ai_processing`, newest record wins, default not granted; consent text version `ai-processing/1`).
+  `PUT /v1/ai/consent` with `{granted}` appends a consent record for the caller only and audits
+  `ai.consent.grant` / `ai.consent.withdraw` (no content) in the same transaction. Withdrawing works with AI off and
+  counts from the next request. Another tenant or a non-member → `404`; a malformed body → `400`.
+
+### AI search
+
+Implemented in P13.07 (`service::ai_search`; operation `aiSearch`; permission `MailboxRead` plus a live grant on the
+one account). Behaviour: [AI gateway — AI search](../architecture/ai-gateway.md#ai-search).
+
+- **Request** (`AiSearchRequest`): `account_id`, `question` (1–2000 characters), optional `query` (the client's search
+  text, ≤ 256 printable characters), `local_message_ids` (≤ 20, no repeats, live under the account),
+  `local_complete`, `target_language`, `model_id`, `allow_provider_switch`, `max_output_tokens`.
+- **Answer** (`AiSearchResult`): `results` best first (`message_id`, `origin` local/provider/both, transient `score`;
+  provider-found ones with sender, subject, time, thread), `searched_scope`, `coverage` (`complete`, `gaps`) and the
+  read-only `answer` (`AiResult`; absent when nothing was found). Nothing is stored (I-06).
+- **Refusals** as for AI requests (checks before anything is searched or fetched); a provider search that cannot run
+  is a coverage gap, not an error. Audit `ai.search`. Tests: `backend/crates/server-api/tests/ai_search.rs`.
+
+### Provider search
+
+Implemented in P8.21 (`service::search`; operation `searchMail`; permission `MailboxRead` plus a live grant, any scope, on **every** named account — one ungranted, foreign or unknown account, or a folder of another account, is `404` for the whole request). It completes the client's local search for the mailboxes the device cannot answer ([sync — local full-text search](../architecture/sync.md#local-full-text-search)).
+
+- **Request** (`SearchRequest`): `account_ids` (1–50, each once), optional `folder_id` (needs exactly one account), `text`, `from`, `to`, `subject` (≤ 256 printable characters), `after` (inclusive) / `before` (exclusive) RFC 3339, `has_attachment`, `unread`, `limit` (1–500, default 50). A term or filter is required (`400` otherwise). The `Idempotency-Key` must be present (POST convention); a search changes nothing, so a repeat searches again.
+- **Answer** (`SearchResult`): `hits` newest first (`account_id`, `message_id`, `thread_id`, `received_at`, `sender` — From name, else address —, `subject`, `seen`) and `complete`: `false` when a mailbox has no server search or failed, a provider hit is not synced yet (it has no backend ID), a fetch failed or was too large, or the result was cut (`limit`, 1 000 provider hits per account, fetch budget). No account searchable and at least one failing at the provider → `503 provider_unavailable` (retryable).
+- **Order:** checks → authorization → grants and folder → quota (organization, user, each account) → transaction closed → provider search per account (`service::search::SearchSource`; textual term = `text`, else `subject`, `from`, `to`; no term → the synced messages are the candidates) → stored rows (synced, live; date, unread, folder) → newest first: header block fetched transiently and `from` / `to` (To/Cc/Bcc) / `subject` checked (case-insensitive, Turkish I folded); `has_attachment` fetches the message (≤ 25 MiB stored size) and needs a non-inline part. Terms, headers and bodies stay in memory (**I-06**); `Debug` redacts terms.
+- **Wiring:** `Service::with_search(SearchConfig { source, limits })`; without it every call is `503`. `towhom-api --real-providers` wires the production `SearchSource` (`AdapterSearch` over `worker::routing::ConnectedAccounts`). The client's production source is `createServerSearchSource` (`apps/client/src/sync/search.ts`).
+- Tests: `backend/crates/server-api/tests/search.rs`, the search case of `tests/http.rs`, `apps/client/tests/server-search.test.ts`.
+
+### Drafts and send
+
+Implemented in P8.16 (`service::drafts` over `provider_sync::send`; operations `createDraft`, `getDraft`, `updateDraft`, `sendDraft`, `cancelOperation`; behaviour and grants in [sync — P8.16](../architecture/sync.md#p816-draft-and-send-endpoints)). Draft bodies may be up to 4 MiB of JSON (`MAX_DRAFT_BODY`; the content limit is 1 MiB); every other body stays at 64 KiB. Without `Service::with_drafts` every call is `503`.
 
 - Snapshot, changes, actions, drafts, send, operations: [sync and message operations](../architecture/sync.md); `WS /v1/live` frames and reconnect cursor: [live channel](../architecture/sync.md#live-channel).
 - Message representations and `POST /v1/context`: [AI Gateway — token-optimized representations](../architecture/ai-gateway.md).
-- Smart boxes, classification overrides, VIP, Screener: [smart boxes](../product/smart-boxes.md) and [decision engine](../architecture/decision-engine.md).
+- Smart boxes, classification overrides, VIP, Screener: [smart boxes](../product/smart-boxes.md) and [decision engine](../architecture/decision-engine.md#user-overrides). Overrides (P10.01, `service::overrides`, operation `changeClassificationOverride`): `MailboxRead` plus a live grant of any scope on the message's account (an override is the caller's own view state; unknown, foreign, deleted or ungranted message → `404`); `{kind, clear?, importance?, categories?, tasks?}` (`tasks` only with `task_correction`, P10.07 / ADR-0024: `action_required` / `reply_expected` do not apply; added to the message's earlier task correction); a sender kind for a message without a sender → `400`. Answer: the caller's `MessagePriority` (decision, reason codes, provenance, score, Screener choice, category correction).
+- Smart boxes (P10.04, `service::smart_boxes`, operations `listSmartBoxes`, `createSmartBox`, `getSmartBox`, `updateSmartBox`, `deleteSmartBox`, `previewSmartBox`): `MailboxRead`; a box is the caller's own view state (another member's or tenant's box, a deleted or unknown one → `404`; a member without any live grant → `404` on list and create too). `definition` is the JSON text of a box definition (a string, so the strict reader sees duplicate keys); invalid → `422 invalid_policy` with the box error code as message (`account_not_granted`, `unknown_field`, `duplicate_key`, `version_must_be_1`, `label_unusable`, …). Create stores a `draft` and enqueues `box.rescore` per granted account (background lane); the `Idempotency-Key` is unique per member (same definition → replay, another → `409`). `PATCH {definition?, confirm?}`: a new definition must carry version + 1 (else `409`); `confirm: true` activates a draft. Detail: [smart boxes](../product/smart-boxes.md#scoring-and-api-p1004).
+- Reminders and working hours (P12.04, `service::reminders`, operations `listReminders`, `createReminder`, `cancelReminder`, `getWorkingHours`, `setWorkingHours`, `listScheduledSends`): reminders need `MailboxRead` and a live grant on the account (no grant at all → `404` on every call; a foreign, ungranted or unknown target → `404`); the `Idempotency-Key` names the reminder (replay / `409`); a past due time, more than five years ahead, or a follow-up on a thread → `400`. Working hours need `OrganizationRead`; an unknown time zone, no day or an empty window → `400`; `enabled: false` deletes them. Detail: [sync — snooze, follow-up and working hours](../architecture/sync.md#snooze-follow-up-and-working-hours).
 - Approvals (`decide` is first-party only): Approval queue UX-16 in [UX](../product/ux.md); send rules in [automation](../architecture/automation.md). MVP is draft-only (**I-08**): `POST /v1/drafts/{id}/send` by an agent needs the high-risk `mail:send` scope, policy **and** per-action approval.
 - Automations: post-MVP send modes only — [automation](../architecture/automation.md).
 - AI requests, models, credits: [AI Gateway](../architecture/ai-gateway.md), [commercial model](../product/commercial-model.md), [ADR-0012](../adr/0012-billing-credits-entitlements.md).
 - Webhooks and events: [webhooks](webhooks.md).
 - Privacy export/deletion: [privacy and compliance](../security/privacy-compliance.md).
 - Capabilities (instance identity, push support): [deployment](../self-hosting/deployment.md) for custom server addresses.
-- Product sign-in endpoints (`GET /v1/auth/authorize` opened in the system browser, the token endpoint for code redemption and refresh) are not in the contract yet: TODO P6.11. The client leg (P6.06) already sends `response_type=code`, `redirect_uri`, `code_challenge` (S256), `state`, `device_id` and `platform` ([client → sign-in](../architecture/client.md#client-rules)).
+- Product sign-in: [Product sign-in](#product-sign-in) below.
+
+### Agent grants and scopes
+
+Implemented in P14.02 (`service::agents`, `tenancy::scopes`; operations `listAgentGrants`, `createAgentGrant`, `revokeAgentGrant`; permission `MailboxRead`, every role; first-party only — `grants:manage` is never grantable).
+
+- **Issue** (`POST /v1/agent-grants`): a grant of the caller's own membership with `principal_id` (the agent's name, 1–255 characters), one `audience` (`rest` or `mcp`), an explicit `scopes` list (1–64, each once; nothing by default) and 1–50 `account_ids` the caller can read (foreign, unknown or unreadable → `404`), optional future `expires_at`. Grantable: the read, draft and non-destructive scopes in `tenancy::scopes::AGENT_SCOPES` (P14.05 added `webhooks:manage`); high-risk scopes (`mail:send`, `mail:delete`, `mail:attachments:forward`, `mail:recipients:new`, `mail:send:bulk`) only by name; any other scope (connect/disconnect, profile changes, grants, approval decisions, organization, policy, privacy, audit) → `400`. The answer carries the bearer token once (`twg_…`); only its SHA-256 is stored. A repeated `Idempotency-Key` issues nothing (`409`; revoke and issue again). Audited `agent_grant.issue`.
+- **List / revoke**: the caller's own grants only, newest first (revoked ones marked), never a token. Revoke sets `revoked_at`; the token is `401` from the next request. Another member's or tenant's grant, an unknown or already revoked one → `404`. Audited `agent_grant.revoke`.
+- **Agent requests** (REST, `server-api::http` agent gate, then the same service methods): the token is checked for the surface's audience (an `mcp` token on REST, a revoked, expired, unknown token or one of a member or user no longer active → `401`), then the operation's contract `x-scope` against the grant (`tenancy::scopes::check_agent_operation`: unlisted, first-party only, or high-risk → `403 scope_required`; a high-risk scope is admitted only for the operations that check a per-action approval themselves — `requestApproval` and `sendDraft`, see [approval queue](#approval-queue) — so it never runs on the scope alone, **I-08**). The call then runs as the grant's member in the grant's organization (another organization → `404`; step-up operations refuse; AI consent is never recorded by an agent) and every grant lookup sees only accounts that are both granted to the member and listed in the agent grant: an unlisted account is `404` like a foreign one and listings leave it out. An agent token on a route that is not a contract operation (e.g. `WS /v1/live`) is `401`.
+- **Limits**: the quota charges the agent grant as its own subject besides organization, user and mailbox (`QuotaConfig::agent`; amounts **[TBD]**, default unlimited): over the limit → `429 rate_limited` with `Retry-After`, while the member's own client keeps its budget.
+- **Not yet**: organization-wide grants (`grant_scope = organization`) are neither issued nor accepted;  service audit events of agent calls still name the member as actor (TODO P14.11). Tests: `backend/crates/server-api/tests/agent_grants.rs`, unit tests in `tenancy::scopes` and `service::agents`.
+
+### Approval queue
+
+Implemented in P14.03 (`service::approvals`; operations `listApprovals`, `requestApproval`, `getApproval`, `decideApproval`, plus `approval_id` on `sendDraft`; UX-16, **I-08**). An agent never sends on a scope alone: request → human decision → send.
+
+- **Request** (`POST /v1/approvals`, agents only; the grant lists `mail:send` and the member holds a send grant on the draft's account — a human is `403`, an invisible draft `404`): `{draft_id, draft_revision, content, expires_in_s?}`. The content (at least one recipient) is saved as the draft's next revision from `draft_revision` (stale → `409`), and the approval is bound to `exact_payload_hash` = SHA-256 of (action, account, draft, that revision, To, Cc, subject, body as the parser reads the saved message), `recipients_hash` (the case-insensitive recipient set), the action `send` and an expiry (default 86 400 s, 60–604 800). A repeated `Idempotency-Key` requests nothing (`409`). Audited `approval.request` with the agent actor. No content is stored (**I-06**).
+- **Queue** (`GET /v1/approvals`): a member sees the approvals of accounts they can send from, pending first, at most 200; an agent sees only its own requests. `status` is `pending`, `approved`, `denied`, `expired` (expiry passed undecided or unused) or `used` (with `operation_id`). IDs, hashes and times only.
+- **Exact preview** (`GET /v1/approvals/{id}`, first-party; send grant: a read grantee `403`, anyone else `404`): the provider draft is fetched and parsed transiently and its hash recomputed; another revision or a provider copy that no longer matches is `409`. The answer is the approval, the account's `from` address and the content exactly as hashed.
+- **Decide** (`POST /v1/approvals/{id}/decide`, first-party — `approvals:decide` is never grantable): `{decision: approve | deny, payload_hash}`; only a pending, unexpired approval whose hash equals the one the human saw (`409` otherwise; malformed hash `400`); approving re-reads and re-checks the draft. Audited `approval.approve` / `approval.deny` with the decider.
+- **Send** (`POST /v1/drafts/{id}/send` with `approval_id`, agents): the agent's own approved, unexpired, unused approval of the same account, draft and revision is claimed for the send's operation (another agent's or tenant's → `404`, anything else → `409`; no `approval_id` → `403`); single use — the same `Idempotency-Key` replays the operation, another key is `409`; a send the engine refuses releases the claim. Revocation (token check) and quota are re-checked on that request, and right before the send is recorded the bound draft is re-read from the provider: another revision or a payload that no longer matches the approved hash (e.g. a recipient changed at the provider after the decision) releases the claim and is `409` (P14.07). A human passing `approval_id` is `400`.
+- **Not yet**: approval actions other than `send` (new recipients, delete, move, archive). Tests: `backend/crates/server-api/tests/approvals.rs`, E15 `backend/crates/agent-api/tests/draft_only.rs` (P14.07), unit tests in `service::approvals` and `tenancy::scopes`; client `apps/client/tests/approval-queue.test.tsx`.
+
+### Automation policies
+
+Implemented in P14.10 (`service::automations`; operations `listAutomations`, `createAutomation`, `getAutomation`, `updateAutomation`, `killAutomation`, `dryRunAutomation`; **I-08**). Every member may keep their own policies; another member's or tenant's policy is `404`. The automation scopes are first-party only (no agent grant can hold them). Behaviour, guardrails and the validator: [automation](../architecture/automation.md#implementation-p1410).
+
+- **Create** (`POST`): `definition` is the JSON text of a policy (strict reader: unknown or duplicate keys → `422 schema_violation`). Any `send_mode` other than `draft_only` → `422 send_mode_not_allowed`; a guardrail violation → `422` with its code as message. `account_id` needs a draft-capable grant: none → `422 account_not_granted` (like an unknown account), read-only → `403`. Starts `draft`, revision 1; the `Idempotency-Key` replays per member (another definition → `409`). Audited `automation.create`.
+- **Change** (`PATCH`): `{revision, definition?, status?: enabled | paused}`; stale revision → `409 stale_revision`; a new definition puts the policy back to `draft`; enabling an expired policy → `409 policy_expired`; a revoked one → `409 policy_revoked`; the same key and request replay. Audited `automation.update` / `.enable` / `.pause` with the revision.
+- **Kill switch** (`POST …/kill`): `revoked` for good, unfinished runs cancelled; a repeat answers the revoked policy. Audited `automation.kill`.
+- **Dry run** (`GET …/dry-run`): the validator over the newest 200 live, non-draft messages of the account (a live grant on it is needed, else `404`): per message `draft` or `blocked` + reason, counts, `would_send` always 0. Writes nothing.
+- Tests: `backend/crates/server-api/tests/automations.rs` and the automation cases of `tests/http.rs`; unit tests in `service::automations`.
+
+### Product sign-in
+
+Implemented in P6.11 (`service::signin` over `auth::oidc` / `auth::session`; contract operations `authorizeSignIn`, `signInCallback`, `requestToken`; all public — they run before a session exists and return no tenant data):
+
+- **`GET /v1/auth/authorize`** — a browser navigation, never fetched (the generated TypeScript client builds it with `authorizeSignInUrl`). Query: `response_type=code`, `redirect_uri`, `code_challenge` + `code_challenge_method=S256`, the client's `state` (1–512 printable ASCII), `device_id`, `platform`. The client request is checked first (exact registered redirect URI — loopback `http://127.0.0.1/<path>` any port —, S256, device); a refusal is the typed `400` and never redirects. Otherwise `302` to the identity provider with the backend's own PKCE S256, `state` and `nonce`; the pending login is single-use, 10 minutes, held in the API process (at most 10 000; `503` beyond). `503 provider_unavailable` when no identity provider is configured.
+- **`GET /v1/auth/callback`** — the identity provider's redirect. The pending login named by `state` is taken out first (an unknown, used or expired `state` is `400`: no client to return to); `state`, RFC 9207 `iss` and age are checked; the code is redeemed at the provider's token endpoint (`client_secret_basic` when a secret is configured) and the ID token verified against the provider's JWKS, both over HTTPS with verified certificates (Mozilla roots or an operator-supplied private CA; 10 s, 64 KiB / 256 KiB bounds). Success: `302` to the client's exact redirect URI with a 60 s one-time `code` and the client's `state`; a refusal: `302` there with `error=access_denied` (provider refused, login expired, inactive user) or `error=server_error` (any other failure, no detail) and the client's `state`. Nothing is created for a refused login.
+- **`POST /v1/auth/token`** (JSON `TokenRequest`, `Idempotency-Key` per the mutation convention; a lost answer is retried with the same key: within 300 s the retry gets a fresh sibling pair in the same session — no secret is stored to replay — while the first answer's pair stays valid until the first refresh with either pair ends the others; a duplicate arriving after that refresh, or the first refresh with a sibling pair it ended, is refused without revoking the session (a second refresh with that sibling is reuse); the same grant under another key or later is reuse) — `authorization_code` with `code`, `code_verifier`, `redirect_uri` opens a session; `refresh_token` rotates the pair. Answer `TokenResponse` (`access_token`, `token_type: Bearer`, `expires_in`, `refresh_token`, `refresh_expires_in`). A refused code (unknown, expired, wrong verifier or redirect URI — which burns it —, or reused — which revokes the session it opened) is `400 bad_request`; an unknown, expired, revoked or reused refresh token is `401 unauthorized` (reuse revokes the whole session).
+- **Sessions (P12.07, `service::sessions`, operations `listSessions`, `revokeSession`):** `GET /v1/sessions` lists the caller's own live sessions (not revoked, not expired), newest first, with `device_id`, `platform`, `authenticated_at`, `last_used_at` (last refresh) and `expires_at`; `current` marks the requesting token's session; no token, address or location is returned. `DELETE /v1/sessions/{id}` (`Idempotency-Key`) revokes one session and every token of it at once; `current` signs the requesting device out (the client calls it on sign-out). Both need `OwnDevicesManage` in the request organization (every role); the rows are the user's own, so another user's, an unknown, a malformed or an already revoked session is `404`. Revoking protects the account and needs no step-up.
+- **Limits:** pending logins are per process, so several API replicas need sticky routing of the callback until a shared store exists; step-up re-authentication over HTTP, discovery-document loading and the composition-root configuration of the identity provider are not built yet.
 
 <sub>Blueprint §13.2</sub>
 
@@ -117,9 +272,10 @@ Implemented in P8.04 (`service::accounts`, contract operations `connectAccount` 
 - **Quota:** `billing::quota` charges organization, user and mailbox subjects all-or-nothing in fixed windows, and only after authentication, authorization and the grant check, so an outsider cannot drain a tenant's quota. Limits are **[TBD]**; the default configuration is unlimited. Exceeded → `429 rate_limited` with `Retry-After`.
 - **Idempotency:** `POST /v1/actions` requires `Idempotency-Key`; the key plus a SHA-256 digest of the normalized payload is stored in `operation_dedupe`. The same key and payload replays the original operation; the same key with a different payload is `409 conflict`. The action and its `mail.action` job are written in one transaction (outbox).
 - **Snapshot:** the change-feed head is read before the first page and every page carries that same cursor (watermark), so changes committed while paging are replayed by `/changes`. Page tokens are opaque; folders come on the first page, messages newest first without tombstones (limit default 100, max 1000; changes default 500).
+- **Classification (P10.10):** a snapshot message carries the caller's `classification` (`MessageClassification`: decision, reason codes, provenance, score, model, message revision, Screener `allow` / `deny` / `none`) once the caller has one; `/changes` answers the caller's `priority.updated` changes with it and leaves other members' out ([classification in sync](../architecture/sync.md#classification-in-sync-p1010)).
 - **Live:** `WS /v1/live` takes the token in `Authorization` or as the subprotocol `towhom.bearer.<token>` (the server selects `towhom.v1`) and the organization in `X-Organization-Id` or `?organization_id=`; authentication and organization access are checked before the upgrade.
 - **Transport:** every response carries `X-Request-Id` (echoed or generated) and `Cache-Control: no-store`; request bodies are limited to 64 KiB; unknown paths answer a typed `404`.
-- `bin/api` still serves only the `/health` stub; wiring the router with the database pool, cursor keyring and live listener is TODO P5.16.
+- `bin/api` still serves only the `/health` stub; wiring the router with the database pool, cursor keyring and live listener is TODO P5.16. The stub already follows the transport rules above (`X-Request-Id`, `no-store`, the typed error for unknown paths `404` and malformed requests `400`; a wrong method on `/health` is `405` with `Allow: GET` and code `bad_request`, since `ErrorCode` has no method code), proven by `backend/bin/api/tests/contract.rs` against the generated wire types (P4.15). Header lines are read as bytes, so a non-UTF-8 header value (e.g. Latin-1 `0xE9`) does not stop the echo of a later `X-Request-Id`; a non-UTF-8 `X-Request-Id` value is replaced with a generated one (P4.17).
 
 ## Operation response and error shape
 
@@ -136,6 +292,8 @@ Error shape:
 ```json
 {"error": {"code": "rate_limited", "message": "Try again later", "retryable": true, "request_id": "req_123"}}
 ```
+
+Error codes are additive: a client that meets a code it does not know keeps the envelope (message, `retryable`, `request_id`, `Retry-After`) and treats the error by its HTTP status. The generated TypeScript client maps such a code to `unexpected_response`; the Rust client returns `ClientError::UnknownCode` with the wire code (P4.14). Only a body that is not the typed error shape is `Unexpected`; that includes a JSON array in place of the envelope or its `error` object, which is never read positionally (P4.16).
 
 <sub>Blueprint §13.2</sub>
 

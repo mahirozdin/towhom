@@ -31,11 +31,15 @@
 //!
 //! P5.15: [`audit`] is the audit writer (append-only `audit_events`, §9.3 fields as codes and IDs only, in the
 //! caller's tenant transaction) and the audited least-privilege operator path ([`audit::OPERATOR_ROLE`]).
+//!
+//! P16.02: [`backup`] writes and restores encrypted backups (metadata, sealed vault rows, billing) and re-applies
+//! the tombstones, revocations and hard deletes of newer replay sets on restore (ADR-0015).
 
 use sqlx::migrate::{MigrateError, Migrator};
 use sqlx::postgres::{PgPool, PgPoolOptions};
 
 pub mod audit;
+pub mod backup;
 pub mod changes;
 pub mod field;
 #[cfg(feature = "harness")]
@@ -46,12 +50,12 @@ pub mod vault;
 /// Database role of the API and workers (group role of their login roles): every metadata table, never
 /// `provider_secrets`.
 pub const APP_ROLE: &str = "towhom_app";
-/// Database role of the credential vault: `provider_secrets` only (I-10).
+/// Database role of the credential vault: `provider_secrets` and `byok_secrets` only (I-10).
 pub const VAULT_ROLE: &str = "towhom_vault";
 /// Database role owning the cross-tenant job functions (`towhom_jobs_*`); NOLOGIN, no process is a member (P5.10).
 pub const JOB_SCHEDULER_ROLE: &str = "towhom_job_scheduler";
 /// Tables only [`VAULT_ROLE`] may reach.
-pub const VAULT_TABLES: &[&str] = &["provider_secrets"];
+pub const VAULT_TABLES: &[&str] = &["provider_secrets", "byok_secrets"];
 /// Tables whose rows are never updated (trigger `towhom_append_only`) and on which [`APP_ROLE`] holds only
 /// `SELECT, INSERT` (P5.06).
 pub const APPEND_ONLY_TABLES: &[&str] = &["audit_events", "credit_ledger", "consent_records"];

@@ -1,6 +1,6 @@
 # Self-hosted deployment and custom server address
 
-> Last updated: 2026-12-09 — P9.02
+> Last updated: 2026-12-13 — P16.01, P16.02, P16.08
 > Source: blueprint §15.2–15.3 · Owner of: the self-host deployment bundle, production compose requirements, official apps with a custom server address, self-hosted mobile push options
 
 Self-hosting is allowed by the [license](licensing.md) without feature or usage limits. A backend account is
@@ -42,7 +42,7 @@ self-hosted CI, with the local K2 gate (`verify:batch`) as merge gate — see
 
 This bundle is the production shape. For development, `bash infra/scripts/bootstrap.sh` starts a separate local stack
 ([`infra/dev/compose.yaml`](../../infra/dev/compose.yaml): PostgreSQL + Stalwart, loopback-only) whose variables live in the
-root [`.env.example`](../../.env.example); the production variables are documented here when the production compose exists.
+root [`.env.example`](../../.env.example); the production stack is the [production compose](#production-compose) below.
 
 ## Production compose requirements
 
@@ -56,7 +56,7 @@ The production compose must provide:
 - resource limits;
 - non-root containers;
 - network separation;
-- backup/restore CLI;
+- backup/restore CLI (built: `towhom-backup`, P16.02, see [Backup and restore](#backup-and-restore));
 - model download with checksum verification (built: `models/image/Dockerfile` fetches the `models/registry` pins and fails the build on any size or SHA-256 difference, P9.02);
 - config schema;
 - one-time admin bootstrap credential;
@@ -68,6 +68,151 @@ Self-hosted AI is BYOK or operator-configured; no official AI subscription is re
 config on self-hosted ([threat model](../security/threat-model.md#threat-model)).
 
 <sub>Blueprint §15.2</sub>
+
+## Production compose
+
+Built in P16.01. Files: [`infra/compose/compose.yaml`](../../infra/compose/compose.yaml) (stack),
+[`infra/compose/.env.example`](../../infra/compose/.env.example) (settings, copied to `infra/compose/.env`),
+[`infra/compose/init-secrets.sh`](../../infra/compose/init-secrets.sh) (secret files),
+[`infra/compose/Caddyfile`](../../infra/compose/Caddyfile) (TLS proxy), images
+[`infra/images/backend.Dockerfile`](../../infra/images/backend.Dockerfile) (`towhom-backend`: `towhom-api` with the
+web client bundle, `towhom-worker`, `towhom-migrate`), [`infra/images/proxy.Dockerfile`](../../infra/images/proxy.Dockerfile)
+(`towhom-proxy`, Caddy) and [`models/image/Dockerfile`](../../models/image/Dockerfile) (`towhom-decision-model`).
+
+```bash
+bash infra/compose/init-secrets.sh                      # once; never overwrites an existing file
+cp infra/compose/.env.example infra/compose/.env        # set TOWHOM_DOMAIN (and release image digests)
+docker compose -f infra/compose/compose.yaml build      # unless TOWHOM_*_IMAGE name released images
+docker compose -f infra/compose/compose.yaml --env-file infra/compose/.env up -d
+```
+
+Start order: `postgres` healthy → `decision-model` (verifies the pinned model files, exits 0) and `migrate`
+(one-shot, below) → `api` healthy and `worker` → `proxy`. The stack is checked statically by
+`infra/scripts/test_compose.py` (in `gates:test`) and booted from scratch by `bash infra/compose/boot-test.sh`.
+
+| Requirement | How the compose meets it |
+|---|---|
+| Pinned digests | Third-party images (`postgres`, Caddy, the Node/Rust/Debian build bases) are pinned by tag and digest; the ToWhom images default to the local build (`docker compose build` → `towhom-*:local`), a release deployment names them by digest (`TOWHOM_*_IMAGE=…@sha256:…`; a release lists its digests in `IMAGES` and signs them in its provenance, [release contents](distribution.md#release-contents)) |
+| One-shot migrations | `migrate` runs `towhom-migrate` as the owner; `api` and `worker` wait for `service_completed_successfully` |
+| Health/readiness probes | `postgres` (`pg_isready`), `api` (`GET /health` over bash `/dev/tcp`, the image has no HTTP client), `proxy` (`:8081/healthz`, unpublished); the worker has no port (restart policy) |
+| TLS reverse proxy | Caddy obtains the certificate for `TOWHOM_DOMAIN` (ACME; `localhost` gets its internal CA), redirects HTTP, strips `/api` (the web client's same-origin backend prefix) and proxies everything to `api` |
+| Secret files | `init-secrets.sh` writes random values (directory `0700`, files `0644` for the container uids); mounted at `/run/secrets/*` and read through the `*_FILE` variables. Back them up with the database: without `kek`/`field_roots` the vault cannot be decrypted |
+| Resource limits | CPU, memory and pid limits per service (`TOWHOM_*_CPUS`, `TOWHOM_*_MEMORY`) |
+| Non-root containers | `towhom-*` images run as uid 65532, PostgreSQL as 999; every service has a read-only root file system, `cap_drop: ALL`, `no-new-privileges` |
+| Network separation | `edge` (proxy ↔ api), `data` (`internal`: PostgreSQL, migrate, api, worker), `egress` (api and worker to mail and identity providers); the model check has no network; only the proxy publishes ports |
+| Model checksum verification | `decision-model` must exit 0 before the worker starts |
+| No default passwords | No secret value in the compose or `.env`; every password and key is a random secret file. Non-secret defaults only: `TOWHOM_DOMAIN=localhost` (internal CA), local image tags |
+| Backup/restore CLI | `towhom-backup` (P16.02): [Backup and restore](#backup-and-restore) |
+| Config schema, one-time admin bootstrap credential | Not yet: P16.10 (configuration errors already exit 2 naming the variable) |
+| Fake provider for development | The development stack (`infra/dev/compose.yaml`) and `towhom-api --fake-provider`; the production compose always runs `--real-providers` |
+
+### One-shot migration
+
+`towhom-migrate` ([`backend/bin/api/src/migrate.rs`](../../backend/bin/api/src/migrate.rs)) applies every pending
+migration as the database owner (under SQLx's advisory lock; a changed or dirty applied migration fails), then
+provisions the process logins from their own URLs, so each password is written once: the role in
+`TOWHOM_APP_DATABASE_URL_FILE` becomes a `LOGIN NOINHERIT` member of `towhom_app` only, the role in
+`TOWHOM_VAULT_DATABASE_URL_FILE` a member of `towhom_vault` only (both `NOSUPERUSER NOBYPASSRLS NOCREATEROLE
+NOCREATEDB`). Rerunning is a no-op; editing a URL's password and rerunning rotates it. It refuses the owner, a
+built-in, an existing `NOLOGIN` product role or a superuser as a login, and one role for both. Exit 2 =
+configuration error, 1 = database failure; messages never contain a value. Test: `backend/bin/api/tests/migrate.rs`.
+
+| Variable | Meaning |
+|---|---|
+| `DATABASE_URL` or `DATABASE_URL_FILE` | Required. The owner's `postgres://…` (the PostgreSQL bootstrap user in the compose) |
+| `TOWHOM_APP_DATABASE_URL_FILE` | Optional. The API and worker `DATABASE_URL_FILE`; its role and password are provisioned |
+| `TOWHOM_VAULT_DATABASE_URL_FILE` | Optional. The vault URL file; its role and password are provisioned |
+
+## Backup and restore
+
+`towhom-backup` (P16.02, [`backend/bin/api/src/backup_main.rs`](../../backend/bin/api/src/backup_main.rs) over
+[`storage::backup`](../../backend/crates/storage/src/backup.rs); [ADR-0015](../adr/0015-retention-deletion-backup-region.md))
+ships next to `towhom-api`. The database comes from `DATABASE_URL` / `DATABASE_URL_FILE`, the key from `--key-file`
+or `TOWHOM_BACKUP_KEY_FILE`; output is counts only.
+
+| Command | What it does |
+|---|---|
+| `keygen --out FILE` | New 256-bit backup key (64 hex digits, mode 0600). Keep it outside the database host and its backups; a key file readable by group or others is refused. |
+| `create --out FILE` | Full backup at one `REPEATABLE READ` snapshot: every `public` table (metadata, vault rows still sealed under the KEK, billing), sequence states, schema version and the replay set. Needs a superuser or `BYPASSRLS` role (forced RLS would hide tenant rows; refused, never partial). |
+| `tombstones --out FILE` | Replay set only: `deleted_at` tombstones, revocations (`revoked_at` + `revoke_reason`, `disabled_at` + `connection_state`) and the live ID sets of `mailbox_accounts`, `provider_secrets`, `byok_secrets`, `webhook_endpoints`. Small; run it often (more often than `create`). |
+| `inspect --in FILE` | Authenticates the whole file and prints its summary, without a database. |
+| `restore --in FILE [--replay FILE]…` | Superuser, into a fresh database: migrates it to the backup's schema version (the release that wrote the backup), refuses any non-empty table, loads with triggers paused, then re-applies each newer replay set with triggers on: tombstones and revocations are set again, and accounts, credentials, BYOK keys and webhook endpoints a newer live set no longer lists are deleted again (accounts with the disconnect cascade, endpoints with their delivery log). A replay set older than the backup is refused. One transaction: a failure leaves the target empty. |
+| `verify --replay FILE` | Checks a restored database against a replay set: no deleted row live, no revoked row active, no hard-deleted ID back. |
+
+Files: 48-byte header (magic, version, kind, key ID, nonce prefix), then XChaCha20-Poly1305 chunks of ≤ 1 MiB
+bound to the header, their position and a last-chunk flag: a wrong key, any flipped, reordered, dropped or appended
+chunk and truncation fail before anything is applied. Files are written through `<out>.partial` and never overwrite.
+
+Drill: [`infra/deployment/backup_drill.sh`](../../infra/deployment/backup_drill.sh) (`SOURCE_DATABASE_URL`,
+`SCRATCH_DATABASE_URL`, `TOWHOM_BACKUP_KEY_FILE`, optional `BACKUP_FILE`) restores a backup into a scratch database,
+re-applies the source's current replay set, runs `verify` and prints the elapsed time; tested end to end by
+`backend/bin/api/tests/backup_drill.rs`. Scheduling, retention (backups 30 days [PROPOSED]) and off-host storage are
+the operator's.
+
+## API process configuration
+
+`towhom-api` is the API composition root (P5.16, [`backend/bin/api/src/root.rs`](../../backend/bin/api/src/root.rs)):
+with a database configured it serves the REST router and `WS /v1/live` over the shared service layer, runs the
+change-feed listener (restarted with backoff) and shuts down gracefully on `SIGTERM`/`SIGINT` (stops accepting,
+drains in-flight requests for at most 10 s). It never runs migrations: those are the one-shot step before start.
+Without a database, `--fake-provider` starts the health-only development stub used by `verify:smoke`.
+`--real-providers` (database required) also enables the mailbox services ([`mail.rs`](../../backend/bin/api/src/mail.rs)):
+accounts, body/attachment streams, provider search, drafts and sends over one provider port that opens each account
+through the worker's production connector, remote content through the public-only SSRF guard, and mailbox OAuth when
+its client is configured. `--fake-provider` refuses the mailbox variables; `--real-providers` requires them.
+
+| Variable | Meaning |
+|---|---|
+| `DATABASE_URL` or `DATABASE_URL_FILE` | `postgres://…` of a login role that is a member of `towhom_app` (each connection runs `SET ROLE towhom_app`: no superuser, no `BYPASSRLS`). `_FILE` names a secret file. Both unset → no composition root |
+| `TOWHOM_CURSOR_KEYS_FILE` | Required. Secret file of change-feed cursor keys, one `<id>:<64 hex>` per line (id 0–255): the first line signs, later lines still verify (rotation: prepend the new key, drop the old one after the cursor lifetime) |
+| `TOWHOM_DB_MAX_CONNECTIONS` | Request pool size, 1–1000 (default 16); the change-feed listener uses one more, dedicated connection (plan `max_connections` + 1 per process) |
+| `TOWHOM_QUOTA_ORGANIZATION`, `TOWHOM_QUOTA_USER`, `TOWHOM_QUOTA_AGENT`, `TOWHOM_QUOTA_MAILBOX` | `<requests>/<seconds>` per subject; unset = unlimited (plan limits are an open item) |
+| `TOWHOM_BILLING` | `self_hosted` (default) or `official_cloud` (P15.07). Self-hosted: the local entitlement provider — every organization gets the `self_hosted` plan with everything unlocked, no billing record is read and no billing vendor is ever called (I-12). Official cloud: the plan matrix |
+| `TOWHOM_ENTITLEMENT_MATRIX_FILE` | `official_cloud` only: the plan matrix JSON (default: the §2.1 proposal, [commercial model](../product/commercial-model.md#entitlements)); set on a self-hosted instance it is a configuration error, never enforced |
+| `TOWHOM_INSTANCE_NAME` | Instance name in `GET /v1/capabilities` (default `ToWhom`) |
+| `TOWHOM_VAPID_PRIVATE_KEY_FILE`, `TOWHOM_VAPID_SUBJECT` | The instance's own Web Push identity (P16.05): a PKCS#8 PEM P-256 secret file and the operator contact (`mailto:` or `https:`), both or neither. Set → `GET /v1/capabilities` reports `push.web_push: true` with `push.vapid_public_key`; unset → no Web Push. See [push on a self-hosted instance](#push-on-a-self-hosted-instance) |
+| `TOWHOM_WEB_ROOT` | Directory of the built web client (holds `index.html`; set in the `towhom-backend` image). Set → every `GET`/`HEAD` no API route answers is served from it: files with their type and `nosniff`, `/assets/*` cached immutably, extension-less paths get `index.html`; API paths (`/v1`, `/mcp`, `/api`, `/health`, `/.well-known/`) keep the JSON `404`; traversal, hidden files and symlinks out of the root are refused (P16.01, [`web.rs`](../../backend/crates/server-api/src/web.rs)). Unset → API only |
+| `TOWHOM_CORS_ORIGINS` | Web origins granted cross-origin REST access (P16.03): comma-separated exact origins (`https://host[:port]`; plain `http` only on `localhost`, `127.0.0.1`, `[::1]`), `none` = off. Unset → the official web origin(s) (default on; the list is empty until the official domain is chosen, manual M03). Granted by name, never `*` or credentials; a preflight from another origin is `403` |
+| `TOWHOM_MCP_PUBLIC_ORIGIN` | `https://<api>` origin without a path; set → the remote MCP server is served at `/mcp` and `/mcp/read-only` with RFC 9728 metadata ([MCP](../api/mcp.md)); unset → no MCP endpoint |
+| `TOWHOM_MCP_AUTHORIZATION_SERVERS`, `TOWHOM_MCP_ALLOWED_ORIGINS` | With `TOWHOM_MCP_PUBLIC_ORIGIN`: `https://` authorization server URLs named in the metadata, and browser origins allowed to call the MCP endpoint (spaces or commas); default none |
+| `TOWHOM_OIDC_ISSUER` | Identity provider of product sign-in (`/v1/auth/*`). Unset → sign-in answers `503` and every other `TOWHOM_OIDC_*` / `TOWHOM_SIGNIN_*` variable must be unset too |
+| `TOWHOM_OIDC_CLIENT_ID`, `TOWHOM_OIDC_CLIENT_SECRET_FILE` | The backend's client at the provider; the secret file is optional (without it a public client relying on PKCE) |
+| `TOWHOM_OIDC_AUTHORIZATION_ENDPOINT`, `TOWHOM_OIDC_TOKEN_ENDPOINT`, `TOWHOM_OIDC_JWKS_URI` | The provider's discovery values; token endpoint and JWKS must be HTTPS (certificate verified against the Mozilla roots) |
+| `TOWHOM_OIDC_REDIRECT_URI` | The backend's exact registered callback, `https://<api>/v1/auth/callback` |
+| `TOWHOM_OIDC_ISS_PARAMETER_SUPPORTED` | `true` when the provider sends RFC 9207 `iss` (default `false`) |
+| `TOWHOM_SIGNIN_REDIRECT_URIS` | Exact redirect URIs of the ToWhom clients, space or comma separated: web `https://<app>/auth/callback`, shells `towhom://auth/callback`, desktop loopback `http://127.0.0.1/<path>` (any port) |
+| `TOWHOM_SIGNIN_DATA_REGION` | Data region of a first sign-in's personal organization (required with sign-in) |
+| `TOWHOM_SIGNIN_LOCALE`, `TOWHOM_SIGNIN_ORGANIZATION_NAME` | A first sign-in's locale (default `en`) and personal organization name (default `Personal`) |
+| `TOWHOM_VAULT_DATABASE_URL_FILE`, `TOWHOM_KEK_FILE`, `TOWHOM_FIELD_ROOTS_FILE`, `TOWHOM_EGRESS` | `--real-providers` only, the worker's values (below): vault login, KEK and field roots, provider egress policy |
+| `TOWHOM_STREAM_KEYS_FILE` | `--real-providers`: secret file of stream grant keys, cursor key format (first signs) |
+| `TOWHOM_TRUSTED_AUTHSERV_IDS` | `--real-providers`: authserv-ids whose topmost `Authentication-Results` the one-click unsubscribe trusts, space or comma separated (unset: none, fail closed) |
+| `TOWHOM_MAILBOX_OAUTH_MICROSOFT_*`, `TOWHOM_MAILBOX_OAUTH_CLIENT_REDIRECT_URIS` | Mailbox OAuth client (the worker's variables below) and the ToWhom clients' exact return addresses after an authorization; unset → the mailbox OAuth endpoints answer `503` |
+
+TLS to PostgreSQL follows the URL's `sslmode` (e.g. `?sslmode=verify-full`; rustls with the Mozilla roots, `sslrootcert=<path>` for a private CA).
+An empty value counts as unset. A configuration error exits 2, an unreachable database 1; messages name the
+variable, never its value, the URL or a database error (I-10). Process test: `backend/bin/api/tests/root.rs`.
+
+## Worker process configuration
+
+`towhom-worker` (P8.22, [`backend/bin/worker/src/config.rs`](../../backend/bin/worker/src/config.rs)) claims mailbox
+account leases and drives each account through the IMAP + SMTP or JMAP adapter of its preset
+([sync.md](../architecture/sync.md#sync-worker-wiring-p814)). Run as many processes as needed, each with its own
+`TOWHOM_WORKER_ID`; leases keep two workers off one mailbox. `SIGTERM`/`SIGINT` releases every lease before exit.
+
+| Variable | Meaning |
+|---|---|
+| `DATABASE_URL` or `DATABASE_URL_FILE` | Required. `postgres://…` of a login role that is a member of `towhom_app` (each connection runs `SET ROLE towhom_app`) |
+| `TOWHOM_VAULT_DATABASE_URL_FILE` | Required. Secret file: `postgres://…` of a login role that is a member of the vault role (credential decryption only here, I-10) |
+| `TOWHOM_KEK_FILE` | Required. Secret file of the vault key-encryption roots, `v<version> = <hex>` per line, highest version current |
+| `TOWHOM_FIELD_ROOTS_FILE` | Required. Secret file of the field-encryption roots, same format (≥ 32 bytes each) |
+| `TOWHOM_WORKER_ID` | Required. Lease owner name `[a-z0-9_.-]{1,64}`, unique per process |
+| `TOWHOM_EGRESS` | `self_hosted` (default; private provider hosts allowed) or `official_cloud` (public addresses only) |
+| `TOWHOM_DB_MAX_CONNECTIONS` | Application pool size, 1–1000 (default 16); the vault pool has 4 more |
+| `TOWHOM_MAILBOX_OAUTH_MICROSOFT_CLIENT_ID` | ToWhom's mailbox OAuth client at Microsoft (the same client as the API process). Unset → OAuth mailboxes are unavailable and every other `TOWHOM_MAILBOX_OAUTH_MICROSOFT_*` must be unset |
+| `TOWHOM_MAILBOX_OAUTH_MICROSOFT_ISSUER`, `_AUTHORIZATION_ENDPOINT`, `_TOKEN_ENDPOINT`, `_JWKS_URI`, `_REDIRECT_URI`, `_CLIENT_SECRET_FILE` | Required with the client ID except the optional secret file: the issuer (one `{tenantid}` placeholder allowed), HTTPS endpoints and the backend's exact callback `https://<api>/v1/accounts/oauth/callback`; access tokens are refreshed single-flight through the token endpoint and kept in the vault |
+
+Not yet configurable (TODO P8.25): stored servers for presets whose servers the user names. A configuration error
+exits 2, an unreachable database 1; messages name the variable, never its value.
 
 ## Official apps with a custom server address
 
@@ -83,6 +228,11 @@ config on self-hosted ([threat model](../security/threat-model.md#threat-model))
   web origin (default on, operator-configurable). The client-side CSP consequence (`connect-src`) is in the
   [client rules](../architecture/client.md).
 - Compatibility window: official apps support the current and previous API minor version **[PROPOSED]**.
+  Implemented (P16.03): `GET /v1/capabilities` lists the current and previous minor; the app accepts a server
+  serving its own minor or the previous one.
+- Implementation (P16.03): the allowlist is `TOWHOM_CORS_ORIGINS` ([API process configuration](#api-process-configuration));
+  E03 runs in `apps/client/tests/custom-server.test.tsx` (egress spy over every network primitive of the page) and
+  `backend/crates/server-api/tests/custom_server.rs`.
 - Anyone may also build the client with their own bundle ID, push credentials and OAuth clients, within the
   [license](licensing.md).
 
@@ -106,6 +256,31 @@ APNs and FCM credentials belong to the official app identity and are never distr
   invalidates every browser subscription. Relay threat analysis and the degraded mode per surface:
   [ADR-0013](../adr/0013-self-hosted-push-relay-custom-server.md#relay-options-threat-analysis-p209).
 - Push parity for self-hosted mobile is not promised until path A is verified.
+
+### Push on a self-hosted instance
+
+Default until M17 decides (P16.05): **option C** for official mobile binaries, Web Push with the instance's own
+VAPID key for browsers.
+
+- **VAPID key.** `openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out vapid.pem`, mount it as a
+  secret file and set `TOWHOM_VAPID_PRIVATE_KEY_FILE` and `TOWHOM_VAPID_SUBJECT` (e.g. `mailto:ops@example.org`;
+  the push services may use it to contact the operator). Back the file up with the instance secrets: a new key
+  invalidates every browser subscription.
+- **Sender** ([`service::webpush`](../../backend/crates/service/src/webpush.rs)): RFC 8291 `aes128gcm` with a fresh
+  ephemeral key and salt per message, an ES256 VAPID JWT (12 h, `aud` = the push service origin), `Urgency: high`,
+  `TTL` 1 h; the browser-chosen endpoint goes through the SSRF egress guard (no redirect). `201` accepted,
+  `404`/`410` clears the subscription, anything else is not retried: the change feed carries the truth. No
+  official endpoint is involved (I-12).
+- **Capability flag.** `GET /v1/capabilities` → `push.web_push` (true only together with `push.vapid_public_key`)
+  and `push.mobile` (`none` until a relay, P16.06, or operator APNs/FCM exist). The client shows the mode in
+  notification settings ([`notificationMode.ts`](../../apps/client/src/features/settings/notificationMode.ts)):
+
+| Mode | When | What the user gets |
+|---|---|---|
+| `push` | Browser with Web Push on a server with a VAPID key; native shell on a server with `official_relay` / `operator_push` | Background wake-ups (never guaranteed) |
+| `tray` | Desktop shell with its tray process | Notifications while the tray runs, none after quit |
+| `mobileDegraded` | Native shell, `mobile: none` (option C) | Live in the foreground; background sync scheduled by the OS, so late or on open |
+| `openOnly` | Browser without push support, or a server without Web Push | Only while the app is open |
 
 Client-side notification behaviour is described in the [client architecture](../architecture/client.md).
 

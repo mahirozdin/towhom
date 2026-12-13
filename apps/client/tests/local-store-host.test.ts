@@ -2,8 +2,14 @@
 // P6.01 acceptance: the store Worker protocol (host.ts ↔ client.ts) over a real MessageChannel — open, typed calls,
 // errors without stacks, sign-out delete removes keys and file, "keep locked offline archive" keeps both, the
 // "public computer" mode keeps nothing, a profile switch opens a separate store.
+// P12.07 / ADR-0022: a session's store opens through `openSessionStore`, so a "public computer" session (threat model
+// "shared browser": no persistent cache) opens in memory with memory keys and leaves nothing behind; no production
+// code opens the store any other way.
+import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { dirname, join, relative, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
-import { LocalStoreClient, LocalStoreError, type StorePort } from '../src/store/client';
+import { LocalStoreClient, LocalStoreError, openSessionStore, type StorePort } from '../src/store/client';
 import { createStoreHost, type StoreRequest } from '../src/store/host';
 import { MemoryKeyStore } from '../src/store/keyStore';
 import { profileDbFile, profileKey, type LocalProfile } from '../src/store/profile';
@@ -116,5 +122,43 @@ describe('local store Worker protocol (P6.01)', () => {
     expect(files.size).toBe(2);
     expect((await client.open(A, { persistent: true })).outcome).toBe('reused');
     expect((await client.call('search', 'kirmizi')).map((h) => h.messageId)).toEqual(['m1']);
+  });
+});
+
+describe('a session opens its store through openSessionStore (P12.07, ADR-0022)', () => {
+  it('a "public computer" session opens in memory and leaves no file, no keys and no data for the next open', async () => {
+    const { client, files, opened, keyStore } = await setup();
+    const res = await openSessionStore(client, A, { publicComputer: true });
+    expect(res.persistent).toBe(false);
+    expect(opened).toEqual([{ file: profileDbFile(await profileKey(A)), persistent: false }]);
+    await fill(client);
+    await client.signOut();
+    expect(files.size).toBe(0);
+    expect(await keyStore.load(await profileKey(A))).toBeNull();
+    expect((await openSessionStore(client, A, { publicComputer: true })).outcome).toBe('fresh');
+    expect(await client.call('search', 'kirmizi')).toEqual([]);
+  });
+
+  it('a normal session opens the persistent store', async () => {
+    const { client, files, opened, keyStore } = await setup();
+    const res = await openSessionStore(client, A, { publicComputer: false });
+    expect(res.persistent).toBe(true);
+    expect(opened).toEqual([{ file: profileDbFile(await profileKey(A)), persistent: true }]);
+    await fill(client);
+    expect(files.size).toBe(1);
+    expect(await keyStore.load(await profileKey(A))).not.toBeNull();
+  });
+
+  it('no production code outside the store layer opens the store except through openSessionStore', () => {
+    const src = join(dirname(fileURLToPath(import.meta.url)), '..', 'src');
+    const walk = (d: string): string[] => readdirSync(d).flatMap((n) => {
+      const f = join(d, n);
+      return statSync(f).isDirectory() ? walk(f) : /\.tsx?$/.test(n) ? [f] : [];
+    });
+    const offenders = walk(src)
+      .filter((f) => !relative(src, f).startsWith(`store${sep}`))
+      .filter((f) => /\.open\([^)]*\bpersistent\s*:/.test(readFileSync(f, 'utf8')) || /\bop:\s*'open'/.test(readFileSync(f, 'utf8')))
+      .map((f) => relative(src, f));
+    expect(offenders).toEqual([]);
   });
 });

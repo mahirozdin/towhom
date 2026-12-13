@@ -16,7 +16,9 @@ const SCHEMA_TABLES = ['accounts', 'folders', 'messages', 'message_locations', '
   // P11.08 attachment explorer and correspondents
   'attachments', 'correspondents', 'message_correspondents',
   // P11.09 offline scope and sync health
-  'offline_scopes', 'sync_health'];
+  'offline_scopes', 'sync_health',
+  // P10.06 Screener sender choices
+  'screener_senders'];
 
 const tables = (db: Awaited<ReturnType<typeof memDb>>) =>
   db.selectArrays("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'fts_messages_%'").map((r) => String(r[0]));

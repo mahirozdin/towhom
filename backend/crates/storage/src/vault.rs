@@ -36,6 +36,10 @@
 //! current version without re-encrypting the credential ([`VaultWriter::rotate`]); removing a version from the
 //! KEK (key file or KMS) makes every DEK still wrapped by it undecryptable at once. Disconnecting a mailbox
 //! deletes its secret immediately ([`VaultWriter::delete`], and the `ON DELETE CASCADE` from `mailbox_accounts`).
+//!
+//! **BYOK keys** (P13.04) use the same envelope, KEK and vault role in their own table `byok_secrets`: [`byok`].
+
+pub mod byok;
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -239,6 +243,17 @@ impl RefreshStatus {
             Self::Refreshing => "refreshing",
             Self::Failed => "failed",
             Self::Revoked => "revoked",
+        }
+    }
+
+    /// Parses a column value of an OAuth credential (`not_applicable` belongs to passwords: not a refresh state).
+    pub fn parse(s: &str) -> Result<Self, VaultError> {
+        match s {
+            "ok" => Ok(Self::Ok),
+            "refreshing" => Ok(Self::Refreshing),
+            "failed" => Ok(Self::Failed),
+            "revoked" => Ok(Self::Revoked),
+            _ => Err(VaultError::Malformed),
         }
     }
 }
@@ -888,6 +903,25 @@ impl<K: KeyEncryptionKey> VaultWriter<K> {
         Ok(n > 0)
     }
 
+    /// The refresh state of the OAuth credential of `account` (P8.13: authorize decides connect or reconnect).
+    /// `None` when the account has no OAuth credential in this organization. Reads no secret material.
+    pub async fn oauth_status(
+        &self,
+        organization: OrganizationId,
+        account: MailboxAccountId,
+    ) -> Result<Option<RefreshStatus>, VaultError> {
+        let mut tx = vault_tx(&self.pool, organization).await?;
+        let status: Option<String> = sqlx::query_scalar(
+            "SELECT refresh_status FROM provider_secrets
+              WHERE mailbox_account_id = $1::uuid AND auth_method = 'oauth2'",
+        )
+        .bind(account.to_string())
+        .fetch_optional(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        status.as_deref().map(RefreshStatus::parse).transpose()
+    }
+
     /// Re-wraps the DEK of `account` under the KEK's current version (rotation); the sealed credential itself is
     /// unchanged. `Ok(false)` when it already uses the current version. Connection-manager only (it unwraps).
     #[cfg(feature = "vault-open")]
@@ -1074,4 +1108,31 @@ impl<K: KeyEncryptionKey> VaultOpener<K> {
             secret,
         })
     }
+}
+
+/// Backup support (P16.02, ADR-0015): the IDs of every stored mailbox credential, read by
+/// [`crate::backup`] into a replay set. Runs on the backup's own connection (a superuser or `BYPASSRLS` role); the
+/// credentials themselves are only ever copied as ciphertext, never opened.
+pub(crate) async fn backup_live_ids(
+    conn: &mut sqlx::PgConnection,
+) -> Result<Vec<String>, sqlx::Error> {
+    sqlx::query_scalar("SELECT id::text FROM provider_secrets ORDER BY id")
+        .fetch_all(conn)
+        .await
+}
+
+/// Restore support (P16.02, ADR-0015): deletes every restored mailbox credential that a newer replay set no longer
+/// lists (deleted on disconnect or revoke after the backup was taken), so a deleted secret never comes back.
+/// Returns the number of credentials deleted.
+pub(crate) async fn restore_purge(
+    conn: &mut sqlx::PgConnection,
+    live: &[String],
+) -> Result<u64, sqlx::Error> {
+    Ok(
+        sqlx::query("DELETE FROM provider_secrets WHERE NOT (id = ANY ($1::text[]::uuid[]))")
+            .bind(live)
+            .execute(conn)
+            .await?
+            .rows_affected(),
+    )
 }

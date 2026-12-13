@@ -403,12 +403,14 @@ impl SendState {
     pub fn is_terminal(self) -> bool {
         matches!(
             self,
-            Self::SentReconciled | Self::Permanent | Self::UnknownOutcome | Self::Cancelled
+            Self::SentReconciled | Self::Permanent | Self::Cancelled
         )
     }
 
     /// Whether `self → to` is legal. Cancel is only possible before `Submitting` (atomic claim);
-    /// nothing leaves `UnknownOutcome` towards another submission.
+    /// nothing leaves `UnknownOutcome` towards another submission: its only exit is `SentReconciled`, once its copy
+    /// shows up in Sent (the ambiguous submission was delivered after all). A send waiting to retry has submitted
+    /// nothing, so an externally changed draft pauses it back to `ProviderDraft` like a scheduled one.
     pub fn can_transition(self, to: Self) -> bool {
         use SendState::*;
         matches!(
@@ -423,8 +425,11 @@ impl SendState {
                     Submitting,
                     Accepted | RetryWait | Permanent | UnknownOutcome
                 )
-                | (RetryWait, Submitting | Permanent | Cancelled)
-                | (Accepted, SentReconciled)
+                | (
+                    RetryWait,
+                    Submitting | Permanent | Cancelled | ProviderDraft
+                )
+                | (Accepted | UnknownOutcome, SentReconciled)
         )
     }
 

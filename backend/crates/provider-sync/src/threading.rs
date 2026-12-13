@@ -12,7 +12,7 @@
 //! the parent's `Message-ID`, a parent finds its earlier-synced replies by their references, and siblings find
 //! each other through the common root they reference. When one message links two threads, they are merged.
 
-use domain::mail::normalize_subject;
+use domain::mail::{normalize_message_id, normalize_subject};
 use provider_core::ThreadHeaders;
 use storage::field::{FieldKeyring, HashPurpose, KeyedHash};
 
@@ -68,8 +68,8 @@ impl ThreadKeys {
             .chain(&headers.in_reply_to)
             .filter_map(|i| clean_id(i))
         {
-            let norm = storage::field::normalize(&id);
-            let own = own_id.as_deref().map(storage::field::normalize);
+            let norm = normalize_message_id(&id);
+            let own = own_id.as_deref().map(normalize_message_id);
             if own.as_deref() != Some(norm.as_str()) && !refs.contains(&norm) {
                 refs.push(norm);
             }
@@ -80,6 +80,8 @@ impl ThreadKeys {
             refs.truncate(1);
             refs.extend(tail);
         }
+        // Every id is hashed in its normalized form, the form provider lookups compare too.
+        let own_id = own_id.as_deref().map(normalize_message_id);
         let mut lookup = Vec::new();
         for id in own_id.iter().chain(&refs) {
             for h in keys.lookup_candidates(HashPurpose::MessageId, id) {

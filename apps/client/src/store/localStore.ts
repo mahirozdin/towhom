@@ -18,13 +18,13 @@ import { DATA_TABLES, migrate } from './migrations';
 import { profileKey, type LocalProfile } from './profile';
 import { queryTokenGroups, phraseMatch } from './searchText';
 import {
-  FTS_FIELDS, buildCoverage, checkSearchQuery, fieldMatch, searchWhere, type LocalSearchResult, type MailboxCoverage,
+  FTS_FIELDS, MAX_STALE_KEYS, buildCoverage, checkSearchQuery, fieldMatch, keyRange, searchWhere, windowLow, type LocalSearchResult, type MailboxCoverage,
   type SearchQuery,
 } from './search';
 import { asBytes, run, transaction, type SqlDb, type SqlValue } from './sql';
 import {
-  applyChangePageTx, applySnapshotPageTx, markResync, readSyncState, writeAccount, writeFolder, writeMessage,
-  type ChangePageResult, type SnapshotPageResult, type SyncState,
+  applyChangePageTx, applySnapshotPageTx, applySyncedScreenerTx, markResync, readSyncState, rekeyStaleTx, senderKeysOf,
+  setScreenerTx, storeClassificationTx, writeAccount, writeFolder, writeMessage, type ChangePageResult, type SnapshotPageResult, type SyncState,
 } from './syncApply';
 import {
   CANCELLABLE_STATES, ROLLED_BACK_STATES, cancelActionTx, claimNextTx, compensationFor, dismissActionTx, enqueueActionTx,
@@ -32,12 +32,17 @@ import {
   type ActionOutcome, type LocalAction, type NewAction, type UndoOutcome, type UndoRequest,
 } from './outboxApply';
 import type { MailActionRequest } from '../generated/api';
-import { checkDraft, checkSendable, DraftError, type DraftInput, type LocalDraft } from './drafts';
+import { checkDraft, checkSendable, claimLive, DraftError, holdRunning, MAX_SEND_HOLD_MS, type DraftInput, type LocalDraft } from './drafts';
 import {
-  checkClassification, importanceOf, inboxWhere, type ClassificationInput, type Importance, type InboxCounts, type InboxQuery,
+  checkClassification, importanceOf, inboxWhere, type ClassificationInput, type Importance, type ImportanceDecision, type InboxCounts, type InboxQuery,
   type MailboxAccount,
 } from './importance';
 import { IN_FOLDER, type MailboxFolder, sortFolders } from './mailboxes';
+import {
+  SCREENER_DENIED, SCREENER_OFF, SCREENER_SETTING, SCREENER_WAITING, ScreenerError, isScreenerChoice, screenerSetting,
+  screenerWaitingBind,
+  type ScreenerChoice, type ScreenerSetting,
+} from './screener';
 import {
   CORRESPONDENT_ROLES, attachmentKind, checkAttachments, explorerLimit, normalizeAddress, type AttachmentEntry, type AttachmentKind,
   type AttachmentList, type AttachmentMeta, type AttachmentQuery, type ContactList, type ContactQuery, type CorrespondentRole,
@@ -187,9 +192,29 @@ export class LocalStore {
     if (outcome !== 'reused') writeSetting(db, CANARY_KEY, await seal(keys, `settings:${CANARY_KEY}`, CANARY));
     // A previous session that died mid-send left IN_FLIGHT actions: resend them with the same idempotency key.
     transaction(db, () => recoverInFlightTx(db, new Date().toISOString()));
+    // Too many stale-keyed rows (a cache from before the time keys, or drifted instants) send every search down the
+    // full-sort path: give them time keys now; the search index follows through _fts_reindex below (P11 review r1).
+    const stale = Number(db.selectValue('SELECT count(*) FROM (SELECT 1 FROM messages WHERE key_stale = 1 LIMIT ?)', [MAX_STALE_KEYS + 1]));
+    if (stale > MAX_STALE_KEYS) transaction(db, () => rekeyStaleTx(db, FTS_REINDEX_KEY));
     const store = new LocalStore(db, key, keyStore, keys, outcome);
+    await store.releaseEarlierClaims();
     if (readSetting(db, FTS_REINDEX_KEY) !== null) await store.reindexSearch();
     return store;
+  }
+
+  /**
+   * Ends the send claims of an earlier session (P6 review r1). One open store is held by one session (the OPFS pool
+   * admits one connection), so a claim found at open belongs to a dispatcher that closed or crashed mid-dispatch;
+   * left alone it would hold the queued send back for SEND_CLAIM_MS after the restart. A pinned revision stays: the
+   * send request may have left, so the local cancel remains refused and the next run replays it under the same key.
+   */
+  private releaseEarlierClaims(): Promise<void> {
+    return this.serial(async () => {
+      for (const [id] of this.db.selectArrays('SELECT draft_id FROM local_drafts ORDER BY draft_id')) {
+        const d = await this.readDraft(String(id));
+        if (d?.claimedAt) await this.writeDraft({ ...d, claimedAt: null });
+      }
+    });
   }
 
   /** Rebuilds the whole search index from the sealed rows (after a schema change of the index, P11.07). */
@@ -303,6 +328,8 @@ export class LocalStore {
         parts.forEach(([role, blob]) => run(this.db, 'INSERT INTO participants (message, role, address) VALUES (?, ?, ?)', [id, role, blob]));
         this.writeFts(id, fts);
         this.writeDerived(id, derived);
+        // P10.10: a Screener choice that arrived with the classification before the sender was known applies now.
+        applySyncedScreenerTx(this.db, id, new Date().toISOString());
         pruneCorrespondents(this.db);
       });
     });
@@ -418,31 +445,67 @@ export class LocalStore {
         })));
       const match = fieldMatch(parts);
       const { where, bind } = searchWhere(q);
-      if (match !== null) {
-        where.unshift('m.id IN (SELECT rowid FROM fts_messages WHERE fts_messages MATCH ?)');
-        bind.unshift(match);
+      const order = 'ORDER BY m.received_at DESC, m.message_id DESC LIMIT ?';
+      let rows: unknown[][];
+      const candidates = match === null ? null : this.keyedCandidates(match, q, where, bind, limit);
+      if (candidates !== null) {
+        rows = this.db.selectArrays(`SELECT ${MSG_COLS} FROM ${MSG_FROM} JOIN accounts a ON a.account_id = m.account_id
+          WHERE m.id IN (SELECT value FROM json_each(?)) AND ${where.join(' AND ')} ${order}`,
+        [JSON.stringify(candidates), ...bind, limit + 1]);
+      } else {
+        if (match !== null) {
+          where.unshift('m.id IN (SELECT rowid FROM fts_messages WHERE fts_messages MATCH ?)');
+          bind.unshift(match);
+        }
+        rows = this.db.selectArrays(`SELECT ${MSG_COLS} FROM ${MSG_FROM} JOIN accounts a ON a.account_id = m.account_id
+          WHERE ${where.join(' AND ')} ${order}`, [...bind, limit + 1]);
       }
-      const rows = this.db.selectArrays(`SELECT ${MSG_COLS} FROM ${MSG_FROM} JOIN accounts a ON a.account_id = m.account_id
-        WHERE ${where.join(' AND ')} ORDER BY m.received_at DESC, m.message_id DESC LIMIT ?`, [...bind, limit + 1]);
       const messages = await Promise.all(rows.slice(0, limit).map((r) => this.toMessage(r)));
       return { messages, truncated: rows.length > limit, coverage: buildCoverage(this.mailboxCoverage(q.accountId), q) };
     });
   }
 
+  /**
+   * P11.11: the IDs that can hold the newest `limit + 1` matches, without sorting every hit. The FTS index is read in
+   * descending rowid (= time key) order with the filters until `limit + 1` keyed rows match; then every hit from two
+   * days below the oldest of them (KEY_ORDER_MARGIN_SECONDS) plus every stale-keyed hit is a candidate, and the caller
+   * sorts the candidates exactly. Null when too many rows are stale-keyed (a store from before P11.11): sort every hit.
+   */
+  private keyedCandidates(match: string, q: SearchQuery, where: string[], bind: SqlValue[], limit: number): number[] | null {
+    const stale = Number(this.db.selectValue('SELECT count(*) FROM (SELECT 1 FROM messages WHERE key_stale = 1 LIMIT ?)', [MAX_STALE_KEYS + 1]));
+    if (stale > MAX_STALE_KEYS) return null;
+    const { low, high } = keyRange(q);
+    // CROSS JOIN keeps the FTS scan outside, so its descending rowid order is the result order and the LIMIT stops it
+    const keyed = this.db.selectArrays(`SELECT m.id FROM fts_messages f CROSS JOIN messages m ON m.id = f.rowid
+      LEFT JOIN message_overlay o ON o.message = m.id JOIN accounts a ON a.account_id = m.account_id
+      WHERE fts_messages MATCH ? AND f.rowid >= ? AND f.rowid < ? AND m.key_stale = 0 AND ${where.join(' AND ')}
+      ORDER BY f.rowid DESC LIMIT ?`, [match, low, high, ...bind, limit + 1]).map(([id]) => Number(id));
+    const boundary = keyed.length > limit ? keyed[keyed.length - 1] : undefined;
+    const out = boundary === undefined ? keyed
+      : this.db.selectArrays('SELECT rowid FROM fts_messages WHERE fts_messages MATCH ? AND rowid >= ?', [match, windowLow(boundary)])
+        .map(([id]) => Number(id));
+    if (stale > 0) {
+      for (const [id] of this.db.selectArrays(`SELECT m.id FROM messages m WHERE m.key_stale = 1
+        AND EXISTS (SELECT 1 FROM fts_messages f WHERE f.rowid = m.id AND fts_messages MATCH ?)`, [match])) out.push(Number(id));
+    }
+    return out;
+  }
+
   private mailboxCoverage(accountId: string | undefined): MailboxCoverage[] {
+    // body_cache drives its count (CROSS JOIN): far fewer bodies than messages; the unindexed rows have a partial index
     const rows = this.db.selectArrays(`SELECT a.account_id, s.phase,
         (SELECT count(*) FROM messages m WHERE m.account_id = a.account_id),
-        (SELECT count(*) FROM messages m WHERE m.account_id = a.account_id AND m.envelope IS NOT NULL),
-        (SELECT count(*) FROM messages m JOIN body_cache b ON b.message = m.id WHERE m.account_id = a.account_id),
+        (SELECT count(*) FROM messages m INDEXED BY messages_unindexed_idx WHERE m.account_id = a.account_id AND m.envelope IS NULL),
+        (SELECT count(*) FROM body_cache b CROSS JOIN messages m ON m.id = b.message WHERE m.account_id = a.account_id),
         (SELECT min(m.received_at) FROM messages m WHERE m.account_id = a.account_id)
       FROM accounts a LEFT JOIN sync_cursors s ON s.account_id = a.account_id
       WHERE a.connection_state <> 'disabled' ${accountId === undefined ? '' : 'AND a.account_id = ?'} ORDER BY a.account_id`,
     accountId === undefined ? [] : [accountId]);
-    return rows.map(([id, phase, messages, indexed, bodies, oldest]) => ({
+    return rows.map(([id, phase, messages, unindexed, bodies, oldest]) => ({
       accountId: String(id),
       sync: phase === null || phase === undefined ? 'not_synced' : phase === 'live' ? 'live' : 'syncing',
       messages: Number(messages),
-      indexed: Number(indexed),
+      indexed: Number(messages) - Number(unindexed),
       bodies: Number(bodies),
       oldest: oldest === null || oldest === undefined ? null : String(oldest),
     }));
@@ -606,22 +669,92 @@ export class LocalStore {
   listInbox(q: InboxQuery): Promise<StoredMessage[]> {
     return this.serial(async () => {
       const limit = Math.min(Math.max(1, Math.floor(q.limit ?? DEFAULT_PAGE)), MAX_PAGE);
-      const { where, bind } = inboxWhere(q, q.view);
+      const { where, bind } = inboxWhere(q, q.view, (await this.readScreener()).since);
       const rows = this.db.selectArrays(`SELECT ${MSG_COLS} FROM ${MSG_FROM} WHERE ${where}
         ORDER BY m.received_at DESC, m.message_id DESC LIMIT ?`, [...bind, limit]);
       return Promise.all(rows.map((r) => this.toMessage(r)));
     });
   }
 
-  /** Unread counter of Important and size of the review surface, from one consistent read. */
+  /**
+   * Unread counter of Important and size of the review surface, from one consistent read; while the Screener is on
+   * (P10.06) those leave out waiting and screened-out mail, and `screener` counts the mail waiting in the Screener.
+   */
   inboxCounts(accountId?: string): Promise<InboxCounts> {
-    return this.serial(() => {
+    return this.serial(async () => {
       const { where, bind } = inboxWhere(accountId === undefined ? {} : { accountId }, null);
+      const { since } = await this.readScreener();
+      if (since !== null) {
+        const [r] = this.db.selectArrays(`SELECT
+            coalesce(sum(CASE WHEN w = 0 AND d = 0 AND decision = 'important' AND seen = 0 THEN 1 ELSE 0 END), 0),
+            coalesce(sum(CASE WHEN w = 0 AND d = 0 AND (decision IS NULL OR decision IN ('needs_review', 'pending')) THEN 1 ELSE 0 END), 0),
+            coalesce(sum(w), 0)
+          FROM (SELECT c.decision AS decision, coalesce(o.seen, m.seen) AS seen, ${SCREENER_WAITING} AS w, ${SCREENER_DENIED} AS d
+            FROM ${MSG_FROM} WHERE ${where})`, [...screenerWaitingBind(since), ...bind]);
+        return { importantUnread: Number(r?.[0] ?? 0), review: Number(r?.[1] ?? 0), screener: Number(r?.[2] ?? 0) };
+      }
       const [r] = this.db.selectArrays(`SELECT
           coalesce(sum(CASE WHEN c.decision = 'important' AND coalesce(o.seen, m.seen) = 0 THEN 1 ELSE 0 END), 0),
           coalesce(sum(CASE WHEN c.decision IS NULL OR c.decision IN ('needs_review', 'pending') THEN 1 ELSE 0 END), 0)
         FROM ${MSG_FROM} WHERE ${where}`, bind);
       return { importantUnread: Number(r?.[0] ?? 0), review: Number(r?.[1] ?? 0) };
+    });
+  }
+
+  /** The Screener switch (P10.06, UX-10): off by default. */
+  getScreener(): Promise<ScreenerSetting> {
+    return this.serial(() => this.readScreener());
+  }
+
+  /**
+   * Switches the Screener on or off. Switching on records the moment (senders who wrote before it are known); switching
+   * on while on keeps the first moment. Off forgets the moment, never the allow/deny choices.
+   */
+  setScreener(enabled: boolean, now: string = new Date().toISOString()): Promise<ScreenerSetting> {
+    return this.serial(async () => {
+      const current = await this.readScreener();
+      const next: ScreenerSetting = !enabled ? SCREENER_OFF : current.enabled ? current : { enabled: true, since: now };
+      writeSetting(this.db, SCREENER_SETTING, await sealJson(this.keys, `settings:${SCREENER_SETTING}`, next));
+      return next;
+    });
+  }
+
+  /**
+   * Records the user's Screener choice for the From sender of `messageId` — the backend's answer to the
+   * `screener_allow` / `screener_deny` override; null clears it. It applies to every message of that sender, in every
+   * mailbox. Returns the number of senders recorded. Only the local view state changes: nothing is moved or deleted
+   * and no provider action is queued (I-07).
+   */
+  recordScreenerChoice(messageId: string, choice: ScreenerChoice | null, now: string = new Date().toISOString()): Promise<number> {
+    return this.serial(() => {
+      if (choice !== null && !isScreenerChoice(choice)) throw new ScreenerError('choice');
+      const id = this.db.selectValue('SELECT id FROM messages WHERE message_id = ?', [messageId]);
+      if (id === undefined || id === null) throw new ScreenerError('unknown message');
+      const keys = senderKeysOf(this.db, Number(id));
+      if (keys.length === 0) throw new ScreenerError('message has no known sender');
+      return transaction(this.db, () => {
+        setScreenerTx(this.db, keys, choice, now);
+        return keys.length;
+      });
+    });
+  }
+
+  /**
+   * Records the backend's answer to one of the user's own overrides of `messageId` (P10.07 task correction): the
+   * decision and reason codes the user now sees, as `MessagePriority` gave them. The stored result's model version,
+   * score and revision stay; the next synced `priority.updated` of the message carries the same choice. A message
+   * without a stored result is left to sync. Returns whether a result was updated. View state only: nothing is moved,
+   * flagged or queued at the provider (I-07).
+   */
+  recordPriority(messageId: string, priority: { decision: ImportanceDecision; reasons: string[] }): Promise<boolean> {
+    return this.serial(() => {
+      const clean = checkClassification({ messageId, decision: priority.decision, reasons: priority.reasons, score: null, modelVersion: 'override', revision: 1 });
+      const id = this.db.selectValue('SELECT id FROM messages WHERE message_id = ?', [messageId]);
+      if (id === undefined || id === null) return false;
+      const had = this.db.selectValue('SELECT 1 FROM classifications WHERE message = ?', [Number(id)]);
+      if (had === undefined || had === null) return false;
+      run(this.db, 'UPDATE classifications SET decision = ?, reasons = ? WHERE message = ?', [clean.decision, JSON.stringify(clean.reasons), Number(id)]);
+      return true;
     });
   }
 
@@ -638,14 +771,7 @@ export class LocalStore {
         for (const c of clean) {
           const row = this.db.selectArrays('SELECT id, account_id FROM messages WHERE message_id = ?', [c.messageId])[0];
           if (!row || String(row[1]) !== accountId) continue;
-          const id = Number(row[0]);
-          const prev = this.db.selectValue('SELECT revision FROM classifications WHERE message = ?', [id]);
-          if (prev !== undefined && prev !== null && Number(prev) > c.revision) continue;
-          run(this.db, `INSERT INTO classifications (message, decision, score, model_version, revision, reasons) VALUES (?, ?, ?, ?, ?, ?)
-            ON CONFLICT (message) DO UPDATE SET decision = excluded.decision, score = excluded.score,
-              model_version = excluded.model_version, revision = excluded.revision, reasons = excluded.reasons`,
-          [id, c.decision, c.score ?? -1, c.modelVersion, c.revision, JSON.stringify(c.reasons)]);
-          stored++;
+          if (storeClassificationTx(this.db, Number(row[0]), c)) stored++;
         }
         return stored;
       });
@@ -791,27 +917,114 @@ export class LocalStore {
   /**
    * Queues a draft for sending (the user pressed Send; works offline). The first call sets one send key; a repeat
    * returns the same queued draft and key, so a double press or a retry after a crash never makes a second send.
+   * `holdMs` is the Undo Send window (P12.02, at most MAX_SEND_HOLD_MS): no dispatcher claims the send before
+   * `sendAfter`, so a cancel within the window always takes it back. The hold is stored, so it survives closing the
+   * composer, going offline and restarts.
    */
-  queueSend(draftId: string, now: string = new Date().toISOString()): Promise<LocalDraft> {
+  queueSend(draftId: string, now: string = new Date().toISOString(), holdMs = 0): Promise<LocalDraft> {
     return this.serial(async () => {
       const prev = await this.readDraft(draftId);
       if (!prev) throw new DraftError('unknown_draft');
       if (prev.status === 'pending_send') return prev;
       checkSendable(prev);
-      const queued: LocalDraft = { ...prev, status: 'pending_send', sendKey: crypto.randomUUID(), queuedAt: now, updatedAt: now };
+      const hold = Number.isFinite(holdMs) ? Math.min(Math.max(Math.round(holdMs), 0), MAX_SEND_HOLD_MS) : 0;
+      const sendAfter = hold > 0 ? new Date(Date.parse(now) + hold).toISOString() : null;
+      const queued: LocalDraft = { ...prev, status: 'pending_send', sendKey: crypto.randomUUID(), queuedAt: now, updatedAt: now, sendAfter };
       await this.writeDraft(queued);
       return queued;
     });
   }
 
-  /** Takes a queued send back to an editable draft (before the dispatcher has claimed it, P8.09). */
+  /**
+   * Takes a queued send back to an editable draft — only before a dispatcher has claimed it (P8.09) and before its
+   * send request may have reached the backend: while a live claim holds it, or once a revision is pinned to its send
+   * key (the send request is issued right after the pin; its answer may have been lost, or it may still be in flight
+   * after the claim ran out), the send may already be on its way, so the cancel is refused (`not_editable`; undo is
+   * then a cancel of the backend operation). The pin is dropped only when the backend definitely did not record it.
+   */
   cancelSend(draftId: string, now: string = new Date().toISOString()): Promise<LocalDraft> {
     return this.serial(async () => {
       const prev = await this.readDraft(draftId);
       if (!prev) throw new DraftError('unknown_draft');
-      const draft: LocalDraft = { ...prev, status: 'draft', sendKey: null, queuedAt: null, updatedAt: now };
+      if (prev.status === 'pending_send' && (claimLive(prev, now) || typeof prev.sendRevision === 'number')) {
+        throw new DraftError('not_editable');
+      }
+      const draft: LocalDraft = {
+        ...prev, status: 'draft', sendKey: null, queuedAt: null, updatedAt: now, claimedAt: null, sendRevision: null, sendAfter: null,
+      };
       await this.writeDraft(draft);
       return draft;
+    });
+  }
+
+  /**
+   * The dispatcher claims a queued send (`sync/drafts.ts`): the current draft when it is still queued under
+   * `sendKey`, its Undo Send hold is over and no other live claim holds it, else null (cancelled, sent, still held
+   * or claimed elsewhere; a held send is picked up by a later run).
+   */
+  claimSend(draftId: string, sendKey: string, now: string = new Date().toISOString()): Promise<LocalDraft | null> {
+    return this.serial(async () => {
+      const prev = await this.readDraft(draftId);
+      if (!prev || prev.status !== 'pending_send' || prev.sendKey !== sendKey || claimLive(prev, now) || holdRunning(prev, now)) return null;
+      const claimed: LocalDraft = { ...prev, claimedAt: now };
+      await this.writeDraft(claimed);
+      return claimed;
+    });
+  }
+
+  /**
+   * Records the backend revision the send key is submitted with, before the send request; returns the recorded
+   * revision (an earlier one wins), or null when the draft is no longer queued under `sendKey`.
+   */
+  pinSendRevision(draftId: string, sendKey: string, revision: number): Promise<number | null> {
+    return this.serial(async () => {
+      const prev = await this.readDraft(draftId);
+      if (!prev || prev.status !== 'pending_send' || prev.sendKey !== sendKey) return null;
+      if (typeof prev.sendRevision === 'number') return prev.sendRevision;
+      await this.writeDraft({ ...prev, sendRevision: revision });
+      return revision;
+    });
+  }
+
+  /** Ends a claim without a send (the draft stays queued); `unpin` also forgets the recorded revision. */
+  releaseSend(draftId: string, sendKey: string, unpin = false): Promise<void> {
+    return this.serial(async () => {
+      const prev = await this.readDraft(draftId);
+      if (!prev || prev.status !== 'pending_send' || prev.sendKey !== sendKey) return;
+      await this.writeDraft({ ...prev, claimedAt: null, ...(unpin ? { sendRevision: null } : {}) });
+    });
+  }
+
+  /** The backend accepted the send: removes the draft if it is still the one queued under `sendKey`. */
+  finishSend(draftId: string, sendKey: string): Promise<void> {
+    return this.serial(async () => {
+      const prev = await this.readDraft(draftId);
+      if (!prev || prev.status !== 'pending_send' || prev.sendKey !== sendKey) return;
+      run(this.db, 'DELETE FROM local_drafts WHERE draft_id = ?', [draftId]);
+    });
+  }
+
+  /**
+   * The account's own addresses as far as the device knows them (P12.02 compose guards): the From addresses of its
+   * most recent messages in a provider Sent folder (aliases included), normalized, de-duplicated. Empty when nothing
+   * sent is cached yet.
+   */
+  ownAddresses(accountId: string, limit = 50): Promise<string[]> {
+    return this.serial(async () => {
+      const rows = this.db.selectArrays(`SELECT m.id, m.message_id FROM messages m
+        WHERE m.account_id = ?
+          AND EXISTS (SELECT 1 FROM message_locations l JOIN folders f ON f.folder_id = l.folder_id WHERE l.message = m.id AND f.role = 'sent')
+          AND EXISTS (SELECT 1 FROM participants p WHERE p.message = m.id AND p.role = 'from')
+        ORDER BY m.received_at DESC, m.id DESC LIMIT ?`, [accountId, Math.min(Math.max(Math.floor(limit), 1), 500)]);
+      const seen = new Set<string>();
+      for (const [id, messageId] of rows) {
+        for (const p of await this.readParticipants(Number(id), String(messageId))) {
+          if (p.role !== 'from') continue;
+          const a = normalizeAddress(parseMailbox(p.address).address || p.address);
+          if (a) seen.add(a);
+        }
+      }
+      return [...seen];
     });
   }
 
@@ -1092,6 +1305,11 @@ export class LocalStore {
     run(this.db, `INSERT INTO local_drafts (draft_id, account_id, content, updated_at) VALUES (?, ?, ?, ?)
       ON CONFLICT (draft_id) DO UPDATE SET content = excluded.content, updated_at = excluded.updated_at`,
     [d.draftId, d.accountId, blob, d.updatedAt]);
+  }
+
+  private async readScreener(): Promise<ScreenerSetting> {
+    const blob = readSetting(this.db, SCREENER_SETTING);
+    return blob === null ? SCREENER_OFF : screenerSetting(await unsealJson<unknown>(this.keys, `settings:${SCREENER_SETTING}`, blob));
   }
 
   private async readEnvelope(id: number, messageId: string): Promise<MessageEnvelope | null> {

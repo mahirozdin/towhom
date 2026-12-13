@@ -20,6 +20,8 @@ vault-open = []
 [dependencies]
 chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["alloc"] }
 domain = { path = "../domain" }
+# P16.02: polls the `COPY … TO STDOUT` stream of the backup (already in the graph through sqlx).
+futures-core = { version = "0.3.34", default-features = false }
 getrandom = "0.4.4"
 hmac = "0.13.0"
 sha2 = { version = "0.11.3", default-features = false }

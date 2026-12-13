@@ -14,13 +14,40 @@
 // then what the server-side provider search added, under a coverage indicator (mailSearch.ts, MailSearch.tsx).
 // P11.09 (`health`): the connection / sync health line over the list, with details, pending operations, storage and
 // the per-mailbox offline scope (SyncHealth.tsx).
+// P10.06 (`screener`, UX-10): the Screener switch (default off) in the sidebar; while on, the Screener and Screened out
+// views list first-time senders' and denied senders' mail (the store keeps them out of the inbox views), each row with
+// Allow / Deny. A decision goes to the backend override first and the store records the backend's answer; nothing is
+// moved, deleted or queued at the provider (I-07).
+// P13.06 (`ai`, UX-14): the AI panel beside the open message (summary, reply draft, translate over its thread) and in
+// the composer (rewrite, translate the draft); a reply draft applies only on the user's action and opens the composer
+// with the candidate as the body (recipients stay the user's); nothing is sent or changed by AI (I-08).
+// P13.07: while a search is active, AI search over its results (`ai.search`, AiSearch.tsx): a read-only answer with
+// sources, searched scope and coverage.
+// P12.03 (`commands`, UX-06): the command palette (Mod+K), remappable shortcuts with a collision check and row swipes
+// (useWorkspaceCommands.tsx); every command is also a button, so no action needs a shortcut or a gesture.
+// P12.04 (`reminders`, UX-09): Snooze / Follow up on the open message (buttons, and the palette's snooze on the open
+// message or selection), live snoozes keep their rows out of the lists until their time, and the Snoozed / Scheduled /
+// Follow-ups panel with working hours in the sidebar (features/reminders). View state only (I-07).
+// P10.07 (`actionViews`, UX-08): Action Required, Awaiting Reply and Possibly missed in the tree, with a date filter;
+// each action row has its one-action correction ("Doesn't need action" / "No reply needed"): the backend override
+// first (`task_correction`), then the store records the backend's answer and the row leaves only that view
+// (ActionViews.tsx). View state only (I-07).
 import { memo, startTransition, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useT } from '../../i18n/I18nProvider';
-import type { InboxCounts, MailboxAccount } from '../../store/importance';
+import {
+  ACTION_VIEWS, type ActionView, type InboxCounts, type InboxView, type MailboxAccount, POSSIBLY_MISSED_DAYS, daysAgo, isActionView,
+} from '../../store/importance';
+import type { TaskCorrector } from '../../sync/taskCorrection';
+import { ActionWindowFilter, TaskCorrectionButton, type TaskCorrectionNotice, TaskCorrectionNoticeBar } from './ActionViews';
 import type { StoredMessage } from '../../store/localStore';
 import type { MailboxFolder } from '../../store/mailboxes';
 import { type BodySource, type MailStoreCaller, MessagePager, type PagerState } from '../../store/mailbox';
-import { Composer } from './Composer';
+import { AiSearch } from '../ai/AiSearch';
+import { MessageAi } from '../ai/MessageAi';
+import type { AiSource } from '../ai/aiPanel';
+import { Composer, type ComposerFields, type ComposerProps } from './Composer';
+import type { ReplyContext, ReplyMode } from '../../composer/reply';
+import { loadReplyContext } from './replyContext';
 import { ActionBar, type ActionNotice, ActionNoticeBar, MarkReadSetting } from './MailActions';
 import {
   type ActionRequest, DEFAULT_MARK_READ, MARK_READ_SETTING, type MarkReadPreference, leavesList, markReadDelay,
@@ -36,6 +63,12 @@ import { MessageReader } from './MessageReader';
 import type { AttachmentServices } from './attachmentFiles';
 import { type PaneStage, paneLayout, visiblePanes } from './layout';
 import { SyncHealthPanel, type SyncHealthPanelProps } from './SyncHealth';
+import { ScreenerNoticeBar, ScreenerRowActions, ScreenerSetting, type ScreenerNotice } from './Screener';
+import type { ScreenerChoice } from '../../store/screener';
+import type { ScreenerDecider } from '../../sync/screener';
+import { type WorkspaceCommands, useWorkspaceCommands } from '../commands/useWorkspaceCommands';
+import type { CommandId } from '../commands/shortcuts';
+import { type WorkspaceReminders, useReminders } from '../reminders/Reminders';
 
 export interface MailWorkspaceProps {
   store: MailStoreCaller;
@@ -50,10 +83,35 @@ export interface MailWorkspaceProps {
   actions?: WorkspaceActions;
   /** P11.07: search on (form, local-first results, coverage, server completion); omitted = no search form. */
   search?: WorkspaceSearch;
+  /** P13.06: the AI panel (backend AI through `createAiSource`); omitted = no AI controls. */
+  ai?: AiSource;
   /** P11.08: attachment bytes for the reader's preview/save; default: unavailable source, browser download. */
   attachmentFiles?: AttachmentServices;
   /** P11.09: connection / sync health over the list (the mail runtimes, storage status); omitted = not shown. */
   health?: Omit<SyncHealthPanelProps, 'store' | 'labels' | 'refreshKey'>;
+  /** P10.06: the Screener on (switch, Allow / Deny); omitted = no Screener controls. */
+  screener?: WorkspaceScreener;
+  /** P12.03: palette, shortcuts and row swipes (`device` from the PlatformAdapter); omitted = none of them. */
+  commands?: WorkspaceCommands;
+  /** P12.04: snooze, follow-up, the scheduled view and working hours (`createRemindersSource`); omitted = none. */
+  reminders?: WorkspaceReminders;
+  /** P10.07: Action Required / Awaiting Reply / Possibly missed with the one-action correction; omitted = no such views. */
+  actionViews?: WorkspaceActionViews;
+  /** P12.01: provider draft autosave for the composer (the backend's draft endpoints); omitted = local drafts only. */
+  drafts?: ComposerProps['autosave'];
+}
+
+export interface WorkspaceActionViews {
+  /** Sends a task correction to the backend (`createTaskCorrector`); resolves to the user's priority it answered. */
+  correct: TaskCorrector;
+}
+
+/** The date filter a view opens with: Possibly missed covers the last days, the action views any time. */
+const defaultWindow = (view: InboxView): number | null => (view === 'possibly_missed' ? POSSIBLY_MISSED_DAYS : null);
+
+export interface WorkspaceScreener {
+  /** Sends a decision to the backend (`createScreenerDecider`); resolves to the choice the backend recorded. */
+  decide: ScreenerDecider;
 }
 
 export interface WorkspaceSearch {
@@ -94,6 +152,7 @@ function withOptimistic(state: PagerState, layer: ReadonlyMap<string, Optimistic
 const Tree = memo(MailboxTree);
 const MarkRead = memo(MarkReadSetting);
 const Reader = memo(MessageReader);
+const ScreenerSwitch = memo(ScreenerSetting);
 
 const NO_COUNTS: InboxCounts = { importantUnread: 0, review: 0 };
 const IMPORTANT: MailboxSelection = { kind: 'view', view: 'important' };
@@ -110,7 +169,7 @@ function useWidth(fixed: number | undefined): number {
   return fixed ?? width;
 }
 
-export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width: fixedWidth, actions, search, attachmentFiles, health }: MailWorkspaceProps) {
+export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width: fixedWidth, actions, search, attachmentFiles, health, screener, ai, commands, reminders, actionViews, drafts }: MailWorkspaceProps) {
   const t = useT();
   const layout = paneLayout(useWidth(fixedWidth));
   const [selection, setSelection] = useState<MailboxSelection>(IMPORTANT);
@@ -121,6 +180,14 @@ export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width:
   const [open, setOpen] = useState<StoredMessage | null>(null);
   const [why, setWhy] = useState<StoredMessage | null>(null);
   const [composing, setComposing] = useState(false);
+  const [compose, setCompose] = useState<{ key: number; accountId?: string; initial?: Partial<ComposerFields>; reply?: ReplyContext }>({ key: 0 });
+  // P12.01: Reply / Reply all / Forward of the open message.
+  const answer = (message: StoredMessage, mode: ReplyMode) => {
+    void loadReplyContext(store, bodySource, message, mode).then((reply) => {
+      setCompose((c) => ({ key: c.key + 1, accountId: message.accountId, reply }));
+      setComposing(true);
+    });
+  };
   const [stage, setStage] = useState<PaneStage>('list');
   const [collapsed, setCollapsed] = useState(false);
   const [drawer, setDrawer] = useState(false);
@@ -133,23 +200,39 @@ export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width:
   const [query, setQuery] = useState<SearchQuery | null>(null);
   const [found, setFound] = useState<SearchView | null>(null);
   const [searchFailed, setSearchFailed] = useState(false);
+  const [screenerOn, setScreenerOn] = useState(false);
+  const [screenerNotice, setScreenerNotice] = useState<ScreenerNotice | null>(null);
+  const [deciding, setDeciding] = useState<ReadonlySet<string>>(new Set());
+  // P10.07: the list's date filter (days, null = any time) and the moment it starts from, fixed when it is chosen
+  const [dateWindow, setDateWindow] = useState<{ days: number | null; since?: string }>({ days: null });
+  const [correcting, setCorrecting] = useState<ReadonlySet<string>>(new Set());
+  const [taskNotice, setTaskNotice] = useState<TaskCorrectionNotice | null>(null);
 
   // A selection or filter whose mailbox is no longer active (disabled, removed) falls back.
   const known = (id: string) => accounts === null || accounts.some((a) => a.accountId === id);
-  const current: MailboxSelection = selection.kind === 'folder' && !known(selection.accountId) ? IMPORTANT : selection;
+  // a Screener view falls back once the Screener is off (the store then counts no screener mail)
+  const screenerGone = selection.kind === 'view' && (selection.view === 'screener' || selection.view === 'screened_out') && counts.screener === undefined;
+  const current: MailboxSelection = (selection.kind === 'folder' && !known(selection.accountId)) || screenerGone ? IMPORTANT : selection;
   const active = filter !== null && !known(filter) ? null : filter;
 
+  const since = dateWindow.since;
   const pager = useMemo(() => current.kind === 'view'
-    ? new MessagePager(store, { inbox: active === null ? { view: current.view } : { view: current.view, accountId: active } })
+    ? new MessagePager(store, {
+      inbox: { view: current.view, ...(active === null ? {} : { accountId: active }), ...(since === undefined ? {} : { since }) },
+    })
     : new MessagePager(store, { accountId: current.accountId, folderId: current.folderId }),
   // `current` is the selection state or the IMPORTANT constant: its identity changes only on a new selection.
-  [store, current, active]);
+  [store, current, active, since]);
   const pagerState = useSyncExternalStore(pager.subscribe, pager.snapshot);
   const searching = search !== undefined && query !== null;
   const listState = useMemo<PagerState>(() => (searching
     ? { items: found ? [...found.local, ...found.server] : [], hasMore: false, loading: found === null && !searchFailed, error: searchFailed }
     : pagerState), [searching, found, searchFailed, pagerState]);
-  const state = useMemo(() => withOptimistic(listState, layer), [listState, layer]);
+  const rem = useReminders(reminders, store, refreshKey, () => setMetaKey((n) => n + 1));
+  const optimistic = useMemo(() => withOptimistic(listState, layer), [listState, layer]);
+  const shown = rem.visible(optimistic.items);
+  // a live snooze keeps its rows out (only then is a new list object made)
+  const state = shown.length === optimistic.items.length ? optimistic : { ...optimistic, items: shown };
   const serverSearch = search?.server ?? unavailableServerSearch;
 
   // A search runs on submit and again when the store changed (an action, a sync); a newer run aborts the older one.
@@ -189,6 +272,15 @@ export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width:
     };
   }, [store, actions]);
 
+  useEffect(() => {
+    if (!screener) return undefined;
+    let live = true;
+    store.call('getScreener').then((v) => live && setScreenerOn(v.enabled), () => undefined);
+    return () => {
+      live = false;
+    };
+  }, [store, screener]);
+
   const shownKey = useRef(refreshKey);
   useEffect(() => {
     if (shownKey.current === refreshKey) return;
@@ -214,23 +306,73 @@ export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width:
   }, []);
 
   const labels = useMemo(() => mailboxLabels(accounts ?? [], t), [accounts, t]);
-  const tree = useMemo(() => buildMailboxTree(accounts ?? [], folders, counts, labels), [accounts, folders, counts, labels]);
+  const tree = useMemo(() => buildMailboxTree(accounts ?? [], folders, counts, labels, actionViews !== undefined), [accounts, folders, counts, labels, actionViews]);
   const panes = visiblePanes(layout, stage, layout === 'three' ? !collapsed : drawer);
   const sendFrom = (current.kind === 'folder' ? current.accountId : active) ?? accounts?.[0]?.accountId ?? null;
 
+  const chooseWindow = useCallback((days: number | null) => setDateWindow(days === null ? { days } : { days, since: daysAgo(days) }), []);
   const select = useCallback((s: MailboxSelection) => {
     setSelection(s);
+    chooseWindow(s.kind === 'view' ? defaultWindow(s.view) : null);
+    setTaskNotice(null);
     setSelected(new Set());
     setOpen(null);
     setWhy(null);
     setComposing(false);
     setDrawer(false);
     go('list');
-  }, [go]);
+  }, [go, chooseWindow]);
   const changeMarkRead = useCallback((v: MarkReadPreference) => {
     setMarkRead(v);
     void store.call('setSetting', MARK_READ_SETTING, v).catch(() => undefined);
   }, [store]);
+  const changeScreener = useCallback((on: boolean) => {
+    setScreenerOn(on);
+    void store.call('setScreener', on).then((v) => {
+      setScreenerOn(v.enabled);
+      setMetaKey((n) => n + 1);
+      return pager.refresh();
+    }, () => setScreenerOn(!on));
+  }, [store, pager]);
+  // Allow / Deny: the backend override first, then the store records the backend's answer; rows leave on refresh
+  const decide = useCallback((m: StoredMessage, choice: ScreenerChoice) => {
+    if (!screener) return;
+    setDeciding((prev) => new Set(prev).add(m.messageId));
+    const done = () => setDeciding((prev) => {
+      const next = new Set(prev);
+      next.delete(m.messageId);
+      return next;
+    });
+    void screener.decide(m.messageId, choice)
+      .then((recorded) => store.call('recordScreenerChoice', m.messageId, recorded).then(() => recorded))
+      .then((recorded) => {
+        setScreenerNotice(recorded === choice ? { kind: choice === 'allow' ? 'allowed' : 'denied' } : { kind: 'failed' });
+        if (open?.messageId === m.messageId) setOpen(null);
+        setMetaKey((n) => n + 1);
+        return pager.refresh();
+      }, () => setScreenerNotice({ kind: 'failed' }))
+      .finally(done);
+  }, [screener, store, pager, open]);
+  // P10.07: the one-action correction — the backend override first, then the store records its answer; the row leaves
+  // only this view on refresh (it keeps its importance)
+  const correct = useCallback((m: StoredMessage, view: ActionView) => {
+    if (!actionViews) return;
+    setCorrecting((prev) => new Set(prev).add(m.messageId));
+    const done = () => setCorrecting((prev) => {
+      const next = new Set(prev);
+      next.delete(m.messageId);
+      return next;
+    });
+    void actionViews.correct(m.messageId, ACTION_VIEWS[view])
+      .then((answer) => store.call('recordPriority', m.messageId, answer))
+      .then(() => {
+        setTaskNotice({ kind: 'corrected', view });
+        if (open?.messageId === m.messageId) setOpen(null);
+        setMetaKey((n) => n + 1);
+        return pager.refresh();
+      }, () => setTaskNotice({ kind: 'failed', view }))
+      .finally(done);
+  }, [actionViews, store, pager, open]);
   // the list rows are memoized (InboxRow.tsx): their callbacks change only when what they render changes
   const openMessage = useCallback((m: StoredMessage) => {
     setOpen(m);
@@ -246,6 +388,14 @@ export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width:
     return next;
   }), []);
   const whyView = current.kind === 'view' ? current.view : null;
+  const screenerView = whyView === 'screener' || whyView === 'screened_out' ? whyView : null;
+  const screenerButtons = useCallback((m: StoredMessage) => (
+    <ScreenerRowActions message={m} denied={screenerView === 'screened_out'} busy={deciding.has(m.messageId)} onDecide={decide} />
+  ), [screenerView, deciding, decide]);
+  const actionView = isActionView(whyView) && actionViews ? whyView : null;
+  const correctButton = useCallback((m: StoredMessage) => (actionView ? (
+    <TaskCorrectionButton view={actionView} message={m} busy={correcting.has(m.messageId)} onCorrect={correct} />
+  ) : null), [actionView, correcting, correct]);
   const whyButton = useCallback((m: StoredMessage) => (
     <button type="button" className="inbox-why" data-action="why" data-message-id={m.messageId}
       aria-expanded={why?.messageId === m.messageId} onClick={() => setWhy(why?.messageId === m.messageId ? null : m)}>
@@ -297,11 +447,14 @@ export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width:
         setOpen(optimisticFlags(open, request));
       }
     }
-    // only the rows are urgent; the selection bar and the notice follow in the next render
-    startTransition(() => {
-      setSelected(new Set());
-      if (!quiet) setNotice({ phase: 'saving', request, total: new Set(ids).size });
-    });
+    // only the rows are urgent; the selection bar and the notice follow in the next render. A quiet (automatic) action
+    // leaves user-owned state alone: the automatic mark-read on open keeps the ticked rows (P11.12)
+    if (!quiet) {
+      startTransition(() => {
+        setSelected(new Set());
+        setNotice({ phase: 'saving', request, total: new Set(ids).size });
+      });
+    }
     const settle = (after: () => void) => {
       actions?.onQueued?.();
       setMetaKey((n) => n + 1);
@@ -343,16 +496,78 @@ export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width:
     return () => clearTimeout(h);
   }, [actions, open, markRead]);
 
+  // P12.03: the commands available right now; the palette lists these and the shortcuts run them
+  const [searchFocus, setSearchFocus] = useState(0);
+  useEffect(() => {
+    if (searchFocus > 0) document.getElementById('mail-search-text')?.focus();
+  }, [searchFocus]);
+  const newMessage = () => {
+    setCompose((c) => ({ key: c.key + 1 }));
+    setComposing(true);
+    go('reader');
+  };
+  const targets = (): StoredMessage[] => {
+    const ticked = state.items.filter((m) => selected.has(m.messageId));
+    return ticked.length > 0 ? ticked : open ? [open] : [];
+  };
+  const step = (by: number) => {
+    const at = open ? state.items.findIndex((m) => m.messageId === open.messageId) : -1;
+    const next = state.items[at === -1 ? (by > 0 ? 0 : state.items.length - 1) : at + by];
+    if (next) openMessage(next);
+  };
+  const handlers: Partial<Record<CommandId, () => void>> = {
+    ...(sendFrom ? { 'compose.new': () => newMessage() } : {}),
+    ...(search ? { 'search.focus': () => {
+      go('list');
+      setSearchFocus((n) => n + 1);
+    } } : {}),
+    ...(targets().length > 0 && actions ? {
+      'mail.archive': () => act({ kind: 'archive' }, targets()),
+      'mail.toggleRead': () => {
+        const list = targets();
+        act({ kind: 'set_read', value: !list.every((m) => m.flags.seen) }, list);
+      },
+    } : archive ? { 'mail.archive': archive } : {}),
+    ...(targets().length > 0 && reminders ? { 'mail.snooze': () => rem.start('snooze', targets()) }
+      : targets().length > 0 && commands?.onSnooze ? { 'mail.snooze': () => commands.onSnooze?.(targets()) } : {}),
+    ...(state.items.length > 0 ? { 'nav.next': () => step(1), 'nav.previous': () => step(-1) } : {}),
+    'nav.important': () => select({ kind: 'view', view: 'important' }),
+    'nav.review': () => select({ kind: 'view', view: 'review' }),
+    'nav.all': () => select({ kind: 'view', view: 'all' }),
+    ...(active !== null ? { 'filter.allAccounts': () => setFilter(null) } : {}),
+  };
+  const switchAccount = useCallback((accountId: string) => {
+    setFilter(accountId);
+    setWhy(null);
+    if (current.kind === 'folder') select(IMPORTANT);
+  }, [current.kind, select]);
+  const onGesture = (command: CommandId, messageId: string) => {
+    const m = state.items.find((x) => x.messageId === messageId);
+    if (!m || !actions) return;
+    if (command === 'mail.archive') act({ kind: 'archive' }, [m]);
+    else if (command === 'mail.toggleRead') act({ kind: 'set_read', value: !m.flags.seen }, [m]);
+  };
+  const cmd = useWorkspaceCommands({
+    store, config: commands, handlers, onAccount: switchAccount, onGesture,
+    accounts: (accounts ?? []).map((a) => ({ accountId: a.accountId, label: labels.get(a.accountId) ?? a.providerPreset })),
+  });
+
   if (accounts !== null && accounts.length === 0) {
     return <p className="unified-empty" data-unified="no-accounts">{t('mail.unified.noAccounts')}</p>;
   }
 
   const folder = current.kind === 'folder' ? folders.find((f) => f.accountId === current.accountId && f.folderId === current.folderId) : undefined;
   const title = searching ? t('mail.search.results') : current.kind === 'view' ? t(VIEW_TITLE[current.view]) : folder?.name ?? '';
-  const explains = current.kind === 'view' && current.view !== 'all';
+  const explains = current.kind === 'view' && (current.view === 'important' || current.view === 'review' || current.view === 'possibly_missed');
+  const windowed = current.kind === 'view' && (isActionView(current.view) || current.view === 'possibly_missed') ? current.view : null;
   const emptyText = searching ? t('mail.search.empty') : current.kind === 'folder' ? t('mail.workspace.folderEmpty')
     : current.view === 'important' ? t('mail.unified.importantEmpty')
-      : current.view === 'review' ? t('mail.unified.reviewEmpty') : t('mail.workspace.allEmpty');
+      : current.view === 'review' ? t('mail.unified.reviewEmpty')
+        : current.view === 'screener' ? t('mail.screener.empty')
+          : current.view === 'screened_out' ? t('mail.screener.outEmpty')
+            : current.view === 'action_required' ? t('mail.action.requiredEmpty')
+              : current.view === 'awaiting_reply' ? t('mail.action.awaitingEmpty')
+                : current.view === 'possibly_missed' ? t('mail.action.missedEmpty') : t('mail.workspace.allEmpty');
   const sidebarShown = layout === 'three' ? !collapsed : drawer;
 
   return (
@@ -364,10 +579,13 @@ export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width:
         <aside className="workspace-pane workspace-sidebar" ref={treePane}>
           <Tree tree={tree} selected={current} onSelect={select} />
           {actions ? <MarkRead value={markRead} onChange={changeMarkRead} /> : null}
+          {screener ? <ScreenerSwitch on={screenerOn} onChange={changeScreener} /> : null}
+          {rem.panel}
         </aside>
       ) : null}
       {panes.list ? (
-        <section className="workspace-pane mail-list" aria-labelledby="workspace-list-title">
+        <section className="workspace-pane mail-list" aria-labelledby="workspace-list-title" {...cmd.gestures}
+          {...(commands ? { style: { touchAction: 'pan-y pinch-zoom' } } : {})}>
           <header className="pane-header">
             {layout === 'one' ? (
               <button type="button" data-action="back" onClick={() => go('nav')}>{t('mail.workspace.back')}</button>
@@ -396,11 +614,12 @@ export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width:
                 </select>
               </label>
             ) : null}
+            {!searching && windowed ? <ActionWindowFilter view={windowed} days={dateWindow.days} onChange={chooseWindow} /> : null}
+            {cmd.openPalette ? (
+              <button type="button" data-action="palette" aria-haspopup="dialog" onClick={cmd.openPalette}>{t('commands.cmd.paletteOpen')}</button>
+            ) : null}
             {sendFrom ? (
-              <button type="button" data-action="compose" onClick={() => {
-                setComposing(true);
-                go('reader');
-              }}>{t('mail.compose.new')}</button>
+              <button type="button" data-action="compose" onClick={newMessage}>{t('mail.compose.new')}</button>
             ) : null}
           </header>
           {health ? <SyncHealthPanel {...health} store={store} labels={labels} {...(refreshKey === undefined ? {} : { refreshKey })} /> : null}
@@ -420,6 +639,19 @@ export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width:
               }} />
           ) : null}
           {searching && found ? <SearchCoverageBar view={found} labels={labels} /> : null}
+          {searching && found && ai?.search ? <AiSearch key={JSON.stringify(found.query)} source={ai} view={found} labels={labels} /> : null}
+          {!searching && screenerView ? (
+            <p className="screener-hint" data-screener-hint={screenerView}>
+              {screenerView === 'screener' ? t('mail.screener.hint') : t('mail.screener.outHint')}
+            </p>
+          ) : null}
+          {screenerNotice ? <ScreenerNoticeBar notice={screenerNotice} onDismiss={() => setScreenerNotice(null)} /> : null}
+          {!searching && windowed ? (
+            <p className="screener-hint" data-action-hint={windowed}>
+              {windowed === 'possibly_missed' ? t('mail.action.missedHint') : t('mail.action.hint')}
+            </p>
+          ) : null}
+          {taskNotice ? <TaskCorrectionNoticeBar notice={taskNotice} onDismiss={() => setTaskNotice(null)} /> : null}
           {actions && selected.size > 0 ? (
             <ActionBar targets={state.items.filter((m) => selected.has(m.messageId))} folders={folders}
               selection={{ onClear: () => setSelected(new Set()) }} onAction={(r) => act(r, state.items.filter((m) => selected.has(m.messageId)))} />
@@ -428,11 +660,13 @@ export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width:
           <InboxList state={state} selectedId={open?.messageId ?? null} onLoadMore={loadMore}
             onOpen={openMessage}
             {...((searching || (current.kind === 'view' && active === null)) && (accounts?.length ?? 0) > 1 ? { accountLabel } : {})}
-            showImportance={!searching && current.kind === 'view' && current.view !== 'important'}
+            showImportance={!searching && current.kind === 'view' && (current.view === 'review' || current.view === 'all' || windowed !== null)}
             {...(searching && found && found.server.length > 0 ? { rowBadge: fromServer } : {})}
             {...(actions ? { selection: { selected, onToggle: toggleSelected } } : {})}
             emptyText={emptyText}
-            {...(explains && !searching && current.kind === 'view' ? { rowAside: whyButton } : {})} />
+            {...(explains && !searching && current.kind === 'view' ? { rowAside: whyButton }
+              : !searching && screenerView && screener ? { rowAside: screenerButtons }
+                : !searching && actionView ? { rowAside: correctButton } : {})} />
         </section>
       ) : null}
       {panes.reader ? (
@@ -443,13 +677,28 @@ export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width:
               <h2 id="workspace-reader-back" className="pane-title" tabIndex={-1} ref={readerHeading} dir="auto">{title}</h2>
             </header>
           ) : null}
-          {composing && sendFrom ? (
-            <Composer store={store} accountId={sendFrom} />
+          {composing && (compose.accountId ?? sendFrom) ? (
+            <Composer key={compose.key} store={store} accountId={compose.accountId ?? sendFrom ?? ''} {...(compose.initial ? { initial: compose.initial } : {})}
+              {...(compose.reply ? { reply: compose.reply } : {})} {...(drafts ? { autosave: drafts } : {})}
+              {...(ai ? { ai } : {})} onQueued={() => actions?.onQueued?.()} />
           ) : open ? (
             <>
               {actions ? <ActionBar targets={[open]} folders={folders} onAction={(r) => act(r, [open])} /> : null}
+              {rem.buttons(open)}
+              <div className="reply-actions" role="group" aria-label={t('mail.compose.reply')}>
+                <button type="button" data-action="reply" onClick={() => answer(open, 'reply')}>{t('mail.compose.reply')}</button>
+                <button type="button" data-action="reply-all" onClick={() => answer(open, 'replyAll')}>{t('mail.compose.replyAll')}</button>
+                <button type="button" data-action="forward" onClick={() => answer(open, 'forward')}>{t('mail.compose.forward')}</button>
+              </div>
               <Reader key={open.messageId} message={open} store={store} bodySource={bodySource}
                 {...(attachmentFiles ? { attachmentFiles } : {})} {...(archive && !actions ? { onArchive: archive } : {})} />
+              {ai ? (
+                <MessageAi key={open.messageId} source={ai} store={store} message={open} onReplyDraft={(body) => {
+                  const subject = open.envelope?.subject ?? '';
+                  setCompose((c) => ({ key: c.key + 1, accountId: open.accountId, initial: { subject: /^re:/i.test(subject) ? subject : `Re: ${subject}`, body } }));
+                  setComposing(true);
+                }} />
+              ) : null}
             </>
           ) : (
             <p className="pane-empty">{t('mail.reader.none')}</p>
@@ -460,6 +709,8 @@ export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width:
         <ActionNoticeBar notice={notice} onUndo={undo} onDismiss={() => setNotice(null)}
           {...(actions.noticeMs === undefined ? {} : { closeAfterMs: actions.noticeMs })} />
       ) : null}
+      {cmd.overlay}
+      {rem.picker}
     </div>
   );
 }

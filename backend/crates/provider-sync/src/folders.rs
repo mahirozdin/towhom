@@ -130,6 +130,13 @@ impl FolderMap {
     }
 }
 
+/// A map read back from the stored live folders (the API process opens an account with the map the worker keeps).
+impl FromIterator<(String, FolderId)> for FolderMap {
+    fn from_iter<I: IntoIterator<Item = (String, FolderId)>>(iter: I) -> Self {
+        Self(iter.into_iter().collect())
+    }
+}
+
 /// What a folder enumeration changed (one change event each).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct FolderChanges {

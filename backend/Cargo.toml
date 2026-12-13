@@ -44,9 +44,20 @@ missing_docs = "warn"
 dbg_macro = "warn"
 todo = "warn"
 
+# Dev/test builds keep line tables only for workspace crates (panics and backtraces still show file:line) and no
+# debug info for dependencies, and never build incrementally: full debug info and incremental caches made one
+# target directory reach 70 GB across parallel worktrees. `infra/scripts/prune_target.py` keeps it under a limit.
+[profile.dev]
+debug = "line-tables-only"
+incremental = false
+[profile.dev.package."*"]
+debug = false
+
 # The parsers on the MIME/HTML path are optimized in dev/test builds as well (P7.03): the fuzz smoke and property
 # tests bound wall time per case, and an unoptimized language detector alone is ~40x slower than in release,
-# which would measure the build profile instead of the algorithm. `mime` itself stays unoptimized (debug asserts).
+# which would measure the build profile instead of the algorithm. opt-level keeps debug assertions and overflow
+# checks on. `mime` and `decision-engine` are optimized too (P9.14): the preprocessing p95 < 5 ms test runs under a
+# busy-thread load in debug K2 builds, and an unoptimized preprocess costs ~2 ms per long message before any load.
 [profile.dev.package.whatlang]
 opt-level = 3
 [profile.dev.package.mail-parser]
@@ -60,4 +71,8 @@ opt-level = 3
 [profile.dev.package.tendril]
 opt-level = 3
 [profile.dev.package.encoding_rs]
+opt-level = 3
+[profile.dev.package.mime]
+opt-level = 3
+[profile.dev.package.decision-engine]
 opt-level = 3

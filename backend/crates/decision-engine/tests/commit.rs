@@ -9,7 +9,11 @@
 //!   message, or for another tenant's message writes nothing and says why;
 //! * `pending` is written and visible when the model has not run, is replaced by the classified result, and never
 //!   replaces a classified result of the same revision;
-//! * while a commit is open the message revision cannot move (the check and the write see the same revision).
+//! * while a commit is open the message revision cannot move (the check and the write see the same revision);
+//! * (P9.12) two members of one organization share the message's `classifications` row but keep their own
+//!   `priorities` row: once A's result is classified, B's `pending` is still written as B's visible `pending`
+//!   priority, B's classified result writes B's own decision without overwriting the shared row A committed at
+//!   that revision and model, and a `pending` never replaces B's own classified priority of the same revision.
 //!
 //! Needs PostgreSQL: `TOWHOM_TEST_DATABASE_URL`, else a throwaway `postgres:18.6` container through Docker.
 
@@ -18,7 +22,7 @@ use std::collections::BTreeMap;
 use decision_engine::{
     ActiveModel, CalibratedResult, Calibration, CalibrationInput, Calibrator, Classification,
     CommitOutcome, CommitTarget, Decision, ServingError, Stale, TaskRegistry, TaskScores,
-    commit_classification,
+    UserCorrections, commit_classification,
 };
 use domain::id::{MailboxAccountId, MessageId, OrganizationId, UserId};
 use sqlx::postgres::{PgPool, PgPoolOptions};
@@ -113,6 +117,16 @@ fn calibrator() -> Calibrator {
 
 /// An important, security-alert result computed from `revision`.
 fn result(revision: u64, model: &str) -> CalibratedResult {
+    scored(revision, model, 0.9, UserCorrections::default())
+}
+
+/// A security-alert result with `important` probability `important`, calibrated for a user with `corrections`.
+fn scored(
+    revision: u64,
+    model: &str,
+    important: f32,
+    corrections: UserCorrections,
+) -> CalibratedResult {
     let reg = TaskRegistry::taxonomy_v1();
     let mut m: BTreeMap<String, BTreeMap<String, f32>> = BTreeMap::new();
     for t in reg.tasks() {
@@ -123,7 +137,7 @@ fn result(revision: u64, model: &str) -> CalibratedResult {
     }
     m.get_mut("importance")
         .expect("t")
-        .insert("important".into(), 0.9);
+        .insert("important".into(), important);
     m.get_mut("security_event")
         .expect("t")
         .insert("yes".into(), 0.95);
@@ -138,7 +152,10 @@ fn result(revision: u64, model: &str) -> CalibratedResult {
             fixed: TaskScores::new(m),
             custom: vec![],
         },
-        CalibrationInput::default(),
+        CalibrationInput {
+            corrections,
+            ..CalibrationInput::default()
+        },
     )
 }
 
@@ -407,4 +424,158 @@ async fn classification_commits_only_on_matching_revision_and_model() {
     tx.commit().await.expect("tx commit");
     assert_eq!(class_row(&db, &m63).await.expect("row").0, 1);
     bump(&db, &m63, "flags = 1").await;
+}
+
+/// One user's priority row of a message: (decision, score, reason_codes).
+async fn user_priority(
+    db: &PgPool,
+    user: &str,
+    msg: &str,
+) -> Option<(String, Option<f32>, Vec<String>)> {
+    sqlx::query(
+        "SELECT decision, score, reason_codes FROM priorities WHERE user_id = $1::uuid AND message_id = $2::uuid",
+    )
+    .bind(user)
+    .bind(msg)
+    .fetch_optional(db)
+    .await
+    .expect("read")
+    .map(|r| (r.get(0), r.get(1), r.get(2)))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_member_keeps_their_priority_over_a_shared_classification() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    storage::migrate(&db).await.expect("migrate");
+    db.execute(AssertSqlSafe(fixture('a')))
+        .await
+        .expect("fixture");
+    // A second member of org A, reading the same mailbox account.
+    let user_b = rid('a', "03");
+    db.execute(AssertSqlSafe(format!(
+        "INSERT INTO users (id, identity_issuer, identity_subject) VALUES ('{user_b}', 'https://id.test', 'u-a2');
+         INSERT INTO memberships (id, organization_id, user_id, role) VALUES ('{}', '{ORG_A}', '{user_b}', 'member');",
+        rid('a', "04")
+    )))
+    .await
+    .expect("second member");
+    let app = app_pool(&db).await;
+    let user_a = rid('a', "01");
+    let as_b = |msg: &str| CommitTarget {
+        user: user_b.parse::<UserId>().expect("user"),
+        ..target('a', msg)
+    };
+    // B corrected many Important decisions: B's cut-off sits near 0.8, A's at 0.7.
+    let strict = UserCorrections {
+        marked_important: 0,
+        marked_not_important: 1000,
+    };
+
+    // A's result at revision 1 is classified: important, confidence 0.75.
+    let m60 = rid('a', "60");
+    assert_eq!(
+        commit(
+            &app,
+            'a',
+            &target('a', "60"),
+            &scored(1, MODEL, 0.75, UserCorrections::default())
+        )
+        .await,
+        CommitOutcome::Committed
+    );
+    let shared = class_row(&db, &m60).await.expect("row");
+    assert_eq!((shared.2.as_str(), shared.4), ("classified", Some(0.75)));
+
+    // B's model call was shed (pending) after A's classification landed: B still gets a visible `pending`
+    // priority, and the shared classified row is untouched.
+    assert_eq!(
+        commit(&app, 'a', &as_b("60"), &pending(1)).await,
+        CommitOutcome::Committed
+    );
+    assert_eq!(
+        user_priority(&db, &user_b, &m60).await,
+        Some(("pending".into(), None, vec![]))
+    );
+    assert_eq!(class_row(&db, &m60).await.expect("row"), shared);
+    assert_eq!(
+        user_priority(&db, &user_a, &m60).await.expect("a").0,
+        "important"
+    );
+
+    // B's own classified result: B's decision (needs_review under B's cut-off) replaces B's pending; the shared row
+    // A committed at this revision and model keeps A's confidence; A's priority stays A's.
+    let for_b = scored(1, MODEL, 0.75, strict);
+    assert_eq!(for_b.decision, Decision::NeedsReview);
+    assert_eq!(
+        commit(&app, 'a', &as_b("60"), &for_b).await,
+        CommitOutcome::Committed
+    );
+    assert_eq!(
+        user_priority(&db, &user_b, &m60).await,
+        Some((
+            "needs_review".into(),
+            Some(0.75),
+            vec!["security_alert".into()]
+        ))
+    );
+    assert_eq!(class_row(&db, &m60).await.expect("row"), shared);
+    assert_eq!(
+        user_priority(&db, &user_a, &m60).await,
+        Some((
+            "important".into(),
+            Some(0.75),
+            vec!["security_alert".into()]
+        ))
+    );
+
+    // A later pending of the same revision never replaces B's own classified priority.
+    assert_eq!(
+        commit(&app, 'a', &as_b("60"), &pending(1)).await,
+        CommitOutcome::Discarded(Stale::Superseded)
+    );
+    assert_eq!(
+        user_priority(&db, &user_b, &m60).await.expect("b").0,
+        "needs_review"
+    );
+
+    // The message changes: B's pending at revision 2 replaces B's revision-1 decision, A's row is untouched.
+    bump(&db, &m60, "flags = 1").await;
+    assert_eq!(
+        commit(&app, 'a', &as_b("60"), &pending(2)).await,
+        CommitOutcome::Committed
+    );
+    assert_eq!(
+        user_priority(&db, &user_b, &m60).await.expect("b").0,
+        "pending"
+    );
+    assert_eq!(
+        user_priority(&db, &user_a, &m60).await.expect("a").0,
+        "important"
+    );
+
+    // B classifies first on another message; A's later classified result writes A's own decision.
+    let m61 = rid('a', "61");
+    assert_eq!(
+        commit(&app, 'a', &as_b("61"), &scored(1, MODEL, 0.75, strict)).await,
+        CommitOutcome::Committed
+    );
+    assert_eq!(
+        commit(
+            &app,
+            'a',
+            &target('a', "61"),
+            &scored(1, MODEL, 0.75, UserCorrections::default())
+        )
+        .await,
+        CommitOutcome::Committed
+    );
+    assert_eq!(
+        user_priority(&db, &user_a, &m61).await.expect("a").0,
+        "important"
+    );
+    assert_eq!(
+        user_priority(&db, &user_b, &m61).await.expect("b").0,
+        "needs_review"
+    );
 }

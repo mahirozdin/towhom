@@ -15,9 +15,12 @@
 #      the attachment explorer and contacts (sandboxed preview, sniff check, executables never opened, correspondent
 #      history) and the connection / sync health with the offline scope (offline, server outage, retry, provider
 #      outage, pending changes, scope narrowing purges this device only) in Chromium, Firefox, WebKit and the Electron
-#      shell (playwright.surfaces.config.ts)
+#      shell; P12.09 adds the E01 journeys — sign-in, connect a mailbox and sign-out in the shipped app, read → compose → send
+#      on the mail harness — and each surface's capabilities against docs/product/capability-matrix.md
+#      (playwright.surfaces.config.ts)
 #   4c. client performance benches (P11.10): 100k-message list, open (cached text and realistic HTML), simple and complex
-#      search and scroll-frame times in Chromium, Firefox, WebKit and the Electron shell, gated against
+#      search and scroll-frame times on a production build of the bench harness (each spec builds and serves its
+#      own; the Vite server above is not used) in Chromium, Firefox, WebKit and the Electron shell, gated against
 #      apps/client/e2e/perf-baseline.json (median over baseline × load factor × 2 + 5 ms fails); p95 vs the [TARGET] budget is recorded
 #      in perf-<surface>.json and enforced only with PERF_ENFORCE_BUDGET=1 (playwright.perf.config.ts)
 #   5. stop the backend → the start-page spec must FAIL, and passes only when told to expect "down"
@@ -76,7 +79,10 @@ fi
 API_PORT=$(free_port) WEB_PORT=$(free_port)
 API_URL="http://127.0.0.1:$API_PORT" WEB_URL="http://127.0.0.1:$WEB_PORT"
 
-start_server towhom-smoke-api -- "$API_BIN" --fake-provider --listen "127.0.0.1:$API_PORT" ||
+# The smoke backend is the database-free stub: a database configuration exported by the caller's shell would select
+# the PostgreSQL composition root instead (P5.16), so it is removed from the process environment.
+start_server towhom-smoke-api -- env -u DATABASE_URL -u DATABASE_URL_FILE \
+  "$API_BIN" --fake-provider --listen "127.0.0.1:$API_PORT" ||
   smoke_fail "could not start towhom-api"
 wait_http "$API_URL/health" 30 '"status":"ok"' || smoke_fail "towhom-api did not answer $API_URL/health within 30 s"
 echo "smoke: backend healthy at $API_URL (fake-provider stub)"
@@ -112,7 +118,7 @@ echo "smoke: PASS reader corpus gate — golden corpus as expected + visual regr
 (cd "$CLIENT" && SMOKE_WEB_URL="$WEB_URL" SMOKE_OUTPUT_DIR="$SMOKE_TMP/pw-surfaces" \
   node_modules/.bin/playwright test -c playwright.surfaces.config.ts) >"$SMOKE_TMP/playwright-surfaces.log" 2>&1 ||
   smoke_fail "Playwright: the UX e2e on four surfaces failed" "$SMOKE_TMP/playwright-surfaces.log"
-echo "smoke: PASS optimistic mail actions — ≤ 50 ms feedback, undo, batch partial success, mark-read preference; search — Turkish/CJK, local first, coverage, server completion, filters; attachments and contacts — sandboxed preview, sniff check, executables never opened, correspondent history (Chromium, Firefox, WebKit, Electron)"
+echo "smoke: PASS optimistic mail actions — ≤ 50 ms feedback, undo, batch partial success, mark-read preference; search — Turkish/CJK, local first, coverage, server completion, filters; attachments and contacts — sandboxed preview, sniff check, executables never opened, correspondent history; E01 journeys — sign-in, connect, sign-out in the shipped app, read, compose, send, capability matrix (Chromium, Firefox, WebKit, Electron)"
 
 # 4c. client performance benches (one worker: surfaces never measure each other's load). Results stay in
 # $SMOKE_TMP/pw-perf only while the run lasts; the summary lines are printed from the log.

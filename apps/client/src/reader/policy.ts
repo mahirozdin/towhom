@@ -43,15 +43,21 @@ export function classifyResourceUrl(raw: string): ResourceClass {
   return 'blocked';
 }
 
-/** Decodes CSS escapes (\75 or \u) and drops comments so obfuscated url(/@import are seen by the scanner. */
+/** Decodes CSS once, as the browser's tokenizer does (CSS Syntax Level 3 escapes: `\75`, `\000075 `, `\U`), and drops
+ *  comments, so obfuscated url(/@import are seen by the scanner. One pass, left to right: `\\75` is a literal
+ *  backslash and `75`, never `u`. A decoded backslash is re-escaped (`\5c `) and a backslash before a newline is
+ *  dropped, so the emitted text never holds an escape the browser could decode into a new token. */
 function decodeCss(css: string): string {
-  return css
-    .replace(/\/\*[\s\S]*?(\*\/|$)/g, '')
-    .replace(/\\([0-9a-fA-F]{1,6})[ \t\n\r\f]?/g, (_, h: string) => {
-      const cp = parseInt(h, 16);
-      return cp === 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff) ? '�' : String.fromCodePoint(cp);
-    })
-    .replace(/\\([^\n0-9a-fA-F])/g, '$1');
+  return css.replace(/\/\*[\s\S]*?(?:\*\/|$)|\\(?:([0-9a-fA-F]{1,6})(?:\r\n|[ \t\n\r\f])?|(\r\n|[\n\r\f])|([\s\S]))?/g,
+    (m, hex?: string, nl?: string, ch?: string) => {
+      if (m.startsWith('/*') || nl !== undefined) return '';
+      let c = ch ?? '\uFFFD';
+      if (hex !== undefined) {
+        const cp = parseInt(hex, 16);
+        c = cp === 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff) ? '\uFFFD' : String.fromCodePoint(cp);
+      }
+      return c === '\\' ? '\\5c ' : c;
+    });
 }
 
 const FETCHING_FUNC = /(^|[^\w-])(-webkit-image-set|image-set|cross-fade|image|element|src|expression|paint)\s*\(/i;

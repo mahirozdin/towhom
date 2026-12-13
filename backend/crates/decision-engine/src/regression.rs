@@ -482,6 +482,19 @@ impl EvalRecord {
         if self.model_version.trim().is_empty() {
             return Err(EvalError::Invalid("model_version is empty".into()));
         }
+        if let Some(prev) = &self.previous_model_version {
+            if prev.trim().is_empty() {
+                return Err(EvalError::Invalid(
+                    "previous_model_version is empty: omit it (null) for the first selected model"
+                        .into(),
+                ));
+            }
+            if *prev == self.model_version {
+                return Err(EvalError::Invalid(
+                    "previous_model_version names the model itself".into(),
+                ));
+            }
+        }
         if self.dataset.split != "holdout" {
             return Err(EvalError::Invalid(format!(
                 "dataset split {:?} is not the locked hold-out",
@@ -615,6 +628,20 @@ pub enum GateFinding {
     PreprocessingChanged,
     /// The record ran on another dataset than the locked hold-out.
     HoldoutChanged,
+    /// The record names a previous model but its record was not given.
+    BaselineMissing {
+        /// The record's `previous_model_version`.
+        expected: String,
+    },
+    /// The given baseline is not the record of the model this one replaces (or the record replaces none).
+    BaselineMismatch {
+        /// The record's `previous_model_version`.
+        expected: Option<String>,
+        /// The given baseline's model.
+        actual: String,
+    },
+    /// The baseline record is invalid (schema, languages, latency): not a usable baseline.
+    BaselineInvalid(EvalError),
     /// The baseline ran on another hold-out: not comparable.
     BaselineNotComparable,
     /// The record is invalid (schema, languages, latency).
@@ -648,7 +675,9 @@ pub enum GateFinding {
     },
 }
 
-/// Check `candidate` against the repository state and, when given, the previous model's record. An empty list
+/// Check `candidate` against the repository state and the record of the model it replaces. `baseline` must be
+/// exactly the valid record of `candidate.previous_model_version` (and `None` when that is `None`, for the first
+/// selected model); a missing, other-model or invalid baseline is a finding, never a silent pass. An empty list
 /// passes; anything else blocks the model or preprocessing change.
 pub fn gate(
     candidate: &EvalRecord,
@@ -674,9 +703,27 @@ pub fn gate(
     if candidate.dataset.sha256 != ctx.holdout_sha256 {
         out.push(GateFinding::HoldoutChanged);
     }
-    let Some(base) = baseline else {
-        return out;
+    let base = match (candidate.previous_model_version.as_deref(), baseline) {
+        (None, None) => return out,
+        (Some(expected), None) => {
+            out.push(GateFinding::BaselineMissing {
+                expected: expected.to_owned(),
+            });
+            return out;
+        }
+        (expected, Some(base)) if expected != Some(base.model_version.as_str()) => {
+            out.push(GateFinding::BaselineMismatch {
+                expected: expected.map(str::to_owned),
+                actual: base.model_version.clone(),
+            });
+            return out;
+        }
+        (_, Some(base)) => base,
     };
+    if let Err(e) = base.validate() {
+        out.push(GateFinding::BaselineInvalid(e));
+        return out;
+    }
     if base.dataset.sha256 != candidate.dataset.sha256 {
         out.push(GateFinding::BaselineNotComparable);
         return out;

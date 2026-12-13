@@ -5,14 +5,28 @@
 //!
 //! The commit runs inside the caller's tenant transaction (`tenancy::scoped`, RLS, I-09). It share-locks the
 //! live message row, so its revision cannot move between the check and the write, then upserts `classifications`
-//! (one row per message) and this user's `priorities` row. Labels, probabilities and reason codes only (I-06).
+//! (one row per message, shared by every member) and this user's `priorities` row. Labels, probabilities and reason
+//! codes only (I-06).
+//!
+//! The shared row and the per-user row move separately (P9.12): another member's classified result at the same
+//! revision and model is kept (never overwritten by this user's calibration), yet this user's own decision, including
+//! a visible `pending`, is still written. A `pending` never replaces a classified row, shared or this user's own, of
+//! the same revision.
+//!
+//! P10.01: the user's overrides are applied last ([`crate::apply_overrides`]): `priorities` keeps the model's decision
+//! and reason codes beside the shown ones and the `provenance`, so an override survives every later commit.
+//!
+//! P10.10: a committed priority row appends a content-free `priority.updated` change to the account's feed in the
+//! same transaction ([`crate::announce_priority`]).
 
 use std::fmt;
 
 use domain::id::{MailboxAccountId, MessageId, OrganizationId, UserId};
 use sqlx::postgres::PgConnection;
 
-use crate::calibration::{CalibratedResult, ClassificationStatus};
+use crate::announce::announce_priority;
+use crate::calibration::{CalibratedResult, ClassificationStatus, Decision};
+use crate::overrides::{apply_overrides, overrides_for_message};
 
 /// Where a result is committed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,7 +76,7 @@ pub enum Stale {
         /// Active task set.
         active: u32,
     },
-    /// A newer revision is already committed, or a `pending` would replace a classified result.
+    /// A newer revision is already committed, or a `pending` would replace this user's classified result.
     Superseded,
 }
 
@@ -158,6 +172,8 @@ pub async fn commit_classification(
         .iter()
         .map(|r| (*r).to_owned())
         .collect();
+    // The shared row: a newer revision replaces it; at the same revision only a classified result replaces a
+    // `pending` row or another model's row. Another member's classified row of this revision and model stays.
     let written: Option<String> = sqlx::query_scalar(
         "INSERT INTO classifications (id, organization_id, mailbox_account_id, message_id, message_revision,
                                       model_version, taxonomy_version, status, task_outputs, sender_type,
@@ -174,7 +190,10 @@ pub async fn commit_classification(
              reason_codes = EXCLUDED.reason_codes
          WHERE classifications.message_revision < EXCLUDED.message_revision
             OR (classifications.message_revision = EXCLUDED.message_revision
-                AND NOT (classifications.status = 'classified' AND EXCLUDED.status = 'pending'))
+                AND EXCLUDED.status = 'classified'
+                AND (classifications.status <> 'classified'
+                     OR classifications.model_version <> EXCLUDED.model_version
+                     OR classifications.taxonomy_version <> EXCLUDED.taxonomy_version))
          RETURNING id::text",
     )
     .bind(&org)
@@ -191,29 +210,79 @@ pub async fn commit_classification(
     .fetch_optional(&mut *conn)
     .await?;
     if written.is_none() {
-        return Ok(CommitOutcome::Discarded(Stale::Superseded));
+        // Kept, not replaced: only a newer committed revision makes this result stale for the user too.
+        let shared: Option<i64> = sqlx::query_scalar(
+            "SELECT message_revision FROM classifications WHERE message_id = $1::uuid",
+        )
+        .bind(&message)
+        .fetch_optional(&mut *conn)
+        .await?;
+        if shared.is_some_and(|r| r > revision) {
+            return Ok(CommitOutcome::Discarded(Stale::Superseded));
+        }
     }
     let score = match result.status {
         ClassificationStatus::Classified => result.importance_score,
         ClassificationStatus::Pending => None,
     };
-    sqlx::query(
+    // Step H (P10.01): the user's overrides are applied last. The model's own decision and codes are kept beside
+    // what the user sees, so a later override change or model upgrade re-applies without re-running the model.
+    // Waits for an override change of this user that is in flight, so its choice is read here (or re-applied by it).
+    crate::overrides::lock_user_overrides(&mut *conn, target.user, false).await?;
+    let overrides = overrides_for_message(&mut *conn, target.user, target.message).await?;
+    let applied = apply_overrides(result.decision, &reasons, &overrides);
+    let model_reasons: Vec<String> = if result.decision == Decision::NotImportant {
+        Vec::new()
+    } else {
+        reasons.clone()
+    };
+    // This user's row: a newer revision replaces it; a `pending` never replaces this user's own classified
+    // decision of the same revision. NULL revision: decided before revisions were recorded, or a `pending` row an
+    // override created before the first classification (older).
+    let decided: Option<String> = sqlx::query_scalar(
         "INSERT INTO priorities (id, organization_id, user_id, mailbox_account_id, message_id, score, decision,
-                                 reason_codes)
-         VALUES (uuidv7(), $1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, $6, $7)
+                                 reason_codes, message_revision, model_decision, model_reason_codes, provenance)
+         VALUES (uuidv7(), $1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, $6, $7, $8, $9, $10, $11)
          ON CONFLICT (user_id, message_id) DO UPDATE SET
              score = EXCLUDED.score,
              decision = EXCLUDED.decision,
-             reason_codes = EXCLUDED.reason_codes",
+             reason_codes = EXCLUDED.reason_codes,
+             message_revision = EXCLUDED.message_revision,
+             model_decision = EXCLUDED.model_decision,
+             model_reason_codes = EXCLUDED.model_reason_codes,
+             provenance = EXCLUDED.provenance
+         WHERE priorities.message_revision IS NULL
+            OR priorities.message_revision < EXCLUDED.message_revision
+            OR (priorities.message_revision = EXCLUDED.message_revision
+                AND NOT (COALESCE(priorities.model_decision, priorities.decision) <> 'pending'
+                         AND EXCLUDED.model_decision = 'pending'))
+         RETURNING id::text",
     )
     .bind(&org)
     .bind(target.user.to_string())
     .bind(&account)
     .bind(&message)
     .bind(score)
+    .bind(applied.decision.as_str())
+    .bind(&applied.reason_codes)
+    .bind(revision)
     .bind(result.decision.as_str())
-    .bind(&reasons)
-    .execute(&mut *conn)
+    .bind(&model_reasons)
+    .bind(applied.provenance.as_str())
+    .fetch_optional(&mut *conn)
+    .await?;
+    if decided.is_none() {
+        return Ok(CommitOutcome::Discarded(Stale::Superseded));
+    }
+    // P10.10: the client learns of the moved row through the account's change feed (same transaction).
+    announce_priority(
+        conn,
+        target.organization,
+        target.mailbox_account,
+        target.message,
+        target.user,
+        revision,
+    )
     .await?;
     Ok(CommitOutcome::Committed)
 }

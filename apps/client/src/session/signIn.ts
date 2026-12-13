@@ -5,7 +5,8 @@
 // redirect URI and redeems it with the verifier at the backend's token endpoint. Tokens: the access token is
 // short-lived; the refresh token rotates on every use, so refreshes are serialized (single-flight) — a rotated
 // refresh token presented twice revokes the whole session on the backend.
-import type { KeyValueStorage } from './serverAddress';
+import { authorizeSignInUrl } from '../generated/api';
+import { type KeyValueStorage, addressText } from './serverAddress';
 import type { ServerIdentity } from './handshake';
 
 /** Path of the backend authorization endpoint (opened in the system browser, never fetched). */
@@ -55,6 +56,11 @@ function sameSecret(a: string, b: string): boolean {
 
 interface PendingSignIn {
   instanceId: string;
+  /**
+   * The server address text the login was started against (P6 review r2): the callback verifies this server, not
+   * the address setting, which every tab of the origin shares and another tab may have changed meanwhile.
+   */
+  address?: string;
   redirectUri: string;
   state: string;
   verifier: string;
@@ -69,7 +75,7 @@ export interface TokenResponse {
   refresh_expires_in: number;
 }
 
-/** The backend's token endpoint: code redemption and refresh rotation. */
+/** The backend's token endpoint: code redemption and refresh rotation (production: `tokenEndpoint.ts`). */
 export interface TokenEndpoint {
   exchangeCode(request: { code: string; codeVerifier: string; redirectUri: string }): Promise<TokenResponse>;
   refresh(refreshToken: string): Promise<TokenResponse>;
@@ -94,16 +100,16 @@ export function authorizationUrl(
   server: ServerIdentity,
   p: { redirectUri: string; challenge: string; state: string; device: Device },
 ): string {
-  const q = new URLSearchParams({
-    response_type: 'code',
-    redirect_uri: p.redirectUri,
-    code_challenge: p.challenge,
-    code_challenge_method: 'S256',
+  // Built by the generated contract client (operation authorizeSignIn, a browser navigation; P6.11).
+  return authorizeSignInUrl(server.endpoint.httpBase, {
+    responseType: 'code',
+    redirectUri: p.redirectUri,
+    codeChallenge: p.challenge,
+    codeChallengeMethod: 'S256',
     state: p.state,
-    device_id: p.device.id,
+    deviceId: p.device.id,
     platform: p.device.platform,
   });
-  return `${server.endpoint.httpBase}${AUTHORIZE_PATH}?${q.toString()}`;
 }
 
 /** Starts a sign-in: stores a fresh pending login (replacing any older one) and opens the system browser. */
@@ -112,6 +118,7 @@ export async function beginSignIn(server: ServerIdentity, deps: SignInDeps): Pro
   const state = randomToken(32);
   const pending: PendingSignIn = {
     instanceId: server.instanceId,
+    address: addressText(server.address),
     redirectUri: deps.redirectUri,
     state,
     verifier,
@@ -121,6 +128,28 @@ export async function beginSignIn(server: ServerIdentity, deps: SignInDeps): Pro
   const url = authorizationUrl(server, { redirectUri: deps.redirectUri, challenge: await pkceChallenge(verifier), state, device: deps.device });
   await deps.openSystemBrowser(url);
   return url;
+}
+
+/**
+ * The server address the pending login was started against, without consuming it; undefined when there is none.
+ * A pending login that predates the `address` field (P6.14) names its server by `instanceId` — the canonical REST
+ * base, itself a usable address —, so it still completes against that server rather than the shared address
+ * setting another tab may have changed; `officialInstanceId` (the official backend's REST base on this page) maps
+ * back to the official address, keeping official-only behaviour. The saved address is the caller's last fallback.
+ */
+export function pendingServerAddress(storage: KeyValueStorage, officialInstanceId?: string): string | undefined {
+  try {
+    const raw = storage.getItem(PENDING_KEY);
+    if (!raw) return undefined;
+    const p = JSON.parse(raw) as Partial<PendingSignIn>;
+    if (typeof p.address === 'string') return p.address;
+    if (typeof p.instanceId === 'string' && p.instanceId.trim() !== '') {
+      return p.instanceId === officialInstanceId ? '' : p.instanceId;
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function takePending(storage: KeyValueStorage): PendingSignIn | undefined {
@@ -190,7 +219,7 @@ export class SessionTokens {
   constructor(
     private readonly endpoint: TokenEndpoint,
     initial: TokenResponse,
-    private readonly now: () => number = Date.now,
+    private readonly now: () => number = () => Date.now(),
     private readonly onSignedOut: () => void = () => {},
   ) {
     this.apply(initial);

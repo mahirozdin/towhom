@@ -15,6 +15,13 @@
 //!   that contains the write.
 //! * A wrong password is `unauthorized`; the official-cloud egress policy refuses the server.
 //!
+//! * P8.22 (`stalwart_worker_adapter`): the canonical `ProviderAdapter` the worker drives. A snapshot in anchored
+//!   pages, newest first, with threading headers and the folder map applied; a delta after a keyword change,
+//!   a new message and a destroy (upsert, tombstone); a foreign cursor is `cursor_invalid`; fetches; a
+//!   desired-state flag (a replay changes nothing) and a move to Trash; a draft saved and replaced,
+//!   `find_by_message_id`, `EmailSubmission/set` that delivers the draft and moves it to Sent; search; an
+//!   EventSource notice; another account's call is `not_found`.
+//!
 //! Needs Docker (like the PostgreSQL and IMAP contract tests): without it the test fails, never passes silently.
 
 mod support;
@@ -523,4 +530,307 @@ async fn stalwart_jmap_contract() {
     .await
     .unwrap_err();
     assert!(matches!(err, JmapError::Egress(EgressError::Denied(_))));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stalwart_worker_adapter() {
+    use domain::id::{FolderId, OperationId, OrganizationId};
+    use provider_core::{
+        AccountRef, DraftMessage, FetchFields, OpaqueCursor, ProviderAction, ProviderAdapter,
+        ProviderCommand, ProviderErrorKind, ProviderQuery, ProviderRef, RemoteChange,
+        SubmissionOutcome,
+    };
+    use provider_jmap::JmapAdapter;
+
+    let cert = test_cert(&[HOST]);
+    let stalwart = Stalwart::start(&cert).await;
+    let c = client(&stalwart, &cert).await;
+    let account = c.session().mail_account().to_owned();
+    let (_, boxes) = c.mailboxes().await.expect("mailboxes");
+    let inbox = boxes
+        .iter()
+        .find(|b| b.role.as_deref() == Some("inbox"))
+        .unwrap()
+        .id
+        .clone();
+    let tag = random_hex(4);
+    let import = async |n: u32, second: u32| {
+        let raw = message(n, &tag);
+        let blob = c
+            .upload_blob("message/rfc822", Bytes::from(raw))
+            .await
+            .expect("upload");
+        let r = c
+            .call(&[Invocation::new(
+                "Email/import",
+                json!({"accountId": account, "emails": {"k": {"blobId": blob.blob_id,
+                    "mailboxIds": {inbox.clone(): true}, "keywords": {},
+                    "receivedAt": format!("2026-12-09T10:00:{second:02}Z")}}}),
+            )])
+            .await
+            .expect("Email/import");
+        response_for(&r, 0).unwrap()["created"]["k"]["id"]
+            .as_str()
+            .expect("imported")
+            .to_owned()
+    };
+    let mut seeded = Vec::new();
+    for (n, second) in [(1, 1), (2, 3), (3, 2)] {
+        seeded.push(import(n, second).await);
+    }
+
+    let org: OrganizationId = "01900000-0000-7000-8000-0000000000b1".parse().unwrap();
+    let acct = AccountRef::new(org, "01900000-0000-7000-8000-0000000000a1".parse().unwrap());
+    let adapter = JmapAdapter::new(acct, client(&stalwart, &cert).await).with_page_size(2);
+    let listed = adapter.list_folders(&acct).await.expect("list");
+    let map: Vec<(String, FolderId)> = listed
+        .iter()
+        .enumerate()
+        .map(|(i, m)| {
+            (
+                m.id.as_str().to_owned(),
+                format!("01900000-0000-7000-8000-0000000010{i:02x}")
+                    .parse()
+                    .unwrap(),
+            )
+        })
+        .collect();
+    let folder_of_role = |role: &str| {
+        let id = listed
+            .iter()
+            .find(|m| m.role.as_deref() == Some(role))
+            .unwrap()
+            .id
+            .as_str();
+        map.iter().find(|(m, _)| m == id).unwrap().1
+    };
+    adapter.use_folder_map(map.iter().map(|(m, f)| (m.as_str(), *f)));
+    let inbox_folder = folder_of_role("inbox");
+
+    // Snapshot: pages of two, newest first.
+    let mut page = adapter.bootstrap(&acct, None).await.expect("snapshot");
+    let mut all = page.messages.clone();
+    while let Some(token) = page.next_page.clone() {
+        page = adapter.bootstrap(&acct, Some(token)).await.expect("page");
+        all.extend(page.messages.clone());
+    }
+    let cursor = page.delta_cursor.clone().expect("delta cursor");
+    let keys: Vec<String> = all
+        .iter()
+        .map(|m| match &m.key {
+            provider_core::ProviderKey::Jmap(k) => k.email_id.as_str().to_owned(),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        keys,
+        vec![seeded[1].clone(), seeded[2].clone(), seeded[0].clone()],
+        "newest first"
+    );
+    assert!(
+        all.iter()
+            .all(|m| m.locations == vec![inbox_folder] && m.thread.is_some())
+    );
+    assert_eq!(
+        all[0].headers.message_id.as_deref(),
+        Some(format!("p801-2-{tag}@towhom.test").as_str())
+    );
+    assert!(all[0].received_at > all[1].received_at && all[0].size > 0);
+
+    // A keyword change, a new message and a destroy.
+    let mut set = provider_jmap::EmailSet::default();
+    set.update.push((
+        seeded[0].clone(),
+        provider_jmap::EmailPatch::new()
+            .keyword("$seen", true)
+            .unwrap(),
+    ));
+    set.destroy.push(seeded[2].clone());
+    assert!(matches!(
+        c.set_emails(&set).await.unwrap(),
+        provider_jmap::SetOutcome::Applied(_)
+    ));
+    let fresh = import(4, 4).await;
+    let mut cursor = cursor;
+    let (mut seen, mut created, mut gone) = (false, false, false);
+    loop {
+        let delta = adapter.changes(&acct, cursor.clone()).await.expect("delta");
+        for ch in &delta.changes {
+            match ch {
+                RemoteChange::Upsert(m) if m.key == all[2].key => seen |= m.flags.seen,
+                RemoteChange::Upsert(m) => {
+                    created |= m.headers.message_id.as_deref()
+                        == Some(format!("p801-4-{tag}@towhom.test").as_str())
+                }
+                RemoteChange::Vanished(k) => gone |= *k == all[1].key,
+            }
+        }
+        cursor = delta.cursor;
+        if !delta.more {
+            break;
+        }
+    }
+    assert!(seen && created && gone);
+    assert_eq!(
+        adapter
+            .changes(&acct, OpaqueCursor::new("bogus").unwrap())
+            .await
+            .unwrap_err()
+            .kind(),
+        ProviderErrorKind::CursorInvalid
+    );
+
+    // Fetch: header block and whole message.
+    let target = ProviderRef::new(acct, all[0].key.clone());
+    let head = adapter
+        .fetch_message(&target, FetchFields::Headers)
+        .await
+        .expect("headers");
+    assert!(head.raw().ends_with(b"\r\n\r\n") && !head.raw().windows(9).any(|w| w == b"Synthetic"));
+    let full = adapter
+        .fetch_message(&target, FetchFields::Full)
+        .await
+        .expect("full");
+    assert!(full.raw().windows(9).any(|w| w == b"Synthetic"));
+
+    // Desired-state flag (a replay is a no-op) and a move to Trash.
+    let op: OperationId = "01900000-0000-7000-8000-0000000000c1".parse().unwrap();
+    let flag = ProviderCommand::new(op, target.clone(), ProviderAction::SetFlagged(true));
+    assert!(adapter.apply(&flag).await.expect("flag").applied);
+    assert!(!adapter.apply(&flag).await.expect("replay").applied);
+    let trash = ProviderCommand::new(op, target.clone(), ProviderAction::Trash);
+    let moved = adapter.apply(&trash).await.expect("trash");
+    assert!(moved.applied && moved.new_key.is_none());
+    let delta = adapter
+        .changes(&acct, cursor.clone())
+        .await
+        .expect("delta after move");
+    assert!(
+        delta
+            .changes
+            .iter()
+            .any(|ch| matches!(ch, RemoteChange::Upsert(m)
+        if m.key == all[0].key && m.locations == vec![folder_of_role("trash")] && m.flags.flagged))
+    );
+
+    // Drafts and submission.
+    let identities = c
+        .call(&[Invocation::new(
+            "Identity/get",
+            json!({"accountId": account, "ids": null}),
+        )])
+        .await
+        .expect("Identity/get");
+    if response_for(&identities, 0).unwrap()["list"]
+        .as_array()
+        .is_none_or(|l| l.is_empty())
+    {
+        let r = c
+            .call(&[Invocation::new(
+                "Identity/set",
+                json!({"accountId": account, "create": {"i": {"name": "Alice", "email": USER}}}),
+            )])
+            .await
+            .expect("Identity/set");
+        assert!(
+            response_for(&r, 0).unwrap()["created"]["i"]["id"].is_string(),
+            "identity"
+        );
+    }
+    let draft_id = format!("p822-draft-{tag}@towhom.test");
+    let draft_raw = |body: &str| {
+        format!(
+            "From: Alice <{USER}>\r\nTo: Alice <{USER}>\r\nSubject: P8.22 draft\r\nMessage-ID: <{draft_id}>\r\n\
+             Date: Wed, 09 Dec 2026 10:00:00 +0000\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n{body}\r\n"
+        )
+        .into_bytes()
+    };
+    let drafts = folder_of_role("drafts");
+    let first = adapter
+        .save_draft(&acct, &DraftMessage::new(draft_raw("first")), None)
+        .await
+        .expect("draft");
+    let second = adapter
+        .save_draft(&acct, &DraftMessage::new(draft_raw("second")), Some(&first))
+        .await
+        .expect("replace");
+    assert_eq!(
+        adapter
+            .find_by_message_id(&acct, drafts, &format!("<{}>", draft_id.to_uppercase()))
+            .await
+            .unwrap(),
+        vec![second.clone()]
+    );
+    let sent = folder_of_role("sent");
+    assert!(
+        adapter
+            .find_by_message_id(&acct, sent, &draft_id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        adapter
+            .submit(&ProviderRef::new(acct, second.clone()), op)
+            .await
+            .expect("submit"),
+        SubmissionOutcome::Accepted
+    );
+    let start = Instant::now();
+    loop {
+        let in_sent = adapter
+            .find_by_message_id(&acct, sent, &draft_id)
+            .await
+            .unwrap();
+        let in_inbox = adapter
+            .find_by_message_id(&acct, inbox_folder, &draft_id)
+            .await
+            .unwrap();
+        if in_sent == vec![second.clone()] && !in_inbox.is_empty() {
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "sent {in_sent:?} inbox {in_inbox:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    assert!(
+        adapter
+            .find_by_message_id(&acct, drafts, &draft_id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // Search (indexing is asynchronous).
+    let start = Instant::now();
+    while adapter
+        .search(&acct, ProviderQuery::new("Synthetic", 10))
+        .await
+        .expect("search")
+        .hits
+        .is_empty()
+    {
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "search found nothing"
+        );
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    let _ = fresh;
+
+    // EventSource notice.
+    let adapter = std::sync::Arc::new(adapter);
+    let w = adapter.clone();
+    let wait = tokio::spawn(async move { w.wait_for_change(Duration::from_secs(20)).await });
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    import(5, 5).await;
+    assert!(wait.await.unwrap(), "EventSource notice");
+
+    let stranger = AccountRef::new(org, "01900000-0000-7000-8000-0000000000a9".parse().unwrap());
+    assert_eq!(
+        adapter.bootstrap(&stranger, None).await.unwrap_err().kind(),
+        ProviderErrorKind::NotFound
+    );
 }

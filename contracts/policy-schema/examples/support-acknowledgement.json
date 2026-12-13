@@ -1,0 +1,16 @@
+{
+  "name": "Support acknowledgement",
+  "account_id": "01900000-0000-7000-8000-00000001a001",
+  "trigger": {"type": "message.classified", "category": "support"},
+  "conditions": {"sender_allowlist": ["example.org", "help@partner.example"], "exclude_bulk": true, "exclude_auto_submitted": true},
+  "allowed_actions": ["draft", "reply_with_template"],
+  "template_id": "01900000-0000-7000-8000-0000000e0001",
+  "send_mode": "draft_only",
+  "max_drafts_per_day": 10,
+  "max_drafts_per_thread": 1,
+  "allow_new_recipients": false,
+  "allow_attachments": false,
+  "approval_required_for": ["payment", "account_change", "credential", "legal_commitment", "contract", "sensitive_personal_data", "confidential_attachment", "unknown_sender"],
+  "expires_at": "2027-06-01T00:00:00Z",
+  "budget_units_per_day": 0
+}

@@ -253,6 +253,11 @@ Observations:
   Release build: p50 0.28 ms, p95 1.38 ms; debug build: p50 0.42 ms, p95 3.42 ms — both under the [TARGET]
   p95 < 5 ms on this small corpus. Command: `cargo test --release -p decision-engine --test preprocess p95 --
   --nocapture` (the debug run is the K1 assertion). Reference server: pending M12.
+- **Load-proof assertion (P9.14, 2026-12-12):** the K1/K2 test now measures under 2 busy threads per core and takes
+  each sample as the fastest of 9 back-to-back runs (other load only adds time); `mime` and `decision-engine` are
+  built with `opt-level = 3` in the dev profile (assertions stay on). Unchanged method plus load: p95 23–73 ms
+  (red); min-of-9 alone in debug: p95 4.0–8.6 ms (still flaky); both together: p95 1.1–1.6 ms over 6 loaded runs,
+  same corpus and bound.
 
 ### Serving pool (P9.03)
 

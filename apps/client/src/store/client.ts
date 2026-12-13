@@ -66,6 +66,21 @@ export class LocalStoreClient {
   }
 }
 
+/** How a session's store opens: in memory only for a "public computer" sign-in (P12.07, ADR-0002, ADR-0022). */
+export function sessionStoreOptions(publicComputer: boolean): { persistent: boolean } {
+  return { persistent: !publicComputer };
+}
+
+/**
+ * The one way the app opens a signed-in session's store (P12.07, ADR-0022): a "public computer" session gets an
+ * in-memory database and memory keys, so nothing survives sign-out or closing the tab.
+ */
+export function openSessionStore(
+  client: Pick<LocalStoreClient, 'open'>, profile: LocalProfile, session: { publicComputer: boolean },
+): Promise<OpenResult> {
+  return client.open(profile, sessionStoreOptions(session.publicComputer));
+}
+
 /**
  * Starts the store Worker (bundled by Vite as an ES module worker) and returns its client. The Worker keeps persistent
  * profile keys in the surface's key store (web: IndexedDB; Electron: the safeStorage vault).

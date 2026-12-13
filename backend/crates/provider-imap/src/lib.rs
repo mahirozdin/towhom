@@ -56,11 +56,17 @@
 //!
 //! P8.09 adds provider drafts ([`draft`]): [`ImapSession::save_draft`] appends to `\Drafts` (`\Draft` +
 //! `\Seen`) and removes exactly the previous copy of an edited draft.
+//!
+//! P8.22 adds the canonical [`ProviderAdapter`](provider_core::ProviderAdapter) the worker drives ([`adapter`]:
+//! [`ImapAdapter`] over one command connection plus one IDLE connection, snapshot/delta on the account's folder
+//! map, actions, drafts and SMTP submission) and transient message reads ([`fetch`]).
 
+pub mod adapter;
 pub mod capability;
 pub mod delta;
 pub mod draft;
 pub mod error;
+pub mod fetch;
 #[cfg(test)]
 mod fuzz_smoke;
 pub mod idle;
@@ -77,6 +83,7 @@ mod uidset;
 pub mod watch;
 mod wire;
 
+pub use adapter::{AdapterConfig, ImapAdapter, Login, LoginSource};
 pub use capability::ImapCapabilities;
 pub use delta::{
     DeltaMode, DeltaOutcome, DeltaStrategy, Fingerprint, FolderCursor, FolderDelta, FolderTarget,
@@ -84,6 +91,7 @@ pub use delta::{
 };
 pub use draft::{DRAFT_FLAGS, DraftSaved, ReplacedDraft};
 pub use error::{ImapError, Result};
+pub use fetch::RawSection;
 pub use idle::{Backoff, IdleEvent};
 pub use mailbox::{Mailbox, MailboxName, MailboxState, SpecialUse};
 pub use mutate::{
