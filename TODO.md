@@ -563,7 +563,7 @@ P12 completes compose and settings.
 ### Alt işler
 - [ ] **P12.01 — Composer (UX-04).** ADR-0004 editor: To/CC/BCC, reply/all/forward, rich + plain, signature + alias, attachments, provider draft autosave, offline pending send.
 - [ ] **P12.02 — Compose safety and Undo Send.** Sanitized paste, CID images, size limits, Reply-All preview, external-domain + BCC guards, 5–30 s undo delay; typing ≤30 ms.
-- [ ] **P12.03 — Palette, shortcuts, gestures (UX-06).** Command palette, remappable Cmd/Ctrl shortcuts with collision check, gestures with non-gesture alternatives.
+- [x] **P12.03 — Palette, shortcuts, gestures (UX-06).** Command palette, remappable Cmd/Ctrl shortcuts with collision check, gestures with non-gesture alternatives.
 - [ ] **P12.04 — Snooze, scheduled, follow-up (UX-09).** Virtual `snoozed_until` + push, capability-aware scheduled view with cancel, follow-up states, working hours.
 - [ ] **P12.05 — Settings (UX-12).** Every UX-12 section incl. server address, notification preview opt-in, AI/BYOK, agent access, export/delete.
 - [ ] **P12.06 — Onboarding (§3.2).** Steps 1–6; guided Gmail app password, Microsoft sign-in, Other IMAP/JMAP with autodiscovery, plain-language credential note; e2e.

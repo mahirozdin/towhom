@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-12 — P10.10, P13.06
+> Last updated: 2026-12-13 — P12.03
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -73,6 +73,19 @@ changes carry the user's classification; [classification in sync](../architectur
 and per-match "Why here?" (model score as an estimate), explicit "Save box", correction as a new box version,
 clarification with EN/TR examples, drag reorder with Move up / Move down as the keyboard alternative (device-local
 order). Details: [smart boxes](smart-boxes.md#smart-boxes-ui-p1005-ux-07-e10).
+
+**UX-06 in code (P12.03):** `apps/client/src/features/commands/` wired into the mail workspace (`commands` prop with
+the PlatformAdapter's `devicePlatform()`). The palette (Mod+K or the "Open commands" button) lists only the commands
+available now (compose, search, archive / mark read on the open message or selection, snooze once P12.04 supplies it,
+next / previous message, Important / Needs review / All Inbox, one "Show only <mailbox>" per mailbox, all mailboxes,
+keyboard shortcuts) and matches without case or accents, Turkish i forms folded, the other language's label as a
+keyword. Mod = Cmd on macOS/iOS, Ctrl elsewhere; letters come from the physical key (Turkish layouts, Alt on macOS);
+single-key shortcuts never fire in a text field or during IME composition. Remaps are stored on the device
+(`commands.shortcuts`, differences only) and refused when another command holds the chord, when the browser keeps it
+(web: tabs, windows, reload, zoom, find, devtools) or when the OS / editing / focus keys keep it (every surface); the
+palette always keeps a shortcut. Touch/pen swipes on a row archive (towards the start) or toggle read (towards the
+end), mirrored in RTL; each also has a shortcut, a palette entry and an action-bar button. Locked by
+`apps/client/tests/commands.test.ts` and `apps/client/tests/commands-ui.test.tsx`.
 
 **UX-10 in code (P10.06):** `apps/client/src/features/mail/Screener.tsx` in the workspace, over
 `apps/client/src/store/screener.ts`. A sidebar switch, **off by default**; switching it on records the moment. While

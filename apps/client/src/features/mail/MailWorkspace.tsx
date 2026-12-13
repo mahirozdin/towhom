@@ -23,6 +23,8 @@
 // with the candidate as the body (recipients stay the user's); nothing is sent or changed by AI (I-08).
 // P13.07: while a search is active, AI search over its results (`ai.search`, AiSearch.tsx): a read-only answer with
 // sources, searched scope and coverage.
+// P12.03 (`commands`, UX-06): the command palette (Mod+K), remappable shortcuts with a collision check and row swipes
+// (useWorkspaceCommands.tsx); every command is also a button, so no action needs a shortcut or a gesture.
 import { memo, startTransition, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useT } from '../../i18n/I18nProvider';
 import type { InboxCounts, MailboxAccount } from '../../store/importance';
@@ -51,6 +53,8 @@ import { SyncHealthPanel, type SyncHealthPanelProps } from './SyncHealth';
 import { ScreenerNoticeBar, ScreenerRowActions, ScreenerSetting, type ScreenerNotice } from './Screener';
 import type { ScreenerChoice } from '../../store/screener';
 import type { ScreenerDecider } from '../../sync/screener';
+import { type WorkspaceCommands, useWorkspaceCommands } from '../commands/useWorkspaceCommands';
+import type { CommandId } from '../commands/shortcuts';
 
 export interface MailWorkspaceProps {
   store: MailStoreCaller;
@@ -73,6 +77,8 @@ export interface MailWorkspaceProps {
   health?: Omit<SyncHealthPanelProps, 'store' | 'labels' | 'refreshKey'>;
   /** P10.06: the Screener on (switch, Allow / Deny); omitted = no Screener controls. */
   screener?: WorkspaceScreener;
+  /** P12.03: palette, shortcuts and row swipes (`device` from the PlatformAdapter); omitted = none of them. */
+  commands?: WorkspaceCommands;
 }
 
 export interface WorkspaceScreener {
@@ -135,7 +141,7 @@ function useWidth(fixed: number | undefined): number {
   return fixed ?? width;
 }
 
-export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width: fixedWidth, actions, search, attachmentFiles, health, screener, ai }: MailWorkspaceProps) {
+export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width: fixedWidth, actions, search, attachmentFiles, health, screener, ai, commands }: MailWorkspaceProps) {
   const t = useT();
   const layout = paneLayout(useWidth(fixedWidth));
   const [selection, setSelection] = useState<MailboxSelection>(IMPORTANT);
@@ -417,6 +423,61 @@ export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width:
     return () => clearTimeout(h);
   }, [actions, open, markRead]);
 
+  // P12.03: the commands available right now; the palette lists these and the shortcuts run them
+  const [searchFocus, setSearchFocus] = useState(0);
+  useEffect(() => {
+    if (searchFocus > 0) document.getElementById('mail-search-text')?.focus();
+  }, [searchFocus]);
+  const newMessage = () => {
+    setCompose((c) => ({ key: c.key + 1 }));
+    setComposing(true);
+    go('reader');
+  };
+  const targets = (): StoredMessage[] => {
+    const ticked = state.items.filter((m) => selected.has(m.messageId));
+    return ticked.length > 0 ? ticked : open ? [open] : [];
+  };
+  const step = (by: number) => {
+    const at = open ? state.items.findIndex((m) => m.messageId === open.messageId) : -1;
+    const next = state.items[at === -1 ? (by > 0 ? 0 : state.items.length - 1) : at + by];
+    if (next) openMessage(next);
+  };
+  const handlers: Partial<Record<CommandId, () => void>> = {
+    ...(sendFrom ? { 'compose.new': () => newMessage() } : {}),
+    ...(search ? { 'search.focus': () => {
+      go('list');
+      setSearchFocus((n) => n + 1);
+    } } : {}),
+    ...(targets().length > 0 && actions ? {
+      'mail.archive': () => act({ kind: 'archive' }, targets()),
+      'mail.toggleRead': () => {
+        const list = targets();
+        act({ kind: 'set_read', value: !list.every((m) => m.flags.seen) }, list);
+      },
+    } : archive ? { 'mail.archive': archive } : {}),
+    ...(targets().length > 0 && commands?.onSnooze ? { 'mail.snooze': () => commands.onSnooze?.(targets()) } : {}),
+    ...(state.items.length > 0 ? { 'nav.next': () => step(1), 'nav.previous': () => step(-1) } : {}),
+    'nav.important': () => select({ kind: 'view', view: 'important' }),
+    'nav.review': () => select({ kind: 'view', view: 'review' }),
+    'nav.all': () => select({ kind: 'view', view: 'all' }),
+    ...(active !== null ? { 'filter.allAccounts': () => setFilter(null) } : {}),
+  };
+  const switchAccount = useCallback((accountId: string) => {
+    setFilter(accountId);
+    setWhy(null);
+    if (current.kind === 'folder') select(IMPORTANT);
+  }, [current.kind, select]);
+  const onGesture = (command: CommandId, messageId: string) => {
+    const m = state.items.find((x) => x.messageId === messageId);
+    if (!m || !actions) return;
+    if (command === 'mail.archive') act({ kind: 'archive' }, [m]);
+    else if (command === 'mail.toggleRead') act({ kind: 'set_read', value: !m.flags.seen }, [m]);
+  };
+  const cmd = useWorkspaceCommands({
+    store, config: commands, handlers, onAccount: switchAccount, onGesture,
+    accounts: (accounts ?? []).map((a) => ({ accountId: a.accountId, label: labels.get(a.accountId) ?? a.providerPreset })),
+  });
+
   if (accounts !== null && accounts.length === 0) {
     return <p className="unified-empty" data-unified="no-accounts">{t('mail.unified.noAccounts')}</p>;
   }
@@ -444,7 +505,8 @@ export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width:
         </aside>
       ) : null}
       {panes.list ? (
-        <section className="workspace-pane mail-list" aria-labelledby="workspace-list-title">
+        <section className="workspace-pane mail-list" aria-labelledby="workspace-list-title" {...cmd.gestures}
+          {...(commands ? { style: { touchAction: 'pan-y pinch-zoom' } } : {})}>
           <header className="pane-header">
             {layout === 'one' ? (
               <button type="button" data-action="back" onClick={() => go('nav')}>{t('mail.workspace.back')}</button>
@@ -473,12 +535,11 @@ export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width:
                 </select>
               </label>
             ) : null}
+            {cmd.openPalette ? (
+              <button type="button" data-action="palette" aria-haspopup="dialog" onClick={cmd.openPalette}>{t('commands.cmd.paletteOpen')}</button>
+            ) : null}
             {sendFrom ? (
-              <button type="button" data-action="compose" onClick={() => {
-                setCompose((c) => ({ key: c.key + 1 }));
-                setComposing(true);
-                go('reader');
-              }}>{t('mail.compose.new')}</button>
+              <button type="button" data-action="compose" onClick={newMessage}>{t('mail.compose.new')}</button>
             ) : null}
           </header>
           {health ? <SyncHealthPanel {...health} store={store} labels={labels} {...(refreshKey === undefined ? {} : { refreshKey })} /> : null}
@@ -554,6 +615,7 @@ export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width:
         <ActionNoticeBar notice={notice} onUndo={undo} onDismiss={() => setNotice(null)}
           {...(actions.noticeMs === undefined ? {} : { closeAfterMs: actions.noticeMs })} />
       ) : null}
+      {cmd.overlay}
     </div>
   );
 }
