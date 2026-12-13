@@ -9,7 +9,11 @@
 //!
 //! P10.08: [`push`] delivers opaque wake-ups (Web Push, APNs, FCM) for important mail to every device of each
 //! recipient, with opt-in previews, encrypted subscriptions and pluggable gateways (mock until credentials exist).
+//!
+//! P14.05: [`webhooks`] holds the webhook event envelope, HMAC-SHA256 signatures, derived per-endpoint secrets,
+//! the validation challenge, the retry schedule and the transport port (delivery itself: `service::webhooks`).
 
 pub mod cursor;
 pub mod live;
 pub mod push;
+pub mod webhooks;

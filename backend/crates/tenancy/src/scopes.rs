@@ -63,6 +63,8 @@ pub const AGENT_SCOPES: &[&str] = &[
     "ai:invoke",
     "events:read",
     "approvals:read",
+    // P14.05: an agent registers its own webhook endpoints (it receives events only with `events:read` too).
+    "webhooks:manage",
 ];
 
 /// High-risk scopes (ADR-0011): granted only by name, and an operation under one also needs a per-action approval.

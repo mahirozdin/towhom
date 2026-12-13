@@ -423,6 +423,22 @@ impl Service {
         let (approval, _) = load(&mut auth.tx, id, false)
             .await?
             .ok_or(ServiceError::Internal("approval_vanished"))?;
+        // P14.05: `approval.requested` (metadata only: IDs, action, revision, expiry).
+        crate::webhooks::emit_event(
+            &mut auth.tx,
+            organization,
+            Some(account),
+            None,
+            "approval.requested",
+            serde_json::json!({
+                "approval_id": id.to_string(),
+                "action": approval.action,
+                "draft_id": draft.to_string(),
+                "draft_revision": record.revision,
+                "expires_at": crate::streams::rfc3339_ms(approval.expires_at_ms),
+            }),
+        )
+        .await?;
         auth.tx.commit().await?;
         Ok(approval)
     }
@@ -612,6 +628,20 @@ impl Service {
         let (decided, _) = load(&mut auth.tx, id, false)
             .await?
             .ok_or(ServiceError::Internal("approval_vanished"))?;
+        // P14.05: `approval.decided` (metadata only: IDs, action, decision).
+        crate::webhooks::emit_event(
+            &mut auth.tx,
+            organization,
+            Some(decided.account),
+            None,
+            "approval.decided",
+            serde_json::json!({
+                "approval_id": id.to_string(),
+                "action": decided.action,
+                "decision": decision,
+            }),
+        )
+        .await?;
         auth.tx.commit().await?;
         Ok(decided)
     }

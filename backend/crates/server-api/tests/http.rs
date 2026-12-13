@@ -169,6 +169,12 @@ struct Grants {
     approval_draft: String,
     approval: String,
     approval_hash: String,
+    /// P14.05: the local receiver, the owner's endpoint (rotate, log, replay) with a dead delivery, and another
+    /// endpoint for deleteWebhook.
+    receiver: String,
+    webhook: String,
+    webhook_delivery: String,
+    webhook_del: String,
 }
 
 /// P12.07: a second live session of the owner of A (no token), the target of revokeSession.
@@ -556,6 +562,31 @@ fn request_for(
             },
         ),
         "getApproval" => wire::get_approval_request(&grants.approval, None, org),
+        "listWebhooks" => wire::list_webhooks_request(None, org),
+        "createWebhook" => wire::create_webhook_request(
+            key,
+            None,
+            org,
+            &wire::WebhookCreate {
+                url: format!("{}/hook", grants.receiver),
+                event_types: vec!["approval.decided".to_owned()],
+                account_ids: Some(vec![account.to_owned()]),
+            },
+        ),
+        "deleteWebhook" => wire::delete_webhook_request(&grants.webhook_del, key, None, org),
+        "rotateWebhookSecret" => {
+            wire::rotate_webhook_secret_request(&grants.webhook, key, None, org)
+        }
+        "listWebhookDeliveries" => {
+            wire::list_webhook_deliveries_request(&grants.webhook, None, org)
+        }
+        "replayWebhookDelivery" => wire::replay_webhook_delivery_request(
+            &grants.webhook,
+            &grants.webhook_delivery,
+            key,
+            None,
+            org,
+        ),
         "decideApproval" => wire::decide_approval_request(
             &grants.approval,
             key,
@@ -586,7 +617,8 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
             service::remote::RemoteLimits::default(),
             vec!["mx.provider.test".to_owned()],
         ))
-        .with_search(mail.search(Default::default()));
+        .with_search(mail.search(Default::default()))
+        .with_webhooks(loopback_webhooks());
     let app = router(service, InstanceConfig::default());
     let owner = token(U_OWNER_A);
     // P12.07: a second session of the owner of A for revokeSession.
@@ -608,7 +640,48 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
         approval_draft: "01900000-0000-7000-8000-0000000ea0a1".to_owned(),
         approval: String::new(),
         approval_hash: String::new(),
+        receiver: webhook_echo_receiver().await,
+        webhook: String::new(),
+        webhook_delivery: "01900000-0000-7000-8000-0000000ed001".to_owned(),
+        webhook_del: String::new(),
     };
+    // P14.05: two endpoints of the owner; a dead delivery of the first to replay.
+    for (key, slot) in [("seed-webhook", 0), ("seed-webhook-del", 1)] {
+        let r = send(
+            &app,
+            wire::create_webhook_request(
+                key,
+                None,
+                Some(ORG_A),
+                &wire::WebhookCreate {
+                    url: format!("{}/hook", grants.receiver),
+                    event_types: vec!["approval.decided".to_owned()],
+                    account_ids: None,
+                },
+            ),
+            Some(&owner),
+        )
+        .await;
+        assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+        let id = r
+            .decode_as(wire::create_webhook_decode)
+            .expect("webhook")
+            .webhook
+            .webhook_id;
+        if slot == 0 {
+            grants.webhook = id;
+        } else {
+            grants.webhook_del = id;
+        }
+    }
+    f.exec(&format!(
+        "INSERT INTO webhook_events (id, organization_id, mailbox_account_id, event_type, schema_version, occurred_at)
+         VALUES ('01900000-0000-7000-8000-0000000ee001', '{ORG_A}', '{ACCT_A}', 'approval.decided', 1, now());
+         INSERT INTO webhook_deliveries (id, organization_id, endpoint_id, event_id, status, attempt)
+         VALUES ('{}', '{ORG_A}', '{}', '01900000-0000-7000-8000-0000000ee001', 'dead', 8);",
+        grants.webhook_delivery, grants.webhook
+    ))
+    .await;
     // P14.03: a pending approval: the owner's draft, a REST agent with mail:send asks for it.
     let r = send(
         &app,
@@ -934,6 +1007,7 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                     | "listSessions"
                     | "listAgentGrants"
                     | "listApprovals"
+                    | "listWebhooks"
             ) && *user == U_PERSONAL
             {
                 continue; // the personal owner's own profile (and the model registry, own consent) is theirs
@@ -951,6 +1025,7 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                     | "listSessions"
                     | "listAgentGrants"
                     | "listApprovals"
+                    | "listWebhooks"
             ) && *user == U_OWNER_B
                 && *org == Some(ORG_B)
             {
@@ -1009,6 +1084,7 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                 | "listSessions"
                 | "listAgentGrants"
                 | "listApprovals"
+                | "listWebhooks"
         ) {
             let r = send(
                 &app,

@@ -54,6 +54,9 @@
 //!   scheduled sends (`service::reminders`); provider state is never touched (I-07).
 //! * **Sessions** (P12.07) — `GET /v1/sessions` lists the caller's own live sessions (the requesting one marked
 //!   `current`), `DELETE /v1/sessions/{id}` revokes one (`current` = this device signs out) (`service::sessions`).
+//! * **Webhooks** (P14.05) — `GET`/`POST /v1/webhooks`, `DELETE /v1/webhooks/{id}`, `POST …/rotate-secret`,
+//!   `GET …/deliveries` and `POST …/deliveries/{id}/replay` (`service::webhooks`); the signing secret is moved into
+//!   the response body only, once.
 //! * **Nothing is logged** here: no path, header, query or body (I-06, I-15).
 
 use std::sync::Arc;
@@ -433,6 +436,191 @@ async fn revoke_agent_grant(
             .revoke_agent_grant(&c, &key, Some(&rid.0), grant)
             .await?;
         Ok::<_, ServiceError>(agent_grant(g))
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+fn webhook(w: service::webhooks::WebhookView) -> wire::Webhook {
+    use service::streams::rfc3339_ms;
+    wire::Webhook {
+        webhook_id: w.id.to_string(),
+        url: w.url,
+        event_types: w.event_types,
+        account_ids: w
+            .accounts
+            .map(|a| a.iter().map(ToString::to_string).collect()),
+        enabled: w.enabled,
+        agent_grant_id: w.agent_grant.map(|g| g.to_string()),
+        verified_at: w.verified_at_ms.map(rfc3339_ms),
+        secret_rotated_at: w.secret_rotated_at_ms.map(rfc3339_ms),
+        previous_secret_expires_at: w.previous_secret_expires_at_ms.map(rfc3339_ms),
+        created_at: rfc3339_ms(w.created_at_ms),
+        revision: w.revision,
+    }
+}
+
+fn webhook_delivery(
+    d: service::webhooks::DeliveryView,
+) -> Result<wire::WebhookDelivery, ServiceError> {
+    use service::streams::rfc3339_ms;
+    use wire::WebhookDeliveryStatus as S;
+    let status = match d.status.as_str() {
+        "pending" => S::Pending,
+        "delivering" => S::Delivering,
+        "delivered" => S::Delivered,
+        "failed" => S::Failed,
+        "dead" => S::Dead,
+        "skipped" => S::Skipped,
+        _ => return Err(ServiceError::Internal("unmapped_enum")),
+    };
+    Ok(wire::WebhookDelivery {
+        delivery_id: d.id.to_string(),
+        event_id: d.event.to_string(),
+        event_type: d.event_type,
+        status,
+        attempt: i64::from(d.attempt),
+        last_status_code: d.last_status_code.map(i64::from),
+        next_attempt_at: d.next_attempt_at_ms.map(rfc3339_ms),
+        delivered_at: d.delivered_at_ms.map(rfc3339_ms),
+        error_code: d.error_code,
+        created_at: rfc3339_ms(d.created_at_ms),
+        updated_at: rfc3339_ms(d.updated_at_ms),
+    })
+}
+
+/// `GET /v1/webhooks` (P14.05).
+async fn list_webhooks(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+) -> Reply<Json<wire::WebhookList>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let list = state.service.list_webhooks(&c).await?;
+        Ok::<_, ServiceError>(wire::WebhookList {
+            webhooks: list.into_iter().map(webhook).collect(),
+        })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+/// `POST /v1/webhooks` (P14.05).
+async fn create_webhook(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    body: Result<Json<wire::WebhookCreate>, JsonRejection>,
+) -> Reply<Json<wire::WebhookWithSecret>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let key = idempotency_key(&headers)?;
+        let Json(body) = body.map_err(|_| ServiceError::BadRequest("malformed JSON body"))?;
+        let new = service::webhooks::NewWebhook {
+            url: body.url,
+            event_types: body.event_types,
+            accounts: body
+                .account_ids
+                .map(|ids| {
+                    ids.iter()
+                        .map(|a| {
+                            a.parse()
+                                .map_err(|_| ServiceError::BadRequest("account_ids must hold IDs"))
+                        })
+                        .collect::<Result<Vec<_>, _>>()
+                })
+                .transpose()?,
+        };
+        let created = state
+            .service
+            .create_webhook(&c, &key, Some(&rid.0), &new)
+            .await?;
+        Ok::<_, ServiceError>(wire::WebhookWithSecret {
+            webhook: webhook(created.webhook),
+            secret: created.secret.as_str().to_owned(),
+        })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+/// `DELETE /v1/webhooks/{webhook_id}` (P14.05).
+async fn delete_webhook(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Reply<Json<wire::Webhook>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let key = idempotency_key(&headers)?;
+        let w = state
+            .service
+            .delete_webhook(&c, &key, Some(&rid.0), path_id(&id)?)
+            .await?;
+        Ok::<_, ServiceError>(webhook(w))
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+/// `POST /v1/webhooks/{webhook_id}/rotate-secret` (P14.05).
+async fn rotate_webhook_secret(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Reply<Json<wire::WebhookWithSecret>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let key = idempotency_key(&headers)?;
+        let r = state
+            .service
+            .rotate_webhook_secret(&c, &key, Some(&rid.0), path_id(&id)?)
+            .await?;
+        Ok::<_, ServiceError>(wire::WebhookWithSecret {
+            webhook: webhook(r.webhook),
+            secret: r.secret.as_str().to_owned(),
+        })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+/// `GET /v1/webhooks/{webhook_id}/deliveries` (P14.05).
+async fn list_webhook_deliveries(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Reply<Json<wire::WebhookDeliveryList>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let list = state
+            .service
+            .list_webhook_deliveries(&c, path_id(&id)?)
+            .await?;
+        Ok::<_, ServiceError>(wire::WebhookDeliveryList {
+            deliveries: list
+                .into_iter()
+                .map(webhook_delivery)
+                .collect::<Result<_, _>>()?,
+        })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+/// `POST /v1/webhooks/{webhook_id}/deliveries/{delivery_id}/replay` (P14.05).
+async fn replay_webhook_delivery(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path((id, delivery)): Path<(String, String)>,
+) -> Reply<Json<wire::WebhookDelivery>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let key = idempotency_key(&headers)?;
+        let d = state
+            .service
+            .replay_webhook_delivery(&c, &key, Some(&rid.0), path_id(&id)?, path_id(&delivery)?)
+            .await?;
+        webhook_delivery(d)
     };
     run.await.map(Json).map_err(|e| fail(&rid, e))
 }
@@ -2678,6 +2866,20 @@ pub fn router(service: Service, instance: InstanceConfig) -> Router {
             get(list_agent_grants).post(create_agent_grant),
         )
         .route("/v1/agent-grants/{grant_id}", delete(revoke_agent_grant))
+        .route("/v1/webhooks", get(list_webhooks).post(create_webhook))
+        .route("/v1/webhooks/{webhook_id}", delete(delete_webhook))
+        .route(
+            "/v1/webhooks/{webhook_id}/rotate-secret",
+            post(rotate_webhook_secret),
+        )
+        .route(
+            "/v1/webhooks/{webhook_id}/deliveries",
+            get(list_webhook_deliveries),
+        )
+        .route(
+            "/v1/webhooks/{webhook_id}/deliveries/{delivery_id}/replay",
+            post(replay_webhook_delivery),
+        )
         .route("/v1/approvals", get(list_approvals).post(request_approval))
         .route("/v1/approvals/{approval_id}", get(get_approval))
         .route("/v1/approvals/{approval_id}/decide", post(decide_approval))

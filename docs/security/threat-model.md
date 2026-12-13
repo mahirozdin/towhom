@@ -1,6 +1,6 @@
 # Threat model and credential security
 
-> Last updated: 2026-12-12 — P13.04, P15.07
+> Last updated: 2026-12-13 — P14.05
 > Source: blueprint §14.1–14.3 · Owner of: threats and their controls, the credential vault design, product-account auth and operator access
 
 ToWhom's backend holds full-mailbox credentials for every user, which makes it the highest-value security
@@ -37,7 +37,8 @@ self-hosted CI — see [ADR-0018](../adr/0018-ci-self-hosted-manual-local-merge-
 One guard, `backend/crates/egress` (P7.04), sits in front of every connection whose target came from a user, a
 mail or a discovered document: custom IMAP/SMTP hosts, JMAP session and discovered URLs, webhook endpoints,
 BYOK/custom model URLs and the image proxy. Callers wire it as they are built (P7 adapters, webhooks, AI gateway;
-the image proxy and the one-click unsubscribe POST since P8.20, `service::remote_http`); none of them opens a socket
+the image proxy and the one-click unsubscribe POST since P8.20, `service::remote_http`; webhook challenges and
+deliveries since P14.05, `service::webhook_http`, no redirect followed); none of them opens a socket
 by name.
 
 - **Deny rules.** Only global unicast is reachable. Private (RFC 1918, ULA, site-local), loopback, link-local,

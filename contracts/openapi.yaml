@@ -1929,6 +1929,237 @@ paths:
           $ref: '#/components/responses/RateLimited'
         default:
           $ref: '#/components/responses/Error'
+  /v1/webhooks:
+    get:
+      operationId: listWebhooks
+      summary: The caller's webhook endpoints.
+      description: >-
+        P14.05. The caller's own webhook endpoints in the request organization, newest first (at most 100); an agent
+        sees only the endpoints it created. Never a secret.
+      tags: [webhooks]
+      x-scope: webhooks:manage
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+      responses:
+        '200':
+          description: The caller's webhook endpoints.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebhookList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+    post:
+      operationId: createWebhook
+      summary: Register a webhook endpoint after its validation challenge.
+      description: >-
+        P14.05 (blueprint §13.4, ADR-0011). Registers an endpoint of the caller's own membership for 1-15 event
+        types, optionally limited to 1-50 accounts the caller can read (others are not_found). The URL must be
+        https (plain http only where the operator allows it on a self-hosted instance) and pass the SSRF egress
+        guard: no private, loopback, link-local or metadata address unless the self-hosted operator listed the
+        network; refused targets are bad_request without saying why. Before anything is stored the backend POSTs a
+        `webhook.challenge` to the URL; the endpoint must answer 2xx echoing the challenge (bad_request otherwise).
+        The answer carries the signing secret once. An agent needs `webhooks:manage` and `events:read` and the
+        endpoint lives only while its grant does. A repeated Idempotency-Key registers nothing (conflict). Without
+        webhook delivery configured: provider_unavailable.
+      tags: [webhooks]
+      x-scope: webhooks:manage
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WebhookCreate'
+      responses:
+        '200':
+          description: The registered endpoint and its signing secret (shown once).
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebhookWithSecret'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/webhooks/{webhook_id}:
+    delete:
+      operationId: deleteWebhook
+      summary: Delete one of the caller's webhook endpoints.
+      description: >-
+        P14.05. Deletes the endpoint and its delivery log; nothing more is delivered to it. Another member's or
+        tenant's endpoint, or an unknown one, is not_found. Audited.
+      tags: [webhooks]
+      x-scope: webhooks:manage
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/WebhookIdPath'
+      responses:
+        '200':
+          description: The deleted endpoint.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Webhook'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/webhooks/{webhook_id}/rotate-secret:
+    post:
+      operationId: rotateWebhookSecret
+      summary: Rotate the endpoint's signing secret.
+      description: >-
+        P14.05. Moves the endpoint to a new signing secret, answered once. The previous secret keeps signing next to
+        the new one for 24 hours (two `v1` signatures), so the consumer can switch without losing deliveries; a
+        second rotation inside that window replaces the overlap. Audited.
+      tags: [webhooks]
+      x-scope: webhooks:manage
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/WebhookIdPath'
+      responses:
+        '200':
+          description: The endpoint and its new signing secret (shown once).
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebhookWithSecret'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/webhooks/{webhook_id}/deliveries:
+    get:
+      operationId: listWebhookDeliveries
+      summary: The endpoint's delivery log.
+      description: >-
+        P14.05. The newest deliveries of one of the caller's endpoints (at most 100): event, state, attempts, last
+        HTTP status, next attempt and a machine error code. Never a payload, URL or answer body.
+      tags: [webhooks]
+      x-scope: webhooks:manage
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/WebhookIdPath'
+      responses:
+        '200':
+          description: The delivery log.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebhookDeliveryList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/webhooks/{webhook_id}/deliveries/{delivery_id}/replay:
+    post:
+      operationId: replayWebhookDelivery
+      summary: Deliver one logged event again.
+      description: >-
+        P14.05. Queues a finished delivery (delivered, dead or skipped) again at once with fresh attempts; the event
+        keeps its ID, so the consumer dedupes. Scopes are re-checked before it goes out like every delivery. A
+        delivery still pending or in flight is conflict.
+      tags: [webhooks]
+      x-scope: webhooks:manage
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/WebhookIdPath'
+        - $ref: '#/components/parameters/WebhookDeliveryIdPath'
+      responses:
+        '200':
+          description: The queued delivery.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebhookDelivery'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
   /v1/models:
     get:
       operationId: listModels
@@ -2491,6 +2722,22 @@ components:
       in: path
       required: true
       description: Agent grant ID (UUID) from listAgentGrants.
+      schema:
+        type: string
+        maxLength: 64
+    WebhookIdPath:
+      name: webhook_id
+      in: path
+      required: true
+      description: Webhook endpoint ID (UUID) from listWebhooks.
+      schema:
+        type: string
+        maxLength: 64
+    WebhookDeliveryIdPath:
+      name: delivery_id
+      in: path
+      required: true
+      description: Delivery ID (UUID) from listWebhookDeliveries.
       schema:
         type: string
         maxLength: 64
@@ -3779,6 +4026,144 @@ components:
         token:
           type: string
           description: The bearer token (shown once; only its hash is stored).
+    WebhookCreate:
+      type: object
+      description: A webhook endpoint to register (P14.05).
+      required: [url, event_types]
+      properties:
+        url:
+          type: string
+          maxLength: 2048
+          description: The endpoint URL (https; stored encrypted). It may carry a path token.
+        event_types:
+          type: array
+          description: >-
+            1-15 event types, each once: message.received, message.classified, message.updated, message.deleted,
+            message.sent, message.submission_failed, thread.updated, thread.reply_received,
+            account.sync_state_changed, grant.revoked, approval.requested, approval.decided, automation.completed,
+            automation.blocked, box.updated.
+          items:
+            type: string
+            maxLength: 64
+        account_ids:
+          type: array
+          description: Optional 1-50 accounts the endpoint is limited to; absent = every account the caller can read.
+          items:
+            type: string
+            format: uuid
+    Webhook:
+      type: object
+      description: One webhook endpoint as listed to its owner; never the secret (P14.05).
+      required: [webhook_id, url, event_types, enabled, created_at, revision]
+      properties:
+        webhook_id:
+          type: string
+          format: uuid
+        url:
+          type: string
+        event_types:
+          type: array
+          items:
+            type: string
+        account_ids:
+          type: array
+          description: The accounts it is limited to; absent = every account the owner can read.
+          items:
+            type: string
+            format: uuid
+        enabled:
+          type: boolean
+          description: False once it lost its last account (disconnect); nothing is delivered then.
+        agent_grant_id:
+          type: string
+          format: uuid
+          description: The agent grant that created it, if an agent did.
+        verified_at:
+          type: string
+          format: date-time
+          description: When it answered the validation challenge.
+        secret_rotated_at:
+          type: string
+          format: date-time
+        previous_secret_expires_at:
+          type: string
+          format: date-time
+          description: Until when the previous secret still signs after a rotation.
+        created_at:
+          type: string
+          format: date-time
+        revision:
+          type: integer
+          format: int64
+    WebhookList:
+      type: object
+      required: [webhooks]
+      properties:
+        webhooks:
+          type: array
+          items:
+            $ref: '#/components/schemas/Webhook'
+    WebhookWithSecret:
+      type: object
+      required: [webhook, secret]
+      properties:
+        webhook:
+          $ref: '#/components/schemas/Webhook'
+        secret:
+          type: string
+          description: The signing secret `whsec_…` (shown once; HMAC-SHA256 key of the `ToWhom-Signature` header).
+    WebhookDeliveryStatus:
+      type: string
+      description: >-
+        State of one delivery (P14.05): pending (due), delivering (in flight), delivered (2xx), failed (will be
+        retried), dead (attempts used up; replay to retry), skipped (the scope re-check refused it).
+      enum: [pending, delivering, delivered, failed, dead, skipped]
+    WebhookDelivery:
+      type: object
+      description: One delivery in the log; never a payload, URL or answer body (P14.05).
+      required: [delivery_id, event_id, event_type, status, attempt, created_at, updated_at]
+      properties:
+        delivery_id:
+          type: string
+          format: uuid
+        event_id:
+          type: string
+          format: uuid
+          description: The stable event ID (the consumer's dedupe key).
+        event_type:
+          type: string
+        status:
+          $ref: '#/components/schemas/WebhookDeliveryStatus'
+        attempt:
+          type: integer
+          description: Attempts made.
+        last_status_code:
+          type: integer
+          description: HTTP status of the last answer.
+        next_attempt_at:
+          type: string
+          format: date-time
+          description: When a pending or failed delivery goes next.
+        delivered_at:
+          type: string
+          format: date-time
+        error_code:
+          type: string
+          description: Machine code of the last failure (http_status, network_error, target_refused, scope_revoked, …).
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    WebhookDeliveryList:
+      type: object
+      required: [deliveries]
+      properties:
+        deliveries:
+          type: array
+          items:
+            $ref: '#/components/schemas/WebhookDelivery'
     ApprovalAction:
       type: string
       description: The action an approval allows once (MVP agent requests ask for send only).

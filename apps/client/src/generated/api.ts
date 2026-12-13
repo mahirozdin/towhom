@@ -451,6 +451,73 @@ export interface AgentGrantIssued {
   token: string;
 }
 
+/** A webhook endpoint to register (P14.05). */
+export interface WebhookCreate {
+  /** The endpoint URL (https; stored encrypted). It may carry a path token. */
+  url: string;
+  /** 1-15 event types, each once: message.received, message.classified, message.updated, message.deleted, message.sent, message.submission_failed, thread.updated, thread.reply_received, account.sync_state_changed, grant.revoked, approval.requested, approval.decided, automation.completed, automation.blocked, box.updated. */
+  event_types: string[];
+  /** Optional 1-50 accounts the endpoint is limited to; absent = every account the caller can read. */
+  account_ids?: string[];
+}
+
+/** One webhook endpoint as listed to its owner; never the secret (P14.05). */
+export interface Webhook {
+  webhook_id: string;
+  url: string;
+  event_types: string[];
+  /** The accounts it is limited to; absent = every account the owner can read. */
+  account_ids?: string[];
+  /** False once it lost its last account (disconnect); nothing is delivered then. */
+  enabled: boolean;
+  /** The agent grant that created it, if an agent did. */
+  agent_grant_id?: string;
+  /** When it answered the validation challenge. */
+  verified_at?: string;
+  secret_rotated_at?: string;
+  /** Until when the previous secret still signs after a rotation. */
+  previous_secret_expires_at?: string;
+  created_at: string;
+  revision: number;
+}
+
+export interface WebhookList {
+  webhooks: Webhook[];
+}
+
+export interface WebhookWithSecret {
+  webhook: Webhook;
+  /** The signing secret `whsec_…` (shown once; HMAC-SHA256 key of the `ToWhom-Signature` header). */
+  secret: string;
+}
+
+/** State of one delivery (P14.05): pending (due), delivering (in flight), delivered (2xx), failed (will be retried), dead (attempts used up; replay to retry), skipped (the scope re-check refused it). */
+export type WebhookDeliveryStatus = 'pending' | 'delivering' | 'delivered' | 'failed' | 'dead' | 'skipped';
+
+/** One delivery in the log; never a payload, URL or answer body (P14.05). */
+export interface WebhookDelivery {
+  delivery_id: string;
+  /** The stable event ID (the consumer's dedupe key). */
+  event_id: string;
+  event_type: string;
+  status: WebhookDeliveryStatus;
+  /** Attempts made. */
+  attempt: number;
+  /** HTTP status of the last answer. */
+  last_status_code?: number;
+  /** When a pending or failed delivery goes next. */
+  next_attempt_at?: string;
+  delivered_at?: string;
+  /** Machine code of the last failure (http_status, network_error, target_refused, scope_revoked, …). */
+  error_code?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface WebhookDeliveryList {
+  deliveries: WebhookDelivery[];
+}
+
 /** The action an approval allows once (MVP agent requests ask for send only). */
 export type ApprovalAction = 'send' | 'new_recipients' | 'delete' | 'move' | 'archive';
 
@@ -1937,6 +2004,86 @@ export interface DecideApprovalOptions {
   signal?: AbortSignal;
 }
 
+/** Options of listWebhooks. */
+export interface ListWebhooksOptions {
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of createWebhook. */
+export interface CreateWebhookOptions {
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: WebhookCreate;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of deleteWebhook. */
+export interface DeleteWebhookOptions {
+  /** Webhook endpoint ID (UUID) from listWebhooks. */
+  webhookId: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of rotateWebhookSecret. */
+export interface RotateWebhookSecretOptions {
+  /** Webhook endpoint ID (UUID) from listWebhooks. */
+  webhookId: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of listWebhookDeliveries. */
+export interface ListWebhookDeliveriesOptions {
+  /** Webhook endpoint ID (UUID) from listWebhooks. */
+  webhookId: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of replayWebhookDelivery. */
+export interface ReplayWebhookDeliveryOptions {
+  /** Webhook endpoint ID (UUID) from listWebhooks. */
+  webhookId: string;
+  /** Delivery ID (UUID) from listWebhookDeliveries. */
+  deliveryId: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
 /** Options of listModels. */
 export interface ListModelsOptions {
   /** Request correlation ID; the server generates one when absent and echoes it on every response. */
@@ -2184,6 +2331,18 @@ export interface ApiClient {
   getApproval(options: GetApprovalOptions): Promise<ApprovalPreview>;
   /** Approve or deny one pending approval (human decision). `POST /v1/approvals/{approval_id}/decide` · scope `approvals:decide`. */
   decideApproval(options: DecideApprovalOptions): Promise<Approval>;
+  /** The caller's webhook endpoints. `GET /v1/webhooks` · scope `webhooks:manage`. */
+  listWebhooks(options?: ListWebhooksOptions): Promise<WebhookList>;
+  /** Register a webhook endpoint after its validation challenge. `POST /v1/webhooks` · scope `webhooks:manage`. */
+  createWebhook(options: CreateWebhookOptions): Promise<WebhookWithSecret>;
+  /** Delete one of the caller's webhook endpoints. `DELETE /v1/webhooks/{webhook_id}` · scope `webhooks:manage`. */
+  deleteWebhook(options: DeleteWebhookOptions): Promise<Webhook>;
+  /** Rotate the endpoint's signing secret. `POST /v1/webhooks/{webhook_id}/rotate-secret` · scope `webhooks:manage`. */
+  rotateWebhookSecret(options: RotateWebhookSecretOptions): Promise<WebhookWithSecret>;
+  /** The endpoint's delivery log. `GET /v1/webhooks/{webhook_id}/deliveries` · scope `webhooks:manage`. */
+  listWebhookDeliveries(options: ListWebhookDeliveriesOptions): Promise<WebhookDeliveryList>;
+  /** Deliver one logged event again. `POST /v1/webhooks/{webhook_id}/deliveries/{delivery_id}/replay` · scope `webhooks:manage`. */
+  replayWebhookDelivery(options: ReplayWebhookDeliveryOptions): Promise<WebhookDelivery>;
   /** Models the AI gateway offers. `GET /v1/models` · scope `ai:read`. */
   listModels(options?: ListModelsOptions): Promise<ModelList>;
   /** The organization's managed AI credits. `GET /v1/credits` · scope `ai:read`. */
@@ -2533,6 +2692,52 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
       if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
       return call<Approval>(options, 'POST', `/v1/approvals/${encodeURIComponent(opts.approvalId)}/decide`, headers, true, opts.signal, opts.body);
+    },
+    listWebhooks(opts = {}) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<WebhookList>(options, 'GET', `/v1/webhooks`, headers, true, opts.signal, undefined);
+    },
+    createWebhook(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<WebhookWithSecret>(options, 'POST', `/v1/webhooks`, headers, true, opts.signal, opts.body);
+    },
+    deleteWebhook(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<Webhook>(options, 'DELETE', `/v1/webhooks/${encodeURIComponent(opts.webhookId)}`, headers, true, opts.signal, undefined);
+    },
+    rotateWebhookSecret(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<WebhookWithSecret>(options, 'POST', `/v1/webhooks/${encodeURIComponent(opts.webhookId)}/rotate-secret`, headers, true, opts.signal, undefined);
+    },
+    listWebhookDeliveries(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<WebhookDeliveryList>(options, 'GET', `/v1/webhooks/${encodeURIComponent(opts.webhookId)}/deliveries`, headers, true, opts.signal, undefined);
+    },
+    replayWebhookDelivery(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<WebhookDelivery>(options, 'POST', `/v1/webhooks/${encodeURIComponent(opts.webhookId)}/deliveries/${encodeURIComponent(opts.deliveryId)}/replay`, headers, true, opts.signal, undefined);
     },
     listModels(opts = {}) {
       const headers: Record<string, string> = {

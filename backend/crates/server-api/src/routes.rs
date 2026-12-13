@@ -172,6 +172,32 @@ pub const ROUTES: &[Declared] = &[
         id: "revokeAgentGrant",
         access: Access::Member(Permission::MailboxRead),
     },
+    // P14.05: webhook endpoints belong to the member (every role; account limits must be readable by the member);
+    // an agent with `webhooks:manage` manages only the endpoints it created.
+    Declared {
+        id: "listWebhooks",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "createWebhook",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "deleteWebhook",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "rotateWebhookSecret",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "listWebhookDeliveries",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "replayWebhookDelivery",
+        access: Access::Member(Permission::MailboxRead),
+    },
     // P14.03: the approval queue. Listing is any member (only approvals of accounts they can send from) or an agent
     // (its own requests); requesting is an agent with mail:send and a sending member; preview and decision are
     // first-party only and need a send grant on the account.

@@ -1,11 +1,11 @@
 # Webhook Events
 
-> Last updated: 2026-12-09 — P8.04
+> Last updated: 2026-12-13 — P14.05
 > Source: blueprint §13.4 · Owner of: webhook event types, event payload envelope, delivery guarantees, signatures, endpoint SSRF protection and retries
 
 Related: [REST API](rest.md) (`/v1/webhooks`, `/v1/events`) · [MCP server](mcp.md) (`mail.events.list`, `mail.webhooks.create`) · [automation](../architecture/automation.md) · [ADR-0011 API contracts, scopes, approvals](../adr/0011-api-contracts-scopes-approvals.md)
 
-Webhooks are available on every plan, free, with plan-based rate limits ([REST API — decisions](rest.md)). Event schemas belong in `contracts/event-schemas/`.
+Webhooks are available on every plan, free, with plan-based rate limits ([REST API — decisions](rest.md)). The event schema is [`contracts/event-schemas/webhook-event.v1.schema.json`](../../contracts/event-schemas/webhook-event.v1.schema.json) (envelope, type list, per-type `data`, metadata only).
 
 ## Event types
 
@@ -61,11 +61,26 @@ Webhooks are available on every plan, free, with plan-based rate limits ([REST A
 - HMAC-SHA256 over timestamp + raw body with a per-endpoint secret.
 - Endpoint validation challenge.
 
+## Implementation (P14.05)
+
+`events::webhooks` (envelope, signature, secrets, challenge, retry schedule), `service::webhooks` (endpoints, outbox, delivery), `service::webhook_http` (transport); migration `20261213190500_webhooks`.
+
+- **Endpoints** (`GET/POST /v1/webhooks`, `DELETE /v1/webhooks/{id}`, `POST /v1/webhooks/{id}/rotate-secret`; scope `webhooks:manage`, every role): an endpoint belongs to the caller's membership. Body: `url` (`https`; plain `http` only where the self-hosted operator allows it), `event_types` (1–15 of the table above), optional `account_ids` (1–50 accounts the caller can read, else `404`). An agent needs `webhooks:manage` **and** `events:read`; its endpoint is bound to its grant (`agent_grant_id`) and it lists and manages only its own. The URL is stored field-encrypted (`url_enc`) and answered to its owner only.
+- **Challenge**: before anything is stored the backend POSTs `{"type":"webhook.challenge","challenge":"<random>"}` (signed with the new secret); the endpoint answers `2xx` with the challenge as the whole body or as `{"challenge":"…"}`. Anything else — no echo, a redirect (never followed), a refused target — is `400` without saying why; nothing is stored.
+- **Secret**: `whsec_<base64url>`, answered once on create and rotate. It is derived (HMAC-SHA256 under the operator's webhook root key over organization, endpoint and generation), never stored; the database holds `secret_ref = gen:<n>`. Rotation moves to `gen:<n+1>`; the previous secret keeps signing next to the new one for 24 h.
+- **Signature**: `ToWhom-Signature: t=<unix s>,v1=<hex>[,v1=<hex>]`, each `v1` = HMAC-SHA256(secret, `<t>.` + raw body), new secret first. Also `ToWhom-Event-Id` (dedupe key) and `ToWhom-Delivery-Id`. Consumers accept any matching `v1` within 5 min (`events::webhooks::verify` is the reference).
+- **Outbox**: an event is written in the tenant transaction of its change (`webhook_events`) with one `pending` delivery per enabled, verified endpoint subscribed to the type (and not limited to other accounts; an account-less event only to its member's endpoints). Emitted today: `grant.revoked` (revoke, to the grant's member), `approval.requested`, `approval.decided`. The sync, send, classification, box and automation events are TODO P14.13.
+- **Delivery** (`Service::deliver_due_webhooks`): `towhom_webhook_claim` leases due deliveries across tenants (2 min lease); each is handled in its organization's tenant transaction. Right before the POST the scope is re-checked — endpoint enabled, member and user active, the creating agent grant live with `events:read` and listing the account, the member still holding a live grant on the event's account, the endpoint's own account list and types — else the delivery is `skipped` (`scope_revoked`), never retried. No transaction is held during the POST; 10 s deadline. `2xx` → `delivered`; otherwise `failed` with jittered backoff (30 s doubling, max 6 h, ±20 %), `dead` after 8 attempts. An expired lease is claimed again (at-least-once).
+- **Log and replay** (`GET /v1/webhooks/{id}/deliveries`, `POST …/deliveries/{delivery_id}/replay`): the newest 100 deliveries with state, attempts, last HTTP status, next attempt and a machine error code (`http_status`, `network_error`, `target_refused`, `scope_revoked`, `attempts_exhausted`); never a payload, URL or answer body. Replay re-queues a `delivered`, `dead` or `skipped` delivery at once with fresh attempts and the same event ID; a pending or in-flight one is `409`.
+- Create, rotate, replay and delete are audited (`webhook.*`, never the URL or secret). Without webhook delivery configured, create and rotate answer `503`. The composition root (root key file, delivery loop) is TODO P14.13.
+- Tests: `backend/crates/server-api/tests/webhooks.rs` (real local receiver through the guarded transport), unit tests in `events::webhooks` and `service::webhooks`.
+
 ## SSRF protection
 
 - No private, loopback, link-local or metadata IPs on the official cloud.
 - DNS re-resolution and redirect guard.
 - Private endpoints are an explicit operator opt-in on self-hosted.
+- P14.05: every delivery and challenge resolves the URL afresh through `egress::EgressGuard` (`service::webhook_http`); no redirect is followed.
 
 The shared SSRF control is in the [threat model](../security/threat-model.md).
 

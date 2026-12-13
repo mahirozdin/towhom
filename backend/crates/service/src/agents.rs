@@ -440,6 +440,16 @@ impl Service {
         audit::record(&mut auth.tx, &event)
             .await
             .map_err(audit_err)?;
+        // P14.05: `grant.revoked` to the member's own endpoints (metadata only).
+        crate::webhooks::emit_event(
+            &mut auth.tx,
+            auth.context.organization,
+            None,
+            Some(auth.context.membership),
+            "grant.revoked",
+            serde_json::json!({"grant_id": view.id.to_string()}),
+        )
+        .await?;
         auth.tx.commit().await?;
         Ok(view)
     }

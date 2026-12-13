@@ -31,7 +31,9 @@
 //! (the caller's own sessions listed and revoked over `auth::session`, P12.07), [`agents`] (agent grants, audience-bound
 //! agent tokens, scopes and per-agent limits applied to every call an agent makes, P14.02), [`approvals`] (the approval
 //! queue: agent send requests bound to the exact draft payload, first-party exact preview and decision, single-use
-//! redemption by the agent's send, P14.03).
+//! redemption by the agent's send, P14.03), [`webhooks`] (webhook endpoints with validation challenge, derived and
+//! rotatable signing secrets, the event outbox, scope-re-checked signed delivery with retries, dead letter, log and
+//! replay, P14.05; transport through the SSRF guard in [`webhook_http`]).
 //! Responses carry IDs, codes, flags, times and counts — never a body, subject or address (I-06, I-15) — except the
 //! transient content a granted reader asks for (stream bodies, search hits' sender and subject). Errors are
 //! [`ServiceError`]: codes of the contract's `ErrorCode`, never an internal message.
@@ -63,6 +65,8 @@ pub mod signin;
 pub mod smart_boxes;
 pub mod streams;
 pub mod sync;
+pub mod webhook_http;
+pub mod webhooks;
 
 use std::sync::Arc;
 
@@ -264,6 +268,7 @@ pub struct Service {
     models: Option<Arc<ai_gateway::ModelRegistry>>,
     byok: Option<Arc<byok::ByokConfig>>,
     ai: Option<Arc<ai_requests::AiConfig>>,
+    webhooks: Option<Arc<webhooks::WebhookConfig>>,
     entitlements: Arc<billing::entitlements::EntitlementMatrix>,
 }
 
@@ -323,6 +328,7 @@ impl Service {
             models: None,
             byok: None,
             ai: None,
+            webhooks: None,
             entitlements: Arc::new(billing::entitlements::EntitlementMatrix::proposed()),
         }
     }

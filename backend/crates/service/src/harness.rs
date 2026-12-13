@@ -749,3 +749,95 @@ impl FakeMail {
         }
     }
 }
+
+/// The webhook root key of [`loopback_webhooks`] and [`official_webhooks`] (P14.05).
+pub const WEBHOOK_ROOT: [u8; 32] = [0x5a; 32];
+
+/// Webhook delivery for tests (P14.05): the production guarded transport on a self-hosted policy whose operator
+/// listed only `127.0.0.0/8`, plain `http` allowed, a 5 s deadline — so a local receiver is reachable while
+/// metadata and every other private range stay refused.
+pub fn loopback_webhooks() -> crate::webhooks::WebhookConfig {
+    let policy = egress::EgressPolicy::from_operator_config(
+        egress::Deployment::SelfHosted,
+        &["127.0.0.0/8"],
+    )
+    .expect("policy");
+    crate::webhooks::WebhookConfig {
+        keyring: events::webhooks::WebhookKeyring::new(WEBHOOK_ROOT),
+        transport: Box::new(
+            crate::webhook_http::GuardedWebhookTransport::with_guard(egress::EgressGuard::new(
+                policy,
+            ))
+            .allow_http()
+            .with_timeout(std::time::Duration::from_secs(5)),
+        ),
+        allow_http: true,
+    }
+}
+
+/// Webhook delivery as on the official cloud (P14.05): public addresses only, `https` only.
+pub fn official_webhooks() -> crate::webhooks::WebhookConfig {
+    crate::webhooks::WebhookConfig {
+        keyring: events::webhooks::WebhookKeyring::new(WEBHOOK_ROOT),
+        transport: Box::new(
+            crate::webhook_http::GuardedWebhookTransport::with_guard(egress::EgressGuard::new(
+                egress::EgressPolicy::official_cloud(),
+            ))
+            .with_timeout(std::time::Duration::from_secs(5)),
+        ),
+        allow_http: false,
+    }
+}
+
+/// A minimal local webhook receiver (P14.05): answers the validation challenge with `{"challenge": …}` and every
+/// other POST with `200`. Returns its base URL (`http://127.0.0.1:<port>`); runs until the runtime ends.
+pub async fn webhook_echo_receiver() -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let base = format!("http://{}", listener.local_addr().expect("addr"));
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                // Read the head, then Content-Length bytes of body.
+                let body = loop {
+                    let Ok(n) = socket.read(&mut chunk).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        return;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                    let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") else {
+                        continue;
+                    };
+                    let head = String::from_utf8_lossy(&buf[..end]).to_ascii_lowercase();
+                    let len = head
+                        .lines()
+                        .find_map(|l| l.strip_prefix("content-length:"))
+                        .and_then(|v| v.trim().parse::<usize>().ok())
+                        .unwrap_or(0);
+                    if buf.len() >= end + 4 + len {
+                        break buf[end + 4..end + 4 + len].to_vec();
+                    }
+                };
+                let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+                let answer = match v["challenge"].as_str() {
+                    Some(c) if v["type"] == "webhook.challenge" => {
+                        serde_json::json!({ "challenge": c }).to_string()
+                    }
+                    _ => String::new(),
+                };
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{answer}",
+                    answer.len()
+                );
+                let _ = socket.write_all(reply.as_bytes()).await;
+            });
+        }
+    });
+    base
+}

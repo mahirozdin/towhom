@@ -1166,6 +1166,141 @@ pub struct AgentGrantIssued {
     pub token: String,
 }
 
+/// A webhook endpoint to register (P14.05).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WebhookCreate {
+    /// The endpoint URL (https; stored encrypted). It may carry a path token.
+    pub url: String,
+    /// 1-15 event types, each once: message.received, message.classified, message.updated, message.deleted, message.sent, message.submission_failed, thread.updated, thread.reply_received, account.sync_state_changed, grant.revoked, approval.requested, approval.decided, automation.completed, automation.blocked, box.updated.
+    pub event_types: Vec<String>,
+    /// Optional 1-50 accounts the endpoint is limited to; absent = every account the caller can read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_ids: Option<Vec<String>>,
+}
+
+/// One webhook endpoint as listed to its owner; never the secret (P14.05).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Webhook {
+    /// `webhook_id`
+    pub webhook_id: String,
+    /// `url`
+    pub url: String,
+    /// `event_types`
+    pub event_types: Vec<String>,
+    /// The accounts it is limited to; absent = every account the owner can read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_ids: Option<Vec<String>>,
+    /// False once it lost its last account (disconnect); nothing is delivered then.
+    pub enabled: bool,
+    /// The agent grant that created it, if an agent did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_grant_id: Option<String>,
+    /// When it answered the validation challenge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verified_at: Option<String>,
+    /// `secret_rotated_at`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_rotated_at: Option<String>,
+    /// Until when the previous secret still signs after a rotation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_secret_expires_at: Option<String>,
+    /// `created_at`
+    pub created_at: String,
+    /// `revision`
+    pub revision: i64,
+}
+
+/// `WebhookList` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WebhookList {
+    /// `webhooks`
+    pub webhooks: Vec<Webhook>,
+}
+
+/// `WebhookWithSecret` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WebhookWithSecret {
+    /// `webhook`
+    pub webhook: Webhook,
+    /// The signing secret `whsec_…` (shown once; HMAC-SHA256 key of the `ToWhom-Signature` header).
+    pub secret: String,
+}
+
+/// State of one delivery (P14.05): pending (due), delivering (in flight), delivered (2xx), failed (will be retried), dead (attempts used up; replay to retry), skipped (the scope re-check refused it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum WebhookDeliveryStatus {
+    /// `pending`
+    #[serde(rename = "pending")]
+    Pending,
+    /// `delivering`
+    #[serde(rename = "delivering")]
+    Delivering,
+    /// `delivered`
+    #[serde(rename = "delivered")]
+    Delivered,
+    /// `failed`
+    #[serde(rename = "failed")]
+    Failed,
+    /// `dead`
+    #[serde(rename = "dead")]
+    Dead,
+    /// `skipped`
+    #[serde(rename = "skipped")]
+    Skipped,
+}
+
+impl WebhookDeliveryStatus {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            WebhookDeliveryStatus::Pending => "pending",
+            WebhookDeliveryStatus::Delivering => "delivering",
+            WebhookDeliveryStatus::Delivered => "delivered",
+            WebhookDeliveryStatus::Failed => "failed",
+            WebhookDeliveryStatus::Dead => "dead",
+            WebhookDeliveryStatus::Skipped => "skipped",
+        }
+    }
+}
+
+/// One delivery in the log; never a payload, URL or answer body (P14.05).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WebhookDelivery {
+    /// `delivery_id`
+    pub delivery_id: String,
+    /// The stable event ID (the consumer's dedupe key).
+    pub event_id: String,
+    /// `event_type`
+    pub event_type: String,
+    /// `status`
+    pub status: WebhookDeliveryStatus,
+    /// Attempts made.
+    pub attempt: i64,
+    /// HTTP status of the last answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_status_code: Option<i64>,
+    /// When a pending or failed delivery goes next.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_attempt_at: Option<String>,
+    /// `delivered_at`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivered_at: Option<String>,
+    /// Machine code of the last failure (http_status, network_error, target_refused, scope_revoked, …).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
+    /// `created_at`
+    pub created_at: String,
+    /// `updated_at`
+    pub updated_at: String,
+}
+
+/// `WebhookDeliveryList` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WebhookDeliveryList {
+    /// `deliveries`
+    pub deliveries: Vec<WebhookDelivery>,
+}
+
 /// The action an approval allows once (MVP agent requests ask for send only).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ApprovalAction {
@@ -3452,6 +3587,48 @@ pub const OPERATIONS: &[OperationSpec] = &[
         public: false,
     },
     OperationSpec {
+        id: "listWebhooks",
+        method: "GET",
+        path: "/v1/webhooks",
+        scope: "webhooks:manage",
+        public: false,
+    },
+    OperationSpec {
+        id: "createWebhook",
+        method: "POST",
+        path: "/v1/webhooks",
+        scope: "webhooks:manage",
+        public: false,
+    },
+    OperationSpec {
+        id: "deleteWebhook",
+        method: "DELETE",
+        path: "/v1/webhooks/{webhook_id}",
+        scope: "webhooks:manage",
+        public: false,
+    },
+    OperationSpec {
+        id: "rotateWebhookSecret",
+        method: "POST",
+        path: "/v1/webhooks/{webhook_id}/rotate-secret",
+        scope: "webhooks:manage",
+        public: false,
+    },
+    OperationSpec {
+        id: "listWebhookDeliveries",
+        method: "GET",
+        path: "/v1/webhooks/{webhook_id}/deliveries",
+        scope: "webhooks:manage",
+        public: false,
+    },
+    OperationSpec {
+        id: "replayWebhookDelivery",
+        method: "POST",
+        path: "/v1/webhooks/{webhook_id}/deliveries/{delivery_id}/replay",
+        scope: "webhooks:manage",
+        public: false,
+    },
+    OperationSpec {
         id: "listModels",
         method: "GET",
         path: "/v1/models",
@@ -4910,6 +5087,186 @@ pub fn decide_approval_request(
 
 /// Decodes the response of [`decide_approval_request`].
 pub fn decide_approval_decode(response: &Response<'_>) -> Result<Approval, ClientError> {
+    decode(response)
+}
+
+/// The caller's webhook endpoints. `GET /v1/webhooks` · scope `webhooks:manage`.
+pub fn list_webhooks_request(request_id: Option<&str>, organization_id: Option<&str>) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "GET",
+        path: "/v1/webhooks".to_string(),
+        headers: hdrs,
+        body: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`list_webhooks_request`].
+pub fn list_webhooks_decode(response: &Response<'_>) -> Result<WebhookList, ClientError> {
+    decode(response)
+}
+
+/// Register a webhook endpoint after its validation challenge. `POST /v1/webhooks` · scope `webhooks:manage`.
+pub fn create_webhook_request(
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+    body: &WebhookCreate,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "POST",
+        path: "/v1/webhooks".to_string(),
+        headers: hdrs,
+        body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`create_webhook_request`].
+pub fn create_webhook_decode(response: &Response<'_>) -> Result<WebhookWithSecret, ClientError> {
+    decode(response)
+}
+
+/// Delete one of the caller's webhook endpoints. `DELETE /v1/webhooks/{webhook_id}` · scope `webhooks:manage`.
+pub fn delete_webhook_request(
+    webhook_id: &str,
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "DELETE",
+        path: format!("/v1/webhooks/{}", encode_component(webhook_id)),
+        headers: hdrs,
+        body: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`delete_webhook_request`].
+pub fn delete_webhook_decode(response: &Response<'_>) -> Result<Webhook, ClientError> {
+    decode(response)
+}
+
+/// Rotate the endpoint's signing secret. `POST /v1/webhooks/{webhook_id}/rotate-secret` · scope `webhooks:manage`.
+pub fn rotate_webhook_secret_request(
+    webhook_id: &str,
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "POST",
+        path: format!(
+            "/v1/webhooks/{}/rotate-secret",
+            encode_component(webhook_id)
+        ),
+        headers: hdrs,
+        body: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`rotate_webhook_secret_request`].
+pub fn rotate_webhook_secret_decode(
+    response: &Response<'_>,
+) -> Result<WebhookWithSecret, ClientError> {
+    decode(response)
+}
+
+/// The endpoint's delivery log. `GET /v1/webhooks/{webhook_id}/deliveries` · scope `webhooks:manage`.
+pub fn list_webhook_deliveries_request(
+    webhook_id: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "GET",
+        path: format!("/v1/webhooks/{}/deliveries", encode_component(webhook_id)),
+        headers: hdrs,
+        body: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`list_webhook_deliveries_request`].
+pub fn list_webhook_deliveries_decode(
+    response: &Response<'_>,
+) -> Result<WebhookDeliveryList, ClientError> {
+    decode(response)
+}
+
+/// Deliver one logged event again. `POST /v1/webhooks/{webhook_id}/deliveries/{delivery_id}/replay` · scope `webhooks:manage`.
+pub fn replay_webhook_delivery_request(
+    webhook_id: &str,
+    delivery_id: &str,
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "POST",
+        path: format!(
+            "/v1/webhooks/{}/deliveries/{}/replay",
+            encode_component(webhook_id),
+            encode_component(delivery_id)
+        ),
+        headers: hdrs,
+        body: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`replay_webhook_delivery_request`].
+pub fn replay_webhook_delivery_decode(
+    response: &Response<'_>,
+) -> Result<WebhookDelivery, ClientError> {
     decode(response)
 }
 

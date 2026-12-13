@@ -11,7 +11,7 @@ publish.workspace = true
 [features]
 # Seeded throwaway PostgreSQL with two tenants, accounts, grants, messages and bearer tokens for the API tests
 # (P5.13). Test-only: enabled by dev-dependencies, never by a production build.
-harness = ["storage/harness"]
+harness = ["storage/harness", "tokio/io-util"]
 
 [dependencies]
 # P13.01: the canonical context builder (`ai_gateway::context`) behind `POST /v1/context`; no model call here.
