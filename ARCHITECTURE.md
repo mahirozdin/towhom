@@ -115,6 +115,7 @@ Detail: [client architecture](docs/architecture/client.md), [conventions](docs/d
 | [0018](docs/adr/0018-ci-self-hosted-manual-local-merge-gate.md) | CI: self-hosted, manual dispatch; local K2 is the merge gate | Accepted (owner standing rule) |
 | [0019](docs/adr/0019-virtual-boxes-never-mutate-provider.md) | Virtual boxes never mutate provider state | Accepted |
 | [0020](docs/adr/0020-settings-ux12-delivered-in-slices.md) | Settings (UX-12) delivered in slices behind their backends | Accepted |
+| [0021](docs/adr/0021-onboarding-other-preset-and-journeys-deferred.md) | Onboarding "Other" autodiscovery and real journeys after P12.06 | Accepted |
 
 ## Deferred decisions
 
