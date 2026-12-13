@@ -2,7 +2,8 @@
 // Capability and version handshake (P6.06, ADR-0013): before sign-in the client asks the chosen backend
 // `GET /v1/capabilities` over HTTPS through the backend-only network layer (I-03) and shows the instance
 // identity. The browser/OS validates the certificate: an invalid one fails the request like an unreachable
-// host and the address is refused. A server that does not serve this client's API minor version is refused.
+// host and the address is refused. A server outside the compatibility window (this client's API minor or the
+// previous one, P16.03) is refused.
 import { API_VERSION, ApiError, type ApiClient, type MobilePushMode } from '../generated/api';
 import type { BackendEndpoint } from '../sync/network';
 import type { LocalProfile } from '../store/profile';
@@ -49,6 +50,19 @@ export function apiMinor(version: string): string | undefined {
 
 const isStr = (v: unknown): v is string => typeof v === 'string';
 
+/**
+ * Compatibility window (P16.03, blueprint §15.3): an official app supports a server that serves the app's own API
+ * minor or the previous minor of the same major (a server one minor behind). `supported` is the server's list.
+ */
+export function compatibleApi(clientVersion: string, supported: readonly string[]): boolean {
+  const mine = apiMinor(clientVersion);
+  if (!mine) return false;
+  const served = supported.map((v) => apiMinor(v) ?? v.trim());
+  if (served.includes(mine)) return true;
+  const [major, minor] = mine.split('.').map(Number) as [number, number];
+  return minor > 0 && served.includes(`${major}.${minor - 1}`);
+}
+
 /** Runs the handshake against `endpoint` with `client` (the generated client bound to that endpoint). */
 export async function handshake(
   address: ServerAddress,
@@ -82,9 +96,9 @@ export async function handshake(
   ) {
     throw new HandshakeError('not_towhom', 'capabilities shape');
   }
-  const mine = apiMinor(API_VERSION);
-  const served = (ver['supported'] as unknown[]).filter(isStr).map((v) => apiMinor(v) ?? v);
-  if (!mine || !served.includes(mine)) throw new HandshakeError('incompatible', `client ${API_VERSION}`);
+  if (!compatibleApi(API_VERSION, (ver['supported'] as unknown[]).filter(isStr))) {
+    throw new HandshakeError('incompatible', `client ${API_VERSION}`);
+  }
   return Object.freeze({
     address,
     endpoint,

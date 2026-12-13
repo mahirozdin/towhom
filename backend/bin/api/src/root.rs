@@ -86,6 +86,8 @@ pub struct RootConfig {
     pub mcp: Option<agent_api::mcp::McpConfig>,
     /// The built web client served at `/` (P16.01); `None` = API only.
     pub web_root: Option<std::path::PathBuf>,
+    /// Web origins granted cross-origin REST access (P16.03, `TOWHOM_CORS_ORIGINS`); empty = none.
+    pub cors_origins: Vec<String>,
 }
 
 /// Product sign-in as configured: the login and its identity-provider transport. `Debug` never shows the client
@@ -240,6 +242,7 @@ impl std::fmt::Debug for RootConfig {
             .field("sign_in", &self.sign_in)
             .field("mail", &self.mail)
             .field("web_root", &self.web_root)
+            .field("cors_origins", &self.cors_origins)
             .finish()
     }
 }
@@ -290,6 +293,7 @@ impl RootConfig {
         let mail = parse_mail(var)?;
         let mcp = parse_mcp(var)?;
         let web_root = parse_web_root(var)?;
+        let cors_origins = parse_cors(var)?;
         Ok(Some(RootConfig {
             database_url,
             max_connections,
@@ -301,6 +305,7 @@ impl RootConfig {
             mail,
             mcp,
             web_root,
+            cors_origins,
         }))
     }
 
@@ -374,6 +379,18 @@ pub fn parse_mcp(
         authorization_servers: servers,
         allowed_origins: origins,
     }))
+}
+
+/// The CORS allowlist (P16.03, ADR-0013): `TOWHOM_CORS_ORIGINS` unset or blank → the official web origin(s)
+/// (default on); `none` → off; otherwise comma-separated exact origins. An error names the variable, never the value.
+pub fn parse_cors(var: impl Fn(&str) -> Option<String>) -> Result<Vec<String>, String> {
+    match var("TOWHOM_CORS_ORIGINS").filter(|v| !v.trim().is_empty()) {
+        None => Ok(server_api::http::OFFICIAL_WEB_ORIGINS
+            .iter()
+            .map(|o| (*o).to_owned())
+            .collect()),
+        Some(v) => server_api::http::parse_cors_origins(&v),
+    }
 }
 
 /// The entitlement provider from `TOWHOM_BILLING` and `TOWHOM_ENTITLEMENT_MATRIX_FILE` (P15.07): unset → a
@@ -534,6 +551,7 @@ pub async fn run(
         name: config.instance_name.clone(),
         provider_mode: provider.name().to_owned(),
         web_root: config.web_root.clone(),
+        cors_origins: config.cors_origins.clone(),
         ..InstanceConfig::default()
     };
 

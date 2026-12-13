@@ -61,6 +61,9 @@
 //! * **Webhooks** (P14.05) — `GET`/`POST /v1/webhooks`, `DELETE /v1/webhooks/{id}`, `POST …/rotate-secret`,
 //!   `GET …/deliveries` and `POST …/deliveries/{id}/replay` (`service::webhooks`); the signing secret is moved into
 //!   the response body only, once.
+//! * **Custom server address** (P16.03) — a CORS layer grants the instance's allowlisted web origins
+//!   ([`InstanceConfig::cors_origins`], `crate::cors`); `GET /v1/capabilities` advertises the current and previous
+//!   API minor version ([`supported_api_minors`]).
 //! * **Nothing is logged** here: no path, header, query or body (I-06, I-15).
 
 use std::sync::Arc;
@@ -90,6 +93,7 @@ use service::smart_boxes::{BoxPreview, BoxUpdate, SmartBoxView};
 use service::streams::GrantTarget;
 use service::{Caller, Service, ServiceError};
 
+pub use crate::cors::{OFFICIAL_WEB_ORIGINS, parse_cors_origins, supported_api_minors};
 use crate::generated as wire;
 
 /// Largest request body accepted (bytes).
@@ -121,6 +125,8 @@ pub struct InstanceConfig {
     pub provider_mode: String,
     /// The built web client this instance serves at `/` (`TOWHOM_WEB_ROOT`, P16.01); `None` = API only.
     pub web_root: Option<std::path::PathBuf>,
+    /// Web origins granted cross-origin access (exact, normalized: [`parse_cors_origins`]); empty = none (P16.03).
+    pub cors_origins: Vec<String>,
 }
 
 impl Default for InstanceConfig {
@@ -134,6 +140,7 @@ impl Default for InstanceConfig {
             mobile_push: wire::MobilePushMode::None,
             provider_mode: "fake".to_owned(),
             web_root: None,
+            cors_origins: Vec::new(),
         }
     }
 }
@@ -791,12 +798,7 @@ async fn capabilities(State(state): State<AppState>) -> Json<wire::Capabilities>
         },
         api: wire::ApiVersions {
             current: wire::API_VERSION.to_owned(),
-            supported: vec![
-                wire::API_VERSION
-                    .rsplit_once('.')
-                    .map_or(wire::API_VERSION, |(minor, _)| minor)
-                    .to_owned(),
-            ],
+            supported: supported_api_minors(wire::API_VERSION),
         },
         features: i.features.clone(),
         push: wire::PushSupport {
@@ -2985,6 +2987,7 @@ async fn list_scheduled_sends(
 
 /// The REST router of one API process over `service`.
 pub fn router(service: Service, instance: InstanceConfig) -> Router {
+    let cors_origins: Arc<[String]> = instance.cors_origins.clone().into();
     let state = AppState {
         service,
         instance: Arc::new(instance),
@@ -3118,6 +3121,9 @@ pub fn router(service: Service, instance: InstanceConfig) -> Router {
         .fallback(fallback)
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .layer(middleware::from_fn(request_id))
+        .layer(middleware::from_fn(move |req: Request, next: Next| {
+            crate::cors::cors(cors_origins.clone(), req, next)
+        }))
         .with_state(state)
 }
 
