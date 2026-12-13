@@ -1,6 +1,6 @@
 # Commands
 
-> Last updated: 2026-12-09 — P6.09
+> Last updated: 2026-12-13 — P14.04
 > Source: project system ([ADR-0016](../adr/0016-project-system.md)) · Owner of: every `npm run` entry point, its verification layer and its flags
 
 The root [`package.json`](../../package.json) holds the entry points; the scripts live in `infra/scripts/`
@@ -12,7 +12,7 @@ The root [`package.json`](../../package.json) holds the entry points; the script
 | Command | Layer | What it does |
 |---|---|---|
 | `npm run next` | — | Prints the next ready task from `TODO.md` plus its phase's acceptance/verification block (`infra/scripts/next_task.py`). |
-| `npm run docs:check` | K1 (docs change), K2 | `docs_check.py` (D0–D7: required files, links, blueprint traceability, ADR set, this table, living-doc headers, root contract, feasibility gate outcomes) + `doc_budget.py` (root file size budget) + `next_task.py --check-budget` (`TODO.md` budget). |
+| `npm run docs:check` | K1 (docs change), K2 | `docs_check.py` (D0–D8: required files, links, blueprint traceability, ADR set, this table, living-doc headers, root contract, feasibility gate outcomes, open TODO tasks state their work) + `doc_budget.py` (root file size budget) + `next_task.py --check-budget` (`TODO.md` budget). |
 | `npm run blueprint:check` | K1 (`docs/blueprint/**` touched), K2 | Verifies `docs/blueprint/SHA256SUMS` against every frozen blueprint file (I-17). |
 | `npm run invariants:check` | K1 (always), K2 | Repository-wide scan: INV-LANG, INV-SHELL, INV-CLIENT-AI, INV-PROVIDER, INV-LICENSE (L1–L4), INV-SECRETS, INV-NO-BODY-COLS. |
 | `npm run arch:check` | K1 (always), K2 | Architecture gates ([verification.md](verification.md#gate-status)): ARCH-DECISION (I-05: `decision-engine` never reaches `ai-gateway` or an LLM client crate, directly or transitively), ARCH-FACADE (I-11: `server-api`/`agent-api` hold no provider, sync, MIME, storage, database-driver or mail-protocol dependency), ARCH-FEATURE (I-11: `apps/client/src/features/**` uses no network or storage API, no HTTP/DB package and no value import of `src/sync` or `src/generated`). Proof: `infra/scripts/test_arch_check.py` (P4.11). |

@@ -3,7 +3,7 @@
 """docs_check.py regression test (proof by violation): `python3 test_docs_check.py` (exit 0 = passed).
 
 Builds a tiny fake repo (git-initialised, untracked files count), asserts it is clean, then injects
-one deliberate violation per check (D0–D7), asserts the gate fails with the right code, reverts it
+one deliberate violation per check (D0–D8), asserts the gate fails with the right code, reverts it
 and asserts clean again.
 """
 import json
@@ -59,7 +59,7 @@ See [docs](docs/README.md) and [line ref](ARCHITECTURE.md:3).
 | Shells | [.claude/rules/shells.md](.claude/rules/shells.md) |
 """,
     'CLAUDE.md': '@AGENTS.md\n',
-    'TODO.md': '# TODO\n',
+    'TODO.md': '# TODO\n- [x] **P1.01 — Done.**\n- [ ] ⛓P1.01 **P1.02 — Server.** Serve /mcp with per-call scope checks; test. Kritik yol.\n',
     'RUNLOG.md': '# RUNLOG\n',
     'ARCHITECTURE.md': """# Architecture
 I-01 holds.
@@ -196,6 +196,8 @@ VIOLATIONS = [
     ('D6', 'rule with empty paths', [add('.claude/rules/shells.md', '---\npaths: []\n---\n# Shells\n')]),
     ('D6', 'rule not linked from AGENTS.md', [add('.claude/rules/extra.md', '---\npaths:\n  - "x/**"\n---\n# X\n')]),
     ('D6', 'undefined invariant ID', [edit('ARCHITECTURE.md', 'I-01 holds.', 'I-01 and I-99 hold.')]),
+    ('D8', 'open task that only points elsewhere', [edit('TODO.md', 'Serve /mcp with per-call scope checks; test.', 'See [docs](docs/README.md).')]),
+    ('D8', 'open task without a description', [edit('TODO.md', ' Serve /mcp with per-call scope checks; test. Kritik yol.', '')]),
     ('D7', 'gate plan missing', [remove('docs/reference/implementation-plan.md')]),
     ('D7', 'gate table without Outcome column', [edit('docs/reference/implementation-plan.md', '| Fallback | Outcome | ADR |', '| Fallback | Notes | ADR |')]),
     ('D7', 'gate without an outcome', [edit('docs/reference/implementation-plan.md', '**pending M05**', '—')]),
@@ -247,7 +249,7 @@ def main():
         assert r.returncode != 0 and '✗ D1 ' in r.stdout, r.stdout
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
-    print(f'docs_check.py tests passed ({len(VIOLATIONS)} violations caught: D0–D7)')
+    print(f'docs_check.py tests passed ({len(VIOLATIONS)} violations caught: D0–D8)')
 
 
 if __name__ == '__main__':
