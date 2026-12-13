@@ -1,6 +1,6 @@
 # REST API
 
-> Last updated: 2026-12-12 — P13.01, P13.02, P13.03, P13.05, P13.06, P13.07
+> Last updated: 2026-12-12 — P13.01, P13.02, P13.03, P13.05, P13.06, P13.07, P15.01
 > Source: blueprint §13.1–13.2 · Owner of: agent-access decisions, REST API conventions (headers, status mapping, errors) and the `/v1` endpoint map
 
 Related: [MCP server](mcp.md) · [webhooks](webhooks.md) · [automation and send safety](../architecture/automation.md) · [AI Gateway](../architecture/ai-gateway.md) · [ADR-0011 API contracts, scopes, approvals](../adr/0011-api-contracts-scopes-approvals.md)
@@ -59,7 +59,7 @@ Contract choices (P4.06, [`contracts/openapi.yaml`](../../contracts/openapi.yaml
 | Method + path | Purpose | Example scope |
 |---|---|---|
 | GET /v1/capabilities | Instance identity, features, versions, push support | public/minimal |
-| GET /v1/me, GET /v1/entitlements | Profile, organizations, plan, credits | profile:read |
+| GET /v1/me, GET /v1/entitlements | Profile, organizations, plan, credits (`GET /v1/entitlements`, P15.01: the request organization's plan from its live entitlement record and the config-driven plan matrix, default plan without one; no request input grants; `provisional` while the values are proposals; `classification` always true; any active member) | profile:read |
 | GET/POST /v1/organizations, /teams, /memberships | Tenancy management (API only in MVP) | org:read / org:manage |
 | GET/POST/DELETE /v1/mailbox-grants | Shared/delegated mailbox access | org:manage |
 | GET/PUT /v1/policies | Organization and user policies | policy:manage |

@@ -1,6 +1,6 @@
 # Smart boxes and views
 
-> Last updated: 2026-12-12 — P10.05
+> Last updated: 2026-12-12 — P10.05, P15.01
 > Source: blueprint §4.1–§4.4 · Owner of: virtual boxes vs provider folders, box groups, classification taxonomy as the user sees it, importance policy and natural-language custom boxes
 
 The model that answers every question on this page: [decision engine](../architecture/decision-engine.md) (I-05). Storage of model outputs, overrides and box definitions: [data model](../architecture/data-model.md).
@@ -90,7 +90,7 @@ Example (the contract's own, checked by the tests): [`contracts/box-schema/examp
 - **Preview and partial coverage:** in-scope mail = the newest 2,000 live messages of the caller's granted accounts that pass the query filters (`window_complete: false` when the caller has more). `coverage.scored` counts those whose cached key is current (box version, active model, message revision); pending ones are counted, never guessed. Matches come best first (at most 50), IDs and scores only.
 - **Clarification step:** once coverage is complete, a description matching **none** (`no_matches`) or **all** (`matches_everything`, at least two messages) of the scored mail does not tell mail apart, and the client asks the user to rephrase with localized examples (P10.05). A label the model cannot take after cleaning (e.g. invisible characters only) is refused at save as `label_unusable`. No other heuristic decides ambiguity: the model's scores on the user's own mail are the signal.
 - **Rescoring only affected data:** the job (`Service::rescore_smart_box`) asks the model only for in-scope messages whose key is not current and commits through the versioned commit (stale results discarded). A threshold, filter, sort or name edit re-keys the cached label scores without a model run; a label change leaves them stale. Query filters run on metadata (account, receive time, unread, attachment, sender address/domain — the From address is decrypted transiently for the comparison).
-- **Not built yet:** the worker does not run `box.rescore` jobs: the production `BoxScorer` (transient body fetch → state → model pool background lane → calibration) is wired together with the classification worker (P10.12); until then coverage stays partial and preview shows pending. Plan count limits (Free 3 custom boxes, [PROPOSED], M11) are not enforced (P15.01, after M11); an engineering bound of 200 boxes per member applies. Team/organization-shared boxes are not exposed.
+- **Not built yet:** the worker does not run `box.rescore` jobs: the production `BoxScorer` (transient body fetch → state → model pool background lane → calibration) is wired together with the classification worker (P10.12); until then coverage stays partial and preview shows pending. The plan's custom box count per member is enforced at create from the entitlement matrix (P15.01; Free 3, [PROPOSED] until M11): one more is `422 invalid_policy` `plan_limit_reached`; the engineering bound of 200 boxes per member still applies. Team/organization-shared boxes are not exposed.
 - **Tests:** `backend/crates/decision-engine/tests/boxes.rs` (task, score, versioned cache, stale discards, re-key, tenant isolation), `backend/crates/server-api/tests/smart_boxes.rs` (HTTP lifecycle, coverage, clarification, filters, isolation, I-07).
 
 ### Smart boxes UI (P10.05, UX-07, E10)

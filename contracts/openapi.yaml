@@ -12,7 +12,8 @@
 # (attachments as an application/octet-stream download). P8.16: drafts (create, read, edit), send or schedule, cancel,
 # and the send state on operations. P8.23: the history backfill plan, progress and pause/resume/cancel. P13.01:
 # `POST /v1/context` (canonical context builder). P13.02: the AI model registry (`GET /v1/models`). P13.06: the
-# caller's AI processing consent (`GET`/`PUT /v1/ai/consent`) for the AI panel.
+# caller's AI processing consent (`GET`/`PUT /v1/ai/consent`) for the AI panel. P15.01: the organization's plan
+# entitlements (`GET /v1/entitlements`).
 # Further endpoints of the map in
 # docs/api/rest.md are added here first, additively, by the task that builds them. `WS /v1/live` is not an
 # OpenAPI operation; its frames are specified in docs/architecture/sync.md#live-channel.
@@ -128,6 +129,39 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Me'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/entitlements:
+    get:
+      operationId: getEntitlements
+      summary: The request organization's plan and what it includes.
+      description: >-
+        Computed by the backend from the organization's live entitlement record (verified billing events) and the
+        instance's config-driven plan matrix; the request carries no plan input, so a client's own claim never
+        grants anything. Without a live record (or with a revoked one or an unknown plan) the answer is the
+        matrix's default plan. Classification is built in and identical on every plan. While `provisional` is
+        true the values are proposals, not final.
+      tags: [profile]
+      x-scope: profile:read
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+      responses:
+        '200':
+          description: The organization's entitlements.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Entitlements'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '404':
@@ -2377,6 +2411,79 @@ components:
           description: Display name of the organization.
         role:
           $ref: '#/components/schemas/OrganizationRole'
+    EntitlementLimit:
+      type: object
+      description: >-
+        A count limit of the plan. `max` is a hard limit; without it the plan has no limit and `soft_cap`, when
+        present, is a fair-use soft cap that never blocks.
+      required: [unlimited]
+      properties:
+        unlimited:
+          type: boolean
+        max:
+          type: integer
+          format: int64
+          minimum: 0
+        soft_cap:
+          type: integer
+          format: int64
+          minimum: 1
+    EntitlementStatus:
+      type: string
+      description: active, or grace while a subscription is in its grace period.
+      enum:
+        - active
+        - grace
+    EntitlementSource:
+      type: string
+      description: subscription (the organization's live entitlement record) or default (the matrix's default plan).
+      enum:
+        - subscription
+        - default
+    Entitlements:
+      type: object
+      required: [organization_id, plan, status, source, config_version, provisional, classification, mailboxes,
+                 custom_smart_boxes, byok_ai, managed_ai_credits, api_tier]
+      properties:
+        organization_id:
+          type: string
+          format: uuid
+        plan:
+          type: string
+          description: Plan ID of the instance's plan matrix (e.g. free, pro, ai).
+        status:
+          $ref: '#/components/schemas/EntitlementStatus'
+        source:
+          $ref: '#/components/schemas/EntitlementSource'
+        config_version:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Version of the plan matrix the values come from.
+        provisional:
+          type: boolean
+          description: The values are proposals awaiting confirmation, not final.
+        classification:
+          type: boolean
+          description: Built-in classification; always true and identical on every plan.
+        mailboxes:
+          $ref: '#/components/schemas/EntitlementLimit'
+        custom_smart_boxes:
+          $ref: '#/components/schemas/EntitlementLimit'
+        byok_ai:
+          type: boolean
+          description: Bring-your-own-key AI.
+        managed_ai_credits:
+          type: boolean
+          description: The plan includes managed AI credits (amounts come from the credit ledger).
+        api_tier:
+          type: string
+          description: Named REST / MCP / webhook limit tier of the plan.
+        ai_trial_days:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Length of the plan's AI trial in days, when it has one.
     Me:
       type: object
       required: [user_id, locale, organization_id, organizations]

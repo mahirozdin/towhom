@@ -1,0 +1,29 @@
+{
+  "config_version": 1,
+  "provisional": true,
+  "default_plan": "free",
+  "plans": {
+    "free": {
+      "mailboxes": { "max": 2 },
+      "custom_smart_boxes": { "max": 3 },
+      "byok_ai": true,
+      "managed_ai_credits": false,
+      "api_tier": "low"
+    },
+    "pro": {
+      "mailboxes": { "soft_cap": 20 },
+      "custom_smart_boxes": {},
+      "byok_ai": true,
+      "managed_ai_credits": false,
+      "api_tier": "medium"
+    },
+    "ai": {
+      "mailboxes": { "soft_cap": 20 },
+      "custom_smart_boxes": {},
+      "byok_ai": true,
+      "managed_ai_credits": true,
+      "api_tier": "high",
+      "ai_trial_days": 7
+    }
+  }
+}

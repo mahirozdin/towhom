@@ -10,6 +10,9 @@ publish.workspace = true
 
 [dependencies]
 domain = { path = "../domain" }
+# P15.01: the config-driven entitlement matrix document (already in the graph; MIT / Apache-2.0).
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0.157"
 
 [lints]
 workspace = true

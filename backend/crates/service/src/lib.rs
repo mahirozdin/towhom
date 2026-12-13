@@ -27,7 +27,7 @@
 //! smart boxes: draft, preview with coverage and clarification, confirm, versioned score cache, P10.04),
 //! [`signin`] (product sign-in: authorize, identity-provider callback and token endpoint over `auth`, P6.11), [`push`]
 //! (push subscriptions, preview consent and opaque wake-up delivery, P10.08), [`models`] (the AI gateway's model
-//! registry, P13.02).
+//! registry, P13.02), [`entitlements`] (the organization's plan from the config-driven matrix, P15.01).
 //! Responses carry IDs, codes, flags, times and counts — never a body, subject or address (I-06, I-15) — except the
 //! transient content a granted reader asks for (stream bodies, search hits' sender and subject). Errors are
 //! [`ServiceError`]: codes of the contract's `ErrorCode`, never an internal message.
@@ -40,6 +40,7 @@ pub mod backfill;
 pub mod byok;
 pub mod context;
 pub mod drafts;
+pub mod entitlements;
 #[cfg(feature = "harness")]
 pub mod harness;
 pub mod mailbox_oauth;
@@ -254,6 +255,7 @@ pub struct Service {
     models: Option<Arc<ai_gateway::ModelRegistry>>,
     byok: Option<Arc<byok::ByokConfig>>,
     ai: Option<Arc<ai_requests::AiConfig>>,
+    entitlements: Arc<billing::entitlements::EntitlementMatrix>,
 }
 
 impl std::fmt::Debug for Service {
@@ -312,6 +314,7 @@ impl Service {
             models: None,
             byok: None,
             ai: None,
+            entitlements: Arc::new(billing::entitlements::EntitlementMatrix::proposed()),
         }
     }
 

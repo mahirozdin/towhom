@@ -1,6 +1,6 @@
 # Commercial model
 
-> Last updated: 2026-12-03 — P0.02
+> Last updated: 2026-12-12 — P15.01
 > Source: blueprint §2.1–§2.2 · Owner of: ToWhom plans, entitlements and the billing contract
 
 Architecture decision: [ADR-0012 — billing, credits and plan entitlements](../adr/0012-billing-credits-entitlements.md). Credit metering inside the AI path: [AI gateway](../architecture/ai-gateway.md).
@@ -37,6 +37,20 @@ Entitlement values are config-driven; Team plan price and packaging are [TBD] an
 ### Entitlements
 
 - The backend returns `entitlements`; a client's own claim never grants access. Plan changes are applied only from verified billing events plus reconciliation.
+- **Built (P15.01).** `GET /v1/entitlements` ([REST](../api/rest.md)) answers the request organization's plan. The
+  values come from the instance's plan matrix, a JSON document (`billing::entitlements::EntitlementMatrix`). The
+  default is the §2.1 proposal above, shipped as `backend/crates/billing/config/entitlements.proposed.json` and
+  marked `provisional: true` until the owner confirms it (M11). Per plan the matrix sets: the mailbox and custom
+  smart box limits (`max` is a hard limit, `soft_cap` a fair-use cap that never blocks), BYOK, whether managed AI
+  credits are included, a named API limit tier and the AI trial length. Credit amounts and API rate numbers are
+  not in the matrix: they stay [TBD].
+- **Resolution.** Only the organization's live `entitlements` row (`active` or `grace`, written from verified
+  billing events, P15.03) of a plan the matrix knows grants that plan. No row, a `revoked` row or an unknown plan
+  gives the matrix's default plan (`source: default`), never more. The request carries no plan input. The matrix
+  has no classification field (a document with one is refused) and every answer reports `classification: true`.
+- **Enforced so far.** The custom smart box count per member, at create (`422 invalid_policy`,
+  `plan_limit_reached`), next to the 200-box engineering bound. Mailbox counts, over-limit grace and the trial are
+  P15.06; the self-hosted all-unlocked provider is P15.07.
 
 ### Purchase surfaces
 

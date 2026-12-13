@@ -345,6 +345,93 @@ pub struct OrganizationMembership {
     pub role: OrganizationRole,
 }
 
+/// A count limit of the plan. `max` is a hard limit; without it the plan has no limit and `soft_cap`, when present, is a fair-use soft cap that never blocks.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EntitlementLimit {
+    /// `unlimited`
+    pub unlimited: bool,
+    /// `max`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<i64>,
+    /// `soft_cap`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub soft_cap: Option<i64>,
+}
+
+/// active, or grace while a subscription is in its grace period.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum EntitlementStatus {
+    /// `active`
+    #[serde(rename = "active")]
+    Active,
+    /// `grace`
+    #[serde(rename = "grace")]
+    Grace,
+}
+
+impl EntitlementStatus {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            EntitlementStatus::Active => "active",
+            EntitlementStatus::Grace => "grace",
+        }
+    }
+}
+
+/// subscription (the organization's live entitlement record) or default (the matrix's default plan).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum EntitlementSource {
+    /// `subscription`
+    #[serde(rename = "subscription")]
+    Subscription,
+    /// `default`
+    #[serde(rename = "default")]
+    Default,
+}
+
+impl EntitlementSource {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            EntitlementSource::Subscription => "subscription",
+            EntitlementSource::Default => "default",
+        }
+    }
+}
+
+/// `Entitlements` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Entitlements {
+    /// `organization_id`
+    pub organization_id: String,
+    /// Plan ID of the instance's plan matrix (e.g. free, pro, ai).
+    pub plan: String,
+    /// `status`
+    pub status: EntitlementStatus,
+    /// `source`
+    pub source: EntitlementSource,
+    /// Version of the plan matrix the values come from.
+    pub config_version: i64,
+    /// The values are proposals awaiting confirmation, not final.
+    pub provisional: bool,
+    /// Built-in classification; always true and identical on every plan.
+    pub classification: bool,
+    /// `mailboxes`
+    pub mailboxes: EntitlementLimit,
+    /// `custom_smart_boxes`
+    pub custom_smart_boxes: EntitlementLimit,
+    /// Bring-your-own-key AI.
+    pub byok_ai: bool,
+    /// The plan includes managed AI credits (amounts come from the credit ledger).
+    pub managed_ai_credits: bool,
+    /// Named REST / MCP / webhook limit tier of the plan.
+    pub api_tier: String,
+    /// Length of the plan's AI trial in days, when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai_trial_days: Option<i64>,
+}
+
 /// `Me` object.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Me {
@@ -2580,6 +2667,13 @@ pub const OPERATIONS: &[OperationSpec] = &[
         public: false,
     },
     OperationSpec {
+        id: "getEntitlements",
+        method: "GET",
+        path: "/v1/entitlements",
+        scope: "profile:read",
+        public: false,
+    },
+    OperationSpec {
         id: "connectAccount",
         method: "POST",
         path: "/v1/accounts",
@@ -2907,6 +3001,32 @@ pub fn get_me_request(request_id: Option<&str>, organization_id: Option<&str>) -
 
 /// Decodes the response of [`get_me_request`].
 pub fn get_me_decode(response: &Response<'_>) -> Result<Me, ClientError> {
+    decode(response)
+}
+
+/// The request organization's plan and what it includes. `GET /v1/entitlements` · scope `profile:read`.
+pub fn get_entitlements_request(
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "GET",
+        path: "/v1/entitlements".to_string(),
+        headers: hdrs,
+        body: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`get_entitlements_request`].
+pub fn get_entitlements_decode(response: &Response<'_>) -> Result<Entitlements, ClientError> {
     decode(response)
 }
 

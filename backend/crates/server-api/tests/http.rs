@@ -239,6 +239,8 @@ fn request_for(
         "getHealth" => wire::get_health_request(None),
         "getCapabilities" => wire::get_capabilities_request(None),
         "getMe" => wire::get_me_request(None, org),
+        // P15.01: the request organization's plan.
+        "getEntitlements" => wire::get_entitlements_request(None, org),
         "listModels" => wire::list_models_request(None, org),
         // P13.06: the caller's own AI consent in the organization.
         "getAiConsent" => wire::get_ai_consent_request(None, org),
@@ -694,14 +696,14 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
         for (user, org) in denied {
             if matches!(
                 spec.id,
-                "getMe" | "listModels" | "getAiConsent" | "setAiConsent"
+                "getMe" | "getEntitlements" | "listModels" | "getAiConsent" | "setAiConsent"
             ) && *user == U_PERSONAL
             {
                 continue; // the personal owner's own profile (and the model registry, own consent) is theirs
             }
             if matches!(
                 spec.id,
-                "getMe" | "listModels" | "getAiConsent" | "setAiConsent"
+                "getMe" | "getEntitlements" | "listModels" | "getAiConsent" | "setAiConsent"
             ) && *user == U_OWNER_B
                 && *org == Some(ORG_B)
             {
@@ -746,7 +748,12 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
         // (A member may connect a mailbox of their own into the organization: covered by `accounts_over_http`.)
         if !matches!(
             spec.id,
-            "getMe" | "connectAccount" | "listModels" | "getAiConsent" | "setAiConsent"
+            "getMe"
+                | "getEntitlements"
+                | "connectAccount"
+                | "listModels"
+                | "getAiConsent"
+                | "setAiConsent"
         ) {
             let r = send(
                 &app,

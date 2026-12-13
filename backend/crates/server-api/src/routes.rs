@@ -41,6 +41,11 @@ pub const ROUTES: &[Declared] = &[
         id: "getMe",
         access: Access::Member(Permission::OrganizationRead),
     },
+    // P15.01: the request organization's plan, like getMe readable by every active member.
+    Declared {
+        id: "getEntitlements",
+        access: Access::Member(Permission::OrganizationRead),
+    },
     Declared {
         id: "connectAccount",
         access: Access::Member(Permission::MailboxModify),

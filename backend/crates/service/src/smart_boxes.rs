@@ -56,7 +56,7 @@ pub const RESCORE_JOB: &str = "box.rescore";
 pub const SCAN_WINDOW: i64 = 2_000;
 /// Matches a preview answers, best first.
 pub const PREVIEW_MATCHES: usize = 50;
-/// Live boxes one member may keep (engineering bound; plan limits are an open item, M11).
+/// Live boxes one member may keep (engineering bound on top of the plan's custom smart box count, P15.01).
 pub const MAX_BOXES_PER_MEMBER: i64 = 200;
 
 /// The decision model a deployment serves now; scores of any other model are stale.
@@ -286,6 +286,20 @@ impl Service {
         .await?;
         if live >= MAX_BOXES_PER_MEMBER {
             return Err(ServiceError::InvalidBox("too_many_boxes"));
+        }
+        // P15.01: the plan's custom smart box count per member (config-driven matrix; §2.1 proposal until M11).
+        let plan = crate::entitlements::organization_entitlements(
+            &mut auth.tx,
+            &self.entitlements,
+            organization,
+        )
+        .await?;
+        if !plan
+            .values
+            .custom_smart_boxes
+            .allows_another(u64::try_from(live).unwrap_or(0))
+        {
+            return Err(ServiceError::InvalidBox("plan_limit_reached"));
         }
         sqlx::query(
             "INSERT INTO smart_boxes (id, organization_id, owner_scope, membership_id, name, definition, version,

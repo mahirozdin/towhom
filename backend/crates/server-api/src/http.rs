@@ -348,6 +348,58 @@ async fn me(
     run.await.map(Json).map_err(|e| fail(&rid, e))
 }
 
+/// `GET /v1/entitlements` (P15.01): computed by the backend; nothing in the request can grant a plan.
+async fn get_entitlements(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+) -> Reply<Json<wire::Entitlements>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let (organization, e) = state.service.entitlements(&c).await?;
+        let limit = |l: service::entitlements::Limit| match l {
+            service::entitlements::Limit::Max(max) => wire::EntitlementLimit {
+                unlimited: false,
+                max: Some(i64::from(max)),
+                soft_cap: None,
+            },
+            service::entitlements::Limit::Unlimited { soft_cap } => wire::EntitlementLimit {
+                unlimited: true,
+                max: None,
+                soft_cap: soft_cap.map(i64::from),
+            },
+        };
+        let status = match e.status {
+            service::entitlements::RecordStatus::Grace => wire::EntitlementStatus::Grace,
+            service::entitlements::RecordStatus::Active
+            | service::entitlements::RecordStatus::Revoked => wire::EntitlementStatus::Active,
+        };
+        Ok::<_, ServiceError>(wire::Entitlements {
+            organization_id: organization.to_string(),
+            plan: e.plan,
+            status,
+            source: match e.source {
+                service::entitlements::EntitlementSource::Subscription => {
+                    wire::EntitlementSource::Subscription
+                }
+                service::entitlements::EntitlementSource::Default => {
+                    wire::EntitlementSource::Default
+                }
+            },
+            config_version: i64::from(e.config_version),
+            provisional: e.provisional,
+            classification: e.classification,
+            mailboxes: limit(e.values.mailboxes),
+            custom_smart_boxes: limit(e.values.custom_smart_boxes),
+            byok_ai: e.values.byok_ai,
+            managed_ai_credits: e.values.managed_ai_credits,
+            api_tier: e.values.api_tier,
+            ai_trial_days: e.values.ai_trial_days.map(i64::from),
+        })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
 /// The caller's classification of a message as sync delivers it (P10.10).
 fn classification(
     c: service::sync::Classification,
@@ -1998,6 +2050,7 @@ pub fn router(service: Service, instance: InstanceConfig) -> Router {
         .route("/health", get(health))
         .route("/v1/capabilities", get(capabilities))
         .route("/v1/me", get(me))
+        .route("/v1/entitlements", get(get_entitlements))
         .route("/v1/models", get(list_models))
         .route("/v1/accounts", post(connect_account))
         .route("/v1/accounts/{account_id}", delete(disconnect_account))

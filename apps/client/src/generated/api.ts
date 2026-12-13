@@ -101,6 +101,43 @@ export interface OrganizationMembership {
   role: OrganizationRole;
 }
 
+/** A count limit of the plan. `max` is a hard limit; without it the plan has no limit and `soft_cap`, when present, is a fair-use soft cap that never blocks. */
+export interface EntitlementLimit {
+  unlimited: boolean;
+  max?: number;
+  soft_cap?: number;
+}
+
+/** active, or grace while a subscription is in its grace period. */
+export type EntitlementStatus = 'active' | 'grace';
+
+/** subscription (the organization's live entitlement record) or default (the matrix's default plan). */
+export type EntitlementSource = 'subscription' | 'default';
+
+export interface Entitlements {
+  organization_id: string;
+  /** Plan ID of the instance's plan matrix (e.g. free, pro, ai). */
+  plan: string;
+  status: EntitlementStatus;
+  source: EntitlementSource;
+  /** Version of the plan matrix the values come from. */
+  config_version: number;
+  /** The values are proposals awaiting confirmation, not final. */
+  provisional: boolean;
+  /** Built-in classification; always true and identical on every plan. */
+  classification: boolean;
+  mailboxes: EntitlementLimit;
+  custom_smart_boxes: EntitlementLimit;
+  /** Bring-your-own-key AI. */
+  byok_ai: boolean;
+  /** The plan includes managed AI credits (amounts come from the credit ledger). */
+  managed_ai_credits: boolean;
+  /** Named REST / MCP / webhook limit tier of the plan. */
+  api_tier: string;
+  /** Length of the plan's AI trial in days, when it has one. */
+  ai_trial_days?: number;
+}
+
 export interface Me {
   user_id: string;
   /** UI locale of the user. */
@@ -1086,6 +1123,16 @@ export interface GetMeOptions {
   signal?: AbortSignal;
 }
 
+/** Options of getEntitlements. */
+export interface GetEntitlementsOptions {
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
 /** Options of connectAccount. */
 export interface ConnectAccountOptions {
   /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
@@ -1651,6 +1698,8 @@ export interface ApiClient {
   getCapabilities(options?: GetCapabilitiesOptions): Promise<Capabilities>;
   /** The signed-in user and their organizations. `GET /v1/me` · scope `profile:read`. */
   getMe(options?: GetMeOptions): Promise<Me>;
+  /** The request organization's plan and what it includes. `GET /v1/entitlements` · scope `profile:read`. */
+  getEntitlements(options?: GetEntitlementsOptions): Promise<Entitlements>;
   /** Connect a mailbox account (credential to the vault, or OAuth start). `POST /v1/accounts` · scope `accounts:write`. */
   connectAccount(options: ConnectAccountOptions): Promise<ConnectedAccount>;
   /** Disconnect a mailbox account and revoke everything tied to it (step-up). `DELETE /v1/accounts/{account_id}` · scope `accounts:manage`. */
@@ -1744,6 +1793,13 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       };
       if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
       return call<Me>(options, 'GET', `/v1/me`, headers, true, opts.signal, undefined);
+    },
+    getEntitlements(opts = {}) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<Entitlements>(options, 'GET', `/v1/entitlements`, headers, true, opts.signal, undefined);
     },
     connectAccount(opts) {
       const headers: Record<string, string> = {

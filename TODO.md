@@ -676,7 +676,7 @@ P16 ships these when self-hosted.
 - **Blueprint:** P6 Hosting + commerce · docs: [commercial model](docs/product/commercial-model.md), [ADR-0012](docs/adr/0012-billing-credits-entitlements.md)
 
 ### Alt işler
-- [ ] **P15.01 — Entitlements.** `GET /v1/entitlements` from config-driven §2.1 matrix; client claims never grant; classifier identical on every plan. Includes the custom smart box count (M11; P10.04 keeps only the 200-per-member engineering bound until then). Kritik yol.
+- [x] **P15.01 — Entitlements.** `GET /v1/entitlements` from config-driven §2.1 matrix; client claims never grant; classifier identical on every plan. Includes the custom smart box count (M11; P10.04 keeps only the 200-per-member engineering bound until then). Kritik yol.
 - [ ] **P15.02 — Credit ledger.** Append-only integer units, reserve → settle/release, `GET /v1/credits`, hard caps; concurrent-reservation tests; BYOK never debits. Kritik yol.
 - [ ] **P15.03 — Subscriptions and billing webhooks.** §2.2 state machine from verified, deduplicated events + reconciliation; fake vendor. Kritik yol.
 - [ ] ⏸M10 **P15.04 — Payment vendor.** Web/desktop checkout adapter on the chosen vendor's sandbox; reconciliation test. Kritik yol.
