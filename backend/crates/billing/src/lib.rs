@@ -5,8 +5,11 @@
 //! (P4.03). P5.13: [`quota`] — the one request-rate quota every surface (first-party UI, REST, MCP) passes
 //! through in the shared service layer (I-11). P15.01: [`entitlements`] — the config-driven plan matrix and the
 //! server-side resolution of an organization's plan. P15.02: [`ledger`] — the append-only credit ledger (reserve →
-//! settle or release, hard cap, idempotent per key, serialized per organization).
+//! settle or release, hard cap, idempotent per key, serialized per organization). P15.03: [`subscription`] — the
+//! subscription state machine from verified, deduplicated billing events plus reconciliation, with the fake-vendor
+//! sandbox.
 
 pub mod entitlements;
 pub mod ledger;
 pub mod quota;
+pub mod subscription;

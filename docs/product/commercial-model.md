@@ -1,6 +1,6 @@
 # Commercial model
 
-> Last updated: 2026-12-12 — P15.01, P15.02
+> Last updated: 2026-12-12 — P15.01, P15.02, P15.03
 > Source: blueprint §2.1–§2.2 · Owner of: ToWhom plans, entitlements and the billing contract
 
 Architecture decision: [ADR-0012 — billing, credits and plan entitlements](../adr/0012-billing-credits-entitlements.md). Credit metering inside the AI path: [AI gateway](../architecture/ai-gateway.md).
@@ -68,6 +68,7 @@ Entitlement values are config-driven; Team plan price and packaging are [TBD] an
 ### Billing events and subscription state
 
 - Billing webhooks: signature verification, unique event ID, redelivery tolerance, order reconciliation. Subscription state machine `trialing / active / past_due / canceled / expired`. Store purchases: restore and server-side receipt validation.
+- Implemented in `billing::subscription` (P15.03): the vendor verifies a delivery (signature, timestamp tolerance, payload) before anything is read; each event ID applies once; per subscription the newest event time is a high-water mark, so a late older event is stale and never moves the state back; an event that is not a valid transition is not guessed at — the subscription is flagged and reconciled against the vendor snapshot (`reconcile_all` also recovers lost webhooks; a snapshot older than applied events is refused); an event or snapshot naming another organization is refused. `canceled` ends with the paid period, `expired` has ended; what each state grants is the entitlements' job (P15.01). The fake vendor is the billing sandbox; the table is in memory until the vendor adapter (P15.04) adds the PostgreSQL store.
 
 ### Self-hosted builds
 
