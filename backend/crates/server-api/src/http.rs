@@ -52,6 +52,8 @@
 //! * **Reminders** (P12.04) — `GET`/`POST /v1/reminders` and `POST /v1/reminders/{id}/cancel` keep the caller's
 //!   snoozes and follow-ups, `GET`/`PUT /v1/me/working-hours` their working hours, `GET /v1/sends/scheduled` lists
 //!   scheduled sends (`service::reminders`); provider state is never touched (I-07).
+//! * **Sessions** (P12.07) — `GET /v1/sessions` lists the caller's own live sessions (the requesting one marked
+//!   `current`), `DELETE /v1/sessions/{id}` revokes one (`current` = this device signs out) (`service::sessions`).
 //! * **Nothing is logged** here: no path, header, query or body (I-06, I-15).
 
 use std::sync::Arc;
@@ -1986,6 +1988,76 @@ async fn preview_smart_box(
     run.await.map(Json).map_err(|e| fail(&rid, e))
 }
 
+/// The caller of a session endpoint with the session its token belongs to (P12.07).
+async fn session_caller(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<service::sessions::SessionCaller, ServiceError> {
+    let token = bearer(headers).ok_or(ServiceError::Unauthorized)?;
+    let organization = headers
+        .get(wire::headers::ORGANIZATION_ID)
+        .map(|v| {
+            v.to_str()
+                .unwrap_or("")
+                .parse::<OrganizationId>()
+                .map_err(|_| ServiceError::NotFound)
+        })
+        .transpose()?;
+    state
+        .service
+        .authenticate_with_session(&token, organization)
+        .await
+}
+
+/// `GET /v1/sessions` (P12.07).
+async fn list_sessions(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+) -> Reply<Json<wire::SessionList>> {
+    let run = async {
+        let who = session_caller(&state, &headers).await?;
+        let rfc = |s: i64| service::streams::rfc3339_ms(s * 1000);
+        let sessions = state
+            .service
+            .list_sessions(&who)
+            .await?
+            .into_iter()
+            .map(|s| wire::DeviceSession {
+                session_id: s.session.to_string(),
+                device_id: s.device_id,
+                platform: s.platform,
+                authenticated_at: rfc(s.authenticated_at_s),
+                last_used_at: s.last_used_at_s.map(rfc),
+                expires_at: rfc(s.expires_at_s),
+                current: s.current,
+            })
+            .collect();
+        Ok::<_, ServiceError>(wire::SessionList { sessions })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+/// `DELETE /v1/sessions/{session_id}` (P12.07).
+async fn revoke_session(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Reply<Json<wire::SessionRevoked>> {
+    let run = async {
+        let who = session_caller(&state, &headers).await?;
+        let key = idempotency_key(&headers)?;
+        let target = service::sessions::SessionTarget::parse(&id)?;
+        let r = state.service.revoke_session(&who, &key, target).await?;
+        Ok::<_, ServiceError>(wire::SessionRevoked {
+            session_id: r.session.to_string(),
+            current: r.current,
+        })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
 #[derive(Deserialize)]
 struct LiveQuery {
     organization_id: Option<String>,
@@ -2304,6 +2376,8 @@ pub fn router(service: Service, instance: InstanceConfig) -> Router {
             get(get_working_hours).put(set_working_hours),
         )
         .route("/v1/sends/scheduled", get(list_scheduled_sends))
+        .route("/v1/sessions", get(list_sessions))
+        .route("/v1/sessions/{session_id}", delete(revoke_session))
         .route("/v1/actions", post(create_action))
         .route("/v1/search", post(search_mail))
         .route("/v1/context", post(get_message_context))

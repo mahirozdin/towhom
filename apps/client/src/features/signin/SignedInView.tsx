@@ -3,7 +3,10 @@
 // in to and can sign out. P12.06: below that runs onboarding steps 3–6 (connect a mailbox, first inbox, Important /
 // All Inbox, optional AI) when the app hands in the onboarding wiring; after it ends another mailbox can be connected.
 // The mail screen itself opens with a mailbox session (AppShell).
+// P12.07: with `security` the view lists the signed-in devices, offers the app lock (or the public computer note)
+// and sits behind the app lock gate.
 import { useState } from 'react';
+import { AppLockGate, DeviceSecurity, type DeviceSecurityProps } from '../security/DeviceSecurity';
 import { useT } from '../../i18n/I18nProvider';
 import type { ServerIdentity } from '../../session/handshake';
 import { Onboarding, type OnboardingProps } from '../onboarding/Onboarding';
@@ -15,13 +18,17 @@ export interface SignedInViewProps {
   onboarding?: Omit<OnboardingProps, 'onFinish'> | undefined;
   /** A mailbox finished onboarding. */
   onMailboxReady?(accountId: string): void;
+  /** Device security (P12.07): sessions, app lock, public computer mode; `onSignedOut` there = revoked here. */
+  security?: DeviceSecurityProps | undefined;
 }
 
-export function SignedInView({ server, onSignOut, onboarding, onMailboxReady }: SignedInViewProps) {
+export function SignedInView({ server, onSignOut, onboarding, onMailboxReady, security }: SignedInViewProps) {
   const t = useT();
   const [round, setRound] = useState(0);
   const [done, setDone] = useState(false);
+  const [lockRevision, setLockRevision] = useState(0);
   return (
+    <AppLockGate store={security?.appLock} onLockout={onSignOut} revision={lockRevision}>
     <section className="signed-in" aria-labelledby="signed-in-title" data-session="signed-in">
       <h1 id="signed-in-title" data-instance-official={server.official}>
         {server.official ? t('session.signedIn.official') : t('session.signedIn.custom', { name: server.name })}
@@ -40,6 +47,13 @@ export function SignedInView({ server, onSignOut, onboarding, onMailboxReady }: 
       ) : (
         <Onboarding key={round} {...onboarding} onFinish={(m) => { setDone(true); onMailboxReady?.(m.accountId); }} />
       )}
+      {security && (
+        <DeviceSecurity
+          {...security}
+          onLockChanged={() => { setLockRevision((r) => r + 1); security.onLockChanged?.(); }}
+        />
+      )}
     </section>
+    </AppLockGate>
   );
 }

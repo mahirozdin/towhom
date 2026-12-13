@@ -165,6 +165,9 @@ struct Grants {
     reminder: String,
 }
 
+/// P12.07: a second live session of the owner of A (no token), the target of revokeSession.
+const OWNER_A_SECOND_SESSION: &str = "01900000-0000-7000-8000-0000000c2a01";
+
 /// P10.04: a minimal custom box definition (contracts/box-schema).
 fn box_definition(name: &str) -> String {
     format!(
@@ -510,6 +513,10 @@ fn request_for(
             },
         ),
         "listScheduledSends" => wire::list_scheduled_sends_request(None, org),
+        // P12.07: the caller's own sessions; the revoke targets a second session of the owner of A (never the
+        // requesting one, so the owner's token keeps working for the operations after it).
+        "listSessions" => wire::list_sessions_request(None, org),
+        "revokeSession" => wire::revoke_session_request(OWNER_A_SECOND_SESSION, key, None, org),
         _ => return None,
     })
 }
@@ -533,6 +540,12 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
         .with_search(mail.search(Default::default()));
     let app = router(service, InstanceConfig::default());
     let owner = token(U_OWNER_A);
+    // P12.07: a second session of the owner of A for revokeSession.
+    f.exec(&format!(
+        "INSERT INTO auth_sessions (id, user_id, device_id, platform, authenticated_at, expires_at)
+         VALUES ('{OWNER_A_SECOND_SESSION}', '{U_OWNER_A}', 'second-device', 'linux', now(), now() + interval '1 day')"
+    ))
+    .await;
 
     // The owner's stream grants for the stream endpoints.
     let mut grants = Grants {
@@ -766,6 +779,7 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                     | "getCredits"
                     | "getWorkingHours"
                     | "setWorkingHours"
+                    | "listSessions"
             ) && *user == U_PERSONAL
             {
                 continue; // the personal owner's own profile (and the model registry, own consent) is theirs
@@ -780,6 +794,7 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                     | "getCredits"
                     | "getWorkingHours"
                     | "setWorkingHours"
+                    | "listSessions"
             ) && *user == U_OWNER_B
                 && *org == Some(ORG_B)
             {
@@ -835,6 +850,7 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                 | "getCredits"
                 | "getWorkingHours"
                 | "setWorkingHours"
+                | "listSessions"
         ) {
             let r = send(
                 &app,

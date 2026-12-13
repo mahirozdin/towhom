@@ -384,6 +384,33 @@ export interface TokenResponse {
   refresh_expires_in: number;
 }
 
+/** One live session of the caller, as listed to its user (P12.07). */
+export interface DeviceSession {
+  session_id: string;
+  /** The installation ID the device reported at sign-in. */
+  device_id: string;
+  /** web, windows, macos, linux, ios or android, as reported at sign-in. */
+  platform: string;
+  /** Last identity-provider authentication (RFC 3339 UTC). */
+  authenticated_at: string;
+  /** Last token refresh of the session; absent before the first. */
+  last_used_at?: string;
+  /** Absolute expiry of the session. */
+  expires_at: string;
+  /** The session of the token that made this request. */
+  current: boolean;
+}
+
+export interface SessionList {
+  sessions: DeviceSession[];
+}
+
+export interface SessionRevoked {
+  session_id: string;
+  /** The revoked session was the requesting one (this device is now signed out). */
+  current: boolean;
+}
+
 /** §8.5 send state. cancelled is reachable only before submitting; unknown_outcome (the provider may have delivered it) is never resubmitted, and becomes sent_reconciled only if its copy shows up in Sent; provider_draft is a scheduled send paused because its draft changed elsewhere (result_code draft_changed). */
 export type SendState = 'local_draft' | 'provider_draft' | 'scheduled' | 'pending_undo' | 'submitting' | 'accepted' | 'sent_reconciled' | 'retry_wait' | 'permanent' | 'unknown_outcome' | 'cancelled';
 
@@ -1699,6 +1726,30 @@ export interface RequestTokenOptions {
   signal?: AbortSignal;
 }
 
+/** Options of listSessions. */
+export interface ListSessionsOptions {
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of revokeSession. */
+export interface RevokeSessionOptions {
+  /** Session ID (UUID) from listSessions, or `current` for the session making the request. */
+  sessionId: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
 /** Options of listModels. */
 export interface ListModelsOptions {
   /** Request correlation ID; the server generates one when absent and echoes it on every response. */
@@ -1928,6 +1979,10 @@ export interface ApiClient {
   authorizeAccountOAuth(options: AuthorizeAccountOAuthOptions): Promise<AccountOAuthAuthorization>;
   /** Token endpoint (code redemption, refresh rotation). `POST /v1/auth/token` · scope `public`. */
   requestToken(options: RequestTokenOptions): Promise<TokenResponse>;
+  /** The caller's signed-in sessions (devices). `GET /v1/sessions` · scope `profile:read`. */
+  listSessions(options?: ListSessionsOptions): Promise<SessionList>;
+  /** Revoke one of the caller's sessions (sign a device out). `DELETE /v1/sessions/{session_id}` · scope `profile:write`. */
+  revokeSession(options: RevokeSessionOptions): Promise<SessionRevoked>;
   /** Models the AI gateway offers. `GET /v1/models` · scope `ai:read`. */
   listModels(options?: ListModelsOptions): Promise<ModelList>;
   /** The organization's managed AI credits. `GET /v1/credits` · scope `ai:read`. */
@@ -2209,6 +2264,21 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       };
       headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
       return call<TokenResponse>(options, 'POST', `/v1/auth/token`, headers, false, opts.signal, opts.body);
+    },
+    listSessions(opts = {}) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<SessionList>(options, 'GET', `/v1/sessions`, headers, true, opts.signal, undefined);
+    },
+    revokeSession(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<SessionRevoked>(options, 'DELETE', `/v1/sessions/${encodeURIComponent(opts.sessionId)}`, headers, true, opts.signal, undefined);
     },
     listModels(opts = {}) {
       const headers: Record<string, string> = {

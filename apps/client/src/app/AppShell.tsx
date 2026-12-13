@@ -4,11 +4,12 @@
 // backend token endpoint, P6.11) without a mail session yet shows who is signed in and a sign-out; the mail
 // session itself needs a connected mailbox account (P8). P12.06: the signed-in view runs onboarding (steps 3–6) when
 // `onboarding` is given; a tab that only received a mailbox sign-in redirect (web: the provider page opened in a new
-// tab) says it can be closed.
+// tab) says it can be closed. P12.07: the signed-in view gets the device security wiring (`security`).
 import { MailScreen } from '../features/mail/MailScreen';
 import { SignInScreen } from '../features/signin/SignInScreen';
 import { SignedInView } from '../features/signin/SignedInView';
 import type { OnboardingProps } from '../features/onboarding/Onboarding';
+import type { DeviceSecurityProps } from '../features/security/DeviceSecurity';
 import { useT } from '../i18n/I18nProvider';
 import type { MessageKey } from '../i18n';
 import type { ServerIdentity } from '../session/handshake';
@@ -28,8 +29,10 @@ export interface AppShellProps {
   signInError?: MessageKey | null;
   initialAddress: string;
   connect(input: string): Promise<ServerIdentity>;
-  signIn(server: ServerIdentity): void;
+  signIn(server: ServerIdentity, opts?: { publicComputer: boolean }): void;
   signOut?(): void;
+  /** Device security for the signed-in view (P12.07). */
+  security?: DeviceSecurityProps | undefined;
   /** Onboarding wiring for the signed-in view (P12.06). */
   onboarding?: Omit<OnboardingProps, 'onFinish'> | undefined;
   /** This tab only received a mailbox sign-in redirect and has no session of its own. */
@@ -46,9 +49,9 @@ function MailboxReturned() {
   );
 }
 
-export function AppShell({ session, signedIn, signInError, initialAddress, connect, signIn, signOut, onboarding, mailboxReturned }: AppShellProps) {
+export function AppShell({ session, signedIn, signInError, initialAddress, connect, signIn, signOut, onboarding, mailboxReturned, security }: AppShellProps) {
   if (session) return <MailScreen store={session.store} accountId={session.accountId} bodySource={session.bodySource} />;
-  if (signedIn) return <SignedInView server={signedIn} onSignOut={() => signOut?.()} onboarding={onboarding} />;
+  if (signedIn) return <SignedInView server={signedIn} onSignOut={() => signOut?.()} onboarding={onboarding} security={security} />;
   if (mailboxReturned) return <MailboxReturned />;
   return (
     <SignInScreen

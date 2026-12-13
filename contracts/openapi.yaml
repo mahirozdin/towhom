@@ -1573,6 +1573,75 @@ paths:
           $ref: '#/components/responses/ProviderUnavailable'
         default:
           $ref: '#/components/responses/Error'
+  /v1/sessions:
+    get:
+      operationId: listSessions
+      summary: The caller's signed-in sessions (devices).
+      description: >-
+        P12.07 (device security, threat model "device theft / shared browser"). Every live session of the caller
+        (not revoked, not expired), newest first, with its device ID and platform as the device reported them at
+        sign-in, the last identity-provider authentication and the last use. `current` marks the session of the
+        token making the request. Only the caller's own sessions are ever listed; no token, address or location is
+        returned.
+      tags: [auth]
+      x-scope: profile:read
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+      responses:
+        '200':
+          description: The caller's live sessions.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/sessions/{session_id}:
+    delete:
+      operationId: revokeSession
+      summary: Revoke one of the caller's sessions (sign a device out).
+      description: >-
+        P12.07. Revokes the session and every token of it at once: its next request is 401 and its refresh token is
+        dead. `current` (or the current session's own ID) signs the requesting device out. Revoking protects the
+        account, so it needs no step-up. Another user's session, an unknown or an already revoked one is not_found
+        (a repeat is not_found).
+      tags: [auth]
+      x-scope: profile:write
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/SessionIdPath'
+      responses:
+        '200':
+          description: The session is revoked.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionRevoked'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
   /v1/models:
     get:
       operationId: listModels
@@ -2119,6 +2188,14 @@ components:
       in: path
       required: true
       description: Smart box ID (UUID). Another member's or tenant's box is not_found.
+      schema:
+        type: string
+        maxLength: 64
+    SessionIdPath:
+      name: session_id
+      in: path
+      required: true
+      description: Session ID (UUID) from listSessions, or `current` for the session making the request.
       schema:
         type: string
         maxLength: 64
@@ -3267,6 +3344,51 @@ components:
           type: integer
           minimum: 0
           description: Seconds until the refresh token expires (never beyond the session's absolute expiry).
+    DeviceSession:
+      type: object
+      description: One live session of the caller, as listed to its user (P12.07).
+      required: [session_id, device_id, platform, authenticated_at, expires_at, current]
+      properties:
+        session_id:
+          type: string
+        device_id:
+          type: string
+          description: The installation ID the device reported at sign-in.
+        platform:
+          type: string
+          description: web, windows, macos, linux, ios or android, as reported at sign-in.
+        authenticated_at:
+          type: string
+          format: date-time
+          description: Last identity-provider authentication (RFC 3339 UTC).
+        last_used_at:
+          type: string
+          format: date-time
+          description: Last token refresh of the session; absent before the first.
+        expires_at:
+          type: string
+          format: date-time
+          description: Absolute expiry of the session.
+        current:
+          type: boolean
+          description: The session of the token that made this request.
+    SessionList:
+      type: object
+      required: [sessions]
+      properties:
+        sessions:
+          type: array
+          items:
+            $ref: '#/components/schemas/DeviceSession'
+    SessionRevoked:
+      type: object
+      required: [session_id, current]
+      properties:
+        session_id:
+          type: string
+        current:
+          type: boolean
+          description: The revoked session was the requesting one (this device is now signed out).
     SendState:
       type: string
       description: >-

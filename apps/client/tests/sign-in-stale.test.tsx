@@ -135,7 +135,7 @@ describe('sign-in screen ignores a stale server handshake (P6.12)', () => {
     expect(s.el.textContent).not.toContain('Server A');
     await act(async () => s.continueButton()?.click());
     expect(s.signIn).toHaveBeenCalledTimes(1);
-    expect(s.signIn).toHaveBeenCalledWith(b);
+    expect(s.signIn).toHaveBeenCalledWith(b, { publicComputer: false });
     await act(async () => root?.unmount());
     root = undefined;
     host?.remove();

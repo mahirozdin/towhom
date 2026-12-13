@@ -149,6 +149,15 @@ pub const ROUTES: &[Declared] = &[
         id: "listScheduledSends",
         access: Access::Member(Permission::MailboxRead),
     },
+    // P12.07: the caller's own sessions (devices); every role holds OwnDevicesManage, the rows are the user's own.
+    Declared {
+        id: "listSessions",
+        access: Access::Member(Permission::OwnDevicesManage),
+    },
+    Declared {
+        id: "revokeSession",
+        access: Access::Member(Permission::OwnDevicesManage),
+    },
     Declared {
         id: "getWorkingHours",
         access: Access::Member(Permission::OrganizationRead),

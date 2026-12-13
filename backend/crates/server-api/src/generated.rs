@@ -1052,6 +1052,42 @@ pub struct TokenResponse {
     pub refresh_expires_in: i64,
 }
 
+/// One live session of the caller, as listed to its user (P12.07).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DeviceSession {
+    /// `session_id`
+    pub session_id: String,
+    /// The installation ID the device reported at sign-in.
+    pub device_id: String,
+    /// web, windows, macos, linux, ios or android, as reported at sign-in.
+    pub platform: String,
+    /// Last identity-provider authentication (RFC 3339 UTC).
+    pub authenticated_at: String,
+    /// Last token refresh of the session; absent before the first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_used_at: Option<String>,
+    /// Absolute expiry of the session.
+    pub expires_at: String,
+    /// The session of the token that made this request.
+    pub current: bool,
+}
+
+/// `SessionList` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionList {
+    /// `sessions`
+    pub sessions: Vec<DeviceSession>,
+}
+
+/// `SessionRevoked` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionRevoked {
+    /// `session_id`
+    pub session_id: String,
+    /// The revoked session was the requesting one (this device is now signed out).
+    pub current: bool,
+}
+
 /// §8.5 send state. cancelled is reachable only before submitting; unknown_outcome (the provider may have delivered it) is never resubmitted, and becomes sent_reconciled only if its copy shows up in Sent; provider_draft is a scheduled send paused because its draft changed elsewhere (result_code draft_changed).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum SendState {
@@ -3109,6 +3145,20 @@ pub const OPERATIONS: &[OperationSpec] = &[
         public: true,
     },
     OperationSpec {
+        id: "listSessions",
+        method: "GET",
+        path: "/v1/sessions",
+        scope: "profile:read",
+        public: false,
+    },
+    OperationSpec {
+        id: "revokeSession",
+        method: "DELETE",
+        path: "/v1/sessions/{session_id}",
+        scope: "profile:write",
+        public: false,
+    },
+    OperationSpec {
         id: "listModels",
         method: "GET",
         path: "/v1/models",
@@ -4322,6 +4372,58 @@ pub fn request_token_request(
 
 /// Decodes the response of [`request_token_request`].
 pub fn request_token_decode(response: &Response<'_>) -> Result<TokenResponse, ClientError> {
+    decode(response)
+}
+
+/// The caller's signed-in sessions (devices). `GET /v1/sessions` · scope `profile:read`.
+pub fn list_sessions_request(request_id: Option<&str>, organization_id: Option<&str>) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "GET",
+        path: "/v1/sessions".to_string(),
+        headers: hdrs,
+        body: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`list_sessions_request`].
+pub fn list_sessions_decode(response: &Response<'_>) -> Result<SessionList, ClientError> {
+    decode(response)
+}
+
+/// Revoke one of the caller's sessions (sign a device out). `DELETE /v1/sessions/{session_id}` · scope `profile:write`.
+pub fn revoke_session_request(
+    session_id: &str,
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "DELETE",
+        path: format!("/v1/sessions/{}", encode_component(session_id)),
+        headers: hdrs,
+        body: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`revoke_session_request`].
+pub fn revoke_session_decode(response: &Response<'_>) -> Result<SessionRevoked, ClientError> {
     decode(response)
 }
 

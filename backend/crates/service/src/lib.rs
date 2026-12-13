@@ -27,7 +27,8 @@
 //! smart boxes: draft, preview with coverage and clarification, confirm, versioned score cache, P10.04),
 //! [`signin`] (product sign-in: authorize, identity-provider callback and token endpoint over `auth`, P6.11), [`push`]
 //! (push subscriptions, preview consent and opaque wake-up delivery, P10.08), [`models`] (the AI gateway's model
-//! registry, P13.02), [`entitlements`] (the organization's plan from the config-driven matrix, P15.01).
+//! registry, P13.02), [`entitlements`] (the organization's plan from the config-driven matrix, P15.01), [`sessions`]
+//! (the caller's own sessions listed and revoked over `auth::session`, P12.07).
 //! Responses carry IDs, codes, flags, times and counts — never a body, subject or address (I-06, I-15) — except the
 //! transient content a granted reader asks for (stream bodies, search hits' sender and subject). Errors are
 //! [`ServiceError`]: codes of the contract's `ErrorCode`, never an internal message.
@@ -52,6 +53,7 @@ pub mod reminders;
 pub mod remote;
 pub mod remote_http;
 pub mod search;
+pub mod sessions;
 pub mod signin;
 pub mod smart_boxes;
 pub mod streams;

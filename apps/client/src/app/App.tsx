@@ -13,10 +13,17 @@
 // P12.06: the signed-in view runs onboarding over the session's backend client; a redirect naming an account_id is a
 // mailbox sign-in (never a product sign-in): with a session it is handed to the onboarding flow, without one (the web
 // tab the provider page opened in) the tab says it can be closed.
+// P12.07: sign-out revokes this session at the backend (`DELETE /v1/sessions/current`, best effort) before the tokens
+// are dropped; the signed-in view lists the devices and offers the app lock; a "public computer" sign-in (chosen on
+// the sign-in screen, carried in the pending-login storage) uses a one-off device ID and offers no app lock.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { I18nProvider } from '../i18n/I18nProvider';
 import { type MessageKey, resolveLocale, translate } from '../i18n';
 import type { OnboardingProps } from '../features/onboarding/Onboarding';
+import type { DeviceSecurityProps } from '../features/security/DeviceSecurity';
+import {
+  AppLockStore, createSessionsSource, publicComputerChosen, publicDeviceIdentity, rememberPublicComputer,
+} from '../features/security/deviceSecurity';
 import { type MailboxCallback, parseMailboxCallback } from '../features/onboarding/mailboxConnect';
 import { defaultOfflineScope } from '../store/offlineScope';
 import { type PlatformAdapter, platform } from '../platform';
@@ -74,6 +81,7 @@ export function App({ adapter, fetch: fetchFn }: AppProps = {}) {
   const addresses = useMemo(() => new ServerAddressStore(storage('localStorage')), []);
   const pending = useMemo(() => storage('sessionStorage'), []);
   const [signedIn, setSignedIn] = useState<SignedIn | null>(null);
+  const [publicComputer, setPublicComputer] = useState(false);
   const [signInError, setSignInError] = useState<MessageKey | null>(null);
   const session = useRef<SignedIn | null>(null);
   const [mailboxCallback, setMailboxCallback] = useState<MailboxCallback | null>(null);
@@ -128,8 +136,11 @@ export function App({ adapter, fetch: fetchFn }: AppProps = {}) {
         (s) => {
           session.current?.tokens.signOut();
           session.current = s;
+          const shared = publicComputerChosen(pending);
+          rememberPublicComputer(pending, false);
           if (live) {
             setSignInError(null);
+            setPublicComputer(shared);
             setSignedIn(s);
           } else {
             s.tokens.signOut();
@@ -147,12 +158,29 @@ export function App({ adapter, fetch: fetchFn }: AppProps = {}) {
   }, [surface, pending, addresses, pageOrigin, fetchFn]);
 
   const locale = useMemo(() => resolveLocale(globalThis.navigator?.languages ?? []), []);
-  const onboarding = useMemo<Omit<OnboardingProps, 'onFinish'> | undefined>(() => {
-    if (!signedIn) return undefined;
-    const api = createBackendClient(signedIn.server.endpoint, {
+  const api = useMemo(() => (signedIn
+    ? createBackendClient(signedIn.server.endpoint, {
       token: () => signedIn.tokens.current(),
       ...(fetchFn ? { fetch: fetchFn } : {}),
-    });
+    })
+    : null), [signedIn, fetchFn]);
+  const dropSession = useCallback(() => {
+    session.current?.tokens.signOut();
+    session.current = null;
+    setSignedIn(null);
+    setPublicComputer(false);
+  }, []);
+  const security = useMemo<DeviceSecurityProps | undefined>(() => {
+    if (!signedIn || !api) return undefined;
+    return {
+      sessions: createSessionsSource(api),
+      appLock: publicComputer ? undefined : new AppLockStore(storage('localStorage'), signedIn.server.instanceId),
+      publicComputer,
+      onSignedOut: dropSession,
+    };
+  }, [signedIn, api, publicComputer, dropSession]);
+  const onboarding = useMemo<Omit<OnboardingProps, 'onFinish'> | undefined>(() => {
+    if (!signedIn || !api) return undefined;
     return {
       api,
       openExternal: (url) => surface.openExternalLink(url),
@@ -162,7 +190,7 @@ export function App({ adapter, fetch: fetchFn }: AppProps = {}) {
       notificationsAvailable: surface.capabilities.notifications,
       enableNotifications: () => surface.notify({ title: translate(locale, 'onboarding.first.notifyShown') }),
     };
-  }, [signedIn, surface, pending, fetchFn, locale]);
+  }, [signedIn, api, surface, pending, locale]);
   return (
     <main id="app-root" data-backend={backend}>
       <I18nProvider locale={locale}>
@@ -174,21 +202,26 @@ export function App({ adapter, fetch: fetchFn }: AppProps = {}) {
           signInError={signInError}
           initialAddress={addressText(addresses.load())}
           connect={connect}
-          signIn={(server) => {
+          security={security}
+          signIn={(server, opts) => {
             if (!pending) return;
             setSignInError(null);
+            const shared = opts?.publicComputer ?? false;
+            rememberPublicComputer(pending, shared);
             void beginSignIn(server, {
               pending,
               openSystemBrowser: (url) => surface.openSystemBrowser(url),
               redirectUri: surface.authRedirectUri(),
-              device: deviceIdentity(storage('localStorage'), surface.devicePlatform()),
+              device: shared
+                ? publicDeviceIdentity(surface.devicePlatform())
+                : deviceIdentity(storage('localStorage'), surface.devicePlatform()),
             });
           }}
           signOut={() => {
-            // Tokens are dropped from memory; the server-side revocation endpoint comes with session management.
-            session.current?.tokens.signOut();
-            session.current = null;
-            setSignedIn(null);
+            // The backend revokes this session first (a copied token dies with it); the tokens leave memory either way.
+            const revoke = api?.revokeSession({ sessionId: 'current', idempotencyKey: crypto.randomUUID() });
+            dropSession();
+            void revoke?.catch(() => undefined);
           }}
         />
       </I18nProvider>
