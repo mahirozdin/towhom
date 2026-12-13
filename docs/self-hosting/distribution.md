@@ -1,6 +1,6 @@
 # Distribution
 
-> Last updated: 2026-12-09 — P3.03
+> Last updated: 2026-12-13 — P12.09
 > Source: blueprint §15.4 · Owner of: how each ToWhom surface is packaged, signed, updated and released
 
 ## Distribution per surface
@@ -37,7 +37,7 @@ Every release has:
 ## Feature contract across surfaces
 
 - The same feature contract applies to all surfaces, with a published capability matrix where a surface
-  differs (for example background behavior).
+  differs (for example background behavior): [capability matrix](../product/capability-matrix.md).
 - Minimum OS and browser versions are pinned after the Feasibility phase (blueprint P0).
 
 Shell architecture is in the [client architecture](../architecture/client.md); self-hosted push differences

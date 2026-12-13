@@ -9,8 +9,9 @@ const executablePath = process.env.CHROME_PATH;
 export default defineConfig({
   testDir: 'e2e',
   // these run on four surfaces with their own configs: the reader corpus gate (playwright.corpus.config.ts, P11.05)
-  // and the optimistic actions, search, attachment explorer and sync health (playwright.surfaces.config.ts, P11.06–P11.09)
-  testIgnore: [/html-corpus/, /(actions|search|explorer|health|perf)(-electron)?\.spec\.ts$/],
+  // and the optimistic actions, search, attachment explorer, sync health and E01 journeys (playwright.surfaces.config.ts,
+  // P11.06–P11.09, P12.09)
+  testIgnore: [/html-corpus/, /(actions|search|explorer|health|journeys|perf)(-electron)?\.spec\.ts$/],
   forbidOnly: true,
   retries: 0,
   workers: 1,

@@ -1,6 +1,6 @@
 # Documentation map
 
-> Last updated: 2026-12-12 — P13.01
+> Last updated: 2026-12-13 — P12.09
 > Source: project system ([ADR-0016](adr/0016-project-system.md)) · Owner of: the "if you are asking X, look at Y" map of every project document and the source-priority order
 
 One topic lives in one file. Find your question below, open that file, and follow its links. Agents start
@@ -26,6 +26,7 @@ from the task slice (`npm run next`) and open only what the slice points to.
 | What is the positioning, who are the users, what is in and out of MVP, what is post-MVP, what is removed from the product? | [product/vision-and-scope.md](product/vision-and-scope.md) |
 | Which plans exist, what do they include, how do entitlements, credits and billing events work? | [product/commercial-model.md](product/commercial-model.md) |
 | What is the design system, the onboarding flow, the screen list (UX-01…UX-16) and their acceptance criteria? | [product/ux.md](product/ux.md) |
+| Which capabilities (push, notifications, file dialogs, key storage…) does each surface offer, and where do surfaces differ? | [product/capability-matrix.md](product/capability-matrix.md) |
 | What is a virtual box, the taxonomy, the importance policy, a natural-language custom box? | [product/smart-boxes.md](product/smart-boxes.md) |
 
 ## Architecture

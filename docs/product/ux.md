@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-13 — P12.02, P12.04, P12.06
+> Last updated: 2026-12-13 — P12.02, P12.04, P12.06, P12.09
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -66,8 +66,9 @@ state and history coverage (`GET …/backfill`, never 100 % while running); the 
 the backfill plan; notifications asked in context (only where the surface can show them); all skippable. **Step 5**:
 Important, All Inbox, categories, VIP, visible pending classification. **Step 6**: BYOK pointer, the plan's AI trial
 (entitlements), consent only on an explicit click (`/v1/ai/consent`); skip sends nothing. Locked by
-`apps/client/tests/onboarding.test.ts` and `onboarding-ui.test.tsx` (journeys against a fake API). Browser/device runs
-of the journeys belong to P12.09 / MV-03; MV-02 usability is still owner-run.
+`apps/client/tests/onboarding.test.ts` and `onboarding-ui.test.tsx` (journeys against a fake API). In the browsers and
+Electron the shipped app runs steps 1–6 (iCloud app password) in `verify:smoke` (`apps/client/e2e/journeys*.spec.ts`,
+P12.09); devices are MV-03; MV-02 usability is still owner-run.
 
 <sub>Blueprint §3.2</sub>
 

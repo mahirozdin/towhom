@@ -1,6 +1,6 @@
 # Architecture Decision Records
 
-> Last updated: 2026-12-09 — P3.08
+> Last updated: 2026-12-13 — P12.09
 > Source: blueprint §19.3, §0.2 · Owner of: the ADR index and how to add an ADR
 
 An ADR records a binding architectural decision for ToWhom, or a deviation from the frozen
@@ -34,6 +34,7 @@ needs an ADR. The same table (without summaries) appears in [`ARCHITECTURE.md`](
 | 0020 | [Settings (UX-12) delivered in slices behind their backends](0020-settings-ux12-delivered-in-slices.md) | Accepted | A Settings section ships with its REST façade; no placeholder controls; P12.05 = slice 1 | — |
 | 0021 | [Onboarding "Other" autodiscovery and real journeys after P12.06](0021-onboarding-other-preset-and-journeys-deferred.md) | Accepted | P12.06 = flow without Other autodiscovery (P12.12) and without browser/device journeys (P12.09); honest fallback, no placeholder form | — |
 | 0022 | ["Public computer" store open as a seam; app shell mounts it in P12.13](0022-public-computer-store-open-with-app-shell-store.md) | Accepted | P12.07 = public computer sign-in + `openSessionStore` (memory store) with test; the app-shell store open is P12.13 | — |
+| 0023 | [E01 journeys on the four machine surfaces; Android `verify:smoke mobile` and the shipped mail session later](0023-e01-journeys-machine-surfaces-android-mobile-smoke-later.md) | Accepted | P12.09 = sign-in/connect in the shipped app + read/compose/send on the mail harness in Chromium, Firefox, WebKit, Electron, and the capability matrix; Android journey P12.14, shipped mail session P8.33/P12.13, devices MV-03 | — |
 
 ## Blueprint numbering
 

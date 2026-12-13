@@ -1,6 +1,6 @@
 # Verification
 
-> Last updated: 2026-12-10 — P11.10
+> Last updated: 2026-12-13 — P12.09
 > Source: project system ([ADR-0016](../adr/0016-project-system.md), [ADR-0018](../adr/0018-ci-self-hosted-manual-local-merge-gate.md)) · Owner of: verification layers K1–K4, the merge gate, the run test and the status of every machine-enforced gate
 
 A rule that only a document states is a wish; a gate enforces it. Every invariant in [AGENTS.md](../../AGENTS.md)
@@ -89,7 +89,9 @@ casing/diacritics and CJK in each surface's SQLite build, local first, coverage,
 P11.08 the attachment explorer and contacts (sandboxed preview, sniff check, executables never opened, correspondent
 history; the browser-download scenario runs in the three browsers only); since P11.09 the connection / sync health and the
 offline scope (offline, server outage, Retry now, reconnect sends the waiting changes, provider outage, scope narrowing
-removes local copies only, EN + TR). Since P11.10 it ends with the client performance benches
+removes local copies only, EN + TR); since P12.09 the E01 journeys — sign-in, connecting an iCloud mailbox and sign-out in
+the shipped app, read → compose → send on the mail harness — with each surface's reported capabilities checked against
+the [capability matrix](../product/capability-matrix.md) ([ADR-0023](../adr/0023-e01-journeys-machine-surfaces-android-mobile-smoke-later.md)). Since P11.10 it ends with the client performance benches
 (`apps/client/playwright.perf.config.ts`, [client performance benches](../benchmarks/client-perf.md)): 100k-message
 list, open, search and scroll frame on the four surfaces, one worker; a median over the baseline × load factor × 2 + 5 ms (in-page CPU
 calibration) or a missing baseline fails, the p95 against the [TARGET] budget is recorded (enforced only with `PERF_ENFORCE_BUDGET=1`); this step
@@ -163,7 +165,7 @@ fail is not a check until you have seen it fail (a test runner that finds no con
 | CI jobs | `ci.yml` has the `gates`/`rust`/`client`/`smoke` jobs, manual dispatch only, self-hosted label on each | `ci:guard` | `test_ci_guard.py` (`test_project_ci_jobs`) | wired |
 | `verify:batch` orchestration | every K2 step present; any red step (e.g. a planted lint error) fails the batch; lanes run in parallel; named lanes only (`batch rust`); budget overrun reported | `verify:batch` | `test_verify.py` (stub toolchains) + `apps/client/tests/lint-gate.test.ts` (real ESLint config rejects planted `any`, unused var, rules-of-hooks) · manual: planted `any` in `apps/client/src` → `pnpm -r run lint` exit 1 (P4.04) | wired |
 | `verify:smoke` fake-gate guard | run test cannot stay `SKIP` once an app exists | `verify:smoke` | `test_smoke.py` (no app → SKIP, app without `infra/smoke/run.sh` → exit 1) | wired |
-| `verify:smoke` run test | the real backend + web client start and the start page reaches the backend in a browser; with the backend stopped the run fails | `verify:smoke` | in-flow negative check (backend stopped → spec must fail) + `test_smoke.py` (a failing flow fails the gate; servers stopped by `stop_server` and the exit trap) · `backend/bin/api/tests/health.rs` · `apps/client/tests/backend-status.test.tsx` (P4.05) · E04 offline round trip, web + Electron (`apps/client/e2e/offline.spec.ts`, P6.10) · reader corpus gate on four surfaces (`apps/client/e2e/html-corpus*.spec.ts`, P11.05) · optimistic actions on four surfaces (`apps/client/e2e/actions*.spec.ts`, P11.06) · search on four surfaces (`apps/client/e2e/search*.spec.ts`, P11.07) · attachments and contacts on four surfaces (`apps/client/e2e/explorer*.spec.ts`, P11.08) · sync health and offline scope on four surfaces (`apps/client/e2e/health*.spec.ts`, P11.09) · client performance benches with the regression gate on four surfaces (`apps/client/e2e/perf*.spec.ts`, `apps/client/tests/perf-gate.test.ts`, P11.10) | wired |
+| `verify:smoke` run test | the real backend + web client start and the start page reaches the backend in a browser; with the backend stopped the run fails | `verify:smoke` | in-flow negative check (backend stopped → spec must fail) + `test_smoke.py` (a failing flow fails the gate; servers stopped by `stop_server` and the exit trap) · `backend/bin/api/tests/health.rs` · `apps/client/tests/backend-status.test.tsx` (P4.05) · E04 offline round trip, web + Electron (`apps/client/e2e/offline.spec.ts`, P6.10) · reader corpus gate on four surfaces (`apps/client/e2e/html-corpus*.spec.ts`, P11.05) · optimistic actions on four surfaces (`apps/client/e2e/actions*.spec.ts`, P11.06) · search on four surfaces (`apps/client/e2e/search*.spec.ts`, P11.07) · attachments and contacts on four surfaces (`apps/client/e2e/explorer*.spec.ts`, P11.08) · sync health and offline scope on four surfaces (`apps/client/e2e/health*.spec.ts`, P11.09) · client performance benches with the regression gate on four surfaces (`apps/client/e2e/perf*.spec.ts`, `apps/client/tests/perf-gate.test.ts`, P11.10) · E01 journeys (sign-in + connect in the shipped app, read → compose → send) and the capability matrix on four surfaces (`apps/client/e2e/journeys*.spec.ts`, `apps/client/tests/capability-matrix.test.ts`, P12.09) | wired |
 
 ### Pending
 

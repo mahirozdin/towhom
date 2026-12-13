@@ -5,7 +5,9 @@
 // request fail as a dropped connection before it arrives; `loseNextActionResponse` lets the next action reach the
 // backend and be applied, then drops the response (the client cannot know it arrived). Drafts and sends (P8.16,
 // P8 review r1): POST/GET/PATCH /v1/drafts and POST /v1/drafts/{id}/send keep the drafts and record every send
-// request once per Idempotency-Key (a replay returns the first operation).
+// request once per Idempotency-Key (a replay returns the first operation). P12.09 (E01 journeys): message bodies through
+// the stream endpoints — GET …/stream-grant (target=body) issues a grant bound to the message, GET …/body serves the
+// text set in `bodies` only for that grant.
 import type { Route } from '@playwright/test';
 import { ApiError, type MailActionRequest } from '../src/generated/api';
 import { FakeBackend, rng } from '../tests/sync-support';
@@ -22,6 +24,8 @@ export class E2EBackend {
   readonly drafts = new Map<string, { account_id: string; revision: number; held: boolean }>();
   /** Recorded sends, one per Idempotency-Key. */
   readonly sends: { draftId: string; key: string; revision: number; operation: string }[] = [];
+  /** Plain-text bodies served through the stream endpoints, by message ID. */
+  readonly bodies = new Map<string, string>();
 
   constructor(accountId: string) {
     this.b = new FakeBackend(accountId, rng(7));
@@ -53,6 +57,18 @@ export class E2EBackend {
       }
       if (req.method() === 'GET' && (m = /^\/v1\/operations\/([^/]+)$/.exec(path))) {
         return reply(200, await this.b.getOperation({ operationId: decodeURIComponent(m[1] as string) }));
+      }
+      if (req.method() === 'GET' && (m = /^\/v1\/accounts\/([^/]+)\/messages\/([^/]+)\/(stream-grant|body)$/.exec(path))) {
+        const id = decodeURIComponent(m[2] as string);
+        const text = this.bodies.get(id);
+        if (text === undefined) return reply(404, err('not_found', false));
+        const grant = `grant-${id}`;
+        if (m[3] === 'stream-grant') {
+          if (q('target') !== 'body') return reply(400, err('bad_request', false));
+          return reply(200, { grant, url: `${path.replace(/stream-grant$/, 'body')}?grant=${grant}`, expires_at: '2099-01-01T00:00:00Z' });
+        }
+        if (q('grant') !== grant) return reply(403, err('forbidden', false));
+        return reply(200, { kind: 'text', content: text, simplified: false, remote_images: 0, inline: [] });
       }
       if (req.method() === 'POST' && path === '/v1/actions') {
         const key = req.headers()['idempotency-key'];
