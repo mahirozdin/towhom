@@ -62,6 +62,7 @@ const SAME_IN_TURKISH = new Set([
   'mail.unified.account', 'commands.shortcuts.saved', 'mail.attachments.kindSize', 'mail.attachments.where',
   'mail.attachments.whereMailbox',
   'mail.attachments.kind.pdf', 'mail.attachments.kind.video', 'mail.attachments.kind.executable', 'ai.model',
+  'security.platform.windows', 'security.platform.macos', 'security.platform.linux', 'security.platform.android',
 ]);
 
 describe('Turkish catalogue is complete', () => {
