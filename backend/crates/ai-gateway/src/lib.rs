@@ -46,12 +46,17 @@
 //! runs on every candidate (no active content, no invented URL, no recipient from the model). The red-team suite
 //! `tests/injection-suite/` runs it against a fully compromised model.
 //!
+//! P13.09: [`eval`] — the AI evaluation suite (blueprint §17.1): deterministic graders for citations, omitted
+//! legal/payment text, unsupported claims, schema validity, translation, context leakage and budget cancellation,
+//! run through the lifecycle on a scripted mock by default; real providers only on opt-in.
+//!
 //! Managed
 //! vendor adapters (P13.10) build on these. Classification never uses this crate (I-05, `arch:check`
 //! ARCH-DECISION).
 
 pub mod byok;
 pub mod context;
+pub mod eval;
 pub mod guard;
 pub mod lifecycle;
 pub mod mock;

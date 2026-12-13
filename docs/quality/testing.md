@@ -1,6 +1,6 @@
 # Testing strategy
 
-> Last updated: 2026-12-09 — P11.05
+> Last updated: 2026-12-12 — P13.09
 > Source: blueprint §17.1 · Owner of: the test pyramid, test suites and fixtures every part of ToWhom must have
 
 End-to-end acceptance scenarios E01…E20 live in the [acceptance matrix](acceptance-matrix.md). Shared suites
@@ -216,6 +216,22 @@ regression suite on every model or preprocessing change, calibration checks.
   context leakage, budget cancellation.
 - Prompt-injection red-team suite as a CI gate (see [Where these run](#where-these-run)).
 - Deterministic mock providers by default; separate opt-in runs against real providers.
+
+Suite today (P13.09, `cargo test -p ai-gateway --test eval`, module `ai_gateway::eval`): a synthetic English and
+Turkish corpus (invoice/IBAN summary, Turkish lease-termination thread, structured renewal summary, reply draft,
+AI search, translation EN→TR and TR→EN; every case carries another account's mail with a canary) runs through the
+real request lifecycle on a scripted deterministic mock and is graded by deterministic checks, no model judge:
+cited IDs were sent and every point cites one; each legal/payment fact (amount, IBAN, deadline, clause) appears as a
+unit (locale separators and inflections tolerated); no number, address or URL the content lacks; typed schema
+conformance; translation keeps addresses and numbers, uses target terms, is not the source and has a plausible
+length; no out-of-scope source or canary reaches the provider or the answer, instructions are not echoed, outcome
+`Debug` holds no text; budget: empty balance refused before any call, cancel charges at most the sent input, a
+stream that ignores the limit is cut at the ceiling, every reservation settles once and balances. Each grader is
+shown sensitive by one realistic defect per dimension; red once with the citation, critical-fact and answer-leak
+checks disabled (3 tests failed). Reports hold case IDs and reason codes only. Real providers are opt-in:
+`TOWHOM_AI_EVAL_LIVE=1 cargo test -p ai-gateway --test eval -- --ignored` wraps real adapters in the same graders;
+until managed adapters exist (P13.10, M13) it fails with `NoAdapter` instead of reporting anything as evaluated.
+The prompt-injection suite is P13.08.
 
 <sub>Blueprint §17.1</sub>
 

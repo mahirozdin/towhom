@@ -1,6 +1,6 @@
 # AI Gateway and Context Engine
 
-> Last updated: 2026-12-12 — P13.01, P13.02, P13.03, P13.04, P13.05, P13.06, P13.07
+> Last updated: 2026-12-12 — P13.01, P13.02, P13.03, P13.04, P13.05, P13.06, P13.07, P13.09
 > Source: blueprint §11.1–11.5 · Owner of: generative AI through the AI Gateway — managed AI and BYOK, AI feature list, token-optimized context representations, AI request lifecycle and credits, prompt-injection defense
 
 Related: [decision engine](decision-engine.md) (classification, never an LLM) · [automation and send safety](automation.md) · [REST API](../api/rest.md) · [MCP server](../api/mcp.md) · [ADR-0012 billing, credits and entitlements](../adr/0012-billing-credits-entitlements.md) · [ADR-0011 API contracts, scopes, approvals](../adr/0011-api-contracts-scopes-approvals.md)
@@ -166,6 +166,10 @@ P13.07 (`ai_gateway::search`, `service::ai_search`, `POST /v1/ai/search`; client
 - Audit `ai.search` (actor, account, outcome, policy revision). Tests: `backend/crates/ai-gateway/tests/search.rs`,
   `backend/crates/server-api/tests/ai_search.rs` (incl. no vector extension/type/column/index and no row written but
   the audit record), `apps/client/tests/ai-search.test.tsx`.
+
+Evaluation (P13.09, `ai_gateway::eval`): the features above are graded on a deterministic mock through the real
+lifecycle for citations, omitted legal/payment text, unsupported claims, schema validity, translation, context
+leakage and budget cancellation; real providers only on opt-in ([testing](../quality/testing.md#ai-evaluation)).
 
 <sub>Blueprint §11.2</sub>
 
