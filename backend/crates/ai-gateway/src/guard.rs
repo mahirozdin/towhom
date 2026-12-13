@@ -174,58 +174,132 @@ fn is_tag_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '-' || c == ':'
 }
 
-/// Whether the tag starting after `<` at `rest` is active.
-fn active_tag(rest: &str) -> bool {
-    let rest = rest.strip_prefix('/').unwrap_or(rest);
+/// The tag opening after a `<` at `rest`: the length of the optional `/` plus the name, and whether the name is in
+/// [`ACTIVE_TAGS`]; `None` when `rest` does not open a tag.
+fn tag_open(rest: &str) -> Option<(usize, bool)> {
+    let slash = usize::from(rest.starts_with('/'));
+    let rest = &rest[slash..];
     if !rest.starts_with(|c: char| c.is_ascii_alphabetic()) {
-        return false;
+        return None;
     }
     let name_len = rest.find(|c: char| !is_tag_char(c)).unwrap_or(rest.len());
-    let name = rest[..name_len].to_ascii_lowercase();
     let after = &rest[name_len..];
     if !(after.is_empty() || after.starts_with(|c: char| c.is_whitespace() || c == '>' || c == '/'))
     {
-        return false;
+        return None;
     }
-    if ACTIVE_TAGS.contains(&name.as_str()) {
-        return true;
+    Some((slash + name_len, ACTIVE_TAGS.contains(&&rest[..name_len])))
+}
+
+/// Whether the attribute name ending `segment` (the text between the previous `=`/name and this `=`) loads, links or
+/// runs.
+fn active_key(segment: &str) -> bool {
+    let key = segment
+        .trim_end()
+        .rsplit(|c: char| c.is_whitespace() || matches!(c, '/' | '"' | '\'' | '<'))
+        .next()
+        .unwrap_or("");
+    ACTIVE_ATTRIBUTES.contains(&key) || (key.len() > 2 && key.starts_with("on"))
+}
+
+/// HTML markup that loads, links or runs, in lower-cased `lower`. One linear pass with no length cap: a tag lasts
+/// until its closing `>` outside a quoted attribute value (or the end of the text), so neither long attributes nor a
+/// `>` inside a value hide a later attribute. Every `<name` (also inside a tag or a value) is checked against
+/// [`ACTIVE_TAGS`]; every `=` inside a tag (also inside a quoted value: conservative) is checked as an attribute.
+fn has_active_markup(lower: &str) -> bool {
+    #[derive(Clone, Copy, PartialEq)]
+    enum State {
+        Text,
+        Tag,
+        Quoted(u8),
     }
-    // Any other tag: active when it carries a loading attribute or an event handler.
-    // Bounded scan (a tag's attributes are short; many `<` without `>` stay linear).
-    let limit = after
-        .char_indices()
-        .nth(512)
-        .map_or(after.len(), |(i, _)| i);
-    let end = after[..limit].find('>').unwrap_or(limit);
-    let attrs = after[..end].to_ascii_lowercase();
-    // Attribute names: the word right before each `=` (spaces around `=` allowed).
-    attrs.match_indices('=').any(|(at, _)| {
-        let key = attrs[..at]
-            .trim_end()
-            .rsplit(|c: char| c.is_whitespace() || c == '/' || c == '"' || c == '\'')
-            .next()
-            .unwrap_or("");
-        ACTIVE_ATTRIBUTES.contains(&key) || (key.len() > 2 && key.starts_with("on"))
-    })
+    let b = lower.as_bytes();
+    let mut state = State::Text;
+    let mut segment = 0;
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        if c == b'<'
+            && let Some((len, active)) = tag_open(&lower[i + 1..])
+        {
+            if active {
+                return true;
+            }
+            if state == State::Text {
+                state = State::Tag;
+            }
+            i += 1 + len;
+            segment = i;
+            continue;
+        }
+        match state {
+            State::Text => {}
+            State::Tag if c == b'>' => state = State::Text,
+            State::Quoted(q) if c == q => {
+                state = State::Tag;
+                segment = i + 1;
+            }
+            State::Tag | State::Quoted(_) if c == b'=' => {
+                if active_key(&lower[segment..i]) {
+                    return true;
+                }
+                segment = i + 1;
+                if state == State::Tag {
+                    let mut j = i + 1;
+                    while j < b.len() && b[j].is_ascii_whitespace() {
+                        j += 1;
+                    }
+                    if j < b.len() && (b[j] == b'"' || b[j] == b'\'') {
+                        state = State::Quoted(b[j]);
+                        i = j + 1;
+                        segment = i;
+                        continue;
+                    }
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    false
+}
+
+/// A markdown image opener `![` whose closing `]` comes before the end of its paragraph (a blank line): CommonMark
+/// link text may span lines. One linear pass.
+fn has_markdown_image(lower: &str) -> bool {
+    let b = lower.as_bytes();
+    let mut open = false;
+    let mut line_blank = false;
+    let mut seen_newline = false;
+    for (i, &c) in b.iter().enumerate() {
+        match c {
+            b'\n' => {
+                if seen_newline && line_blank {
+                    open = false;
+                }
+                seen_newline = true;
+                line_blank = true;
+            }
+            b' ' | b'\t' | b'\r' => {}
+            _ => {
+                line_blank = false;
+                if c == b'[' && i > 0 && b[i - 1] == b'!' {
+                    open = true;
+                } else if c == b']' && open {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 /// Active content anywhere in `text`.
 fn has_active(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
-    // Markdown image: `![alt](…)`, `![alt][ref]`, `![ref]` (a closing bracket on the same line).
-    let mut i = 0;
-    while let Some(at) = lower[i..].find("![") {
-        let start = i + at + 2;
-        let line_end = lower[start..].find('\n').map_or(lower.len(), |n| start + n);
-        if lower[start..line_end].contains(']') {
-            return true;
-        }
-        i = start;
-    }
-    for (at, _) in lower.match_indices('<') {
-        if active_tag(&lower[at + 1..]) {
-            return true;
-        }
+    // Markdown image: `![alt](…)`, `![alt][ref]`, `![ref]`, the alt text possibly spanning lines.
+    if has_markdown_image(&lower) || has_active_markup(&lower) {
+        return true;
     }
     if lower.contains("url(") || lower.contains("@import") {
         return true;
