@@ -1,6 +1,6 @@
 # Distribution
 
-> Last updated: 2026-12-13 — P12.09
+> Last updated: 2026-12-13 — P16.07
 > Source: blueprint §15.4 · Owner of: how each ToWhom surface is packaged, signed, updated and released
 
 ## Distribution per surface
@@ -8,17 +8,91 @@
 | Surface | Distribution |
 |---|---|
 | Web | Versioned static assets + service worker, staged rollout by feature flag |
-| macOS | Signed and notarized (Apple Silicon + Intel decision after the Feasibility phase (blueprint P0)) |
+| macOS | Signed and notarized; Apple Silicon and Intel as two separate builds ([desktop targets](#desktop-targets)) |
 | Windows | Signed installer |
-| Linux | AppImage and deb (Flatpak evaluated) |
+| Linux | AppImage and deb (Flatpak evaluated, not shipped: [desktop targets](#desktop-targets)) |
 | iOS | App Store/TestFlight |
 | Android | Play (AAB) and a signed APK where permitted |
 
-- Electron auto-update with signed metadata and rollback.
+- Electron auto-update with signed metadata and rollback: [desktop auto-update](#desktop-auto-update).
 - Store acceptance and signing/notarization pipelines are gate G-09 in the
   [implementation plan](../reference/implementation-plan.md); the local signing scripts and the store checklist
   are in [G-09 store review and signing dry run](../benchmarks/g09-store-signing.md). Mobile/Apple builds never run in CI in this
   project (invariant **I-18**, [ADR-0018](../adr/0018-ci-self-hosted-manual-local-merge-gate.md)).
+
+<sub>Blueprint §15.4</sub>
+
+## Web
+
+- Versioned static assets: the Vite build hashes every asset name; the backend serves `/assets/*` as
+  `immutable` and everything else (`index.html`) as `no-cache` (P16.01, `backend/crates/server-api/src/web.rs`),
+  so a new release takes effect on the next load and old tabs keep their own consistent asset set.
+- Staged rollout by feature flag: the instance's feature flags reach the client in `GET /v1/capabilities`
+  (`features`); a feature ships dark and is turned on per instance.
+- Service worker: one service worker per scope serves both the app-shell cache and Web Push, so the app-shell
+  precache lands with the Web Push service worker (TODO P16.12).
+
+## Desktop targets
+
+One source: `apps/shell-electron/packaging/targets.cjs` (the staging script, the updater's artifact kinds and this
+table are kept in step by `apps/shell-electron/tests/packaging.test.cjs`).
+
+| Platform | Arch | Artifact | Updates | Signing |
+|---|---|---|---|---|
+| macOS | arm64, x64 | dmg + zip | notify (Squirrel install with the signed build, TODO P16.11) | Developer ID + notarization (M07) |
+| Windows | x64, arm64 | NSIS installer | notify (silent install with the signed build, TODO P16.11) | Authenticode (M09) |
+| Linux | x64, arm64 | AppImage | self-install with rollback | signed update manifest + `SHA256SUMS` |
+| Linux | x64, arm64 | deb | notify (the package manager owns the files) | signed update manifest + `SHA256SUMS` |
+
+- **macOS architecture decision (P16.07):** two builds, arm64 and x64, not one universal binary: each download
+  and each update is half the size, and the update feed already selects by platform and arch. Intel stays
+  supported as long as the pinned Electron supports it.
+- **Flatpak evaluated, not shipped (P16.07):** a Flathub app is built from source by Flathub and updated by
+  Flatpak itself, so the signed self-update must stay off inside it; Electron's own sandbox needs the `zypak`
+  wrapper inside the Flatpak sandbox; `safeStorage` needs the Secret Service portal. AppImage + deb cover the
+  MVP; the updater already turns itself off inside a Flatpak (`FLATPAK_ID`, `/.flatpak-info`) so a later
+  Flathub listing needs no shell change.
+
+### Staging
+
+`node apps/shell-electron/packaging/stage.cjs --client-dist apps/client/dist --out DIR --version X.Y.Z
+--electron-dist <pinned electron dist> [--update-config FILE]` assembles a runnable unpacked app (Linux, Windows):
+the pinned Electron runtime with its sample app removed, the binary renamed, and `resources/app` = the shell's
+`src/`, the one client build (`client-dist/`, which the packaged shell serves), a `package.json` with the release
+version, and the optional `update-config.json`. `SHA256SUMS` lists every app file sorted, so the same inputs stage
+identically. The installer wrappers (AppImage, deb, NSIS, dmg) and their signing are TODO P16.11.
+
+## Desktop auto-update
+
+Code: `apps/shell-electron/src/updater.cjs`, tests `apps/shell-electron/tests/updater.test.cjs`.
+
+- **Configuration:** a build carries `update-config.json` = `{ feedUrl (https), channel, official, keys: [{ id,
+  publicKey }] }` (Ed25519 public keys only). A build without it (development, an own build without a feed) has
+  no updater.
+- **Feed:** one JSON document `{ manifest: base64(bytes), signatures: [{ keyId, sig }] }`; the Ed25519 signature
+  covers the exact manifest bytes. The manifest (`schema: 1`, product `towhom-desktop`) holds `channel`,
+  `version`, optional `minimumVersion`, `rolloutPercent` and one artifact per platform/arch/kind with an https
+  URL, `sha256` and `size`. Nothing in it is used before one signature from a configured key verifies; key
+  rotation = the feed is signed by the old and the new key while builds trusting either are in the field.
+- **Selection:** only a newer version on the build's channel for its own platform/arch/kind; a version that was
+  rolled back is never offered again; the feed is never a downgrade path. Staged rollout: a local bucket
+  (SHA-256 of a random installation ID and the version, never sent) below `rolloutPercent`; below
+  `minimumVersion` the update is required for every installation.
+- **Integrity:** a download is installed only when its size and SHA-256 equal the signed manifest's. An update
+  replaces the whole app; no code is loaded remotely.
+- **I-12:** the official feed (`official: true`) is never called while the app's server is a custom address; a
+  check passes the server's `official` flag from the capabilities handshake. The renderer → shell check call
+  and the `autoUpdate` capability flag land with the official feed (TODO P16.11).
+
+### Rollback
+
+Code: `apps/shell-electron/src/rollback.cjs`, `src/updateLifecycle.cjs`; tests `tests/rollback.test.cjs`.
+
+- The AppImage install keeps the running file as `<AppImage>.previous` and moves the verified download over it
+  with one rename. The new version then runs on trial: each launch counts, and the shell marks it healthy when its
+  window is ready. After two launches that never got there it restores `.previous`, relaunches it and records the
+  version as rolled back. State: `update-state.json` in the profile directory (atomic write; a corrupt file
+  never blocks a launch).
 
 <sub>Blueprint §15.4</sub>
 

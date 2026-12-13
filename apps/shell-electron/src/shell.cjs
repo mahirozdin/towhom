@@ -11,9 +11,14 @@ const { randomBytes } = require('node:crypto');
 const policy = require('./policy.cjs');
 const { registerIpc } = require('./ipc.cjs');
 const { createKeyVault } = require('./keyVault.cjs');
+const { readUpdateConfig, startUpdateLifecycle } = require('./updateLifecycle.cjs');
 
-/** Default client build: the one Vite build of apps/client (packaging copies it into the app bundle, P16.07). */
-const DEFAULT_DIST = path.resolve(__dirname, '..', '..', 'client', 'dist');
+/** The client build inside a packaged app (packaging/stage.cjs copies it next to src/, P16.07). */
+const PACKAGED_DIST = path.resolve(__dirname, '..', 'client-dist');
+/** Default client build: the packaged copy, else the one Vite build of apps/client (development). */
+const DEFAULT_DIST = fs.existsSync(path.join(PACKAGED_DIST, 'index.html'))
+  ? PACKAGED_DIST
+  : path.resolve(__dirname, '..', '..', 'client', 'dist');
 
 /**
  * Starts the shell. Options: `distDir` (client build), `userDataDir` (profile directory override, tests),
@@ -72,6 +77,23 @@ function startShell({ distDir = DEFAULT_DIST, userDataDir, registerDeepLinks = t
 
   const vault = createKeyVault({ safeStorage, dir: app.getPath('userData'), fs, randomBytes });
 
+  // Signed auto-update with rollback (P16.07): only a packaged build that carries an update configuration.
+  let updates = null;
+  if (app.isPackaged) {
+    const config = readUpdateConfig(fs, app.getAppPath());
+    if (config) {
+      updates = startUpdateLifecycle({
+        fs, dir: app.getPath('userData'), config, version: app.getVersion(), platform: process.platform,
+        arch: process.arch, env: process.env, flatpakInfo: fs.existsSync('/.flatpak-info'), fetch: net.fetch, randomBytes,
+      });
+      if (updates.relaunchPath) {
+        app.relaunch({ execPath: updates.relaunchPath });
+        app.exit(0);
+        return new Promise(() => {});
+      }
+    }
+  }
+
   return app.whenReady().then(() => {
     const ses = session.defaultSession;
     ses.setPermissionRequestHandler((wc, permission, callback, details) => {
@@ -117,7 +139,10 @@ function startShell({ distDir = DEFAULT_DIST, userDataDir, registerDeepLinks = t
       show: false,
       webPreferences: policy.webPreferences(path.join(__dirname, 'preload.cjs')),
     });
-    mainWindow.once('ready-to-show', () => mainWindow.show());
+    mainWindow.once('ready-to-show', () => {
+      mainWindow.show();
+      if (updates) updates.ready();
+    });
     mainWindow.on('closed', () => {
       mainWindow = null;
     });
@@ -129,4 +154,4 @@ function startShell({ distDir = DEFAULT_DIST, userDataDir, registerDeepLinks = t
   });
 }
 
-module.exports = { startShell, DEFAULT_DIST };
+module.exports = { startShell, DEFAULT_DIST, PACKAGED_DIST };
