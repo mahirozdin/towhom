@@ -7,9 +7,11 @@
 //! server-side resolution of an organization's plan. P15.02: [`ledger`] — the append-only credit ledger (reserve →
 //! settle or release, hard cap, idempotent per key, serialized per organization). P15.03: [`subscription`] — the
 //! subscription state machine from verified, deduplicated billing events plus reconciliation, with the fake-vendor
-//! sandbox.
+//! sandbox. P15.06: [`limits`] — subscription and trial grants, the one-per-organization AI trial, verified
+//! top-ups and the over-limit mailbox grace (nothing deleted).
 
 pub mod entitlements;
 pub mod ledger;
+pub mod limits;
 pub mod quota;
 pub mod subscription;

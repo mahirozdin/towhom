@@ -1,6 +1,6 @@
 # Commercial model
 
-> Last updated: 2026-12-12 — P15.01, P15.02, P15.03
+> Last updated: 2026-12-12 — P15.01, P15.02, P15.03, P15.06
 > Source: blueprint §2.1–§2.2 · Owner of: ToWhom plans, entitlements and the billing contract
 
 Architecture decision: [ADR-0012 — billing, credits and plan entitlements](../adr/0012-billing-credits-entitlements.md). Credit metering inside the AI path: [AI gateway](../architecture/ai-gateway.md).
@@ -49,8 +49,9 @@ Entitlement values are config-driven; Team plan price and packaging are [TBD] an
   gives the matrix's default plan (`source: default`), never more. The request carries no plan input. The matrix
   has no classification field (a document with one is refused) and every answer reports `classification: true`.
 - **Enforced so far.** The custom smart box count per member, at create (`422 invalid_policy`,
-  `plan_limit_reached`), next to the 200-box engineering bound. Mailbox counts, over-limit grace and the trial are
-  P15.06; the self-hosted all-unlocked provider is P15.07.
+  `plan_limit_reached`), next to the 200-box engineering bound. Subscription states, the trial and over-limit
+  mailboxes: [Limits, trial and top-ups](#limits-trial-and-top-ups) (P15.06); the self-hosted all-unlocked provider
+  is P15.07.
 
 ### Purchase surfaces
 
@@ -64,6 +65,37 @@ Entitlement values are config-driven; Team plan price and packaging are [TBD] an
 ### Subscription end and downgrade
 
 - When a subscription ends, no mail or source data is deleted. If connected mailboxes exceed the plan, the user picks which stay active; the others stop syncing after a grace period (TBD) but can still be disconnected or exported. Provider data is never touched.
+
+### Limits, trial and top-ups
+
+Built in `billing::limits` (P15.06, acceptance E14/E18 on the fake vendor: `backend/crates/billing/tests/limits.rs`).
+The [TBD] values live in a limits document next to the plan matrix; the shipped `config/limits.unset.json` leaves
+every one unset, and each unset value takes the side that never takes anything away.
+
+| Subscription state | Grants |
+|---|---|
+| `trialing` | the plan until the trial period ends (no reported end: nothing) |
+| `active` | the plan |
+| `past_due` | the plan, status `grace` |
+| `canceled` | the plan until the paid period ends (unknown end: nothing more) |
+| `expired` | nothing: the default plan |
+
+- **Resolution.** A paid grant wins over a grace grant, which wins over a trial; an unknown plan gives the default.
+- **AI trial.** One per organization, ever, and only for a plan with `ai_trial_days` (7 days in the §2.1 proposal);
+  not for an organization already on a managed-credit plan. It is not unlimited inference: its credits are
+  `trial_credit_units` ([TBD]; unset = none, BYOK still works), credited once per trial into the hard-capped
+  ledger and never after the trial ended. The trial table is in memory until the P15.04 store.
+- **Top-ups.** Credits arrive only from an explicit, verified purchase (`purchase` ledger row, once per purchase
+  reference). Packs are offered only on a plan with managed AI credits; pack sizes are `top_ups` ([TBD]; none
+  configured = none offered). There is no automatic top-up and no overage.
+- **Over-limit mailboxes.** Only a hard `max` can be exceeded (after a downgrade); a soft cap never pauses. The
+  user's pick (at most `max`) stays active; until they pick, the earliest connected do. The others keep syncing
+  through `mailbox_grace_days` ([TBD]; unset = the grace never ends) and then pause. Nothing is deleted, every
+  mailbox stays connected and can be disconnected or exported, provider data is untouched.
+- **Plan UI.** `apps/client/src/features/plan/PlanPanel.tsx` shows the backend's plan (`GET /v1/entitlements`), the
+  limits against what is in use, the credits (`GET /v1/credits`, managed-credit plans only), the trial length, the
+  grace and over-limit notices, and that top-ups are an explicit purchase. The REST endpoints to start a trial, buy
+  a top-up and save the mailbox pick come with the vendor adapter and store (P15.04).
 
 ### Billing events and subscription state
 

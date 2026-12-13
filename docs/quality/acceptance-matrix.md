@@ -29,11 +29,11 @@ Passing E01–E20, or explicitly approved exceptions, is the exit gate of the Ha
 | E11 | No-LLM, no-rule classification | Classification path makes zero LLM calls and contains no rule-engine decision; verified by test and code review | I-05 |
 | E12 | English and Turkish | UI, search tokenization and classification quality meet targets in both languages | I-14 |
 | E13 | BYOK on Free | Own key works, no credit deduction, consent and revoke work | — |
-| E14 | Managed AI plan | Trial, reserve/settle, top-up, automatic/manual model, cancellation | — |
+| E14 | Managed AI plan | Trial, reserve/settle, top-up, automatic/manual model, cancellation | — · billing part green since P15.06 on fakes: `backend/crates/billing/tests/limits.rs` (store purchases P15.05, vendor P15.04) |
 | E15 | Draft-only safety | No path in MVP sends without a human action; agent send requires approval; injected mail cannot change recipients | I-08 |
 | E16 | API / MCP / webhooks | Available on all plans within limits; cross-tenant denied; retries and replay work | I-11 |
 | E17 | Tenancy | Personal organization path equals team path; shared-mailbox grant via API enforces scopes; audit events recorded | I-09 |
-| E18 | Billing limits | Plan entitlements, upgrade/downgrade, grace behavior, verified receipts | — |
+| E18 | Billing limits | Plan entitlements, upgrade/downgrade, grace behavior, verified receipts | — · on the fake vendor since P15.06: `backend/crates/billing/tests/limits.rs`, `apps/client/tests/plan-panel.test.tsx` (store receipts P15.05) |
 | E19 | Performance | Budgets measured reproducibly; mobile scroll/start gate passed | — |
 | E20 | Store and signing | Store approvals, disclosures, signing and notarization complete for all packaged surfaces | — |
 
