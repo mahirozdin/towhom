@@ -19,6 +19,7 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Settings, type SettingsProps } from '../src/features/settings/Settings';
+import type { DeveloperSource } from '../src/features/developer/developerSettings';
 import { createAccountDisconnector, disconnectOutcome, type NotificationPreviewSource } from '../src/features/settings/settings';
 import { ApiError, type AiConsent, type Model, type ModelList } from '../src/generated/api';
 import { I18nProvider } from '../src/i18n/I18nProvider';
@@ -369,5 +370,40 @@ describe('AI consent and models', () => {
     const rows = [...r.el.querySelectorAll('.settings-models li')];
     expect(rows.map((li) => [li.getAttribute('data-model-id'), li.getAttribute('data-source')])).toEqual([['m1', 'managed'], ['m2', 'byok']]);
     expect(rows[1]?.textContent).toContain('Uses your own key');
+  });
+});
+
+// P14.06: agent access (UX-15) is reached from Settings only when its REST façade (a DeveloperSource) is passed.
+describe('Agent access (P14.06, ADR-0020 slice)', () => {
+  const developer = (): DeveloperSource => ({
+    listGrants: vi.fn(() => Promise.resolve([])),
+    issueGrant: vi.fn(() => Promise.reject(new Error('unused'))),
+    revokeGrant: vi.fn(() => Promise.reject(new Error('unused'))),
+    listWebhooks: vi.fn(() => Promise.resolve([])),
+    createWebhook: vi.fn(() => Promise.reject(new Error('unused'))),
+    rotateSecret: vi.fn(() => Promise.reject(new Error('unused'))),
+    deleteWebhook: vi.fn(() => Promise.reject(new Error('unused'))),
+    deliveries: vi.fn(() => Promise.resolve([])),
+    replay: vi.fn(() => Promise.reject(new Error('unused'))),
+  });
+
+  it('adds the agent access section after AI, linked from the section list, with the local mailboxes to grant', async () => {
+    const source = developer();
+    const r = await render(await seededStore(), { developer: source, locale: 'tr' });
+    const ids = [...r.el.querySelectorAll('[data-section]')].map((s) => s.getAttribute('data-section'));
+    expect(ids).toEqual(['server', 'mailboxes', 'offline', 'notifications', 'ai', 'developer', 'privacy']);
+    expect(r.text('#settings-developer-title')).toBe('Ajan erişimi');
+    expect([...r.el.querySelectorAll('nav a')].map((a) => a.getAttribute('href'))).toContain('#settings-developer');
+    expect(source.listGrants).toHaveBeenCalled();
+    expect(source.listWebhooks).toHaveBeenCalled();
+    const grantable = [...r.el.querySelectorAll<HTMLInputElement>('input[name="grant-account"]')].map((i) => i.value);
+    expect(grantable.sort()).toEqual(['acc-a', 'acc-b']);
+    expect(r.text('[data-mcp="full"]')).toBe('https://mail.example.org/mcp');
+  });
+
+  it('has no agent access section without a source', async () => {
+    const r = await render(await seededStore());
+    expect(r.el.querySelector('[data-section="developer"]')).toBeNull();
+    expect(r.el.querySelector('[data-developer]')).toBeNull();
   });
 });

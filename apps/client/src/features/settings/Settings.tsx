@@ -9,9 +9,12 @@
 //   - AI: the AI processing consent (allow / withdraw, also with AI off) and the models this server offers, managed
 //     or with the member's own key (BYOK);
 //   - privacy: what stays blocked or out of training by design;
+//   - agent access (P14.06, UX-15): the developer settings — agent tokens and scopes, MCP connection instructions,
+//     webhooks with secret rotation and the delivery log (features/developer/DeveloperSettings.tsx); shown only
+//     with a DeveloperSource, i.e. when the REST façade is available (ADR-0020);
 //   - plan: the plan and credit panel (P15.06).
-// Signatures (P12.01), working hours (P12.04), agent access (P14.06), BYOK key management and account export /
-// deletion (P12.11) add their sections here when their backends exist.
+// Signatures (P12.01), working hours (P12.04), BYOK key management and account export / deletion (P12.11) add their
+// sections here when their backends exist.
 import { type FormEvent, type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import { useT } from '../../i18n/I18nProvider';
 import type { MessageKey } from '../../i18n';
@@ -22,6 +25,8 @@ import type { MailboxAccount } from '../../store/importance';
 import type { MailStoreCaller } from '../../store/mailbox';
 import type { MailboxScope } from '../../store/offlineScope';
 import type { AiSource } from '../ai/aiPanel';
+import { DeveloperSettings } from '../developer/DeveloperSettings';
+import type { DeveloperSource } from '../developer/developerSettings';
 import { OfflineScopeList } from '../mail/OfflineScopeList';
 import { PlanPanel } from '../plan/PlanPanel';
 import type { PlanSource } from '../plan/planPanel';
@@ -44,6 +49,8 @@ export interface SettingsProps {
   notifications?: NotificationPreviewSource;
   /** AI consent and models (`createAiSource`); omitted = AI is not offered by this server. */
   ai?: Pick<AiSource, 'consent' | 'setConsent' | 'listModels'>;
+  /** Agent access (`createDeveloperSource`, UX-15); omitted = no agent access section. */
+  developer?: DeveloperSource;
   /** Plan and credits (`createPlanSource`); omitted = no plan section. */
   plan?: PlanSource;
   now?: () => Date;
@@ -93,6 +100,7 @@ export function Settings(props: SettingsProps) {
     { id: 'offline', title: 'settings.offline.title' },
     { id: 'notifications', title: 'settings.notifications.title' },
     { id: 'ai', title: 'settings.ai.title' },
+    ...(props.developer ? [{ id: 'developer', title: 'settings.developer.title' as MessageKey }] : []),
     { id: 'privacy', title: 'settings.privacy.title' },
   ];
 
@@ -124,6 +132,14 @@ export function Settings(props: SettingsProps) {
       <Section id="ai" title={t('settings.ai.title')}>
         <AiSettings source={props.ai} />
       </Section>
+      {props.developer ? (
+        <Section id="developer" title={t('settings.developer.title')}>
+          <p>{t('settings.developer.intro')}</p>
+          <DeveloperSettings source={props.developer} server={props.server}
+            accounts={(accounts ?? []).map((a) => ({ id: a.accountId, label: label(a.accountId) }))}
+            {...(props.now ? { now: props.now } : {})} />
+        </Section>
+      ) : null}
       <Section id="privacy" title={t('settings.privacy.title')}>
         <p>{t('settings.privacy.remoteImages')}</p>
         <p>{t('settings.privacy.noTraining')}</p>

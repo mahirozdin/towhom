@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-13 — P12.02, P12.04, P12.06, P12.09
+> Last updated: 2026-12-13 — P12.02, P12.04, P12.06, P12.09, P14.06
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -149,10 +149,28 @@ only with the member's `notification_previews` opt-in (default off), read and wr
 **AI:** AI processing consent (allow / withdraw) and the server's available models, each managed or BYOK, with the
 note that BYOK is free on every plan. **Privacy:** remote images blocked until loaded per message, no training on
 user mail, previews and AI off until turned on. **Plan:** the P15.06 plan panel with the mailbox count. Locked by
-`apps/client/tests/settings.test.tsx`. Not yet here, each with its owner: signatures (P12.01), working hours
-(P12.04), agent access (P14.06 over P14.02 grants), BYOK key management and account export / deletion (P12.11: no
+`apps/client/tests/settings.test.tsx`. **Agent access** (P14.06): the UX-15 developer settings below, as a section
+after AI, shown only when a `DeveloperSource` is passed. Not yet here, each with its owner: signatures (P12.01),
+working hours (P12.04), BYOK key management and account export / deletion (P12.11: no
 REST façade exists yet). The app does not mount Settings yet (P12.13). These slices and the no-placeholder fallback
 are [ADR-0020](../adr/0020-settings-ux12-delivered-in-slices.md).
+
+**UX-15 in code (P14.06):** `apps/client/src/features/developer/DeveloperSettings.tsx` (source and rules in
+`developerSettings.ts`), reached from Settings (Agent access). Everything goes through the first-party REST façade
+([agent grants](../api/rest.md#agent-grants-and-scopes), [webhooks](../api/webhooks.md)). **Agent tokens:** every
+grant of the member with audience, scopes, mailboxes, expiry and state (active / revoked / expired); a new token takes
+a name, one audience (MCP or REST, refused on the other), explicit scopes with nothing preselected, high-risk scopes in
+their own group saying each such action still waits for approval (**I-08**), 1–50 mailboxes and an expiry (7, 30
+(default) or 90 days, or none); the form is checked before any request; the token is shown once and leaves the screen
+with "Done"; Revoke is confirmed first. **MCP:** this server's `…/mcp` and `…/mcp/read-only` addresses (the REST base
+with `/v1` replaced; served only when the operator enabled MCP, [MCP](../api/mcp.md)) and the three steps to connect
+with an MCP token. **Webhooks:** endpoints with events, mailbox limit, state and last rotation; a new endpoint must pass
+the validation challenge (a refused address or failed challenge says so and stores nothing; a server without webhook
+delivery says so); its secret and a rotated secret are shown once, a rotation says until when the previous secret
+still signs; Rotate and Delete are confirmed first. **Delivery log:** event, state, attempts, HTTP status, error code
+and next try or time — never a payload — with "Send again" only for delivered, dead or skipped deliveries (a conflict
+says so). Tokens and secrets stay only in component state. Locked by `apps/client/tests/developer-settings.test.tsx`
+and `apps/client/tests/settings.test.tsx`; no browser e2e (the app does not mount Settings until P12.13).
 
 **Compose safety and Undo Send in code (P12.02):** library-agnostic pieces in `apps/client/src/composer/` used by the
 composer (`apps/client/src/features/mail/Composer.tsx`). On Send the guards run once, never per keystroke

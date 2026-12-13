@@ -249,3 +249,4 @@ Full text of closed tasks in open phases, moved from TODO.md to keep it within i
 - [x] **P14.02 — Scopes, grants, limits.** Audience-bound tokens, scopes, `/v1/agent-grants` (instant revoke), per-principal limits + 429; ungranted accounts hidden. Kritik yol.
 - [x] **P14.03 — Approval queue (UX-16).** Approval bound to draft hash, account, recipients, action, expiry (§12.2); first-party decide; exact-preview UI. Kritik yol.
 - [x] **P14.05 — Webhooks.** Challenge, HMAC-SHA256, secret rotation, SSRF guard, retries, dead letter, log, replay, scope re-check; §13.4 event schemas. Kritik yol.
+- [x] **P14.06 — Developer settings (UX-15).** Tokens and scopes, MCP instructions, webhook secret rotation, delivery log, revoke; agent access reached from Settings (UX-12 slice, ADR-0020); e2e. Delivered as a Settings section (`features/developer/`); browser e2e moves to P12.13 (Settings not mounted).
