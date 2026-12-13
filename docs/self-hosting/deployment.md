@@ -1,6 +1,6 @@
 # Self-hosted deployment and custom server address
 
-> Last updated: 2026-12-13 — P16.01, P16.02
+> Last updated: 2026-12-13 — P16.01, P16.02, P16.08
 > Source: blueprint §15.2–15.3 · Owner of: the self-host deployment bundle, production compose requirements, official apps with a custom server address, self-hosted mobile push options
 
 Self-hosting is allowed by the [license](licensing.md) without feature or usage limits. A backend account is
@@ -92,7 +92,7 @@ Start order: `postgres` healthy → `decision-model` (verifies the pinned model 
 
 | Requirement | How the compose meets it |
 |---|---|
-| Pinned digests | Third-party images (`postgres`, Caddy, the Node/Rust/Debian build bases) are pinned by tag and digest; the ToWhom images default to the local build (`docker compose build` → `towhom-*:local`), a release deployment names them by digest (`TOWHOM_*_IMAGE=…@sha256:…`; release digests come with P16.08) |
+| Pinned digests | Third-party images (`postgres`, Caddy, the Node/Rust/Debian build bases) are pinned by tag and digest; the ToWhom images default to the local build (`docker compose build` → `towhom-*:local`), a release deployment names them by digest (`TOWHOM_*_IMAGE=…@sha256:…`; a release lists its digests in `IMAGES` and signs them in its provenance, [release contents](distribution.md#release-contents)) |
 | One-shot migrations | `migrate` runs `towhom-migrate` as the owner; `api` and `worker` wait for `service_completed_successfully` |
 | Health/readiness probes | `postgres` (`pg_isready`), `api` (`GET /health` over bash `/dev/tcp`, the image has no HTTP client), `proxy` (`:8081/healthz`, unpublished); the worker has no port (restart policy) |
 | TLS reverse proxy | Caddy obtains the certificate for `TOWHOM_DOMAIN` (ACME; `localhost` gets its internal CA), redirects HTTP, strips `/api` (the web client's same-origin backend prefix) and proxies everything to `api` |

@@ -1,0 +1,22 @@
+{
+  "_comment": "Minimum OS and browser versions (blueprint §15.4, P16.08). `release.py pins` fails when a pin is below a floor the pinned dependencies declare (Vite's default build target, Electron's platform support, Capacitor's iOS/Android minimums); a release copies this file. Contract: docs/self-hosting/distribution.md#minimum-os-and-browser-versions.",
+  "schema": 1,
+  "web": {
+    "chrome": "111",
+    "edge": "111",
+    "firefox": "114",
+    "safari": "16.4",
+    "_note": "Vite 8 default build target (baseline widely available); the local store needs OPFS sync access handles in a Worker, available at these versions. Safari evidence pending MV-01."
+  },
+  "desktop": {
+    "macos": "13",
+    "windows": "10",
+    "linux": "x64 and arm64 distributions supported by both Chromium and the distribution (Electron 45)",
+    "_note": "Electron 45 platform support; macOS ships arm64 and x64 builds."
+  },
+  "mobile": {
+    "ios": "16.4",
+    "android": { "api": 26, "version": "8.0", "webview": "111" },
+    "_note": "iOS: Capacitor 9 needs iOS 16; the web view is the OS's WebKit, so the Safari 16.4 build target raises it to 16.4 (evidence pending MV-01). Android: Capacitor 9 minSdk 26; the updatable Android System WebView must be at least Chrome 111."
+  }
+}

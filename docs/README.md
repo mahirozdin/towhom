@@ -64,6 +64,7 @@ from the task slice (`npm run next`) and open only what the slice points to.
 | What is the license (AGPL-3.0-only), what may others do with ToWhom, what is the contributor agreement status and the dependency license policy? | [self-hosting/licensing.md](self-hosting/licensing.md) |
 | How is the backend deployed with Compose; how does a custom server address work; how does self-hosted push work? | [self-hosting/deployment.md](self-hosting/deployment.md) |
 | How is each surface packaged, signed and released? | [self-hosting/distribution.md](self-hosting/distribution.md) |
+| How do I build, sign and verify my own ToWhom release? | [self-hosting/own-build.md](self-hosting/own-build.md) |
 
 ## Benchmarks, quality, operations
 

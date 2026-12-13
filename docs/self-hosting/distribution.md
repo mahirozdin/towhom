@@ -1,6 +1,6 @@
 # Distribution
 
-> Last updated: 2026-12-13 — P16.07
+> Last updated: 2026-12-13 — P16.07, P16.08
 > Source: blueprint §15.4 · Owner of: how each ToWhom surface is packaged, signed, updated and released
 
 ## Distribution per surface
@@ -108,13 +108,56 @@ Every release has:
 
 <sub>Blueprint §15.4</sub>
 
+Built by `infra/scripts/release.py assemble` (P16.08; tests `infra/scripts/test_release.py`; how to run it:
+[own build](own-build.md)). One release directory holds the artifacts and:
+
+| File | Content |
+|---|---|
+| `SHA256SUMS` | SHA-256 of every artifact and metadata file below (`sha256sum -c` format) |
+| `sbom.cdx.json` | CycloneDX 1.6 SBOM of `pnpm-lock.yaml` and `backend/Cargo.lock` at the tag: npm and crates.io purls with the lockfile hashes |
+| `release.json` | Version, source tag `vX.Y.Z`, its commit, the previous tag, `sourceDateEpoch` |
+| `CHANGELOG.md` | Commits since the previous tag grouped by type; `type!:` or `BREAKING CHANGE:` first |
+| `MIGRATIONS.md` | Backend migrations added since the previous tag with their header line; backup-first upgrade note |
+| `IMAGES` | Container images as `name@sha256:…` (the digests a deployment pins in `TOWHOM_*_IMAGE`) |
+| `platforms.json` | The minimum OS/browser pins below |
+| `provenance.intoto.dsse.json` | in-toto v1 statement, SLSA v1 provenance (subjects = `SHA256SUMS` + `IMAGES`; source tag commit, toolchain and lockfile digests), in a DSSE envelope signed with Ed25519 |
+
+- **Refusals:** no tag `vX.Y.Z`, the tag not on `HEAD`, uncommitted changes, a pin below a dependency floor, or a
+  released migration that was changed or removed since the previous tag (SQLx refuses a changed applied
+  migration) → exit 1 and nothing is written.
+- **Deterministic:** timestamps come from the tagged commit; the same tag and artifacts give byte-identical
+  metadata, signature included (Ed25519 is deterministic).
+- **Verification:** `release.py verify --dir DIR --pubkey release-signing.pub.pem` checks the signature, that the
+  signed subjects equal `SHA256SUMS` + `IMAGES`, every file hash, and that no file is unlisted.
+- **Signing key:** `release.py keygen` (OpenSSL 3, Ed25519). The official key and where releases are published
+  belong to the official release host (M12); an own build signs with its own key.
+
 ## Feature contract across surfaces
 
 - The same feature contract applies to all surfaces, with a published capability matrix where a surface
   differs (for example background behavior): [capability matrix](../product/capability-matrix.md).
-- Minimum OS and browser versions are pinned after the Feasibility phase (blueprint P0).
+- Minimum OS and browser versions are pinned after the Feasibility phase (blueprint P0): pinned in P16.08, see
+  [below](#minimum-os-and-browser-versions).
 
 Shell architecture is in the [client architecture](../architecture/client.md); self-hosted push differences
 are in [deployment](deployment.md#push-for-official-mobile-binaries-on-self-hosted-backends).
 
 <sub>Blueprint §15.4</sub>
+
+## Minimum OS and browser versions
+
+Source: [`infra/release/platforms.json`](../../infra/release/platforms.json) (P16.08). Each pin is the floor the
+pinned dependencies declare; `release.py pins` reads those floors from the installed packages and fails when a pin
+is below one, so a dependency bump that raises a floor fails the next release until the pin follows.
+
+| Surface | Minimum | Floor from |
+|---|---|---|
+| Web | Chrome / Edge 111, Firefox 114, Safari 16.4 | Vite 8 default build target; the local store's OPFS sync access handles are available there |
+| macOS | 13 Ventura (arm64, x64) | Electron 45 |
+| Windows | 10 (x64, arm64) | Electron 45 |
+| Linux | x64, arm64 distributions supported by Chromium and their maker | Electron 45 |
+| iOS | 16.4 | Capacitor 9 needs 16; the web view is the OS's WebKit, so the Safari 16.4 target applies |
+| Android | 8.0 (API 26), Android System WebView ≥ 111 | Capacitor 9 `minSdkVersion`; the client build target |
+
+Safari and iOS behaviour at these versions is unverified until MV-01; a higher pin is a product decision, never a
+silent change.
