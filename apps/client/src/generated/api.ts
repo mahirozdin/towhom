@@ -777,6 +777,14 @@ export interface AiUsage {
   estimated: boolean;
 }
 
+/** An organization's managed AI credits in integer units (P15.02). */
+export interface CreditBalance {
+  /** Units a new managed AI request may reserve. */
+  available: number;
+  /** Units held by managed AI requests that have not settled yet. */
+  reserved: number;
+}
+
 /** Credits of a managed call in integer units (absent for BYOK). */
 export interface AiCredits {
   /** Units reserved for the answering call (its ceiling). */
@@ -1623,6 +1631,16 @@ export interface ListModelsOptions {
   signal?: AbortSignal;
 }
 
+/** Options of getCredits. */
+export interface GetCreditsOptions {
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
 /** Options of createAiRequest. */
 export interface CreateAiRequestOptions {
   /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
@@ -1762,6 +1780,8 @@ export interface ApiClient {
   requestToken(options: RequestTokenOptions): Promise<TokenResponse>;
   /** Models the AI gateway offers. `GET /v1/models` · scope `ai:read`. */
   listModels(options?: ListModelsOptions): Promise<ModelList>;
+  /** The organization's managed AI credits. `GET /v1/credits` · scope `ai:read`. */
+  getCredits(options?: GetCreditsOptions): Promise<CreditBalance>;
   /** Run one AI feature (summary, reply draft, compose/rewrite, translate) over granted mail. `POST /v1/ai/requests` · scope `ai:invoke`. */
   createAiRequest(options: CreateAiRequestOptions): Promise<AiResult>;
   /** Answer a question about one mailbox from lexical candidates, reranked transiently (AI search). `POST /v1/ai/search` · scope `ai:invoke`. */
@@ -2034,6 +2054,13 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       };
       if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
       return call<ModelList>(options, 'GET', `/v1/models`, headers, true, opts.signal, undefined);
+    },
+    getCredits(opts = {}) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<CreditBalance>(options, 'GET', `/v1/credits`, headers, true, opts.signal, undefined);
     },
     createAiRequest(opts) {
       const headers: Record<string, string> = {

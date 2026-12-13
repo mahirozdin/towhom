@@ -1,6 +1,6 @@
 # AI Gateway and Context Engine
 
-> Last updated: 2026-12-12 — P13.01, P13.02, P13.03, P13.04, P13.05, P13.06, P13.07, P13.09
+> Last updated: 2026-12-12 — P13.01, P13.02, P13.03, P13.04, P13.05, P13.06, P13.07, P13.09, P15.02
 > Source: blueprint §11.1–11.5 · Owner of: generative AI through the AI Gateway — managed AI and BYOK, AI feature list, token-optimized context representations, AI request lifecycle and credits, prompt-injection defense
 
 Related: [decision engine](decision-engine.md) (classification, never an LLM) · [automation and send safety](automation.md) · [REST API](../api/rest.md) · [MCP server](../api/mcp.md) · [ADR-0012 billing, credits and entitlements](../adr/0012-billing-credits-entitlements.md) · [ADR-0011 API contracts, scopes, approvals](../adr/0011-api-contracts-scopes-approvals.md)
@@ -258,8 +258,8 @@ Implementation (P13.05): `POST /v1/ai/requests` ([REST](../api/rest.md)) → `se
 - **Step 3** — managed models only: reserve the price of the input estimate plus the full output limit (default 1024,
   at most 8192 tokens) under the Idempotency-Key. That reservation is the hard ceiling. A short balance is
   `insufficient_credits` and nothing is sent. A key the ledger already holds is `conflict`: no second call, no second
-  charge. The ledger is the `CreditLedger` port; `MemoryLedger` is the in-process reference. The database ledger and
-  `GET /v1/credits` are P15.02.
+  charge. The ledger is the `CreditLedger` port; `MemoryLedger` is the in-process reference and
+  `service::credits::PgCreditLedger` the database ledger (P15.02, below).
 - **Step 4** — `complete`, `structured_output` (when `output_schema` is given) or `stream` (gateway API; the endpoint
   answers JSON), with a deadline (60 s default) and a cancel signal: the run is spawned, and a dropped HTTP request
   cancels it while the reservation is still settled. A stream is stopped at the output limit (`finish: length`).
@@ -274,6 +274,27 @@ Implementation (P13.05): `POST /v1/ai/requests` ([REST](../api/rest.md)) → `se
   logged or cached (the no-body canary scan covers an AI request). One `ai.request` audit record per authorized
   request: actor, account, outcome, highest policy revision. The audit table has no model column, so the model ID is
   not recorded yet.
+
+Database ledger (P15.02, `billing::ledger` behind `service::credits::PgCreditLedger`): every reserve and settle is
+one short tenant transaction on the append-only `credit_ledger` table, serialized per organization by a
+transaction-level advisory lock, so concurrent reservations never together exceed the balance.
+
+- **Rows** — signed integer `amount_units`; the available balance is their sum. A credit (`grant`, `purchase`) adds;
+  `reserve` holds `-units`; settling writes `capture` (`-used`, at most the hold) and `release` (the hold returned,
+  `+units`), so a settled reservation nets exactly its charge. References are unique per organization
+  (`reserve:<key>`, `capture:<key>`, `release:<key>`, `<kind>:<reference>`): a reused key is `conflict`, a replayed
+  credit is a no-op, a second settlement answers the first and writes nothing.
+- **Hard cap** — a reservation above the available balance is `insufficient_credits`; the balance never goes below
+  zero and usage above the hold is charged at the hold.
+- **No stuck reservation** — before each reservation (and on `GET /v1/credits`) holds older than 15 minutes
+  (`STALE_RESERVATION_MS`, longer than any provider deadline) without a settlement are released whole; a late
+  settlement of such a hold then charges nothing. A ledger the attempt cannot reach is `LedgerUnavailable`
+  (`503`) and the provider is not called.
+- **Balance** — `GET /v1/credits` ([REST](../api/rest.md)): `available` and `reserved` units of the caller's
+  organization. Credits arrive only from verified billing events or an operator; plan amounts are [TBD].
+- Tests: `backend/crates/billing/tests/ledger.rs` (hard cap, idempotency, stale release, RLS, append-only, concurrent
+  reservations/settlements/retries, a property test against a model), `backend/crates/server-api/tests/credits.rs`
+  (managed request debits, BYOK writes no row, balance over HTTP).
 
 The append-only credit ledger contract (reserve → settle or release; BYOK requests never consume credits) is owned by the [commercial model](../product/commercial-model.md) and [ADR-0012](../adr/0012-billing-credits-entitlements.md); the `credit_ledger` table is in the [data model](data-model.md). Managed AI credit amounts, rate limits and fair use are **[TBD]** — *Open item*, see [open items](../reference/open-items.md).
 

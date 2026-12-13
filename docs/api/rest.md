@@ -1,6 +1,6 @@
 # REST API
 
-> Last updated: 2026-12-12 — P13.01, P13.02, P13.03, P13.05, P13.06, P13.07, P15.01
+> Last updated: 2026-12-12 — P13.01, P13.02, P13.03, P13.05, P13.06, P13.07, P15.01, P15.02
 > Source: blueprint §13.1–13.2 · Owner of: agent-access decisions, REST API conventions (headers, status mapping, errors) and the `/v1` endpoint map
 
 Related: [MCP server](mcp.md) · [webhooks](webhooks.md) · [automation and send safety](../architecture/automation.md) · [AI Gateway](../architecture/ai-gateway.md) · [ADR-0011 API contracts, scopes, approvals](../adr/0011-api-contracts-scopes-approvals.md)
@@ -89,7 +89,7 @@ Contract choices (P4.06, [`contracts/openapi.yaml`](../../contracts/openapi.yaml
 | POST /v1/ai/requests | Summary, draft, rewrite, translate (P13.05) | ai:invoke + mail scopes |
 | POST /v1/ai/search | AI search over lexical candidates with transient rerank, `searched_scope` + `coverage` (P13.07) | ai:invoke + mail scopes |
 | GET, PUT /v1/ai/consent | The caller's own AI processing consent (P13.06; read: `ai:read`, record: `ai:invoke`) | ai:read / ai:invoke |
-| GET /v1/models, GET /v1/credits | Registry (`GET /v1/models`, P13.02: every model of the dynamic registry with capabilities, credit price for managed models, availability and the registry `revision`; empty without AI configured; P13.03: only the models the organization AI policy allows, empty with AI off) and ledger | ai:read |
+| GET /v1/models, GET /v1/credits | Registry (`GET /v1/models`, P13.02: every model of the dynamic registry with capabilities, credit price for managed models, availability and the registry `revision`; empty without AI configured; P13.03: only the models the organization AI policy allows, empty with AI off) and ledger (`GET /v1/credits`, P15.02: the organization's `available` and `reserved` credit units; every member; stale holds released first; zero without credits) | ai:read |
 | GET/POST/DELETE /v1/agent-grants | Issue/revoke scoped agent access | grants:manage |
 | GET/POST/DELETE /v1/webhooks | Endpoint lifecycle | webhooks:manage |
 | GET /v1/events | Cursor-based replay of safe metadata events | events:read |

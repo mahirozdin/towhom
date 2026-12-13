@@ -1967,6 +1967,15 @@ pub struct AiUsage {
     pub estimated: bool,
 }
 
+/// An organization's managed AI credits in integer units (P15.02).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CreditBalance {
+    /// Units a new managed AI request may reserve.
+    pub available: i64,
+    /// Units held by managed AI requests that have not settled yet.
+    pub reserved: i64,
+}
+
 /// Credits of a managed call in integer units (absent for BYOK).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AiCredits {
@@ -2908,6 +2917,13 @@ pub const OPERATIONS: &[OperationSpec] = &[
         id: "listModels",
         method: "GET",
         path: "/v1/models",
+        scope: "ai:read",
+        public: false,
+    },
+    OperationSpec {
+        id: "getCredits",
+        method: "GET",
+        path: "/v1/credits",
         scope: "ai:read",
         public: false,
     },
@@ -4092,6 +4108,29 @@ pub fn list_models_request(request_id: Option<&str>, organization_id: Option<&st
 
 /// Decodes the response of [`list_models_request`].
 pub fn list_models_decode(response: &Response<'_>) -> Result<ModelList, ClientError> {
+    decode(response)
+}
+
+/// The organization's managed AI credits. `GET /v1/credits` · scope `ai:read`.
+pub fn get_credits_request(request_id: Option<&str>, organization_id: Option<&str>) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "GET",
+        path: "/v1/credits".to_string(),
+        headers: hdrs,
+        body: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`get_credits_request`].
+pub fn get_credits_decode(response: &Response<'_>) -> Result<CreditBalance, ClientError> {
     decode(response)
 }
 

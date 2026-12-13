@@ -1,6 +1,6 @@
 # Data model and retention
 
-> Last updated: 2026-12-12 — P13.04
+> Last updated: 2026-12-12 — P13.04, P15.02
 > Source: blueprint §9.1–§9.5 · Owner of: what data lives where (provider/backend/client), retention defaults, the tenancy model, the PostgreSQL logical schema and the client SQLite schema
 
 Related decisions: [ADR-0005 server-side sync, no body persistence, credential vault](../adr/0005-server-side-sync-and-credential-vault.md) ·
@@ -168,7 +168,7 @@ Migration draft. All tenant-owned tables carry `organization_id` (invariant **I-
 | webhook_endpoints / webhook_deliveries | url_enc, secret_ref, filters, enabled / event_id, endpoint_id, attempt, next_run, status, redacted_error |
 | audit_events | organization_id, actor_id, actor_type, action, target_ref, outcome, policy_version, approval_ref, request_id, at; **no body** |
 | subscriptions / entitlements | organization_id or user_id, billing_source, plan, status, renewal_at, config_version |
-| credit_ledger | owner, event_id, amount_units, reservation_id, type, created_at; unique idempotency ref |
+| credit_ledger | owner, event_id, amount_units, reservation_id, type, created_at; unique idempotency ref. Signed units, balance = sum (P15.02: reserve `-units`, capture `-used`, release `+units`; [AI gateway](ai-gateway.md#request-lifecycle-and-credits)) |
 | model_registry | model_id, provider, revision, capabilities, cost_config_version, availability |
 | consent_records / deletion_jobs | user_id, policy_version, purpose (e.g. `notification_previews`, P10.08: newest record wins, default not granted), status, at / erase workflow state |
 

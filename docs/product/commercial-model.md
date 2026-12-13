@@ -1,6 +1,6 @@
 # Commercial model
 
-> Last updated: 2026-12-12 — P15.01
+> Last updated: 2026-12-12 — P15.01, P15.02
 > Source: blueprint §2.1–§2.2 · Owner of: ToWhom plans, entitlements and the billing contract
 
 Architecture decision: [ADR-0012 — billing, credits and plan entitlements](../adr/0012-billing-credits-entitlements.md). Credit metering inside the AI path: [AI gateway](../architecture/ai-gateway.md).
@@ -58,7 +58,7 @@ Entitlement values are config-driven; Team plan price and packaging are [TBD] an
 
 ### Credit ledger
 
-- Credit ledger is append-only: reserve → settle or release. Per model/operation price estimate and hard budget; input/output/cache tokens metered separately. BYOK requests never consume credits.
+- Credit ledger is append-only: reserve → settle or release. Per model/operation price estimate and hard budget; input/output/cache tokens metered separately. BYOK requests never consume credits. Implementation (P15.02): integer units, the balance never below zero, unique reference per row, stale holds released — [AI gateway](../architecture/ai-gateway.md#request-lifecycle-and-credits).
 - Monthly credit amount, conversion factor, top-up validity and refund policy are TBD. The trial is not unlimited inference; trial credits and abuse controls are TBD ([open items](../reference/open-items.md)).
 
 ### Subscription end and downgrade

@@ -244,6 +244,8 @@ fn request_for(
         "listModels" => wire::list_models_request(None, org),
         // P13.06: the caller's own AI consent in the organization.
         "getAiConsent" => wire::get_ai_consent_request(None, org),
+        // P15.02: the organization's managed AI credits.
+        "getCredits" => wire::get_credits_request(None, org),
         "setAiConsent" => {
             wire::set_ai_consent_request(key, None, org, &wire::AiConsentChange { granted: false })
         }
@@ -696,14 +698,24 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
         for (user, org) in denied {
             if matches!(
                 spec.id,
-                "getMe" | "getEntitlements" | "listModels" | "getAiConsent" | "setAiConsent"
+                "getMe"
+                    | "getEntitlements"
+                    | "listModels"
+                    | "getAiConsent"
+                    | "setAiConsent"
+                    | "getCredits"
             ) && *user == U_PERSONAL
             {
                 continue; // the personal owner's own profile (and the model registry, own consent) is theirs
             }
             if matches!(
                 spec.id,
-                "getMe" | "getEntitlements" | "listModels" | "getAiConsent" | "setAiConsent"
+                "getMe"
+                    | "getEntitlements"
+                    | "listModels"
+                    | "getAiConsent"
+                    | "setAiConsent"
+                    | "getCredits"
             ) && *user == U_OWNER_B
                 && *org == Some(ORG_B)
             {
@@ -754,6 +766,7 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                 | "listModels"
                 | "getAiConsent"
                 | "setAiConsent"
+                | "getCredits"
         ) {
             let r = send(
                 &app,

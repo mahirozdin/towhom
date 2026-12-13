@@ -39,6 +39,7 @@ pub mod ai_search;
 pub mod backfill;
 pub mod byok;
 pub mod context;
+pub mod credits;
 pub mod drafts;
 pub mod entitlements;
 #[cfg(feature = "harness")]

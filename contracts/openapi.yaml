@@ -13,7 +13,7 @@
 # and the send state on operations. P8.23: the history backfill plan, progress and pause/resume/cancel. P13.01:
 # `POST /v1/context` (canonical context builder). P13.02: the AI model registry (`GET /v1/models`). P13.06: the
 # caller's AI processing consent (`GET`/`PUT /v1/ai/consent`) for the AI panel. P15.01: the organization's plan
-# entitlements (`GET /v1/entitlements`).
+# entitlements (`GET /v1/entitlements`). P15.02: the organization's managed AI credits (`GET /v1/credits`).
 # Further endpoints of the map in
 # docs/api/rest.md are added here first, additively, by the task that builds them. `WS /v1/live` is not an
 # OpenAPI operation; its frames are specified in docs/architecture/sync.md#live-channel.
@@ -1598,6 +1598,41 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ModelList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/credits:
+    get:
+      operationId: getCredits
+      summary: The organization's managed AI credits.
+      description: >-
+        The caller's organization's balance in the append-only credit ledger, in integer units: `available` is what
+        a new managed AI request may reserve (credits minus charges minus open holds; never negative, no overage)
+        and `reserved` is held by requests still running. Holds left by an attempt that never settled are released
+        first. An organization without credits answers zero; BYOK requests never consume credits and never appear
+        here. Reading it never charges anything.
+      tags: [ai]
+      x-scope: ai:read
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+      responses:
+        '200':
+          description: The balance.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreditBalance'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -3793,6 +3828,21 @@ components:
           minimum: 0
         estimated:
           type: boolean
+    CreditBalance:
+      type: object
+      description: An organization's managed AI credits in integer units (P15.02).
+      required: [available, reserved]
+      properties:
+        available:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Units a new managed AI request may reserve.
+        reserved:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Units held by managed AI requests that have not settled yet.
     AiCredits:
       type: object
       description: Credits of a managed call in integer units (absent for BYOK).

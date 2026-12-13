@@ -1826,6 +1826,23 @@ async fn set_ai_consent(
     run.await.map(Json).map_err(|e| fail(&rid, e))
 }
 
+/// `GET /v1/credits` (P15.02).
+async fn get_credits(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+) -> Reply<Json<wire::CreditBalance>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let b = state.service.credits(&c).await?;
+        Ok::<_, ServiceError>(wire::CreditBalance {
+            available: i64::try_from(b.available).unwrap_or(i64::MAX),
+            reserved: i64::try_from(b.reserved).unwrap_or(i64::MAX),
+        })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
 fn ai_consent(c: service::ai_requests::AiConsent) -> wire::AiConsent {
     wire::AiConsent {
         granted: c.granted,
@@ -2108,6 +2125,7 @@ pub fn router(service: Service, instance: InstanceConfig) -> Router {
         .route("/v1/ai/requests", post(create_ai_request))
         .route("/v1/ai/search", post(ai_search))
         .route("/v1/ai/consent", get(get_ai_consent).put(set_ai_consent))
+        .route("/v1/credits", get(get_credits))
         .route("/v1/operations/{operation_id}", get(get_operation))
         .route(
             "/v1/operations/{operation_id}/cancel",

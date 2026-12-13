@@ -210,6 +210,11 @@ pub const ROUTES: &[Declared] = &[
         id: "setAiConsent",
         access: Access::Member(Permission::MailboxRead),
     },
+    // P15.02: every member sees the organization's managed AI credits (the AI panel's credit indicator).
+    Declared {
+        id: "getCredits",
+        access: Access::Member(Permission::MailboxRead),
+    },
 ];
 
 /// `WS /v1/live` (invalidations with reconnect cursor; frames in docs/architecture/sync.md#live-channel).
