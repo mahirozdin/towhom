@@ -21,6 +21,11 @@ path = "src/main.rs"
 name = "towhom-migrate"
 path = "src/migrate_main.rs"
 
+# P16.02: encrypted backup/restore of the metadata database (`storage::backup`); ships next to the API binary.
+[[bin]]
+name = "towhom-backup"
+path = "src/backup_main.rs"
+
 [dependencies]
 # Composition root (P5.16): wires the layers; holds no request handler of its own.
 # P14.04: the remote MCP server router, merged next to the REST router when configured.
@@ -50,7 +55,7 @@ serde_json = "1.0"
 # Process smoke test against PostgreSQL (P5.16): the seeded API fixture, a WebSocket client for `WS /v1/live`.
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
 service = { path = "../../crates/service", features = ["harness"] }
-# P16.01 migrate test: a throwaway PostgreSQL server with empty databases (already a dependency; feature only).
+# P16.01 migrate test and P16.02 backup drill test: a throwaway PostgreSQL server seeded with the migration harness (feature only).
 storage = { path = "../../crates/storage", features = ["harness"] }
 tokio-tungstenite = { version = "0.29.0", default-features = false, features = ["connect"] }
 

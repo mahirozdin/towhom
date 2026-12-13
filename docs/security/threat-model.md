@@ -1,6 +1,6 @@
 # Threat model and credential security
 
-> Last updated: 2026-12-13 — P14.05
+> Last updated: 2026-12-13 — P14.05, P16.02
 > Source: blueprint §14.1–14.3 · Owner of: threats and their controls, the credential vault design, product-account auth and operator access
 
 ToWhom's backend holds full-mailbox credentials for every user, which makes it the highest-value security
@@ -73,6 +73,9 @@ Tests: `backend/crates/egress/tests/guard.rs`.
 - Data-encryption keys are wrapped by a KMS/secret-store key that never enters the database.
 - Decryption happens only in connection-manager workers and only in memory.
 - Disconnecting a mailbox deletes its secret immediately.
+- Backups copy vault rows as ciphertext (never opened) inside an encrypted backup file; a restore deletes every
+  credential and BYOK key a newer replay set no longer lists, so a deleted secret never comes back (P16.02,
+  [deployment → backup and restore](../self-hosting/deployment.md#backup-and-restore)).
 - The connect screen states in plain language that the credential is stored encrypted on the chosen backend.
 
 Implementation (P5.08, [`storage::vault`](../../backend/crates/storage/src/vault.rs)):

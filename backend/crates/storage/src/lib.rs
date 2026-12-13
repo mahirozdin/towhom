@@ -31,11 +31,15 @@
 //!
 //! P5.15: [`audit`] is the audit writer (append-only `audit_events`, §9.3 fields as codes and IDs only, in the
 //! caller's tenant transaction) and the audited least-privilege operator path ([`audit::OPERATOR_ROLE`]).
+//!
+//! P16.02: [`backup`] writes and restores encrypted backups (metadata, sealed vault rows, billing) and re-applies
+//! the tombstones, revocations and hard deletes of newer replay sets on restore (ADR-0015).
 
 use sqlx::migrate::{MigrateError, Migrator};
 use sqlx::postgres::{PgPool, PgPoolOptions};
 
 pub mod audit;
+pub mod backup;
 pub mod changes;
 pub mod field;
 #[cfg(feature = "harness")]

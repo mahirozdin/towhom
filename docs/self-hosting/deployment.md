@@ -1,6 +1,6 @@
 # Self-hosted deployment and custom server address
 
-> Last updated: 2026-12-13 — P16.01
+> Last updated: 2026-12-13 — P16.01, P16.02
 > Source: blueprint §15.2–15.3 · Owner of: the self-host deployment bundle, production compose requirements, official apps with a custom server address, self-hosted mobile push options
 
 Self-hosting is allowed by the [license](licensing.md) without feature or usage limits. A backend account is
@@ -56,7 +56,7 @@ The production compose must provide:
 - resource limits;
 - non-root containers;
 - network separation;
-- backup/restore CLI;
+- backup/restore CLI (built: `towhom-backup`, P16.02, see [Backup and restore](#backup-and-restore));
 - model download with checksum verification (built: `models/image/Dockerfile` fetches the `models/registry` pins and fails the build on any size or SHA-256 difference, P9.02);
 - config schema;
 - one-time admin bootstrap credential;
@@ -102,7 +102,7 @@ Start order: `postgres` healthy → `decision-model` (verifies the pinned model 
 | Network separation | `edge` (proxy ↔ api), `data` (`internal`: PostgreSQL, migrate, api, worker), `egress` (api and worker to mail and identity providers); the model check has no network; only the proxy publishes ports |
 | Model checksum verification | `decision-model` must exit 0 before the worker starts |
 | No default passwords | No secret value in the compose or `.env`; every password and key is a random secret file. Non-secret defaults only: `TOWHOM_DOMAIN=localhost` (internal CA), local image tags |
-| Backup/restore CLI | Not yet: P16.02 |
+| Backup/restore CLI | `towhom-backup` (P16.02): [Backup and restore](#backup-and-restore) |
 | Config schema, one-time admin bootstrap credential | Not yet: P16.10 (configuration errors already exit 2 naming the variable) |
 | Fake provider for development | The development stack (`infra/dev/compose.yaml`) and `towhom-api --fake-provider`; the production compose always runs `--real-providers` |
 
@@ -122,6 +122,32 @@ configuration error, 1 = database failure; messages never contain a value. Test:
 | `DATABASE_URL` or `DATABASE_URL_FILE` | Required. The owner's `postgres://…` (the PostgreSQL bootstrap user in the compose) |
 | `TOWHOM_APP_DATABASE_URL_FILE` | Optional. The API and worker `DATABASE_URL_FILE`; its role and password are provisioned |
 | `TOWHOM_VAULT_DATABASE_URL_FILE` | Optional. The vault URL file; its role and password are provisioned |
+
+## Backup and restore
+
+`towhom-backup` (P16.02, [`backend/bin/api/src/backup_main.rs`](../../backend/bin/api/src/backup_main.rs) over
+[`storage::backup`](../../backend/crates/storage/src/backup.rs); [ADR-0015](../adr/0015-retention-deletion-backup-region.md))
+ships next to `towhom-api`. The database comes from `DATABASE_URL` / `DATABASE_URL_FILE`, the key from `--key-file`
+or `TOWHOM_BACKUP_KEY_FILE`; output is counts only.
+
+| Command | What it does |
+|---|---|
+| `keygen --out FILE` | New 256-bit backup key (64 hex digits, mode 0600). Keep it outside the database host and its backups; a key file readable by group or others is refused. |
+| `create --out FILE` | Full backup at one `REPEATABLE READ` snapshot: every `public` table (metadata, vault rows still sealed under the KEK, billing), sequence states, schema version and the replay set. Needs a superuser or `BYPASSRLS` role (forced RLS would hide tenant rows; refused, never partial). |
+| `tombstones --out FILE` | Replay set only: `deleted_at` tombstones, revocations (`revoked_at` + `revoke_reason`, `disabled_at` + `connection_state`) and the live ID sets of `mailbox_accounts`, `provider_secrets`, `byok_secrets`. Small; run it often (more often than `create`). |
+| `inspect --in FILE` | Authenticates the whole file and prints its summary, without a database. |
+| `restore --in FILE [--replay FILE]…` | Superuser, into a fresh database: migrates it to the backup's schema version (the release that wrote the backup), refuses any non-empty table, loads with triggers paused, then re-applies each newer replay set with triggers on: tombstones and revocations are set again, and accounts, credentials and BYOK keys a newer live set no longer lists are deleted again (accounts with the disconnect cascade). A replay set older than the backup is refused. One transaction: a failure leaves the target empty. |
+| `verify --replay FILE` | Checks a restored database against a replay set: no deleted row live, no revoked row active, no hard-deleted ID back. |
+
+Files: 48-byte header (magic, version, kind, key ID, nonce prefix), then XChaCha20-Poly1305 chunks of ≤ 1 MiB
+bound to the header, their position and a last-chunk flag: a wrong key, any flipped, reordered, dropped or appended
+chunk and truncation fail before anything is applied. Files are written through `<out>.partial` and never overwrite.
+
+Drill: [`infra/deployment/backup_drill.sh`](../../infra/deployment/backup_drill.sh) (`SOURCE_DATABASE_URL`,
+`SCRATCH_DATABASE_URL`, `TOWHOM_BACKUP_KEY_FILE`, optional `BACKUP_FILE`) restores a backup into a scratch database,
+re-applies the source's current replay set, runs `verify` and prints the elapsed time; tested end to end by
+`backend/bin/api/tests/backup_drill.rs`. Scheduling, retention (backups 30 days [PROPOSED]) and off-host storage are
+the operator's.
 
 ## API process configuration
 

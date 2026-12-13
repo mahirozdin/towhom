@@ -59,6 +59,8 @@ impl From<sqlx::Error> for HarnessError {
 /// A PostgreSQL server that hands out empty, uniquely named databases. Removes its container on drop.
 pub struct TestServer {
     admin: PgConnectOptions,
+    /// `postgres://…` URL of the admin connection (for child processes such as the backup CLI, P16.02).
+    admin_url: String,
     container: Option<String>,
 }
 
@@ -71,6 +73,7 @@ impl TestServer {
                 .map_err(|e| HarnessError(format!("{TEST_DATABASE_URL_ENV}: {e}")))?;
             let server = TestServer {
                 admin,
+                admin_url: url,
                 container: None,
             };
             server.wait_ready(Duration::from_secs(10)).await?;
@@ -106,6 +109,7 @@ impl TestServer {
         // From here on `Drop` removes the container, also when a later step fails.
         let mut server = TestServer {
             admin: PgConnectOptions::new(),
+            admin_url: String::new(),
             container: Some(id.clone()),
         };
         let port = Command::new("docker")
@@ -126,6 +130,7 @@ impl TestServer {
             .username("towhom_test")
             .password(&password)
             .database("postgres");
+        server.admin_url = format!("postgres://towhom_test:{password}@127.0.0.1:{port}/postgres");
         server.wait_ready(Duration::from_secs(90)).await?;
         Ok(server)
     }
@@ -160,8 +165,57 @@ impl TestServer {
     pub fn attach(&self) -> TestServer {
         TestServer {
             admin: self.admin.clone(),
+            admin_url: self.admin_url.clone(),
             container: None,
         }
+    }
+
+    /// `postgres://…` URL of `db`'s database on this server, as the admin role (P16.02: handed to a child process
+    /// in an environment variable, never on a command line).
+    pub fn database_url(&self, db: &PgPool) -> String {
+        let name = db
+            .connect_options()
+            .get_database()
+            .unwrap_or("postgres")
+            .to_owned();
+        let (base, query) = match self.admin_url.split_once('?') {
+            Some((b, q)) => (b, Some(q)),
+            None => (self.admin_url.as_str(), None),
+        };
+        let authority_end = base.find("://").map_or(0, |i| i + 3);
+        let root = match base[authority_end..].find('/') {
+            Some(i) => &base[..authority_end + i],
+            None => base,
+        };
+        match query {
+            Some(q) => format!("{root}/{name}?{q}"),
+            None => format!("{root}/{name}"),
+        }
+    }
+
+    /// A new database at the latest migration holding the upgrade seed rows of every version (each seed runs
+    /// right after its migration, as in the upgrade proof of [`check_migrations`]): a row in every table.
+    pub async fn seeded_db(
+        &self,
+        migrator: &Migrator,
+        seeds: &Seeds,
+    ) -> Result<PgPool, HarnessError> {
+        let db = self.fresh_db().await?;
+        for m in migrator
+            .iter()
+            .filter(|m| m.migration_type.is_up_migration())
+        {
+            migrator
+                .run_to(m.version, &db)
+                .await
+                .map_err(|e| HarnessError(format!("migration {}: {e}", m.version)))?;
+            if let Some(sql) = seeds.0.get(&m.version) {
+                db.execute(AssertSqlSafe(sql.clone()))
+                    .await
+                    .map_err(|e| HarnessError(format!("seed {}: {e}", m.version)))?;
+            }
+        }
+        Ok(db)
     }
 
     /// Creates a new empty database and returns a pool to it.
@@ -609,7 +663,8 @@ async fn tenant_violations(pool: &PgPool) -> Result<Vec<String>, HarnessError> {
     Ok(out)
 }
 
-async fn row_counts(pool: &PgPool) -> Result<BTreeMap<String, i64>, HarnessError> {
+/// Row count of every `public` table except the SQLx bookkeeping table.
+pub async fn row_counts(pool: &PgPool) -> Result<BTreeMap<String, i64>, HarnessError> {
     let tables: Vec<String> = sqlx::query_scalar(
         "SELECT relname::text FROM pg_class
           WHERE relnamespace = 'public'::regnamespace AND relkind IN ('r','p') AND relname <> $1",

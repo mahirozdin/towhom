@@ -1109,3 +1109,30 @@ impl<K: KeyEncryptionKey> VaultOpener<K> {
         })
     }
 }
+
+/// Backup support (P16.02, ADR-0015): the IDs of every stored mailbox credential, read by
+/// [`crate::backup`] into a replay set. Runs on the backup's own connection (a superuser or `BYPASSRLS` role); the
+/// credentials themselves are only ever copied as ciphertext, never opened.
+pub(crate) async fn backup_live_ids(
+    conn: &mut sqlx::PgConnection,
+) -> Result<Vec<String>, sqlx::Error> {
+    sqlx::query_scalar("SELECT id::text FROM provider_secrets ORDER BY id")
+        .fetch_all(conn)
+        .await
+}
+
+/// Restore support (P16.02, ADR-0015): deletes every restored mailbox credential that a newer replay set no longer
+/// lists (deleted on disconnect or revoke after the backup was taken), so a deleted secret never comes back.
+/// Returns the number of credentials deleted.
+pub(crate) async fn restore_purge(
+    conn: &mut sqlx::PgConnection,
+    live: &[String],
+) -> Result<u64, sqlx::Error> {
+    Ok(
+        sqlx::query("DELETE FROM provider_secrets WHERE NOT (id = ANY ($1::text[]::uuid[]))")
+            .bind(live)
+            .execute(conn)
+            .await?
+            .rows_affected(),
+    )
+}
