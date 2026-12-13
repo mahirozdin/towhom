@@ -268,6 +268,32 @@ describe('AI search box (UX-14)', () => {
     await ui.unmount();
   });
 
+  it('still runs with no hits at all: the searched mailboxes come from the coverage (P13 review r1)', async () => {
+    const { source, searches } = fakeSource();
+    // Several mailboxes searched, nothing found locally or by the server: the user picks one.
+    const ui = await render(<AiSearch source={source} view={view({ local: [], server: [], full: false })} labels={LABELS} />);
+    const options = [...ui.el.querySelectorAll('select[name="ai-search-account"] option')].map((o) => o.textContent);
+    expect(options).toEqual(['Choose a mailbox', 'Work', 'Home']);
+    await ui.type('textarea[name="ai-search-question"]', 'When is the renewal due?');
+    await ui.type('select[name="ai-search-account"]', 'acc-a');
+    await ui.click('[data-action="ai-search-run"]');
+    expect(searches).toHaveLength(1);
+    expect(searches[0]?.account_id).toBe('acc-a');
+    expect(searches[0]?.local_message_ids).toEqual([]);
+    expect(ui.el.querySelector('[data-error]')).toBeNull();
+    await ui.unmount();
+
+    // One mailbox searched, no hits: no choice needed, the search runs on it.
+    const one = fakeSource();
+    const v = { ...view({ local: [], server: [] }), coverage: { mailboxes: [mailbox('acc-b', false)], needsBodies: true, complete: false } };
+    const ui2 = await render(<AiSearch source={one.source} view={v} labels={LABELS} />);
+    expect(ui2.el.querySelector('select[name="ai-search-account"]')).toBeNull();
+    await ui2.type('textarea[name="ai-search-question"]', 'q');
+    await ui2.click('[data-action="ai-search-run"]');
+    expect(one.searches[0]?.account_id).toBe('acc-b');
+    await ui2.unmount();
+  });
+
   it('is not offered without a search-capable source', async () => {
     const { source } = fakeSource();
     const plain: AiSource = { listModels: source.listModels, consent: source.consent, setConsent: source.setConsent, request: source.request };

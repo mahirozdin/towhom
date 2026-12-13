@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // AI search beside the search results (P13.07, UX-14; flow in aiSearch.ts): the user asks a question about the results
-// in one mailbox (the only one, else a choice), runs it once per click and sees a read-only, plain-text answer (never
-// markup), the messages it is based on, what was searched and whether that was complete — with the gaps named
-// otherwise, never "all mail". Consent works as in the AI panel; with AI off the box says so and search keeps working.
+// in one mailbox (the only one, else a choice; with no hits, among the mailboxes searched), runs it once per click and
+// sees a read-only, plain-text answer (never markup), the messages it is based on, what was searched and whether that
+// was complete — with the gaps named otherwise, never "all mail". Consent works as in the AI panel; with AI off the box says so and search keeps working.
 // The workspace keys it by the search, so a new search starts a fresh box (an old answer is about other results).
 import { useEffect, useRef, useState } from 'react';
 import { useT } from '../../i18n/I18nProvider';
@@ -26,7 +26,10 @@ type Run =
 
 export function AiSearch({ source, view, labels }: AiSearchProps) {
   const t = useT();
-  const accounts = [...new Set([...view.local, ...view.server].map((m) => m.accountId))];
+  // The mailboxes of the results; with no hits at all, the mailboxes searched (the provider search may still find
+  // what the device has not indexed).
+  const hits = [...new Set([...view.local, ...view.server].map((m) => m.accountId))];
+  const accounts = hits.length > 0 ? hits : [...new Set(view.coverage.mailboxes.map((m) => m.accountId))];
   const [accountId, setAccountId] = useState('');
   const [question, setQuestion] = useState('');
   const [run, setRun] = useState<Run>({ step: 'idle' });
