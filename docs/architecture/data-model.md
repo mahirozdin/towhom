@@ -1,6 +1,6 @@
 # Data model and retention
 
-> Last updated: 2026-12-13 — P13.04, P15.02, P12.04, P14.02
+> Last updated: 2026-12-13 — P13.04, P15.02, P12.04, P14.02, P14.10
 > Source: blueprint §9.1–§9.5 · Owner of: what data lives where (provider/backend/client), retention defaults, the tenancy model, the PostgreSQL logical schema and the client SQLite schema
 
 Related decisions: [ADR-0005 server-side sync, no body persistence, credential vault](../adr/0005-server-side-sync-and-credential-vault.md) ·
@@ -163,7 +163,7 @@ Migration draft. All tenant-owned tables carry `organization_id` (invariant **I-
 | snoozes / followups | user_id, message_id or thread_id, due_at, state, notified_at (P12.04) |
 | working_hours | user_id, time_zone, days (bitmask, Monday = bit 0), start_minute, end_minute (P12.04) |
 | assignments / internal_comments | thread_id, assignee or author membership_id, state / body_enc, created_at (tables exist in MVP; no UI) |
-| automation_policies / automation_runs | policy definition, triggers, allowed_actions, budget, status, revision / policy_id, trigger_id, operation_id, state, audit_ref |
+| automation_policies / automation_runs | policy definition, triggers, allowed_actions, budget, status, revision; P14.10: create_key + create_digest (creating `Idempotency-Key`, unique per member), update_key + update_digest (last change, for replay) / policy_id, trigger_id, operation_id, state, audit_ref |
 | approvals | id, requester (agent/automation), action, exact_payload_hash, mailbox_account_id, recipients_hash, expires_at, decided_by, decision; P14.03: draft_id + draft_revision (the bound draft; cascades with it), idempotency_key, operation_id (the send that used it, single use) |
 | agent_grants | id, user_id or organization scope, principal_id, scopes, allowed_accounts, allowed_recipients, expires_at, revoked_at; audience (`rest`/`mcp`), token_hash (SHA-256 of the bearer token, unique; the token is never stored), idempotency_key (unique per member) (P14.02, [agent grants](../api/rest.md#agent-grants-and-scopes)) |
 | webhook_endpoints / webhook_deliveries / webhook_events | url_enc, secret_ref (`gen:<n>`, no key material), previous_secret_ref + expiry, filters (event_types, account_ids), enabled, agent_grant_id, verified_at / event_id, endpoint_id, attempt, next_run (lease while delivering), status (+ skipped), last_status_code, redacted_error / event_type, mailbox_account_id, membership_id, sequence, metadata-only data (P14.05) |

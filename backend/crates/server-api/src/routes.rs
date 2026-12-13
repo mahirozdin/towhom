@@ -129,6 +129,32 @@ pub const ROUTES: &[Declared] = &[
         id: "previewSmartBox",
         access: Access::Member(Permission::MailboxRead),
     },
+    // P14.10: automation policies are the caller's own configuration (draft-only, I-08); every member may keep them,
+    // and the service requires a draft-capable grant on the policy's account to save or enable one.
+    Declared {
+        id: "listAutomations",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "createAutomation",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "getAutomation",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "updateAutomation",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "killAutomation",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "dryRunAutomation",
+        access: Access::Member(Permission::MailboxRead),
+    },
     // P12.04: snoozes and follow-ups are the caller's own view state (never a provider change, I-07): any live
     // grant on the target's account, checked by the service; a member without any grant gets 404 on the list.
     // The scheduled-send list shows sends of the accounts the caller reads. Working hours are the caller's own

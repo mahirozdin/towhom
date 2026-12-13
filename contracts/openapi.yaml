@@ -50,6 +50,8 @@ tags:
     description: Message bodies and attachments, streamed provider → backend → client through short-lived grants.
   - name: boxes
     description: Custom smart boxes (view-only virtual boxes scored by the decision model; never a provider change).
+  - name: automations
+    description: Draft-only automation policies (explicit, revocable; nothing is sent in MVP, I-08).
   - name: auth
     description: Product sign-in (system-browser authorization-code flow with PKCE) and the token endpoint.
   - name: ai
@@ -1350,6 +1352,239 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/SmartBoxPreview'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/automations:
+    get:
+      operationId: listAutomations
+      summary: List the caller's automation policies.
+      description: >-
+        P14.10 (blueprint §12). The caller's own live policies, oldest first, revoked ones included, each with its
+        canonical definition (contracts/policy-schema automation-policy.v1). A policy past its expiry reads
+        `expired`. First-party only: no agent grant can hold the automation scopes.
+      tags: [automations]
+      x-scope: automation:read
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+      responses:
+        '200':
+          description: The caller's policies.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AutomationPolicyList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+    post:
+      operationId: createAutomation
+      summary: Save a draft-only automation policy.
+      description: >-
+        P14.10 (blueprint §12.1–12.3, I-08). `definition` is the JSON text of an automation policy
+        (contracts/policy-schema automation-policy.v1), sent as a string so the server's strict reader sees it
+        exactly (unknown or duplicate keys are refused). MVP is draft-only: any send mode other than `draft_only`
+        is invalid_policy `send_mode_not_allowed`. The §12.3 guardrails are invalid_policy too (codes:
+        `new_recipients_not_allowed`, `attachments_not_allowed`, `loop_protection_required`, `guardrail_weakened`,
+        `sender_allowlist_required`, `expiry_in_past`, `expiry_too_far`, …). `account_id` needs a draft-capable
+        grant (draft, send_as, send_on_behalf or manage): no grant at all is invalid_policy `account_not_granted`
+        like an unknown account, a read-only grant is scope_required. The policy starts as a `draft` (not live).
+        The Idempotency-Key is unique per member: the same key and definition answer the same policy, another
+        definition is conflict. Audited `automation.create` with the revision.
+      tags: [automations]
+      x-scope: automation:write
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AutomationPolicyCreate'
+      responses:
+        '200':
+          description: The draft policy.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AutomationPolicy'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/InvalidPolicy'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/automations/{policy_id}:
+    get:
+      operationId: getAutomation
+      summary: Read one of the caller's automation policies.
+      description: P14.10. Another member's, another tenant's or an unknown policy is not_found.
+      tags: [automations]
+      x-scope: automation:read
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/PolicyIdPath'
+      responses:
+        '200':
+          description: The policy.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AutomationPolicy'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+    patch:
+      operationId: updateAutomation
+      summary: Replace a policy's definition and/or enable or pause it.
+      description: >-
+        P14.10. `revision` must be the policy's current revision (server-owned, +1 on every change), else conflict
+        `stale_revision`. A new `definition` is validated like on create and puts the policy back to `draft`: a
+        changed policy is never live before it is enabled again. `status: enabled` makes it live (the draft-capable
+        grant is checked again; an expired policy is conflict `policy_expired` until a new definition gives it a new
+        expiry); `paused` pauses it. A revoked policy is conflict `policy_revoked`. A repeat of the last successful
+        change (same key and request) answers the policy again; the same key with another request is conflict.
+        Audited `automation.update`, `automation.enable`, `automation.pause` with the revision.
+      tags: [automations]
+      x-scope: automation:write
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/PolicyIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AutomationPolicyUpdate'
+      responses:
+        '200':
+          description: The policy after the change.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AutomationPolicy'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/InvalidPolicy'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/automations/{policy_id}/kill:
+    post:
+      operationId: killAutomation
+      summary: Kill switch — revoke a policy for good.
+      description: >-
+        P14.10 (blueprint §12.2: every policy has a kill switch). The policy becomes `revoked` at once, its
+        unfinished runs are cancelled and it can never change or run again. A repeat answers the revoked policy.
+        Audited `automation.kill` with the revision.
+      tags: [automations]
+      x-scope: automation:write
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/PolicyIdPath'
+      responses:
+        '200':
+          description: The revoked policy.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AutomationPolicy'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/automations/{policy_id}/dry-run:
+    get:
+      operationId: dryRunAutomation
+      summary: Dry-run a policy on recent mail of its account.
+      description: >-
+        P14.10 (blueprint §12.2: dry-run preview before a policy is enabled). The deterministic policy validator
+        runs over the newest 200 live, non-draft messages of the policy's account, oldest first like arriving
+        mail, and says for each whether the policy would prepare a draft or which guardrail blocks it (first one
+        wins; per-thread and per-day limits count in order). Fail-closed: unclassified mail, a stale
+        classification or an unknown sender type blocks; payment, legal, account security and phishing need a
+        human. Nothing is written, no draft is created and nothing is sent (`would_send` is always 0); the answer
+        carries IDs, times and codes only. Needs a live grant on the account now (else not_found).
+      tags: [automations]
+      x-scope: automation:read
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/PolicyIdPath'
+      responses:
+        '200':
+          description: The dry run.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AutomationDryRun'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '404':
@@ -2706,6 +2941,14 @@ components:
       in: path
       required: true
       description: Smart box ID (UUID). Another member's or tenant's box is not_found.
+      schema:
+        type: string
+        maxLength: 64
+    PolicyIdPath:
+      name: policy_id
+      in: path
+      required: true
+      description: Automation policy ID (UUID). Another member's or tenant's policy is not_found.
       schema:
         type: string
         maxLength: 64
@@ -4664,6 +4907,126 @@ components:
             $ref: '#/components/schemas/SmartBoxMatch'
         clarification:
           $ref: '#/components/schemas/SmartBoxClarification'
+    AutomationPolicyStatus:
+      type: string
+      description: >-
+        draft (saved, not live), enabled (live), paused, expired (past expires_at) or revoked (kill switch, final).
+      enum: [draft, enabled, paused, expired, revoked]
+    AutomationPolicy:
+      type: object
+      description: One of the caller's draft-only automation policies.
+      required: [id, name, account_id, status, revision, expires_at, definition]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+          maxLength: 80
+        account_id:
+          type: string
+        status:
+          $ref: '#/components/schemas/AutomationPolicyStatus'
+        revision:
+          type: integer
+          minimum: 1
+          description: Server-owned; +1 on every change. A PATCH names the revision it is based on.
+        expires_at:
+          type: string
+          format: date-time
+        definition:
+          type: string
+          maxLength: 16384
+          description: Canonical JSON text of the definition (contracts/policy-schema automation-policy.v1).
+    AutomationPolicyList:
+      type: object
+      required: [policies]
+      properties:
+        policies:
+          type: array
+          items:
+            $ref: '#/components/schemas/AutomationPolicy'
+    AutomationPolicyCreate:
+      type: object
+      required: [definition]
+      properties:
+        definition:
+          type: string
+          minLength: 1
+          maxLength: 16384
+          description: JSON text of an automation policy (contracts/policy-schema automation-policy.v1).
+    AutomationPolicyUpdateStatus:
+      type: string
+      enum: [enabled, paused]
+    AutomationPolicyUpdate:
+      type: object
+      required: [revision]
+      properties:
+        revision:
+          type: integer
+          minimum: 1
+          description: The policy's current revision.
+        definition:
+          type: string
+          minLength: 1
+          maxLength: 16384
+          description: JSON text of the new definition; the policy goes back to draft.
+        status:
+          $ref: '#/components/schemas/AutomationPolicyUpdateStatus'
+    AutomationBlockReason:
+      type: string
+      description: The first guardrail that stops a draft for the message.
+      enum: [trigger_mismatch, unclassified, already_replied, no_sender, own_sender, sender_not_allowlisted,
+             automated_sender, uncertain_sender, bulk, needs_human, thread_limit, daily_limit]
+    AutomationDryRunOutcome:
+      type: string
+      enum: [draft, blocked]
+    AutomationDryRunItem:
+      type: object
+      description: One evaluated message, by ID only (I-06).
+      required: [message_id, received_at, outcome]
+      properties:
+        message_id:
+          type: string
+        received_at:
+          type: string
+          format: date-time
+        outcome:
+          $ref: '#/components/schemas/AutomationDryRunOutcome'
+        reason:
+          $ref: '#/components/schemas/AutomationBlockReason'
+    AutomationDryRun:
+      type: object
+      required: [policy_id, revision, status, evaluated, would_draft, blocked, would_send, window_complete, items]
+      properties:
+        policy_id:
+          type: string
+        revision:
+          type: integer
+          minimum: 1
+        status:
+          $ref: '#/components/schemas/AutomationPolicyStatus'
+        evaluated:
+          type: integer
+          minimum: 0
+        would_draft:
+          type: integer
+          minimum: 0
+        blocked:
+          type: integer
+          minimum: 0
+        would_send:
+          type: integer
+          minimum: 0
+          maximum: 0
+          description: Always 0 — MVP is draft-only (I-08).
+        window_complete:
+          type: boolean
+          description: false when the account has more live mail than the evaluated window.
+        items:
+          type: array
+          description: At most 50, newest first.
+          items:
+            $ref: '#/components/schemas/AutomationDryRunItem'
     BodyKind:
       type: string
       description: Sanitized HTML fragment (the client sanitizes again and renders it sandboxed) or plain text.

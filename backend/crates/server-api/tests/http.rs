@@ -25,6 +25,8 @@
 //!   denied principal and account like the other mailbox endpoints (details in `tests/backfill.rs`).
 //! * P10.04: the smart box endpoints are served to the owner and answer 404 to every denied principal and to a
 //!   member without any grant (details in `tests/smart_boxes.rs`).
+//! * P14.10: the automation endpoints are served to the owner and answer 404 to every denied principal; a policy
+//!   naming an account outside the caller's grants is 422 like an unknown one (details in `tests/automations.rs`).
 //! * P10.01: the classification override endpoint is served to the owner and answers 404 to every denied principal
 //!   (details in `tests/overrides.rs`).
 //!
@@ -175,6 +177,8 @@ struct Grants {
     webhook: String,
     webhook_delivery: String,
     webhook_del: String,
+    /// P14.10: the owner's automation policy (get, update, kill, dry run).
+    automation: String,
 }
 
 /// P12.07: a second live session of the owner of A (no token), the target of revokeSession.
@@ -201,6 +205,20 @@ const AGENT_OWN: &[&str] = &[
 fn box_definition(name: &str) -> String {
     format!(
         r#"{{"name":"{name}","version":1,"semantic":[{{"label":"a customer asks for payment","min_score":0.8}}],"action":"view_only"}}"#
+    )
+}
+
+/// P14.10: a minimal draft-only automation policy on `account` (contracts/policy-schema).
+fn automation_definition(account: &str) -> String {
+    let expires = service::streams::rfc3339_ms(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_millis() as i64
+            + 30 * 86_400_000,
+    );
+    format!(
+        r#"{{"name":"Ack","account_id":"{account}","trigger":{{"type":"message.received"}},"conditions":{{"sender_allowlist":["example.org"]}},"allowed_actions":["draft"],"send_mode":"draft_only","max_drafts_per_day":5,"max_drafts_per_thread":1,"expires_at":"{expires}"}}"#
     )
 }
 
@@ -513,6 +531,31 @@ fn request_for(
         ),
         "deleteSmartBox" => wire::delete_smart_box_request(&grants.smart_box_del, key, None, org),
         "previewSmartBox" => wire::preview_smart_box_request(&grants.smart_box, None, org),
+        // P14.10: the owner's automation policies (a policy names its account in the definition; foreign callers see
+        // nothing). The owner enables, then kills (contract order), then dry-runs the revoked policy.
+        "listAutomations" => wire::list_automations_request(None, org),
+        "createAutomation" => wire::create_automation_request(
+            key,
+            None,
+            org,
+            &wire::AutomationPolicyCreate {
+                definition: automation_definition(account),
+            },
+        ),
+        "getAutomation" => wire::get_automation_request(&grants.automation, None, org),
+        "updateAutomation" => wire::update_automation_request(
+            &grants.automation,
+            key,
+            None,
+            org,
+            &wire::AutomationPolicyUpdate {
+                revision: 1,
+                definition: None,
+                status: Some(wire::AutomationPolicyUpdateStatus::Enabled),
+            },
+        ),
+        "killAutomation" => wire::kill_automation_request(&grants.automation, key, None, org),
+        "dryRunAutomation" => wire::dry_run_automation_request(&grants.automation, None, org),
         // P12.04: reminders are the caller's view state (any grant on the account); working hours are the caller's
         // own profile setting; the scheduled-send list covers the accounts the caller reads.
         "listReminders" => wire::list_reminders_request(None, org),
@@ -661,6 +704,7 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
         webhook: String::new(),
         webhook_delivery: "01900000-0000-7000-8000-0000000ed001".to_owned(),
         webhook_del: String::new(),
+        automation: String::new(),
     };
     // P14.05: two endpoints of the owner; a dead delivery of the first to replay.
     for (key, slot) in [("seed-webhook", 0), ("seed-webhook-del", 1)] {
@@ -840,6 +884,26 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
             grants.smart_box_del = id;
         }
     }
+    // P14.10: the owner's policy for the automation endpoints; the dry run needs the account's own address.
+    f.store_email(ORG_A, ACCT_A, "owner@alpha.test").await;
+    let r = send(
+        &app,
+        wire::create_automation_request(
+            "seed-automation",
+            None,
+            Some(ORG_A),
+            &wire::AutomationPolicyCreate {
+                definition: automation_definition(ACCT_A),
+            },
+        ),
+        Some(&owner),
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    grants.automation = r
+        .decode_as(wire::create_automation_decode)
+        .expect("automation")
+        .id;
     // Drafts for the draft endpoints and a send to cancel (P8.16).
     for d in [EDIT_DRAFT, SEND_DRAFT, CANCEL_DRAFT] {
         let r = send(
@@ -1107,11 +1171,45 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
             }
             if matches!(
                 spec.id,
-                "listSmartBoxes" | "createSmartBox" | "listReminders" | "listScheduledSends"
+                "listSmartBoxes"
+                    | "createSmartBox"
+                    | "listReminders"
+                    | "listScheduledSends"
+                    | "listAutomations"
             ) && ((*user == U_PERSONAL && org.is_none())
                 || (*user == U_OWNER_B && *org == Some(ORG_B)))
             {
                 continue; // one's own boxes in one's own organization (P10.04; never A's boxes)
+            }
+            let own_org = (*user == U_PERSONAL && org.is_none())
+                || (*user == U_OWNER_B && *org == Some(ORG_B));
+            if spec.id == "createAutomation" && own_org {
+                // P14.10: in one's own organization A's account is outside one's grants: 422 exactly like an
+                // unknown account (its existence is not revealed).
+                let r = send(
+                    &app,
+                    request_for(
+                        spec.id,
+                        *org,
+                        ACCT_A,
+                        &snapshot.cursor,
+                        &op,
+                        "k-404",
+                        &grants,
+                    )
+                    .unwrap(),
+                    Some(&token(user)),
+                )
+                .await;
+                assert_eq!(
+                    (
+                        r.status,
+                        r.json()["error"]["message"].as_str().unwrap_or("")
+                    ),
+                    (422, "account_not_granted"),
+                    "createAutomation as {user} in {org:?}"
+                );
+                continue;
             }
             let r = send(
                 &app,
@@ -1227,6 +1325,8 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                 | "listAgentGrants"
                 | "listApprovals"
                 | "listWebhooks"
+                | "listAutomations"
+                | "createAutomation"
         ) {
             let r = send(
                 &app,

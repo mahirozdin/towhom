@@ -33,7 +33,9 @@
 //! queue: agent send requests bound to the exact draft payload, first-party exact preview and decision, single-use
 //! redemption by the agent's send, P14.03), [`webhooks`] (webhook endpoints with validation challenge, derived and
 //! rotatable signing secrets, the event outbox, scope-re-checked signed delivery with retries, dead letter, log and
-//! replay, P14.05; transport through the SSRF guard in [`webhook_http`]).
+//! replay, P14.05; transport through the SSRF guard in [`webhook_http`]), [`automations`] (draft-only automation
+//! policies: strict definition with the §12.3 guardrails, revision, expiry, pause, kill switch and a dry run of the
+//! deterministic validator, P14.10).
 //! Responses carry IDs, codes, flags, times and counts — never a body, subject or address (I-06, I-15) — except the
 //! transient content a granted reader asks for (stream bodies, search hits' sender and subject). Errors are
 //! [`ServiceError`]: codes of the contract's `ErrorCode`, never an internal message.
@@ -44,6 +46,7 @@ pub mod agents;
 pub mod ai_requests;
 pub mod ai_search;
 pub mod approvals;
+pub mod automations;
 pub mod backfill;
 pub mod byok;
 pub mod context;
@@ -124,6 +127,10 @@ pub enum ServiceError {
     NoLiveBackfill,
     /// An invalid custom box definition (422 `invalid_policy`); the detail is the box error code.
     InvalidBox(&'static str),
+    /// An invalid automation policy definition (422 `invalid_policy`, P14.10); the detail is the policy error code.
+    InvalidPolicy(&'static str),
+    /// The automation policy's state refuses the change: stale revision, revoked or expired (409 `conflict`).
+    PolicyState(&'static str),
     /// AI is off, not configured, or no model can serve the request (403 `ai_unavailable`); the detail is static.
     AiUnavailable(&'static str),
     /// The user has not consented to AI processing (403 `consent_required`).
@@ -153,7 +160,8 @@ impl ServiceError {
             Self::DraftConflict | Self::DraftBusy | Self::TooLate => ApiErrorCode::Conflict,
             Self::WaitingForSync => ApiErrorCode::WaitingForSync,
             Self::NotOffered | Self::NoLiveBackfill => ApiErrorCode::Conflict,
-            Self::InvalidBox(_) => ApiErrorCode::InvalidPolicy,
+            Self::InvalidBox(_) | Self::InvalidPolicy(_) => ApiErrorCode::InvalidPolicy,
+            Self::PolicyState(_) => ApiErrorCode::Conflict,
             Self::AiUnavailable(_) => ApiErrorCode::AiUnavailable,
             Self::ConsentRequired => ApiErrorCode::ConsentRequired,
             Self::InsufficientCredits => ApiErrorCode::InsufficientCredits,
@@ -192,7 +200,7 @@ impl ServiceError {
             Self::WaitingForSync => "The draft is not at the provider yet; save it first",
             Self::NotOffered => "The message does not offer a verified one-click unsubscribe",
             Self::NoLiveBackfill => "The account has no running or paused backfill",
-            Self::InvalidBox(code) => code,
+            Self::InvalidBox(code) | Self::InvalidPolicy(code) | Self::PolicyState(code) => code,
             Self::AiUnavailable(detail) => detail,
             Self::ConsentRequired => "AI processing needs the user's consent",
             Self::InsufficientCredits => "Not enough AI credits for this request",

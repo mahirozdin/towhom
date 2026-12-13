@@ -1,0 +1,77 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://towhom.app/contracts/policy-schema/automation-policy.v1.schema.json",
+  "title": "ToWhom automation policy v1 (draft-only MVP)",
+  "description": "SPDX-License-Identifier: AGPL-3.0-only. An explicit, user-defined, revocable email automation (P14.10; docs/architecture/automation.md). MVP is draft-only (I-08): send_mode must be draft_only, any send mode is refused with 422 send_mode_not_allowed. The server-side decoder is backend/crates/service/src/automations.rs; it also enforces what JSON Schema cannot: x-towhom-limits, duplicate keys, a future expiry within max_expiry_days, the guardrails (no new recipients, no attachments, loop protection always on, every human-confirmation category kept) and a draft-capable grant on account_id (tenant isolation, I-09). No SQL, regex, pattern or code anywhere.",
+  "x-towhom-limits": {
+    "max_definition_bytes": 16384,
+    "max_name_chars": 80,
+    "max_allowlist_entries": 50,
+    "max_allowlist_entry_chars": 254,
+    "max_drafts_per_day": 100,
+    "max_drafts_per_thread": 10,
+    "max_budget_units_per_day": 1000000,
+    "max_expiry_days": 366
+  },
+  "x-towhom-mvp": {
+    "accepted_send_modes": ["draft_only"],
+    "required_approval_categories": ["payment", "account_change", "credential", "legal_commitment", "contract", "sensitive_personal_data", "confidential_attachment", "unknown_sender"]
+  },
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["name", "account_id", "trigger", "conditions", "allowed_actions", "send_mode", "max_drafts_per_day", "max_drafts_per_thread", "expires_at"],
+  "properties": {
+    "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+    "account_id": { "type": "string", "format": "uuid", "description": "A mailbox account the owner holds a draft-capable grant on (draft, send_as, send_on_behalf or manage)." },
+    "trigger": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type"],
+      "properties": {
+        "type": { "enum": ["message.received", "message.classified"] },
+        "category": {
+          "description": "Required with message.classified, refused otherwise: a decision-model category (taxonomy v1) that must be the message's top category.",
+          "enum": ["personal", "business", "finance", "security", "incident", "receipt", "promotion", "newsletter", "social", "support", "legal"]
+        }
+      }
+    },
+    "conditions": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sender_allowlist"],
+      "properties": {
+        "sender_allowlist": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 50,
+          "uniqueItems": true,
+          "description": "Exact addresses (local@domain) or exact domains (no subdomains, no wildcards); compared case-insensitively.",
+          "items": { "type": "string", "minLength": 3, "maxLength": 254 }
+        },
+        "exclude_bulk": { "type": "boolean", "default": true, "description": "false is the explicit opt-in for newsletter, promotion and social mail." },
+        "exclude_auto_submitted": { "const": true, "default": true, "description": "RFC 3834 loop protection: automated-to-automated replies stay off; false is 422 loop_protection_required." }
+      }
+    },
+    "allowed_actions": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 2,
+      "uniqueItems": true,
+      "items": { "enum": ["draft", "reply_with_template"] }
+    },
+    "template_id": { "type": "string", "format": "uuid", "description": "Required with reply_with_template, refused otherwise. The reply is still only a draft in MVP." },
+    "send_mode": { "enum": ["draft_only", "approval_required", "auto_if_policy_passes"] },
+    "max_drafts_per_day": { "type": "integer", "minimum": 1, "maximum": 100 },
+    "max_drafts_per_thread": { "type": "integer", "minimum": 1, "maximum": 10 },
+    "allow_new_recipients": { "const": false, "default": false },
+    "allow_attachments": { "const": false, "default": false },
+    "approval_required_for": {
+      "type": "array",
+      "uniqueItems": true,
+      "description": "Defaults to every category; a list that leaves one out is 422 guardrail_weakened.",
+      "items": { "enum": ["payment", "account_change", "credential", "legal_commitment", "contract", "sensitive_personal_data", "confidential_attachment", "unknown_sender"] }
+    },
+    "expires_at": { "type": "string", "format": "date-time", "description": "Required; in the future and at most max_expiry_days ahead." },
+    "budget_units_per_day": { "type": "integer", "minimum": 0, "maximum": 1000000, "default": 0 }
+  }
+}

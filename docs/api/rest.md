@@ -1,6 +1,6 @@
 # REST API
 
-> Last updated: 2026-12-13 — P13.01, P13.02, P13.03, P13.05, P13.06, P13.07, P15.01, P15.02, P12.04, P14.02
+> Last updated: 2026-12-13 — P13.01, P13.02, P13.03, P13.05, P13.06, P13.07, P15.01, P15.02, P12.04, P14.02, P14.10
 > Source: blueprint §13.1–13.2 · Owner of: agent-access decisions, REST API conventions (headers, status mapping, errors) and the `/v1` endpoint map
 
 Related: [MCP server](mcp.md) · [webhooks](webhooks.md) · [automation and send safety](../architecture/automation.md) · [AI Gateway](../architecture/ai-gateway.md) · [ADR-0011 API contracts, scopes, approvals](../adr/0011-api-contracts-scopes-approvals.md)
@@ -89,7 +89,7 @@ Contract choices (P4.06, [`contracts/openapi.yaml`](../../contracts/openapi.yaml
 | GET/POST /v1/smart-boxes, GET/PATCH/DELETE /v1/smart-boxes/{id}, GET /v1/smart-boxes/{id}/preview | Definition ([box schema](../../contracts/box-schema/box-definition.v1.schema.json), `422` on an invalid definition), draft → confirm, version, preview with coverage and clarification (P10.04) | boxes:read/write |
 | POST /v1/classifications/{message_id}/override | Manual correction, VIP, Screener decision (P10.01) | boxes:write |
 | GET/POST /v1/approvals, POST /v1/approvals/{id}/decide | Approval queue | approvals:read / decide (first-party only) |
-| GET/POST /v1/automations | Explicit policies (post-MVP send modes) | automation:read/write |
+| GET/POST /v1/automations, GET/PATCH /v1/automations/{id}, POST …/kill, GET …/dry-run | Draft-only explicit policies: strict definition ([policy schema](../../contracts/policy-schema/automation-policy.v1.schema.json)), send modes `422`, revision, expiry, pause, kill switch, dry run (P14.10, [automation policies](#automation-policies)) | automation:read/write (first-party only) |
 | POST /v1/ai/requests | Summary, draft, rewrite, translate (P13.05) | ai:invoke + mail scopes |
 | POST /v1/ai/search | AI search over lexical candidates with transient rerank, `searched_scope` + `coverage` (P13.07) | ai:invoke + mail scopes |
 | GET, PUT /v1/ai/consent | The caller's own AI processing consent (P13.06; read: `ai:read`, record: `ai:invoke`) | ai:read / ai:invoke |
@@ -241,6 +241,16 @@ Implemented in P14.03 (`service::approvals`; operations `listApprovals`, `reques
 - **Decide** (`POST /v1/approvals/{id}/decide`, first-party — `approvals:decide` is never grantable): `{decision: approve | deny, payload_hash}`; only a pending, unexpired approval whose hash equals the one the human saw (`409` otherwise; malformed hash `400`); approving re-reads and re-checks the draft. Audited `approval.approve` / `approval.deny` with the decider.
 - **Send** (`POST /v1/drafts/{id}/send` with `approval_id`, agents): the agent's own approved, unexpired, unused approval of the same account, draft and revision is claimed for the send's operation (another agent's or tenant's → `404`, anything else → `409`; no `approval_id` → `403`); single use — the same `Idempotency-Key` replays the operation, another key is `409`; a send the engine refuses releases the claim. Revocation (token check) and quota are re-checked on that request, and right before the send is recorded the bound draft is re-read from the provider: another revision or a payload that no longer matches the approved hash (e.g. a recipient changed at the provider after the decision) releases the claim and is `409` (P14.07). A human passing `approval_id` is `400`.
 - **Not yet**: approval actions other than `send` (new recipients, delete, move, archive). Tests: `backend/crates/server-api/tests/approvals.rs`, E15 `backend/crates/agent-api/tests/draft_only.rs` (P14.07), unit tests in `service::approvals` and `tenancy::scopes`; client `apps/client/tests/approval-queue.test.tsx`.
+
+### Automation policies
+
+Implemented in P14.10 (`service::automations`; operations `listAutomations`, `createAutomation`, `getAutomation`, `updateAutomation`, `killAutomation`, `dryRunAutomation`; **I-08**). Every member may keep their own policies; another member's or tenant's policy is `404`. The automation scopes are first-party only (no agent grant can hold them). Behaviour, guardrails and the validator: [automation](../architecture/automation.md#implementation-p1410).
+
+- **Create** (`POST`): `definition` is the JSON text of a policy (strict reader: unknown or duplicate keys → `422 schema_violation`). Any `send_mode` other than `draft_only` → `422 send_mode_not_allowed`; a guardrail violation → `422` with its code as message. `account_id` needs a draft-capable grant: none → `422 account_not_granted` (like an unknown account), read-only → `403`. Starts `draft`, revision 1; the `Idempotency-Key` replays per member (another definition → `409`). Audited `automation.create`.
+- **Change** (`PATCH`): `{revision, definition?, status?: enabled | paused}`; stale revision → `409 stale_revision`; a new definition puts the policy back to `draft`; enabling an expired policy → `409 policy_expired`; a revoked one → `409 policy_revoked`; the same key and request replay. Audited `automation.update` / `.enable` / `.pause` with the revision.
+- **Kill switch** (`POST …/kill`): `revoked` for good, unfinished runs cancelled; a repeat answers the revoked policy. Audited `automation.kill`.
+- **Dry run** (`GET …/dry-run`): the validator over the newest 200 live, non-draft messages of the account (a live grant on it is needed, else `404`): per message `draft` or `blocked` + reason, counts, `would_send` always 0. Writes nothing.
+- Tests: `backend/crates/server-api/tests/automations.rs` and the automation cases of `tests/http.rs`; unit tests in `service::automations`.
 
 ### Product sign-in
 

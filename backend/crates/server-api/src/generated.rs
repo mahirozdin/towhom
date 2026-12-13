@@ -1926,6 +1926,225 @@ pub struct SmartBoxPreview {
     pub clarification: Option<SmartBoxClarification>,
 }
 
+/// draft (saved, not live), enabled (live), paused, expired (past expires_at) or revoked (kill switch, final).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AutomationPolicyStatus {
+    /// `draft`
+    #[serde(rename = "draft")]
+    Draft,
+    /// `enabled`
+    #[serde(rename = "enabled")]
+    Enabled,
+    /// `paused`
+    #[serde(rename = "paused")]
+    Paused,
+    /// `expired`
+    #[serde(rename = "expired")]
+    Expired,
+    /// `revoked`
+    #[serde(rename = "revoked")]
+    Revoked,
+}
+
+impl AutomationPolicyStatus {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            AutomationPolicyStatus::Draft => "draft",
+            AutomationPolicyStatus::Enabled => "enabled",
+            AutomationPolicyStatus::Paused => "paused",
+            AutomationPolicyStatus::Expired => "expired",
+            AutomationPolicyStatus::Revoked => "revoked",
+        }
+    }
+}
+
+/// One of the caller's draft-only automation policies.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AutomationPolicy {
+    /// `id`
+    pub id: String,
+    /// `name`
+    pub name: String,
+    /// `account_id`
+    pub account_id: String,
+    /// `status`
+    pub status: AutomationPolicyStatus,
+    /// Server-owned; +1 on every change. A PATCH names the revision it is based on.
+    pub revision: i64,
+    /// `expires_at`
+    pub expires_at: String,
+    /// Canonical JSON text of the definition (contracts/policy-schema automation-policy.v1).
+    pub definition: String,
+}
+
+/// `AutomationPolicyList` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AutomationPolicyList {
+    /// `policies`
+    pub policies: Vec<AutomationPolicy>,
+}
+
+/// `AutomationPolicyCreate` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AutomationPolicyCreate {
+    /// JSON text of an automation policy (contracts/policy-schema automation-policy.v1).
+    pub definition: String,
+}
+
+/// `AutomationPolicyUpdateStatus` enumeration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AutomationPolicyUpdateStatus {
+    /// `enabled`
+    #[serde(rename = "enabled")]
+    Enabled,
+    /// `paused`
+    #[serde(rename = "paused")]
+    Paused,
+}
+
+impl AutomationPolicyUpdateStatus {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            AutomationPolicyUpdateStatus::Enabled => "enabled",
+            AutomationPolicyUpdateStatus::Paused => "paused",
+        }
+    }
+}
+
+/// `AutomationPolicyUpdate` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AutomationPolicyUpdate {
+    /// The policy's current revision.
+    pub revision: i64,
+    /// JSON text of the new definition; the policy goes back to draft.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub definition: Option<String>,
+    /// `status`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<AutomationPolicyUpdateStatus>,
+}
+
+/// The first guardrail that stops a draft for the message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AutomationBlockReason {
+    /// `trigger_mismatch`
+    #[serde(rename = "trigger_mismatch")]
+    TriggerMismatch,
+    /// `unclassified`
+    #[serde(rename = "unclassified")]
+    Unclassified,
+    /// `already_replied`
+    #[serde(rename = "already_replied")]
+    AlreadyReplied,
+    /// `no_sender`
+    #[serde(rename = "no_sender")]
+    NoSender,
+    /// `own_sender`
+    #[serde(rename = "own_sender")]
+    OwnSender,
+    /// `sender_not_allowlisted`
+    #[serde(rename = "sender_not_allowlisted")]
+    SenderNotAllowlisted,
+    /// `automated_sender`
+    #[serde(rename = "automated_sender")]
+    AutomatedSender,
+    /// `uncertain_sender`
+    #[serde(rename = "uncertain_sender")]
+    UncertainSender,
+    /// `bulk`
+    #[serde(rename = "bulk")]
+    Bulk,
+    /// `needs_human`
+    #[serde(rename = "needs_human")]
+    NeedsHuman,
+    /// `thread_limit`
+    #[serde(rename = "thread_limit")]
+    ThreadLimit,
+    /// `daily_limit`
+    #[serde(rename = "daily_limit")]
+    DailyLimit,
+}
+
+impl AutomationBlockReason {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            AutomationBlockReason::TriggerMismatch => "trigger_mismatch",
+            AutomationBlockReason::Unclassified => "unclassified",
+            AutomationBlockReason::AlreadyReplied => "already_replied",
+            AutomationBlockReason::NoSender => "no_sender",
+            AutomationBlockReason::OwnSender => "own_sender",
+            AutomationBlockReason::SenderNotAllowlisted => "sender_not_allowlisted",
+            AutomationBlockReason::AutomatedSender => "automated_sender",
+            AutomationBlockReason::UncertainSender => "uncertain_sender",
+            AutomationBlockReason::Bulk => "bulk",
+            AutomationBlockReason::NeedsHuman => "needs_human",
+            AutomationBlockReason::ThreadLimit => "thread_limit",
+            AutomationBlockReason::DailyLimit => "daily_limit",
+        }
+    }
+}
+
+/// `AutomationDryRunOutcome` enumeration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AutomationDryRunOutcome {
+    /// `draft`
+    #[serde(rename = "draft")]
+    Draft,
+    /// `blocked`
+    #[serde(rename = "blocked")]
+    Blocked,
+}
+
+impl AutomationDryRunOutcome {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            AutomationDryRunOutcome::Draft => "draft",
+            AutomationDryRunOutcome::Blocked => "blocked",
+        }
+    }
+}
+
+/// One evaluated message, by ID only (I-06).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AutomationDryRunItem {
+    /// `message_id`
+    pub message_id: String,
+    /// `received_at`
+    pub received_at: String,
+    /// `outcome`
+    pub outcome: AutomationDryRunOutcome,
+    /// `reason`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<AutomationBlockReason>,
+}
+
+/// `AutomationDryRun` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AutomationDryRun {
+    /// `policy_id`
+    pub policy_id: String,
+    /// `revision`
+    pub revision: i64,
+    /// `status`
+    pub status: AutomationPolicyStatus,
+    /// `evaluated`
+    pub evaluated: i64,
+    /// `would_draft`
+    pub would_draft: i64,
+    /// `blocked`
+    pub blocked: i64,
+    /// Always 0 — MVP is draft-only (I-08).
+    pub would_send: i64,
+    /// false when the account has more live mail than the evaluated window.
+    pub window_complete: bool,
+    /// At most 50, newest first.
+    pub items: Vec<AutomationDryRunItem>,
+}
+
 /// Sanitized HTML fragment (the client sanitizes again and renders it sandboxed) or plain text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum BodyKind {
@@ -3489,6 +3708,48 @@ pub const OPERATIONS: &[OperationSpec] = &[
         public: false,
     },
     OperationSpec {
+        id: "listAutomations",
+        method: "GET",
+        path: "/v1/automations",
+        scope: "automation:read",
+        public: false,
+    },
+    OperationSpec {
+        id: "createAutomation",
+        method: "POST",
+        path: "/v1/automations",
+        scope: "automation:write",
+        public: false,
+    },
+    OperationSpec {
+        id: "getAutomation",
+        method: "GET",
+        path: "/v1/automations/{policy_id}",
+        scope: "automation:read",
+        public: false,
+    },
+    OperationSpec {
+        id: "updateAutomation",
+        method: "PATCH",
+        path: "/v1/automations/{policy_id}",
+        scope: "automation:write",
+        public: false,
+    },
+    OperationSpec {
+        id: "killAutomation",
+        method: "POST",
+        path: "/v1/automations/{policy_id}/kill",
+        scope: "automation:write",
+        public: false,
+    },
+    OperationSpec {
+        id: "dryRunAutomation",
+        method: "GET",
+        path: "/v1/automations/{policy_id}/dry-run",
+        scope: "automation:read",
+        public: false,
+    },
+    OperationSpec {
         id: "authorizeAccountOAuth",
         method: "POST",
         path: "/v1/accounts/{account_id}/oauth/authorize",
@@ -4667,6 +4928,176 @@ pub fn preview_smart_box_request(
 
 /// Decodes the response of [`preview_smart_box_request`].
 pub fn preview_smart_box_decode(response: &Response<'_>) -> Result<SmartBoxPreview, ClientError> {
+    decode(response)
+}
+
+/// List the caller's automation policies. `GET /v1/automations` · scope `automation:read`.
+pub fn list_automations_request(
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "GET",
+        path: "/v1/automations".to_string(),
+        headers: hdrs,
+        body: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`list_automations_request`].
+pub fn list_automations_decode(
+    response: &Response<'_>,
+) -> Result<AutomationPolicyList, ClientError> {
+    decode(response)
+}
+
+/// Save a draft-only automation policy. `POST /v1/automations` · scope `automation:write`.
+pub fn create_automation_request(
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+    body: &AutomationPolicyCreate,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "POST",
+        path: "/v1/automations".to_string(),
+        headers: hdrs,
+        body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`create_automation_request`].
+pub fn create_automation_decode(response: &Response<'_>) -> Result<AutomationPolicy, ClientError> {
+    decode(response)
+}
+
+/// Read one of the caller's automation policies. `GET /v1/automations/{policy_id}` · scope `automation:read`.
+pub fn get_automation_request(
+    policy_id: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "GET",
+        path: format!("/v1/automations/{}", encode_component(policy_id)),
+        headers: hdrs,
+        body: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`get_automation_request`].
+pub fn get_automation_decode(response: &Response<'_>) -> Result<AutomationPolicy, ClientError> {
+    decode(response)
+}
+
+/// Replace a policy's definition and/or enable or pause it. `PATCH /v1/automations/{policy_id}` · scope `automation:write`.
+pub fn update_automation_request(
+    policy_id: &str,
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+    body: &AutomationPolicyUpdate,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "PATCH",
+        path: format!("/v1/automations/{}", encode_component(policy_id)),
+        headers: hdrs,
+        body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`update_automation_request`].
+pub fn update_automation_decode(response: &Response<'_>) -> Result<AutomationPolicy, ClientError> {
+    decode(response)
+}
+
+/// Kill switch — revoke a policy for good. `POST /v1/automations/{policy_id}/kill` · scope `automation:write`.
+pub fn kill_automation_request(
+    policy_id: &str,
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "POST",
+        path: format!("/v1/automations/{}/kill", encode_component(policy_id)),
+        headers: hdrs,
+        body: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`kill_automation_request`].
+pub fn kill_automation_decode(response: &Response<'_>) -> Result<AutomationPolicy, ClientError> {
+    decode(response)
+}
+
+/// Dry-run a policy on recent mail of its account. `GET /v1/automations/{policy_id}/dry-run` · scope `automation:read`.
+pub fn dry_run_automation_request(
+    policy_id: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "GET",
+        path: format!("/v1/automations/{}/dry-run", encode_component(policy_id)),
+        headers: hdrs,
+        body: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`dry_run_automation_request`].
+pub fn dry_run_automation_decode(response: &Response<'_>) -> Result<AutomationDryRun, ClientError> {
     decode(response)
 }
 

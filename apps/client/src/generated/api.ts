@@ -766,6 +766,69 @@ export interface SmartBoxPreview {
   clarification?: SmartBoxClarification;
 }
 
+/** draft (saved, not live), enabled (live), paused, expired (past expires_at) or revoked (kill switch, final). */
+export type AutomationPolicyStatus = 'draft' | 'enabled' | 'paused' | 'expired' | 'revoked';
+
+/** One of the caller's draft-only automation policies. */
+export interface AutomationPolicy {
+  id: string;
+  name: string;
+  account_id: string;
+  status: AutomationPolicyStatus;
+  /** Server-owned; +1 on every change. A PATCH names the revision it is based on. */
+  revision: number;
+  expires_at: string;
+  /** Canonical JSON text of the definition (contracts/policy-schema automation-policy.v1). */
+  definition: string;
+}
+
+export interface AutomationPolicyList {
+  policies: AutomationPolicy[];
+}
+
+export interface AutomationPolicyCreate {
+  /** JSON text of an automation policy (contracts/policy-schema automation-policy.v1). */
+  definition: string;
+}
+
+export type AutomationPolicyUpdateStatus = 'enabled' | 'paused';
+
+export interface AutomationPolicyUpdate {
+  /** The policy's current revision. */
+  revision: number;
+  /** JSON text of the new definition; the policy goes back to draft. */
+  definition?: string;
+  status?: AutomationPolicyUpdateStatus;
+}
+
+/** The first guardrail that stops a draft for the message. */
+export type AutomationBlockReason = 'trigger_mismatch' | 'unclassified' | 'already_replied' | 'no_sender' | 'own_sender' | 'sender_not_allowlisted' | 'automated_sender' | 'uncertain_sender' | 'bulk' | 'needs_human' | 'thread_limit' | 'daily_limit';
+
+export type AutomationDryRunOutcome = 'draft' | 'blocked';
+
+/** One evaluated message, by ID only (I-06). */
+export interface AutomationDryRunItem {
+  message_id: string;
+  received_at: string;
+  outcome: AutomationDryRunOutcome;
+  reason?: AutomationBlockReason;
+}
+
+export interface AutomationDryRun {
+  policy_id: string;
+  revision: number;
+  status: AutomationPolicyStatus;
+  evaluated: number;
+  would_draft: number;
+  blocked: number;
+  /** Always 0 — MVP is draft-only (I-08). */
+  would_send: number;
+  /** false when the account has more live mail than the evaluated window. */
+  window_complete: boolean;
+  /** At most 50, newest first. */
+  items: AutomationDryRunItem[];
+}
+
 /** Sanitized HTML fragment (the client sanitizes again and renders it sandboxed) or plain text. */
 export type BodyKind = 'html' | 'text';
 
@@ -1818,6 +1881,84 @@ export interface PreviewSmartBoxOptions {
   signal?: AbortSignal;
 }
 
+/** Options of listAutomations. */
+export interface ListAutomationsOptions {
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of createAutomation. */
+export interface CreateAutomationOptions {
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: AutomationPolicyCreate;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of getAutomation. */
+export interface GetAutomationOptions {
+  /** Automation policy ID (UUID). Another member's or tenant's policy is not_found. */
+  policyId: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of updateAutomation. */
+export interface UpdateAutomationOptions {
+  /** Automation policy ID (UUID). Another member's or tenant's policy is not_found. */
+  policyId: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: AutomationPolicyUpdate;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of killAutomation. */
+export interface KillAutomationOptions {
+  /** Automation policy ID (UUID). Another member's or tenant's policy is not_found. */
+  policyId: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of dryRunAutomation. */
+export interface DryRunAutomationOptions {
+  /** Automation policy ID (UUID). Another member's or tenant's policy is not_found. */
+  policyId: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
 /** Options of authorizeAccountOAuth. */
 export interface AuthorizeAccountOAuthOptions {
   /** Mailbox account ID (UUID). An ungranted or foreign account is not_found. */
@@ -2309,6 +2450,18 @@ export interface ApiClient {
   deleteSmartBox(options: DeleteSmartBoxOptions): Promise<SmartBoxDeleted>;
   /** Preview a box on existing mail, with coverage and the clarification step. `GET /v1/smart-boxes/{box_id}/preview` · scope `boxes:read`. */
   previewSmartBox(options: PreviewSmartBoxOptions): Promise<SmartBoxPreview>;
+  /** List the caller's automation policies. `GET /v1/automations` · scope `automation:read`. */
+  listAutomations(options?: ListAutomationsOptions): Promise<AutomationPolicyList>;
+  /** Save a draft-only automation policy. `POST /v1/automations` · scope `automation:write`. */
+  createAutomation(options: CreateAutomationOptions): Promise<AutomationPolicy>;
+  /** Read one of the caller's automation policies. `GET /v1/automations/{policy_id}` · scope `automation:read`. */
+  getAutomation(options: GetAutomationOptions): Promise<AutomationPolicy>;
+  /** Replace a policy's definition and/or enable or pause it. `PATCH /v1/automations/{policy_id}` · scope `automation:write`. */
+  updateAutomation(options: UpdateAutomationOptions): Promise<AutomationPolicy>;
+  /** Kill switch — revoke a policy for good. `POST /v1/automations/{policy_id}/kill` · scope `automation:write`. */
+  killAutomation(options: KillAutomationOptions): Promise<AutomationPolicy>;
+  /** Dry-run a policy on recent mail of its account. `GET /v1/automations/{policy_id}/dry-run` · scope `automation:read`. */
+  dryRunAutomation(options: DryRunAutomationOptions): Promise<AutomationDryRun>;
   /** Start a mailbox OAuth connect or reconnect; returns the provider's authorization URL. `POST /v1/accounts/{account_id}/oauth/authorize` · scope `accounts:write`. */
   authorizeAccountOAuth(options: AuthorizeAccountOAuthOptions): Promise<AccountOAuthAuthorization>;
   /** Token endpoint (code redemption, refresh rotation). `POST /v1/auth/token` · scope `public`. */
@@ -2609,6 +2762,51 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       };
       if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
       return call<SmartBoxPreview>(options, 'GET', `/v1/smart-boxes/${encodeURIComponent(opts.boxId)}/preview`, headers, true, opts.signal, undefined);
+    },
+    listAutomations(opts = {}) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<AutomationPolicyList>(options, 'GET', `/v1/automations`, headers, true, opts.signal, undefined);
+    },
+    createAutomation(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<AutomationPolicy>(options, 'POST', `/v1/automations`, headers, true, opts.signal, opts.body);
+    },
+    getAutomation(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<AutomationPolicy>(options, 'GET', `/v1/automations/${encodeURIComponent(opts.policyId)}`, headers, true, opts.signal, undefined);
+    },
+    updateAutomation(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<AutomationPolicy>(options, 'PATCH', `/v1/automations/${encodeURIComponent(opts.policyId)}`, headers, true, opts.signal, opts.body);
+    },
+    killAutomation(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<AutomationPolicy>(options, 'POST', `/v1/automations/${encodeURIComponent(opts.policyId)}/kill`, headers, true, opts.signal, undefined);
+    },
+    dryRunAutomation(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<AutomationDryRun>(options, 'GET', `/v1/automations/${encodeURIComponent(opts.policyId)}/dry-run`, headers, true, opts.signal, undefined);
     },
     authorizeAccountOAuth(opts) {
       const headers: Record<string, string> = {

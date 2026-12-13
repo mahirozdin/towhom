@@ -49,6 +49,10 @@
 //!   `GET /v1/smart-boxes/{box_id}/preview` keep the caller's custom boxes (draft, confirm, edit, delete) and preview
 //!   them from the versioned score cache with coverage and the clarification step (`service::smart_boxes`); provider
 //!   state is never touched (I-07).
+//! * **Automations** (P14.10) — `GET`/`POST /v1/automations`, `GET`/`PATCH /v1/automations/{policy_id}`,
+//!   `POST …/kill` and `GET …/dry-run` keep the caller's draft-only automation policies (strict definition with the
+//!   §12.3 guardrails, send modes `422`, revision, expiry, pause, kill switch) and dry-run the deterministic
+//!   validator on recent mail (`service::automations`); nothing is sent or written to the provider (I-08).
 //! * **Reminders** (P12.04) — `GET`/`POST /v1/reminders` and `POST /v1/reminders/{id}/cancel` keep the caller's
 //!   snoozes and follow-ups, `GET`/`PUT /v1/me/working-hours` their working hours, `GET /v1/sends/scheduled` lists
 //!   scheduled sends (`service::reminders`); provider state is never touched (I-07).
@@ -2471,6 +2475,181 @@ async fn preview_smart_box(
     run.await.map(Json).map_err(|e| fail(&rid, e))
 }
 
+fn policy_status(s: service::automations::PolicyStatus) -> wire::AutomationPolicyStatus {
+    use service::automations::PolicyStatus;
+    match s {
+        PolicyStatus::Draft => wire::AutomationPolicyStatus::Draft,
+        PolicyStatus::Enabled => wire::AutomationPolicyStatus::Enabled,
+        PolicyStatus::Paused => wire::AutomationPolicyStatus::Paused,
+        PolicyStatus::Expired => wire::AutomationPolicyStatus::Expired,
+        PolicyStatus::Revoked => wire::AutomationPolicyStatus::Revoked,
+    }
+}
+
+fn automation(
+    v: service::automations::AutomationView,
+) -> Result<wire::AutomationPolicy, ServiceError> {
+    Ok(wire::AutomationPolicy {
+        id: v.id.to_string(),
+        name: v.name,
+        account_id: v.account.to_string(),
+        status: policy_status(v.status),
+        revision: i64::try_from(v.revision).map_err(|_| ServiceError::Internal("revision"))?,
+        expires_at: service::streams::rfc3339_ms(v.expires_at_ms),
+        definition: v.definition,
+    })
+}
+
+fn dry_run(d: service::automations::DryRun) -> Result<wire::AutomationDryRun, ServiceError> {
+    let n = |v: u64| i64::try_from(v).map_err(|_| ServiceError::Internal("count"));
+    Ok(wire::AutomationDryRun {
+        policy_id: d.id.to_string(),
+        revision: n(d.revision)?,
+        status: policy_status(d.status),
+        evaluated: n(d.evaluated)?,
+        would_draft: n(d.would_draft)?,
+        blocked: n(d.blocked)?,
+        would_send: n(d.would_send)?,
+        window_complete: d.window_complete,
+        items: d
+            .items
+            .into_iter()
+            .map(|i| {
+                Ok(wire::AutomationDryRunItem {
+                    message_id: i.message.to_string(),
+                    received_at: service::streams::rfc3339_ms(i.received_at_ms),
+                    outcome: if i.blocked.is_some() {
+                        wire::AutomationDryRunOutcome::Blocked
+                    } else {
+                        wire::AutomationDryRunOutcome::Draft
+                    },
+                    reason: i
+                        .blocked
+                        .map(|r| serde_json::from_value(serde_json::Value::from(r.as_str())))
+                        .transpose()
+                        .map_err(|_| ServiceError::Internal("block_reason"))?,
+                })
+            })
+            .collect::<Result<_, ServiceError>>()?,
+    })
+}
+
+async fn list_automations(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+) -> Reply<Json<wire::AutomationPolicyList>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let policies = state.service.list_automations(&c).await?;
+        Ok::<_, ServiceError>(wire::AutomationPolicyList {
+            policies: policies
+                .into_iter()
+                .map(automation)
+                .collect::<Result<_, _>>()?,
+        })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+async fn create_automation(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    body: Result<Json<wire::AutomationPolicyCreate>, JsonRejection>,
+) -> Reply<Json<wire::AutomationPolicy>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let key = idempotency_key(&headers)?;
+        let Json(body) = body.map_err(|_| ServiceError::BadRequest("malformed JSON body"))?;
+        automation(
+            state
+                .service
+                .create_automation(&c, &key, Some(&rid.0), &body.definition)
+                .await?,
+        )
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+async fn get_automation(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Reply<Json<wire::AutomationPolicy>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        automation(state.service.get_automation(&c, path_id(&id)?).await?)
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+async fn update_automation(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    body: Result<Json<wire::AutomationPolicyUpdate>, JsonRejection>,
+) -> Reply<Json<wire::AutomationPolicy>> {
+    use service::automations::{AutomationUpdate, TargetStatus};
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let key = idempotency_key(&headers)?;
+        let id = path_id(&id)?;
+        let Json(body) = body.map_err(|_| ServiceError::BadRequest("malformed JSON body"))?;
+        let update = AutomationUpdate {
+            revision: u64::try_from(body.revision)
+                .map_err(|_| ServiceError::BadRequest("revision must be positive"))?,
+            definition: body.definition,
+            status: body.status.map(|s| match s {
+                wire::AutomationPolicyUpdateStatus::Enabled => TargetStatus::Enabled,
+                wire::AutomationPolicyUpdateStatus::Paused => TargetStatus::Paused,
+            }),
+        };
+        automation(
+            state
+                .service
+                .update_automation(&c, id, &key, Some(&rid.0), &update)
+                .await?,
+        )
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+async fn kill_automation(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Reply<Json<wire::AutomationPolicy>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let key = idempotency_key(&headers)?;
+        let id = path_id(&id)?;
+        automation(
+            state
+                .service
+                .kill_automation(&c, id, &key, Some(&rid.0))
+                .await?,
+        )
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+async fn dry_run_automation(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Reply<Json<wire::AutomationDryRun>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        dry_run(state.service.dry_run_automation(&c, path_id(&id)?).await?)
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
 /// The caller of a session endpoint with the session its token belongs to (P12.07).
 async fn session_caller(
     state: &AppState,
@@ -2852,6 +3031,19 @@ pub fn router(service: Service, instance: InstanceConfig) -> Router {
                 .delete(delete_smart_box),
         )
         .route("/v1/smart-boxes/{box_id}/preview", get(preview_smart_box))
+        .route(
+            "/v1/automations",
+            get(list_automations).post(create_automation),
+        )
+        .route(
+            "/v1/automations/{policy_id}",
+            get(get_automation).patch(update_automation),
+        )
+        .route("/v1/automations/{policy_id}/kill", post(kill_automation))
+        .route(
+            "/v1/automations/{policy_id}/dry-run",
+            get(dry_run_automation),
+        )
         .route("/v1/reminders", get(list_reminders).post(create_reminder))
         .route("/v1/reminders/{reminder_id}/cancel", post(cancel_reminder))
         .route(
