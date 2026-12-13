@@ -120,6 +120,43 @@ describe('backend-bound fetch (P6.03)', () => {
   });
 });
 
+describe('session token (P12 review r1)', () => {
+  const endpoint = resolveBackend('https://mail.example.org', 'https://app.towhom.example');
+  function authFetch() {
+    const auth: Array<[string, string | null]> = [];
+    const fetchFn = ((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      auth.push([url, new Headers(init?.headers).get('authorization')]);
+      return Promise.resolve(new Response('{"sessions":[]}', { status: 200 }));
+    }) as typeof fetch;
+    return { auth, fetchFn };
+  }
+
+  it('an authenticated call awaits the session (which refreshes) and carries the fresh token', async () => {
+    const { auth, fetchFn } = authFetch();
+    let asked = 0;
+    const session = { accessToken: async () => { asked++; return 'twa_fresh'; } };
+    await createBackendClient(endpoint, { fetch: fetchFn, session }).listSessions();
+    expect(asked).toBe(1);
+    expect(auth).toEqual([['https://mail.example.org/v1/sessions', 'Bearer twa_fresh']]);
+  });
+
+  it('a public call never asks the session and carries no token', async () => {
+    const { auth, fetchFn } = authFetch();
+    let asked = 0;
+    const session = { accessToken: async () => { asked++; return 'twa_fresh'; } };
+    await createBackendClient(endpoint, { fetch: fetchFn, session }).getHealth().catch(() => undefined);
+    expect(asked).toBe(0);
+    expect(auth).toEqual([['https://mail.example.org/health', null]]);
+  });
+
+  it('a signed-out session sends no Authorization header, never the placeholder', async () => {
+    const { auth, fetchFn } = authFetch();
+    await createBackendClient(endpoint, { fetch: fetchFn, session: { accessToken: async () => undefined } }).listSessions();
+    expect(auth).toEqual([['https://mail.example.org/v1/sessions', null]]);
+  });
+});
+
 describe('redirects never leave the backend (P6 review r1, I-03)', () => {
   const endpoint = resolveBackend('https://mail.example.org', 'https://app.towhom.example');
 

@@ -92,16 +92,50 @@ export function backendFetch(endpoint: BackendEndpoint, fetchFn?: typeof fetch):
   };
 }
 
+/** A signed-in session's access token, refreshed before expiry (SessionTokens). */
+export interface AccessTokenSource {
+  accessToken(): Promise<string | undefined>;
+}
+
 export interface BackendClientOptions {
   fetch?: typeof fetch;
   token?: () => string | undefined;
+  /**
+   * The session whose token authenticates calls. Preferred over `token`: the generated client reads its token
+   * synchronously, so an expired access token would go out as no Authorization header at all (P12 review r1). With
+   * a session, an authenticated call is marked and the guarded fetch awaits `accessToken()` (refreshing when due)
+   * before the request leaves; public calls (token exchange, capabilities) are never marked and carry no token.
+   */
+  session?: AccessTokenSource;
+}
+
+/** Placeholder the generated client writes for an authenticated call; replaced before the request is sent. */
+const SESSION_TOKEN_MARK = 'towhom-session-token';
+
+function withSessionToken(session: AccessTokenSource, inner: typeof fetch): typeof fetch {
+  return async (input, init) => {
+    const headers = new Headers(init?.headers);
+    if (headers.get('Authorization') !== `Bearer ${SESSION_TOKEN_MARK}`) return inner(input, init);
+    const token = await session.accessToken();
+    if (token) headers.set('Authorization', `Bearer ${token}`);
+    else headers.delete('Authorization');
+    return inner(input, { ...init, headers });
+  };
 }
 
 /** The generated API client (I-16) wired through the guarded fetch. */
 export function createBackendClient(endpoint: BackendEndpoint, options: BackendClientOptions = {}): ApiClient {
+  const guarded = backendFetch(endpoint, options.fetch);
+  if (options.session) {
+    return createApiClient({
+      baseUrl: endpoint.httpBase,
+      fetch: withSessionToken(options.session, guarded),
+      token: () => SESSION_TOKEN_MARK,
+    });
+  }
   return createApiClient({
     baseUrl: endpoint.httpBase,
-    fetch: backendFetch(endpoint, options.fetch),
+    fetch: guarded,
     ...(options.token ? { token: options.token } : {}),
   });
 }

@@ -64,7 +64,7 @@ export function signInProblem(e: unknown): SignInProblem | 'unreachable' {
 export async function finishSignIn(callbackUrl: string, deps: FinishSignInDeps): Promise<SignedIn> {
   const server = await deps.connect();
   const endpoint = deps.tokenEndpoint(server);
-  const now = deps.now ?? Date.now;
+  const now = deps.now ?? (() => Date.now());
   const first = await completeSignIn(server, callbackUrl, endpoint, { pending: deps.pending, now });
   return { server, tokens: new SessionTokens(endpoint, first, now, deps.onSignedOut) };
 }

@@ -376,6 +376,11 @@ function backend(seen: Seen[]): typeof fetch {
     if (url === `${SERVER}/v1/capabilities`) return json(caps);
     if (url === `${SERVER}/health`) return json({ status: 'ok', provider: 'fake' });
     if (url === `${SERVER}/v1/auth/token`) {
+      // P12 review r1: a refresh grant rotates to a new pair, so a request after expiry must carry `twa_fresh`.
+      const grant = (JSON.parse(String(init?.body ?? '{}')) as { grant_type?: string }).grant_type;
+      if (grant === 'refresh_token') {
+        return json({ access_token: 'twa_fresh', token_type: 'Bearer', expires_in: 600, refresh_token: 'twr_rotated', refresh_expires_in: 2_592_000 });
+      }
       return json({ access_token: 'twa_access', token_type: 'Bearer', expires_in: 600, refresh_token: 'twr_refresh', refresh_expires_in: 2_592_000 });
     }
     if (url === `${SERVER}/v1/sessions` && method === 'GET') return json({ sessions: [HERE, PHONE] });
@@ -450,6 +455,33 @@ describe('device security in the shipped app', () => {
     await b.click('Sign out');
     const revoke = seen.filter((s) => s.method === 'DELETE');
     expect(revoke).toEqual([{ url: `${SERVER}/v1/sessions/current`, method: 'DELETE', auth: 'Bearer twa_access' }]);
+    expect(b.el.querySelector('[data-session="signed-in"]')).toBeNull();
+  });
+
+  it('after the access token expires, the device list and sign-out refresh first and revoke with the new token', async () => {
+    // P12 review r1: the access TTL is 600 s; a member who stays longer must still list devices and revoke the
+    // session at the backend (a copied token dies with the session), never send an unauthenticated request.
+    const seen: Seen[] = [];
+    const start = surface('/');
+    const a = await mountApp(<App adapter={start.adapter} fetch={backend(seen)} />);
+    await a.click('Connect');
+    await a.click('Continue in your browser');
+    const state = new URL(start.assigned[0] ?? '').searchParams.get('state') ?? '';
+    await act(async () => root?.unmount());
+    root = undefined;
+    const b = await mountApp(<App adapter={surface(`/auth/callback?code=twc_one-time&state=${encodeURIComponent(state)}`).adapter} fetch={backend(seen)} />);
+    await b.settle();
+    expect(b.el.querySelector('[data-session="signed-in"]')).not.toBeNull();
+    const later = Date.now() + 11 * 60_000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(later);
+    try {
+      await b.click('Sign out');
+    } finally {
+      clock.mockRestore();
+    }
+    const revoke = seen.filter((s) => s.method === 'DELETE');
+    expect(revoke).toEqual([{ url: `${SERVER}/v1/sessions/current`, method: 'DELETE', auth: 'Bearer twa_fresh' }]);
+    expect(seen.filter((s) => s.url.startsWith(`${SERVER}/v1/sessions`) && s.auth === null)).toEqual([]);
     expect(b.el.querySelector('[data-session="signed-in"]')).toBeNull();
   });
 

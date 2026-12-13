@@ -219,7 +219,7 @@ export class SessionTokens {
   constructor(
     private readonly endpoint: TokenEndpoint,
     initial: TokenResponse,
-    private readonly now: () => number = Date.now,
+    private readonly now: () => number = () => Date.now(),
     private readonly onSignedOut: () => void = () => {},
   ) {
     this.apply(initial);

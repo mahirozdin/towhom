@@ -166,7 +166,8 @@ export function App({ adapter, fetch: fetchFn }: AppProps = {}) {
   }, [locale]);
   const api = useMemo(() => (signedIn
     ? createBackendClient(signedIn.server.endpoint, {
-      token: () => signedIn.tokens.current(),
+      // P12 review r1: refresh through the session (600 s access TTL), never a sync read that expires silently.
+      session: signedIn.tokens,
       ...(fetchFn ? { fetch: fetchFn } : {}),
     })
     : null), [signedIn, fetchFn]);
@@ -225,9 +226,14 @@ export function App({ adapter, fetch: fetchFn }: AppProps = {}) {
           }}
           signOut={() => {
             // The backend revokes this session first (a copied token dies with it); the tokens leave memory either way.
+            // The view signs out at once, but the tokens stay until the revoke settled: the revoke may first refresh an
+            // expired access token (P12 review r1), and dropping them earlier would send it unauthenticated.
+            const ending = session.current;
             const revoke = api?.revokeSession({ sessionId: 'current', idempotencyKey: crypto.randomUUID() });
-            dropSession();
-            void revoke?.catch(() => undefined);
+            session.current = null;
+            setSignedIn(null);
+            setPublicComputer(false);
+            void (revoke ?? Promise.resolve()).catch(() => undefined).finally(() => ending?.tokens.signOut());
           }}
         />
       </I18nProvider>
