@@ -29,7 +29,7 @@
 | P13 | IN_PROGRESS | AI | P13.10 (⏸M13), P13.11–P13.13 |
 | P14 | IN_PROGRESS | Agents | P14.01, P14.11–P14.17 |
 | P15 | IN_PROGRESS | Commerce | P15.04 (⏸M10), P15.05 (⏸M07), P15.08 |
-| P16 | NOT_STARTED | Self-hosting, distribution | P16.01 |
+| P16 | IN_PROGRESS | Self-hosting, distribution | P16.04, P16.06 (⏸M17), P16.10–P16.14 |
 | P17 | NOT_STARTED | Hardening, beta | P17.01 |
 | P18 | NOT_STARTED | GA | P18.01 |
 | P19 | NOT_STARTED | Post-MVP | P19.01 |
@@ -572,7 +572,7 @@ P12 completes compose and settings.
 - [x] **P12.09 — Six-surface journeys (E01), machine surfaces ([ADR-0023](docs/adr/0023-e01-journeys-machine-surfaces-android-mobile-smoke-later.md)).**
 - [ ] **P12.10 — Schedule send in the composer, reminders in the app shell, reminder push.** P12.04 built `/v1/reminders`, working hours, `GET /v1/sends/scheduled`, the due pass and the client panel (`features/reminders`, `reminders` prop of the workspace), but the composer has no send-time choice, the app shell does not mount the `reminders` prop, and the account worker calls `reminders::fire_due` with no push gateway. Full text: [docs/todo/open-detail.md](docs/todo/open-detail.md#p1210).
 - [ ] **P12.11 — Settings: BYOK keys and account export/delete.** P12.05 built Settings over the existing endpoints; BYOK has only the service layer (`Service::put_byok_key` / `list_byok_keys` / `revoke_byok_key`, P13.04) and account export / deletion have no endpoint. Full text: [docs/todo/open-detail.md](docs/todo/open-detail.md#p1211). Kritik yol.
-- [ ] **P12.13 — Mount Settings in the app shell (ADR-0020).** The signed-in shell opens Settings (`features/settings/Settings.tsx`) with the production sources: `checkServer` / `onSwitchServer` from the session, `createAccountDisconnector`, `createAiSource`, `createPlanSource`, `createDeveloperSource` (+ e2e: issue/revoke a token), the local store opened via `openSessionStore(…, { publicComputer })` (ADR-0022; test: public computer → `persistent: false`), `onChanged`; the notification source once P10.13 supplies it; a component test that the signed-in app reaches every delivered section; Settings added to the axe audit of `tests/accessibility.test.tsx` (P12.08). Full text: [docs/todo/open-detail.md](docs/todo/open-detail.md#p1213).
+- [ ] **P12.13 — Mount Settings in the app shell (ADR-0020).** The signed-in shell opens Settings with the production sources, the local store opened per ADR-0022, and every delivered section covered by component and axe tests. Full text: [docs/todo/open-detail.md](docs/todo/open-detail.md#p1213).
 - [ ] **P12.12 — Other preset: autodiscovery + manual settings.** Backend endpoint running `provider_presets::discover` (real SRV/MX lookup, guarded JMAP probe), manual host/port/security in the connect contract and stored per account for the connection manager; client "Other" step shows the result (confirmations) instead of the P12.06 "not available yet" note. Kaynak: P12.06, ADR-0021. Kritik yol.
 - [ ] **P12.14 — Android journey in `verify:smoke mobile` (ADR-0023).** Optional mode: debug-only WebView-debuggable Capacitor build, backend over `adb reverse`, the P12.09 journeys in the app's WebView; FAIL with the reason when no device; never a merge gate. Kaynak: P12.09.
 - [ ] **P12.15 — Reset the swipe flag on pointer down.** A recognised swipe leaves `swiped.current` true because touch devices fire no click after a 64 px drag, so the next tap in the list pane is swallowed (`apps/client/src/features/commands/useWorkspaceCommands.tsx:144`); reset it in `onPointerDown`, with a regression test (swipe, then tap another row). Kaynak: P12 faz review.
@@ -725,7 +725,7 @@ P17 runs E13/E14/E18 fully.
 ## P16 — Self-hosting + distribution
 
 - **ID:** P16
-- **Durum:** NOT_STARTED
+- **Durum:** IN_PROGRESS
 - **Bağımlılık:** P12, P14
 - **Amaç:** A fresh self-hosted stack works with the official apps; every surface packages reproducibly.
 - **Blueprint:** P6 Hosting + commerce · docs: [deployment](docs/self-hosting/deployment.md), [distribution](docs/self-hosting/distribution.md)
@@ -744,6 +744,7 @@ P17 runs E13/E14/E18 fully.
 - [ ] ⏸M07,M09,M12 **P16.11 — Desktop installers and official feed.** P16.07 remainder: AppImage/deb/NSIS/dmg, signing, macOS/Windows self-install + rollback, feed host, I-12 check call, `autoUpdate` on.
 - [ ] ⛓P16.05 **P16.12 — Web app-shell service worker.** P16.07 remainder: precache the hashed build in the P16.05 worker; tests.
 - [ ] ⛓P12.11 **P16.13 — In-app account deletion in the store builds.** P16.09 remainder (S-04). Full text: [docs/todo/open-detail.md](docs/todo/open-detail.md#p1613). Kritik yol.
+- [ ] **P16.14 — Guard repeated update installs.** `updateLifecycle.cjs:89`: a second `check()` after an install re-copies the already-updated AppImage over `.previous`, so rollback restores the broken build; skip when `state.pending`/`state.previous` is set or the version is already installed, with a test. Kaynak: P16 faz review.
 
 ### Kabul kriterleri
 - Blueprint P6 exit gate: fresh self-host works with official apps in `verify:smoke`; E03 green.
