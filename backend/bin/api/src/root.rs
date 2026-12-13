@@ -19,6 +19,7 @@
 //! | `TOWHOM_BILLING` | `self_hosted` (default: the local entitlement provider, everything unlocked, no billing) or `official_cloud` (plan matrix, P15.07) |
 //! | `TOWHOM_ENTITLEMENT_MATRIX_FILE` | `official_cloud` only: the plan matrix JSON (default: the §2.1 proposal); refused on a self-hosted instance |
 //! | `TOWHOM_INSTANCE_NAME` | name shown by `GET /v1/capabilities` (default `ToWhom`) |
+//! | `TOWHOM_WEB_ROOT` | directory of the built web client (`apps/client/dist`, holds `index.html`); set → served at `/` for every path no route answers (P16.01, `server_api::web`); unset → API only |
 //! | `TOWHOM_OIDC_ISSUER` | the identity provider product sign-in uses (P6.11); unset → sign-in answers `503` and every other `TOWHOM_OIDC_*` / `TOWHOM_SIGNIN_*` variable must be unset too |
 //! | `TOWHOM_OIDC_CLIENT_ID`, `TOWHOM_OIDC_CLIENT_SECRET_FILE` | the backend's client at the provider; the secret file is optional (without it a public client relying on PKCE) |
 //! | `TOWHOM_OIDC_AUTHORIZATION_ENDPOINT`, `TOWHOM_OIDC_TOKEN_ENDPOINT`, `TOWHOM_OIDC_JWKS_URI` | the provider's discovery values (HTTPS) |
@@ -83,6 +84,8 @@ pub struct RootConfig {
     pub mail: Option<MailSettings>,
     /// The remote MCP server (P14.04); `None` = not served.
     pub mcp: Option<agent_api::mcp::McpConfig>,
+    /// The built web client served at `/` (P16.01); `None` = API only.
+    pub web_root: Option<std::path::PathBuf>,
 }
 
 /// Product sign-in as configured: the login and its identity-provider transport. `Debug` never shows the client
@@ -207,6 +210,24 @@ pub fn parse_sign_in(
     }))
 }
 
+/// `TOWHOM_WEB_ROOT` (P16.01): unset → `None`; set → an existing directory holding `index.html`, else a configuration
+/// error naming the variable.
+pub fn parse_web_root(
+    var: impl Fn(&str) -> Option<String>,
+) -> Result<Option<std::path::PathBuf>, String> {
+    let Some(dir) = var("TOWHOM_WEB_ROOT").map(|d| d.trim().to_owned()) else {
+        return Ok(None);
+    };
+    let dir = std::path::PathBuf::from(dir);
+    if !dir.join("index.html").is_file() {
+        return Err(
+            "TOWHOM_WEB_ROOT must be a directory holding the built web client (index.html)"
+                .to_owned(),
+        );
+    }
+    Ok(Some(dir))
+}
+
 impl std::fmt::Debug for RootConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RootConfig")
@@ -218,6 +239,7 @@ impl std::fmt::Debug for RootConfig {
             .field("entitlements_local", &self.entitlements.is_local())
             .field("sign_in", &self.sign_in)
             .field("mail", &self.mail)
+            .field("web_root", &self.web_root)
             .finish()
     }
 }
@@ -267,6 +289,7 @@ impl RootConfig {
         let sign_in = parse_sign_in(var)?;
         let mail = parse_mail(var)?;
         let mcp = parse_mcp(var)?;
+        let web_root = parse_web_root(var)?;
         Ok(Some(RootConfig {
             database_url,
             max_connections,
@@ -277,6 +300,7 @@ impl RootConfig {
             sign_in,
             mail,
             mcp,
+            web_root,
         }))
     }
 
@@ -509,6 +533,7 @@ pub async fn run(
     let instance = InstanceConfig {
         name: config.instance_name.clone(),
         provider_mode: provider.name().to_owned(),
+        web_root: config.web_root.clone(),
         ..InstanceConfig::default()
     };
 

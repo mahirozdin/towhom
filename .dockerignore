@@ -1,6 +1,7 @@
-# Docker build context (models/image/Dockerfile, P9.02): source only, never build outputs or local scratch.
+# Docker build context (models/image/Dockerfile P9.02, infra/images/*.Dockerfile P16.01): source only, never build outputs or local scratch.
 **/target
 **/node_modules
+**/dist
 .faz
 .setup
 .git

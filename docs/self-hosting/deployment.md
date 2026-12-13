@@ -1,6 +1,6 @@
 # Self-hosted deployment and custom server address
 
-> Last updated: 2026-12-12 — P5.16, P15.07
+> Last updated: 2026-12-13 — P16.01
 > Source: blueprint §15.2–15.3 · Owner of: the self-host deployment bundle, production compose requirements, official apps with a custom server address, self-hosted mobile push options
 
 Self-hosting is allowed by the [license](licensing.md) without feature or usage limits. A backend account is
@@ -42,7 +42,7 @@ self-hosted CI, with the local K2 gate (`verify:batch`) as merge gate — see
 
 This bundle is the production shape. For development, `bash infra/scripts/bootstrap.sh` starts a separate local stack
 ([`infra/dev/compose.yaml`](../../infra/dev/compose.yaml): PostgreSQL + Stalwart, loopback-only) whose variables live in the
-root [`.env.example`](../../.env.example); the production variables are documented here when the production compose exists.
+root [`.env.example`](../../.env.example); the production stack is the [production compose](#production-compose) below.
 
 ## Production compose requirements
 
@@ -69,6 +69,60 @@ config on self-hosted ([threat model](../security/threat-model.md#threat-model))
 
 <sub>Blueprint §15.2</sub>
 
+## Production compose
+
+Built in P16.01. Files: [`infra/compose/compose.yaml`](../../infra/compose/compose.yaml) (stack),
+[`infra/compose/.env.example`](../../infra/compose/.env.example) (settings, copied to `infra/compose/.env`),
+[`infra/compose/init-secrets.sh`](../../infra/compose/init-secrets.sh) (secret files),
+[`infra/compose/Caddyfile`](../../infra/compose/Caddyfile) (TLS proxy), images
+[`infra/images/backend.Dockerfile`](../../infra/images/backend.Dockerfile) (`towhom-backend`: `towhom-api` with the
+web client bundle, `towhom-worker`, `towhom-migrate`), [`infra/images/proxy.Dockerfile`](../../infra/images/proxy.Dockerfile)
+(`towhom-proxy`, Caddy) and [`models/image/Dockerfile`](../../models/image/Dockerfile) (`towhom-decision-model`).
+
+```bash
+bash infra/compose/init-secrets.sh                      # once; never overwrites an existing file
+cp infra/compose/.env.example infra/compose/.env        # set TOWHOM_DOMAIN (and release image digests)
+docker compose -f infra/compose/compose.yaml build      # unless TOWHOM_*_IMAGE name released images
+docker compose -f infra/compose/compose.yaml --env-file infra/compose/.env up -d
+```
+
+Start order: `postgres` healthy → `decision-model` (verifies the pinned model files, exits 0) and `migrate`
+(one-shot, below) → `api` healthy and `worker` → `proxy`. The stack is checked statically by
+`infra/scripts/test_compose.py` (in `gates:test`) and booted from scratch by `bash infra/compose/boot-test.sh`.
+
+| Requirement | How the compose meets it |
+|---|---|
+| Pinned digests | Third-party images (`postgres`, Caddy, the Node/Rust/Debian build bases) are pinned by tag and digest; the ToWhom images default to the local build (`docker compose build` → `towhom-*:local`), a release deployment names them by digest (`TOWHOM_*_IMAGE=…@sha256:…`; release digests come with P16.08) |
+| One-shot migrations | `migrate` runs `towhom-migrate` as the owner; `api` and `worker` wait for `service_completed_successfully` |
+| Health/readiness probes | `postgres` (`pg_isready`), `api` (`GET /health` over bash `/dev/tcp`, the image has no HTTP client), `proxy` (`:8081/healthz`, unpublished); the worker has no port (restart policy) |
+| TLS reverse proxy | Caddy obtains the certificate for `TOWHOM_DOMAIN` (ACME; `localhost` gets its internal CA), redirects HTTP, strips `/api` (the web client's same-origin backend prefix) and proxies everything to `api` |
+| Secret files | `init-secrets.sh` writes random values (directory `0700`, files `0644` for the container uids); mounted at `/run/secrets/*` and read through the `*_FILE` variables. Back them up with the database: without `kek`/`field_roots` the vault cannot be decrypted |
+| Resource limits | CPU, memory and pid limits per service (`TOWHOM_*_CPUS`, `TOWHOM_*_MEMORY`) |
+| Non-root containers | `towhom-*` images run as uid 65532, PostgreSQL as 999; every service has a read-only root file system, `cap_drop: ALL`, `no-new-privileges` |
+| Network separation | `edge` (proxy ↔ api), `data` (`internal`: PostgreSQL, migrate, api, worker), `egress` (api and worker to mail and identity providers); the model check has no network; only the proxy publishes ports |
+| Model checksum verification | `decision-model` must exit 0 before the worker starts |
+| No default passwords | No secret value in the compose or `.env`; every password and key is a random secret file. Non-secret defaults only: `TOWHOM_DOMAIN=localhost` (internal CA), local image tags |
+| Backup/restore CLI | Not yet: P16.02 |
+| Config schema, one-time admin bootstrap credential | Not yet: P16.10 (configuration errors already exit 2 naming the variable) |
+| Fake provider for development | The development stack (`infra/dev/compose.yaml`) and `towhom-api --fake-provider`; the production compose always runs `--real-providers` |
+
+### One-shot migration
+
+`towhom-migrate` ([`backend/bin/api/src/migrate.rs`](../../backend/bin/api/src/migrate.rs)) applies every pending
+migration as the database owner (under SQLx's advisory lock; a changed or dirty applied migration fails), then
+provisions the process logins from their own URLs, so each password is written once: the role in
+`TOWHOM_APP_DATABASE_URL_FILE` becomes a `LOGIN NOINHERIT` member of `towhom_app` only, the role in
+`TOWHOM_VAULT_DATABASE_URL_FILE` a member of `towhom_vault` only (both `NOSUPERUSER NOBYPASSRLS NOCREATEROLE
+NOCREATEDB`). Rerunning is a no-op; editing a URL's password and rerunning rotates it. It refuses the owner, a
+built-in, an existing `NOLOGIN` product role or a superuser as a login, and one role for both. Exit 2 =
+configuration error, 1 = database failure; messages never contain a value. Test: `backend/bin/api/tests/migrate.rs`.
+
+| Variable | Meaning |
+|---|---|
+| `DATABASE_URL` or `DATABASE_URL_FILE` | Required. The owner's `postgres://…` (the PostgreSQL bootstrap user in the compose) |
+| `TOWHOM_APP_DATABASE_URL_FILE` | Optional. The API and worker `DATABASE_URL_FILE`; its role and password are provisioned |
+| `TOWHOM_VAULT_DATABASE_URL_FILE` | Optional. The vault URL file; its role and password are provisioned |
+
 ## API process configuration
 
 `towhom-api` is the API composition root (P5.16, [`backend/bin/api/src/root.rs`](../../backend/bin/api/src/root.rs)):
@@ -90,6 +144,7 @@ its client is configured. `--fake-provider` refuses the mailbox variables; `--re
 | `TOWHOM_BILLING` | `self_hosted` (default) or `official_cloud` (P15.07). Self-hosted: the local entitlement provider — every organization gets the `self_hosted` plan with everything unlocked, no billing record is read and no billing vendor is ever called (I-12). Official cloud: the plan matrix |
 | `TOWHOM_ENTITLEMENT_MATRIX_FILE` | `official_cloud` only: the plan matrix JSON (default: the §2.1 proposal, [commercial model](../product/commercial-model.md#entitlements)); set on a self-hosted instance it is a configuration error, never enforced |
 | `TOWHOM_INSTANCE_NAME` | Instance name in `GET /v1/capabilities` (default `ToWhom`) |
+| `TOWHOM_WEB_ROOT` | Directory of the built web client (holds `index.html`; set in the `towhom-backend` image). Set → every `GET`/`HEAD` no API route answers is served from it: files with their type and `nosniff`, `/assets/*` cached immutably, extension-less paths get `index.html`; API paths (`/v1`, `/mcp`, `/api`, `/health`, `/.well-known/`) keep the JSON `404`; traversal, hidden files and symlinks out of the root are refused (P16.01, [`web.rs`](../../backend/crates/server-api/src/web.rs)). Unset → API only |
 | `TOWHOM_MCP_PUBLIC_ORIGIN` | `https://<api>` origin without a path; set → the remote MCP server is served at `/mcp` and `/mcp/read-only` with RFC 9728 metadata ([MCP](../api/mcp.md)); unset → no MCP endpoint |
 | `TOWHOM_MCP_AUTHORIZATION_SERVERS`, `TOWHOM_MCP_ALLOWED_ORIGINS` | With `TOWHOM_MCP_PUBLIC_ORIGIN`: `https://` authorization server URLs named in the metadata, and browser origins allowed to call the MCP endpoint (spaces or commas); default none |
 | `TOWHOM_OIDC_ISSUER` | Identity provider of product sign-in (`/v1/auth/*`). Unset → sign-in answers `503` and every other `TOWHOM_OIDC_*` / `TOWHOM_SIGNIN_*` variable must be unset too |

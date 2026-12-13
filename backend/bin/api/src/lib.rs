@@ -18,6 +18,7 @@
 //! `--fake-provider` still starts the health-only stub above (used by `verify:smoke`, which runs without PostgreSQL).
 
 pub mod mail;
+pub mod migrate;
 pub mod root;
 
 use std::io::{BufRead, BufReader, Read, Write};

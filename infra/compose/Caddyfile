@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# TLS reverse proxy of the production compose (P16.01). TOWHOM_DOMAIN is the public host name: Caddy obtains and
+# renews its certificate (ACME); `localhost` or an IP gets a certificate from Caddy's internal CA (local tests).
+# The web client calls the backend through the same-origin /api prefix: /api/* is stripped and proxied, every other
+# path goes to the API process unchanged (REST /v1, WS /v1/live, MCP, OAuth callbacks and the web client bundle).
+{
+	admin off
+	persist_config off
+	skip_install_trust
+	http_port 8080
+	https_port 8443
+	auto_https disable_redirects
+}
+
+# Container health check only (not published).
+http://:8081 {
+	respond /healthz 200
+}
+
+http://{$TOWHOM_DOMAIN} {
+	redir https://{host}{uri} permanent
+}
+
+{$TOWHOM_DOMAIN} {
+	encode zstd gzip
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+	}
+	handle_path /api/* {
+		reverse_proxy api:8080
+	}
+	handle {
+		reverse_proxy api:8080
+	}
+}

@@ -119,6 +119,8 @@ pub struct InstanceConfig {
     pub mobile_push: wire::MobilePushMode,
     /// Provider mode reported by `GET /health` (e.g. `fake`).
     pub provider_mode: String,
+    /// The built web client this instance serves at `/` (`TOWHOM_WEB_ROOT`, P16.01); `None` = API only.
+    pub web_root: Option<std::path::PathBuf>,
 }
 
 impl Default for InstanceConfig {
@@ -131,6 +133,7 @@ impl Default for InstanceConfig {
             web_push: false,
             mobile_push: wire::MobilePushMode::None,
             provider_mode: "fake".to_owned(),
+            web_root: None,
         }
     }
 }
@@ -175,10 +178,10 @@ async fn request_id(mut req: Request, next: Next) -> Response {
         res.headers_mut()
             .insert(HeaderName::from_static("x-request-id"), v);
     }
-    res.headers_mut().insert(
-        axum::http::header::CACHE_CONTROL,
-        HeaderValue::from_static("no-store"),
-    );
+    // API answers are never cached; only the web bundle (P16.01) sets its own caching.
+    res.headers_mut()
+        .entry(axum::http::header::CACHE_CONTROL)
+        .or_insert(HeaderValue::from_static("no-store"));
     res
 }
 
@@ -2790,8 +2793,19 @@ impl events::live::LiveTransport for Socket {
     }
 }
 
-async fn not_found(axum::Extension(rid): axum::Extension<RequestId>) -> ApiError {
-    fail(&rid, ServiceError::NotFound)
+/// Anything no route answers: the web client bundle when configured (P16.01, [`crate::web`]), else the typed `404`.
+async fn fallback(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    method: axum::http::Method,
+    uri: axum::http::Uri,
+) -> Response {
+    if let Some(root) = &state.instance.web_root
+        && let Some(response) = crate::web::respond(root, &method, uri.path()).await
+    {
+        return response;
+    }
+    fail(&rid, ServiceError::NotFound).into_response()
 }
 
 fn reminder(v: service::reminders::ReminderView) -> Result<wire::Reminder, ServiceError> {
@@ -3101,7 +3115,7 @@ pub fn router(service: Service, instance: InstanceConfig) -> Router {
         .route("/v1/auth/callback", get(sign_in_callback))
         .route("/v1/auth/token", post(request_token))
         .route_layer(middleware::from_fn_with_state(state.clone(), agent_gate))
-        .fallback(not_found)
+        .fallback(fallback)
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .layer(middleware::from_fn(request_id))
         .with_state(state)
