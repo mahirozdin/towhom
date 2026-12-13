@@ -279,6 +279,8 @@ impl Service {
         };
         let account = request.account;
         let sources = config.access.sources(organization, user).await?;
+        // With BYOK configured, a BYOK model needs the caller's stored key for its provider (as in `route_ai`).
+        let byok_keys = self.byok_providers(organization, user).await?;
 
         // Step 2: the provider's server search completes what the device's index could not answer.
         let query = request
@@ -412,6 +414,7 @@ impl Service {
                 selection: model.map_or(Selection::Auto, Selection::Manual),
                 languages,
                 sources,
+                byok_keys,
                 prompt: Prompt {
                     instructions: task_instructions(
                         TaskType::Search,

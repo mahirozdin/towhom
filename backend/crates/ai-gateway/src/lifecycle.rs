@@ -47,7 +47,7 @@ use crate::provider::{
 use crate::registry::{ModelRegistry, ResolvedModel};
 use crate::router::{
     NoFallback, Route, RouteError, RouteMode, RouteRequest, Selection, SwitchPermission, TaskType,
-    route,
+    route_inner,
 };
 use crate::schema::{self, SchemaError};
 
@@ -283,6 +283,10 @@ pub struct AiRequest {
     pub languages: Vec<String>,
     /// Sources the caller may use (managed: AI plan; BYOK: stored key).
     pub sources: Vec<ModelSource>,
+    /// The providers the caller holds a stored BYOK key for: with `Some`, a BYOK model fits only when its provider
+    /// is in the set, auto and manual alike ([`crate::router::route_with_byok_keys`]). `None`: no key check (an
+    /// instance without BYOK storage, tests).
+    pub byok_keys: Option<crate::byok::ByokProviders>,
     /// Trusted instructions, untrusted content and the output limit.
     pub prompt: Prompt,
     /// Output schema: a structured candidate instead of text.
@@ -537,7 +541,7 @@ pub async fn run(
     sink: Option<&mut StreamSink<'_>>,
 ) -> Result<AiOutcome, LifecycleError> {
     let operation = check_request(request, sink.is_some())?;
-    let route = route(
+    let route = route_inner(
         registry,
         policy,
         &RouteRequest {
@@ -549,6 +553,7 @@ pub async fn run(
             sources: request.sources.clone(),
             selection: request.selection.clone(),
         },
+        request.byok_keys.as_ref(),
     )
     .map_err(LifecycleError::Route)?;
     run_on_route(registry, route, ledger, request, cancel, sink).await

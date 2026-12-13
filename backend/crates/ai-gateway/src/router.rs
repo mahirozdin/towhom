@@ -277,7 +277,8 @@ pub fn route_with_byok_keys(
     route_inner(registry, policy, request, Some(byok_keys))
 }
 
-fn route_inner(
+/// [`route`] or, with `byok_keys`, [`route_with_byok_keys`] (the lifecycle passes its request's keys through).
+pub(crate) fn route_inner(
     registry: &ModelRegistry,
     policy: &AiPolicy,
     request: &RouteRequest,

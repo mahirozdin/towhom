@@ -227,6 +227,7 @@ fn request(key: &str, task_type: TaskType, prompt: Prompt, schema: Option<Value>
         selection: Selection::Auto,
         languages: vec![],
         sources: vec![ModelSource::Managed],
+        byok_keys: None,
         prompt,
         schema: schema.map(|schema| OutputSchema {
             name: "candidate".to_owned(),

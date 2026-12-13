@@ -281,6 +281,7 @@ fn request(key: &str) -> AiRequest {
         selection: Selection::Auto,
         languages: vec![],
         sources: vec![ModelSource::Managed],
+        byok_keys: None,
         prompt: Prompt {
             instructions: task_instructions(TaskType::Summary, Some("Keep it short"), None),
             content: vec![

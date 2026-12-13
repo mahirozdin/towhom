@@ -203,6 +203,7 @@ impl EvalCase {
             selection: Selection::Auto,
             languages: self.languages.clone(),
             sources: vec![ModelSource::Managed, ModelSource::Byok],
+            byok_keys: None,
             prompt: self.prompt(1024),
             schema: self.schema.clone(),
             permission: SwitchPermission::NotGranted,

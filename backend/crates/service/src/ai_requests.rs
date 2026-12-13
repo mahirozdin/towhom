@@ -447,6 +447,8 @@ impl Service {
             return Err(ServiceError::AiUnavailable("AI is not configured"));
         };
         let sources = config.access.sources(organization, user).await?;
+        // With BYOK configured, a BYOK model needs the caller's stored key for its provider (as in `route_ai`).
+        let byok_keys = self.byok_providers(organization, user).await?;
 
         // Step 2: the canonical context of each message, within one shared budget.
         let per_message =
@@ -499,6 +501,7 @@ impl Service {
             selection: model.map_or(Selection::Auto, Selection::Manual),
             languages,
             sources,
+            byok_keys,
             prompt: Prompt {
                 instructions: lifecycle::task_instructions(
                     request.task,

@@ -28,7 +28,7 @@ use crate::model::{ModelSource, Operation};
 use crate::policy::AiPolicy;
 use crate::provider::{RankCandidate, RankRequest, RankScore, UntrustedPart, estimate_tokens};
 use crate::registry::ModelRegistry;
-use crate::router::{RouteRequest, TaskType, route};
+use crate::router::{RouteRequest, TaskType, route_inner};
 
 /// Most candidates one AI search considers (local and provider together).
 pub const MAX_CANDIDATES: usize = 20;
@@ -360,7 +360,7 @@ pub async fn run(
     lengths.sort_unstable_by(|a, b| b.cmp(a));
     let answer_chars = base.prompt.instructions.chars().count()
         + lengths.iter().take(ANSWER_CANDIDATES).sum::<usize>();
-    let route = route(
+    let route = route_inner(
         registry,
         policy,
         &RouteRequest {
@@ -372,6 +372,7 @@ pub async fn run(
             sources: base.sources.clone(),
             selection: base.selection.clone(),
         },
+        base.byok_keys.as_ref(),
     )
     .map_err(LifecycleError::Route)?;
 

@@ -225,6 +225,7 @@ fn search(key: &str, selection: Selection) -> SearchRun {
             selection,
             languages: vec![],
             sources: vec![ModelSource::Managed],
+            byok_keys: None,
             prompt: Prompt {
                 instructions: task_instructions(TaskType::Search, Some(QUESTION), None),
                 content: vec![],
