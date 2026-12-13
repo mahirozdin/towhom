@@ -1,6 +1,6 @@
 # Commercial model
 
-> Last updated: 2026-12-12 — P15.01, P15.02, P15.03, P15.06
+> Last updated: 2026-12-12 — P15.01, P15.02, P15.03, P15.06, P15.07
 > Source: blueprint §2.1–§2.2 · Owner of: ToWhom plans, entitlements and the billing contract
 
 Architecture decision: [ADR-0012 — billing, credits and plan entitlements](../adr/0012-billing-credits-entitlements.md). Credit metering inside the AI path: [AI gateway](../architecture/ai-gateway.md).
@@ -105,5 +105,24 @@ every one unset, and each unset value takes the side that never takes anything a
 ### Self-hosted builds
 
 - Self-hosted builds use a local entitlement provider with everything unlocked and never call the official billing control plane (I-12; [custom server address](../self-hosting/deployment.md)).
+- **Built (P15.07).** `billing::deployment::Deployment` decides: an instance is self-hosted unless the operator sets
+  `TOWHOM_BILLING=official_cloud` ([API process configuration](../self-hosting/deployment.md#api-process-configuration)),
+  so the open-source image never falls back to Free plan limits. Self-hosted → `EntitlementMatrix::self_hosted()`:
+  one `self_hosted` plan, no mailbox or custom smart box limit (no soft cap), BYOK on, official managed credits off
+  (the operator's own AI provider), API tier `operator` (`TOWHOM_QUOTA_*`), no trial, classification on; stored
+  billing records are never read, and a plan matrix is a configuration error. `Deployment::billing_vendor` is the
+  gate in front of every billing vendor call: a self-hosted instance gets `billing_disabled` before anything
+  reaches a vendor or the subscription table. Free-tier abuse controls are refused there too.
+
+### Free-tier abuse controls
+
+- Blueprint §14.1: verified account, connection quotas, risk checks, per-user send limits, burst controls.
+  `billing::abuse` (P15.07) implements them as config: `AbuseConfig` names the plans the controls apply to (the
+  free tier) and each control — require a verified account, a risk hold refuses, mailbox connection attempts per
+  user, sends per user and a short send burst window (`{"count", "window_s"}` each). A refused attempt consumes
+  nothing and carries `Retry-After`; users never share a budget; paid plans are not held back. The amounts are
+  [TBD] ([open items](../reference/open-items.md)): nothing ships a number and the default is off.
+- Not wired into the mailbox connect and send paths yet: that needs the account verification and risk signals and
+  the operator's configuration variable (TODO P15.08).
 
 <sub>Blueprint §2.2</sub>

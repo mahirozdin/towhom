@@ -14,6 +14,10 @@
 //! * **No invented numbers.** Monthly credit amounts and API rate limits are **[TBD]**: the matrix carries only
 //!   whether a plan has managed AI credits and a named API limit tier; the amounts live in the credit ledger
 //!   (P15.02) and the quota configuration.
+//! * **Self-hosted (P15.07).** [`EntitlementMatrix::self_hosted`] is the local entitlement provider: one plan,
+//!   [`SELF_HOSTED_PLAN`], with everything unlocked, and it never reads a stored billing record — a self-hosted
+//!   instance has no feature or usage limits and no billing (ADR-0012, I-12). Which provider an instance uses is
+//!   [`crate::deployment::Deployment`]; a matrix document can never switch the local mode on.
 
 use std::collections::BTreeMap;
 
@@ -22,6 +26,12 @@ use serde::Deserialize;
 /// The §2.1 author proposal (Free 2 mailboxes and 3 custom boxes; Pro and AI unlimited with a fair-use soft cap
 /// of 20 mailboxes; AI plan with managed credits and a 7-day trial). **[PROPOSED]** until M11.
 pub const PROPOSED_MATRIX: &str = include_str!("../config/entitlements.proposed.json");
+
+/// The one plan of a self-hosted instance (P15.07).
+pub const SELF_HOSTED_PLAN: &str = "self_hosted";
+
+/// The API limit tier of a self-hosted instance: whatever the operator configures (`TOWHOM_QUOTA_*`).
+pub const OPERATOR_API_TIER: &str = "operator";
 
 /// A count limit of one plan.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -214,6 +224,8 @@ pub struct EntitlementMatrix {
     provisional: bool,
     default_plan: String,
     plans: BTreeMap<String, PlanEntitlements>,
+    /// The self-hosted local provider: stored billing records are never read (P15.07).
+    local: bool,
 }
 
 impl EntitlementMatrix {
@@ -252,7 +264,35 @@ impl EntitlementMatrix {
             provisional: doc.provisional,
             default_plan: doc.default_plan,
             plans,
+            local: false,
         })
+    }
+
+    /// The self-hosted local entitlement provider (P15.07; blueprint §2.1 Self-hosted column, §2.2, ADR-0012):
+    /// every organization gets [`SELF_HOSTED_PLAN`] — no mailbox or custom smart box limit and no soft cap, BYOK,
+    /// the operator's API limits, no trial. Official managed AI credits never apply (the operator brings its own
+    /// AI provider). Stored billing records are ignored.
+    pub fn self_hosted() -> Self {
+        let plan = PlanEntitlements {
+            mailboxes: Limit::Unlimited { soft_cap: None },
+            custom_smart_boxes: Limit::Unlimited { soft_cap: None },
+            byok_ai: true,
+            managed_ai_credits: false,
+            api_tier: OPERATOR_API_TIER.to_owned(),
+            ai_trial_days: None,
+        };
+        EntitlementMatrix {
+            config_version: 1,
+            provisional: false,
+            default_plan: SELF_HOSTED_PLAN.to_owned(),
+            plans: BTreeMap::from([(SELF_HOSTED_PLAN.to_owned(), plan)]),
+            local: true,
+        }
+    }
+
+    /// Whether this is the self-hosted local provider (no billing record is read).
+    pub fn is_local(&self) -> bool {
+        self.local
     }
 
     /// The §2.1 proposal ([`PROPOSED_MATRIX`]), the default until an operator configures another matrix.
@@ -283,7 +323,9 @@ impl EntitlementMatrix {
 
     /// The organization's entitlements from its stored record (`None`: no live record). Only an `active` or
     /// `grace` record of a known plan grants that plan; everything else is the default plan.
+    /// The local provider ignores `stored` and always answers its one plan.
     pub fn resolve(&self, stored: Option<StoredEntitlement<'_>>) -> Entitlements {
+        let stored = stored.filter(|_| !self.local);
         let live = stored.and_then(|s| match s.status {
             RecordStatus::Active | RecordStatus::Grace => {
                 self.plans.get(s.plan).map(|v| (s.plan, s.status, v))

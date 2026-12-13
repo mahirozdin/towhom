@@ -1,6 +1,6 @@
 # Self-hosted deployment and custom server address
 
-> Last updated: 2026-12-12 — P5.16
+> Last updated: 2026-12-12 — P5.16, P15.07
 > Source: blueprint §15.2–15.3 · Owner of: the self-host deployment bundle, production compose requirements, official apps with a custom server address, self-hosted mobile push options
 
 Self-hosting is allowed by the [license](licensing.md) without feature or usage limits. A backend account is
@@ -87,6 +87,8 @@ its client is configured. `--fake-provider` refuses the mailbox variables; `--re
 | `TOWHOM_CURSOR_KEYS_FILE` | Required. Secret file of change-feed cursor keys, one `<id>:<64 hex>` per line (id 0–255): the first line signs, later lines still verify (rotation: prepend the new key, drop the old one after the cursor lifetime) |
 | `TOWHOM_DB_MAX_CONNECTIONS` | Request pool size, 1–1000 (default 16); the change-feed listener uses one more, dedicated connection (plan `max_connections` + 1 per process) |
 | `TOWHOM_QUOTA_ORGANIZATION`, `TOWHOM_QUOTA_USER`, `TOWHOM_QUOTA_AGENT`, `TOWHOM_QUOTA_MAILBOX` | `<requests>/<seconds>` per subject; unset = unlimited (plan limits are an open item) |
+| `TOWHOM_BILLING` | `self_hosted` (default) or `official_cloud` (P15.07). Self-hosted: the local entitlement provider — every organization gets the `self_hosted` plan with everything unlocked, no billing record is read and no billing vendor is ever called (I-12). Official cloud: the plan matrix |
+| `TOWHOM_ENTITLEMENT_MATRIX_FILE` | `official_cloud` only: the plan matrix JSON (default: the §2.1 proposal, [commercial model](../product/commercial-model.md#entitlements)); set on a self-hosted instance it is a configuration error, never enforced |
 | `TOWHOM_INSTANCE_NAME` | Instance name in `GET /v1/capabilities` (default `ToWhom`) |
 | `TOWHOM_OIDC_ISSUER` | Identity provider of product sign-in (`/v1/auth/*`). Unset → sign-in answers `503` and every other `TOWHOM_OIDC_*` / `TOWHOM_SIGNIN_*` variable must be unset too |
 | `TOWHOM_OIDC_CLIENT_ID`, `TOWHOM_OIDC_CLIENT_SECRET_FILE` | The backend's client at the provider; the secret file is optional (without it a public client relying on PKCE) |

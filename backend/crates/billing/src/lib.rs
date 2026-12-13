@@ -8,8 +8,12 @@
 //! settle or release, hard cap, idempotent per key, serialized per organization). P15.03: [`subscription`] — the
 //! subscription state machine from verified, deduplicated billing events plus reconciliation, with the fake-vendor
 //! sandbox. P15.06: [`limits`] — subscription and trial grants, the one-per-organization AI trial, verified
-//! top-ups and the over-limit mailbox grace (nothing deleted).
+//! top-ups and the over-limit mailbox grace (nothing deleted). P15.07: [`deployment`] — self-hosted (the default:
+//! the local all-unlocked entitlement provider, no billing vendor call) versus official cloud; [`abuse`] — the
+//! config-driven free-tier abuse controls (§14.1).
 
+pub mod abuse;
+pub mod deployment;
 pub mod entitlements;
 pub mod ledger;
 pub mod limits;

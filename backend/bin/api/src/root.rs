@@ -16,6 +16,8 @@
 //! | `TOWHOM_CURSOR_KEYS_FILE` | secret file of cursor signing keys, one `<id>:<64 hex>` per line; the first signs, the others still verify (rotation); `#` comments and blank lines ignored |
 //! | `TOWHOM_DB_MAX_CONNECTIONS` | request pool size (default [`DEFAULT_MAX_CONNECTIONS`]); the live listener has one more, dedicated connection |
 //! | `TOWHOM_QUOTA_ORGANIZATION`, `_USER`, `_AGENT`, `_MAILBOX` | `<requests>/<seconds>` per subject; unset = unlimited (plan limits are an open item) |
+//! | `TOWHOM_BILLING` | `self_hosted` (default: the local entitlement provider, everything unlocked, no billing) or `official_cloud` (plan matrix, P15.07) |
+//! | `TOWHOM_ENTITLEMENT_MATRIX_FILE` | `official_cloud` only: the plan matrix JSON (default: the §2.1 proposal); refused on a self-hosted instance |
 //! | `TOWHOM_INSTANCE_NAME` | name shown by `GET /v1/capabilities` (default `ToWhom`) |
 //! | `TOWHOM_OIDC_ISSUER` | the identity provider product sign-in uses (P6.11); unset → sign-in answers `503` and every other `TOWHOM_OIDC_*` / `TOWHOM_SIGNIN_*` variable must be unset too |
 //! | `TOWHOM_OIDC_CLIENT_ID`, `TOWHOM_OIDC_CLIENT_SECRET_FILE` | the backend's client at the provider; the secret file is optional (without it a public client relying on PKCE) |
@@ -40,6 +42,7 @@ use std::sync::Arc;
 use auth::oidc::OidcProvider;
 use auth::session::{NewAccountDefaults, RedirectUris, SessionPolicy};
 use server_api::http::{InstanceConfig, router};
+use service::entitlements::{Deployment, DeploymentError, EntitlementMatrix};
 use service::signin::{ClientSecret, HttpsIdentityProvider, SignInConfig};
 use service::{Limit, QuotaConfig, Service, ServiceConfig};
 use sqlx::postgres::PgPoolOptions;
@@ -69,6 +72,8 @@ pub struct RootConfig {
     pub quota: QuotaConfig,
     /// `GET /v1/capabilities` instance name.
     pub instance_name: String,
+    /// The entitlement provider (P15.07): local all-unlocked on a self-hosted instance.
+    pub entitlements: EntitlementMatrix,
     /// Product sign-in (P6.11); `None` = not configured (the sign-in endpoints answer `503`).
     pub sign_in: Option<SignInSettings>,
     /// The mailbox services (accounts, streams, search, drafts, remote content, mailbox OAuth) of
@@ -206,6 +211,7 @@ impl std::fmt::Debug for RootConfig {
             .field("cursor_key_ids", &self.key_ids())
             .field("quota", &self.quota)
             .field("instance_name", &self.instance_name)
+            .field("entitlements_local", &self.entitlements.is_local())
             .field("sign_in", &self.sign_in)
             .field("mail", &self.mail)
             .finish()
@@ -253,6 +259,7 @@ impl RootConfig {
             .map(|n| n.trim().to_owned())
             .filter(|n| !n.is_empty())
             .unwrap_or_else(|| InstanceConfig::default().name);
+        let entitlements = parse_billing(var)?;
         let sign_in = parse_sign_in(var)?;
         let mail = parse_mail(var)?;
         Ok(Some(RootConfig {
@@ -261,6 +268,7 @@ impl RootConfig {
             keys,
             quota,
             instance_name,
+            entitlements,
             sign_in,
             mail,
         }))
@@ -296,6 +304,32 @@ impl RootConfig {
             |ring, (id, secret)| ring.with_previous(CursorKey::new(*id, *secret)),
         )
     }
+}
+
+/// The entitlement provider from `TOWHOM_BILLING` and `TOWHOM_ENTITLEMENT_MATRIX_FILE` (P15.07): unset → a
+/// self-hosted instance with the local all-unlocked provider; `official_cloud` → the matrix file or the §2.1
+/// proposal. A matrix file on a self-hosted instance is refused rather than enforced. Blank values count as unset.
+pub fn parse_billing(var: impl Fn(&str) -> Option<String>) -> Result<EntitlementMatrix, String> {
+    let var = |name: &str| var(name).filter(|v| !v.trim().is_empty());
+    let deployment = Deployment::parse(var("TOWHOM_BILLING").as_deref())
+        .map_err(|_| "TOWHOM_BILLING must be self_hosted or official_cloud".to_owned())?;
+    let matrix = var("TOWHOM_ENTITLEMENT_MATRIX_FILE")
+        .map(|path| {
+            let text = std::fs::read_to_string(path.trim()).map_err(|_| {
+                "TOWHOM_ENTITLEMENT_MATRIX_FILE: cannot read the file it names".to_owned()
+            })?;
+            EntitlementMatrix::from_json(&text)
+                .map_err(|e| format!("TOWHOM_ENTITLEMENT_MATRIX_FILE: {e}"))
+        })
+        .transpose()?;
+    deployment.entitlements(matrix).map_err(|e| match e {
+        DeploymentError::MatrixOnSelfHosted => {
+            "TOWHOM_ENTITLEMENT_MATRIX_FILE is set but TOWHOM_BILLING is self_hosted: a self-hosted instance has no plan limits".to_owned()
+        }
+        DeploymentError::UnknownDeployment => {
+            "TOWHOM_BILLING must be self_hosted or official_cloud".to_owned()
+        }
+    })
 }
 
 pub(crate) fn read_secret(path: &str, var: &str) -> Result<String, String> {
@@ -415,6 +449,7 @@ pub async fn run(
             quota: config.quota,
         },
     );
+    service = service.with_entitlements(config.entitlements.clone());
     if let Some(sign_in) = config.sign_in.clone() {
         service = service.with_sign_in(sign_in.config, Arc::new(sign_in.transport));
     }

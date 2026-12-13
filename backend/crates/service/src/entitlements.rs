@@ -9,6 +9,9 @@
 //! plan and never consulted here.
 //!
 //! [`organization_entitlements`] is the one lookup enforcement uses too (the custom smart box count at create).
+//!
+//! P15.07: a self-hosted instance (the default of the API process, `TOWHOM_BILLING`) runs the local provider
+//! (`EntitlementMatrix::self_hosted`): everything unlocked, and no billing record is read at all.
 
 use std::sync::Arc;
 
@@ -19,6 +22,7 @@ use tenancy::authz::Permission;
 
 use crate::{Caller, Service, ServiceError};
 
+pub use billing::deployment::{Deployment, DeploymentError};
 pub use billing::entitlements::{
     EntitlementMatrix, EntitlementSource, Entitlements, Limit, MatrixError, PlanEntitlements,
     RecordStatus,
@@ -31,6 +35,9 @@ pub async fn organization_entitlements(
     matrix: &EntitlementMatrix,
     organization: OrganizationId,
 ) -> Result<Entitlements, ServiceError> {
+    if matrix.is_local() {
+        return Ok(matrix.resolve(None));
+    }
     let row: Option<(String, String)> = sqlx::query_as(
         "SELECT plan, status FROM entitlements
           WHERE organization_id = $1::uuid AND status IN ('active', 'grace')
@@ -46,7 +53,8 @@ pub async fn organization_entitlements(
 }
 
 impl Service {
-    /// Resolves plans through `matrix` instead of the §2.1 proposal.
+    /// Resolves plans through `matrix` instead of the §2.1 proposal (`EntitlementMatrix::self_hosted` on a
+    /// self-hosted instance).
     pub fn with_entitlements(mut self, matrix: EntitlementMatrix) -> Self {
         self.entitlements = Arc::new(matrix);
         self
