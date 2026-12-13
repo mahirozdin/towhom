@@ -449,6 +449,7 @@ fn request_for(
                 clear: None,
                 importance: Some(wire::OverrideRequestImportance::Important),
                 categories: None,
+                tasks: None,
             },
         ),
         "connectAccount" => wire::connect_account_request(

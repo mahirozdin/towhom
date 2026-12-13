@@ -1,6 +1,6 @@
 # Decision Model Engine (classification)
 
-> Last updated: 2026-12-12 — P9.11, P9.12, P9.13, P10.01
+> Last updated: 2026-12-13 — P9.11, P9.12, P9.13, P10.01, P10.07
 > Source: blueprint §10.1–§10.6 · Owner of: how messages are classified — decisions and constraints, candidate models, the pipeline, personalization, user overrides, and the training/evaluation plan
 
 Related decisions: [ADR-0008 decision model](../adr/0008-decision-model.md) (constraints accepted; model choice pending gate G-06).
@@ -249,20 +249,24 @@ The `sender_context` table is defined in [data-model.md](data-model.md#postgresq
 ## User overrides
 
 - `user_overrides` are stored separately from model outputs, applied last, explained in the UI (`provenance: user_override`), and survive model upgrades.
-- Kinds: `vip`, `never_important`, `screener_allow`, `screener_deny`, `message_correction`, `category_correction`.
+- Kinds: `vip`, `never_important`, `screener_allow`, `screener_deny`, `message_correction`, `category_correction`, and `task_correction` (P10.07, [ADR-0024](../adr/0024-task-correction-override.md)).
 
 **As built (P10.01; [`overrides.rs`](../../backend/crates/decision-engine/src/overrides.rs)):**
 
 - *Targets.* Sender kinds (`vip`, `never_important`, `screener_*`) name the message's `From` sender by its keyed
   lookup hash (never an address); `message_correction` (`importance`: important / not_important, plus the model's
-  decision at that moment) and `category_correction` (taxonomy categories) name one message.
+  decision at that moment), `category_correction` (taxonomy categories) and `task_correction` (P10.07: the tasks
+  `action_required` / `reply_expected` that do not apply) name one message.
 - *Newest wins.* One row per user, target and family (sender importance, sender Screener, each message kind;
   unique indexes): a new choice replaces the family's older one. Among the sender's VIP / never-important and the
   message's correction, the newest set one decides the message's importance.
 - *Applied last.* `priorities` keeps `model_decision` / `model_reason_codes` beside the shown `decision` /
   `reason_codes` and `provenance` (`model` / `user_override`). VIP → `important` with `vip_sender` before the
   model's codes; correction to important keeps the model's codes; never-important / correction to not important →
-  `not_important`, no codes. Screener and category corrections never change importance.
+  `not_important`, no codes. Screener and category corrections never change importance. A task correction removes
+  only the corrected task's reason code from the shown codes (decision and provenance stay), so the message leaves
+  Action Required / Awaiting Reply and keeps its place in Important; a new one adds to the message's earlier one, and
+  it is not an input of the per-user threshold shift (owner decision KR38, ADR-0024).
 - *Survives upgrades.* Nothing reads a model version: every commit (any model) re-applies the user's overrides;
   clearing one shows the newest model decision.
 - *Immediate, per user.* `change_override` writes the choice and re-applies it to every priority row of that user it

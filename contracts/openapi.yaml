@@ -1095,7 +1095,9 @@ paths:
         P10.01 (blueprint §4.3, §10.5). An explicit user choice, applied after the decision model and stored apart
         from its output: `vip` / `never_important` / `screener_allow` / `screener_deny` name the message's sender
         (its From address, by keyed hash; a message without a sender is bad_request), `message_correction`
-        (`importance`) and `category_correction` (`categories`) name the message. The newest choice wins: it
+        (`importance`), `category_correction` (`categories`) and `task_correction` (`tasks`, P10.07 / ADR-0024:
+        Action Required / Awaiting Reply do not apply, the importance stays) name the message. A task correction adds
+        to the message's earlier one. The newest choice wins: it
         replaces the older choice of its family (a sender's VIP / never important, a sender's Screener allow /
         deny, a message's correction) and beats an older choice of another family for the same message.
         `clear: true` removes the kind's choice. The change applies at once to every message of the caller it
@@ -4729,12 +4731,14 @@ components:
       description: >-
         Override kinds (blueprint §10.5). Sender kinds name the message's From sender; the corrections name the
         message.
-      enum: [vip, never_important, screener_allow, screener_deny, message_correction, category_correction]
+      enum: [vip, never_important, screener_allow, screener_deny, message_correction, category_correction,
+             task_correction]
     OverrideRequest:
       type: object
       description: >-
         One override to set (or clear). `importance` only with message_correction (required there unless
-        clearing), `categories` only with category_correction (taxonomy v1 categories, distinct; empty = none).
+        clearing), `categories` only with category_correction (taxonomy v1 categories, distinct; empty = none),
+        `tasks` only with task_correction (required there unless clearing).
       required: [kind]
       properties:
         kind:
@@ -4751,6 +4755,15 @@ components:
             type: string
             enum: [personal, business, finance, security, incident, receipt, promotion, newsletter, social,
                    support, legal]
+        tasks:
+          type: array
+          description: >-
+            task_correction (P10.07, UX-08): the tasks that do not apply to the message (one or two, distinct). Their reason
+            codes leave the caller's priority, so the message leaves Action Required (`action_required`) or Awaiting
+            Reply (`reply_expected`) and keeps its importance; added to the message's earlier task correction.
+          items:
+            type: string
+            enum: [action_required, reply_expected]
     ImportanceDecision:
       type: string
       description: >-

@@ -2031,6 +2031,11 @@ async fn change_override(
                 .as_ref()
                 .map(|c| c.iter().map(enum_str).collect::<Result<Vec<_>, _>>())
                 .transpose()?,
+            tasks: body
+                .tasks
+                .as_ref()
+                .map(|c| c.iter().map(enum_str).collect::<Result<Vec<_>, _>>())
+                .transpose()?,
         };
         let v = state
             .service

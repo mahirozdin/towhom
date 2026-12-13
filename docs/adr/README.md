@@ -35,6 +35,7 @@ needs an ADR. The same table (without summaries) appears in [`ARCHITECTURE.md`](
 | 0021 | [Onboarding "Other" autodiscovery and real journeys after P12.06](0021-onboarding-other-preset-and-journeys-deferred.md) | Accepted | P12.06 = flow without Other autodiscovery (P12.12) and without browser/device journeys (P12.09); honest fallback, no placeholder form | — |
 | 0022 | ["Public computer" store open as a seam; app shell mounts it in P12.13](0022-public-computer-store-open-with-app-shell-store.md) | Accepted | P12.07 = public computer sign-in + `openSessionStore` (memory store) with test; the app-shell store open is P12.13 | — |
 | 0023 | [E01 journeys on the four machine surfaces; Android `verify:smoke mobile` and the shipped mail session later](0023-e01-journeys-machine-surfaces-android-mobile-smoke-later.md) | Accepted | P12.09 = sign-in/connect in the shipped app + read/compose/send on the mail harness in Chromium, Firefox, WebKit, Electron, and the capability matrix; Android journey P12.14, shipped mail session P8.33/P12.13, devices MV-03 | — |
+| 0024 | [Task correction override for Action Required / Awaiting Reply](0024-task-correction-override.md) | Accepted | New per-message override `task_correction` (`action_required` / `reply_expected` do not apply): the task's reason code leaves the user's view, importance stays, synced, never touches the provider (owner decision KR38) | — |
 
 ## Blueprint numbering
 

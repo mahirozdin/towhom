@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Mailbox tree (P11.02, UX-02): the workspace sidebar. Two kinds of entries, never mixed
 // (docs/product/smart-boxes.md "Physical mailbox ≠ virtual box", I-07):
-//   - Views: computed by ToWhom from the local store (Important, Needs review, All Inbox), shown in their own labelled
+//   - Views: computed by ToWhom from the local store (Important, Needs review, All Inbox; Action Required, Awaiting
+//     Reply and Possibly missed with P10.07), shown in their own labelled
 //     section, each marked "View";
 //   - Mailboxes: one section per active mailbox under its identity, listing the provider's folders with the provider's
 //     own names, each marked "Provider folder" — a provider folder called "Important" stays a provider folder.
@@ -35,9 +36,13 @@ export interface MailboxTreeModel {
   mailboxes: TreeMailbox[];
 }
 
-/** The tree of the active mailboxes; folders of mailboxes that are not active are dropped. */
+/**
+ * The tree of the active mailboxes; folders of mailboxes that are not active are dropped. `actionViews` (P10.07): the
+ * Action Required, Awaiting Reply and Possibly missed views, shown when the workspace can correct them (UX-08).
+ */
 export function buildMailboxTree(
   accounts: readonly MailboxAccount[], folders: readonly MailboxFolder[], counts: InboxCounts, labels: ReadonlyMap<string, string>,
+  actionViews = false,
 ): MailboxTreeModel {
   const active = new Set(accounts.map((a) => a.accountId));
   const inboxUnread = folders.filter((f) => active.has(f.accountId) && f.role === 'inbox').reduce((n, f) => n + f.unread, 0);
@@ -45,6 +50,11 @@ export function buildMailboxTree(
     views: [
       { view: 'important', count: counts.importantUnread },
       { view: 'review', count: counts.review },
+      ...(actionViews ? [
+        { view: 'action_required' as const, count: 0 },
+        { view: 'awaiting_reply' as const, count: 0 },
+        { view: 'possibly_missed' as const, count: 0 },
+      ] : []),
       { view: 'all', count: inboxUnread },
       // P10.06: the Screener views exist while the Screener is on (the store then counts the waiting mail)
       ...(counts.screener === undefined ? [] : [
@@ -71,6 +81,9 @@ export const VIEW_TITLE: Record<InboxView, MessageKey> = {
   all: 'mail.tree.all',
   screener: 'mail.screener.title',
   screened_out: 'mail.screener.outTitle',
+  action_required: 'mail.action.required',
+  awaiting_reply: 'mail.action.awaiting',
+  possibly_missed: 'mail.action.missed',
 };
 
 export interface MailboxTreeProps {

@@ -2,7 +2,7 @@
 //! Classification overrides (P10.01; blueprint §4.3, §10.5; ADR-0019, I-05, I-07, I-09, I-11).
 //!
 //! `POST /v1/classifications/{message_id}/override` sets or clears one explicit user choice for the message or its
-//! sender: VIP, never important, Screener allow/deny, an importance or a category correction. The service runs its
+//! sender: VIP, never important, Screener allow/deny, an importance, a category or a task correction (P10.07). The service runs its
 //! usual steps (organization, authorization `MailboxRead`, a live grant of any scope on the message's account, quota)
 //! in one tenant transaction, then `decision_engine::change_override` stores the choice (the newest one of its family
 //! replaces the older) and applies it at once to every priority row of this user it touches. The choice is the
@@ -16,7 +16,7 @@
 
 use decision_engine::{
     Decision, OverrideChange, OverrideError, OverrideKind, OverrideTarget, OverrideValue,
-    category_labels, change_override, priority_view,
+    category_labels, change_override, correctable_task, priority_view,
 };
 use domain::id::{MailboxAccountId, MessageId};
 use sha2::{Digest, Sha256};
@@ -37,6 +37,8 @@ pub struct OverrideRequest {
     pub importance: Option<String>,
     /// `category_correction`: taxonomy categories.
     pub categories: Option<Vec<String>>,
+    /// `task_correction` (P10.07): the tasks that do not apply (`action_required`, `reply_expected`).
+    pub tasks: Option<Vec<String>>,
 }
 
 impl OverrideRequest {
@@ -44,17 +46,18 @@ impl OverrideRequest {
         let kind = OverrideKind::parse(&self.kind)
             .ok_or(ServiceError::BadRequest("unknown override kind"))?;
         let fits = match kind {
-            OverrideKind::MessageCorrection => self.categories.is_none(),
-            OverrideKind::CategoryCorrection => self.importance.is_none(),
-            _ => self.importance.is_none() && self.categories.is_none(),
+            OverrideKind::MessageCorrection => self.categories.is_none() && self.tasks.is_none(),
+            OverrideKind::CategoryCorrection => self.importance.is_none() && self.tasks.is_none(),
+            OverrideKind::TaskCorrection => self.importance.is_none() && self.categories.is_none(),
+            _ => self.importance.is_none() && self.categories.is_none() && self.tasks.is_none(),
         };
         if !fits {
             return Err(ServiceError::BadRequest(
-                "importance only with message_correction, categories only with category_correction",
+                "importance only with message_correction, categories only with category_correction, tasks only with task_correction",
             ));
         }
         if self.clear {
-            if self.importance.is_some() || self.categories.is_some() {
+            if self.importance.is_some() || self.categories.is_some() || self.tasks.is_some() {
                 return Err(ServiceError::BadRequest("a clear carries no value"));
             }
             return Ok(OverrideChange::Clear(kind));
@@ -88,6 +91,17 @@ impl OverrideRequest {
                 }
                 OverrideValue::Categories(out)
             }
+            OverrideKind::TaskCorrection => {
+                let given = self
+                    .tasks
+                    .as_ref()
+                    .ok_or(ServiceError::BadRequest("task_correction needs tasks"))?;
+                let mut out = Vec::with_capacity(given.len());
+                for g in given {
+                    out.push(correctable_task(g).ok_or(ServiceError::BadRequest("unknown task"))?);
+                }
+                OverrideValue::Tasks(out)
+            }
             _ => OverrideValue::Empty,
         };
         value.check(kind).map_err(|e| match e {
@@ -117,6 +131,14 @@ impl OverrideRequest {
                 for x in c {
                     field(x.as_bytes());
                 }
+            }
+        }
+        // Appended only when present, so the digest of every earlier request kind stays as it was.
+        if let Some(t) = &self.tasks {
+            field(b"tasks");
+            field(&(t.len() as u64).to_be_bytes());
+            for x in t {
+                field(x.as_bytes());
             }
         }
         h.finalize().to_vec()

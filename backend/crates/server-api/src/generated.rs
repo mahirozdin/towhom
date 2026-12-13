@@ -1689,6 +1689,9 @@ pub enum OverrideKind {
     /// `category_correction`
     #[serde(rename = "category_correction")]
     CategoryCorrection,
+    /// `task_correction`
+    #[serde(rename = "task_correction")]
+    TaskCorrection,
 }
 
 impl OverrideKind {
@@ -1701,11 +1704,12 @@ impl OverrideKind {
             OverrideKind::ScreenerDeny => "screener_deny",
             OverrideKind::MessageCorrection => "message_correction",
             OverrideKind::CategoryCorrection => "category_correction",
+            OverrideKind::TaskCorrection => "task_correction",
         }
     }
 }
 
-/// One override to set (or clear). `importance` only with message_correction (required there unless clearing), `categories` only with category_correction (taxonomy v1 categories, distinct; empty = none).
+/// One override to set (or clear). `importance` only with message_correction (required there unless clearing), `categories` only with category_correction (taxonomy v1 categories, distinct; empty = none), `tasks` only with task_correction (required there unless clearing).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OverrideRequest {
     /// `kind`
@@ -1719,6 +1723,9 @@ pub struct OverrideRequest {
     /// `categories`
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub categories: Option<Vec<OverrideRequestCategoriesItem>>,
+    /// task_correction (P10.07, UX-08): the tasks that do not apply to the message (one or two, distinct). Their reason codes leave the caller's priority, so the message leaves Action Required (`action_required`) or Awaiting Reply (`reply_expected`) and keeps its importance; added to the message's earlier task correction.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tasks: Option<Vec<OverrideRequestTasksItem>>,
 }
 
 /// important; not_important (confidently routine); needs_review (uncertain, never hidden); pending (the model has not run yet, visible).
@@ -3229,6 +3236,27 @@ impl OverrideRequestCategoriesItem {
             OverrideRequestCategoriesItem::Social => "social",
             OverrideRequestCategoriesItem::Support => "support",
             OverrideRequestCategoriesItem::Legal => "legal",
+        }
+    }
+}
+
+/// `OverrideRequestTasksItem` enumeration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum OverrideRequestTasksItem {
+    /// `action_required`
+    #[serde(rename = "action_required")]
+    ActionRequired,
+    /// `reply_expected`
+    #[serde(rename = "reply_expected")]
+    ReplyExpected,
+}
+
+impl OverrideRequestTasksItem {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            OverrideRequestTasksItem::ActionRequired => "action_required",
+            OverrideRequestTasksItem::ReplyExpected => "reply_expected",
         }
     }
 }

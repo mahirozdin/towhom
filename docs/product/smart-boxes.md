@@ -1,6 +1,6 @@
 # Smart boxes and views
 
-> Last updated: 2026-12-12 — P10.05, P15.01
+> Last updated: 2026-12-13 — P10.05, P15.01, P10.07
 > Source: blueprint §4.1–§4.4 · Owner of: virtual boxes vs provider folders, box groups, classification taxonomy as the user sees it, importance policy and natural-language custom boxes
 
 The model that answers every question on this page: [decision engine](../architecture/decision-engine.md) (I-05). Storage of model outputs, overrides and box definitions: [data model](../architecture/data-model.md).
@@ -59,6 +59,28 @@ A security notification is not important merely because it is in the security ca
 Thresholds and launch languages are decided by gate G-06 ([implementation plan](../reference/implementation-plan.md), [open items](../reference/open-items.md)). Important false negatives are a tracked risk ([risks](../reference/risks.md)).
 
 <sub>Blueprint §4.3</sub>
+
+## Action views and safety net (P10.07, UX-08)
+
+- **Action Required / Awaiting Reply:** provider-inbox mail of the active mailboxes whose classification carries the
+  reason code `action_required` / `reply_expected` (the decision model's task above the calibrated reason cut-off),
+  newest first, account filter and Screener as in the other inbox views. Uncertain results (`needs_review`) are listed
+  and marked "Needs review", never presented as certain; not-important and pending results carry no codes. Date
+  filter: any time, last 7 or 30 days.
+- **One-action correction** (owner decision KR38, [ADR-0024](../adr/0024-task-correction-override.md)): "Doesn't need
+  action" / "No reply needed" stores the per-message override `task_correction` for that task; the backend removes
+  only that reason code from the user's view, so the message leaves only that view and stays in Important (or Needs
+  review), synced to the user's other devices; it survives model upgrades and never touches the provider (I-07).
+- **Possibly missed** (§4.3 item 6): `needs_review` mail with a calibrated score — the band just below the Important
+  cut-off — received in the last 7 days by default (3 / 7 / 14 days on request; the default window is **[PROPOSED]**,
+  the blueprint gives no number), with "Why is this here?".
+- **Code:** views in `apps/client/src/store/importance.ts` (`inboxWhere`), screen parts in
+  `apps/client/src/features/mail/ActionViews.tsx` inside `MailWorkspace` (prop `actionViews`, shown when a corrector
+  is wired), the request in `apps/client/src/sync/taskCorrection.ts`, the store side `LocalStore.recordPriority`.
+  Counts per action view in the tree and wiring into the shipped app shell come with box groups (P10.11) and the
+  shell wiring (P10.14).
+- **Tests:** `apps/client/tests/action-views.test.ts`, `apps/client/tests/action-views-ui.test.tsx`,
+  `apps/client/e2e/action-views.spec.ts`; backend `decision-engine/tests/overrides.rs`, `server-api/tests/overrides.rs`.
 
 ## Custom smart boxes — [DECISION] natural language, free, no LLM
 

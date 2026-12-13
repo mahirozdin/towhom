@@ -195,6 +195,7 @@ fn set(kind: &str) -> OverrideRequest {
         clear: false,
         importance: None,
         categories: None,
+        tasks: None,
     }
 }
 
@@ -281,6 +282,18 @@ async fn virtual_views_never_mutate_the_provider() {
             },
         )
         .await;
+        // P10.07: Action Required / Awaiting Reply correction (task_correction) is view state too.
+        change(
+            s,
+            user,
+            MSG_A[2],
+            &k("task"),
+            &OverrideRequest {
+                tasks: Some(vec!["action_required".into(), "reply_expected".into()]),
+                ..set("task_correction")
+            },
+        )
+        .await;
         // Screener: deny the first-time sender, then allow it (newest wins).
         change(s, user, MSG_A[0], &k("deny"), &set("screener_deny")).await;
         change(s, user, MSG_A[1], &k("allow"), &set("screener_allow")).await;
@@ -305,6 +318,7 @@ async fn virtual_views_never_mutate_the_provider() {
         "vip",
         "message_correction",
         "category_correction",
+        "task_correction",
         "screener_allow",
     ] {
         let msg = if kind.starts_with("screener") || kind == "vip" {

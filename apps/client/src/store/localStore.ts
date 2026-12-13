@@ -34,7 +34,7 @@ import {
 import type { MailActionRequest } from '../generated/api';
 import { checkDraft, checkSendable, claimLive, DraftError, holdRunning, MAX_SEND_HOLD_MS, type DraftInput, type LocalDraft } from './drafts';
 import {
-  checkClassification, importanceOf, inboxWhere, type ClassificationInput, type Importance, type InboxCounts, type InboxQuery,
+  checkClassification, importanceOf, inboxWhere, type ClassificationInput, type Importance, type ImportanceDecision, type InboxCounts, type InboxQuery,
   type MailboxAccount,
 } from './importance';
 import { IN_FOLDER, type MailboxFolder, sortFolders } from './mailboxes';
@@ -736,6 +736,25 @@ export class LocalStore {
         setScreenerTx(this.db, keys, choice, now);
         return keys.length;
       });
+    });
+  }
+
+  /**
+   * Records the backend's answer to one of the user's own overrides of `messageId` (P10.07 task correction): the
+   * decision and reason codes the user now sees, as `MessagePriority` gave them. The stored result's model version,
+   * score and revision stay; the next synced `priority.updated` of the message carries the same choice. A message
+   * without a stored result is left to sync. Returns whether a result was updated. View state only: nothing is moved,
+   * flagged or queued at the provider (I-07).
+   */
+  recordPriority(messageId: string, priority: { decision: ImportanceDecision; reasons: string[] }): Promise<boolean> {
+    return this.serial(() => {
+      const clean = checkClassification({ messageId, decision: priority.decision, reasons: priority.reasons, score: null, modelVersion: 'override', revision: 1 });
+      const id = this.db.selectValue('SELECT id FROM messages WHERE message_id = ?', [messageId]);
+      if (id === undefined || id === null) return false;
+      const had = this.db.selectValue('SELECT 1 FROM classifications WHERE message = ?', [Number(id)]);
+      if (had === undefined || had === null) return false;
+      run(this.db, 'UPDATE classifications SET decision = ?, reasons = ? WHERE message = ?', [clean.decision, JSON.stringify(clean.reasons), Number(id)]);
+      return true;
     });
   }
 

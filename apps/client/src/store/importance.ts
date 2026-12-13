@@ -9,7 +9,8 @@
 //     classification is always visible, never silently hidden;
 //   - the views never change provider state (I-07): they are read-only queries.
 // How results reach the store (sync of decisions + overrides) is the contract of TODO P10.01; `applyClassifications`
-// is the store side of it.
+// is the store side of it. P10.07: Action Required / Awaiting Reply select on the `action_required` / `reply_expected`
+// reason codes, "possibly missed" on the band just below the Important cut-off.
 import type { ConnectionState } from '../generated/api';
 import { SCREENER_DENIED, SCREENER_WAITING, screenerWaitingBind } from './screener';
 import type { SqlValue } from './sql';
@@ -86,14 +87,51 @@ export function isKnownReason(code: string): code is KnownReason {
 
 /**
  * Important and the review surface (UX-01); All Inbox = every provider-inbox message, any decision (UX-02); the
- * Screener (first-time senders waiting for allow/deny) and Screened out (denied senders), P10.06 / UX-10.
+ * Screener (first-time senders waiting for allow/deny) and Screened out (denied senders), P10.06 / UX-10; Action
+ * Required, Awaiting Reply and the "possibly missed" safety net, P10.07 / UX-08.
  */
-export type InboxView = 'important' | 'review' | 'all' | 'screener' | 'screened_out';
+export type InboxView =
+  | 'important' | 'review' | 'all' | 'screener' | 'screened_out' | 'action_required' | 'awaiting_reply' | 'possibly_missed';
+
+/**
+ * P10.07 (UX-08; docs/product/smart-boxes.md "Action views"): the views that select on a task's reason code, and the
+ * task each one is corrected through (`task_correction`, ADR-0024). A message is in the view while the user's
+ * classification carries the code: `important` or `needs_review` (uncertain, shown and marked so); a not-important
+ * result carries no codes. A correction removes only that code (the backend answer), so the message leaves only that
+ * view and keeps its importance.
+ */
+export const ACTION_VIEWS = { action_required: 'action_required', awaiting_reply: 'reply_expected' } as const;
+export type ActionView = keyof typeof ACTION_VIEWS;
+export type CorrectableTask = (typeof ACTION_VIEWS)[ActionView];
+
+export function isActionView(view: InboxView | null): view is ActionView {
+  return view === 'action_required' || view === 'awaiting_reply';
+}
+
+/**
+ * The "possibly missed" safety net (blueprint §4.3 item 6): messages the model scored in the band just below the
+ * Important cut-off (`needs_review` with a calibrated score) received in the last days. The default window is
+ * [PROPOSED] (no number in the blueprint); the list offers 3, 7 and 14 days.
+ */
+export const POSSIBLY_MISSED_DAYS = 7;
+export const POSSIBLY_MISSED_WINDOWS = [3, 7, 14] as const;
+/** Date filter of the action views (UX-08): any time or the last N days. */
+export const ACTION_WINDOWS = [7, 30] as const;
+
+/** The ISO moment `days` days before `now`. */
+export function daysAgo(days: number, now: Date = new Date()): string {
+  return new Date(now.getTime() - days * 86_400_000).toISOString();
+}
 
 export interface InboxQuery {
   view: InboxView;
   /** One mailbox; omitted = every active mailbox (the Unified Inbox). */
   accountId?: string;
+  /**
+   * Date filter (P10.07): only mail received at or after this ISO moment. `possibly_missed` without it covers the last
+   * POSSIBLY_MISSED_DAYS days.
+   */
+  since?: string;
   limit?: number;
   before?: { receivedAt: string; messageId: string };
 }
@@ -123,17 +161,24 @@ export const IN_PROVIDER_INBOX = `(CASE WHEN o.has_locations = 1
 // received_at index and stops at the page size instead of sorting every Important message (P11.11).
 export const IS_IMPORTANT = `+c.decision = 'important'`;
 export const IS_REVIEW = `(c.decision IS NULL OR c.decision IN ('needs_review', 'pending'))`;
+/** The result carries the reason code `code` (codes are validated `[a-z0-9_]` and stored as a JSON array). */
+const HAS_REASON = (code: CorrectableTask) => `(c.decision IN ('important', 'needs_review') AND instr(c.reasons, '"${code}"') > 0)`;
+export const IS_POSSIBLY_MISSED = `(c.decision = 'needs_review' AND c.score >= 0)`;
 
 /**
  * WHERE clause + bindings of an inbox view (without the view predicate when `view` is null: the counts).
  * `screenerSince`: the moment the Screener was switched on, null while it is off (P10.06): then the inbox views leave
  * out waiting and screened-out mail, and the Screener views list them; off, the Screener views are empty.
  */
-export function inboxWhere(q: Pick<InboxQuery, 'accountId' | 'before'>, view: InboxView | null, screenerSince: string | null = null): { where: string; bind: SqlValue[] } {
+export function inboxWhere(
+  q: Pick<InboxQuery, 'accountId' | 'before' | 'since'>, view: InboxView | null, screenerSince: string | null = null, now: Date = new Date(),
+): { where: string; bind: SqlValue[] } {
   const parts = [ACTIVE_ACCOUNT, IN_PROVIDER_INBOX];
   const bind: SqlValue[] = [];
   if (view === 'important') parts.push(IS_IMPORTANT);
   if (view === 'review') parts.push(IS_REVIEW);
+  if (isActionView(view)) parts.push(HAS_REASON(ACTION_VIEWS[view]));
+  if (view === 'possibly_missed') parts.push(IS_POSSIBLY_MISSED);
   if (view === 'screener' || view === 'screened_out') {
     if (screenerSince === null) parts.push('0');
     else if (view === 'screener') {
@@ -147,6 +192,13 @@ export function inboxWhere(q: Pick<InboxQuery, 'accountId' | 'before'>, view: In
   if (q.accountId !== undefined) {
     parts.push('m.account_id = ?');
     bind.push(q.accountId);
+  }
+  const since = q.since ?? (view === 'possibly_missed' ? daysAgo(POSSIBLY_MISSED_DAYS, now) : undefined);
+  if (since !== undefined) {
+    if (Number.isNaN(Date.parse(since))) throw new ClassificationError('date filter');
+    parts.push('m.received_at >= ?');
+    // the stored format (receivedAtFromMs): RFC 3339 UTC in whole seconds, so text order is time order
+    bind.push(new Date(Math.floor(Date.parse(since) / 1000) * 1000).toISOString().replace('.000Z', 'Z'));
   }
   if (q.before) {
     parts.push('(m.received_at < ? OR (m.received_at = ? AND m.message_id < ?))');

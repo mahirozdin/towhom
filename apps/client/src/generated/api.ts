@@ -671,15 +671,17 @@ export interface UnsubscribeResult {
 }
 
 /** Override kinds (blueprint §10.5). Sender kinds name the message's From sender; the corrections name the message. */
-export type OverrideKind = 'vip' | 'never_important' | 'screener_allow' | 'screener_deny' | 'message_correction' | 'category_correction';
+export type OverrideKind = 'vip' | 'never_important' | 'screener_allow' | 'screener_deny' | 'message_correction' | 'category_correction' | 'task_correction';
 
-/** One override to set (or clear). `importance` only with message_correction (required there unless clearing), `categories` only with category_correction (taxonomy v1 categories, distinct; empty = none). */
+/** One override to set (or clear). `importance` only with message_correction (required there unless clearing), `categories` only with category_correction (taxonomy v1 categories, distinct; empty = none), `tasks` only with task_correction (required there unless clearing). */
 export interface OverrideRequest {
   kind: OverrideKind;
   /** Absent or false sets the override; true removes the caller's override of this kind for the message or its sender. */
   clear?: boolean;
   importance?: 'important' | 'not_important';
   categories?: ('personal' | 'business' | 'finance' | 'security' | 'incident' | 'receipt' | 'promotion' | 'newsletter' | 'social' | 'support' | 'legal')[];
+  /** task_correction (P10.07, UX-08): the tasks that do not apply to the message (one or two, distinct). Their reason codes leave the caller's priority, so the message leaves Action Required (`action_required`) or Awaiting Reply (`reply_expected`) and keeps its importance; added to the message's earlier task correction. */
+  tasks?: ('action_required' | 'reply_expected')[];
 }
 
 /** important; not_important (confidently routine); needs_review (uncertain, never hidden); pending (the model has not run yet, visible). */

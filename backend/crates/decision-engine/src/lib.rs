@@ -81,10 +81,11 @@ pub use commit::{
     ActiveModel, CommitOutcome, CommitTarget, Stale, check_current, commit_classification,
 };
 pub use overrides::{
-    Applied, MAX_PRIORITY_REASONS, OverrideChange, OverrideError, OverrideFamily, OverrideKind,
-    OverrideTarget, OverrideValue, PriorityView, Provenance, ScreenerChoice, UserOverride,
-    VIP_REASON, apply_overrides, category_labels, change_override, corrections_from,
-    overrides_for_message, parse_decision, priority_view, user_corrections,
+    Applied, CORRECTABLE_TASKS, MAX_PRIORITY_REASONS, OverrideChange, OverrideError,
+    OverrideFamily, OverrideKind, OverrideTarget, OverrideValue, PriorityView, Provenance,
+    ScreenerChoice, UserOverride, VIP_REASON, apply_overrides, category_labels, change_override,
+    correctable_task, corrections_from, overrides_for_message, parse_decision, priority_view,
+    user_corrections,
 };
 pub use preprocess::{
     PreprocessConfig, PreprocessError, PreprocessInput, TRUNCATION_MARKER, preprocess,

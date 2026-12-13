@@ -78,6 +78,7 @@ fn body(kind: wire::OverrideKind) -> wire::OverrideRequest {
         clear: None,
         importance: None,
         categories: None,
+        tasks: None,
     }
 }
 
@@ -418,4 +419,136 @@ async fn a_retried_override_does_not_undo_a_newer_choice() {
         r.priority().screener,
         Some(wire::MessagePriorityScreener::Deny)
     );
+}
+
+/// P10.07 (UX-08, ADR-0024): "does not need action / no reply expected" in one action. Expected from the owner's
+/// decision (KR38): the message leaves only that view (its reason code goes) and stays Important; the choice is the
+/// caller's own, synced view state; malformed task corrections are 400; nothing reaches the provider.
+#[tokio::test(flavor = "multi_thread")]
+async fn task_correction_over_http() {
+    let f = ApiFixture::start().await.expect("fixture");
+    let rows = [(U_OWNER_A, MSG_A[0]), (U_READER_A, MSG_A[0])]
+        .iter()
+        .map(|(u, m)| {
+            format!(
+                "(uuidv7(), '{ORG_A}', '{u}', '{ACCT_A}', '{m}', 'important', '{{action_required,reply_expected,deadline}}',
+                  'important', '{{action_required,reply_expected,deadline}}', 1)"
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    f.exec(&format!(
+        "INSERT INTO priorities (id, organization_id, user_id, mailbox_account_id, message_id, decision,
+                                 reason_codes, model_decision, model_reason_codes, message_revision) VALUES {rows};"
+    ))
+    .await;
+    let before = provider_side(&f).await;
+    let app = router(f.service.clone(), InstanceConfig::default());
+    let tasks = |t: &[wire::OverrideRequestTasksItem]| wire::OverrideRequest {
+        tasks: Some(t.to_vec()),
+        ..body(wire::OverrideKind::TaskCorrection)
+    };
+
+    // "Does not need action": out of Action Required, still Important, Awaiting Reply kept.
+    let p = post(
+        &app,
+        U_OWNER_A,
+        ORG_A,
+        MSG_A[0],
+        &tasks(&[wire::OverrideRequestTasksItem::ActionRequired]),
+    )
+    .await
+    .priority();
+    assert_eq!(p.decision, wire::ImportanceDecision::Important);
+    assert_eq!(p.reasons, vec!["reply_expected", "deadline"]);
+    assert_eq!(p.provenance, wire::Provenance::Model);
+    // "No reply expected" afterwards adds to it: Action Required does not come back.
+    let p = post(
+        &app,
+        U_OWNER_A,
+        ORG_A,
+        MSG_A[0],
+        &tasks(&[wire::OverrideRequestTasksItem::ReplyExpected]),
+    )
+    .await
+    .priority();
+    assert_eq!(
+        (p.decision, p.reasons.clone()),
+        (
+            wire::ImportanceDecision::Important,
+            vec!["deadline".to_owned()]
+        )
+    );
+    assert_eq!(
+        decision(&f, U_OWNER_A, MSG_A[0]).await,
+        d("important", "model")
+    );
+    // The other member's view is untouched.
+    assert_eq!(
+        f.count(&format!(
+            "SELECT count(*) FROM priorities WHERE user_id = '{U_READER_A}' AND message_id = '{}'
+                AND reason_codes = '{{action_required,reply_expected,deadline}}'",
+            MSG_A[0]
+        ))
+        .await,
+        1
+    );
+    // Clearing restores both views.
+    let p = post(
+        &app,
+        U_OWNER_A,
+        ORG_A,
+        MSG_A[0],
+        &wire::OverrideRequest {
+            clear: Some(true),
+            ..body(wire::OverrideKind::TaskCorrection)
+        },
+    )
+    .await
+    .priority();
+    assert_eq!(
+        p.reasons,
+        vec!["action_required", "reply_expected", "deadline"]
+    );
+
+    // Bad requests: no tasks, an empty or repeated list, tasks on another kind, a clear with a value.
+    for b in [
+        body(wire::OverrideKind::TaskCorrection),
+        tasks(&[]),
+        tasks(&[
+            wire::OverrideRequestTasksItem::ActionRequired,
+            wire::OverrideRequestTasksItem::ActionRequired,
+        ]),
+        wire::OverrideRequest {
+            tasks: Some(vec![wire::OverrideRequestTasksItem::ActionRequired]),
+            importance: Some(wire::OverrideRequestImportance::Important),
+            ..body(wire::OverrideKind::MessageCorrection)
+        },
+        wire::OverrideRequest {
+            clear: Some(true),
+            ..tasks(&[wire::OverrideRequestTasksItem::ReplyExpected])
+        },
+    ] {
+        let r = post(&app, U_OWNER_A, ORG_A, MSG_A[0], &b).await;
+        assert_eq!((r.status, r.code().as_str()), (400, "bad_request"));
+    }
+    let raw = call(
+        &app,
+        wire::Request {
+            body: Some(r#"{"kind":"task_correction","tasks":["urgent"]}"#.to_owned()),
+            ..wire::change_classification_override_request(
+                MSG_A[0],
+                "k-raw",
+                None,
+                Some(ORG_A),
+                &tasks(&[wire::OverrideRequestTasksItem::ActionRequired]),
+            )
+        },
+        U_OWNER_A,
+    )
+    .await;
+    assert_eq!(raw.status, 400, "a task outside the list is refused");
+
+    // I-07: no provider-visible change, no provider-bound work.
+    assert_eq!(provider_side(&f).await, before);
 }

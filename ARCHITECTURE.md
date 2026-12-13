@@ -118,6 +118,7 @@ Detail: [client architecture](docs/architecture/client.md), [conventions](docs/d
 | [0021](docs/adr/0021-onboarding-other-preset-and-journeys-deferred.md) | Onboarding "Other" autodiscovery and real journeys after P12.06 | Accepted |
 | [0022](docs/adr/0022-public-computer-store-open-with-app-shell-store.md) | "Public computer" store open as a seam; app shell mounts it in P12.13 | Accepted |
 | [0023](docs/adr/0023-e01-journeys-machine-surfaces-android-mobile-smoke-later.md) | E01 journeys on the four machine surfaces; Android `verify:smoke mobile` and the shipped mail session later | Accepted |
+| [0024](docs/adr/0024-task-correction-override.md) | Task correction override for Action Required / Awaiting Reply | Accepted |
 
 ## Deferred decisions
 

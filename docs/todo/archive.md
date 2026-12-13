@@ -193,6 +193,7 @@ Full text of closed tasks in open phases, moved from TODO.md to keep it within i
 - [x] **P10.03 — Custom box contract.** `contracts/box-schema`: typed allowlisted filter AST, limits, no SQL/regex/code, tenant isolation, `view_only`; fuzz tests. Kritik yol.
 - [x] **P10.05 — Smart boxes UI (UX-07, E10).** Create from natural language, preview on existing mail, explanation, correction, drag reorder; e2e.
 - [x] **P10.06 — Screener (UX-10).** Default off; first-time senders wait for allow/deny stored as override; nothing deleted or moved; e2e.
+- [x] **P10.07 — Action views and safety net (UX-08).** Action Required / Awaiting Reply (date filter, one-action correction, uncertain shown); "possibly missed" list. One-action correction = new per-message override `task_correction` (owner decision KR38, ADR-0024).
 - [x] **P10.08 — Push delivery (E07).** Web Push/APNs/FCM with opaque ID + type, opt-in previews, encrypted tokens, delta reconcile; mock gateways; devices-off test. Kritik yol.
 - [x] **P10.10 — Classification to client.** Decision + reason codes in sync → `applyClassifications` (P11.01); the caller's Screener choices too → `recordScreenerChoice` (P10.06, so a choice made on another device applies here).
 

@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-13 — P12.02, P12.04, P12.06, P12.09, P14.06
+> Last updated: 2026-12-13 — P12.02, P12.04, P12.06, P12.09, P14.06, P10.07
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -207,6 +207,11 @@ allowed. Allow / Deny on a row sends the override `screener_allow` / `screener_d
 the backend's answer by the sender's keyed address hash; a failed request says so and changes nothing. Switching it off
 shows everything again and keeps the choices. Nothing is deleted, moved or queued at the provider (I-07). Choices made
 on another device reach this one with the classification sync (P10.10), also when the sender becomes known later.
+
+**UX-08 in code (P10.07):** Action Required, Awaiting Reply and Possibly missed in the workspace tree
+(`apps/client/src/features/mail/ActionViews.tsx`), with a date filter and the one-action correction "Doesn't need
+action" / "No reply needed" (a `task_correction` override, [ADR-0024](../adr/0024-task-correction-override.md)); the
+message leaves only that view and stays in Important. Semantics: [smart boxes — action views](smart-boxes.md#action-views-and-safety-net-p1007-ux-08).
 
 **UX-02 and the layouts in code (P11.02):** `apps/client/src/features/mail/MailWorkspace.tsx` with the sidebar
 `MailboxTree.tsx` ([client](../architecture/client.md#client-rules)). The tree keeps **Views** (Important, Needs review,

@@ -124,6 +124,7 @@ fn set(kind: &str) -> OverrideRequest {
         clear: false,
         importance: None,
         categories: None,
+        tasks: None,
     }
 }
 

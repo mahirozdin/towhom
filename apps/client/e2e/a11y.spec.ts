@@ -45,6 +45,7 @@ const SCREENS: [string, string, number][] = [
   ['inbox', '', 1280],
   ['boxes', '', 1280],
   ['screener', '', 1280],
+  ['action-views', '?locale=tr', 1280],
 ];
 
 for (const [name, query, width] of SCREENS) {

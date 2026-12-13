@@ -1,6 +1,6 @@
 # Data model and retention
 
-> Last updated: 2026-12-13 — P13.04, P15.02, P12.04, P14.02, P14.10
+> Last updated: 2026-12-13 — P13.04, P15.02, P12.04, P14.02, P14.10, P10.07
 > Source: blueprint §9.1–§9.5 · Owner of: what data lives where (provider/backend/client), retention defaults, the tenancy model, the PostgreSQL logical schema and the client SQLite schema
 
 Related decisions: [ADR-0005 server-side sync, no body persistence, credential vault](../adr/0005-server-side-sync-and-credential-vault.md) ·
@@ -146,7 +146,7 @@ Migration draft. All tenant-owned tables carry `organization_id` (invariant **I-
 | attachment_meta | message_id, provider_attachment_id, filename_enc?, size, mime_type; **no bytes** |
 | classifications | message_id, message_revision, model_version, taxonomy_version, task_outputs (JSONB), sender_type, confidence, reason_codes, updated_at |
 | priorities | user_id, message_id, score, decision, reason_codes, policy_version, message_revision (P9.12), model_decision + model_reason_codes + provenance (P10.01: the model's own result beside the shown one); unique (user, message) |
-| user_overrides | user_id, message_id or sender_key, kind (vip/never/screener_allow/screener_deny/correction), value, updated_at; one row per user, target and family (P10.01: sender importance, sender Screener, each message kind) |
+| user_overrides | user_id, message_id or sender_key, kind (vip/never/screener_allow/screener_deny/correction/category_correction/task_correction, P10.07), value, updated_at; one row per user, target and family (P10.01: sender importance, sender Screener, each message kind) |
 | override_requests | organization_id, user_id (FK to memberships), key_hash (SHA-256 of the Idempotency-Key), request_digest (SHA-256 of message + request); unique (user, key): a retried override is a replay, never a newer choice; same key + other request → 409 (P10 review r1); hashes only |
 | sender_context | user_id, mailbox_account_id, sender_lookup_hash, reply_count, last_contact, decayed counters; **no body** |
 | smart_boxes | id, owner_scope, owner_id, name, definition (semantic + filters), version, sort_config, visibility; status `draft`/`active`, create_key + create_digest (per-member create idempotency) (P10.04) |

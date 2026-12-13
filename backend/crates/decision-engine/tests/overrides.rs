@@ -218,6 +218,108 @@ fn values_are_checked_and_corrections_count_only_against_the_model() {
     assert_eq!((c.marked_important, c.marked_not_important), (2, 1));
 }
 
+/// P10.07 (UX-08, ADR-0024, owner decision KR38): a task correction takes only that task's reason code out of the
+/// user's view — the message leaves Action Required / Awaiting Reply and keeps its importance and provenance.
+#[test]
+fn a_task_correction_removes_only_that_task_and_keeps_importance() {
+    let model = codes(&["action_required", "reply_expected", "deadline"]);
+    let off = |t: Vec<&'static str>, at: i64| {
+        o(OverrideKind::TaskCorrection, OverrideValue::Tasks(t), at)
+    };
+    let a = apply_overrides(
+        Decision::Important,
+        &model,
+        &[off(vec!["action_required"], 1)],
+    );
+    assert_eq!(
+        (a.decision, a.reason_codes, a.provenance),
+        (
+            Decision::Important,
+            codes(&["reply_expected", "deadline"]),
+            Provenance::Model
+        )
+    );
+    let a = apply_overrides(
+        Decision::NeedsReview,
+        &model,
+        &[off(vec!["reply_expected"], 1)],
+    );
+    assert_eq!(
+        (a.decision, a.reason_codes),
+        (
+            Decision::NeedsReview,
+            codes(&["action_required", "deadline"])
+        )
+    );
+    // With VIP: still Important through the VIP, `vip_sender` kept, the corrected task gone (order does not matter).
+    let a = apply_overrides(
+        Decision::NeedsReview,
+        &model,
+        &[
+            off(vec!["action_required", "reply_expected"], 5),
+            o(OverrideKind::Vip, OverrideValue::Empty, 1),
+        ],
+    );
+    assert_eq!(
+        (a.decision, a.reason_codes, a.provenance),
+        (
+            Decision::Important,
+            codes(&[VIP_REASON, "deadline"]),
+            Provenance::UserOverride
+        )
+    );
+    // A correction to Important keeps the model codes minus the corrected task.
+    let a = apply_overrides(
+        Decision::NeedsReview,
+        &model,
+        &[
+            off(vec!["action_required"], 1),
+            o(
+                OverrideKind::MessageCorrection,
+                correction(Decision::Important, Decision::NeedsReview),
+                2,
+            ),
+        ],
+    );
+    assert_eq!(a.reason_codes, codes(&["reply_expected", "deadline"]));
+    // Values: one or two distinct correctable tasks; never another kind's value; never on another kind.
+    for bad in [
+        vec![],
+        vec!["action_required", "action_required"],
+        vec!["urgent"],
+        vec!["deadline"],
+    ] {
+        assert!(
+            OverrideValue::Tasks(bad)
+                .check(OverrideKind::TaskCorrection)
+                .is_err()
+        );
+    }
+    assert!(
+        OverrideValue::Empty
+            .check(OverrideKind::TaskCorrection)
+            .is_err()
+    );
+    assert!(
+        OverrideValue::Tasks(vec!["reply_expected", "action_required"])
+            .check(OverrideKind::TaskCorrection)
+            .is_ok()
+    );
+    assert!(
+        OverrideValue::Tasks(vec!["action_required"])
+            .check(OverrideKind::MessageCorrection)
+            .is_err()
+    );
+    assert_eq!(
+        OverrideKind::parse("task_correction"),
+        Some(OverrideKind::TaskCorrection)
+    );
+    assert!(!OverrideKind::TaskCorrection.is_sender());
+    // A task correction is not an importance correction: no threshold shift.
+    let c = corrections_from(&[off(vec!["action_required"], 1)]);
+    assert_eq!((c.marked_important, c.marked_not_important), (0, 0));
+}
+
 // ------------------------------------------------------------------------------------------------ database
 
 fn rid(t: char, k: &str) -> String {
@@ -339,6 +441,11 @@ fn calibrator(model: &str) -> Calibrator {
 
 /// A result with `important` probability `important` and a confident `action_required`.
 fn scored(model: &str, important: f32) -> CalibratedResult {
+    scored_with(model, important, &["action_required"])
+}
+
+/// A result with `important` probability `important` and the binary `tasks` confidently `yes`.
+fn scored_with(model: &str, important: f32, tasks: &[&str]) -> CalibratedResult {
     let reg = TaskRegistry::taxonomy_v1();
     let mut m: BTreeMap<String, BTreeMap<String, f32>> = BTreeMap::new();
     for t in reg.tasks() {
@@ -353,9 +460,9 @@ fn scored(model: &str, important: f32) -> CalibratedResult {
     m.get_mut("importance")
         .expect("t")
         .insert("not_important".into(), 1.0 - important);
-    m.get_mut("action_required")
-        .expect("t")
-        .insert("yes".into(), 0.9);
+    for t in tasks {
+        m.get_mut(*t).expect("t").insert("yes".into(), 0.9);
+    }
     calibrator(model).calibrate(
         &Classification {
             model_version: model.into(),
@@ -702,4 +809,107 @@ async fn a_concurrent_classification_does_not_overwrite_a_newer_override() {
         s("important", &[VIP_REASON], "user_override"),
         "the VIP set meanwhile applies to the newly classified message"
     );
+}
+
+/// P10.07 against PostgreSQL: the task correction applies at once to this user's row only, adds to the message's
+/// earlier one, survives a model upgrade, and clearing it restores the newest model codes; provider state untouched.
+#[tokio::test(flavor = "multi_thread")]
+async fn task_corrections_apply_at_once_add_up_and_survive_upgrades() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    storage::migrate(&db).await.expect("migrate");
+    db.execute(AssertSqlSafe(fixture('a')))
+        .await
+        .expect("fixture");
+    let app = app_pool(&db).await;
+    let before = provider_state(&db).await;
+    let (u, u2) = (rid('a', "01"), rid('a', "03"));
+    let m60 = rid('a', "60");
+    let both = ["action_required", "reply_expected"];
+    for user in ["01", "03"] {
+        commit(
+            &app,
+            &commit_target('a', user, "60"),
+            &scored_with(V1, 0.9, &both),
+            V1,
+        )
+        .await;
+    }
+    assert_eq!(shown(&db, &u, &m60).await, s("important", &both, "model"));
+
+    let set = |t: Vec<&'static str>| {
+        OverrideChange::Set(OverrideKind::TaskCorrection, OverrideValue::Tasks(t))
+    };
+    let v = change(
+        &app,
+        'a',
+        &override_target('a', "60"),
+        set(vec!["action_required"]),
+    )
+    .await
+    .expect("task correction");
+    assert_eq!(
+        (v.decision, v.reason_codes.clone(), v.provenance),
+        (
+            Decision::Important,
+            codes(&["reply_expected"]),
+            Provenance::Model
+        )
+    );
+    assert_eq!(
+        shown(&db, &u, &m60).await,
+        s("important", &["reply_expected"], "model")
+    );
+    assert_eq!(shown(&db, &u2, &m60).await, s("important", &both, "model"));
+    // The second view's correction adds to the first: one row, both tasks off.
+    change(
+        &app,
+        'a',
+        &override_target('a', "60"),
+        set(vec!["reply_expected"]),
+    )
+    .await
+    .expect("second task correction");
+    assert_eq!(shown(&db, &u, &m60).await, s("important", &[], "model"));
+    let stored: Vec<String> = sqlx::query_scalar(
+        "SELECT value::text FROM user_overrides WHERE user_id = $1::uuid AND kind = 'task_correction'",
+    )
+    .bind(&u)
+    .fetch_all(&db)
+    .await
+    .expect("read");
+    assert_eq!(stored.len(), 1);
+    let value: serde_json::Value = serde_json::from_str(&stored[0]).expect("json");
+    assert_eq!(
+        value,
+        serde_json::json!({"action_required": false, "reply_expected": false})
+    );
+
+    // A model upgrade does not bring the tasks back.
+    commit(
+        &app,
+        &commit_target('a', "01", "60"),
+        &scored_with(V2, 0.95, &both),
+        V2,
+    )
+    .await;
+    assert_eq!(shown(&db, &u, &m60).await, s("important", &[], "model"));
+    // Invalid values are refused.
+    assert!(matches!(
+        change(&app, 'a', &override_target('a', "60"), set(vec!["urgent"])).await,
+        Err(OverrideError::Invalid(_))
+    ));
+    // Clearing restores the newest model codes.
+    change(
+        &app,
+        'a',
+        &override_target('a', "60"),
+        OverrideChange::Clear(OverrideKind::TaskCorrection),
+    )
+    .await
+    .expect("clear");
+    assert_eq!(shown(&db, &u, &m60).await, s("important", &both, "model"));
+
+    // I-07: nothing the provider sees has changed.
+    assert_eq!(provider_state(&db).await, before);
 }

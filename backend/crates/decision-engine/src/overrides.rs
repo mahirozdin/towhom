@@ -2,7 +2,8 @@
 //! User overrides (P10.01; blueprint §4.3, §10.5; docs/architecture/decision-engine.md "User overrides").
 //!
 //! An override is an explicit user choice, not a classification rule (I-05): VIP or never-important for a sender,
-//! Screener allow/deny for a sender, an importance or category correction for one message. Overrides are stored in
+//! Screener allow/deny for a sender, an importance, category or task correction for one message (the task correction,
+//! P10.07 / ADR-0024: `action_required` / `reply_expected` do not apply, so only that view loses the message). Overrides are stored in
 //! `user_overrides`, apart from model outputs, and applied last (pipeline step H): the user's `priorities` row keeps
 //! the model's own decision and reason codes (`model_decision`, `model_reason_codes`) beside what the user sees
 //! (`decision`, `reason_codes`, `provenance`). Nothing here reads a model version, so an override survives every
@@ -50,6 +51,8 @@ pub enum OverrideKind {
     MessageCorrection,
     /// Category correction of one message.
     CategoryCorrection,
+    /// Task correction of one message (P10.07, UX-08): `action_required` / `reply_expected` do not apply.
+    TaskCorrection,
 }
 
 /// Which choice an override is: the newest override of a family replaces the older one.
@@ -63,17 +66,20 @@ pub enum OverrideFamily {
     MessageImportance,
     /// Category correction of a message.
     MessageCategories,
+    /// Task correction of a message.
+    MessageTasks,
 }
 
 impl OverrideKind {
     /// Every kind.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Vip,
         Self::NeverImportant,
         Self::ScreenerAllow,
         Self::ScreenerDeny,
         Self::MessageCorrection,
         Self::CategoryCorrection,
+        Self::TaskCorrection,
     ];
 
     /// `user_overrides.kind` and contract value.
@@ -85,6 +91,7 @@ impl OverrideKind {
             Self::ScreenerDeny => "screener_deny",
             Self::MessageCorrection => "message_correction",
             Self::CategoryCorrection => "category_correction",
+            Self::TaskCorrection => "task_correction",
         }
     }
 
@@ -108,6 +115,7 @@ impl OverrideKind {
             Self::ScreenerAllow | Self::ScreenerDeny => OverrideFamily::Screener,
             Self::MessageCorrection => OverrideFamily::MessageImportance,
             Self::CategoryCorrection => OverrideFamily::MessageCategories,
+            Self::TaskCorrection => OverrideFamily::MessageTasks,
         }
     }
 
@@ -134,6 +142,18 @@ pub enum OverrideValue {
     },
     /// `category_correction`: the categories the message belongs to (taxonomy labels, may be empty).
     Categories(Vec<&'static str>),
+    /// `task_correction`: the tasks that do not apply to the message (from [`CORRECTABLE_TASKS`], distinct, at least
+    /// one): their reason codes leave the user's view, the importance stays.
+    Tasks(Vec<&'static str>),
+}
+
+/// Tasks a `task_correction` can turn off (P10.07, UX-08): each is also the reason code the task contributes, and
+/// the reason code is what the Action Required / Awaiting Reply views select on.
+pub const CORRECTABLE_TASKS: [&str; 2] = ["action_required", "reply_expected"];
+
+/// The [`CORRECTABLE_TASKS`] entry named `s`.
+pub fn correctable_task(s: &str) -> Option<&'static str> {
+    CORRECTABLE_TASKS.into_iter().find(|t| *t == s)
 }
 
 /// Why an override could not be read or written.
@@ -196,6 +216,21 @@ impl OverrideValue {
             (OverrideKind::CategoryCorrection, _) => Err(OverrideError::Invalid(
                 "category_correction needs categories",
             )),
+            (OverrideKind::TaskCorrection, Self::Tasks(t)) => {
+                let unique: BTreeSet<&str> = t.iter().copied().collect();
+                if t.is_empty()
+                    || unique.len() != t.len()
+                    || !t.iter().all(|x| correctable_task(x).is_some())
+                {
+                    return Err(OverrideError::Invalid(
+                        "task_correction needs distinct tasks action_required or reply_expected",
+                    ));
+                }
+                Ok(())
+            }
+            (OverrideKind::TaskCorrection, _) => {
+                Err(OverrideError::Invalid("task_correction needs tasks"))
+            }
             _ => Err(OverrideError::Invalid("sender overrides carry no value")),
         }
     }
@@ -207,6 +242,10 @@ impl OverrideValue {
                 json!({"importance": to.as_str(), "model": model.as_str()})
             }
             Self::Categories(c) => json!({ "categories": c }),
+            // `{"action_required": false}`: the task is off for this message.
+            Self::Tasks(t) => {
+                Value::Object(t.iter().map(|x| ((*x).to_owned(), json!(false))).collect())
+            }
         }
     }
 
@@ -237,6 +276,12 @@ impl OverrideValue {
                         .unwrap_or_default(),
                 )
             }
+            OverrideKind::TaskCorrection => Self::Tasks(
+                CORRECTABLE_TASKS
+                    .into_iter()
+                    .filter(|t| v.get(*t).and_then(Value::as_bool) == Some(false))
+                    .collect(),
+            ),
             _ => Self::Empty,
         }
     }
@@ -318,6 +363,20 @@ pub struct Applied {
     pub categories: Option<Vec<&'static str>>,
 }
 
+/// The tasks the user turned off for the message (their newest `task_correction`), empty when none.
+fn tasks_off(overrides: &[UserOverride]) -> Vec<&'static str> {
+    newest(
+        overrides
+            .iter()
+            .filter(|o| o.kind == OverrideKind::TaskCorrection),
+    )
+    .map(|o| match &o.value {
+        OverrideValue::Tasks(t) => t.clone(),
+        _ => Vec::new(),
+    })
+    .unwrap_or_default()
+}
+
 fn newest<'a>(it: impl Iterator<Item = &'a UserOverride>) -> Option<&'a UserOverride> {
     it.max_by(|a, b| (a.set_at_us, &a.id).cmp(&(b.set_at_us, &b.id)))
 }
@@ -393,7 +452,13 @@ pub fn apply_overrides(
             _ => (Decision::NotImportant, Vec::new(), Provenance::UserOverride),
         },
     };
-    let mut reason_codes = reason_codes;
+    // P10.07: a task correction takes only that task's reason code out of the view (the message leaves Action
+    // Required / Awaiting Reply); the decision and provenance of importance stay as they are.
+    let off = tasks_off(overrides);
+    let mut reason_codes: Vec<String> = reason_codes
+        .into_iter()
+        .filter(|c| !off.contains(&c.as_str()))
+        .collect();
     reason_codes.truncate(MAX_PRIORITY_REASONS);
     Applied {
         decision,
@@ -742,6 +807,36 @@ pub async fn change_override(
                 };
                 v.check(kind)?;
                 Some(v)
+            }
+            OverrideChange::Set(OverrideKind::TaskCorrection, OverrideValue::Tasks(given)) => {
+                // A task correction adds to the message's earlier one: turning off Awaiting Reply never brings
+                // back Action Required (one action per view, P10.07). `clear` removes the whole correction.
+                OverrideValue::Tasks(given.clone()).check(kind)?;
+                let stored: Option<String> = sqlx::query_scalar(
+                    "SELECT value::text FROM user_overrides
+                      WHERE user_id = $1::uuid AND message_id = $2::uuid AND kind = 'task_correction'",
+                )
+                .bind(&user)
+                .bind(&message)
+                .fetch_optional(&mut *conn)
+                .await?;
+                let before = stored
+                    .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+                    .map(|v| OverrideValue::from_json(kind, &v));
+                let mut all: Vec<&'static str> = match before {
+                    Some(OverrideValue::Tasks(t)) => t,
+                    _ => Vec::new(),
+                };
+                for t in given {
+                    if !all.contains(t) {
+                        all.push(t);
+                    }
+                }
+                let merged: Vec<&'static str> = CORRECTABLE_TASKS
+                    .into_iter()
+                    .filter(|t| all.contains(t))
+                    .collect();
+                Some(OverrideValue::Tasks(merged))
             }
             OverrideChange::Set(_, v) => {
                 v.check(kind)?;
