@@ -28,6 +28,10 @@
 //! * P10.01: the classification override endpoint is served to the owner and answers 404 to every denied principal
 //!   (details in `tests/overrides.rs`).
 //!
+//! * P12.04: the reminder and scheduled-send endpoints are served to the owner and answer 404 to every denied
+//!   principal and to a member without any grant; working hours are each member's own (details in
+//!   `tests/reminders.rs`).
+//!
 //! * P8.16: the draft, send and cancel endpoints are served to the owner and answer 404 to every denied principal
 //!   and account like the other mailbox endpoints (details in `tests/drafts.rs`).
 //!
@@ -157,6 +161,8 @@ struct Grants {
     /// P10.04: the owner's box for the get/patch/preview calls, and another one for deleteSmartBox.
     smart_box: String,
     smart_box_del: String,
+    /// P12.04: the owner's snooze for cancelReminder.
+    reminder: String,
 }
 
 /// P10.04: a minimal custom box definition (contracts/box-schema).
@@ -474,6 +480,36 @@ fn request_for(
         ),
         "deleteSmartBox" => wire::delete_smart_box_request(&grants.smart_box_del, key, None, org),
         "previewSmartBox" => wire::preview_smart_box_request(&grants.smart_box, None, org),
+        // P12.04: reminders are the caller's view state (any grant on the account); working hours are the caller's
+        // own profile setting; the scheduled-send list covers the accounts the caller reads.
+        "listReminders" => wire::list_reminders_request(None, org),
+        "createReminder" => wire::create_reminder_request(
+            key,
+            None,
+            org,
+            &wire::ReminderCreate {
+                kind: wire::ReminderKind::Snooze,
+                account_id: account.to_owned(),
+                message_id: Some(MSG_A[1].to_owned()),
+                thread_id: None,
+                due_at: "2030-01-07T09:00:00Z".to_owned(),
+            },
+        ),
+        "cancelReminder" => wire::cancel_reminder_request(&grants.reminder, key, None, org),
+        "getWorkingHours" => wire::get_working_hours_request(None, org),
+        "setWorkingHours" => wire::set_working_hours_request(
+            key,
+            None,
+            org,
+            &wire::WorkingHoursChange {
+                enabled: true,
+                time_zone: Some("Europe/Istanbul".to_owned()),
+                days: Some(vec![1, 2, 3, 4, 5]),
+                start_minute: Some(540),
+                end_minute: Some(1080),
+            },
+        ),
+        "listScheduledSends" => wire::list_scheduled_sends_request(None, org),
         _ => return None,
     })
 }
@@ -505,7 +541,31 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
         send_op: String::new(),
         smart_box: String::new(),
         smart_box_del: String::new(),
+        reminder: String::new(),
     };
+    // P12.04: the owner's snooze for cancelReminder.
+    let r = send(
+        &app,
+        wire::create_reminder_request(
+            "seed-reminder",
+            None,
+            Some(ORG_A),
+            &wire::ReminderCreate {
+                kind: wire::ReminderKind::Snooze,
+                account_id: ACCT_A.to_owned(),
+                message_id: Some(MSG_A[0].to_owned()),
+                thread_id: None,
+                due_at: "2030-01-07T09:00:00Z".to_owned(),
+            },
+        ),
+        Some(&owner),
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    grants.reminder = r
+        .decode_as(wire::create_reminder_decode)
+        .expect("reminder")
+        .reminder_id;
     // P10.04: the owner's boxes for the box endpoints.
     for (n, slot) in [("keep", 0), ("delete", 1)] {
         let r = send(
@@ -704,6 +764,8 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                     | "getAiConsent"
                     | "setAiConsent"
                     | "getCredits"
+                    | "getWorkingHours"
+                    | "setWorkingHours"
             ) && *user == U_PERSONAL
             {
                 continue; // the personal owner's own profile (and the model registry, own consent) is theirs
@@ -716,6 +778,8 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                     | "getAiConsent"
                     | "setAiConsent"
                     | "getCredits"
+                    | "getWorkingHours"
+                    | "setWorkingHours"
             ) && *user == U_OWNER_B
                 && *org == Some(ORG_B)
             {
@@ -727,9 +791,11 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
             {
                 continue; // connecting into one's own organization is allowed
             }
-            if matches!(spec.id, "listSmartBoxes" | "createSmartBox")
-                && ((*user == U_PERSONAL && org.is_none())
-                    || (*user == U_OWNER_B && *org == Some(ORG_B)))
+            if matches!(
+                spec.id,
+                "listSmartBoxes" | "createSmartBox" | "listReminders" | "listScheduledSends"
+            ) && ((*user == U_PERSONAL && org.is_none())
+                || (*user == U_OWNER_B && *org == Some(ORG_B)))
             {
                 continue; // one's own boxes in one's own organization (P10.04; never A's boxes)
             }
@@ -767,6 +833,8 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                 | "getAiConsent"
                 | "setAiConsent"
                 | "getCredits"
+                | "getWorkingHours"
+                | "setWorkingHours"
         ) {
             let r = send(
                 &app,

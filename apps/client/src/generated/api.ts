@@ -886,6 +886,84 @@ export interface AiSearchResult {
   coverage: AiSearchCoverage;
 }
 
+/** snooze (virtual `snoozed_until` on a message or thread) or followup (awaiting a reply to a message). */
+export type ReminderKind = 'snooze' | 'followup';
+
+/** pending until `due_at`; due once it passed (a snoozed item is back in the views); done (a follow-up whose reply arrived); cancelled (by the caller). */
+export type ReminderState = 'pending' | 'due' | 'done' | 'cancelled';
+
+/** replied: a later message names the followed one in In-Reply-To/References and is not in Sent; uncertain: only the thread holds a later message (possibly a subject-fallback match); none: no reply seen. */
+export type FollowupReply = 'none' | 'replied' | 'uncertain';
+
+/** One snooze or follow-up of the caller (view state; never a provider change, I-07). */
+export interface Reminder {
+  reminder_id: string;
+  kind: ReminderKind;
+  account_id: string;
+  /** The message (exactly one of message_id and thread_id). */
+  message_id?: string;
+  /** The thread (snooze only). */
+  thread_id?: string;
+  due_at: string;
+  state: ReminderState;
+  reply?: FollowupReply;
+  /** A push wake-up was attempted for it (inside the caller's working hours). */
+  notified: boolean;
+  revision: number;
+}
+
+export interface ReminderList {
+  reminders: Reminder[];
+}
+
+export interface ReminderCreate {
+  kind: ReminderKind;
+  account_id: string;
+  message_id?: string;
+  thread_id?: string;
+  /** When it falls due (RFC 3339, in the future, at most 5 years ahead). */
+  due_at: string;
+}
+
+export interface WorkingHours {
+  enabled: boolean;
+  /** IANA time zone (present while enabled). */
+  time_zone?: string;
+  /** ISO weekdays inside working hours (1 = Monday … 7 = Sunday); empty while off. */
+  days: number[];
+  start_minute?: number;
+  end_minute?: number;
+  /** Whether this moment is inside the working hours (true while they are off). */
+  inside_now: boolean;
+  /** 0 while never set. */
+  revision: number;
+}
+
+export interface WorkingHoursChange {
+  enabled: boolean;
+  time_zone?: string;
+  days?: number[];
+  start_minute?: number;
+  end_minute?: number;
+}
+
+/** A send with a chosen time that has not started submitting (or was cancelled recently). */
+export interface ScheduledSend {
+  operation_id: string;
+  account_id: string;
+  draft_id: string;
+  send_at: string;
+  send_state: SendState;
+  /** Why it is paused, retrying or cancelled (draft_changed, plan_downgraded, a provider error kind…). */
+  result_code?: string;
+  /** The caller holds a send grant and the send has not started submitting. */
+  can_cancel: boolean;
+}
+
+export interface ScheduledSendList {
+  sends: ScheduledSend[];
+}
+
 /** HTTP status of every error code (blueprint §13.2 status map). */
 export const ERROR_STATUS: Readonly<Record<ErrorCode, number>> = {
   bad_request: 400,
@@ -1693,6 +1771,78 @@ export interface SetAiConsentOptions {
   signal?: AbortSignal;
 }
 
+/** Options of listReminders. */
+export interface ListRemindersOptions {
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of createReminder. */
+export interface CreateReminderOptions {
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: ReminderCreate;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of cancelReminder. */
+export interface CancelReminderOptions {
+  /** Reminder ID (UUID). Another member's or tenant's reminder is not_found. */
+  reminderId: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of getWorkingHours. */
+export interface GetWorkingHoursOptions {
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of setWorkingHours. */
+export interface SetWorkingHoursOptions {
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: WorkingHoursChange;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of listScheduledSends. */
+export interface ListScheduledSendsOptions {
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
 /** URL of Mail provider's OAuth redirect back to the backend. `GET /v1/accounts/oauth/callback` (opened in the browser, answers 302). */
 export function accountOAuthCallbackUrl(baseUrl: string, opts: AccountOAuthCallbackOptions): string {
   return baseUrl.replace(/\/+$/, '') + `/v1/accounts/oauth/callback` + query([['state', opts.state], ['code', opts.code], ['iss', opts.iss], ['error', opts.error], ['error_description', opts.errorDescription]]);
@@ -1790,6 +1940,18 @@ export interface ApiClient {
   getAiConsent(options?: GetAiConsentOptions): Promise<AiConsent>;
   /** Record the caller's AI processing choice. `PUT /v1/ai/consent` · scope `ai:invoke`. */
   setAiConsent(options: SetAiConsentOptions): Promise<AiConsent>;
+  /** The caller's live snoozes and follow-ups. `GET /v1/reminders` · scope `sync:read`. */
+  listReminders(options?: ListRemindersOptions): Promise<ReminderList>;
+  /** Snooze a message or thread, or set a follow-up on a message (virtual, I-07). `POST /v1/reminders` · scope `mail:modify`. */
+  createReminder(options: CreateReminderOptions): Promise<Reminder>;
+  /** Cancel one of the caller's snoozes or follow-ups. `POST /v1/reminders/{reminder_id}/cancel` · scope `mail:modify`. */
+  cancelReminder(options: CancelReminderOptions): Promise<Reminder>;
+  /** The caller's working hours in this organization. `GET /v1/me/working-hours` · scope `profile:read`. */
+  getWorkingHours(options?: GetWorkingHoursOptions): Promise<WorkingHours>;
+  /** Set or switch off the caller's working hours. `PUT /v1/me/working-hours` · scope `profile:write`. */
+  setWorkingHours(options: SetWorkingHoursOptions): Promise<WorkingHours>;
+  /** Scheduled sends of the accounts the caller can read. `GET /v1/sends/scheduled` · scope `operation:read`. */
+  listScheduledSends(options?: ListScheduledSendsOptions): Promise<ScheduledSendList>;
 }
 
 /** Creates a client bound to one ToWhom backend (I-03, I-12). */
@@ -2092,6 +2254,51 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
       if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
       return call<AiConsent>(options, 'PUT', `/v1/ai/consent`, headers, true, opts.signal, opts.body);
+    },
+    listReminders(opts = {}) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<ReminderList>(options, 'GET', `/v1/reminders`, headers, true, opts.signal, undefined);
+    },
+    createReminder(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<Reminder>(options, 'POST', `/v1/reminders`, headers, true, opts.signal, opts.body);
+    },
+    cancelReminder(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<Reminder>(options, 'POST', `/v1/reminders/${encodeURIComponent(opts.reminderId)}/cancel`, headers, true, opts.signal, undefined);
+    },
+    getWorkingHours(opts = {}) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<WorkingHours>(options, 'GET', `/v1/me/working-hours`, headers, true, opts.signal, undefined);
+    },
+    setWorkingHours(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<WorkingHours>(options, 'PUT', `/v1/me/working-hours`, headers, true, opts.signal, opts.body);
+    },
+    listScheduledSends(opts = {}) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<ScheduledSendList>(options, 'GET', `/v1/sends/scheduled`, headers, true, opts.signal, undefined);
     },
   };
 }

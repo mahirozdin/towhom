@@ -2173,6 +2173,201 @@ pub struct AiSearchResult {
     pub coverage: AiSearchCoverage,
 }
 
+/// snooze (virtual `snoozed_until` on a message or thread) or followup (awaiting a reply to a message).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ReminderKind {
+    /// `snooze`
+    #[serde(rename = "snooze")]
+    Snooze,
+    /// `followup`
+    #[serde(rename = "followup")]
+    Followup,
+}
+
+impl ReminderKind {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            ReminderKind::Snooze => "snooze",
+            ReminderKind::Followup => "followup",
+        }
+    }
+}
+
+/// pending until `due_at`; due once it passed (a snoozed item is back in the views); done (a follow-up whose reply arrived); cancelled (by the caller).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ReminderState {
+    /// `pending`
+    #[serde(rename = "pending")]
+    Pending,
+    /// `due`
+    #[serde(rename = "due")]
+    Due,
+    /// `done`
+    #[serde(rename = "done")]
+    Done,
+    /// `cancelled`
+    #[serde(rename = "cancelled")]
+    Cancelled,
+}
+
+impl ReminderState {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            ReminderState::Pending => "pending",
+            ReminderState::Due => "due",
+            ReminderState::Done => "done",
+            ReminderState::Cancelled => "cancelled",
+        }
+    }
+}
+
+/// replied: a later message names the followed one in In-Reply-To/References and is not in Sent; uncertain: only the thread holds a later message (possibly a subject-fallback match); none: no reply seen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum FollowupReply {
+    /// `none`
+    #[serde(rename = "none")]
+    None,
+    /// `replied`
+    #[serde(rename = "replied")]
+    Replied,
+    /// `uncertain`
+    #[serde(rename = "uncertain")]
+    Uncertain,
+}
+
+impl FollowupReply {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            FollowupReply::None => "none",
+            FollowupReply::Replied => "replied",
+            FollowupReply::Uncertain => "uncertain",
+        }
+    }
+}
+
+/// One snooze or follow-up of the caller (view state; never a provider change, I-07).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Reminder {
+    /// `reminder_id`
+    pub reminder_id: String,
+    /// `kind`
+    pub kind: ReminderKind,
+    /// `account_id`
+    pub account_id: String,
+    /// The message (exactly one of message_id and thread_id).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<String>,
+    /// The thread (snooze only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
+    /// `due_at`
+    pub due_at: String,
+    /// `state`
+    pub state: ReminderState,
+    /// `reply`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply: Option<FollowupReply>,
+    /// A push wake-up was attempted for it (inside the caller's working hours).
+    pub notified: bool,
+    /// `revision`
+    pub revision: i64,
+}
+
+/// `ReminderList` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReminderList {
+    /// `reminders`
+    pub reminders: Vec<Reminder>,
+}
+
+/// `ReminderCreate` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReminderCreate {
+    /// `kind`
+    pub kind: ReminderKind,
+    /// `account_id`
+    pub account_id: String,
+    /// `message_id`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<String>,
+    /// `thread_id`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
+    /// When it falls due (RFC 3339, in the future, at most 5 years ahead).
+    pub due_at: String,
+}
+
+/// `WorkingHours` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkingHours {
+    /// `enabled`
+    pub enabled: bool,
+    /// IANA time zone (present while enabled).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_zone: Option<String>,
+    /// ISO weekdays inside working hours (1 = Monday … 7 = Sunday); empty while off.
+    pub days: Vec<i64>,
+    /// `start_minute`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_minute: Option<i64>,
+    /// `end_minute`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_minute: Option<i64>,
+    /// Whether this moment is inside the working hours (true while they are off).
+    pub inside_now: bool,
+    /// 0 while never set.
+    pub revision: i64,
+}
+
+/// `WorkingHoursChange` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkingHoursChange {
+    /// `enabled`
+    pub enabled: bool,
+    /// `time_zone`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_zone: Option<String>,
+    /// `days`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub days: Option<Vec<i64>>,
+    /// `start_minute`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_minute: Option<i64>,
+    /// `end_minute`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_minute: Option<i64>,
+}
+
+/// A send with a chosen time that has not started submitting (or was cancelled recently).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ScheduledSend {
+    /// `operation_id`
+    pub operation_id: String,
+    /// `account_id`
+    pub account_id: String,
+    /// `draft_id`
+    pub draft_id: String,
+    /// `send_at`
+    pub send_at: String,
+    /// `send_state`
+    pub send_state: SendState,
+    /// Why it is paused, retrying or cancelled (draft_changed, plan_downgraded, a provider error kind…).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_code: Option<String>,
+    /// The caller holds a send grant and the send has not started submitting.
+    pub can_cancel: bool,
+}
+
+/// `ScheduledSendList` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ScheduledSendList {
+    /// `sends`
+    pub sends: Vec<ScheduledSend>,
+}
+
 /// `HealthStatus` enumeration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum HealthStatus {
@@ -2953,6 +3148,48 @@ pub const OPERATIONS: &[OperationSpec] = &[
         method: "PUT",
         path: "/v1/ai/consent",
         scope: "ai:invoke",
+        public: false,
+    },
+    OperationSpec {
+        id: "listReminders",
+        method: "GET",
+        path: "/v1/reminders",
+        scope: "sync:read",
+        public: false,
+    },
+    OperationSpec {
+        id: "createReminder",
+        method: "POST",
+        path: "/v1/reminders",
+        scope: "mail:modify",
+        public: false,
+    },
+    OperationSpec {
+        id: "cancelReminder",
+        method: "POST",
+        path: "/v1/reminders/{reminder_id}/cancel",
+        scope: "mail:modify",
+        public: false,
+    },
+    OperationSpec {
+        id: "getWorkingHours",
+        method: "GET",
+        path: "/v1/me/working-hours",
+        scope: "profile:read",
+        public: false,
+    },
+    OperationSpec {
+        id: "setWorkingHours",
+        method: "PUT",
+        path: "/v1/me/working-hours",
+        scope: "profile:write",
+        public: false,
+    },
+    OperationSpec {
+        id: "listScheduledSends",
+        method: "GET",
+        path: "/v1/sends/scheduled",
+        scope: "operation:read",
         public: false,
     },
 ];
@@ -4241,5 +4478,169 @@ pub fn set_ai_consent_request(
 
 /// Decodes the response of [`set_ai_consent_request`].
 pub fn set_ai_consent_decode(response: &Response<'_>) -> Result<AiConsent, ClientError> {
+    decode(response)
+}
+
+/// The caller's live snoozes and follow-ups. `GET /v1/reminders` · scope `sync:read`.
+pub fn list_reminders_request(request_id: Option<&str>, organization_id: Option<&str>) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "GET",
+        path: "/v1/reminders".to_string(),
+        headers: hdrs,
+        body: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`list_reminders_request`].
+pub fn list_reminders_decode(response: &Response<'_>) -> Result<ReminderList, ClientError> {
+    decode(response)
+}
+
+/// Snooze a message or thread, or set a follow-up on a message (virtual, I-07). `POST /v1/reminders` · scope `mail:modify`.
+pub fn create_reminder_request(
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+    body: &ReminderCreate,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "POST",
+        path: "/v1/reminders".to_string(),
+        headers: hdrs,
+        body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`create_reminder_request`].
+pub fn create_reminder_decode(response: &Response<'_>) -> Result<Reminder, ClientError> {
+    decode(response)
+}
+
+/// Cancel one of the caller's snoozes or follow-ups. `POST /v1/reminders/{reminder_id}/cancel` · scope `mail:modify`.
+pub fn cancel_reminder_request(
+    reminder_id: &str,
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "POST",
+        path: format!("/v1/reminders/{}/cancel", encode_component(reminder_id)),
+        headers: hdrs,
+        body: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`cancel_reminder_request`].
+pub fn cancel_reminder_decode(response: &Response<'_>) -> Result<Reminder, ClientError> {
+    decode(response)
+}
+
+/// The caller's working hours in this organization. `GET /v1/me/working-hours` · scope `profile:read`.
+pub fn get_working_hours_request(
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "GET",
+        path: "/v1/me/working-hours".to_string(),
+        headers: hdrs,
+        body: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`get_working_hours_request`].
+pub fn get_working_hours_decode(response: &Response<'_>) -> Result<WorkingHours, ClientError> {
+    decode(response)
+}
+
+/// Set or switch off the caller's working hours. `PUT /v1/me/working-hours` · scope `profile:write`.
+pub fn set_working_hours_request(
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+    body: &WorkingHoursChange,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "PUT",
+        path: "/v1/me/working-hours".to_string(),
+        headers: hdrs,
+        body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`set_working_hours_request`].
+pub fn set_working_hours_decode(response: &Response<'_>) -> Result<WorkingHours, ClientError> {
+    decode(response)
+}
+
+/// Scheduled sends of the accounts the caller can read. `GET /v1/sends/scheduled` · scope `operation:read`.
+pub fn list_scheduled_sends_request(
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "GET",
+        path: "/v1/sends/scheduled".to_string(),
+        headers: hdrs,
+        body: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`list_scheduled_sends_request`].
+pub fn list_scheduled_sends_decode(
+    response: &Response<'_>,
+) -> Result<ScheduledSendList, ClientError> {
     decode(response)
 }

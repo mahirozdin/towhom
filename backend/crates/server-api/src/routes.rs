@@ -129,6 +129,34 @@ pub const ROUTES: &[Declared] = &[
         id: "previewSmartBox",
         access: Access::Member(Permission::MailboxRead),
     },
+    // P12.04: snoozes and follow-ups are the caller's own view state (never a provider change, I-07): any live
+    // grant on the target's account, checked by the service; a member without any grant gets 404 on the list.
+    // The scheduled-send list shows sends of the accounts the caller reads. Working hours are the caller's own
+    // profile setting, like getMe readable and writable by every active member.
+    Declared {
+        id: "listReminders",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "createReminder",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "cancelReminder",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "listScheduledSends",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "getWorkingHours",
+        access: Access::Member(Permission::OrganizationRead),
+    },
+    Declared {
+        id: "setWorkingHours",
+        access: Access::Member(Permission::OrganizationRead),
+    },
     // P8.23: the backfill's progress is read like the change feed (any grant); setting the plan or pausing, resuming
     // or cancelling it changes the account's sync, so the service also needs a live `manage` grant.
     Declared {

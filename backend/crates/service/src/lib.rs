@@ -48,6 +48,7 @@ pub mod mailbox_oauth;
 pub mod models;
 pub mod overrides;
 pub mod push;
+pub mod reminders;
 pub mod remote;
 pub mod remote_http;
 pub mod search;

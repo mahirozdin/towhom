@@ -105,6 +105,8 @@ pub struct CycleReport {
     pub submitted: Vec<SendRecord>,
     /// Accepted sends whose copy was found in Sent (`sent_reconciled`).
     pub confirmed: Vec<SendRecord>,
+    /// P12.04: the account's snoozes and follow-ups that fell due or were closed by their reply.
+    pub reminders: service::reminders::ReminderPass,
 }
 
 /// The sync store, recording the provider keys that vanished in committed change pages (the draft keys a
@@ -398,7 +400,24 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
         report.actions = self.run_actions().await?;
         report.backfilled = self.run_backfill().await?;
         report.submitted = self.run_sends().await?;
+        report.reminders = self.run_reminders().await?;
         Ok(report)
+    }
+
+    /// P12.04: the reminder due pass of this account (`service::reminders::fire_due`). This process holds no push
+    /// gateway, so due reminders wait unclaimed for a process that can push (`notified_at` stays empty); falling due
+    /// and closing answered follow-ups happen here. Virtual state only: no provider call (I-07).
+    pub async fn run_reminders(&self) -> Result<service::reminders::ReminderPass, WorkerError> {
+        self.keep_lease().await?;
+        service::reminders::fire_due(
+            &self.pool,
+            &self.keys,
+            &service::reminders::PushGateways::default(),
+            self.lease.account,
+            self.now(),
+        )
+        .await
+        .map_err(|_| WorkerError::Database)
     }
 
     /// Runs the account's due `mail.action` jobs.

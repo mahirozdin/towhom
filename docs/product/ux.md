@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-13 — P12.02
+> Last updated: 2026-12-13 — P12.02, P12.04
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -76,7 +76,7 @@ order). Details: [smart boxes](smart-boxes.md#smart-boxes-ui-p1005-ux-07-e10).
 
 **UX-06 in code (P12.03):** `apps/client/src/features/commands/` wired into the mail workspace (`commands` prop with
 the PlatformAdapter's `devicePlatform()`). The palette (Mod+K or the "Open commands" button) lists only the commands
-available now (compose, search, archive / mark read on the open message or selection, snooze once P12.04 supplies it,
+available now (compose, search, archive / mark read on the open message or selection, snooze (P12.04),
 next / previous message, Important / Needs review / All Inbox, one "Show only <mailbox>" per mailbox, all mailboxes,
 keyboard shortcuts) and matches without case or accents, Turkish i forms folded, the other language's label as a
 keyword. Mod = Cmd on macOS/iOS, Ctrl elsewhere; letters come from the physical key (Turkish layouts, Alt on macOS);
@@ -86,6 +86,20 @@ single-key shortcuts never fire in a text field or during IME composition. Remap
 palette always keeps a shortcut. Touch/pen swipes on a row archive (towards the start) or toggle read (towards the
 end), mirrored in RTL; each also has a shortcut, a palette entry and an action-bar button. Locked by
 `apps/client/tests/commands.test.ts` and `apps/client/tests/commands-ui.test.tsx`.
+
+**UX-09 in code (P12.04):** `apps/client/src/features/reminders/` wired into the mail workspace (`reminders` prop:
+a `RemindersSource` from `apps/client/src/sync/reminders.ts` and whether the server can push to this device). Snooze
+and Follow up buttons on the open message (Snooze also from the palette and the H shortcut, on the open message or the
+selection) open a picker with Later today (+3 h), Tomorrow and Next week, each moved to the next working start when
+working hours are set, plus a custom time (a past time is refused). A live snooze hides its row; the row comes back by
+itself at its time, also offline. The sidebar panel has three tabs: **Snoozed** (subject, until when, Unsnooze, and
+whether this device gets a notification or the item only reappears in the list), **Scheduled** (server-held sends with
+state, the pause / cancel reason and Cancel only for a member who may send; a read-only mailbox lists without Cancel)
+and **Follow-ups** (waiting, overdue, replied, or "maybe replied" for an uncertain thread match; Stop). The working
+hours editor (UX-12 setting) stores days, a daily window and a time zone. Nothing here changes provider state
+(**I-07**). Backend: [snooze, follow-up and working hours](../architecture/sync.md#snooze-follow-up-and-working-hours).
+Locked by `apps/client/tests/reminders.test.ts` and `apps/client/tests/reminders-ui.test.tsx`. Not yet wired:
+choosing a send time in the composer (TODO follow-up of P12.04) and mounting the prop in the app shell.
 
 **Compose safety and Undo Send in code (P12.02):** library-agnostic pieces in `apps/client/src/composer/` used by the
 composer (`apps/client/src/features/mail/Composer.tsx`). On Send the guards run once, never per keystroke

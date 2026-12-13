@@ -1,6 +1,6 @@
 # Sync and message operations
 
-> Last updated: 2026-12-13 — P12.02
+> Last updated: 2026-12-13 — P12.02, P12.04
 > Source: blueprint §8.1–§8.6 · Owner of: the two sync planes, initial and delta sync, jobs/idempotency, offline commands and conflicts, sending/scheduled send/snooze, local cache/search/threading/attachments
 
 Related decisions: [ADR-0006 canonical IDs, threading, draft and sync protocol](../adr/0006-canonical-ids-threading-sync-protocol.md) ·
@@ -263,6 +263,17 @@ Same engine and stores ([`send.rs`](../../backend/crates/provider-sync/src/send.
 - Snooze is virtual metadata (`snoozed_until`); the provider inbox is not changed (invariant **I-07**, [ADR-0019](../adr/0019-virtual-boxes-never-mutate-provider.md)). When due, the message returns to the virtual view and a push is attempted.
 
 <sub>Blueprint §8.5</sub>
+
+### Snooze, follow-up and working hours
+
+Implemented in P12.04 ([`service::reminders`](../../backend/crates/service/src/reminders.rs); tables `snoozes`, `followups`, `working_hours` in the [data model](data-model.md#remaining-schema)).
+
+- **Reminders** are the caller's own view state (`MailboxRead` plus a live grant on the account; foreign, ungranted or unknown target → `404`). A snooze targets a message or a thread, a follow-up a message; the due time must be in the future and at most five years ahead. The `Idempotency-Key` names the reminder (same key + same request → replay, another request → `409`); a new reminder replaces the caller's live one on the same target. Cancel is an explicit state; nothing touches provider folders, labels or flags (**I-07**).
+- **Due pass** (`reminders::fire_due`, run by the account worker each cycle): a pending follow-up whose message got a reply closes as `done` — a later message carrying the followed message's id in `References` / `In-Reply-To` and not in a Sent folder ([threading keys](data-model.md#threading-keys-p808)); a later message only in the same thread shows as `uncertain`, never closed. A due snooze or unreplied follow-up becomes `due`; the client shows the message again by itself at its time.
+- **Push:** a due reminder is pushed once per user (claimed by `notified_at`) and only inside the user's working hours; outside them it waits for the next pass inside them. The wake-up is the opaque `mail` kind (no subject, sender or body). Without a configured push gateway nothing is claimed; the reminder still returns in the list. The production gateways are wired with P10.13, so today's worker passes no gateway.
+- **Working hours** (`GET/PUT /v1/me/working-hours`, UX-12): ISO weekdays, a daily window `[start, end)` in minutes and an IANA time zone checked against `pg_timezone_names`; computed in PostgreSQL (`AT TIME ZONE`), so daylight saving is the database's. They affect only notification timing and the suggested snooze times, never mail.
+- **Scheduled view** (`GET /v1/sends/scheduled`): the caller-visible sends with a `scheduled_for` that are waiting (`scheduled`, paused `provider_draft`, `retry_wait`) or were cancelled in the last seven days, with the result code (`draft_changed`, `plan_downgraded`, …) and `can_cancel` (a live send grant on the account). Cancel is the P8.16 operation cancel.
+- **Proof:** `backend/crates/service/tests/reminders.rs`, `backend/crates/server-api/tests/reminders.rs`, the reminder cases of `backend/crates/server-api/tests/http.rs`.
 
 ## Cache, search, threading and attachments
 

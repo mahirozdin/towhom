@@ -49,6 +49,9 @@
 //!   `GET /v1/smart-boxes/{box_id}/preview` keep the caller's custom boxes (draft, confirm, edit, delete) and preview
 //!   them from the versioned score cache with coverage and the clarification step (`service::smart_boxes`); provider
 //!   state is never touched (I-07).
+//! * **Reminders** (P12.04) — `GET`/`POST /v1/reminders` and `POST /v1/reminders/{id}/cancel` keep the caller's
+//!   snoozes and follow-ups, `GET`/`PUT /v1/me/working-hours` their working hours, `GET /v1/sends/scheduled` lists
+//!   scheduled sends (`service::reminders`); provider state is never touched (I-07).
 //! * **Nothing is logged** here: no path, header, query or body (I-06, I-15).
 
 use std::sync::Arc;
@@ -2057,6 +2060,181 @@ async fn not_found(axum::Extension(rid): axum::Extension<RequestId>) -> ApiError
     fail(&rid, ServiceError::NotFound)
 }
 
+fn reminder(v: service::reminders::ReminderView) -> Result<wire::Reminder, ServiceError> {
+    use service::reminders::ReminderTarget;
+    let (message_id, thread_id) = match v.target {
+        ReminderTarget::Message(m) => (Some(m.to_string()), None),
+        ReminderTarget::Thread(t) => (None, Some(t.to_string())),
+    };
+    Ok(wire::Reminder {
+        reminder_id: v.id.to_string(),
+        kind: wire_enum(v.kind.as_str())?,
+        account_id: v.account.to_string(),
+        message_id,
+        thread_id,
+        due_at: service::streams::rfc3339_ms(v.due_at_ms),
+        state: wire_enum(v.state.as_str())?,
+        reply: v.reply.map(|r| wire_enum(r.as_str())).transpose()?,
+        notified: v.notified,
+        revision: v.revision,
+    })
+}
+
+/// `GET /v1/reminders` (P12.04).
+async fn list_reminders(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+) -> Reply<Json<wire::ReminderList>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let reminders = state
+            .service
+            .list_reminders(&c)
+            .await?
+            .into_iter()
+            .map(reminder)
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok::<_, ServiceError>(wire::ReminderList { reminders })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+/// `POST /v1/reminders` (P12.04).
+async fn create_reminder(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    body: Result<Json<wire::ReminderCreate>, JsonRejection>,
+) -> Reply<Json<wire::Reminder>> {
+    use service::reminders::{NewReminder, ReminderKind, ReminderTarget};
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let key = idempotency_key(&headers)?;
+        let Json(body) = body.map_err(|_| ServiceError::BadRequest("malformed JSON body"))?;
+        let bad = ServiceError::BadRequest;
+        let account: MailboxAccountId = body
+            .account_id
+            .parse()
+            .map_err(|_| bad("account_id must be an ID"))?;
+        let target = match (body.message_id, body.thread_id) {
+            (Some(m), None) => {
+                ReminderTarget::Message(m.parse().map_err(|_| bad("message_id must be an ID"))?)
+            }
+            (None, Some(t)) => {
+                ReminderTarget::Thread(t.parse().map_err(|_| bad("thread_id must be an ID"))?)
+            }
+            _ => return Err(bad("exactly one of message_id and thread_id")),
+        };
+        let new = NewReminder {
+            kind: match body.kind {
+                wire::ReminderKind::Snooze => ReminderKind::Snooze,
+                wire::ReminderKind::Followup => ReminderKind::Followup,
+            },
+            account,
+            target,
+            due_at_ms: parse_rfc3339_ms(&body.due_at)
+                .ok_or(bad("due_at must be an RFC 3339 time"))?,
+        };
+        reminder(state.service.create_reminder(&c, &key, &new).await?)
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+/// `POST /v1/reminders/{reminder_id}/cancel` (P12.04).
+async fn cancel_reminder(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Reply<Json<wire::Reminder>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let key = idempotency_key(&headers)?;
+        let id: domain::id::Uuid = path_id(&id)?;
+        reminder(state.service.cancel_reminder(&c, &key, id).await?)
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+fn working_hours(v: service::reminders::WorkingHoursView) -> wire::WorkingHours {
+    wire::WorkingHours {
+        enabled: v.enabled,
+        time_zone: v.time_zone,
+        days: v.days.into_iter().map(i64::from).collect(),
+        start_minute: v.start_minute.map(i64::from),
+        end_minute: v.end_minute.map(i64::from),
+        inside_now: v.inside_now,
+        revision: v.revision,
+    }
+}
+
+/// `GET /v1/me/working-hours` (P12.04).
+async fn get_working_hours(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+) -> Reply<Json<wire::WorkingHours>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        Ok::<_, ServiceError>(working_hours(state.service.working_hours(&c).await?))
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+/// `PUT /v1/me/working-hours` (P12.04).
+async fn set_working_hours(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    body: Result<Json<wire::WorkingHoursChange>, JsonRejection>,
+) -> Reply<Json<wire::WorkingHours>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let key = idempotency_key(&headers)?;
+        let Json(body) = body.map_err(|_| ServiceError::BadRequest("malformed JSON body"))?;
+        let change = service::reminders::WorkingHoursChange {
+            enabled: body.enabled,
+            time_zone: body.time_zone,
+            days: body.days.unwrap_or_default(),
+            start_minute: body.start_minute,
+            end_minute: body.end_minute,
+        };
+        Ok::<_, ServiceError>(working_hours(
+            state.service.set_working_hours(&c, &key, &change).await?,
+        ))
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+/// `GET /v1/sends/scheduled` (P12.04).
+async fn list_scheduled_sends(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+) -> Reply<Json<wire::ScheduledSendList>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let sends = state
+            .service
+            .list_scheduled_sends(&c)
+            .await?
+            .into_iter()
+            .map(|s| wire::ScheduledSend {
+                operation_id: s.operation.to_string(),
+                account_id: s.account.to_string(),
+                draft_id: s.draft.to_string(),
+                send_at: service::streams::rfc3339_ms(s.send_at_ms),
+                send_state: send_state(s.state),
+                result_code: s.result_code,
+                can_cancel: s.can_cancel,
+            })
+            .collect();
+        Ok::<_, ServiceError>(wire::ScheduledSendList { sends })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
 /// The REST router of one API process over `service`.
 pub fn router(service: Service, instance: InstanceConfig) -> Router {
     let state = AppState {
@@ -2119,6 +2297,13 @@ pub fn router(service: Service, instance: InstanceConfig) -> Router {
                 .delete(delete_smart_box),
         )
         .route("/v1/smart-boxes/{box_id}/preview", get(preview_smart_box))
+        .route("/v1/reminders", get(list_reminders).post(create_reminder))
+        .route("/v1/reminders/{reminder_id}/cancel", post(cancel_reminder))
+        .route(
+            "/v1/me/working-hours",
+            get(get_working_hours).put(set_working_hours),
+        )
+        .route("/v1/sends/scheduled", get(list_scheduled_sends))
         .route("/v1/actions", post(create_action))
         .route("/v1/search", post(search_mail))
         .route("/v1/context", post(get_message_context))

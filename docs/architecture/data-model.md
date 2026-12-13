@@ -1,6 +1,6 @@
 # Data model and retention
 
-> Last updated: 2026-12-12 — P13.04, P15.02
+> Last updated: 2026-12-13 — P13.04, P15.02, P12.04
 > Source: blueprint §9.1–§9.5 · Owner of: what data lives where (provider/backend/client), retention defaults, the tenancy model, the PostgreSQL logical schema and the client SQLite schema
 
 Related decisions: [ADR-0005 server-side sync, no body persistence, credential vault](../adr/0005-server-side-sync-and-credential-vault.md) ·
@@ -160,7 +160,8 @@ Migration draft. All tenant-owned tables carry `organization_id` (invariant **I-
 | operation_dedupe | mailbox_account_id, key, payload_digest, state, provider_ref?, result_code; recorded action (P5.13): action, message_ids (IDs only, 1–100), target_folder_id?, desired_value?, requested_by_membership_id; unique (account, key); send (P8.09): action `send`, draft_id, provider_ref = draft copy, send_state, due_at, attempts; reconcile (P8 review r2/r3): message_id_hash + message_id_key_version (keyed hash of the submitted draft's Message-ID), sent_checked_at + sent_checked_folders (pre-submission Sent check) |
 | provider_drafts | mailbox_account_id, created_by_membership_id, provider_key, revision; the provider draft reference, **no content** (P8.09) |
 | scheduled_actions | id, user_id, mailbox_account_id, provider_draft_ref, expected_revision, execute_at, state |
-| snoozes / followups | user_id, message_id or thread_id, due_at, state |
+| snoozes / followups | user_id, message_id or thread_id, due_at, state, notified_at (P12.04) |
+| working_hours | user_id, time_zone, days (bitmask, Monday = bit 0), start_minute, end_minute (P12.04) |
 | assignments / internal_comments | thread_id, assignee or author membership_id, state / body_enc, created_at (tables exist in MVP; no UI) |
 | automation_policies / automation_runs | policy definition, triggers, allowed_actions, budget, status, revision / policy_id, trigger_id, operation_id, state, audit_ref |
 | approvals | id, requester (agent/automation), action, exact_payload_hash, mailbox_account_id, recipients_hash, expires_at, decided_by, decision |
@@ -218,6 +219,7 @@ Implemented by [`backend/migrations/20261209000003_remaining_schema.up.sql`](../
 - **Content-free (I-06):** no body, MIME, snippet, prompt, response or embedding column; `internal_comments.body_enc` is a member's own comment, field-encrypted. Sync cursors and webhook URLs are `*_enc`; senders and recipients appear only as keyed hashes (`sender_hash`, `allowed_recipient_hashes`, `recipients_hash`); webhook signing secrets are `secret_ref` references.
 - **Draft-only (I-08):** `automation_policies.allowed_actions` ⊆ {`draft`, `reply_with_template`}; an approval binds `exact_payload_hash`, account and `recipients_hash`, and a decided approval names its decider.
 - **Renamed columns:** a per-row counter is always `revision`, so the entity revision in `change_log` is `entity_revision`, the model's in `model_registry` is `model_revision`; the dedupe key is `dedupe_key`, sync `last_ok` is `last_ok_at`.
+- **Reminders (P12.04, [`20261213120400_reminders`](../../backend/migrations/20261213120400_reminders.up.sql)):** `snoozes` / `followups` gain `notified_at` (the one push claim per due reminder); `working_hours` is one row per membership (`UNIQUE (organization_id, user_id)`, cascades with it, forced RLS) holding an IANA time zone, a weekday bitmask and a `[start_minute, end_minute)` window. Use: [sync — snooze, follow-up and working hours](sync.md#snooze-follow-up-and-working-hours).
 - The cross-tenant job claim path is implemented in [Jobs and outbox](#jobs-and-outbox) (P5.10); the change-sequence allocator is [Change feed](#change-feed) (P5.11).
 
 ### Auth sessions

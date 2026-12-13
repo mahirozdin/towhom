@@ -25,6 +25,9 @@
 // sources, searched scope and coverage.
 // P12.03 (`commands`, UX-06): the command palette (Mod+K), remappable shortcuts with a collision check and row swipes
 // (useWorkspaceCommands.tsx); every command is also a button, so no action needs a shortcut or a gesture.
+// P12.04 (`reminders`, UX-09): Snooze / Follow up on the open message (buttons, and the palette's snooze on the open
+// message or selection), live snoozes keep their rows out of the lists until their time, and the Snoozed / Scheduled /
+// Follow-ups panel with working hours in the sidebar (features/reminders). View state only (I-07).
 import { memo, startTransition, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useT } from '../../i18n/I18nProvider';
 import type { InboxCounts, MailboxAccount } from '../../store/importance';
@@ -55,6 +58,7 @@ import type { ScreenerChoice } from '../../store/screener';
 import type { ScreenerDecider } from '../../sync/screener';
 import { type WorkspaceCommands, useWorkspaceCommands } from '../commands/useWorkspaceCommands';
 import type { CommandId } from '../commands/shortcuts';
+import { type WorkspaceReminders, useReminders } from '../reminders/Reminders';
 
 export interface MailWorkspaceProps {
   store: MailStoreCaller;
@@ -79,6 +83,8 @@ export interface MailWorkspaceProps {
   screener?: WorkspaceScreener;
   /** P12.03: palette, shortcuts and row swipes (`device` from the PlatformAdapter); omitted = none of them. */
   commands?: WorkspaceCommands;
+  /** P12.04: snooze, follow-up, the scheduled view and working hours (`createRemindersSource`); omitted = none. */
+  reminders?: WorkspaceReminders;
 }
 
 export interface WorkspaceScreener {
@@ -141,7 +147,7 @@ function useWidth(fixed: number | undefined): number {
   return fixed ?? width;
 }
 
-export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width: fixedWidth, actions, search, attachmentFiles, health, screener, ai, commands }: MailWorkspaceProps) {
+export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width: fixedWidth, actions, search, attachmentFiles, health, screener, ai, commands, reminders }: MailWorkspaceProps) {
   const t = useT();
   const layout = paneLayout(useWidth(fixedWidth));
   const [selection, setSelection] = useState<MailboxSelection>(IMPORTANT);
@@ -186,7 +192,11 @@ export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width:
   const listState = useMemo<PagerState>(() => (searching
     ? { items: found ? [...found.local, ...found.server] : [], hasMore: false, loading: found === null && !searchFailed, error: searchFailed }
     : pagerState), [searching, found, searchFailed, pagerState]);
-  const state = useMemo(() => withOptimistic(listState, layer), [listState, layer]);
+  const rem = useReminders(reminders, store, refreshKey, () => setMetaKey((n) => n + 1));
+  const optimistic = useMemo(() => withOptimistic(listState, layer), [listState, layer]);
+  const shown = rem.visible(optimistic.items);
+  // a live snooze keeps its rows out (only then is a new list object made)
+  const state = shown.length === optimistic.items.length ? optimistic : { ...optimistic, items: shown };
   const serverSearch = search?.server ?? unavailableServerSearch;
 
   // A search runs on submit and again when the store changed (an action, a sync); a newer run aborts the older one.
@@ -455,7 +465,8 @@ export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width:
         act({ kind: 'set_read', value: !list.every((m) => m.flags.seen) }, list);
       },
     } : archive ? { 'mail.archive': archive } : {}),
-    ...(targets().length > 0 && commands?.onSnooze ? { 'mail.snooze': () => commands.onSnooze?.(targets()) } : {}),
+    ...(targets().length > 0 && reminders ? { 'mail.snooze': () => rem.start('snooze', targets()) }
+      : targets().length > 0 && commands?.onSnooze ? { 'mail.snooze': () => commands.onSnooze?.(targets()) } : {}),
     ...(state.items.length > 0 ? { 'nav.next': () => step(1), 'nav.previous': () => step(-1) } : {}),
     'nav.important': () => select({ kind: 'view', view: 'important' }),
     'nav.review': () => select({ kind: 'view', view: 'review' }),
@@ -502,6 +513,7 @@ export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width:
           <Tree tree={tree} selected={current} onSelect={select} />
           {actions ? <MarkRead value={markRead} onChange={changeMarkRead} /> : null}
           {screener ? <ScreenerSwitch on={screenerOn} onChange={changeScreener} /> : null}
+          {rem.panel}
         </aside>
       ) : null}
       {panes.list ? (
@@ -596,6 +608,7 @@ export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width:
           ) : open ? (
             <>
               {actions ? <ActionBar targets={[open]} folders={folders} onAction={(r) => act(r, [open])} /> : null}
+              {rem.buttons(open)}
               <Reader key={open.messageId} message={open} store={store} bodySource={bodySource}
                 {...(attachmentFiles ? { attachmentFiles } : {})} {...(archive && !actions ? { onArchive: archive } : {})} />
               {ai ? (
@@ -616,6 +629,7 @@ export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width:
           {...(actions.noticeMs === undefined ? {} : { closeAfterMs: actions.noticeMs })} />
       ) : null}
       {cmd.overlay}
+      {rem.picker}
     </div>
   );
 }

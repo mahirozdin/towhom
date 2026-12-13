@@ -13,7 +13,8 @@
 # and the send state on operations. P8.23: the history backfill plan, progress and pause/resume/cancel. P13.01:
 # `POST /v1/context` (canonical context builder). P13.02: the AI model registry (`GET /v1/models`). P13.06: the
 # caller's AI processing consent (`GET`/`PUT /v1/ai/consent`) for the AI panel. P15.01: the organization's plan
-# entitlements (`GET /v1/entitlements`). P15.02: the organization's managed AI credits (`GET /v1/credits`).
+# entitlements (`GET /v1/entitlements`). P15.02: the organization's managed AI credits (`GET /v1/credits`). P12.04:
+# snoozes and follow-ups (`/v1/reminders`), working hours (`/v1/me/working-hours`) and the scheduled-send list.
 # Further endpoints of the map in
 # docs/api/rest.md are added here first, additively, by the task that builds them. `WS /v1/live` is not an
 # OpenAPI operation; its frames are specified in docs/architecture/sync.md#live-channel.
@@ -1828,6 +1829,224 @@ paths:
           $ref: '#/components/responses/RateLimited'
         default:
           $ref: '#/components/responses/Error'
+  /v1/reminders:
+    get:
+      operationId: listReminders
+      summary: The caller's live snoozes and follow-ups.
+      description: >-
+        P12.04 (UX-09, blueprint §8.5). The caller's own pending and due snoozes and follow-ups on the accounts they
+        still hold a live grant on, soonest first. A follow-up carries `reply`: `replied` when a later message names
+        the followed message in In-Reply-To or References and is not in a Sent folder, `uncertain` when only the
+        thread holds such a later message (the thread may be a subject-fallback match), else `none`. Reminders are
+        view state: listing never touches the provider. A member without any live grant is not_found.
+      tags: [mail]
+      x-scope: sync:read
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+      responses:
+        '200':
+          description: The caller's live reminders.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReminderList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+    post:
+      operationId: createReminder
+      summary: Snooze a message or thread, or set a follow-up on a message (virtual, I-07).
+      description: >-
+        P12.04 (UX-09). Records `snoozed_until` (`kind` snooze, a message or a thread) or a follow-up (`kind`
+        followup, a message) for the caller at `due_at` (RFC 3339, must be in the future). Nothing changes at the
+        provider: no folder, label or flag (I-07). A new snooze of the same target replaces the caller's live one
+        (likewise a follow-up). When due, a snoozed item returns to the virtual views and a push wake-up is attempted
+        inside the caller's working hours; a follow-up whose reply arrived is closed instead. Needs any live grant on
+        the account (the reminder is the caller's own view state); the target must belong to the account. The
+        Idempotency-Key is unique per member: the same key and payload answer the same reminder, another payload is
+        conflict.
+      tags: [mail]
+      x-scope: mail:modify
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReminderCreate'
+      responses:
+        '200':
+          description: The reminder (or the replayed one).
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Reminder'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/reminders/{reminder_id}/cancel:
+    post:
+      operationId: cancelReminder
+      summary: Cancel one of the caller's snoozes or follow-ups.
+      description: >-
+        P12.04 (UX-09). Ends a pending or due reminder (`cancelled`); a repeat answers the cancelled reminder again.
+        Another member's or tenant's, an unknown one, or one on an account the caller lost the grant on is
+        not_found. Nothing changes at the provider (I-07).
+      tags: [mail]
+      x-scope: mail:modify
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/ReminderIdPath'
+      responses:
+        '200':
+          description: The cancelled reminder.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Reminder'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/me/working-hours:
+    get:
+      operationId: getWorkingHours
+      summary: The caller's working hours in this organization.
+      description: >-
+        P12.04 (UX-09/UX-12). Working hours affect only notification and send timing (blueprint §3): a reminder that
+        falls due outside them pushes at the next start. `inside_now` says whether this moment is inside them
+        (always true while they are off).
+      tags: [profile]
+      x-scope: profile:read
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+      responses:
+        '200':
+          description: The caller's working hours.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkingHours'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+    put:
+      operationId: setWorkingHours
+      summary: Set or switch off the caller's working hours.
+      description: >-
+        P12.04. `enabled: true` needs an IANA `time_zone` the server knows, one or more ISO weekdays (1 = Monday …
+        7 = Sunday) and `start_minute` < `end_minute` (minutes after local midnight, 0–1440); `enabled: false` switches
+        them off. Applies to the caller only.
+      tags: [profile]
+      x-scope: profile:write
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WorkingHoursChange'
+      responses:
+        '200':
+          description: The stored working hours.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkingHours'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/sends/scheduled:
+    get:
+      operationId: listScheduledSends
+      summary: Scheduled sends of the accounts the caller can read.
+      description: >-
+        P12.04 (UX-09). Every send with a chosen time that has not started submitting — `scheduled`, paused
+        `provider_draft` (the draft changed: `result_code` draft_changed) or `retry_wait` — on the accounts the caller
+        holds a live grant on, soonest first; cancelled ones of the last 7 days stay listed with their reason so the
+        state is visible. `can_cancel` is true with a send grant (cancel with cancelOperation). A send the client still
+        holds because its draft is not at the provider yet is not here (the client shows it as waiting_for_sync).
+        A member without any live grant is not_found.
+      tags: [drafts]
+      x-scope: operation:read
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+      responses:
+        '200':
+          description: The scheduled sends.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ScheduledSendList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
 components:
   securitySchemes:
     bearer:
@@ -1900,6 +2119,14 @@ components:
       in: path
       required: true
       description: Smart box ID (UUID). Another member's or tenant's box is not_found.
+      schema:
+        type: string
+        maxLength: 64
+    ReminderIdPath:
+      name: reminder_id
+      in: path
+      required: true
+      description: Reminder ID (UUID). Another member's or tenant's reminder is not_found.
       schema:
         type: string
         maxLength: 64
@@ -4051,3 +4278,178 @@ components:
           $ref: '#/components/schemas/AiSearchedScope'
         coverage:
           $ref: '#/components/schemas/AiSearchCoverage'
+    ReminderKind:
+      type: string
+      description: snooze (virtual `snoozed_until` on a message or thread) or followup (awaiting a reply to a message).
+      enum:
+        - snooze
+        - followup
+    ReminderState:
+      type: string
+      description: >-
+        pending until `due_at`; due once it passed (a snoozed item is back in the views); done (a follow-up whose
+        reply arrived); cancelled (by the caller).
+      enum:
+        - pending
+        - due
+        - done
+        - cancelled
+    FollowupReply:
+      type: string
+      description: >-
+        replied: a later message names the followed one in In-Reply-To/References and is not in Sent; uncertain: only
+        the thread holds a later message (possibly a subject-fallback match); none: no reply seen.
+      enum:
+        - none
+        - replied
+        - uncertain
+    Reminder:
+      type: object
+      description: One snooze or follow-up of the caller (view state; never a provider change, I-07).
+      required: [reminder_id, kind, account_id, due_at, state, notified, revision]
+      properties:
+        reminder_id:
+          type: string
+          format: uuid
+        kind:
+          $ref: '#/components/schemas/ReminderKind'
+        account_id:
+          type: string
+          format: uuid
+        message_id:
+          type: string
+          format: uuid
+          description: The message (exactly one of message_id and thread_id).
+        thread_id:
+          type: string
+          format: uuid
+          description: The thread (snooze only).
+        due_at:
+          type: string
+          format: date-time
+        state:
+          $ref: '#/components/schemas/ReminderState'
+        reply:
+          $ref: '#/components/schemas/FollowupReply'
+        notified:
+          type: boolean
+          description: A push wake-up was attempted for it (inside the caller's working hours).
+        revision:
+          type: integer
+          format: int64
+          minimum: 1
+    ReminderList:
+      type: object
+      required: [reminders]
+      properties:
+        reminders:
+          type: array
+          items:
+            $ref: '#/components/schemas/Reminder'
+    ReminderCreate:
+      type: object
+      required: [kind, account_id, due_at]
+      properties:
+        kind:
+          $ref: '#/components/schemas/ReminderKind'
+        account_id:
+          type: string
+          format: uuid
+        message_id:
+          type: string
+          format: uuid
+        thread_id:
+          type: string
+          format: uuid
+        due_at:
+          type: string
+          format: date-time
+          description: When it falls due (RFC 3339, in the future, at most 5 years ahead).
+    WorkingHours:
+      type: object
+      required: [enabled, days, inside_now, revision]
+      properties:
+        enabled:
+          type: boolean
+        time_zone:
+          type: string
+          description: IANA time zone (present while enabled).
+        days:
+          type: array
+          description: ISO weekdays inside working hours (1 = Monday … 7 = Sunday); empty while off.
+          items:
+            type: integer
+            minimum: 1
+            maximum: 7
+        start_minute:
+          type: integer
+          minimum: 0
+          maximum: 1439
+        end_minute:
+          type: integer
+          minimum: 1
+          maximum: 1440
+        inside_now:
+          type: boolean
+          description: Whether this moment is inside the working hours (true while they are off).
+        revision:
+          type: integer
+          format: int64
+          minimum: 0
+          description: 0 while never set.
+    WorkingHoursChange:
+      type: object
+      required: [enabled]
+      properties:
+        enabled:
+          type: boolean
+        time_zone:
+          type: string
+          maxLength: 64
+        days:
+          type: array
+          items:
+            type: integer
+            minimum: 1
+            maximum: 7
+        start_minute:
+          type: integer
+          minimum: 0
+          maximum: 1439
+        end_minute:
+          type: integer
+          minimum: 1
+          maximum: 1440
+    ScheduledSend:
+      type: object
+      description: A send with a chosen time that has not started submitting (or was cancelled recently).
+      required: [operation_id, account_id, draft_id, send_at, send_state, can_cancel]
+      properties:
+        operation_id:
+          type: string
+          format: uuid
+        account_id:
+          type: string
+          format: uuid
+        draft_id:
+          type: string
+          format: uuid
+        send_at:
+          type: string
+          format: date-time
+        send_state:
+          $ref: '#/components/schemas/SendState'
+        result_code:
+          type: string
+          description: Why it is paused, retrying or cancelled (draft_changed, plan_downgraded, a provider error kind…).
+        can_cancel:
+          type: boolean
+          description: The caller holds a send grant and the send has not started submitting.
+    ScheduledSendList:
+      type: object
+      required: [sends]
+      properties:
+        sends:
+          type: array
+          items:
+            $ref: '#/components/schemas/ScheduledSend'
