@@ -561,7 +561,7 @@ P12 completes compose and settings.
 - **Blueprint:** P4 Product UX · docs: [ux](docs/product/ux.md), [ADR-0004](docs/adr/0004-composer-library.md)
 
 ### Alt işler
-- [ ] **P12.01 — Composer (UX-04).** ADR-0004 editor: To/CC/BCC, reply/all/forward, rich + plain, signature + alias, attachments, provider draft autosave, offline pending send.
+- [ ] **P12.01 — Composer (UX-04).** Partial. Full text, remainder, KR39: [docs/todo/open-detail.md](docs/todo/open-detail.md#p1201).
 - [x] **P12.02 — Compose safety and Undo Send.**
 - [x] **P12.03 — Palette, shortcuts, gestures (UX-06).**
 - [x] **P12.04 — Snooze, scheduled, follow-up (UX-09).**
@@ -649,7 +649,7 @@ P14 reuses the context builder.
 - **Blueprint:** P5 AI + agents · docs: [REST](docs/api/rest.md), [MCP](docs/api/mcp.md)
 
 ### Alt işler
-- [ ] **P14.01 — REST surface.** Remaining §13.2 groups (tenancy, grants, policies, mail, events, audit) in OpenAPI + clients; contract tests. Kritik yol.
+- [ ] **P14.01 — REST surface.** Full text, KR40: [docs/todo/open-detail.md](docs/todo/open-detail.md#p1401). Kritik yol.
 - [x] **P14.02 — Scopes, grants, limits.**
 - [x] **P14.03 — Approval queue (UX-16).**
 - [x] **P14.04 — MCP server and tools.** HTTP transport, per-call authz, read-only profile, 11 tools; rest split to P14.12. Kritik yol.

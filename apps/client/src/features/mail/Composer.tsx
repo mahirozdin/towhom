@@ -10,18 +10,29 @@
 // on the device for the user's window (5–30 s, device setting) and Undo takes it back; the hold is stored with the
 // draft, so closing the composer does not lose it. A known message size limit warns near it and blocks over it.
 // Pasted text loses control characters.
+// P12.01 (UX-04, ADR-0004, ADR-0025 slice 1): Reply / Reply all / Forward open with their recipients and subject
+// prefilled (src/composer/reply.ts) and the quoted history shown read-only outside the editable text; the mailbox's
+// signature (a sealed device setting, editable here) follows the "-- " separator; both are appended to the plain-text
+// body only when the draft is saved. After the user stops typing the composer saves the local draft and, with the
+// backend's draft endpoints and a connection, the provider draft (src/composer/autosave.ts); offline the local draft
+// and the pending send cover it. Bcc, threading headers, rich text, attachments and From aliases (owner decision
+// KR39) are the open remainder of P12.01 (docs/todo/open-detail.md#p1201).
 import { type ClipboardEvent, type FormEvent, useEffect, useRef, useState } from 'react';
 import { AiPanel } from '../ai/AiPanel';
 import type { AiApply, AiSource } from '../ai/aiPanel';
 import { type OriginalAddresses, type SendReview, replyAllRecipients, sendReview } from '../../composer/guards';
 import { sanitizePlainPaste } from '../../composer/paste';
+import { AUTOSAVE_DELAY_MS, type AutosaveApi, type AutosaveOutcome, autosaveProviderDraft } from '../../composer/autosave';
+import {
+  type ReplyContext, composeBody, normalizeSignature, quotedHistory, replyFieldsSubject, replyRecipients, signatureSetting,
+} from '../../composer/reply';
 import { estimateMessageBytes, megabytes, sizeState, type SizeState } from '../../composer/size';
 import {
   UNDO_SEND_CHOICES, UNDO_SEND_DEFAULT_S, UNDO_SEND_SETTING, secondsLeft, undoSendSeconds,
 } from '../../composer/undoSend';
-import { useT } from '../../i18n/I18nProvider';
+import { useLocale, useT } from '../../i18n/I18nProvider';
 import type { MessageKey } from '../../i18n';
-import { type DraftProblem, type LocalDraft, holdRunning, parseRecipients } from '../../store/drafts';
+import { type DraftProblem, type LocalDraft, checkDraft, holdRunning, parseRecipients } from '../../store/drafts';
 import { type MailStoreCaller, cancelSend, draftProblem, queueSend, saveDraft } from '../../store/mailbox';
 
 export interface ComposerFields {
@@ -70,7 +81,22 @@ export interface ComposerViewProps {
   /** Undo Send window (s) and its change. */
   undoSeconds?: number;
   onUndoSecondsChange?(seconds: number): void;
+  /** P12.01: what the composer answers (title). */
+  mode?: ReplyContext['mode'] | 'new';
+  /** P12.01: quoted history, read-only and outside the editable text. */
+  quote?: string;
+  /** P12.01: the mailbox signature and its change; omitted = no signature part. */
+  signature?: { value: string; onChange(value: string): void; onCommit?(): void };
+  /** P12.01: last autosave result. */
+  autosave?: AutosaveNote | null;
 }
+
+/** What the last autosave did: the local draft only, or the provider draft too, or why not. */
+export type AutosaveNote = 'local' | AutosaveOutcome;
+
+const TITLE: Record<NonNullable<ComposerViewProps['mode']>, MessageKey> = {
+  new: 'mail.compose.title', reply: 'mail.compose.title.reply', replyAll: 'mail.compose.title.replyAll', forward: 'mail.compose.title.forward',
+};
 
 function ReviewList({ label, items }: { label: string; items: readonly string[] }) {
   if (!items.length) return null;
@@ -114,7 +140,7 @@ function Review({ review, onConfirm, onBack }: { review: SendReview; onConfirm: 
 
 export function ComposerView({
   fields, status, onChange, onSave, onSend, onCancelSend, onConfirmSend, onBackToEdit, onUndoSend, now, size = null,
-  undoSeconds, onUndoSecondsChange,
+  undoSeconds, onUndoSecondsChange, mode = 'new', quote, signature, autosave = null,
 }: ComposerViewProps) {
   const t = useT();
   const queued = status.step === 'queued';
@@ -146,7 +172,7 @@ export function ComposerView({
   const sizeParams = size ? { size: megabytes(size.bytes), limit: megabytes(size.limit) } : null;
   return (
     <form className="composer" aria-labelledby="composer-title" data-composer={status.step} onSubmit={submit} noValidate>
-      <h2 id="composer-title">{t('mail.compose.title')}</h2>
+      <h2 id="composer-title">{t(TITLE[mode])}</h2>
       <label htmlFor="composer-to">{t('mail.compose.to')}</label>
       <input id="composer-to" type="email" multiple autoComplete="email" {...field('to')} />
       <label htmlFor="composer-cc">{t('mail.compose.cc')}</label>
@@ -155,6 +181,21 @@ export function ComposerView({
       <input id="composer-subject" type="text" {...field('subject')} />
       <label htmlFor="composer-body">{t('mail.compose.body')}</label>
       <textarea id="composer-body" rows={12} {...field('body')} onPaste={pasteBody} />
+      {signature ? (
+        <details className="composer-signature" data-part="signature">
+          <summary>{t('mail.compose.signature')}</summary>
+          <label htmlFor="composer-signature">{t('mail.compose.signature.label')}</label>
+          <textarea id="composer-signature" rows={3} value={signature.value} readOnly={locked} dir="auto"
+            onChange={(e) => signature.onChange(e.currentTarget.value)} onBlur={() => signature.onCommit?.()} />
+          <p className="composer-hint">{t('mail.compose.signature.hint')}</p>
+        </details>
+      ) : null}
+      {quote ? (
+        <details className="composer-quote" data-part="quote">
+          <summary>{t(mode === 'forward' ? 'mail.compose.quote.forwarded' : 'mail.compose.quote.history')}</summary>
+          <pre dir="auto" aria-label={t('mail.compose.quote.history')}>{quote}</pre>
+        </details>
+      ) : null}
       {status.step === 'review' ? <Review review={status.review} onConfirm={onConfirmSend} onBack={onBackToEdit} /> : null}
       <div className="composer-actions">
         {queued ? (
@@ -183,6 +224,7 @@ export function ComposerView({
       </div>
       <div aria-live="polite">
         {status.step === 'saved' && <p role="status">{t('mail.compose.saved')}</p>}
+        {status.step === 'editing' && autosave ? <p role="status" data-autosave={autosave}>{t(`mail.compose.autosave.${autosave}`)}</p> : null}
         {holding && <p role="status">{t('mail.compose.holdingNote')}</p>}
         {status.step === 'undone' && <p role="status">{t('mail.compose.undone')}</p>}
         {queued && <p role="status">{t('mail.compose.queued')}</p>}
@@ -214,6 +256,17 @@ export interface ComposerProps {
   messageLimitBytes?: number;
   /** P12.02: Undo Send window in seconds; omitted = the device setting (default 10 s). */
   undoSendSeconds?: number;
+  /** P12.01: Reply / Reply all / Forward of an original (recipients, subject and quoted history from it). */
+  reply?: ReplyContext;
+  /** P12.01: the mailbox signature; omitted = the device setting for this mailbox. */
+  signature?: string;
+  /**
+   * P12.01: autosave after the user stops typing: the local draft, and with `api` (the backend's draft endpoints)
+   * the provider draft too. Omitted = no autosave (Save draft only).
+   */
+  autosave?: { api?: AutosaveApi; organizationId?: string; online?: () => boolean };
+  /** P12.01: idle time before autosave (default 2 s). */
+  autosaveDelayMs?: number;
 }
 
 const fieldsOf = (d?: LocalDraft): ComposerFields =>
@@ -224,6 +277,14 @@ function replyFields(original: OriginalAddresses, own: readonly string[]): Pick<
   return { to: r.to.join(', '), cc: r.cc.join(', ') };
 }
 
+function prefillFields(reply: ReplyContext | undefined, replyAllOf: OriginalAddresses | undefined, own: readonly string[]) {
+  if (reply) {
+    const r = replyRecipients(reply, own);
+    return { to: r.to.join(', '), cc: r.cc.join(', ') };
+  }
+  return replyAllOf ? replyFields(replyAllOf, own) : null;
+}
+
 function startStatus(draft?: LocalDraft): ComposerStatus {
   if (draft?.status !== 'pending_send') return { step: 'editing' };
   if (draft.sendAfter && holdRunning(draft, new Date().toISOString())) return { step: 'holding', until: Date.parse(draft.sendAfter) };
@@ -232,17 +293,44 @@ function startStatus(draft?: LocalDraft): ComposerStatus {
 
 export function Composer({
   store, accountId, draft, initial, ai, newId = () => crypto.randomUUID(), onQueued, own: ownProp, replyAllOf, messageLimitBytes,
-  undoSendSeconds: undoProp,
+  undoSendSeconds: undoProp, reply, signature: signatureProp, autosave, autosaveDelayMs = AUTOSAVE_DELAY_MS,
 }: ComposerProps) {
   const t = useT();
+  const locale = useLocale();
+  // A Reply all through `reply` is previewed like one through `replyAllOf` (P12.02 guards).
+  const replyAllBase = replyAllOf ?? (reply?.mode === 'replyAll' ? reply.original : undefined);
   const [draftId] = useState(() => draft?.draftId ?? newId());
   const [own, setOwn] = useState<readonly string[]>(() => ownProp ?? []);
   const [fields, setFields] = useState<ComposerFields>(() => {
     if (draft) return fieldsOf(draft);
-    const base = { ...fieldsOf(), ...initial };
-    return replyAllOf ? { ...base, ...replyFields(replyAllOf, ownProp ?? []) } : base;
+    const base = { ...fieldsOf(), ...(reply ? { subject: replyFieldsSubject(reply) } : {}), ...initial };
+    const pre = prefillFields(reply, replyAllOf, ownProp ?? []);
+    return pre ? { ...base, ...pre } : base;
   });
-  const prefill = useRef<Pick<ComposerFields, 'to' | 'cc'> | null>(replyAllOf && !draft ? { to: fields.to, cc: fields.cc } : null);
+  const prefill = useRef<Pick<ComposerFields, 'to' | 'cc'> | null>(
+    (replyAllOf || (reply && reply.mode !== 'forward')) && !draft ? { to: fields.to, cc: fields.cc } : null);
+  // The quoted history of a new reply or forward (a reopened draft already holds it in its text).
+  const [quote] = useState<string>(() => {
+    if (!reply || draft) return '';
+    const o = reply.original;
+    const at = Date.parse(o.receivedAt);
+    const date = Number.isFinite(at)
+      ? new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }).format(at) : o.receivedAt;
+    return quotedHistory(reply, {
+      attribution: t('mail.compose.quote.attribution', { date, sender: o.sender }),
+      forwarded: t('mail.compose.quote.forwardedHeader'),
+      from: t('mail.compose.quote.from'), date: t('mail.compose.quote.date'), subject: t('mail.compose.subject'),
+      to: t('mail.compose.to'), cc: t('mail.compose.cc'),
+    });
+  });
+  // The signature part: a new message carries the mailbox signature; a reopened draft already holds its own.
+  const [signature, setSignature] = useState(() => normalizeSignature(signatureProp ?? ''));
+  const signatureOn = !draft;
+  const [autosaveNote, setAutosaveNote] = useState<AutosaveNote | null>(null);
+  const providerRevision = useRef<number | null>(null);
+  const providerStopped = useRef(false);
+  const dirty = useRef(false);
+  const savedSignature = useRef<string | null>(signatureProp === undefined ? null : normalizeSignature(signatureProp));
   const [aiOpen, setAiOpen] = useState(false);
   const [undoBody, setUndoBody] = useState<string | null>(null);
   const [undoS, setUndoS] = useState(() => (undoProp === undefined ? UNDO_SEND_DEFAULT_S : undoSendSeconds(undoProp)));
@@ -256,10 +344,10 @@ export function Composer({
     store.call('ownAddresses', accountId).then((a) => {
       if (!live || !a.length) return;
       setOwn(a);
-      // A Reply all prefilled before the own addresses were known drops them, unless the user already edited it.
-      if (replyAllOf && prefill.current) {
+      // A reply prefilled before the own addresses were known drops them, unless the user already edited it.
+      const next = prefill.current ? prefillFields(reply, replyAllOf, a) : null;
+      if (next && prefill.current) {
         const before = prefill.current;
-        const next = replyFields(replyAllOf, a);
         prefill.current = next;
         setFields((f) => (f.to === before.to && f.cc === before.cc ? { ...f, ...next } : f));
       }
@@ -267,7 +355,22 @@ export function Composer({
     return () => {
       live = false;
     };
-  }, [store, accountId, ownProp, replyAllOf]);
+  }, [store, accountId, ownProp, replyAllOf, reply]);
+
+  useEffect(() => {
+    if (signatureProp !== undefined || !signatureOn) return;
+    let live = true;
+    store.call('getSetting', signatureSetting(accountId))
+      .then((v) => {
+        if (!live) return;
+        const n = normalizeSignature(v);
+        savedSignature.current = n;
+        setSignature((s) => s || n);
+      }, () => undefined);
+    return () => {
+      live = false;
+    };
+  }, [store, accountId, signatureProp, signatureOn]);
 
   useEffect(() => {
     if (undoProp !== undefined) return;
@@ -307,12 +410,31 @@ export function Composer({
     setStatus({ step: 'editing' });
   };
   const fail = (e: unknown) => setStatus({ step: 'error', problem: draftProblem(e) ?? 'failed' });
-  const save = () => saveDraft(store, {
-    draftId, accountId, to: parseRecipients(fields.to), cc: parseRecipients(fields.cc), subject: fields.subject, body: fields.body,
+  const editing = status.step === 'editing';
+  const latest = useRef({ fields, signature, editing });
+  useEffect(() => {
+    latest.current = { fields, signature, editing };
   });
+  // The saved body: the user's text, then (new messages) the signature, then the quoted history.
+  const bodyOf = (f: ComposerFields) => (signatureOn || quote
+    ? composeBody({ text: f.body, ...(signatureOn ? { signature } : {}), quote }) : f.body);
+  const inputOf = (f: ComposerFields) => ({
+    draftId, accountId, to: parseRecipients(f.to), cc: parseRecipients(f.cc), subject: f.subject, body: bodyOf(f),
+  });
+  // The signature setting is written on leaving its field, on save and with the autosave, never per keystroke.
+  const persistSignature = () => {
+    const clean = normalizeSignature(latest.current.signature);
+    if (!signatureOn || clean === savedSignature.current) return;
+    savedSignature.current = clean;
+    void store.call('setSetting', signatureSetting(accountId), clean).catch(() => undefined);
+  };
+  const save = () => {
+    persistSignature();
+    return saveDraft(store, inputOf(fields));
+  };
   const size: ComposerSize | null = messageLimitBytes
     ? (() => {
-      const bytes = estimateMessageBytes({ subject: fields.subject, text: fields.body });
+      const bytes = estimateMessageBytes({ subject: fields.subject, text: bodyOf(fields) });
       return { state: sizeState(bytes, messageLimitBytes), bytes, limit: messageLimitBytes };
     })()
     : null;
@@ -329,12 +451,65 @@ export function Composer({
       }
     }, fail);
   };
+  // Autosave: once the user has stopped typing for the delay, the local draft and (when possible) the provider draft.
+  const autosaveOn = autosave !== undefined;
+  const autosaveRef = useRef(autosave);
+  useEffect(() => {
+    autosaveRef.current = autosave;
+  });
+  useEffect(() => {
+    if (!autosaveOn || !dirty.current || !editing) return;
+    const h = setTimeout(() => {
+      const { fields: f, editing: still } = latest.current;
+      if (!still) return;
+      persistSignature();
+      let input;
+      try {
+        input = checkDraft(inputOf(f));
+      } catch {
+        return; // an address still being typed: nothing to save yet
+      }
+      dirty.current = false;
+      saveDraft(store, input).then(async () => {
+        const src = autosaveRef.current;
+        if (!src?.api || providerStopped.current || !latest.current.editing) {
+          setAutosaveNote('local');
+          return;
+        }
+        const r = await autosaveProviderDraft(src.api, input, providerRevision.current, {
+          ...(src.organizationId === undefined ? {} : { organizationId: src.organizationId }),
+          ...(src.online ? { online: src.online() } : {}),
+        });
+        providerRevision.current = r.revision;
+        if (r.outcome === 'conflict' || r.outcome === 'held') providerStopped.current = true;
+        setAutosaveNote(r.outcome);
+      }, () => {
+        dirty.current = true;
+      });
+    }, autosaveDelayMs);
+    return () => clearTimeout(h);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fields, signature, editing, autosaveOn, autosaveDelayMs, store]);
+
   const queued = status.step === 'queued' || status.step === 'holding';
   return (
     <>
     <ComposerView
       fields={fields}
       status={status}
+      mode={reply?.mode ?? 'new'}
+      quote={quote}
+      autosave={autosaveNote}
+      {...(signatureOn ? {
+        signature: {
+          value: signature,
+          onChange: (v: string) => {
+            setSignature(v);
+            dirty.current = true;
+          },
+          onCommit: persistSignature,
+        },
+      } : {})}
       now={now}
       size={size}
       undoSeconds={undoS}
@@ -345,6 +520,7 @@ export function Composer({
       }}
       onChange={(f) => {
         if (f.body !== fields.body) setUndoBody(null);
+        dirty.current = true;
         setFields(f);
         setStatus({ step: 'editing' });
       }}
@@ -357,7 +533,7 @@ export function Composer({
         setStatus({ step: 'saving' });
         save().then(() => {
           const review = sendReview({ to: parseRecipients(fields.to), cc: parseRecipients(fields.cc) }, {
-            own, ...(replyAllOf ? { replyAllOf } : {}),
+            own, ...(replyAllBase ? { replyAllOf: replyAllBase } : {}),
           });
           if (review) setStatus({ step: 'review', review });
           else hold();

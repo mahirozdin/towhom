@@ -268,7 +268,8 @@ describe('size limit, paste and typing', () => {
   it('pasted text loses control characters at the caret; typing makes no store calls', async () => {
     const store = await openStore();
     const calls: string[] = [];
-    const ui = await render({ store: caller(store, calls), accountId: 'acc-1', own: [ME], undoSendSeconds: 10 });
+    // P12.01: the signature is given too (else the composer reads the mailbox signature setting when it opens).
+    const ui = await render({ store: caller(store, calls), accountId: 'acc-1', own: [ME], undoSendSeconds: 10, signature: '' });
     expect(calls).toEqual([]);
     await ui.type('#composer-body', 'Merhaba  dünya');
     const ta = ui.el.querySelector<HTMLTextAreaElement>('#composer-body') as HTMLTextAreaElement;

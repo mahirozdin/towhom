@@ -25,3 +25,15 @@
 ## P16.13
 
 - [ ] ⛓P12.11 **P16.13 — In-app account deletion in the store builds.** P16.09 remainder (store checklist S-04, [mobile store builds](../self-hosting/distribution.md#mobile-store-builds)): the Settings deletion entry over the P12.11 endpoint reachable on iOS/Android, a public web deletion link for the Play listing, the data safety deletion answer in `apps/shell-capacitor/src/privacy.cjs` set to yes; tests. Kritik yol. Kaynak: P16.09. Bağımlılık: P12.11.
+
+## P12.01
+
+- [ ] **P12.01 — Composer (UX-04).** ADR-0004 editor: To/CC/BCC, reply/all/forward, rich + plain, signature + alias, attachments, provider draft autosave, offline pending send.
+- Done (chain towhom-202612112319, stopped by the owner 2026-12-14): reply / reply-all / forward context (`src/features/mail/replyContext.ts`, `src/composer/reply.ts`), provider draft autosave (`src/composer/autosave.ts`), UX-04 composer wiring in `MailWorkspace`; tests `composer-reply`, `composer-autosave`, `composer-ux04`, `composer-safety`.
+- Open: Bcc, threading headers, rich text (ADR-0004 editor), attachments, From aliases.
+- From aliases, owner decision KR39 (2026-12-13): JMAP identities (`Identity/get`) offered automatically, plus user-declared aliases for IMAP/SMTP accounts; each alias is verified once (test submission / provider acceptance) before it can be used. Needs an ADR (alias store, verification flow) + OpenAPI + Settings (P12.05) entry.
+
+## P14.01
+
+- [ ] **P14.01 — REST surface.** Remaining §13.2 groups (tenancy, grants, policies, mail, events, audit) in OpenAPI + clients; contract tests. Kritik yol.
+- Membership adding, owner decision KR40 (2026-12-13): invite by product user ID (the person copies it from `GET /v1/me`); the membership starts `invited`, the invitee accepts with `POST /v1/memberships/{id}/accept`; admins change role or remove; every step audited. Needs an ADR + OpenAPI + tenancy migration.

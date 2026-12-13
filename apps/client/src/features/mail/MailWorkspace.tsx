@@ -45,7 +45,9 @@ import { type BodySource, type MailStoreCaller, MessagePager, type PagerState } 
 import { AiSearch } from '../ai/AiSearch';
 import { MessageAi } from '../ai/MessageAi';
 import type { AiSource } from '../ai/aiPanel';
-import { Composer, type ComposerFields } from './Composer';
+import { Composer, type ComposerFields, type ComposerProps } from './Composer';
+import type { ReplyContext, ReplyMode } from '../../composer/reply';
+import { loadReplyContext } from './replyContext';
 import { ActionBar, type ActionNotice, ActionNoticeBar, MarkReadSetting } from './MailActions';
 import {
   type ActionRequest, DEFAULT_MARK_READ, MARK_READ_SETTING, type MarkReadPreference, leavesList, markReadDelay,
@@ -95,6 +97,8 @@ export interface MailWorkspaceProps {
   reminders?: WorkspaceReminders;
   /** P10.07: Action Required / Awaiting Reply / Possibly missed with the one-action correction; omitted = no such views. */
   actionViews?: WorkspaceActionViews;
+  /** P12.01: provider draft autosave for the composer (the backend's draft endpoints); omitted = local drafts only. */
+  drafts?: ComposerProps['autosave'];
 }
 
 export interface WorkspaceActionViews {
@@ -165,7 +169,7 @@ function useWidth(fixed: number | undefined): number {
   return fixed ?? width;
 }
 
-export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width: fixedWidth, actions, search, attachmentFiles, health, screener, ai, commands, reminders, actionViews }: MailWorkspaceProps) {
+export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width: fixedWidth, actions, search, attachmentFiles, health, screener, ai, commands, reminders, actionViews, drafts }: MailWorkspaceProps) {
   const t = useT();
   const layout = paneLayout(useWidth(fixedWidth));
   const [selection, setSelection] = useState<MailboxSelection>(IMPORTANT);
@@ -176,7 +180,14 @@ export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width:
   const [open, setOpen] = useState<StoredMessage | null>(null);
   const [why, setWhy] = useState<StoredMessage | null>(null);
   const [composing, setComposing] = useState(false);
-  const [compose, setCompose] = useState<{ key: number; accountId?: string; initial?: Partial<ComposerFields> }>({ key: 0 });
+  const [compose, setCompose] = useState<{ key: number; accountId?: string; initial?: Partial<ComposerFields>; reply?: ReplyContext }>({ key: 0 });
+  // P12.01: Reply / Reply all / Forward of the open message.
+  const answer = (message: StoredMessage, mode: ReplyMode) => {
+    void loadReplyContext(store, bodySource, message, mode).then((reply) => {
+      setCompose((c) => ({ key: c.key + 1, accountId: message.accountId, reply }));
+      setComposing(true);
+    });
+  };
   const [stage, setStage] = useState<PaneStage>('list');
   const [collapsed, setCollapsed] = useState(false);
   const [drawer, setDrawer] = useState(false);
@@ -668,11 +679,17 @@ export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width:
           ) : null}
           {composing && (compose.accountId ?? sendFrom) ? (
             <Composer key={compose.key} store={store} accountId={compose.accountId ?? sendFrom ?? ''} {...(compose.initial ? { initial: compose.initial } : {})}
+              {...(compose.reply ? { reply: compose.reply } : {})} {...(drafts ? { autosave: drafts } : {})}
               {...(ai ? { ai } : {})} onQueued={() => actions?.onQueued?.()} />
           ) : open ? (
             <>
               {actions ? <ActionBar targets={[open]} folders={folders} onAction={(r) => act(r, [open])} /> : null}
               {rem.buttons(open)}
+              <div className="reply-actions" role="group" aria-label={t('mail.compose.reply')}>
+                <button type="button" data-action="reply" onClick={() => answer(open, 'reply')}>{t('mail.compose.reply')}</button>
+                <button type="button" data-action="reply-all" onClick={() => answer(open, 'replyAll')}>{t('mail.compose.replyAll')}</button>
+                <button type="button" data-action="forward" onClick={() => answer(open, 'forward')}>{t('mail.compose.forward')}</button>
+              </div>
               <Reader key={open.messageId} message={open} store={store} bodySource={bodySource}
                 {...(attachmentFiles ? { attachmentFiles } : {})} {...(archive && !actions ? { onArchive: archive } : {})} />
               {ai ? (

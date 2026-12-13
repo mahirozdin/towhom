@@ -1,0 +1,103 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// P12.01 acceptance: provider draft autosave (UX-04 "drafts auto-saved to the provider where possible", ADR-0006,
+// .claude/rules/sync-send.md "never silently overwrite a draft body"). Expected behaviour:
+//   * online, the first save creates the provider draft under the local draft ID, later saves update it from the
+//     revision last seen; offline nothing is requested;
+//   * a reopened draft the backend already holds continues from the backend's revision;
+//   * a stale update (changed on another device) stops with `conflict` and is never retried over the other copy;
+//     a draft held by a send reports `held`; a network failure keeps the revision for the next try;
+//   * nothing is ever sent (no sendDraft).
+import { describe, expect, it } from 'vitest';
+import { autosaveProviderDraft, type AutosaveApi } from '../src/composer/autosave';
+import { ApiError } from '../src/generated/api';
+import type { DraftInput } from '../src/store/drafts';
+
+const D1 = '00000000-0000-4000-8000-0000000000d1';
+const draft = (body = 'Merhaba'): DraftInput => ({ draftId: D1, accountId: 'acc-1', to: ['can@acme.com.tr'], cc: [], subject: 'Teklif', body });
+
+function conflictError() {
+  return new ApiError({ status: 409, code: 'conflict', message: 'conflict', retryable: false } as never);
+}
+
+function fakeApi(opts: { existing?: { revision: number; held: boolean }; updateConflict?: boolean; fail?: boolean } = {}) {
+  const calls: { op: string; arg: Record<string, unknown> }[] = [];
+  let revision = opts.existing?.revision ?? 0;
+  const api: AutosaveApi & { sendDraft?: never } = {
+    createDraft: async (arg) => {
+      calls.push({ op: 'create', arg: arg as never });
+      if (opts.fail) throw new TypeError('network');
+      if (opts.existing) throw conflictError();
+      revision = 1;
+      return { draft_id: D1, account_id: 'acc-1', revision, held: false };
+    },
+    getDraft: async (arg) => {
+      calls.push({ op: 'get', arg: arg as never });
+      return { draft_id: D1, account_id: 'acc-1', revision, held: opts.existing?.held ?? false };
+    },
+    updateDraft: async (arg) => {
+      calls.push({ op: 'update', arg: arg as never });
+      if (opts.fail) throw new TypeError('network');
+      if (opts.updateConflict) {
+        revision += 5;
+        throw conflictError();
+      }
+      revision += 1;
+      return { draft_id: D1, account_id: 'acc-1', revision, held: false };
+    },
+  };
+  return { api, calls };
+}
+
+let n = 0;
+const keys = () => `k${++n}`;
+
+describe('provider draft autosave', () => {
+  it('creates the provider draft once, then updates it from the revision it saw', async () => {
+    const { api, calls } = fakeApi();
+    const first = await autosaveProviderDraft(api, draft('Mer'), null, { online: true, newKey: keys, organizationId: 'org-1' });
+    expect(first).toEqual({ outcome: 'saved', revision: 1 });
+    const second = await autosaveProviderDraft(api, draft('Merhaba'), first.revision, { online: true, newKey: keys });
+    expect(second).toEqual({ outcome: 'saved', revision: 2 });
+    expect(calls.map((c) => c.op)).toEqual(['create', 'update']);
+    expect(calls[0]?.arg).toMatchObject({
+      organizationId: 'org-1',
+      body: { draft_id: D1, account_id: 'acc-1', content: { to: ['can@acme.com.tr'], cc: [], subject: 'Teklif', body_text: 'Mer' } },
+    });
+    expect(calls[1]?.arg).toMatchObject({ draftId: D1, body: { base_revision: 1, content: { body_text: 'Merhaba' } } });
+    // Every request has its own idempotency key, scoped to the draft.
+    const ks = calls.map((c) => c.arg.idempotencyKey);
+    expect(new Set(ks).size).toBe(2);
+    for (const k of ks) expect(String(k).startsWith(`autosave-${D1}-`)).toBe(true);
+  });
+
+  it('offline requests nothing and keeps the revision', async () => {
+    const { api, calls } = fakeApi();
+    expect(await autosaveProviderDraft(api, draft(), 3, { online: false })).toEqual({ outcome: 'offline', revision: 3 });
+    expect(calls).toEqual([]);
+  });
+
+  it('a reopened draft the backend already holds continues from its revision', async () => {
+    const { api, calls } = fakeApi({ existing: { revision: 4, held: false } });
+    expect(await autosaveProviderDraft(api, draft(), null, { online: true, newKey: keys })).toEqual({ outcome: 'saved', revision: 5 });
+    expect(calls.map((c) => c.op)).toEqual(['create', 'get', 'update']);
+    expect(calls[2]?.arg).toMatchObject({ body: { base_revision: 4 } });
+  });
+
+  it('a draft held by a send is not touched', async () => {
+    const { api, calls } = fakeApi({ existing: { revision: 2, held: true } });
+    expect(await autosaveProviderDraft(api, draft(), null, { online: true, newKey: keys })).toEqual({ outcome: 'held', revision: 2 });
+    expect(calls.map((c) => c.op)).toEqual(['create', 'get']);
+  });
+
+  it('a stale update stops with conflict and does not overwrite the other copy', async () => {
+    const { api, calls } = fakeApi({ existing: { revision: 1, held: false }, updateConflict: true });
+    expect(await autosaveProviderDraft(api, draft(), 1, { online: true, newKey: keys })).toEqual({ outcome: 'conflict', revision: 1 });
+    expect(calls.map((c) => c.op)).toEqual(['update', 'get']);
+  });
+
+  it('a network failure reports failed and keeps the revision for the next try', async () => {
+    const { api } = fakeApi({ fail: true });
+    expect(await autosaveProviderDraft(api, draft(), null, { online: true, newKey: keys })).toEqual({ outcome: 'failed', revision: null });
+    expect(await autosaveProviderDraft(api, draft(), 2, { online: true, newKey: keys })).toEqual({ outcome: 'failed', revision: 2 });
+  });
+});
