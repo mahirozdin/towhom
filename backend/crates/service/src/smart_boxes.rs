@@ -679,15 +679,16 @@ async fn granted_accounts(
     conn: &mut PgConnection,
     membership: MembershipId,
 ) -> Result<Vec<MailboxAccountId>, ServiceError> {
-    let rows: Vec<String> = sqlx::query_scalar(
+    let rows: Vec<String> = sqlx::query_scalar(concat!(
         "SELECT DISTINCT g.mailbox_account_id::text FROM mailbox_grants g
           WHERE g.revoked_at IS NULL AND (g.expires_at IS NULL OR g.expires_at > now())
             AND ((g.grantee_type = 'member' AND g.grantee_membership_id = $1::uuid)
               OR (g.grantee_type = 'team' AND EXISTS (
                       SELECT 1 FROM team_members tm
-                       WHERE tm.team_id = g.grantee_team_id AND tm.membership_id = $1::uuid)))
-          ORDER BY 1",
-    )
+                       WHERE tm.team_id = g.grantee_team_id AND tm.membership_id = $1::uuid)))",
+        crate::agents::agent_account_filter!(),
+        " ORDER BY 1"
+    ))
     .bind(membership.to_string())
     .fetch_all(&mut *conn)
     .await?;

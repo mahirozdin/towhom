@@ -28,13 +28,15 @@
 //! [`signin`] (product sign-in: authorize, identity-provider callback and token endpoint over `auth`, P6.11), [`push`]
 //! (push subscriptions, preview consent and opaque wake-up delivery, P10.08), [`models`] (the AI gateway's model
 //! registry, P13.02), [`entitlements`] (the organization's plan from the config-driven matrix, P15.01), [`sessions`]
-//! (the caller's own sessions listed and revoked over `auth::session`, P12.07).
+//! (the caller's own sessions listed and revoked over `auth::session`, P12.07), [`agents`] (agent grants, audience-bound
+//! agent tokens, scopes and per-agent limits applied to every call an agent makes, P14.02).
 //! Responses carry IDs, codes, flags, times and counts — never a body, subject or address (I-06, I-15) — except the
 //! transient content a granted reader asks for (stream bodies, search hits' sender and subject). Errors are
 //! [`ServiceError`]: codes of the contract's `ErrorCode`, never an internal message.
 
 pub mod accounts;
 pub mod actions;
+pub mod agents;
 pub mod ai_requests;
 pub mod ai_search;
 pub mod backfill;
@@ -374,7 +376,24 @@ impl Service {
         permission: Permission,
     ) -> Result<Authorized, ServiceError> {
         let organization = self.organization(caller).await?;
-        Ok(tenancy::authz::authorize(&self.pool, organization, caller.user, permission).await?)
+        let agent = agents::current_agent();
+        if let Some(a) = &agent
+            && (a.organization != organization || a.user != caller.user)
+        {
+            return Err(ServiceError::NotFound);
+        }
+        let mut auth =
+            tenancy::authz::authorize(&self.pool, organization, caller.user, permission).await?;
+        if let Some(a) = agent {
+            // P14.02: every grant lookup in this transaction sees only the agent grant's accounts.
+            let ids: Vec<String> = a.accounts.iter().map(ToString::to_string).collect();
+            sqlx::query("SELECT set_config($1, $2, true)")
+                .bind(agents::AGENT_ACCOUNTS_SETTING)
+                .bind(format!("agent:{}", ids.join(",")))
+                .execute(&mut *auth.tx)
+                .await?;
+        }
+        Ok(auth)
     }
 
     /// Step 4, after the authorization (and the account grant, when there is one): counts the request against the
@@ -389,6 +408,13 @@ impl Service {
             Subject::User(auth.context.user),
         ];
         subjects.extend(account.map(Subject::Mailbox));
+        if let Some(a) = agents::current_agent() {
+            // P14.02: an account the agent grant does not list is invisible, like a foreign one.
+            if account.is_some_and(|acc| !a.accounts.contains(&acc)) {
+                return Err(ServiceError::NotFound);
+            }
+            subjects.push(Subject::Agent(a.grant));
+        }
         self.quota
             .check(&subjects, now_ms() as u64)
             .map_err(|e| ServiceError::RateLimited {
@@ -483,7 +509,7 @@ pub(crate) async fn has_grant(
     scopes: &[&str],
 ) -> Result<bool, ServiceError> {
     let scopes: Vec<String> = scopes.iter().map(|s| (*s).to_owned()).collect();
-    Ok(sqlx::query_scalar(
+    Ok(sqlx::query_scalar(concat!(
         "SELECT EXISTS (
              SELECT 1 FROM mailbox_grants g
               WHERE g.mailbox_account_id = $1::uuid AND g.revoked_at IS NULL
@@ -492,8 +518,10 @@ pub(crate) async fn has_grant(
                 AND ((g.grantee_type = 'member' AND g.grantee_membership_id = $2::uuid)
                   OR (g.grantee_type = 'team' AND EXISTS (
                           SELECT 1 FROM team_members tm
-                           WHERE tm.team_id = g.grantee_team_id AND tm.membership_id = $2::uuid))))",
-    )
+                           WHERE tm.team_id = g.grantee_team_id AND tm.membership_id = $2::uuid)))",
+        agents::agent_account_filter!(),
+        ")"
+    ))
     .bind(account.to_string())
     .bind(membership.to_string())
     .bind(scopes)

@@ -411,6 +411,46 @@ export interface SessionRevoked {
   current: boolean;
 }
 
+/** The one surface an agent token is valid on (P14.02). */
+export type AgentAudience = 'rest' | 'mcp';
+
+/** An agent grant to issue (P14.02). */
+export interface AgentGrantCreate {
+  /** The agent's name, shown to the member. */
+  principal_id: string;
+  audience: AgentAudience;
+  /** 1-64 scopes, listed explicitly, each once. Grantable: profile:read, accounts:read, sync:read, mail:metadata, mail:body, mail:raw, mail:attachments, mail:search, mail:context, mail:draft, mail:modify, boxes:read, boxes:write, operation:read, ai:read, ai:invoke, events:read, approvals:read; high-risk (by name only, approval per action): mail:send, mail:delete, mail:attachments:forward, mail:recipients:new, mail:send:bulk. */
+  scopes: string[];
+  /** 1-50 accounts, each once. */
+  account_ids: string[];
+  /** Optional expiry (RFC 3339, in the future). */
+  expires_at?: string;
+}
+
+/** One agent grant as listed to its member; never the token (P14.02). */
+export interface AgentGrant {
+  grant_id: string;
+  principal_id: string;
+  audience: AgentAudience;
+  scopes: string[];
+  account_ids: string[];
+  expires_at?: string;
+  /** When it was revoked; absent while live. */
+  revoked_at?: string;
+  created_at: string;
+  revision: number;
+}
+
+export interface AgentGrantList {
+  grants: AgentGrant[];
+}
+
+export interface AgentGrantIssued {
+  grant: AgentGrant;
+  /** The bearer token (shown once; only its hash is stored). */
+  token: string;
+}
+
 /** §8.5 send state. cancelled is reachable only before submitting; unknown_outcome (the provider may have delivered it) is never resubmitted, and becomes sent_reconciled only if its copy shows up in Sent; provider_draft is a scheduled send paused because its draft changed elsewhere (result_code draft_changed). */
 export type SendState = 'local_draft' | 'provider_draft' | 'scheduled' | 'pending_undo' | 'submitting' | 'accepted' | 'sent_reconciled' | 'retry_wait' | 'permanent' | 'unknown_outcome' | 'cancelled';
 
@@ -1750,6 +1790,44 @@ export interface RevokeSessionOptions {
   signal?: AbortSignal;
 }
 
+/** Options of listAgentGrants. */
+export interface ListAgentGrantsOptions {
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of createAgentGrant. */
+export interface CreateAgentGrantOptions {
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: AgentGrantCreate;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of revokeAgentGrant. */
+export interface RevokeAgentGrantOptions {
+  /** Agent grant ID (UUID) from listAgentGrants. */
+  grantId: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
 /** Options of listModels. */
 export interface ListModelsOptions {
   /** Request correlation ID; the server generates one when absent and echoes it on every response. */
@@ -1983,6 +2061,12 @@ export interface ApiClient {
   listSessions(options?: ListSessionsOptions): Promise<SessionList>;
   /** Revoke one of the caller's sessions (sign a device out). `DELETE /v1/sessions/{session_id}` · scope `profile:write`. */
   revokeSession(options: RevokeSessionOptions): Promise<SessionRevoked>;
+  /** The caller's agent grants. `GET /v1/agent-grants` · scope `grants:manage`. */
+  listAgentGrants(options?: ListAgentGrantsOptions): Promise<AgentGrantList>;
+  /** Issue scoped, audience-bound agent access. `POST /v1/agent-grants` · scope `grants:manage`. */
+  createAgentGrant(options: CreateAgentGrantOptions): Promise<AgentGrantIssued>;
+  /** Revoke one of the caller's agent grants at once. `DELETE /v1/agent-grants/{grant_id}` · scope `grants:manage`. */
+  revokeAgentGrant(options: RevokeAgentGrantOptions): Promise<AgentGrant>;
   /** Models the AI gateway offers. `GET /v1/models` · scope `ai:read`. */
   listModels(options?: ListModelsOptions): Promise<ModelList>;
   /** The organization's managed AI credits. `GET /v1/credits` · scope `ai:read`. */
@@ -2279,6 +2363,29 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
       if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
       return call<SessionRevoked>(options, 'DELETE', `/v1/sessions/${encodeURIComponent(opts.sessionId)}`, headers, true, opts.signal, undefined);
+    },
+    listAgentGrants(opts = {}) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<AgentGrantList>(options, 'GET', `/v1/agent-grants`, headers, true, opts.signal, undefined);
+    },
+    createAgentGrant(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<AgentGrantIssued>(options, 'POST', `/v1/agent-grants`, headers, true, opts.signal, opts.body);
+    },
+    revokeAgentGrant(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<AgentGrant>(options, 'DELETE', `/v1/agent-grants/${encodeURIComponent(opts.grantId)}`, headers, true, opts.signal, undefined);
     },
     listModels(opts = {}) {
       const headers: Record<string, string> = {

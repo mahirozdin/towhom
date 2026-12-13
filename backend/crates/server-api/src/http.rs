@@ -62,7 +62,7 @@ use axum::Json;
 use axum::Router;
 use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
+use axum::extract::{DefaultBodyLimit, MatchedPath, Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -261,6 +261,9 @@ async fn caller(
     let token = token
         .or_else(|| bearer(headers))
         .ok_or(ServiceError::Unauthorized)?;
+    if service::agents::is_agent_token(&token) {
+        return agent_caller(headers, organization);
+    }
     let (user, authenticated_at) = state.service.authenticate_session(&token).await?;
     let organization = organization
         .map(str::to_owned)
@@ -279,6 +282,159 @@ async fn caller(
         organization,
         authenticated_at_s: Some(authenticated_at),
     })
+}
+
+/// P14.02: the caller of an agent request admitted by [`agent_gate`] — the grant's member in the grant's
+/// organization, without a recent authentication (step-up operations refuse). An agent token outside an admitted
+/// request (e.g. the WebSocket live channel) is `401`; naming another organization is `404`.
+fn agent_caller(headers: &HeaderMap, organization: Option<&str>) -> Result<Caller, ServiceError> {
+    let agent = service::agents::current_agent().ok_or(ServiceError::Unauthorized)?;
+    let named = organization.map(str::to_owned).or_else(|| {
+        headers
+            .get(wire::headers::ORGANIZATION_ID)
+            .map(|v| v.to_str().unwrap_or("").to_owned())
+    });
+    if let Some(o) = named
+        && o.parse::<OrganizationId>().ok() != Some(agent.organization)
+    {
+        return Err(ServiceError::NotFound);
+    }
+    Ok(Caller {
+        user: agent.user,
+        organization: Some(agent.organization),
+        authenticated_at_s: None,
+    })
+}
+
+/// P14.02: the agent gate of the REST surface. A request with an agent token is authenticated for the `rest`
+/// audience (`401` otherwise) and its operation's contract scope (`x-scope`) is checked against the grant
+/// (`403 scope_required`), both by the service; the handler then runs as that agent, so the service applies the
+/// grant's accounts and the per-agent quota. A route that is not a contract operation refuses agent tokens.
+async fn agent_gate(State(state): State<AppState>, req: Request, next: Next) -> Response {
+    let Some(token) = bearer(req.headers()).filter(|t| service::agents::is_agent_token(t)) else {
+        return next.run(req).await;
+    };
+    let rid = req
+        .extensions()
+        .get::<RequestId>()
+        .cloned()
+        .unwrap_or_else(|| RequestId(generated_request_id()));
+    let method = req.method().as_str().to_owned();
+    let operation = req.extensions().get::<MatchedPath>().and_then(|p| {
+        wire::OPERATIONS
+            .iter()
+            .find(|o| o.path == p.as_str() && o.method == method)
+    });
+    let admitted = async {
+        let operation = operation.ok_or(ServiceError::Unauthorized)?;
+        let principal = state
+            .service
+            .authenticate_agent(&token, tenancy::scopes::Audience::Rest)
+            .await?;
+        state.service.admit_agent(&principal, operation.scope)?;
+        Ok::<_, ServiceError>(principal)
+    };
+    match admitted.await {
+        Ok(principal) => {
+            service::agents::run_as_agent(Arc::new(principal), next.run(req)).await
+        }
+        Err(e) => fail(&rid, e).into_response(),
+    }
+}
+
+fn agent_grant(g: service::agents::AgentGrantView) -> wire::AgentGrant {
+    use service::streams::rfc3339_ms;
+    wire::AgentGrant {
+        grant_id: g.id.to_string(),
+        principal_id: g.principal_id,
+        audience: match g.audience {
+            tenancy::scopes::Audience::Rest => wire::AgentAudience::Rest,
+            tenancy::scopes::Audience::Mcp => wire::AgentAudience::Mcp,
+        },
+        scopes: g.scopes,
+        account_ids: g.accounts.iter().map(ToString::to_string).collect(),
+        expires_at: g.expires_at_ms.map(rfc3339_ms),
+        revoked_at: g.revoked_at_ms.map(rfc3339_ms),
+        created_at: rfc3339_ms(g.created_at_ms),
+        revision: g.revision,
+    }
+}
+
+/// `GET /v1/agent-grants` (P14.02).
+async fn list_agent_grants(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+) -> Reply<Json<wire::AgentGrantList>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let grants = state.service.list_agent_grants(&c).await?;
+        Ok::<_, ServiceError>(wire::AgentGrantList {
+            grants: grants.into_iter().map(agent_grant).collect(),
+        })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+/// `POST /v1/agent-grants` (P14.02).
+async fn create_agent_grant(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    body: Result<Json<wire::AgentGrantCreate>, JsonRejection>,
+) -> Reply<Json<wire::AgentGrantIssued>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let key = idempotency_key(&headers)?;
+        let Json(body) = body.map_err(|_| ServiceError::BadRequest("malformed JSON body"))?;
+        let bad = ServiceError::BadRequest;
+        let new = service::agents::NewAgentGrant {
+            principal_id: body.principal_id,
+            audience: match body.audience {
+                wire::AgentAudience::Rest => tenancy::scopes::Audience::Rest,
+                wire::AgentAudience::Mcp => tenancy::scopes::Audience::Mcp,
+            },
+            scopes: body.scopes,
+            accounts: body
+                .account_ids
+                .iter()
+                .map(|a| a.parse().map_err(|_| bad("account_ids must hold IDs")))
+                .collect::<Result<_, _>>()?,
+            expires_at_ms: body
+                .expires_at
+                .map(|e| parse_rfc3339_ms(&e).ok_or(bad("expires_at must be an RFC 3339 time")))
+                .transpose()?,
+        };
+        let issued = state
+            .service
+            .create_agent_grant(&c, &key, Some(&rid.0), &new)
+            .await?;
+        Ok::<_, ServiceError>(wire::AgentGrantIssued {
+            grant: agent_grant(issued.grant),
+            token: issued.token.expose().to_owned(),
+        })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+/// `DELETE /v1/agent-grants/{grant_id}` (P14.02).
+async fn revoke_agent_grant(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Reply<Json<wire::AgentGrant>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let key = idempotency_key(&headers)?;
+        let grant = path_id(&id)?;
+        let g = state
+            .service
+            .revoke_agent_grant(&c, &key, Some(&rid.0), grant)
+            .await?;
+        Ok::<_, ServiceError>(agent_grant(g))
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
 }
 
 fn path_id<T: std::str::FromStr>(raw: &str) -> Result<T, ServiceError> {
@@ -2378,6 +2534,11 @@ pub fn router(service: Service, instance: InstanceConfig) -> Router {
         .route("/v1/sends/scheduled", get(list_scheduled_sends))
         .route("/v1/sessions", get(list_sessions))
         .route("/v1/sessions/{session_id}", delete(revoke_session))
+        .route(
+            "/v1/agent-grants",
+            get(list_agent_grants).post(create_agent_grant),
+        )
+        .route("/v1/agent-grants/{grant_id}", delete(revoke_agent_grant))
         .route("/v1/actions", post(create_action))
         .route("/v1/search", post(search_mail))
         .route("/v1/context", post(get_message_context))
@@ -2403,6 +2564,7 @@ pub fn router(service: Service, instance: InstanceConfig) -> Router {
         .route("/v1/auth/authorize", get(authorize))
         .route("/v1/auth/callback", get(sign_in_callback))
         .route("/v1/auth/token", post(request_token))
+        .route_layer(middleware::from_fn_with_state(state.clone(), agent_gate))
         .fallback(not_found)
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .layer(middleware::from_fn(request_id))

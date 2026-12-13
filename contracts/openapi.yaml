@@ -1642,6 +1642,122 @@ paths:
           $ref: '#/components/responses/RateLimited'
         default:
           $ref: '#/components/responses/Error'
+  /v1/agent-grants:
+    get:
+      operationId: listAgentGrants
+      summary: The caller's agent grants.
+      description: >-
+        P14.02. The caller's own agent grants in the request organization, newest first (at most 200), revoked ones
+        included and marked. Never a token. First-party only: an agent token is refused (`grants:manage` is never
+        grantable).
+      tags: [agents]
+      x-scope: grants:manage
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+      responses:
+        '200':
+          description: The caller's agent grants.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentGrantList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+    post:
+      operationId: createAgentGrant
+      summary: Issue scoped, audience-bound agent access.
+      description: >-
+        P14.02 (blueprint §13.2, ADR-0011). Issues an agent grant of the caller's own membership: an explicit scope
+        list (nothing by default; high-risk scopes only by name, and an operation under one still needs a per-action
+        approval; first-party scopes are refused as bad_request), one audience (`rest` or `mcp`; the token is refused
+        on the other surface), 1-50 accounts the caller can read (any other, foreign or unknown account is
+        not_found) and an optional future expiry. The answer carries the bearer token once; only its hash is stored.
+        The agent sees nothing beyond those accounts and scopes and never more than the caller. A repeated
+        Idempotency-Key issues nothing and is conflict (the token cannot be replayed: revoke and issue again).
+      tags: [agents]
+      x-scope: grants:manage
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AgentGrantCreate'
+      responses:
+        '200':
+          description: The issued grant and its token (shown once).
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentGrantIssued'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/agent-grants/{grant_id}:
+    delete:
+      operationId: revokeAgentGrant
+      summary: Revoke one of the caller's agent grants at once.
+      description: >-
+        P14.02. Sets the grant revoked; its token is refused (401) from the next request on. Another member's or
+        tenant's grant, an unknown or an already revoked one is not_found (a repeat is not_found).
+      tags: [agents]
+      x-scope: grants:manage
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/AgentGrantIdPath'
+      responses:
+        '200':
+          description: The revoked grant.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentGrant'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
   /v1/models:
     get:
       operationId: listModels
@@ -2196,6 +2312,14 @@ components:
       in: path
       required: true
       description: Session ID (UUID) from listSessions, or `current` for the session making the request.
+      schema:
+        type: string
+        maxLength: 64
+    AgentGrantIdPath:
+      name: grant_id
+      in: path
+      required: true
+      description: Agent grant ID (UUID) from listAgentGrants.
       schema:
         type: string
         maxLength: 64
@@ -3389,6 +3513,93 @@ components:
         current:
           type: boolean
           description: The revoked session was the requesting one (this device is now signed out).
+    AgentAudience:
+      type: string
+      description: The one surface an agent token is valid on (P14.02).
+      enum: [rest, mcp]
+    AgentGrantCreate:
+      type: object
+      description: An agent grant to issue (P14.02).
+      required: [principal_id, audience, scopes, account_ids]
+      properties:
+        principal_id:
+          type: string
+          minLength: 1
+          maxLength: 255
+          description: The agent's name, shown to the member.
+        audience:
+          $ref: '#/components/schemas/AgentAudience'
+        scopes:
+          type: array
+          items:
+            type: string
+          description: >-
+            1-64 scopes, listed explicitly, each once. Grantable: profile:read, accounts:read, sync:read,
+            mail:metadata, mail:body, mail:raw, mail:attachments, mail:search, mail:context, mail:draft, mail:modify,
+            boxes:read, boxes:write, operation:read, ai:read, ai:invoke, events:read, approvals:read; high-risk (by
+            name only, approval per action): mail:send, mail:delete, mail:attachments:forward, mail:recipients:new,
+            mail:send:bulk.
+        account_ids:
+          type: array
+          description: 1-50 accounts, each once.
+          items:
+            type: string
+            format: uuid
+        expires_at:
+          type: string
+          format: date-time
+          description: Optional expiry (RFC 3339, in the future).
+    AgentGrant:
+      type: object
+      description: One agent grant as listed to its member; never the token (P14.02).
+      required: [grant_id, principal_id, audience, scopes, account_ids, created_at, revision]
+      properties:
+        grant_id:
+          type: string
+          format: uuid
+        principal_id:
+          type: string
+        audience:
+          $ref: '#/components/schemas/AgentAudience'
+        scopes:
+          type: array
+          items:
+            type: string
+        account_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+        expires_at:
+          type: string
+          format: date-time
+        revoked_at:
+          type: string
+          format: date-time
+          description: When it was revoked; absent while live.
+        created_at:
+          type: string
+          format: date-time
+        revision:
+          type: integer
+          format: int64
+    AgentGrantList:
+      type: object
+      required: [grants]
+      properties:
+        grants:
+          type: array
+          items:
+            $ref: '#/components/schemas/AgentGrant'
+    AgentGrantIssued:
+      type: object
+      required: [grant, token]
+      properties:
+        grant:
+          $ref: '#/components/schemas/AgentGrant'
+        token:
+          type: string
+          description: The bearer token (shown once; only its hash is stored).
     SendState:
       type: string
       description: >-

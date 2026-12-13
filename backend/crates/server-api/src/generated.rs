@@ -1088,6 +1088,84 @@ pub struct SessionRevoked {
     pub current: bool,
 }
 
+/// The one surface an agent token is valid on (P14.02).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AgentAudience {
+    /// `rest`
+    #[serde(rename = "rest")]
+    Rest,
+    /// `mcp`
+    #[serde(rename = "mcp")]
+    Mcp,
+}
+
+impl AgentAudience {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            AgentAudience::Rest => "rest",
+            AgentAudience::Mcp => "mcp",
+        }
+    }
+}
+
+/// An agent grant to issue (P14.02).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentGrantCreate {
+    /// The agent's name, shown to the member.
+    pub principal_id: String,
+    /// `audience`
+    pub audience: AgentAudience,
+    /// 1-64 scopes, listed explicitly, each once. Grantable: profile:read, accounts:read, sync:read, mail:metadata, mail:body, mail:raw, mail:attachments, mail:search, mail:context, mail:draft, mail:modify, boxes:read, boxes:write, operation:read, ai:read, ai:invoke, events:read, approvals:read; high-risk (by name only, approval per action): mail:send, mail:delete, mail:attachments:forward, mail:recipients:new, mail:send:bulk.
+    pub scopes: Vec<String>,
+    /// 1-50 accounts, each once.
+    pub account_ids: Vec<String>,
+    /// Optional expiry (RFC 3339, in the future).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<String>,
+}
+
+/// One agent grant as listed to its member; never the token (P14.02).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentGrant {
+    /// `grant_id`
+    pub grant_id: String,
+    /// `principal_id`
+    pub principal_id: String,
+    /// `audience`
+    pub audience: AgentAudience,
+    /// `scopes`
+    pub scopes: Vec<String>,
+    /// `account_ids`
+    pub account_ids: Vec<String>,
+    /// `expires_at`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<String>,
+    /// When it was revoked; absent while live.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revoked_at: Option<String>,
+    /// `created_at`
+    pub created_at: String,
+    /// `revision`
+    pub revision: i64,
+}
+
+/// `AgentGrantList` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentGrantList {
+    /// `grants`
+    pub grants: Vec<AgentGrant>,
+}
+
+/// `AgentGrantIssued` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentGrantIssued {
+    /// `grant`
+    pub grant: AgentGrant,
+    /// The bearer token (shown once; only its hash is stored).
+    pub token: String,
+}
+
 /// §8.5 send state. cancelled is reachable only before submitting; unknown_outcome (the provider may have delivered it) is never resubmitted, and becomes sent_reconciled only if its copy shows up in Sent; provider_draft is a scheduled send paused because its draft changed elsewhere (result_code draft_changed).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum SendState {
@@ -3159,6 +3237,27 @@ pub const OPERATIONS: &[OperationSpec] = &[
         public: false,
     },
     OperationSpec {
+        id: "listAgentGrants",
+        method: "GET",
+        path: "/v1/agent-grants",
+        scope: "grants:manage",
+        public: false,
+    },
+    OperationSpec {
+        id: "createAgentGrant",
+        method: "POST",
+        path: "/v1/agent-grants",
+        scope: "grants:manage",
+        public: false,
+    },
+    OperationSpec {
+        id: "revokeAgentGrant",
+        method: "DELETE",
+        path: "/v1/agent-grants/{grant_id}",
+        scope: "grants:manage",
+        public: false,
+    },
+    OperationSpec {
         id: "listModels",
         method: "GET",
         path: "/v1/models",
@@ -4424,6 +4523,90 @@ pub fn revoke_session_request(
 
 /// Decodes the response of [`revoke_session_request`].
 pub fn revoke_session_decode(response: &Response<'_>) -> Result<SessionRevoked, ClientError> {
+    decode(response)
+}
+
+/// The caller's agent grants. `GET /v1/agent-grants` · scope `grants:manage`.
+pub fn list_agent_grants_request(
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "GET",
+        path: "/v1/agent-grants".to_string(),
+        headers: hdrs,
+        body: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`list_agent_grants_request`].
+pub fn list_agent_grants_decode(response: &Response<'_>) -> Result<AgentGrantList, ClientError> {
+    decode(response)
+}
+
+/// Issue scoped, audience-bound agent access. `POST /v1/agent-grants` · scope `grants:manage`.
+pub fn create_agent_grant_request(
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+    body: &AgentGrantCreate,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "POST",
+        path: "/v1/agent-grants".to_string(),
+        headers: hdrs,
+        body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`create_agent_grant_request`].
+pub fn create_agent_grant_decode(response: &Response<'_>) -> Result<AgentGrantIssued, ClientError> {
+    decode(response)
+}
+
+/// Revoke one of the caller's agent grants at once. `DELETE /v1/agent-grants/{grant_id}` · scope `grants:manage`.
+pub fn revoke_agent_grant_request(
+    grant_id: &str,
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "DELETE",
+        path: format!("/v1/agent-grants/{}", encode_component(grant_id)),
+        headers: hdrs,
+        body: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`revoke_agent_grant_request`].
+pub fn revoke_agent_grant_decode(response: &Response<'_>) -> Result<AgentGrant, ClientError> {
     decode(response)
 }
 

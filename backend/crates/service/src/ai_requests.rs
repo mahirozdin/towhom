@@ -322,6 +322,10 @@ impl Service {
         caller: &Caller,
         granted: bool,
     ) -> Result<AiConsent, ServiceError> {
+        // P14.02: consent is the member's own act; an agent never records it, whatever its scopes.
+        if crate::agents::current_agent().is_some() {
+            return Err(ServiceError::ScopeRequired);
+        }
         let mut auth = self.begin(caller, Permission::MailboxRead).await?;
         self.charge(&auth, None)?;
         let organization = auth.context.organization;

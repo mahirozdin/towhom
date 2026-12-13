@@ -1,6 +1,6 @@
 # REST API
 
-> Last updated: 2026-12-13 — P13.01, P13.02, P13.03, P13.05, P13.06, P13.07, P15.01, P15.02, P12.04
+> Last updated: 2026-12-13 — P13.01, P13.02, P13.03, P13.05, P13.06, P13.07, P15.01, P15.02, P12.04, P14.02
 > Source: blueprint §13.1–13.2 · Owner of: agent-access decisions, REST API conventions (headers, status mapping, errors) and the `/v1` endpoint map
 
 Related: [MCP server](mcp.md) · [webhooks](webhooks.md) · [automation and send safety](../architecture/automation.md) · [AI Gateway](../architecture/ai-gateway.md) · [ADR-0011 API contracts, scopes, approvals](../adr/0011-api-contracts-scopes-approvals.md)
@@ -94,7 +94,7 @@ Contract choices (P4.06, [`contracts/openapi.yaml`](../../contracts/openapi.yaml
 | POST /v1/ai/search | AI search over lexical candidates with transient rerank, `searched_scope` + `coverage` (P13.07) | ai:invoke + mail scopes |
 | GET, PUT /v1/ai/consent | The caller's own AI processing consent (P13.06; read: `ai:read`, record: `ai:invoke`) | ai:read / ai:invoke |
 | GET /v1/models, GET /v1/credits | Registry (`GET /v1/models`, P13.02: every model of the dynamic registry with capabilities, credit price for managed models, availability and the registry `revision`; empty without AI configured; P13.03: only the models the organization AI policy allows, empty with AI off) and ledger (`GET /v1/credits`, P15.02: the organization's `available` and `reserved` credit units; every member; stale holds released first; zero without credits) | ai:read |
-| GET/POST/DELETE /v1/agent-grants | Issue/revoke scoped agent access | grants:manage |
+| GET/POST/DELETE /v1/agent-grants | Issue/revoke scoped, audience-bound agent access (P14.02, [agent grants and scopes](#agent-grants-and-scopes)) | grants:manage |
 | GET/POST/DELETE /v1/webhooks | Endpoint lifecycle | webhooks:manage |
 | GET /v1/events | Cursor-based replay of safe metadata events | events:read |
 | GET /v1/audit | Audit trail (own events; organization-wide for admins) | audit:read |
@@ -220,6 +220,16 @@ Implemented in P8.16 (`service::drafts` over `provider_sync::send`; operations `
 - Privacy export/deletion: [privacy and compliance](../security/privacy-compliance.md).
 - Capabilities (instance identity, push support): [deployment](../self-hosting/deployment.md) for custom server addresses.
 - Product sign-in: [Product sign-in](#product-sign-in) below.
+
+### Agent grants and scopes
+
+Implemented in P14.02 (`service::agents`, `tenancy::scopes`; operations `listAgentGrants`, `createAgentGrant`, `revokeAgentGrant`; permission `MailboxRead`, every role; first-party only — `grants:manage` is never grantable).
+
+- **Issue** (`POST /v1/agent-grants`): a grant of the caller's own membership with `principal_id` (the agent's name, 1–255 characters), one `audience` (`rest` or `mcp`), an explicit `scopes` list (1–64, each once; nothing by default) and 1–50 `account_ids` the caller can read (foreign, unknown or unreadable → `404`), optional future `expires_at`. Grantable: the read, draft and non-destructive scopes in `tenancy::scopes::AGENT_SCOPES`; high-risk scopes (`mail:send`, `mail:delete`, `mail:attachments:forward`, `mail:recipients:new`, `mail:send:bulk`) only by name; any other scope (connect/disconnect, profile changes, grants, approval decisions, organization, policy, privacy, audit) → `400`. The answer carries the bearer token once (`twg_…`); only its SHA-256 is stored. A repeated `Idempotency-Key` issues nothing (`409`; revoke and issue again). Audited `agent_grant.issue`.
+- **List / revoke**: the caller's own grants only, newest first (revoked ones marked), never a token. Revoke sets `revoked_at`; the token is `401` from the next request. Another member's or tenant's grant, an unknown or already revoked one → `404`. Audited `agent_grant.revoke`.
+- **Agent requests** (REST, `server-api::http` agent gate, then the same service methods): the token is checked for the surface's audience (an `mcp` token on REST, a revoked, expired, unknown token or one of a member or user no longer active → `401`), then the operation's contract `x-scope` against the grant (`tenancy::scopes::check_agent_scope`: unlisted, first-party only, or high-risk → `403 scope_required`; a high-risk operation needs a per-action approval, TODO P14.03/P14.07, so it never runs on the scope alone, **I-08**). The call then runs as the grant's member in the grant's organization (another organization → `404`; step-up operations refuse; AI consent is never recorded by an agent) and every grant lookup sees only accounts that are both granted to the member and listed in the agent grant: an unlisted account is `404` like a foreign one and listings leave it out. An agent token on a route that is not a contract operation (e.g. `WS /v1/live`) is `401`.
+- **Limits**: the quota charges the agent grant as its own subject besides organization, user and mailbox (`QuotaConfig::agent`; amounts **[TBD]**, default unlimited): over the limit → `429 rate_limited` with `Retry-After`, while the member's own client keeps its budget.
+- **Not yet**: organization-wide grants (`grant_scope = organization`) are neither issued nor accepted; the allowed-recipients list belongs to the approval binding (P14.03); service audit events of agent calls still name the member as actor (TODO P14.11). Tests: `backend/crates/server-api/tests/agent_grants.rs`, unit tests in `tenancy::scopes` and `service::agents`.
 
 ### Product sign-in
 

@@ -1,6 +1,6 @@
 # MCP Server
 
-> Last updated: 2026-12-03 — P0.02
+> Last updated: 2026-12-13 — P14.02
 > Source: blueprint §13.3 · Owner of: ToWhom's remote MCP server — transport, authorization, consent, endpoint profiles, tool catalogue and high-risk scopes
 
 Related: [REST API](rest.md) · [webhooks](webhooks.md) · [automation and send safety](../architecture/automation.md) · [AI Gateway](../architecture/ai-gateway.md) · [ADR-0011 API contracts, scopes, approvals](../adr/0011-api-contracts-scopes-approvals.md)
@@ -10,6 +10,7 @@ The MCP server is one of the three surfaces (first-party UI, REST, MCP) that sha
 ## Transport, authorization and consent
 
 - Remote MCP over Streamable HTTP with OAuth authorization (audience validation, no token passthrough to providers, authorization on every tool call).
+- P14.02: agent grants carry one audience; an `mcp` token is valid only on the MCP server (`Service::authenticate_agent(token, Audience::Mcp)`), and every tool call checks its scope with the same rule as REST (`tenancy::scopes::check_agent_scope`, [agent grants and scopes](rest.md#agent-grants-and-scopes)).
 - The consent screen shows tool scopes, mailboxes, allowed recipients and expiry.
 - A second endpoint profile without write tools is offered for clients that cannot perform user confirmation.
 - Self-hosted instances may add a local stdio bridge with no privilege bypass ([self-hosting deployment](../self-hosting/deployment.md)).

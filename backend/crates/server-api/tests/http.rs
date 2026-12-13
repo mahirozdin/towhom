@@ -163,6 +163,8 @@ struct Grants {
     smart_box_del: String,
     /// P12.04: the owner's snooze for cancelReminder.
     reminder: String,
+    /// P14.02: the owner's agent grant for revokeAgentGrant.
+    agent_grant: String,
 }
 
 /// P12.07: a second live session of the owner of A (no token), the target of revokeSession.
@@ -517,6 +519,20 @@ fn request_for(
         // requesting one, so the owner's token keeps working for the operations after it).
         "listSessions" => wire::list_sessions_request(None, org),
         "revokeSession" => wire::revoke_session_request(OWNER_A_SECOND_SESSION, key, None, org),
+        "listAgentGrants" => wire::list_agent_grants_request(None, org),
+        "createAgentGrant" => wire::create_agent_grant_request(
+            key,
+            None,
+            org,
+            &wire::AgentGrantCreate {
+                principal_id: "agent".to_owned(),
+                audience: wire::AgentAudience::Rest,
+                scopes: vec!["sync:read".to_owned()],
+                account_ids: vec![account.to_owned()],
+                expires_at: None,
+            },
+        ),
+        "revokeAgentGrant" => wire::revoke_agent_grant_request(&grants.agent_grant, key, None, org),
         _ => return None,
     })
 }
@@ -555,6 +571,7 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
         smart_box: String::new(),
         smart_box_del: String::new(),
         reminder: String::new(),
+        agent_grant: String::new(),
     };
     // P12.04: the owner's snooze for cancelReminder.
     let r = send(
@@ -579,6 +596,30 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
         .decode_as(wire::create_reminder_decode)
         .expect("reminder")
         .reminder_id;
+    // P14.02: the owner's agent grant for revokeAgentGrant.
+    let r = send(
+        &app,
+        wire::create_agent_grant_request(
+            "seed-agent-grant",
+            None,
+            Some(ORG_A),
+            &wire::AgentGrantCreate {
+                principal_id: "seed agent".to_owned(),
+                audience: wire::AgentAudience::Mcp,
+                scopes: vec!["mail:metadata".to_owned()],
+                account_ids: vec![ACCT_A.to_owned()],
+                expires_at: None,
+            },
+        ),
+        Some(&owner),
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    grants.agent_grant = r
+        .decode_as(wire::create_agent_grant_decode)
+        .expect("agent grant")
+        .grant
+        .grant_id;
     // P10.04: the owner's boxes for the box endpoints.
     for (n, slot) in [("keep", 0), ("delete", 1)] {
         let r = send(
@@ -780,6 +821,7 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                     | "getWorkingHours"
                     | "setWorkingHours"
                     | "listSessions"
+                    | "listAgentGrants"
             ) && *user == U_PERSONAL
             {
                 continue; // the personal owner's own profile (and the model registry, own consent) is theirs
@@ -795,6 +837,7 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                     | "getWorkingHours"
                     | "setWorkingHours"
                     | "listSessions"
+                    | "listAgentGrants"
             ) && *user == U_OWNER_B
                 && *org == Some(ORG_B)
             {
@@ -851,6 +894,7 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                 | "getWorkingHours"
                 | "setWorkingHours"
                 | "listSessions"
+                | "listAgentGrants"
         ) {
             let r = send(
                 &app,

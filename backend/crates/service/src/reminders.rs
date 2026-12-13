@@ -436,7 +436,7 @@ impl<'a> Grants<'a> {
 /// 404 unless the member holds at least one live grant (a list for a member who can read nothing is not served).
 async fn any_grant(conn: &mut PgConnection, membership: MembershipId) -> Result<(), ServiceError> {
     let scopes: Vec<String> = READ_SCOPES.iter().map(|s| (*s).to_owned()).collect();
-    let some: bool = sqlx::query_scalar(
+    let some: bool = sqlx::query_scalar(concat!(
         "SELECT EXISTS (
              SELECT 1 FROM mailbox_grants g
               WHERE g.revoked_at IS NULL AND (g.expires_at IS NULL OR g.expires_at > now())
@@ -444,8 +444,10 @@ async fn any_grant(conn: &mut PgConnection, membership: MembershipId) -> Result<
                 AND ((g.grantee_type = 'member' AND g.grantee_membership_id = $1::uuid)
                   OR (g.grantee_type = 'team' AND EXISTS (
                           SELECT 1 FROM team_members tm
-                           WHERE tm.team_id = g.grantee_team_id AND tm.membership_id = $1::uuid))))",
-    )
+                           WHERE tm.team_id = g.grantee_team_id AND tm.membership_id = $1::uuid)))",
+        crate::agents::agent_account_filter!(),
+        ")"
+    ))
     .bind(membership.to_string())
     .bind(scopes)
     .fetch_one(&mut *conn)

@@ -18,10 +18,13 @@
 //!
 //! P5.06: the remaining tenant-owned §9.4 tables ([`SCHEMA_TABLES`]) — classification to consent/deletion — with
 //! the same forced RLS; per-user rows are tied to a membership. `model_registry` is global, not tenant-owned.
+//!
+//! P14.02: [`scopes`] holds the agent scope rule (grantable, high-risk, first-party only) and token audiences.
 
 pub mod authz;
 #[cfg(feature = "harness")]
 pub mod harness;
+pub mod scopes;
 
 use domain::id::{OrganizationId, UserId};
 use sqlx::Transaction;

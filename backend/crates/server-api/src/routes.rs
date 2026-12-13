@@ -158,6 +158,20 @@ pub const ROUTES: &[Declared] = &[
         id: "revokeSession",
         access: Access::Member(Permission::OwnDevicesManage),
     },
+    // P14.02: agent grants are issued, listed and revoked by the member for their own membership (every role;
+    // the accounts must be readable by the member). First-party only: no agent can hold `grants:manage`.
+    Declared {
+        id: "listAgentGrants",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "createAgentGrant",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "revokeAgentGrant",
+        access: Access::Member(Permission::MailboxRead),
+    },
     Declared {
         id: "getWorkingHours",
         access: Access::Member(Permission::OrganizationRead),
