@@ -72,6 +72,15 @@ ones; the append-only tables reject updates even by the owner and the applicatio
 once through the append-only lint); the §9.4 index plan exists and there is no `tsvector`; no body-like column (red
 once); disconnecting an account removes every account-scoped row and nothing of the other tenant.
 
+Tenancy acceptance E17 (P14.09, I-09): [`server-api/tests/tenancy.rs`](../../backend/crates/server-api/tests/tenancy.rs)
+runs one scenario (read, draft, agent grant, approval, agent send, revoke) for a personal and a company owner with
+identical answers and an identical audit trail (actor, target, outcome, request ID) in each tenant only; a source scan
+allows no branch on the personal organization kind outside an allowlist; every §9.3 mailbox grant scope (member and
+team grant, revoked, expired) against read/draft/send/modify (red once: `send_as` allowed to modify). `http.rs` runs
+every contract operation also with agent tokens (another tenant's, and the owner's agent with an unlisted account);
+[`agent-api/tests/tenancy.rs`](../../backend/crates/agent-api/tests/tenancy.rs) runs every MCP tool with A's IDs
+against unknown IDs (both red once with the agent account filter off).
+
 Each check is shown red on a deliberately broken synthetic migration set in the same test. PostgreSQL comes from
 `TOWHOM_TEST_DATABASE_URL` (a role allowed to `CREATE DATABASE`) or else a throwaway loopback `postgres:18.6`
 container (`docker run --rm`, label `t3.project=towhom`, removed when the test ends); with neither the test fails,

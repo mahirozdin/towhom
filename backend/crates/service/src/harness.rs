@@ -498,6 +498,15 @@ impl ApiFixture {
             .unwrap_or_else(|e| panic!("fixture count failed: {e}"))
     }
 
+    /// Runs `sql` as the owner and returns the single `text` column of every row it selects (inspection only;
+    /// P14.09 reads audit trails with it).
+    pub async fn texts(&self, sql: &str) -> Vec<String> {
+        sqlx::query_scalar(AssertSqlSafe(sql.to_owned()))
+            .fetch_all(&self.admin)
+            .await
+            .unwrap_or_else(|e| panic!("fixture texts failed: {e}"))
+    }
+
     /// `provider_drafts.provider_key` of `draft`, read as the owner (inspection only; P8.16).
     pub async fn draft_key(&self, draft: &str) -> String {
         sqlx::query_scalar("SELECT provider_key FROM provider_drafts WHERE id = $1::uuid")

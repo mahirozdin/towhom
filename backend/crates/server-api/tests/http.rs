@@ -179,6 +179,23 @@ struct Grants {
 
 /// P12.07: a second live session of the owner of A (no token), the target of revokeSession.
 const OWNER_A_SECOND_SESSION: &str = "01900000-0000-7000-8000-0000000c2a01";
+/// P14.09: a third account of A (the owner holds `manage`), the only account of the owner's agent in the sweep.
+const ACCT_A3: &str = "01900000-0000-7000-8000-00000001a003";
+/// P14.09: operations an agent may run in its own organization on its member's own data (no A resource named).
+const AGENT_OWN: &[&str] = &[
+    "getMe",
+    "getEntitlements",
+    "listModels",
+    "getCredits",
+    "getAiConsent",
+    "getWorkingHours",
+    "listSmartBoxes",
+    "createSmartBox",
+    "listReminders",
+    "listScheduledSends",
+    "listApprovals",
+    "listWebhooks",
+];
 
 /// P10.04: a minimal custom box definition (contracts/box-schema).
 fn box_definition(name: &str) -> String {
@@ -912,6 +929,57 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
         (U_OWNER_A, Some("not-a-uuid")), // malformed organization
         (U_PERSONAL, None),              // personal organization, A's resources
     ];
+    // P14.09 (E17): agent tokens get the same negatives. Every grantable scope plus `mail:send` (the approval-gated
+    // operations then run up to the resource lookup): B's agent on B's account, and an agent of A's owner whose
+    // grant lists only a third account of A, so every A resource here is unlisted to it.
+    f.exec(&format!(
+        "INSERT INTO mailbox_accounts (id, organization_id, kind, provider_preset, protocol, external_identity_hash,
+                                       identity_key_version, email_enc, connection_state)
+         VALUES ('{ACCT_A3}', '{ORG_A}', 'shared', 'fastmail', 'jmap', decode(repeat('a3', 32), 'hex'), 1,
+                 decode('01' || repeat('ab', 48), 'hex'), 'connected');
+         INSERT INTO mailbox_grants (id, organization_id, mailbox_account_id, grantee_type, grantee_membership_id,
+                                     scope, granted_by_membership_id)
+         VALUES ('01900000-0000-7000-8000-00000006a0a3', '{ORG_A}', '{ACCT_A3}', 'member',
+                 '01900000-0000-7000-8000-00000003a001', 'manage', '01900000-0000-7000-8000-00000003a001');"
+    ))
+    .await;
+    let agent_scopes: Vec<String> = tenancy::scopes::AGENT_SCOPES
+        .iter()
+        .chain(&["mail:send"])
+        .map(|s| (*s).to_owned())
+        .collect();
+    let mut agents: Vec<(&str, String, Option<&str>)> = Vec::new();
+    for (label, user, org, account) in [
+        ("B's agent", U_OWNER_B, ORG_B, ACCT_B),
+        ("A's agent unlisted", U_OWNER_A, ORG_A, ACCT_A3),
+    ] {
+        let r = send(
+            &app,
+            wire::create_agent_grant_request(
+                &format!("e17-{label}"),
+                None,
+                Some(org),
+                &wire::AgentGrantCreate {
+                    principal_id: label.to_owned(),
+                    audience: wire::AgentAudience::Rest,
+                    scopes: agent_scopes.clone(),
+                    account_ids: vec![account.to_owned()],
+                    expires_at: None,
+                },
+            ),
+            Some(&token(user)),
+        )
+        .await;
+        assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+        let t = r
+            .decode_as(wire::create_agent_grant_decode)
+            .expect("agent grant")
+            .token;
+        if user == U_OWNER_B {
+            agents.push((label, t.clone(), Some(ORG_A))); // naming A
+        }
+        agents.push((label, t, None));
+    }
     for spec in OPERATIONS {
         let allowed = request_for(
             spec.id,
@@ -1067,6 +1135,80 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                 spec.id,
                 String::from_utf8_lossy(&r.body)
             );
+        }
+        // P14.09 (E17): an agent never reaches A's resources: a scope its grant cannot run is 403 whatever the
+        // resource; everything else is the same 404 (another tenant, another organization named, or an account of
+        // its own member that the grant does not list). Own-profile reads in its own organization are its member's.
+        for (label, agent, org) in &agents {
+            let want =
+                match tenancy::scopes::check_agent_operation(&agent_scopes, spec.id, spec.scope) {
+                    Err(_) => (403, "scope_required"),
+                    // Device sessions are listed with a session token only (P12.07): an agent token is no session.
+                    Ok(()) if spec.path.starts_with("/v1/sessions") => (401, "unauthorized"),
+                    Ok(()) if org.is_none() && AGENT_OWN.contains(&spec.id) => continue,
+                    // AI consent is the member's own decision (P14.02): refused to any agent, whatever it names.
+                    Ok(()) if org.is_none() && spec.id == "setAiConsent" => (403, "scope_required"),
+                    // A smart box is its member's view state, not account data (P10.04): the member's own agent
+                    // sees its member's boxes; their previews still cover only the accounts the grant lists.
+                    Ok(())
+                        if label.contains("unlisted")
+                            && spec.path.starts_with("/v1/smart-boxes") =>
+                    {
+                        continue;
+                    }
+                    // In its own organization an agent send without an approval is refused before any lookup (I-08).
+                    Ok(()) if org.is_none() && spec.id == "sendDraft" => (403, "scope_required"),
+                    Ok(()) => (404, "not_found"),
+                };
+            let r = send(
+                &app,
+                request_for(
+                    spec.id,
+                    *org,
+                    ACCT_A,
+                    &snapshot.cursor,
+                    &op,
+                    "k-agent",
+                    &grants,
+                )
+                .unwrap(),
+                Some(agent),
+            )
+            .await;
+            assert_eq!(
+                (r.status, r.error_code().as_str()),
+                want,
+                "{} as {label} naming {org:?}: {}",
+                spec.id,
+                String::from_utf8_lossy(&r.body)
+            );
+        }
+        if spec.id == "sendDraft" {
+            // With A's (pending) approval named, the agent reaches the lookup: A's draft and approval are 404.
+            for (label, agent, org) in &agents {
+                let r = send(
+                    &app,
+                    wire::send_draft_request(
+                        SEND_DRAFT,
+                        "k-agent-approved",
+                        None,
+                        *org,
+                        &wire::SendDraftRequest {
+                            draft_revision: 1,
+                            send_at: None,
+                            approval_id: Some(grants.approval.clone()),
+                        },
+                    ),
+                    Some(agent),
+                )
+                .await;
+                assert_eq!(
+                    (r.status, r.error_code().as_str()),
+                    (404, "not_found"),
+                    "sendDraft with A's approval as {label} naming {org:?}: {}",
+                    String::from_utf8_lossy(&r.body)
+                );
+            }
         }
         // An ungranted member of A, and an ungranted account for the owner, are 404 on account endpoints.
         // (A member may connect a mailbox of their own into the organization: covered by `accounts_over_http`.)
