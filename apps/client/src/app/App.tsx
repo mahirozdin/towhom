@@ -10,9 +10,15 @@
 // P6 review r2: the callback verifies the server the pending login was started against (the address setting is
 // shared by every tab of the origin and may have changed meanwhile), without changing that setting.
 // P6.14: a pending login from before r2 (no address) is verified against its own instanceId, not the shared setting.
+// P12.06: the signed-in view runs onboarding over the session's backend client; a redirect naming an account_id is a
+// mailbox sign-in (never a product sign-in): with a session it is handed to the onboarding flow, without one (the web
+// tab the provider page opened in) the tab says it can be closed.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { I18nProvider } from '../i18n/I18nProvider';
-import { type MessageKey, resolveLocale } from '../i18n';
+import { type MessageKey, resolveLocale, translate } from '../i18n';
+import type { OnboardingProps } from '../features/onboarding/Onboarding';
+import { type MailboxCallback, parseMailboxCallback } from '../features/onboarding/mailboxConnect';
+import { defaultOfflineScope } from '../store/offlineScope';
 import { type PlatformAdapter, platform } from '../platform';
 import { connectToServer } from '../session/connect';
 import type { ServerIdentity } from '../session/handshake';
@@ -70,6 +76,8 @@ export function App({ adapter, fetch: fetchFn }: AppProps = {}) {
   const [signedIn, setSignedIn] = useState<SignedIn | null>(null);
   const [signInError, setSignInError] = useState<MessageKey | null>(null);
   const session = useRef<SignedIn | null>(null);
+  const [mailboxCallback, setMailboxCallback] = useState<MailboxCallback | null>(null);
+  const [mailboxReturned, setMailboxReturned] = useState(false);
   // Read during render: absent when rendered outside a browser (static markup).
   const pageOrigin = globalThis.location?.origin ?? '';
   const connect = useCallback(
@@ -95,6 +103,12 @@ export function App({ adapter, fetch: fetchFn }: AppProps = {}) {
     if (!pending) return;
     let live = true;
     const stop = surface.onAuthCallback((url) => {
+      const mailbox = parseMailboxCallback(url, pending);
+      if (mailbox) {
+        if (session.current) setMailboxCallback(mailbox);
+        else setMailboxReturned(true);
+        return;
+      }
       void finishSignIn(url, {
         connect: () =>
           connectToServer(pendingServerAddress(pending, officialInstanceId(pageOrigin)) ?? addressText(addresses.load()), {
@@ -133,11 +147,29 @@ export function App({ adapter, fetch: fetchFn }: AppProps = {}) {
   }, [surface, pending, addresses, pageOrigin, fetchFn]);
 
   const locale = useMemo(() => resolveLocale(globalThis.navigator?.languages ?? []), []);
+  const onboarding = useMemo<Omit<OnboardingProps, 'onFinish'> | undefined>(() => {
+    if (!signedIn) return undefined;
+    const api = createBackendClient(signedIn.server.endpoint, {
+      token: () => signedIn.tokens.current(),
+      ...(fetchFn ? { fetch: fetchFn } : {}),
+    });
+    return {
+      api,
+      openExternal: (url) => surface.openExternalLink(url),
+      redirectUri: surface.authRedirectUri(),
+      pending,
+      defaultScope: defaultOfflineScope(surface.capabilities),
+      notificationsAvailable: surface.capabilities.notifications,
+      enableNotifications: () => surface.notify({ title: translate(locale, 'onboarding.first.notifyShown') }),
+    };
+  }, [signedIn, surface, pending, fetchFn, locale]);
   return (
     <main id="app-root" data-backend={backend}>
       <I18nProvider locale={locale}>
         <AppShell
           session={null}
+          onboarding={onboarding ? { ...onboarding, callback: mailboxCallback } : undefined}
+          mailboxReturned={mailboxReturned}
           signedIn={signedIn?.server ?? null}
           signInError={signInError}
           initialAddress={addressText(addresses.load())}

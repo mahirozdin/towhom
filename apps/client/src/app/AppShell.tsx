@@ -2,10 +2,14 @@
 // App shell (P6.07): without a session the sign-in screen (P6.06), with one the basic mail screen (inbox, reader,
 // plain composer) over the opened local profile. P6 review r1: a completed product sign-in (tokens from the
 // backend token endpoint, P6.11) without a mail session yet shows who is signed in and a sign-out; the mail
-// session itself needs a connected mailbox account (P8).
+// session itself needs a connected mailbox account (P8). P12.06: the signed-in view runs onboarding (steps 3–6) when
+// `onboarding` is given; a tab that only received a mailbox sign-in redirect (web: the provider page opened in a new
+// tab) says it can be closed.
 import { MailScreen } from '../features/mail/MailScreen';
 import { SignInScreen } from '../features/signin/SignInScreen';
 import { SignedInView } from '../features/signin/SignedInView';
+import type { OnboardingProps } from '../features/onboarding/Onboarding';
+import { useT } from '../i18n/I18nProvider';
 import type { MessageKey } from '../i18n';
 import type { ServerIdentity } from '../session/handshake';
 import type { BodySource, MailStoreCaller } from '../store/mailbox';
@@ -26,11 +30,26 @@ export interface AppShellProps {
   connect(input: string): Promise<ServerIdentity>;
   signIn(server: ServerIdentity): void;
   signOut?(): void;
+  /** Onboarding wiring for the signed-in view (P12.06). */
+  onboarding?: Omit<OnboardingProps, 'onFinish'> | undefined;
+  /** This tab only received a mailbox sign-in redirect and has no session of its own. */
+  mailboxReturned?: boolean;
 }
 
-export function AppShell({ session, signedIn, signInError, initialAddress, connect, signIn, signOut }: AppShellProps) {
+function MailboxReturned() {
+  const t = useT();
+  return (
+    <section className="mailbox-returned" data-mailbox-callback="returned" aria-labelledby="mailbox-returned-title">
+      <h1 id="mailbox-returned-title">{t('onboarding.callback.title')}</h1>
+      <p>{t('onboarding.callback.body')}</p>
+    </section>
+  );
+}
+
+export function AppShell({ session, signedIn, signInError, initialAddress, connect, signIn, signOut, onboarding, mailboxReturned }: AppShellProps) {
   if (session) return <MailScreen store={session.store} accountId={session.accountId} bodySource={session.bodySource} />;
-  if (signedIn) return <SignedInView server={signedIn} onSignOut={() => signOut?.()} />;
+  if (signedIn) return <SignedInView server={signedIn} onSignOut={() => signOut?.()} onboarding={onboarding} />;
+  if (mailboxReturned) return <MailboxReturned />;
   return (
     <SignInScreen
       key={signInError ?? ''}

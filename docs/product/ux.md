@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-13 — P12.02, P12.04
+> Last updated: 2026-12-13 — P12.02, P12.04, P12.06
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -35,6 +35,27 @@ locked by `apps/client/tests/design-tokens.test.ts` (with snapshots).
 4. **First usable inbox:** newest page loads without blocking; metadata and classification results stream in; progress of history coverage visible; offline cache scope and notification permission asked in context.
 5. **Important and All Inbox** introduced; first category explanation; VIP senders; pending classification is always visible, never silently hidden.
 6. **Optional AI setup:** BYOK key or AI plan trial, with data-transfer consent. Nothing sends automatically. (I-08; [commercial model](commercial-model.md))
+
+**Onboarding in code (P12.06):** `apps/client/src/features/onboarding/`, mounted in the signed-in view (steps 1–2 are
+the sign-in screen) with "Step n of 6". **Step 3** (`ConnectMailbox.tsx`, `presets.ts`, `mailboxConnect.ts`): picker
+Gmail, Google Workspace, Outlook.com, Microsoft 365, iCloud, Yahoo, Fastmail, Other. Gmail/Workspace run the G-08 guided
+flow (`gmailFlow.ts`: Advanced Protection dead end, 2-Step Verification, Workspace admin block with a ready message,
+16 letters with spaces ignored, account-password hint); iCloud/Yahoo/Fastmail name where the app password is made. The
+credential note (vault on the server, never on the device or in logs, revocable, deleted on disconnect) is shown before
+every password field; the secret goes once in the `POST /v1/accounts` body and the field is cleared. Microsoft presets
+have no password field: connect with `oauth2`, `POST …/oauth/authorize` with the surface's redirect URI, the https
+authorization URL opens outside the app, and the step continues when the account's connection state (snapshot) leaves
+`auth_required`; callback error codes (admin consent, denied, mismatch, transient) and `503` (not configured on this
+server, M05) are explained. A redirect naming an `account_id` is a mailbox sign-in, never a product sign-in; a web tab
+without a session that receives one says it can be closed. Other: a provider's own domain opens that preset; a custom
+domain offers Workspace / Microsoft 365 and says other servers cannot be connected yet — autodiscovery and manual
+settings need a backend endpoint (P12.12). **Step 4** (`Onboarding.tsx`): the inbox can be opened at once; connection
+state and history coverage (`GET …/backfill`, never 100 % while running); the offline scope (surface default) saved as
+the backfill plan; notifications asked in context (only where the surface can show them); all skippable. **Step 5**:
+Important, All Inbox, categories, VIP, visible pending classification. **Step 6**: BYOK pointer, the plan's AI trial
+(entitlements), consent only on an explicit click (`/v1/ai/consent`); skip sends nothing. Locked by
+`apps/client/tests/onboarding.test.ts` and `onboarding-ui.test.tsx` (journeys against a fake API). Browser/device runs
+of the journeys belong to P12.09 / MV-03; MV-02 usability is still owner-run.
 
 <sub>Blueprint §3.2</sub>
 
