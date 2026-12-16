@@ -999,9 +999,15 @@ fn decode<T: DeserializeOwned>(response: &Response<'_>) -> Result<T, ClientError
         .and_then(|v| v.trim().parse().ok());
     // The typed JSON error is an object whose `error` is an object: serde would otherwise read a JSON array
     // positionally into the struct fields (`{"error":["code","msg",true,"req"]}`), which is not the contract.
-    let Some(envelope) = serde_json::from_slice::<serde_json::Value>(response.body)
-        .ok()
-        .filter(|v| v.get("error").is_some_and(serde_json::Value::is_object))
+    // Only the `error` object is decoded; other top-level fields are skipped unparsed, so an extra field the
+    // number model cannot hold (`"diagnostic":1e400`) does not hide a valid envelope or its `Retry-After`.
+    // A derived struct also accepts a JSON array positionally, so the body must open as an object.
+    let Some(envelope) = Some(response.body)
+        .filter(|b| b.trim_ascii_start().starts_with(b"{"))
+        .and_then(|b| serde_json::from_slice::<ErrorEnvelope>(b).ok())
+        .map(|e| e.error)
+        .filter(serde_json::Value::is_object)
+        .map(|error| serde_json::json!({ "error": error }))
     else {
         return Err(ClientError::Unexpected {
             status,
@@ -1060,6 +1066,12 @@ fn decode_binary(response: &Response<'_>) -> Result<Vec<u8>, ClientError> {
         return Ok(response.body.to_vec());
     }
     decode::<serde::de::IgnoredAny>(response).map(|_| Vec::new())
+}
+
+/// The top-level error object: only `error` is read, every other field is skipped without being parsed.
+#[derive(Deserialize)]
+struct ErrorEnvelope {
+    error: serde_json::Value,
 }
 
 /// The typed JSON error with an open `code`, read when the closed [`ErrorCode`] does not know the code.
