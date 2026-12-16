@@ -17,7 +17,7 @@ import { App } from '../src/app/App';
 import { API_VERSION } from '../src/generated/api';
 import { apiMinor } from '../src/session/handshake';
 import { DEVICE_ID_KEY } from '../src/session/productSession';
-import { ServerAddressStore, parseServerAddress } from '../src/session/serverAddress';
+import { ServerAddressStore, addressText, parseServerAddress } from '../src/session/serverAddress';
 import { PENDING_KEY, pendingServerAddress, pkceChallenge } from '../src/session/signIn';
 import { createWebAdapter, type WebScope } from '../src/platform/web';
 import { desktopPlatform } from '../src/platform/electron';
@@ -278,6 +278,24 @@ describe('product sign-in in the shipped app (P6 review r1)', () => {
     expect(pendingServerAddress(store({ instanceId: '  ' }), OFFICIAL)).toBeUndefined();
     expect(pendingServerAddress(store({ instanceId: 7 }), OFFICIAL)).toBeUndefined();
     expect(pendingServerAddress(store('{not json'), OFFICIAL)).toBeUndefined();
+  });
+
+  it('a legacy pending login for the official URL stays custom when the user entered that URL explicitly (P6.17)', () => {
+    const OFFICIAL = `${PAGE}/api`;
+    sessionStorage.clear();
+    sessionStorage.setItem(PENDING_KEY, JSON.stringify({ instanceId: OFFICIAL }));
+    // The saved address is the explicitly entered official URL: the login was started against a custom selection.
+    const typed = addressText(parseServerAddress(`${PAGE}/api/`));
+    expect(typed).toBe(OFFICIAL);
+    expect(pendingServerAddress(sessionStorage, OFFICIAL, typed)).toBe(OFFICIAL);
+    expect(parseServerAddress(pendingServerAddress(sessionStorage, OFFICIAL, typed) ?? '')).toEqual({ kind: 'custom', address: OFFICIAL });
+    // Official selection (empty saved address) or a saved address naming another server keeps official-only behaviour.
+    expect(pendingServerAddress(sessionStorage, OFFICIAL, '')).toBe('');
+    expect(pendingServerAddress(sessionStorage, OFFICIAL, 'https://other.example.net')).toBe('');
+    expect(pendingServerAddress(sessionStorage, OFFICIAL)).toBe('');
+    // A pending login that records its address is never second-guessed by the saved one.
+    sessionStorage.setItem(PENDING_KEY, JSON.stringify({ instanceId: OFFICIAL, address: '' }));
+    expect(pendingServerAddress(sessionStorage, OFFICIAL, typed)).toBe('');
   });
 
   it('every surface reports a platform the backend accepts', () => {

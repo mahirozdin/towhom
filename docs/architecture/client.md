@@ -99,7 +99,9 @@ The mobile shell choice (Capacitor) and the local store on mobile web views rema
   stable device ID (`src/session/productSession.ts`), `PlatformAdapter.onAuthCallback` delivers the redirect once
   (web: the page loaded on `/auth/callback`, the code removed from the address bar at once), the server the pending
   login was started against is verified again (its stored address; a pending login without one by its `instanceId`,
-  P6.14 — never the address setting another tab may have changed; the saved address only when neither exists) and
+  P6.14 — never the address setting another tab may have changed; that `instanceId` being the official REST base
+  maps to the official address unless the saved address is that same URL entered as a custom one, which stays
+  custom, P6.17; the saved address only when neither exists) and
   the code redeemed; signed in without a mailbox the shell shows `SignedInView` with sign-out.
   The network layer never follows a redirect (`redirect: 'error'`), so a 307/308 cannot carry a token elsewhere.
 - **Basic mail screen (P6.07):** `src/features/mail/` — `InboxList` renders only the visible window

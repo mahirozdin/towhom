@@ -135,16 +135,24 @@ export async function beginSignIn(server: ServerIdentity, deps: SignInDeps): Pro
  * A pending login that predates the `address` field (P6.14) names its server by `instanceId` — the canonical REST
  * base, itself a usable address —, so it still completes against that server rather than the shared address
  * setting another tab may have changed; `officialInstanceId` (the official backend's REST base on this page) maps
- * back to the official address, keeping official-only behaviour. The saved address is the caller's last fallback.
+ * back to the official address, keeping official-only behaviour — unless `savedAddress` (the address setting's
+ * text) is that same URL entered explicitly as a custom address (P6.17): the login was then started against a custom
+ * selection, which stays custom (a custom address never shows as the official cloud). The saved address is the
+ * caller's last fallback.
  */
-export function pendingServerAddress(storage: KeyValueStorage, officialInstanceId?: string): string | undefined {
+export function pendingServerAddress(
+  storage: KeyValueStorage,
+  officialInstanceId?: string,
+  savedAddress?: string,
+): string | undefined {
   try {
     const raw = storage.getItem(PENDING_KEY);
     if (!raw) return undefined;
     const p = JSON.parse(raw) as Partial<PendingSignIn>;
     if (typeof p.address === 'string') return p.address;
     if (typeof p.instanceId === 'string' && p.instanceId.trim() !== '') {
-      return p.instanceId === officialInstanceId ? '' : p.instanceId;
+      if (p.instanceId !== officialInstanceId) return p.instanceId;
+      return savedAddress === p.instanceId ? p.instanceId : '';
     }
     return undefined;
   } catch {

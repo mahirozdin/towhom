@@ -122,13 +122,15 @@ export function App({ adapter, fetch: fetchFn }: AppProps = {}) {
         return;
       }
       void finishSignIn(url, {
-        connect: () =>
-          connectToServer(pendingServerAddress(pending, officialInstanceId(pageOrigin)) ?? addressText(addresses.load()), {
+        connect: () => {
+          const saved = addressText(addresses.load());
+          return connectToServer(pendingServerAddress(pending, officialInstanceId(pageOrigin), saved) ?? saved, {
             store: addresses,
             pageOrigin,
             remember: false,
             ...(fetchFn ? { fetch: fetchFn } : {}),
-          }),
+          });
+        },
         tokenEndpoint: (server: ServerIdentity) =>
           createTokenEndpoint(createBackendClient(server.endpoint, fetchFn ? { fetch: fetchFn } : {})),
         pending,
