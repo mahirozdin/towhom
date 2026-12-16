@@ -339,7 +339,8 @@ pub(crate) fn hides(css: &str) -> bool {
 
 /// Whether the declaration of `prop` that the browser applies is zero: the last valid one, unless an earlier valid
 /// one is `!important` and the later ones are not (`opacity:0;opacity:1` is shown). A declaration the browser
-/// drops at parse time (`opacity:x`, `opacity:1px`, an empty value) never overrides an earlier zero.
+/// drops at parse time (`opacity:x`, `opacity:1px`, `opacity:calc(1px)`, an empty value) or whose result cannot be
+/// checked here (`var(--x)`) never overrides an earlier zero.
 fn zero_value(lower: &str, prop: &str) -> bool {
     let mut last = None;
     let mut last_important = None;
@@ -351,15 +352,52 @@ fn zero_value(lower: &str, prop: &str) -> bool {
             continue;
         }
         let (value, important) = split_important(value.trim());
-        if !is_valid_value(prop, value) {
-            continue;
-        }
+        let zero = match classify_value(prop, value) {
+            Applied::Ignored => continue,
+            Applied::Zero => true,
+            Applied::NonZero => false,
+        };
         if important {
-            last_important = Some(value);
+            last_important = Some(zero);
         }
-        last = Some(value);
+        last = Some(zero);
     }
-    last_important.or(last).is_some_and(is_zero_number)
+    last_important.or(last).unwrap_or(false)
+}
+
+/// What a single declaration value of `prop` does to the hiding check.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Applied {
+    /// Dropped by the browser at parse time, or not verifiable here: never overrides an earlier value.
+    Ignored,
+    Zero,
+    NonZero,
+}
+
+/// Classifies a lower-cased, trimmed, `!important`-free value of `prop`.
+fn classify_value(prop: &str, value: &str) -> Applied {
+    if value.is_empty() {
+        return Applied::Ignored;
+    }
+    if CSS_WIDE_KEYWORDS.contains(&value) {
+        return Applied::NonZero;
+    }
+    // A `var()`/`env()` result is only known at computed-value time (and an empty one is dropped at parse time):
+    // it can hide as well as show, so it never overrides an earlier zero.
+    if value.contains("var(") || value.contains("env(") {
+        return Applied::Ignored;
+    }
+    if value.contains('(') {
+        return function_value(prop, value);
+    }
+    if !is_valid_value(prop, value) {
+        return Applied::Ignored;
+    }
+    if is_zero_number(value) {
+        Applied::Zero
+    } else {
+        Applied::NonZero
+    }
 }
 
 /// Splits a trailing `!important` (`! important` too) off a trimmed declaration value.
@@ -382,14 +420,11 @@ const LENGTH_UNITS: &[&str] = &[
     "cqi", "cqb", "cqmin", "cqmax", "cm", "mm", "q", "in", "pt", "pc",
 ];
 
-/// Whether the browser keeps a (lower-cased, trimmed, `!important`-free) value of `prop` at parse time. Strict on
-/// purpose: a value judged invalid only keeps an earlier zero in force, which hides rather than leaks text.
+/// Whether the browser keeps a (lower-cased, trimmed, `!important`-free) keyword or literal value of `prop` at parse
+/// time. Strict on purpose: a value judged invalid only keeps an earlier zero in force, which hides rather than leaks text.
 fn is_valid_value(prop: &str, value: &str) -> bool {
     if value.is_empty() {
         return false;
-    }
-    if CSS_WIDE_KEYWORDS.contains(&value) || is_value_function(prop, value) {
-        return true;
     }
     match prop {
         "opacity" => number_end(value).is_some_and(|end| matches!(&value[end..], "" | "%")),
@@ -438,34 +473,274 @@ fn is_length_percentage(value: &str) -> bool {
     unit == "%" || LENGTH_UNITS.contains(&unit) || (unit.is_empty() && zero)
 }
 
-/// A `calc()`/`min()`/`max()`/`clamp()`/`var()`/`env()` value (and `fit-content()` for `max-height`) with balanced
-/// parentheses and nothing after the closing one. Its result cannot be evaluated here, so it counts as non-zero.
-fn is_value_function(prop: &str, value: &str) -> bool {
-    let Some(open) = value.find('(') else {
-        return false;
+/// A `calc()`/`min()`/`max()`/`clamp()` value (and `fit-content()` for `max-height`). The browser drops a
+/// math function whose result type the property does not accept (`opacity:calc(1px)`: a length is not a number),
+/// so the expression is type-checked here; a result that cannot be checked (`calc(1px * 2px)`, `sign(1)`, a
+/// division by zero) is ignored too, so neither ever overrides an earlier zero. A result known to be zero or
+/// negative (`calc(1 - 1)`; the browser clamps negatives to zero) hides; a mixed-unit result (`calc(1em - 16px)`)
+/// is taken as non-zero.
+fn function_value(prop: &str, value: &str) -> Applied {
+    let mut parser = MathParser {
+        s: value.as_bytes(),
+        pos: 0,
+        depth: 0,
     };
-    let name = &value[..open];
-    let math = matches!(name, "calc" | "min" | "max" | "clamp" | "-webkit-calc");
-    let allowed =
-        math || matches!(name, "var" | "env") || (prop == "max-height" && name == "fit-content");
-    if !allowed || !value.ends_with(')') {
-        return false;
+    let fit_content = prop == "max-height" && value.starts_with("fit-content(");
+    let term = if fit_content {
+        parser.pos = "fit-content(".len();
+        parser.args().and_then(|mut args| {
+            let arg = args.pop().filter(|_| args.is_empty())?;
+            matches!(
+                arg.kind,
+                MathKind::Length | MathKind::Percent | MathKind::LengthPercent
+            )
+            .then_some(
+                // `fit-content(<length-percentage>)` clamps to the min-content size, never to zero.
+                MathTerm {
+                    kind: arg.kind,
+                    amount: None,
+                },
+            )
+        })
+    } else {
+        parser.unit()
+    };
+    let Some(term) = term.filter(|_| parser.pos == parser.s.len()) else {
+        return Applied::Ignored;
+    };
+    let accepted = match prop {
+        "opacity" => matches!(term.kind, MathKind::Number | MathKind::Percent),
+        _ => matches!(
+            term.kind,
+            MathKind::Length | MathKind::Percent | MathKind::LengthPercent
+        ),
+    };
+    match (accepted, term.amount) {
+        (false, _) => Applied::Ignored,
+        (true, Some((_, amount))) if amount.is_nan() || amount <= 0.0 => Applied::Zero,
+        (true, _) => Applied::NonZero,
     }
-    let mut depth = 0usize;
-    for (i, c) in value.char_indices().skip(open) {
-        match c {
-            '(' => depth += 1,
-            ')' => {
-                depth -= 1;
-                if depth == 0 && i + 1 != value.len() {
-                    return false;
-                }
-            }
-            _ => {}
+}
+
+/// Result type of a CSS math expression, as far as the hiding check needs it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MathKind {
+    Number,
+    Percent,
+    Length,
+    LengthPercent,
+}
+
+/// A typed math value; `amount` (unit, value) is known only while every operand shares one unit.
+#[derive(Clone, Copy, Debug)]
+struct MathTerm<'a> {
+    kind: MathKind,
+    amount: Option<(&'a str, f64)>,
+}
+
+impl<'a> MathTerm<'a> {
+    fn number(value: f64) -> Self {
+        MathTerm {
+            kind: MathKind::Number,
+            amount: Some(("", value)),
         }
     }
-    let inner = &value[open + 1..value.len() - 1];
-    depth == 0 && (!math || inner.bytes().any(|b| b.is_ascii_digit()))
+
+    /// `+`/`-` and the arguments of `min()`/`max()`/`clamp()`: the types must match (lengths and percentages mix).
+    fn add_kind(self, other: Self) -> Option<MathKind> {
+        use MathKind::{Length, LengthPercent, Percent};
+        if self.kind == other.kind {
+            return Some(self.kind);
+        }
+        let lp = |k| matches!(k, Length | Percent | LengthPercent);
+        (lp(self.kind) && lp(other.kind)).then_some(LengthPercent)
+    }
+
+    fn combine(self, other: Self, f: impl Fn(f64, f64) -> f64) -> Option<Self> {
+        let kind = self.add_kind(other)?;
+        let amount = match (self.amount, other.amount) {
+            (Some((u, a)), Some((v, b))) if u == v => Some((u, f(a, b))),
+            _ => None,
+        };
+        Some(MathTerm { kind, amount })
+    }
+}
+
+/// Maximum nesting of parentheses and functions the hiding check evaluates; deeper is ignored (never overrides).
+const MATH_MAX_DEPTH: usize = 32;
+
+/// Recursive-descent parser for CSS math functions over a lower-cased value. Every method returns `None` for a
+/// syntax or type error and for anything it cannot verify.
+struct MathParser<'a> {
+    s: &'a [u8],
+    pos: usize,
+    depth: usize,
+}
+
+impl<'a> MathParser<'a> {
+    fn skip_ws(&mut self) -> usize {
+        let start = self.pos;
+        while self.s.get(self.pos).is_some_and(u8::is_ascii_whitespace) {
+            self.pos += 1;
+        }
+        self.pos - start
+    }
+
+    fn text(&self, from: usize, to: usize) -> &'a str {
+        std::str::from_utf8(&self.s[from..to]).unwrap_or("")
+    }
+
+    /// Comma-separated sums up to and including the closing `)` of a function whose `(` was consumed.
+    fn args(&mut self) -> Option<Vec<MathTerm<'a>>> {
+        self.depth += 1;
+        if self.depth > MATH_MAX_DEPTH {
+            return None;
+        }
+        let mut args = Vec::new();
+        loop {
+            self.skip_ws();
+            args.push(self.sum()?);
+            self.skip_ws();
+            match self.s.get(self.pos) {
+                Some(b',') => self.pos += 1,
+                Some(b')') => {
+                    self.pos += 1;
+                    self.depth -= 1;
+                    return Some(args);
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    /// `product (WS ('+'|'-') WS product)*`: CSS requires whitespace on both sides of `+` and `-`.
+    fn sum(&mut self) -> Option<MathTerm<'a>> {
+        let mut acc = self.product()?;
+        loop {
+            let save = self.pos;
+            let before = self.skip_ws();
+            let op = self.s.get(self.pos).copied();
+            let after_ws = self
+                .s
+                .get(self.pos + 1)
+                .is_some_and(u8::is_ascii_whitespace);
+            if before == 0 || !matches!(op, Some(b'+' | b'-')) || !after_ws {
+                self.pos = save;
+                return Some(acc);
+            }
+            self.pos += 1;
+            self.skip_ws();
+            let rhs = self.product()?;
+            acc = if op == Some(b'+') {
+                acc.combine(rhs, |a, b| a + b)?
+            } else {
+                acc.combine(rhs, |a, b| a - b)?
+            };
+        }
+    }
+
+    /// `unit (('*'|'/') unit)*`: one side of `*` and the right side of `/` must be a plain number.
+    fn product(&mut self) -> Option<MathTerm<'a>> {
+        let mut acc = self.unit()?;
+        loop {
+            let save = self.pos;
+            self.skip_ws();
+            let op = self.s.get(self.pos).copied();
+            if !matches!(op, Some(b'*' | b'/')) {
+                self.pos = save;
+                return Some(acc);
+            }
+            self.pos += 1;
+            self.skip_ws();
+            let rhs = self.unit()?;
+            let number = |t: MathTerm<'a>| match (t.kind, t.amount) {
+                (MathKind::Number, Some((_, n))) => Some(n),
+                _ => None,
+            };
+            acc = if op == Some(b'*') {
+                let (factor, other) = match (number(acc), number(rhs)) {
+                    (Some(n), _) => (n, rhs),
+                    (None, Some(n)) => (n, acc),
+                    (None, None) => return None,
+                };
+                MathTerm {
+                    kind: other.kind,
+                    amount: other.amount.map(|(u, v)| (u, v * factor)),
+                }
+            } else {
+                let divisor = number(rhs).filter(|n| *n != 0.0)?;
+                MathTerm {
+                    kind: acc.kind,
+                    amount: acc.amount.map(|(u, v)| (u, v / divisor)),
+                }
+            };
+        }
+    }
+
+    /// A number/dimension/percentage, a parenthesised sum, a nested math function or the constants `pi` and `e`.
+    fn unit(&mut self) -> Option<MathTerm<'a>> {
+        let rest = &self.s[self.pos..];
+        if rest.first() == Some(&b'(') {
+            self.pos += 1;
+            let mut inner = self.args()?;
+            return inner.pop().filter(|_| inner.is_empty());
+        }
+        if let Some(end) = number_end(self.text(self.pos, self.s.len())) {
+            let value: f64 = self.text(self.pos, self.pos + end).parse().ok()?;
+            let unit_start = self.pos + end;
+            let mut unit_end = unit_start;
+            if self.s.get(unit_end) == Some(&b'%') {
+                unit_end += 1;
+            } else {
+                while self.s.get(unit_end).is_some_and(u8::is_ascii_lowercase) {
+                    unit_end += 1;
+                }
+            }
+            let unit = self.text(unit_start, unit_end);
+            self.pos = unit_end;
+            let kind = match unit {
+                "" => MathKind::Number,
+                "%" => MathKind::Percent,
+                u if LENGTH_UNITS.contains(&u) => MathKind::Length,
+                _ => return None,
+            };
+            return Some(MathTerm {
+                kind,
+                amount: Some((unit, value)),
+            });
+        }
+        let start = self.pos;
+        while self
+            .s
+            .get(self.pos)
+            .is_some_and(|b| b.is_ascii_lowercase() || *b == b'-')
+        {
+            self.pos += 1;
+        }
+        let name = self.text(start, self.pos);
+        if self.s.get(self.pos) != Some(&b'(') {
+            return match name {
+                "pi" => Some(MathTerm::number(std::f64::consts::PI)),
+                "e" => Some(MathTerm::number(std::f64::consts::E)),
+                _ => None,
+            };
+        }
+        self.pos += 1;
+        let args = self.args()?;
+        match (name, args.as_slice()) {
+            ("calc" | "-webkit-calc", [one]) => Some(*one),
+            ("min" | "max", [first, others @ ..]) => others.iter().try_fold(*first, |acc, t| {
+                if name == "min" {
+                    acc.combine(*t, f64::min)
+                } else {
+                    acc.combine(*t, f64::max)
+                }
+            }),
+            // `clamp(MIN, VAL, MAX)` = `max(MIN, min(VAL, MAX))`.
+            ("clamp", [lo, val, hi]) => lo.combine(val.combine(*hi, f64::min)?, f64::max),
+            _ => None,
+        }
+    }
 }
 
 /// End of the CSS `<number>` at the start of `value` (sign, digits, fraction, exponent), if there is one.
