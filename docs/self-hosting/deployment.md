@@ -211,7 +211,8 @@ account leases and drives each account through the IMAP + SMTP or JMAP adapter o
 | `TOWHOM_MAILBOX_OAUTH_MICROSOFT_CLIENT_ID` | ToWhom's mailbox OAuth client at Microsoft (the same client as the API process). Unset → OAuth mailboxes are unavailable and every other `TOWHOM_MAILBOX_OAUTH_MICROSOFT_*` must be unset |
 | `TOWHOM_MAILBOX_OAUTH_MICROSOFT_ISSUER`, `_AUTHORIZATION_ENDPOINT`, `_TOKEN_ENDPOINT`, `_JWKS_URI`, `_REDIRECT_URI`, `_CLIENT_SECRET_FILE` | Required with the client ID except the optional secret file: the issuer (one `{tenantid}` placeholder allowed), HTTPS endpoints and the backend's exact callback `https://<api>/v1/accounts/oauth/callback`; access tokens are refreshed single-flight through the token endpoint and kept in the vault |
 
-Not yet configurable (TODO P8.25): stored servers for presets whose servers the user names. A configuration error
+Servers of per-server presets (Stalwart, Thundermail, Other) are not process configuration: each account stores
+its own, named at connect (P8.25; [sync](../architecture/sync.md#sync-worker-wiring-p814)). A configuration error
 exits 2, an unreachable database 1; messages name the variable, never its value.
 
 ## Official apps with a custom server address

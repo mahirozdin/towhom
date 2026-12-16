@@ -81,6 +81,7 @@ use domain::error::ApiErrorCode;
 use domain::id::{DraftId, FolderId, MailboxAccountId, MessageId, OperationId, OrganizationId};
 use serde::Deserialize;
 use service::accounts::{ConnectNext, ConnectRequest, CredentialMethod, SecretBytes};
+use service::accounts::{ImapServer, JmapServer, ManualSettings, Security, SmtpServer};
 use service::actions::{ActionKind, ActionRequest};
 use service::backfill::{BackfillChoice, BackfillControl, BackfillView};
 use service::context::{ContextRequest, Representation};
@@ -1564,6 +1565,56 @@ fn account_summary(a: service::sync::AccountSummary) -> Result<wire::AccountSumm
     })
 }
 
+/// The wire servers of a connect (P8.25); the service checks policy and fit with the protocol.
+fn account_servers(s: wire::AccountServers) -> Result<ManualSettings, ServiceError> {
+    let port = |p: i64| {
+        u16::try_from(p)
+            .ok()
+            .filter(|p| *p != 0)
+            .ok_or(ServiceError::BadRequest("servers: port must be 1-65535"))
+    };
+    let security = |t: wire::TlsMode| match t {
+        wire::TlsMode::ImplicitTls => Security::ImplicitTls,
+        wire::TlsMode::Starttls => Security::StartTls,
+    };
+    let imap = s
+        .imap
+        .map(|m| {
+            Ok::<_, ServiceError>(ImapServer {
+                host: m.host,
+                port: port(m.port)?,
+                security: security(m.security),
+            })
+        })
+        .transpose()?;
+    let smtp = s
+        .smtp
+        .map(|m| {
+            Ok::<_, ServiceError>(SmtpServer {
+                host: m.host,
+                port: port(m.port)?,
+                security: security(m.security),
+            })
+        })
+        .transpose()?;
+    let jmap = match s.jmap {
+        None => None,
+        Some(j) => Some(match (j.session_url, j.host, j.port) {
+            (Some(url), None, None) => JmapServer::SessionUrl(url),
+            (None, Some(host), p) => JmapServer::WellKnown {
+                host,
+                port: p.map(port).transpose()?,
+            },
+            _ => {
+                return Err(ServiceError::BadRequest(
+                    "servers.jmap takes either session_url or host",
+                ));
+            }
+        }),
+    };
+    Ok(ManualSettings { imap, smtp, jmap })
+}
+
 async fn connect_account(
     State(state): State<AppState>,
     axum::Extension(rid): axum::Extension<RequestId>,
@@ -1586,6 +1637,7 @@ async fn connect_account(
             },
             // Moved, not copied: the only copy of the credential is the zeroizing buffer.
             secret: body.secret.map(|s| SecretBytes::new(s.into_bytes())),
+            servers: body.servers.map(account_servers).transpose()?,
         };
         let connected = state
             .service

@@ -356,6 +356,23 @@ pub struct Preset {
 }
 
 impl Preset {
+    /// The user names the servers of this preset (P8.25): it has no fixed endpoint (`Other`) or its JMAP
+    /// endpoint is the well-known URL on the user's server (Stalwart, Thundermail). Such an account stores
+    /// its servers with the account ([`crate::ManualSettings::to_stored`]); every other preset refuses them.
+    pub fn takes_servers(&self) -> bool {
+        self.transports.is_empty()
+            || self
+                .transports
+                .iter()
+                .any(|t| matches!(t, Transport::Jmap(JmapEndpoint::WellKnownPerServer)))
+    }
+
+    /// Servers must be given at connect: nothing is known without them (`Other`). A well-known per-server
+    /// preset without stored servers uses `https://<address domain>/.well-known/jmap` (RFC 8620 §2.2).
+    pub fn requires_servers(&self) -> bool {
+        self.transports.is_empty()
+    }
+
     /// Protocols the preset can use, preferred first.
     pub fn protocols(&self) -> &'static [Protocol] {
         self.protocols

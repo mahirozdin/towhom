@@ -7,8 +7,9 @@
 //!    address is decrypted with the organization's field keys. A missing row is [`ConnectError::Revoked`] (the
 //!    account was disconnected).
 //! 2. The servers come from the [`ServerDirectory`] ([`PresetServers`]: the preset's fixed IMAP + SMTP or JMAP
-//!    endpoints; a preset whose servers the user names — Stalwart, Other — has none stored yet and is
-//!    `unsupported`).
+//!    endpoints; for a preset whose servers the user names — Stalwart, Thundermail, Other — the servers stored
+//!    field-encrypted with the account (`servers_enc`, P8.25), else the address domain's JMAP well-known URL;
+//!    Other without servers is `unsupported`, unreadable stored servers `permanent`).
 //! 3. The credential is decrypted inside connection-manager ([`CredentialSource`], I-10) right before each
 //!    login: a password or app password signs in as the address; an OAuth account gets an access token from
 //!    [`OAuthTokens`] (single-flight refresh in `connection_manager::oauth`). A vault row that is gone or a dead
@@ -35,7 +36,10 @@ use provider_imap::{
     SmtpServer,
 };
 use provider_jmap::{JmapAdapter, JmapAuth, JmapClient, JmapServer};
-use provider_presets::{PresetId, Protocol as PresetProtocol, Transport};
+use provider_presets::{
+    ManualSettings, PresetId, Protocol as PresetProtocol, Transport, email_domain,
+};
+use service::accounts::SERVERS_FIELD;
 use service::mailbox_oauth::{MailboxOAuthProvider, MailboxTokenTransport};
 use sqlx::postgres::PgPool;
 use storage::field::FieldContext;
@@ -195,12 +199,19 @@ pub enum Servers {
 
 /// Looks up an account's servers.
 pub trait ServerDirectory: Send + Sync + 'static {
-    /// The servers of `preset` over `protocol` for `address`; `None` when they are not known.
-    fn servers(&self, preset: PresetId, protocol: PresetProtocol, address: &str)
-    -> Option<Servers>;
+    /// The servers of `preset` over `protocol` for `address`, given the servers stored with the account
+    /// (`stored`, already validated for `protocol`); `None` when they are not known.
+    fn servers(
+        &self,
+        preset: PresetId,
+        protocol: PresetProtocol,
+        address: &str,
+        stored: Option<&ManualSettings>,
+    ) -> Option<Servers>;
 }
 
-/// The preset table's fixed endpoints.
+/// The preset table's endpoints: fixed ones, or for a per-server preset the stored servers (else the JMAP
+/// well-known URL on the address domain).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PresetServers;
 
@@ -209,22 +220,31 @@ impl ServerDirectory for PresetServers {
         &self,
         preset: PresetId,
         protocol: PresetProtocol,
-        _address: &str,
+        address: &str,
+        stored: Option<&ManualSettings>,
     ) -> Option<Servers> {
-        preset
-            .preset()
-            .transports
-            .iter()
-            .find_map(|t| match (t, protocol) {
-                (Transport::Imap { imap, smtp }, PresetProtocol::Imap) => Some(Servers::Imap {
-                    imap: imap.imap_server(),
-                    smtp: smtp.smtp_server(),
+        let row = preset.preset();
+        // Only a per-server preset takes stored servers: a fixed preset never connects elsewhere.
+        if let Some(s) = stored.filter(|_| row.takes_servers()) {
+            return match protocol {
+                PresetProtocol::Imap => Some(Servers::Imap {
+                    imap: s.imap.clone()?,
+                    smtp: s.smtp.clone()?,
                 }),
-                (Transport::Jmap(endpoint), PresetProtocol::Jmap) => {
-                    endpoint.server(None).map(Servers::Jmap)
-                }
-                _ => None,
-            })
+                PresetProtocol::Jmap => s.jmap.clone().map(Servers::Jmap),
+            };
+        }
+        let domain = email_domain(address).ok();
+        row.transports.iter().find_map(|t| match (t, protocol) {
+            (Transport::Imap { imap, smtp }, PresetProtocol::Imap) => Some(Servers::Imap {
+                imap: imap.imap_server(),
+                smtp: smtp.smtp_server(),
+            }),
+            (Transport::Jmap(endpoint), PresetProtocol::Jmap) => {
+                endpoint.server(domain.as_deref()).map(Servers::Jmap)
+            }
+            _ => None,
+        })
     }
 }
 
@@ -318,6 +338,12 @@ impl<K: KeyEncryptionKey + Clone + 'static, O: OAuthTokens> LoginSource for Prod
     }
 }
 
+/// Preset, protocol, login address and stored servers of an account.
+type AccountRecord = (PresetId, PresetProtocol, String, Option<ManualSettings>);
+
+/// `provider_preset`, `protocol`, `email_enc`, `servers_enc` of an account row.
+type AccountColumns = (String, String, Vec<u8>, Option<Vec<u8>>);
+
 /// The production connector.
 pub struct ProductionConnector<K, O, D, R> {
     pool: PgPool,
@@ -393,19 +419,26 @@ where
         &self,
         account: &AccountRef,
     ) -> Result<(PresetId, PresetProtocol, String), ConnectError> {
+        self.account_record(account)
+            .await
+            .map(|(preset, protocol, address, _)| (preset, protocol, address))
+    }
+
+    /// The account's preset, protocol, login address and stored servers (validated for the protocol).
+    async fn account_record(&self, account: &AccountRef) -> Result<AccountRecord, ConnectError> {
         let unavailable = |k| ConnectError::Unavailable(ProviderError::new(k));
         let mut tx = tenant_tx(&self.pool, account.organization())
             .await
             .map_err(|_| unavailable(ProviderErrorKind::Transient))?;
-        let row: Option<(String, String, Vec<u8>)> = sqlx::query_as(
-            "SELECT provider_preset, protocol, email_enc FROM mailbox_accounts WHERE id = $1::uuid",
+        let row: Option<AccountColumns> = sqlx::query_as(
+            "SELECT provider_preset, protocol, email_enc, servers_enc FROM mailbox_accounts WHERE id = $1::uuid",
         )
         .bind(account.account().to_string())
         .fetch_optional(&mut *tx)
         .await
         .map_err(|_| unavailable(ProviderErrorKind::Transient))?;
         let _ = tx.commit().await;
-        let (preset, protocol, enc) = row.ok_or(ConnectError::Revoked)?;
+        let (preset, protocol, enc, servers_enc) = row.ok_or(ConnectError::Revoked)?;
         let preset =
             PresetId::from_key(&preset).ok_or(unavailable(ProviderErrorKind::Unsupported))?;
         let protocol = match protocol.as_str() {
@@ -413,10 +446,11 @@ where
             "jmap" => PresetProtocol::Jmap,
             _ => return Err(unavailable(ProviderErrorKind::Unsupported)),
         };
-        let plain = self
+        let keyring = self
             .roots
             .keyring(account.organization())
-            .map_err(|_| unavailable(ProviderErrorKind::Permanent))?
+            .map_err(|_| unavailable(ProviderErrorKind::Permanent))?;
+        let plain = keyring
             .decrypt(
                 &FieldContext::new("mailbox_accounts.email_enc", account.account().uuid()),
                 &enc,
@@ -424,7 +458,39 @@ where
             .map_err(|_| unavailable(ProviderErrorKind::Permanent))?;
         let address = String::from_utf8(plain.to_vec())
             .map_err(|_| unavailable(ProviderErrorKind::Permanent))?;
-        Ok((preset, protocol, address))
+        let servers = match servers_enc {
+            None => None,
+            Some(enc) => {
+                let plain = keyring
+                    .decrypt(
+                        &FieldContext::new(SERVERS_FIELD, account.account().uuid()),
+                        &enc,
+                    )
+                    .map_err(|_| unavailable(ProviderErrorKind::Permanent))?;
+                let text = std::str::from_utf8(&plain)
+                    .map_err(|_| unavailable(ProviderErrorKind::Permanent))?;
+                Some(
+                    ManualSettings::from_stored(text, protocol)
+                        .map_err(|_| unavailable(ProviderErrorKind::Permanent))?,
+                )
+            }
+        };
+        Ok((preset, protocol, address, servers))
+    }
+
+    /// The account's preset and the servers it connects to.
+    pub async fn servers_for(
+        &self,
+        account: &AccountRef,
+    ) -> Result<(PresetId, Servers), ConnectError> {
+        let (preset, protocol, address, stored) = self.account_record(account).await?;
+        let servers = self
+            .directory
+            .servers(preset, protocol, &address, stored.as_ref())
+            .ok_or(ConnectError::Unavailable(ProviderError::new(
+                ProviderErrorKind::Unsupported,
+            )))?;
+        Ok((preset, servers))
     }
 
     /// The account's preset, protocol and sign-in (the credential itself is read at each login).
@@ -450,13 +516,8 @@ where
         &self,
         account: &AccountRef,
     ) -> Result<AnyAdapter<R, ProductionLogin<K, O>>, ConnectError> {
-        let (preset, protocol, login) = self.login_for(account).await?;
-        let servers = self
-            .directory
-            .servers(preset, protocol, &login.address)
-            .ok_or(ConnectError::Unavailable(ProviderError::new(
-                ProviderErrorKind::Unsupported,
-            )))?;
+        let (preset, servers) = self.servers_for(account).await?;
+        let (_, _, login) = self.login_for(account).await?;
         let inner = match servers {
             Servers::Imap { imap, smtp } => {
                 // The credential is checked now (a revoked one stops here); connections open on demand.
@@ -511,31 +572,45 @@ mod tests {
 
     #[test]
     fn preset_servers_follow_the_preset_table_and_its_protocol() {
-        let gmail = PresetServers.servers(PresetId::Gmail, PresetProtocol::Imap, "a@gmail.com");
+        let gmail =
+            PresetServers.servers(PresetId::Gmail, PresetProtocol::Imap, "a@gmail.com", None);
         assert!(matches!(gmail, Some(Servers::Imap { ref imap, ref smtp })
             if imap.host == "imap.gmail.com" && imap.port == 993 && smtp.port != 25));
         assert!(
             PresetServers
-                .servers(PresetId::Gmail, PresetProtocol::Jmap, "a@gmail.com")
+                .servers(PresetId::Gmail, PresetProtocol::Jmap, "a@gmail.com", None)
                 .is_none()
         );
         assert!(matches!(
-            PresetServers.servers(PresetId::Fastmail, PresetProtocol::Jmap, "a@fastmail.com"),
+            PresetServers.servers(
+                PresetId::Fastmail,
+                PresetProtocol::Jmap,
+                "a@fastmail.com",
+                None
+            ),
             Some(Servers::Jmap(JmapServer::SessionUrl(_)))
         ));
         assert!(matches!(
-            PresetServers.servers(PresetId::Fastmail, PresetProtocol::Imap, "a@fastmail.com"),
+            PresetServers.servers(
+                PresetId::Fastmail,
+                PresetProtocol::Imap,
+                "a@fastmail.com",
+                None
+            ),
             Some(Servers::Imap { .. })
         ));
-        // Servers the user names are not stored yet.
-        assert!(
-            PresetServers
-                .servers(PresetId::Stalwart, PresetProtocol::Jmap, "a@x.test")
-                .is_none()
+        // P8.25: a per-server preset without stored servers: well-known on the address domain (Stalwart), nothing
+        // for Other.
+        assert_eq!(
+            PresetServers.servers(PresetId::Stalwart, PresetProtocol::Jmap, "a@X.test", None),
+            Some(Servers::Jmap(JmapServer::WellKnown {
+                host: "x.test".to_owned(),
+                port: None
+            }))
         );
         assert!(
             PresetServers
-                .servers(PresetId::Other, PresetProtocol::Imap, "a@x.test")
+                .servers(PresetId::Other, PresetProtocol::Imap, "a@x.test", None)
                 .is_none()
         );
     }

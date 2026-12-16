@@ -4027,6 +4027,64 @@ components:
           description: >-
             Password or app password; required for those methods, refused for oauth2. Write-only: stored only in
             the encrypted vault, never returned, logged or echoed.
+        servers:
+          $ref: '#/components/schemas/AccountServers'
+    AccountServers:
+      type: object
+      description: >-
+        Servers the user names (P8.25), accepted only for a per-server preset (stalwart, thundermail, other) and
+        required for other; a fixed-endpoint preset refuses them (400). An imap account names imap and smtp
+        (submission) and no jmap; a jmap account names jmap only. TLS only (no plaintext mode), never SMTP port
+        25, hosts in DNS (A-label) or IP-literal form; every host still passes the server's SSRF guard at connect
+        time. Stored field-encrypted with the account and never returned; part of the compared idempotent payload.
+        A stalwart or thundermail account without servers uses https://<address domain>/.well-known/jmap.
+      properties:
+        imap:
+          $ref: '#/components/schemas/MailServer'
+        smtp:
+          $ref: '#/components/schemas/MailServer'
+        jmap:
+          $ref: '#/components/schemas/JmapServerSetting'
+    MailServer:
+      type: object
+      description: An IMAP or SMTP submission server.
+      required: [host, port, security]
+      properties:
+        host:
+          type: string
+          minLength: 1
+          maxLength: 253
+          description: DNS name (A-label form) or IP literal; also the TLS server name.
+        port:
+          type: integer
+          minimum: 1
+          maximum: 65535
+        security:
+          $ref: '#/components/schemas/TlsMode'
+    TlsMode:
+      type: string
+      description: implicit_tls = TLS from the first byte (993 / 465); starttls = STARTTLS before anything else.
+      enum:
+        - implicit_tls
+        - starttls
+    JmapServerSetting:
+      type: object
+      description: >-
+        A JMAP server: either session_url (an https session URL without credentials) or host (with an optional
+        port, default 443) for https://<host>[:port]/.well-known/jmap; exactly one of session_url and host.
+      properties:
+        session_url:
+          type: string
+          minLength: 1
+          maxLength: 2048
+        host:
+          type: string
+          minLength: 1
+          maxLength: 253
+        port:
+          type: integer
+          minimum: 1
+          maximum: 65535
     ConnectNextStep:
       type: string
       description: What the client does next; none = wait for the connection state, oauth_authorization = run OAuth.

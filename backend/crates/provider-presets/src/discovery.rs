@@ -40,6 +40,11 @@ pub enum PresetError {
     InvalidUrl,
     /// Neither JMAP nor an IMAP server was given.
     Incomplete,
+    /// The servers do not fit the account's protocol (IMAP needs IMAP + submission and no JMAP; JMAP needs
+    /// JMAP only).
+    ProtocolMismatch,
+    /// Stored servers that cannot be read back.
+    Malformed,
 }
 
 impl PresetError {
@@ -52,6 +57,8 @@ impl PresetError {
             Self::RelayPortRefused => "preset_relay_port_refused",
             Self::InvalidUrl => "preset_invalid_url",
             Self::Incomplete => "preset_incomplete",
+            Self::ProtocolMismatch => "preset_protocol_mismatch",
+            Self::Malformed => "preset_malformed",
         }
     }
 }
@@ -297,6 +304,9 @@ fn within(host: &str, domain: &str) -> bool {
             .is_some_and(|rest| rest.ends_with('.'))
 }
 
+/// Longest JMAP session URL accepted from a user.
+pub const MAX_SESSION_URL_LEN: usize = 2048;
+
 /// Settings typed by the user (preset `Other`). TLS only by construction (no plaintext mode exists).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ManualSettings {
@@ -331,6 +341,9 @@ impl ManualSettings {
                 check_host_port(host, port.unwrap_or(443))?;
             }
             Some(JmapServer::SessionUrl(raw)) => {
+                if raw.len() > MAX_SESSION_URL_LEN {
+                    return Err(PresetError::InvalidUrl);
+                }
                 let url = url::Url::parse(raw).map_err(|_| PresetError::InvalidUrl)?;
                 if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some()
                 {

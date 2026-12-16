@@ -320,6 +320,32 @@ export interface ConnectAccountRequest {
   auth_method: CredentialMethod;
   /** Password or app password; required for those methods, refused for oauth2. Write-only: stored only in the encrypted vault, never returned, logged or echoed. */
   secret?: string;
+  servers?: AccountServers;
+}
+
+/** Servers the user names (P8.25), accepted only for a per-server preset (stalwart, thundermail, other) and required for other; a fixed-endpoint preset refuses them (400). An imap account names imap and smtp (submission) and no jmap; a jmap account names jmap only. TLS only (no plaintext mode), never SMTP port 25, hosts in DNS (A-label) or IP-literal form; every host still passes the server's SSRF guard at connect time. Stored field-encrypted with the account and never returned; part of the compared idempotent payload. A stalwart or thundermail account without servers uses https://<address domain>/.well-known/jmap. */
+export interface AccountServers {
+  imap?: MailServer;
+  smtp?: MailServer;
+  jmap?: JmapServerSetting;
+}
+
+/** An IMAP or SMTP submission server. */
+export interface MailServer {
+  /** DNS name (A-label form) or IP literal; also the TLS server name. */
+  host: string;
+  port: number;
+  security: TlsMode;
+}
+
+/** implicit_tls = TLS from the first byte (993 / 465); starttls = STARTTLS before anything else. */
+export type TlsMode = 'implicit_tls' | 'starttls';
+
+/** A JMAP server: either session_url (an https session URL without credentials) or host (with an optional port, default 443) for https://<host>[:port]/.well-known/jmap; exactly one of session_url and host. */
+export interface JmapServerSetting {
+  session_url?: string;
+  host?: string;
+  port?: number;
 }
 
 /** What the client does next; none = wait for the connection state, oauth_authorization = run OAuth. */

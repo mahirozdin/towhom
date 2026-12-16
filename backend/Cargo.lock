@@ -1542,6 +1542,8 @@ dependencies = [
  "egress",
  "provider-imap",
  "provider-jmap",
+ "serde",
+ "serde_json",
  "tokio",
  "url",
 ]

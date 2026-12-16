@@ -151,6 +151,7 @@ fn connect_body(email: &str) -> wire::ConnectAccountRequest {
         email: email.to_owned(),
         auth_method: wire::CredentialMethod::AppPassword,
         secret: Some(APP_SECRET.to_owned()),
+        servers: None,
     }
 }
 
@@ -1829,6 +1830,64 @@ async fn accounts_over_http() {
     )
     .await;
     assert_eq!((r.status, r.error_code().as_str()), (401, "unauthorized"));
+
+    // P8.25: Other with the servers the user names → 201, the hosts are not echoed; a JMAP setting with both a
+    // session URL and a host, port 0, or servers for a fixed preset → 400.
+    let mut other = connect_body("me@posta.example.org");
+    other.provider_preset = "other".to_owned();
+    other.auth_method = wire::CredentialMethod::Password;
+    let mail = |host: &str, port: i64, security| wire::MailServer {
+        host: host.to_owned(),
+        port,
+        security,
+    };
+    other.servers = Some(wire::AccountServers {
+        imap: Some(mail(
+            "imap.posta.example.org",
+            993,
+            wire::TlsMode::ImplicitTls,
+        )),
+        smtp: Some(mail("smtp.posta.example.org", 587, wire::TlsMode::Starttls)),
+        jmap: None,
+    });
+    let r = send(
+        &app,
+        wire::connect_account_request("c-7", None, Some(ORG_A), &other),
+        Some(&owner),
+    )
+    .await;
+    assert_eq!(r.status, 201, "{}", String::from_utf8_lossy(&r.body));
+    assert!(!String::from_utf8_lossy(&r.body).contains("posta.example.org"));
+    let mut both = other.clone();
+    both.email = "you@posta.example.org".to_owned();
+    both.protocol = wire::MailProtocol::Jmap;
+    both.servers = Some(wire::AccountServers {
+        imap: None,
+        smtp: None,
+        jmap: Some(wire::JmapServerSetting {
+            session_url: Some("https://jmap.posta.example.org/session".to_owned()),
+            host: Some("jmap.posta.example.org".to_owned()),
+            port: None,
+        }),
+    });
+    let mut zero = other.clone();
+    zero.email = "zero@posta.example.org".to_owned();
+    zero.servers.as_mut().unwrap().imap.as_mut().unwrap().port = 0;
+    let mut fixed = connect_body("fixed@icloud.com");
+    fixed.servers = other.servers.clone();
+    for (n, body) in [both, zero, fixed].iter().enumerate() {
+        let r = send(
+            &app,
+            wire::connect_account_request(&format!("c-8-{n}"), None, Some(ORG_A), body),
+            Some(&owner),
+        )
+        .await;
+        assert_eq!(
+            (r.status, r.error_code().as_str()),
+            (400, "bad_request"),
+            "case {n}"
+        );
+    }
 
     // Disconnect: read-only grantee 403; stale authentication 401 step_up_required (typed); then 200 and 404.
     let r = send(

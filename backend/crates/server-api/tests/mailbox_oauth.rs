@@ -440,6 +440,7 @@ async fn connect_oauth_account(app: &Router, key: &str, email: &str) -> String {
                 email: email.to_owned(),
                 auth_method: wire::CredentialMethod::Oauth2,
                 secret: None,
+                servers: None,
             },
         ),
         Some(&token(U_PERSONAL)),

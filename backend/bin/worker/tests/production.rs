@@ -5,8 +5,11 @@
 //!   decrypted login address with the vault credential, read again at every login.
 //! * An OAuth account signs in with XOAUTH2 from the token source; a dead grant is `Revoked`; without an OAuth
 //!   client the account is unavailable (not revoked).
-//! * A deleted vault credential and a deleted account are `Revoked`; a preset whose servers the user names has no
-//!   stored servers yet and is `unavailable: unsupported`.
+//! * A deleted vault credential and a deleted account are `Revoked`.
+//! * P8.25: a per-server preset opens at the servers stored with the account (`servers_enc`, field-encrypted);
+//!   Stalwart / Thundermail without stored servers use the address domain's JMAP well-known URL; Other without
+//!   servers is `unavailable: unsupported`; unreadable stored servers are `unavailable: permanent`; a
+//!   fixed-endpoint preset ignores a stored value.
 //!
 //! No provider is contacted: IMAP connections open on demand (the adapters themselves are covered by the
 //! Stalwart contract suites of `provider-imap` and `provider-jmap`).
@@ -19,7 +22,8 @@ use domain::id::{MailboxAccountId, OrganizationId};
 use egress::{EgressGuard, EgressPolicy};
 use provider_core::{AccountRef, ProviderErrorKind};
 use provider_imap::{Credentials, Login, LoginSource, OAuthBearer};
-use provider_presets::PresetId;
+use provider_presets::{ImapServer, JmapServer, ManualSettings, PresetId, Security, SmtpServer};
+use service::accounts::SERVERS_FIELD;
 use sqlx::postgres::{PgPool, PgPoolOptions};
 use sqlx::{AssertSqlSafe, Executor};
 use storage::field::FieldContext;
@@ -29,12 +33,17 @@ use storage::{APP_ROLE, VAULT_ROLE};
 use worker::adapters::Protocol;
 use worker::connector::{ConnectError, Connector};
 use worker::keys::FieldRoots;
-use worker::production::{NoOAuth, OAuthTokens, PresetServers, ProductionConnector};
+use worker::production::{NoOAuth, OAuthTokens, PresetServers, ProductionConnector, Servers};
 
 const ORG: &str = "01900000-0000-7000-8000-0000000000a0";
 const PASSWORD_ACCT: &str = "01900000-0000-7000-8000-0000000000a1";
 const OAUTH_ACCT: &str = "01900000-0000-7000-8000-0000000000a2";
 const STALWART_ACCT: &str = "01900000-0000-7000-8000-0000000000a3";
+const OTHER_ACCT: &str = "01900000-0000-7000-8000-0000000000a4";
+const NAMED_ACCT: &str = "01900000-0000-7000-8000-0000000000a5";
+const BARE_OTHER_ACCT: &str = "01900000-0000-7000-8000-0000000000a6";
+const BROKEN_ACCT: &str = "01900000-0000-7000-8000-0000000000a7";
+const FORGED_ACCT: &str = "01900000-0000-7000-8000-0000000000a8";
 const FIELD_ROOT: &[u8] = b"p8.22-test-field-root-secret-0123456789abcdef";
 const KEK_ROOT: &[u8] = b"p8.22-test-kek-root-secret-0123456789abcdef!!";
 const APP_PASSWORD: &str = "abcd efgh ijkl mnop";
@@ -61,10 +70,68 @@ async fn setup(db: &PgPool) {
     let mut sql = format!(
         "INSERT INTO organizations (id, kind, name, data_region) VALUES ('{ORG}', 'company', 'Org', 'eu');"
     );
-    for (n, (id, preset, protocol, address)) in [
-        (PASSWORD_ACCT, "gmail", "imap", "ana@gmail.com"),
-        (OAUTH_ACCT, "outlook_com", "imap", "ana@outlook.com"),
-        (STALWART_ACCT, "stalwart", "jmap", "ana@mail.example.test"),
+    let imap_servers = ManualSettings {
+        imap: Some(ImapServer {
+            host: "imap.posta.example.test".to_owned(),
+            port: 993,
+            security: Security::ImplicitTls,
+        }),
+        smtp: Some(SmtpServer {
+            host: "smtp.posta.example.test".to_owned(),
+            port: 465,
+            security: Security::ImplicitTls,
+        }),
+        jmap: None,
+    }
+    .to_stored();
+    let jmap_servers = ManualSettings {
+        imap: None,
+        smtp: None,
+        jmap: Some(JmapServer::SessionUrl(
+            "https://jmap.example.test/jmap/session".to_owned(),
+        )),
+    }
+    .to_stored();
+    let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+    for (n, (id, preset, protocol, address, servers)) in [
+        (PASSWORD_ACCT, "gmail", "imap", "ana@gmail.com", None),
+        (OAUTH_ACCT, "outlook_com", "imap", "ana@outlook.com", None),
+        (
+            STALWART_ACCT,
+            "stalwart",
+            "jmap",
+            "ana@mail.example.test",
+            None,
+        ),
+        (
+            OTHER_ACCT,
+            "other",
+            "imap",
+            "ana@posta.example.test",
+            Some(imap_servers.as_str()),
+        ),
+        (
+            NAMED_ACCT,
+            "stalwart",
+            "jmap",
+            "bob@example.test",
+            Some(jmap_servers.as_str()),
+        ),
+        (BARE_OTHER_ACCT, "other", "imap", "cem@example.test", None),
+        (
+            BROKEN_ACCT,
+            "other",
+            "imap",
+            "dua@example.test",
+            Some("{\"v\":1,\"jmap\":{}}"),
+        ),
+        (
+            FORGED_ACCT,
+            "gmail",
+            "imap",
+            "eda@gmail.com",
+            Some(imap_servers.as_str()),
+        ),
     ]
     .into_iter()
     .enumerate()
@@ -75,13 +142,25 @@ async fn setup(db: &PgPool) {
                 address.as_bytes(),
             )
             .unwrap();
-        let hex: String = enc.iter().map(|b| format!("{b:02x}")).collect();
+        let servers_sql = match servers {
+            None => "NULL".to_owned(),
+            Some(text) => {
+                let enc = keyring
+                    .encrypt(
+                        &FieldContext::new(SERVERS_FIELD, acct(id).uuid()),
+                        text.as_bytes(),
+                    )
+                    .unwrap();
+                format!("decode('{}', 'hex')", hex(&enc))
+            }
+        };
         sql.push_str(&format!(
             "INSERT INTO mailbox_accounts (id, organization_id, kind, provider_preset, protocol,
-                 external_identity_hash, identity_key_version, email_enc, connection_state)
+                 external_identity_hash, identity_key_version, email_enc, servers_enc, connection_state)
              VALUES ('{id}', '{ORG}', 'personal', '{preset}', '{protocol}',
-                 decode(lpad(to_hex({}), 64, '0'), 'hex'), 1, decode('{hex}', 'hex'), 'connected');",
-            n + 1
+                 decode(lpad(to_hex({}), 64, '0'), 'hex'), 1, decode('{}', 'hex'), {servers_sql}, 'connected');",
+            n + 1,
+            hex(&enc)
         ));
     }
     db.execute(AssertSqlSafe(sql)).await.expect("fixture");
@@ -205,9 +284,69 @@ async fn the_production_connector_opens_accounts_from_their_row_preset_and_vault
     let e = no_client.connect(&account(OAUTH_ACCT)).await.unwrap_err();
     assert!(unavailable(ProviderErrorKind::Permanent)(&e), "{e:?}");
 
-    // Servers the user names are not stored yet.
-    let e = c.connect(&account(STALWART_ACCT)).await.unwrap_err();
+    // P8.25: servers the user names come from the account row.
+    let (preset, servers) = c.servers_for(&account(OTHER_ACCT)).await.expect("other");
+    assert_eq!(preset, PresetId::Other);
+    assert_eq!(
+        servers,
+        Servers::Imap {
+            imap: ImapServer {
+                host: "imap.posta.example.test".to_owned(),
+                port: 993,
+                security: Security::ImplicitTls,
+            },
+            smtp: SmtpServer {
+                host: "smtp.posta.example.test".to_owned(),
+                port: 465,
+                security: Security::ImplicitTls,
+            },
+        }
+    );
+    assert_eq!(
+        c.servers_for(&account(NAMED_ACCT)).await.expect("named").1,
+        Servers::Jmap(JmapServer::SessionUrl(
+            "https://jmap.example.test/jmap/session".to_owned()
+        ))
+    );
+    // Stalwart without stored servers: RFC 8620 §2.2 well-known on the address domain.
+    assert_eq!(
+        c.servers_for(&account(STALWART_ACCT))
+            .await
+            .expect("well-known")
+            .1,
+        Servers::Jmap(JmapServer::WellKnown {
+            host: "mail.example.test".to_owned(),
+            port: None,
+        })
+    );
+    // A fixed-endpoint preset keeps its own servers whatever is stored.
+    assert!(matches!(
+        c.servers_for(&account(FORGED_ACCT)).await.expect("forged").1,
+        Servers::Imap { ref imap, .. } if imap.host == "imap.gmail.com"
+    ));
+    // Other without servers: nothing to connect to; unreadable servers: an error retrying cannot heal.
+    let e = c.servers_for(&account(BARE_OTHER_ACCT)).await.unwrap_err();
     assert!(unavailable(ProviderErrorKind::Unsupported)(&e), "{e:?}");
+    let e = c.connect(&account(BARE_OTHER_ACCT)).await.unwrap_err();
+    assert!(unavailable(ProviderErrorKind::Unsupported)(&e), "{e:?}");
+    let e = c.servers_for(&account(BROKEN_ACCT)).await.unwrap_err();
+    assert!(unavailable(ProviderErrorKind::Permanent)(&e), "{e:?}");
+    // The Other IMAP account opens at its stored servers (connections open on demand) with its credential.
+    writer
+        .store(
+            org(),
+            acct(OTHER_ACCT),
+            AuthMethod::Password,
+            &SecretBytes::copy_from_str("şifre-1"),
+        )
+        .await
+        .expect("store other password");
+    let adapter = c
+        .connect(&account(OTHER_ACCT))
+        .await
+        .expect("connect other");
+    assert_eq!(adapter.preset, Some(PresetId::Other));
+    assert!(matches!(adapter.inner, Protocol::Imap(_)));
 
     // The vault credential deleted (disconnect, step 1) → revoked; an account that is gone → revoked.
     writer

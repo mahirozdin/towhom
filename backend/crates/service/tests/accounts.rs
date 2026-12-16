@@ -24,6 +24,7 @@
 //! Needs PostgreSQL: `TOWHOM_TEST_DATABASE_URL`, else a throwaway `postgres:18.6` container through Docker.
 
 use domain::id::{MailboxAccountId, MessageId, OrganizationId, UserId};
+use provider_presets::{ImapServer, JmapServer, ManualSettings, Security, SmtpServer};
 use service::accounts::{
     AccountsConfig, ConnectNext, ConnectRequest, CredentialMethod, CredentialVault, VaultFuture,
 };
@@ -73,7 +74,38 @@ fn connect(
         email: email.to_owned(),
         method,
         secret: secret.map(SecretBytes::copy_from_str),
+        servers: None,
     }
+}
+
+/// IMAP + submission servers the user names (preset `other`).
+fn imap_servers(host: &str) -> ManualSettings {
+    ManualSettings {
+        imap: Some(ImapServer {
+            host: format!("imap.{host}"),
+            port: 993,
+            security: Security::ImplicitTls,
+        }),
+        smtp: Some(SmtpServer {
+            host: format!("smtp.{host}"),
+            port: 587,
+            security: Security::StartTls,
+        }),
+        jmap: None,
+    }
+}
+
+fn jmap_servers(url: &str) -> ManualSettings {
+    ManualSettings {
+        imap: None,
+        smtp: None,
+        jmap: Some(JmapServer::SessionUrl(url.to_owned())),
+    }
+}
+
+fn with_servers(mut r: ConnectRequest, servers: ManualSettings) -> ConnectRequest {
+    r.servers = Some(servers);
+    r
 }
 
 fn app_password(preset: &str, protocol: &str, email: &str) -> ConnectRequest {
@@ -355,6 +387,77 @@ async fn connect_validation(f: &ApiFixture) {
             r.kind = Some("team".to_owned());
             r
         }),
+        // P8.25: servers belong to the per-server presets only, must fit the protocol and pass the policy.
+        (
+            "fixed preset takes no servers",
+            with_servers(
+                app_password("icloud", "imap", "s@icloud.com"),
+                imap_servers("evil.example"),
+            ),
+        ),
+        (
+            "other needs servers",
+            connect(
+                "other",
+                "imap",
+                "s@mail.example.org",
+                CredentialMethod::Password,
+                Some("pw"),
+            ),
+        ),
+        (
+            "jmap servers for an imap account",
+            with_servers(
+                connect(
+                    "other",
+                    "imap",
+                    "s@mail.example.org",
+                    CredentialMethod::Password,
+                    Some("pw"),
+                ),
+                jmap_servers("https://mail.example.org/jmap"),
+            ),
+        ),
+        (
+            "imap servers for a stalwart (jmap) account",
+            with_servers(
+                connect(
+                    "stalwart",
+                    "jmap",
+                    "s@mail.example.org",
+                    CredentialMethod::Password,
+                    Some("pw"),
+                ),
+                imap_servers("mail.example.org"),
+            ),
+        ),
+        ("relay port", {
+            let mut servers = imap_servers("mail.example.org");
+            servers.smtp.as_mut().unwrap().port = 25;
+            with_servers(
+                connect(
+                    "other",
+                    "imap",
+                    "s@mail.example.org",
+                    CredentialMethod::Password,
+                    Some("pw"),
+                ),
+                servers,
+            )
+        }),
+        (
+            "plain http session url",
+            with_servers(
+                connect(
+                    "stalwart",
+                    "jmap",
+                    "s@mail.example.org",
+                    CredentialMethod::Password,
+                    Some("pw"),
+                ),
+                jmap_servers("http://mail.example.org/jmap"),
+            ),
+        ),
     ];
     for (n, (why, req)) in cases.iter().enumerate() {
         let got = f
@@ -393,21 +496,102 @@ async fn connect_validation(f: &ApiFixture) {
         .await
         .expect("fastmail imap");
     assert_eq!(c.account.kind, "shared");
-    f.service
+    let other = with_servers(
+        connect(
+            "other",
+            "imap",
+            "me@mail.example.org",
+            CredentialMethod::Password,
+            Some("pw"),
+        ),
+        imap_servers("posta-sunucusu.example.org"),
+    );
+    let c = f
+        .service
+        .connect_account(&me, "ok-other", &other, None)
+        .await
+        .expect("other with password and its servers");
+    // P8.25: the servers are stored with the account, field-encrypted (no host in plaintext).
+    let a = c.account.account.to_string();
+    assert_eq!(
+        f.count(&format!(
+            "SELECT count(*) FROM mailbox_accounts
+              WHERE id = '{a}' AND servers_enc IS NOT NULL
+                AND position(convert_to('posta-sunucusu', 'UTF8') in servers_enc) = 0
+                AND get_byte(servers_enc, 0) = 1"
+        ))
+        .await,
+        1
+    );
+    // Same key and payload replays; the same key with other servers is another payload.
+    let again = f
+        .service
+        .connect_account(&me, "ok-other", &other, None)
+        .await
+        .expect("replay");
+    assert_eq!(again.account.account, c.account.account);
+    let moved = with_servers(
+        connect(
+            "other",
+            "imap",
+            "me@mail.example.org",
+            CredentialMethod::Password,
+            Some("pw"),
+        ),
+        imap_servers("another.example.org"),
+    );
+    assert!(matches!(
+        f.service
+            .connect_account(&me, "ok-other", &moved, None)
+            .await,
+        Err(ServiceError::Conflict)
+    ));
+    // Stalwart: servers optional (well-known on the address domain); with a session URL they are stored.
+    let plain = f
+        .service
         .connect_account(
             &me,
-            "ok-other",
+            "ok-stalwart",
             &connect(
-                "other",
-                "imap",
-                "me@mail.example.org",
+                "stalwart",
+                "jmap",
+                "me@stalwart.example.org",
                 CredentialMethod::Password,
                 Some("pw"),
             ),
             None,
         )
         .await
-        .expect("other with password");
+        .expect("stalwart without servers");
+    let named = f
+        .service
+        .connect_account(
+            &me,
+            "ok-stalwart-named",
+            &with_servers(
+                connect(
+                    "stalwart",
+                    "jmap",
+                    "you@stalwart.example.org",
+                    CredentialMethod::Password,
+                    Some("pw"),
+                ),
+                jmap_servers("https://jmap.stalwart.example.org/jmap/session"),
+            ),
+            None,
+        )
+        .await
+        .expect("stalwart with a session url");
+    for (account, stored) in [(plain, 0), (named, 1)] {
+        let a = account.account.account.to_string();
+        assert_eq!(
+            f.count(&format!(
+                "SELECT count(*) FROM mailbox_accounts WHERE id = '{a}' AND servers_enc IS NOT NULL"
+            ))
+            .await,
+            stored
+        );
+    }
 }
 
 async fn connect_cross_tenant(f: &ApiFixture) {
