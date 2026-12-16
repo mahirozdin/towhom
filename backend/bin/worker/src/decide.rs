@@ -9,8 +9,8 @@
 //! provider (I-05, I-07): the only provider call is the read-only `fetch_message`.
 //!
 //! * **Classification** ([`run_classification`]): a bounded pass over the account's live messages without a current
-//!   classification (no row, an older revision, another model or task set, or `pending`), never-classified first and
-//!   newest first. Mail received within [`DecisionConfig::new_mail_window_ms`] goes to the model's new-mail lane,
+//!   classification (no row, an older revision, another model or task set, or `pending`) or without a decision row
+//!   of some member holding a grant (access gained after classification), never-classified first and newest first. Mail received within [`DecisionConfig::new_mail_window_ms`] goes to the model's new-mail lane,
 //!   older mail to catch-up. Every model outcome commits — calibrated, or the visible `pending` (E06) — for each
 //!   member holding a live grant on the account, behind the account lease fence. After a committed new-mail
 //!   classification the worker calls `Service::dispatch_push` (P10.08): an opaque wake-up to the members it is
@@ -450,16 +450,43 @@ struct Candidate {
     new_mail: bool,
 }
 
+/// The members (as `user_id`) holding a live grant on the account `$1`, directly or through a team.
+macro_rules! grantees {
+    () => {
+        "SELECT DISTINCT ms.user_id FROM memberships ms
+          JOIN mailbox_grants g ON g.mailbox_account_id = $1::uuid
+           AND g.revoked_at IS NULL AND (g.expires_at IS NULL OR g.expires_at > now())
+           AND ((g.grantee_type = 'member' AND g.grantee_membership_id = ms.id)
+             OR (g.grantee_type = 'team' AND EXISTS (
+                     SELECT 1 FROM team_members tm
+                      WHERE tm.team_id = g.grantee_team_id AND tm.membership_id = ms.id)))
+         WHERE ms.status = 'active'"
+    };
+}
+
 /// The members (as users) holding a live grant on the account, directly or through a team.
-const GRANTEE_USERS: &str = "SELECT DISTINCT ms.user_id::text FROM memberships ms
-      JOIN mailbox_grants g ON g.mailbox_account_id = $1::uuid
-       AND g.revoked_at IS NULL AND (g.expires_at IS NULL OR g.expires_at > now())
-       AND ((g.grantee_type = 'member' AND g.grantee_membership_id = ms.id)
-         OR (g.grantee_type = 'team' AND EXISTS (
-                 SELECT 1 FROM team_members tm
-                  WHERE tm.team_id = g.grantee_team_id AND tm.membership_id = ms.id)))
-     WHERE ms.status = 'active'
-     ORDER BY 1";
+const GRANTEE_USERS: &str = concat!("SELECT user_id::text FROM (", grantees!(), ") g ORDER BY 1");
+
+/// Messages without a current classification, or with one that a member holding a grant has no settled decision
+/// of (access gained after the message was classified, or only a `pending` row left from a model outage while
+/// another member's result was kept): that member gets theirs on this pass.
+const CANDIDATES: &str = concat!(
+    "WITH grantees AS (",
+    grantees!(),
+    ")
+    SELECT m.id::text, m.provider_key, m.revision, (extract(epoch FROM m.received_at) * 1000)::bigint
+      FROM messages m
+      LEFT JOIN classifications c ON c.message_id = m.id
+     WHERE m.mailbox_account_id = $1::uuid AND m.deleted_at IS NULL
+       AND (c.id IS NULL OR c.message_revision < m.revision OR c.model_version <> $2
+            OR c.taxonomy_version <> $3 OR c.status <> 'classified'
+            OR EXISTS (SELECT 1 FROM grantees gu
+                        WHERE NOT EXISTS (SELECT 1 FROM priorities p
+                                           WHERE p.message_id = m.id AND p.user_id = gu.user_id
+                                             AND p.decision <> 'pending')))
+     ORDER BY (c.id IS NULL) DESC, m.received_at DESC, m.id
+     LIMIT $4"
+);
 
 /// Classifies up to [`DecisionConfig::classify_limit`] messages of the leased account (see the module docs).
 #[allow(clippy::too_many_arguments)]
@@ -478,22 +505,13 @@ pub async fn run_classification<A: ProviderAdapter + Sync>(
     let mut pass = ClassifyPass::default();
     let mut tx = tenant_tx(pool, lease.organization).await?;
     fence(&mut tx, owner, lease, now_ms).await?;
-    let rows = sqlx::query(
-        "SELECT m.id::text, m.provider_key, m.revision, (extract(epoch FROM m.received_at) * 1000)::bigint
-           FROM messages m
-           LEFT JOIN classifications c ON c.message_id = m.id
-          WHERE m.mailbox_account_id = $1::uuid AND m.deleted_at IS NULL
-            AND (c.id IS NULL OR c.message_revision < m.revision OR c.model_version <> $2
-                 OR c.taxonomy_version <> $3 OR c.status <> 'classified')
-          ORDER BY (c.id IS NULL) DESC, m.received_at DESC, m.id
-          LIMIT $4",
-    )
-    .bind(lease.account.to_string())
-    .bind(&active.model_version)
-    .bind(i32::try_from(active.taxonomy_version).unwrap_or(i32::MAX))
-    .bind(i64::from(config.classify_limit.max(1)))
-    .fetch_all(&mut *tx)
-    .await?;
+    let rows = sqlx::query(CANDIDATES)
+        .bind(lease.account.to_string())
+        .bind(&active.model_version)
+        .bind(i32::try_from(active.taxonomy_version).unwrap_or(i32::MAX))
+        .bind(i64::from(config.classify_limit.max(1)))
+        .fetch_all(&mut *tx)
+        .await?;
     let users: Vec<String> = sqlx::query_scalar(GRANTEE_USERS)
         .bind(lease.account.to_string())
         .fetch_all(&mut *tx)

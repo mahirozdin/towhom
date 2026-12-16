@@ -190,7 +190,8 @@ Acceptance: [`tests/boxes.rs`](../../backend/crates/decision-engine/tests/boxes.
 **As built (P10.12, [`decide.rs`](../../backend/bin/worker/src/decide.rs)):** the worker is the decision engine's
 client, given a `DecisionClient` (model pool, calibration record, pass bounds) and the service. Every account cycle
 first runs a bounded **classification pass** (default 50): live messages without a current classification (no row,
-an older revision, another model or task set, or `pending`), never-classified first, newest first. Each is fetched
+an older revision, another model or task set, or `pending`) or without a settled decision of some member who holds a
+grant (access gained after classification, P10 review r1), never-classified first, newest first. Each is fetched
 transiently from the provider (RAM only), preprocessed (account address from the vault-encrypted account row; trusted
 authentication facts unknown until the adapters expose them; per-user facts default) and submitted — mail received
 within the new-mail window (default 24 h) in the `NewMail` lane, older mail in `CatchUp`. Each outcome is settled

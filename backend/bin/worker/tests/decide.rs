@@ -604,6 +604,66 @@ async fn worker_classifies_new_mail_and_drains_box_rescoring_to_full_coverage() 
     );
     assert_eq!(web.sent().len(), 1);
 
+    // ---- Review P10-R0-2 (round 1): a member who gains access after classification (here by joining the team
+    // that holds a grant) gets their own decisions for the existing mail, and push for the new mail that is
+    // important to them; members who already have theirs are not pushed again.
+    let Subscription::WebPush { p256dh, auth, .. } = web_subscription() else {
+        unreachable!("a web push subscription")
+    };
+    let joiner = Subscription::WebPush {
+        endpoint: "https://push.example.test/send/joiner".into(),
+        p256dh,
+        auth,
+    };
+    f.sign_in_device(U_NOGRANT_A, "joiner-browser").await;
+    service
+        .register_push(&caller(U_NOGRANT_A), "joiner-browser", "web", &joiner)
+        .await
+        .expect("joiner device");
+    f.exec(&format!(
+        "INSERT INTO team_members (id, organization_id, team_id, membership_id, role) VALUES
+            ('01900000-0000-7000-8000-00000005a104', '{ORG_A}', '01900000-0000-7000-8000-00000005a001',
+             '01900000-0000-7000-8000-00000003a004', 'member')"
+    ))
+    .await;
+    let pass = run_classification(&pool, OWNER, &lease, &provider2, &keys, &decisions, later)
+        .await
+        .expect("classification after a new grant");
+    assert_eq!(
+        (pass.classified, pass.pending, pass.pushed),
+        (3, 0, 1),
+        "every message is classified for the new member; only new important mail is pushed"
+    );
+    let users = {
+        let mut u = vec![
+            U_OWNER_A.to_owned(),
+            U_READER_A.to_owned(),
+            U_TEAM_A.to_owned(),
+            U_NOGRANT_A.to_owned(),
+        ];
+        u.sort();
+        u
+    };
+    let rows = |d: &str| {
+        users
+            .iter()
+            .map(|u| (u.clone(), d.to_owned()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(decisions_of(&f, MSG_A[0]).await, rows("important"));
+    assert_eq!(decisions_of(&f, MSG_A[1]).await, rows("not_important"));
+    assert_eq!(decisions_of(&f, MSG_A[2]).await, rows("important"));
+    let sent = web.sent();
+    assert_eq!(sent.len(), 2, "one more push: to the new member only");
+    assert!(sent[1].0 == joiner, "the new member's device");
+    assert_eq!(
+        run_classification(&pool, OWNER, &lease, &provider2, &keys, &decisions, later)
+            .await
+            .expect("fourth classification"),
+        ClassifyPass::default(),
+        "everyone current again: nothing classified"
+    );
+
     // ---- I-07: only read-only full fetches reached the provider; nothing provider-visible changed.
     for p in [&provider, &provider2] {
         assert!(
