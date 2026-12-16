@@ -21,7 +21,9 @@
 // local store, with the window's `online` event as reconnect hint, so queued sends and actions leave once the
 // connection returns; sign-out and unmount stop them.
 // P8 review r1: a session that ended (sign-out, a device sign-out, a refused refresh) wipes its local store (ADR-0002
-// sign-out default); unmount or a session change only closes it.
+// sign-out default); unmount or a session change only closes it. The runtimes module (sync engine, outbox, drafts)
+// is a separate chunk loaded once the app starts, so it stays out of the entry bundle budget (blueprint §16.1); a
+// failed load (no connection) is retried on the next `online` hint.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { I18nProvider } from '../i18n/I18nProvider';
 import { type MessageKey, resolveLocale, translate } from '../i18n';
@@ -45,7 +47,7 @@ import { createTokenEndpoint } from '../session/tokenEndpoint';
 import { startLocalStoreWorker } from '../store/client';
 import { createBackendClient } from '../sync/network';
 import type { ConnectivityEvents } from '../sync/runtime';
-import { type MailRuntimeStore, startMailRuntimes } from './mailRuntimes';
+import type { MailRuntimeStore, MailRuntimes } from './mailRuntimes';
 import { AppShell } from './AppShell';
 import { type BackendStatus, checkConfiguredBackend } from './backendStatus';
 
@@ -92,6 +94,17 @@ export interface AppProps {
   localStore?: () => MailRuntimeStore | undefined;
   /** Connectivity hints of the mail runtimes (tests); default the window. */
   connectivity?: ConnectivityEvents;
+}
+
+type RuntimesModule = typeof import('./mailRuntimes');
+let runtimesModule: Promise<RuntimesModule> | null = null;
+/** The mail runtimes chunk, loaded once; a failed load is forgotten so the next call tries again. */
+function loadRuntimes(): Promise<RuntimesModule> {
+  runtimesModule ??= import('./mailRuntimes').catch((e: unknown) => {
+    runtimesModule = null;
+    throw e;
+  });
+  return runtimesModule;
 }
 
 function defaultLocalStore(surface: PlatformAdapter): MailRuntimeStore | undefined {
@@ -202,21 +215,45 @@ export function App({ adapter, fetch: fetchFn, localStore, connectivity }: AppPr
   const store = useRef<MailRuntimeStore | null | undefined>(undefined);
   const storeClosed = useRef<Promise<void>>(Promise.resolve());
   useEffect(() => {
+    void loadRuntimes().catch(() => undefined); // fetch the chunk while the user signs in
+  }, []);
+  useEffect(() => {
     if (!signedIn || !api) return undefined;
     if (store.current === undefined) store.current = (localStore ? localStore() : defaultLocalStore(surface)) ?? null;
-    if (!store.current) return undefined;
+    const sessionStore = store.current;
+    if (!sessionStore) return undefined;
     const events = connectivity ?? (globalThis as unknown as Partial<ConnectivityEvents>);
+    const hints = typeof events.addEventListener === 'function' ? events as ConnectivityEvents : undefined;
     sessionEnded.current = false;
-    const running = startMailRuntimes({
-      api,
-      store: store.current,
-      server: signedIn.server,
-      publicComputer,
-      after: storeClosed.current,
-      ...(typeof events.addEventListener === 'function' ? { connectivity: events as ConnectivityEvents } : {}),
-    });
-    storeClosed.current = running.closed;
-    return () => running.stop(sessionEnded.current ? 'signOut' : 'close');
+    // This session's close: the next session opens the store only after it (and after the session before this one).
+    const after = storeClosed.current;
+    let markClosed: () => void = () => undefined;
+    storeClosed.current = new Promise<void>((res) => { markClosed = res; });
+    let running: MailRuntimes | null = null;
+    let ended = false;
+    const attempt = (): void => {
+      void loadRuntimes().then(({ startMailRuntimes }) => {
+        if (ended || running) return;
+        hints?.removeEventListener('online', attempt);
+        running = startMailRuntimes({
+          api,
+          store: sessionStore,
+          server: signedIn.server,
+          publicComputer,
+          after,
+          ...(hints ? { connectivity: hints } : {}),
+        });
+        void running.closed.then(markClosed);
+      }, () => undefined);
+    };
+    hints?.addEventListener('online', attempt);
+    attempt();
+    return () => {
+      ended = true;
+      hints?.removeEventListener('online', attempt);
+      if (running) running.stop(sessionEnded.current ? 'signOut' : 'close');
+      else void after.then(markClosed);
+    };
   }, [signedIn, api, publicComputer, localStore, connectivity, surface]);
   const dropSession = useCallback(() => {
     session.current?.tokens.signOut();
