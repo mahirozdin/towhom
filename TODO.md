@@ -22,7 +22,7 @@
 | P6 | DONE | Foundation: client core | — |
 | P7 | IN_PROGRESS | Providers: MIME, IMAP/SMTP | P7.14–P7.15 |
 | P8 | IN_PROGRESS | Providers: JMAP, sync, send | P8.12 (⏸M05,M06), P8.35 |
-| P9 | IN_PROGRESS | Smart mail: decision engine | P9.08 (⏸M15), P9.10 (⏸M12,M15), P9.15 |
+| P9 | IN_PROGRESS | Smart mail: decision engine | P9.08 (⏸M15), P9.10 (⏸M12,M15) |
 | P10 | IN_PROGRESS | Smart mail: boxes, push | P10.09 (⏸M15), P10.11–P10.17 (P10.09, P10.12–P10.14 bilinen sorun) |
 | P11 | IN_PROGRESS | Product UX: inbox, reader, search | P11.15–P11.18 |
 | P12 | IN_PROGRESS | Product UX: compose, settings | P12.01, P12.10–P12.17 |
@@ -165,149 +165,15 @@ Foundation starts on the decided stack.
 
 ## P4 — Foundation: monorepo, contracts, gates
 
-- **ID:** P4
-- **Durum:** DONE
-- **Bağımlılık:** P1, P2
-- **Amaç:** A pinned monorepo whose K1/K2 entry points run real lint, type, test, build and gates.
-- **Blueprint:** P1 Foundation · docs: [conventions](docs/development/conventions.md), [verification](docs/development/verification.md)
-
-### Alt işler
-Closed tasks keep their title here; full text: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
-- [x] **P4.01 — Toolchains.**
-- [x] **P4.02 — Client workspace.**
-- [x] **P4.03 — Backend workspace.**
-- [x] **P4.04 — Real verify:batch.**
-- [x] **P4.05 — Real verify:smoke.**
-- [x] **P4.06 — OpenAPI skeleton.**
-- [x] ⛓P4.06 **P4.07 — Contract drift gate (I-16).**
-- [x] **P4.08 — i18n scaffolding (I-14).**
-- [x] **P4.09 — Design tokens (§3.1).**
-- [x] **P4.10 — License and supply-chain gates (I-13).**
-- [x] **P4.11 — Architecture gates (I-05, I-11).**
-- [x] **P4.12 — Bootstrap and CI jobs.**
-- [x] **P4.13 — bootstrap.sh `tool()` fails on a missing tool.**
-- [x] **P4.14 — Rust client keeps the error envelope on an unknown ErrorCode.**
-- [x] **P4.15 — towhom-api stub: P4.06 error envelope and X-Request-Id.**
-- [x] **P4.16 — Rust client: reject a JSON array as an error envelope.**
-- [x] **P4.17 — towhom-api stub: echo X-Request-Id past a non-UTF-8 header.**
-- [x] **P4.18 — Rust client: an extra field must not hide a valid error envelope.**
-- [x] **P4.19 — Rust client: reject a duplicate `error` key.**
-- [x] **P4.20 — Bring TODO.md under the 60 KB budget.**
-
-### Kabul kriterleri
-- Fresh checkout → bootstrap → green K2; I-05/I-11/I-13/I-14/I-16 gates each shown red once.
-
-### Doğrulama
-```bash
-cargo test --workspace && pnpm --filter client test
-npm run verify:batch && npm run verify:smoke
-```
-
-### Artifact'ler
-Workspace manifests, `contracts/openapi.yaml`, `tools/*`.
-
-### Riskler
-K2 runtime growth → parallel runners.
-
-### Handoff
-P5/P6 build inside this skeleton.
+- **Durum:** DONE · 20 iş · ayrıntı: [docs/todo/archive.md](docs/todo/archive.md#p4)
 
 ## P5 — Foundation: backend core
 
-- **ID:** P5
-- **Durum:** DONE
-- **Bağımlılık:** P4
-- **Amaç:** The backend core is proven by security-boundary and cross-tenant tests.
-- **Blueprint:** P1 Foundation · docs: [data model](docs/architecture/data-model.md), [ADR-0010](docs/adr/0010-tenancy-roles-policy-audit.md)
-
-### Alt işler
-Closed tasks keep their title here; full text: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
-- [x] **P5.01 — Domain model.**
-- [x] **P5.02 — Storage and migrations.**
-- [x] **P5.03 — Tenancy schema.**
-- [x] **P5.04 — Authorization + cross-tenant harness (I-09).**
-- [x] **P5.05 — Mailbox and metadata schema.**
-- [x] **P5.06 — Remaining §9.4 schema.**
-- [x] **P5.07 — Auth.**
-- [x] **P5.08 — Credential vault (I-10).**
-- [x] **P5.09 — Log and telemetry allowlist (I-10, I-15).**
-- [x] **P5.10 — Jobs and outbox.**
-- [x] **P5.11 — Change feed and live channel.**
-- [x] **P5.12 — Provider trait and fake provider.**
-- [x] **P5.13 — API core and sync endpoints.**
-- [x] **P5.14 — No-body gates (I-06, E08).**
-- [x] **P5.15 — Audit writer.**
-- [x] **P5.16 — API composition root.**
-- [x] **P5.17 — Reject malformed snapshot `page_token` timestamps with 400.**
-- [x] **P5.18 — Accept the largest page token the server emits.**
-- [x] **P5.19 — Reap the API child on listener-wait timeout.**
-- [x] **P5.20 — Snapshot pagination must not repeat rows when a page ends on a BC timestamp.** `backend/crates/service/src/sync.rs:412`: with live messages dated 2 BC and 3 BC and limit 1, the first page returns the 2 BC row and `to_char(... 'YYYY-MM-DD"T"...')` encodes it without the era; PostgreSQL reads the token year 0002 as AD, both rows still sort below it, so the endpoint returns the same row and token indefinitely (the pinned base uses the same formatter and comparison; pre-existing). Encode and compare the era, or reject BC `received_at` consistently. Kaynak: P5 faz review.
-
-### Kabul kriterleri
-- Cross-tenant negatives pass for every endpoint (blueprint P1 exit gate, security part).
-- I-06/I-09/I-10/I-15 gates in K2, each shown red once.
-
-### Doğrulama
-```bash
-cargo test -p tenancy -p storage -p auth -p events
-npm run verify:batch && npm run verify:smoke
-```
-
-### Artifact'ler
-`backend/crates/*`, `backend/migrations/`.
-
-### Riskler
-RLS gaps; secrets in logs.
-
-### Handoff
-P6 uses sync endpoints; P7 implements `ProviderAdapter`.
+- **Durum:** DONE · 20 iş · ayrıntı: [docs/todo/archive.md](docs/todo/archive.md#p5)
 
 ## P6 — Foundation: client core and shells
 
-- **ID:** P6
-- **Durum:** NOT_STARTED
-- **Bağımlılık:** P4, P5
-- **Amaç:** One client core runs in all three shells and passes the offline round-trip.
-- **Blueprint:** P1 Foundation · docs: [client](docs/architecture/client.md), [sync](docs/architecture/sync.md)
-
-### Alt işler
-Closed tasks keep their title here; full text: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
-- [x] **P6.01 — LocalStore.**
-- [x] **P6.02 — PlatformAdapter + web adapter.**
-- [x] **P6.03 — Backend-only network layer (I-03).**
-- [x] **P6.04 — Sync engine.**
-- [x] **P6.05 — Outbox and optimistic projection.**
-- [x] **P6.06 — Sign-in and server address.**
-- [x] **P6.07 — Basic inbox, reader, compose.**
-- [x] **P6.08 — Electron shell.**
-- [x] **P6.09 — Capacitor shell.**
-- [x] ⛓P6.07 **P6.10 — Offline round-trip e2e (E04).**
-- [x] **P6.11 — Backend sign-in endpoints.**
-- [x] **P6.12 — Ignore stale server handshake in SignInScreen.**
-- [x] **P6.13 — Save the server only for the latest handshake.**
-- [x] **P6.14 — Keep an in-flight sign-in valid after the shared server changes.**
-- [x] **P6.15 — Do not revoke the winning session on a superseded retry pair.**
-- [x] **P6.16 — Do not let an older handshake overwrite the server chosen in another tab.** `apps/client/src/session/connect.ts:33` (major, preexisting): the latest-check counter is per store object, so a slow check for A in one tab still saves A over B that another tab connected on the same origin; compare against the stored address or a shared token, regression test with two stores. Kaynak: P6 faz review.
-- [x] **P6.17 — Keep an explicitly entered official URL custom when a legacy callback resumes.** `apps/client/src/session/signIn.ts:147` (minor): on a build storing only instanceId, the callback maps the official REST URL to an empty address, so a session the user selected as custom shows as official when capabilities report official=true; preserve the custom selection, regression test. Kaynak: P6 faz review.
-- [x] **P6.18 — Document the superseded-sibling retry exception in the token contract.** `contracts/openapi.yaml:1174` (minor): the contract calls a second presentation of a superseded sibling's token reuse, but a same-key retry within the window returns 401 again and keeps the session; describe it in the token endpoint, drift check green. Kaynak: P6 faz review.
-
-### Kabul kriterleri
-- Blueprint P1 exit gate: offline round-trip with fake provider in `verify:smoke`; boundary (I-03, CSP) and cross-tenant tests green; I-01/I-02 gates green.
-
-### Doğrulama
-```bash
-pnpm exec playwright test apps/client/e2e/offline.spec.ts
-npm run verify:batch && npm run verify:smoke
-```
-
-### Artifact'ler
-`apps/client/src/{store,platform,sync}`, `apps/shell-*`.
-
-### Riskler
-Engine-specific Worker/OPFS quirks.
-
-### Handoff
-P11/P12 build only on these interfaces.
+- **Durum:** DONE · 18 iş · ayrıntı: [docs/todo/archive.md](docs/todo/archive.md#p6)
 
 ## P7 — Providers: MIME + IMAP/SMTP
 
@@ -441,7 +307,7 @@ Closed tasks keep their title here; full text: [docs/todo/archive.md](docs/todo/
 - [x] **P9.12 — Per-user priority survives a shared classification.**
 - [x] **P9.13 — Language bucket uses the primary tag.**
 - [x] **P9.14 — Preprocess p95 test is load-proof.**
-- [ ] **P9.15 — Close the red K2 docs gate (TODO.md over 60 KB).** `TODO.md:191`: TODO.md is 68 KB > 60 KB, so `docs:check` exits 5 and P9 K2 stays red; rotating only RUNLOG.md (19d2d75) did not help. Vehicle is P4.20 (`doc_budget.py --archive-phases` on closed phases); if the red gate is deliberately accepted until then, record that in an ADR or RUNLOG. Also seen once in P9 smoke attempt 1: `e2e/explorer.spec.ts:9` failed (58 passed), full rerun result not recorded; recheck at the next K2. Kaynak: P9 faz review (P9-K2, P9-R1-1, major).
+- [x] **P9.15 — Close the red K2 docs gate (TODO.md over 60 KB).** `TODO.md:191`: TODO.md is 68 KB > 60 KB, so `docs:check` exits 5 and P9 K2 stays red; rotating only RUNLOG.md (19d2d75) did not help. Vehicle is P4.20 (`doc_budget.py --archive-phases` on closed phases); if the red gate is deliberately accepted until then, record that in an ADR or RUNLOG. Also seen once in P9 smoke attempt 1: `e2e/explorer.spec.ts:9` failed (58 passed), full rerun result not recorded; recheck at the next K2. Kaynak: P9 faz review (P9-K2, P9-R1-1, major).
 
 ### Kabul kriterleri
 - E06 and E11 green in K2; latency and quality recorded per language with sample sizes.

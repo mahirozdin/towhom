@@ -20,6 +20,10 @@ x
 - **Bağımlılık:** P0.01
 - [ ] **P1.01 — C.** x
 
+## P2 — Kapandı ama faz bitmedi
+- **Durum:** IN_PROGRESS
+- [x] **P2.01 — D.** x
+
 ## Manuel işler
 | # | İş | Neden | Bloke | Durum |
 |---|---|---|---|---|
@@ -45,6 +49,8 @@ def main():
         todo = open(os.path.join(d, 'TODO.md')).read()
         assert '[x] **P0.01' not in todo and 'docs/todo/archive.md#p0' in todo and 'P1.01' in todo, todo
         assert 'P0.01 — A' in open(os.path.join(d, 'docs/todo/archive.md')).read()
+        # bütün işleri kapalı ama Durum'u DONE olmayan faz (K2/review bekliyor) yerinde kalır
+        assert '[x] **P2.01 — D.**' in todo and 'archive.md#p2' not in todo, todo
         kept = open(os.path.join(d, 'RUNLOG.md')).read().count('| 2026-')
         archived = sum(open(os.path.join(d, 'docs/run-log', f)).read().count('| 2026-')
                        for f in os.listdir(os.path.join(d, 'docs/run-log')))

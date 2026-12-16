@@ -13,7 +13,7 @@ Kullanım (proje kökünde):
   doc_budget.py --json
   doc_budget.py --rotate-runlog   RUNLOG.md'de en yeni ~30 KB'ı bırakır, eskileri
                                   docs/run-log/<YYYY-MM>.md dosyalarına (satırın tarihine göre) taşır
-  doc_budget.py --archive-phases  TODO.md'de bütün işleri kapalı ([x]/[~]) fazları
+  doc_budget.py --archive-phases  TODO.md'de bütün işleri kapalı ([x]/[~]) ve Durum'u DONE fazları
                                   docs/todo/archive.md'ye taşır, yerinde tek satırlık bağlantı bırakır
 
 Çıkış: 0 bütçe içinde / işlem yapıldı · 5 bütçe aşımı · 1 hata
@@ -41,6 +41,7 @@ RUNLOG_MIN_ROWS = 10
 ROW_DATE_RE = re.compile(r'^\|\s*(\d{4})-(\d{2})-\d{2}')
 PHASE_RE = re.compile(r'^##\s+(P\d+)\s*[—–-]\s*(.+?)\s*$')
 TASK_RE = re.compile(r'^\s*[-*]\s+\[( |x|X|~)\]\s+')
+STATUS_RE = re.compile(r'^\s*[-*]\s+\*\*Durum:\*\*\s*([A-Z_]+)')
 
 
 def read(path):
@@ -159,6 +160,10 @@ def archive_phases(root):
     for i, end, pid, title in bounds:
         body = lines[i:end]
         tasks = [l for l in body if TASK_RE.match(l)]
+        # Durum satırı varsa yalnız DONE faz taşınır: işleri kapalı ama K2/review bekleyen faz yerinde kalır
+        status = next((l for l in body if STATUS_RE.match(l)), None)
+        if status and STATUS_RE.match(status).group(1) != 'DONE':
+            continue
         if tasks and all(not re.match(r'^\s*[-*]\s+\[ \]', l) for l in tasks):
             out.extend(lines[cur:i])
             out.append(f'## {pid} — {title}')
