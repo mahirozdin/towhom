@@ -28,8 +28,8 @@
 //! synced yet, a fetch failed or was too large, or the result was cut (scan cap, fetch budget or `limit`). When no
 //! account could be searched and at least one failed at the provider (not merely lacking server search) the call is
 //! `provider_unavailable` (503, retryable). Without a configured
-//! [`SearchConfig`] every call is `provider_unavailable`: the production adapters come with the connection-manager
-//! wiring (TODO P8.24).
+//! [`SearchConfig`] every call is `provider_unavailable`; `towhom-api --real-providers` configures it over
+//! `worker::routing::ConnectedAccounts` (P8.24).
 
 use std::collections::HashSet;
 use std::fmt;

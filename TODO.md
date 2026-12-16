@@ -21,7 +21,7 @@
 | P5 | DONE | Foundation: backend core | — |
 | P6 | DONE | Foundation: client core | — |
 | P7 | IN_PROGRESS | Providers: MIME, IMAP/SMTP | P7.14–P7.15 |
-| P8 | IN_PROGRESS | Providers: JMAP, sync, send | P8.12 (⏸M05,M06), P8.24–P8.34 (P8.33, P8.34 bilinen sorun) |
+| P8 | IN_PROGRESS | Providers: JMAP, sync, send | P8.12 (⏸M05,M06), P8.25–P8.34 (P8.33, P8.34 bilinen sorun) |
 | P9 | IN_PROGRESS | Smart mail: decision engine | P9.08 (⏸M15), P9.10 (⏸M12,M15), P9.15 |
 | P10 | IN_PROGRESS | Smart mail: boxes, push | P10.09 (⏸M15), P10.11–P10.17 (P10.09, P10.12–P10.14 bilinen sorun) |
 | P11 | IN_PROGRESS | Product UX: inbox, reader, search | P11.15–P11.18 |
@@ -386,7 +386,7 @@ Closed tasks keep their title here; full text: [docs/todo/archive.md](docs/todo/
 - [x] **P8.21 — Provider search endpoint.**
 - [x] **P8.22 — IMAP/JMAP worker adapters.**
 - [x] **P8.23 — Backfill plan endpoint.**
-- [ ] **P8.24 — API ports over the adapters.** Production stream/search/draft/remote sources (sync.md). Kaynak: P8.22. Kritik yol.
+- [x] **P8.24 — API ports over the adapters.** Production stream/search/draft/remote sources (sync.md). Kaynak: P8.22. Kritik yol.
 - [ ] **P8.25 — Per-server presets, worker OAuth.** Stored user-named servers + mailbox OAuth client (sync.md). Kaynak: P8.22. Kritik yol.
 - [ ] **P8.26 — A lost JMAP submission response can send the same email twice.** `backend/crates/provider-jmap/src/adapter.rs:711`: the provider accepts `EmailSubmission/set`, the HTTP response times out, the send engine enters `retry_wait`; on retry an existing Sent match yields NoEvidence, which still allows submission, and the adapter ignores the operation ID, so a provider that accepts repeated submissions of that Email ID delivers twice. Make the retry safe (idempotent submission or evidence check), with a test. Severity blocker. Kaynak: P8 faz review.
 - [ ] **P8.27 — IMAP submission can delete the only sender-side copy.** `backend/crates/provider-imap/src/adapter.rs:1039`: an account with ClientAppends and a Drafts role but a Sent folder without special-use marker; SMTP accepts and keeps no Sent copy, the adapter skips the append (no mapped Sent) and expunges the draft on UIDPLUS, leaving neither draft nor Sent copy. Never expunge the draft without a confirmed Sent copy, with a test. Kaynak: P8 faz review.

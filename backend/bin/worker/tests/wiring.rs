@@ -1739,7 +1739,7 @@ impl Connector for CountingConnector {
     }
 }
 
-/// P8 review r1 (TODO P8.24): the API process's provider port opens an account through the connector, hands it the
+/// P8.24 (first wired in P8 review r1): the API process's provider port opens an account through the connector, hands it the
 /// folder map the worker stored (live folders only), so a draft lands in the stored Drafts folder; an open account
 /// is reused, a failed call drops it (the next call connects again), and a revoked credential is `unauthorized`.
 #[tokio::test(flavor = "multi_thread")]
@@ -1789,6 +1789,13 @@ async fn the_api_provider_port_opens_accounts_with_the_stored_folder_map() {
         "a deleted folder is not in the map"
     );
     assert_eq!(env.fake.draft_count(&account()), 1);
+    // P8.24: the stream source path (body, attachments, remote images) reads the message through the same port.
+    env.deliver(1);
+    let body = port
+        .fetch_message(&ProviderRef::new(account(), key(1)), FetchFields::Full)
+        .await
+        .expect("message fetched through the open account");
+    assert!(String::from_utf8_lossy(body.raw()).contains(CANARY));
     port.capabilities(&account()).await.expect("capabilities");
     assert_eq!(
         connects.load(Ordering::SeqCst),

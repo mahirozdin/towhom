@@ -745,11 +745,12 @@ fn mail_env(dir: &std::path::Path, vault_url: &str) -> Vec<(&'static str, String
     ]
 }
 
-/// P8 review r1 (TODO P8.24): the shipped API enables the mailbox services. Before, `run` built the service with
-/// product sign-in only, so drafts, streams, search and mailbox OAuth answered `503` before reaching a provider.
-/// With `--real-providers` and the mailbox configuration they are wired: an unknown draft is `404`, a stream grant
-/// is issued, a search without a provider term answers from the synced metadata, and mailbox OAuth refuses a
-/// preset that does not sign in with OAuth (`400`) instead of `503`.
+/// P8.24 (API ports over the adapters; first wired in P8 review r1): the shipped API enables the mailbox services.
+/// Before, `run` built the service with product sign-in only, so drafts, streams, search, remote content and mailbox
+/// OAuth answered `503` before reaching a provider. With `--real-providers` and the mailbox configuration they are
+/// wired: an unknown draft is `404`, a stream grant is issued, a search without a provider term answers from the
+/// synced metadata, an out-of-range remote image is `404`, and mailbox OAuth refuses a preset that does not sign in
+/// with OAuth (`400`) instead of `503`.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_real_provider_process_enables_the_mailbox_services() {
     let f = ApiFixture::start().await.expect("fixture");
@@ -825,6 +826,16 @@ async fn the_real_provider_process_enables_the_mailbox_services() {
         U_OWNER_A,
         &format!(r#"{{"account_ids":["{ACCT_A}"],"unread":true}}"#),
     );
+    // Remote content (P8.24): an image index past the message's limit is refused after the remote configuration
+    // is read and before the provider is touched, so a wired proxy answers `404` and an unwired one `503`.
+    let image = get(
+        &addr,
+        &format!(
+            "/v1/accounts/{ACCT_A}/messages/{}/remote-images/100000",
+            MSG_A[0]
+        ),
+        U_OWNER_A,
+    );
     let oauth = send_json(
         &addr,
         "POST",
@@ -860,6 +871,12 @@ async fn the_real_provider_process_enables_the_mailbox_services() {
         search.status, 200,
         "search is configured: {:?}",
         search.body
+    );
+    assert_eq!(
+        (image.status, image.body["error"]["code"].as_str()),
+        (404, Some("not_found")),
+        "remote content is configured: {:?}",
+        image.body
     );
     assert_eq!(
         oauth.status, 400,

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! The mailbox services of the API process (P8 review r1, TODO P8.24; docs/self-hosting/deployment.md
+//! The mailbox services of the API process (P8.24, first wired in P8 review r1; docs/self-hosting/deployment.md
 //! "API process configuration").
 //!
 //! With `--real-providers` the composition root enables, over the shared service layer:

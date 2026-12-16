@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! The API process's provider port (P8 review r1, TODO P8.24; docs/architecture/sync.md "API ports over the
+//! The API process's provider port (P8.24, first wired in P8 review r1; docs/architecture/sync.md "API ports over the
 //! adapters").
 //!
 //! The service layer's mailbox ports — body and attachment streams (`service::streams::AdapterStreams`), provider
