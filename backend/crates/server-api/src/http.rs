@@ -105,6 +105,16 @@ pub const MAX_BODY: usize = 64 * 1024;
 /// Largest draft request body (bytes): 1 MiB of subject and body (`service::drafts::MAX_CONTENT_BYTES`) with
 /// room for JSON escaping and 100 recipients.
 pub const MAX_DRAFT_BODY: usize = 4 * 1024 * 1024;
+/// Largest `POST /v1/ai/requests` body (bytes): a `draft_text` of `service::ai_requests::MAX_DRAFT_CHARS`
+/// characters at the JSON worst case of 6 bytes each (`\u0001`; a 4-byte UTF-8 character stays below that) plus
+/// the longest instruction and 20 message IDs, with headroom. The service's length rules decide past the transport.
+pub const MAX_AI_REQUEST_BODY: usize = 512 * 1024;
+const _: () = assert!(
+    MAX_AI_REQUEST_BODY
+        >= 6 * (service::ai_requests::MAX_DRAFT_CHARS
+            + service::ai_requests::MAX_INSTRUCTION_CHARS)
+            + 16 * 1024
+);
 /// Largest WebSocket message accepted (bytes; the session refuses frames above `events::live::MAX_FRAME`).
 pub const MAX_WS_MESSAGE: usize = 16 * 1024;
 /// WebSocket subprotocol of the live channel.
@@ -3313,7 +3323,10 @@ pub fn router(service: Service, instance: InstanceConfig) -> Router {
         .route("/v1/actions", post(create_action))
         .route("/v1/search", post(search_mail))
         .route("/v1/context", post(get_message_context))
-        .route("/v1/ai/requests", post(create_ai_request))
+        .route(
+            "/v1/ai/requests",
+            post(create_ai_request).layer(DefaultBodyLimit::max(MAX_AI_REQUEST_BODY)),
+        )
         .route("/v1/ai/search", post(ai_search))
         .route("/v1/ai/consent", get(get_ai_consent).put(set_ai_consent))
         .route("/v1/credits", get(get_credits))

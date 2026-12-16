@@ -570,3 +570,54 @@ async fn the_panel_records_the_members_own_ai_consent() {
         Vec::<String>::new()
     );
 }
+
+/// P13.11: the HTTP body limit of `POST /v1/ai/requests` fits every contract-valid request — a draft of
+/// `MAX_DRAFT_CHARS` characters each 4 UTF-8 bytes long, or each escaped to 6 JSON bytes, next to the longest
+/// instruction — so the length rule in the service decides, not a 400 from the body extractor.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_longest_contract_valid_draft_fits_the_body_limit() {
+    use service::ai_requests::{MAX_DRAFT_CHARS, MAX_INSTRUCTION_CHARS};
+    let f = ApiFixture::start().await.expect("fixture");
+    let mail_box = FakeMail::new();
+    consent(
+        &f,
+        "01900000-0000-7000-8000-0000000c0d01",
+        U_OWNER_A,
+        "granted",
+    )
+    .await;
+    let ledger = Arc::new(MemoryLedger::new());
+    let app = app(&f, &mail_box, &ledger, vec![ModelSource::Byok]);
+    let compose = |draft: String| {
+        let mut b = summary(ACCT_A, &[]);
+        b.task = wire::AiTask::Compose;
+        b.message_ids = None;
+        b.instruction = Some("\u{1}".repeat(MAX_INSTRUCTION_CHARS));
+        b.draft_text = Some(draft);
+        b
+    };
+    // Turkish multi-byte text (2 bytes per character), a 4-byte emoji draft and a draft whose every character JSON
+    // escapes to `\u0001` (6 bytes): all within the contract, all served.
+    for (i, unit) in ["ş", "\u{1F600}", "\u{1}"].iter().enumerate() {
+        let body = compose(format!("a{}", unit.repeat(MAX_DRAFT_CHARS - 1)));
+        let out = ask(&app, U_OWNER_A, ORG_A, &format!("k-big{i}"), &body)
+            .await
+            .result();
+        assert_eq!(out.sources, vec!["draft".to_owned()], "case {i}");
+    }
+    // One character over the contract is refused by the length rule (400 bad_request, not a transport error).
+    let r = ask(
+        &app,
+        U_OWNER_A,
+        ORG_A,
+        "k-over",
+        &compose("ş".repeat(MAX_DRAFT_CHARS + 1)),
+    )
+    .await;
+    assert_eq!((r.status, r.code().as_str()), (400, "bad_request"));
+    assert!(
+        String::from_utf8_lossy(&r.body).contains("draft_text is too long"),
+        "{}",
+        String::from_utf8_lossy(&r.body)
+    );
+}
