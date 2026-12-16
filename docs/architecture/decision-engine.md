@@ -285,7 +285,8 @@ The `sender_context` table is defined in [data-model.md](data-model.md#postgresq
   Action Required / Awaiting Reply and keeps its place in Important; a new one adds to the message's earlier one, and
   it is not an input of the per-user threshold shift (owner decision KR38, ADR-0024).
 - *Survives upgrades.* Nothing reads a model version: every commit (any model) re-applies the user's overrides;
-  clearing one shows the newest model decision.
+  clearing one shows the newest model decision. Setting a sender kind replaces its family's older choice; clearing
+  one removes that kind only, never its opposite (clearing `screener_allow` keeps a `screener_deny`, P10.15).
 - *Immediate, per user.* `change_override` writes the choice and re-applies it to every priority row of that user it
   touches (a sender kind: all the sender's messages); the named message gets a visible `pending` row when the model
   has not decided it yet. Other members and tenants are untouched; no provider state is written (I-07).

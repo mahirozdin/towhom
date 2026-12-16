@@ -769,6 +769,89 @@ async fn overrides_apply_at_once_newest_wins_and_survive_upgrades() {
     assert_eq!(provider_state(&db).await, before);
 }
 
+/// Review P10-R0-9: clearing a sender kind removes that kind only. With `screener_deny` set, clearing
+/// `screener_allow` keeps the Deny; with `never_important` set, clearing `vip` keeps never-important.
+#[tokio::test(flavor = "multi_thread")]
+async fn clearing_one_sender_override_keeps_its_opposite() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    storage::migrate(&db).await.expect("migrate");
+    db.execute(AssertSqlSafe(fixture('a')))
+        .await
+        .expect("fixture");
+    let app = app_pool(&db).await;
+    let u = rid('a', "01");
+    commit(&app, &commit_target('a', "01", "60"), &scored(V1, 0.95), V1).await;
+    let t = override_target('a', "60");
+    let kinds = || async {
+        sqlx::query_scalar::<_, String>(
+            "SELECT kind FROM user_overrides WHERE user_id = $1::uuid ORDER BY kind",
+        )
+        .bind(&u)
+        .fetch_all(&db)
+        .await
+        .expect("read")
+    };
+
+    change(
+        &app,
+        'a',
+        &t,
+        OverrideChange::Set(OverrideKind::ScreenerDeny, OverrideValue::Empty),
+    )
+    .await
+    .expect("deny");
+    change(
+        &app,
+        'a',
+        &t,
+        OverrideChange::Set(OverrideKind::NeverImportant, OverrideValue::Empty),
+    )
+    .await
+    .expect("never");
+    let v = change(
+        &app,
+        'a',
+        &t,
+        OverrideChange::Clear(OverrideKind::ScreenerAllow),
+    )
+    .await
+    .expect("clear allow");
+    assert_eq!(v.screener, Some(ScreenerChoice::Deny));
+    let v = change(&app, 'a', &t, OverrideChange::Clear(OverrideKind::Vip))
+        .await
+        .expect("clear vip");
+    assert_eq!(
+        (v.decision, v.provenance, v.screener),
+        (
+            Decision::NotImportant,
+            Provenance::UserOverride,
+            Some(ScreenerChoice::Deny)
+        )
+    );
+    assert_eq!(kinds().await, codes(&["never_important", "screener_deny"]));
+
+    // Clearing the kind that is set does remove it; Set still replaces the family's older choice.
+    let v = change(
+        &app,
+        'a',
+        &t,
+        OverrideChange::Clear(OverrideKind::ScreenerDeny),
+    )
+    .await
+    .expect("clear deny");
+    assert_eq!(v.screener, None);
+    change(
+        &app,
+        'a',
+        &t,
+        OverrideChange::Set(OverrideKind::Vip, OverrideValue::Empty),
+    )
+    .await
+    .expect("vip");
+    assert_eq!(kinds().await, codes(&["vip"]));
+}
+
 /// Review P10-R0-7: a classification commit that runs while an override of the same user is being set must not
 /// write a result computed without that override. The override transaction sets VIP on 60's sender and is still
 /// open when the model commits "not important" for 62 (same sender, no priority row yet); once both are done, 62
