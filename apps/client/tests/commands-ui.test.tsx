@@ -48,6 +48,7 @@ function fixture(settings: Record<string, unknown> = {}) {
       { accountId: 'acc-b', folderId: 'acc-b-in', name: 'Inbox', role: 'inbox', unread: 0, total: 1 },
     ],
     inboxCounts: () => ({ importantUnread: 0, review: 0 }),
+    boxCounts: () => ({ importantUnread: 0, review: 0, actionRequired: 0, awaitingReply: 0, possiblyMissed: 0, allUnread: 0, categories: null }),
     listInbox: (...a: never[]) => {
       inboxQueries.push(a[0]);
       return MESSAGES;

@@ -145,6 +145,11 @@ pub struct Classification {
     pub message_revision: i64,
     /// The caller's current Screener choice for the From sender.
     pub screener: ScreenerState,
+    /// Taxonomy categories of the message for the caller (P10.11): the caller's newest category correction, else the
+    /// model's categories from a record with a calibrated category cut-off; `None` while not decided.
+    pub categories: Option<Vec<String>>,
+    /// `model` or `user_override` for [`Self::categories`]; `None` when they are not decided.
+    pub category_provenance: Option<String>,
 }
 
 /// One snapshot page.
@@ -423,7 +428,11 @@ pub(crate) async fn classifications_of(
                     AND pa.message_id = p.message_id AND pa.role = 'from'
                     AND pa.position = (SELECT min(q.position) FROM participants q
                                         WHERE q.message_id = p.message_id AND q.role = 'from')
-                  ORDER BY o.updated_at DESC, o.id DESC LIMIT 1)
+                  ORDER BY o.updated_at DESC, o.id DESC LIMIT 1),
+                (SELECT (o.value -> 'categories')::text FROM user_overrides o
+                  WHERE o.user_id = p.user_id AND o.kind = 'category_correction' AND o.message_id = p.message_id
+                  ORDER BY o.updated_at DESC, o.id DESC LIMIT 1),
+                (c.task_outputs -> 'categories')::text
            FROM priorities p
            JOIN messages m ON m.id = p.message_id AND m.deleted_at IS NULL
            LEFT JOIN classifications c ON c.message_id = p.message_id
@@ -440,9 +449,19 @@ pub(crate) async fn classifications_of(
             Some("screener_deny") => ScreenerState::Deny,
             _ => ScreenerState::None,
         };
+        let corrected = category_list(r.get::<Option<String>, _>(8).as_deref());
+        let (categories, category_provenance) = match corrected {
+            Some(c) => (Some(c), Some("user_override".to_owned())),
+            None => match category_list(r.get::<Option<String>, _>(9).as_deref()) {
+                Some(c) => (Some(c), Some("model".to_owned())),
+                None => (None, None),
+            },
+        };
         out.insert(
             parse_id(r.get::<&str, _>(0))?,
             Classification {
+                categories,
+                category_provenance,
                 decision: r.get(1),
                 reasons: r.get(2),
                 provenance: r.get(3),
@@ -454,6 +473,22 @@ pub(crate) async fn classifications_of(
         );
     }
     Ok(out)
+}
+
+/// A stored JSON category list, kept to taxonomy v1 labels (distinct, in stored order); `None` when absent or not a list.
+fn category_list(json: Option<&str>) -> Option<Vec<String>> {
+    let value: serde_json::Value = serde_json::from_str(json?).ok()?;
+    let labels = decision_engine::category_labels();
+    let mut out: Vec<String> = Vec::new();
+    for v in value.as_array()? {
+        if let Some(l) = v.as_str()
+            && labels.contains(&l)
+            && !out.iter().any(|o| o == l)
+        {
+            out.push(l.to_owned());
+        }
+    }
+    Some(out)
 }
 
 /// The user a stored `priority.updated` payload names, if any.

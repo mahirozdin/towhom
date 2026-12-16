@@ -23,7 +23,7 @@
 | P7 | IN_PROGRESS | Providers: MIME, IMAP/SMTP | P7.14–P7.15 |
 | P8 | IN_PROGRESS | Providers: JMAP, sync, send | P8.12 (⏸M05,M06), P8.35 |
 | P9 | IN_PROGRESS | Smart mail: decision engine | P9.08 (⏸M15), P9.10 (⏸M12,M15) |
-| P10 | IN_PROGRESS | Smart mail: boxes, push | P10.09 (⏸M15), P10.11, P10.18–P10.19 (P10.09, P10.12–P10.14 bilinen sorun) |
+| P10 | IN_PROGRESS | Smart mail: boxes, push | P10.09 (⏸M15), P10.18–P10.19 (P10.09, P10.12–P10.14 bilinen sorun) |
 | P11 | DONE | Product UX: inbox, reader, search | — |
 | P12 | IN_PROGRESS | Product UX: compose, settings | P12.01, P12.10–P12.17 |
 | P13 | IN_PROGRESS | AI | P13.10 (⏸M13) |
@@ -347,7 +347,7 @@ Closed tasks keep their title here; full text: [docs/todo/archive.md](docs/todo/
 - [x] **P10.08 — Push delivery (E07).**
 - [ ] ⏸M15 **P10.09 — EN+TR quality review.** Evaluator + latency run vs [TARGET] thresholds per language; report in `docs/benchmarks/` (E12 classification). Bilinen sorun P10-R1-4: `TODO.md:478` no evaluator/latency report in `docs/benchmarks/`, so "EN + TR quality/latency review recorded" is unmet; task failed in the phase run.
 - [x] **P10.10 — Classification to client.**
-- [ ] **P10.11 — Box groups with consistent counts (§4.1).** Focus / Smart / Library / System groups with counts from one snapshot; Smart category boxes need the categories and the user's category corrections on the client (after P10.10) and a calibrated category cut-off in the calibration record (G-06), never a guessed threshold; after P10.10.
+- [x] **P10.11 — Box groups with consistent counts (§4.1).** Focus / Smart / Library / System groups with counts from one snapshot; Smart category boxes need the categories and the user's category corrections on the client (after P10.10) and a calibrated category cut-off in the calibration record (G-06), never a guessed threshold; after P10.10.
 - [x] **P10.12 — Worker runs classification and `box.rescore` jobs.** P10.04 built the service pass (`Service::rescore_smart_box`, bounded, partial coverage) and enqueues low-priority `box.rescore` jobs, but no worker claims them and no production `BoxScorer` exists (transient body fetch → state → model pool background lane → calibration), so coverage stays partial. Full text: [docs/todo/open-detail.md](docs/todo/open-detail.md#p1012).
 - [x] **P10.13 — Push registration API, real Web Push sender, client wake-up.** P10.08 built delivery (`events::push`: opaque wake-up, previews by consent, encrypted subscriptions, mock gateways) and `Service::register_push` / `unregister_push` / `set_push_previews`, but no REST façade or client uses them. Full text: [docs/todo/open-detail.md](docs/todo/open-detail.md#p1013).
 - [x] **P10.14 — Bilinen sorun: Smart Boxes and Screener have no shipped entry point.** `apps/client/src/features/boxes/SmartBoxes.tsx:46`: SmartBoxes, Screener and the P10.07 action views (`actionViews`) are not wired into the app shell or navigation, so users cannot reach them in the running client; wire them with a test. Open after 1 fix round (major, P10-R1-3). Kaynak: P10 faz review.

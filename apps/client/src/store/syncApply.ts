@@ -246,11 +246,15 @@ export function setScreenerTx(db: SqlDb, keys: readonly string[], choice: Screen
 export function storeClassificationTx(db: SqlDb, id: number, c: ClassificationInput, screener?: SyncedScreener): boolean {
   const prev = db.selectValue('SELECT revision FROM classifications WHERE message = ?', [id]);
   if (prev !== undefined && prev !== null && Number(prev) > c.revision) return false;
-  run(db, `INSERT INTO classifications (message, decision, score, model_version, revision, reasons, screener) VALUES (?, ?, ?, ?, ?, ?, ?)
+  // categories (P10.11): undefined keeps the stored ones; null (not decided) clears them.
+  const keep = c.categories === undefined ? 1 : 0;
+  const categories = c.categories ? JSON.stringify(c.categories) : null;
+  run(db, `INSERT INTO classifications (message, decision, score, model_version, revision, reasons, screener, categories) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT (message) DO UPDATE SET decision = excluded.decision, score = excluded.score,
       model_version = excluded.model_version, revision = excluded.revision, reasons = excluded.reasons,
-      screener = coalesce(excluded.screener, classifications.screener)`,
-  [id, c.decision, c.score ?? -1, c.modelVersion, c.revision, JSON.stringify(c.reasons), screener ?? null]);
+      screener = coalesce(excluded.screener, classifications.screener),
+      categories = CASE WHEN ? = 1 THEN classifications.categories ELSE excluded.categories END`,
+  [id, c.decision, c.score ?? -1, c.modelVersion, c.revision, JSON.stringify(c.reasons), screener ?? null, categories, keep]);
   return true;
 }
 
@@ -277,7 +281,7 @@ export function applyClassificationTx(db: SqlDb, accountId: string, messageId: s
   try {
     input = checkClassification({
       messageId, decision: k.decision, reasons: k.reasons, score: k.score ?? null,
-      modelVersion: k.model_version ?? NO_MODEL, revision: k.message_revision,
+      modelVersion: k.model_version ?? NO_MODEL, revision: k.message_revision, categories: k.categories ?? null,
     });
   } catch (e) {
     if (e instanceof ClassificationError) return false;

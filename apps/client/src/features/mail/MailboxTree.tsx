@@ -7,11 +7,17 @@
 //   - Mailboxes: one section per active mailbox under its identity, listing the provider's folders with the provider's
 //     own names, each marked "Provider folder" — a provider folder called "Important" stays a provider folder.
 // Selecting an entry only changes what the list shows; nothing here writes provider state.
+// P10.11 (blueprint §4.1, docs/product/smart-boxes.md "Box groups"): the views come in groups — Focus (the views
+// above), Smart (one box per taxonomy category, shown once categories are decided: owner decision KR41, ADR-0025),
+// Library (Custom boxes, when the host wires it) and System (each mailbox's provider folders). Focus and Smart counts
+// come from one store read (`boxCounts`).
 import { useId } from 'react';
 import { useT } from '../../i18n/I18nProvider';
 import type { MessageKey } from '../../i18n';
 import type { ConnectionState } from '../../generated/api';
-import type { InboxCounts, InboxView, MailboxAccount } from '../../store/importance';
+import {
+  type BoxCounts, type InboxCounts, type InboxView, type MailboxAccount, SMART_CATEGORIES, type SmartCategory, categoryView,
+} from '../../store/importance';
 import { type MailboxFolder, sortFolders } from '../../store/mailboxes';
 
 export type MailboxSelection =
@@ -31,8 +37,18 @@ export interface TreeMailbox {
   folders: MailboxFolder[];
 }
 
+/** Library entries (P10.11): places beside the mail lists, opened by the host. */
+export const LIBRARY_ENTRIES = ['boxes'] as const;
+export type LibraryEntry = (typeof LIBRARY_ENTRIES)[number];
+
 export interface MailboxTreeModel {
+  /** Focus group. */
   views: TreeView[];
+  /** Smart group: one box per category with its unread count; empty while no categories are decided. */
+  smart: TreeView[];
+  /** Library group: the entries the host wired. */
+  library: LibraryEntry[];
+  /** System group: each mailbox's provider folders. */
   mailboxes: TreeMailbox[];
 }
 
@@ -41,19 +57,23 @@ export interface MailboxTreeModel {
  * Action Required, Awaiting Reply and Possibly missed views, shown when the workspace can correct them (UX-08).
  */
 export function buildMailboxTree(
-  accounts: readonly MailboxAccount[], folders: readonly MailboxFolder[], counts: InboxCounts, labels: ReadonlyMap<string, string>,
-  actionViews = false,
+  accounts: readonly MailboxAccount[], folders: readonly MailboxFolder[], counts: InboxCounts | BoxCounts, labels: ReadonlyMap<string, string>,
+  actionViews = false, library: readonly LibraryEntry[] = [],
 ): MailboxTreeModel {
   const active = new Set(accounts.map((a) => a.accountId));
-  const inboxUnread = folders.filter((f) => active.has(f.accountId) && f.role === 'inbox').reduce((n, f) => n + f.unread, 0);
+  const box: Partial<BoxCounts> = counts;
+  // All Inbox: from the same read as the other views when the store gave it (P10.11), else the folders' unread.
+  const inboxUnread = box.allUnread
+    ?? folders.filter((f) => active.has(f.accountId) && f.role === 'inbox').reduce((n, f) => n + f.unread, 0);
+  const categories = box.categories ?? null;
   return {
     views: [
       { view: 'important', count: counts.importantUnread },
       { view: 'review', count: counts.review },
       ...(actionViews ? [
-        { view: 'action_required' as const, count: 0 },
-        { view: 'awaiting_reply' as const, count: 0 },
-        { view: 'possibly_missed' as const, count: 0 },
+        { view: 'action_required' as const, count: box.actionRequired ?? 0 },
+        { view: 'awaiting_reply' as const, count: box.awaitingReply ?? 0 },
+        { view: 'possibly_missed' as const, count: box.possiblyMissed ?? 0 },
       ] : []),
       { view: 'all', count: inboxUnread },
       // P10.06: the Screener views exist while the Screener is on (the store then counts the waiting mail)
@@ -62,6 +82,8 @@ export function buildMailboxTree(
         { view: 'screened_out' as const, count: 0 },
       ]),
     ],
+    smart: categories === null ? [] : SMART_CATEGORIES.map((c) => ({ view: categoryView(c), count: categories[c] })),
+    library: LIBRARY_ENTRIES.filter((e) => library.includes(e)),
     mailboxes: accounts.map((a) => ({
       accountId: a.accountId,
       label: labels.get(a.accountId) ?? a.providerPreset,
@@ -75,7 +97,12 @@ export const sameSelection = (a: MailboxSelection, b: MailboxSelection): boolean
   a.kind === 'view' ? b.kind === 'view' && a.view === b.view
     : b.kind === 'folder' && a.accountId === b.accountId && a.folderId === b.folderId;
 
+const CATEGORY_TITLE = Object.fromEntries(
+  SMART_CATEGORIES.map((c: SmartCategory) => [categoryView(c), `mail.box.category.${c}` as MessageKey]),
+) as Record<`category_${SmartCategory}`, MessageKey>;
+
 export const VIEW_TITLE: Record<InboxView, MessageKey> = {
+  ...CATEGORY_TITLE,
   important: 'mail.unified.important',
   review: 'mail.unified.review',
   all: 'mail.tree.all',
@@ -90,9 +117,13 @@ export interface MailboxTreeProps {
   tree: MailboxTreeModel;
   selected: MailboxSelection;
   onSelect(selection: MailboxSelection): void;
+  /** Opens a Library entry (P10.11). */
+  onLibrary?(entry: LibraryEntry): void;
 }
 
-export function MailboxTree({ tree, selected, onSelect }: MailboxTreeProps) {
+const LIBRARY_TITLE: Record<LibraryEntry, MessageKey> = { boxes: 'mail.tree.library.boxes' };
+
+export function MailboxTree({ tree, selected, onSelect, onLibrary }: MailboxTreeProps) {
   const t = useT();
   const id = useId();
   const label = (n: number, kind: string) => kind === 'review' ? t('mail.unified.reviewCount', { count: n })
@@ -122,6 +153,42 @@ export function MailboxTree({ tree, selected, onSelect }: MailboxTreeProps) {
           })}
         </ul>
       </section>
+      {tree.smart.length > 0 ? (
+        <section className="tree-section" data-section="smart" aria-labelledby={`${id}-smart`}>
+          <h2 id={`${id}-smart`} className="tree-heading">{t('mail.tree.smart')}</h2>
+          <p className="tree-hint" id={`${id}-smart-hint`}>{t('mail.tree.smartHint')}</p>
+          <ul className="tree-items">
+            {tree.smart.map((v) => {
+              const current = sameSelection(selected, { kind: 'view', view: v.view });
+              return (
+                <li key={v.view}>
+                  <button type="button" className="tree-item" data-kind="view" data-view={v.view} data-group="smart"
+                    {...(current ? { 'aria-current': 'page' as const } : {})} aria-describedby={`${id}-smart-hint`}
+                    onClick={() => onSelect({ kind: 'view', view: v.view })}>
+                    <span className="tree-name">{t(VIEW_TITLE[v.view])}</span>
+                    <span className="tree-badge" data-badge="view">{t('mail.tree.viewBadge')}</span>
+                    {count(v.count, 'smart')}
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      ) : null}
+      {tree.library.length > 0 && onLibrary ? (
+        <section className="tree-section" data-section="library" aria-labelledby={`${id}-library`}>
+          <h2 id={`${id}-library`} className="tree-heading">{t('mail.tree.library.title')}</h2>
+          <ul className="tree-items">
+            {tree.library.map((e) => (
+              <li key={e}>
+                <button type="button" className="tree-item" data-kind="library" data-library={e} onClick={() => onLibrary(e)}>
+                  <span className="tree-name">{t(LIBRARY_TITLE[e])}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
       <h2 className="tree-heading tree-group">{t('mail.tree.mailboxes')}</h2>
       <p className="tree-hint">{t('mail.tree.mailboxesHint')}</p>
       {tree.mailboxes.map((m, i) => (

@@ -45,6 +45,34 @@ export interface ClassificationInput {
   modelVersion: string;
   /** Message revision the result was computed from; an older one than the stored result is ignored. */
   revision: number;
+  /**
+   * Taxonomy categories for the user (P10.11): the user's correction, else the model's categories at the calibrated
+   * category cut-off. null = not decided (pending, uncalibrated); undefined = keep what is stored.
+   */
+  categories?: string[] | null;
+}
+
+/**
+ * The Smart box group (P10.11; docs/product/smart-boxes.md "Box groups", owner decision KR41 / ADR-0025): one box per
+ * category of the decision model's fixed taxonomy v1, in taxonomy order
+ * (backend/crates/decision-engine/src/tasks.rs).
+ */
+export const SMART_CATEGORIES = [
+  'personal', 'business', 'finance', 'security', 'incident', 'receipt', 'promotion', 'newsletter', 'social', 'support', 'legal',
+] as const;
+export type SmartCategory = (typeof SMART_CATEGORIES)[number];
+
+export function isSmartCategory(v: unknown): v is SmartCategory {
+  return typeof v === 'string' && (SMART_CATEGORIES as readonly string[]).includes(v);
+}
+
+/** The list view of one Smart box. */
+export type CategoryView = `category_${SmartCategory}`;
+export const categoryView = (c: SmartCategory): CategoryView => `category_${c}`;
+export function categoryOf(view: InboxView | null): SmartCategory | null {
+  if (view === null || !view.startsWith('category_')) return null;
+  const c = view.slice('category_'.length);
+  return isSmartCategory(c) ? c : null;
 }
 
 export class ClassificationError extends Error {
@@ -66,7 +94,13 @@ export function checkClassification(c: ClassificationInput): ClassificationInput
   if (typeof c.modelVersion !== 'string' || c.modelVersion === '' || c.modelVersion.length > 128) throw new ClassificationError('model version');
   // A not-important result carries no reasons (the engine emits none); duplicates collapse, order is kept.
   const reasons = c.decision === 'not_important' ? [] : [...new Set(c.reasons)];
-  return { ...c, reasons };
+  if (c.categories === undefined || c.categories === null) return { ...c, reasons };
+  if (!Array.isArray(c.categories) || c.categories.length > 32 || !c.categories.every((x) => typeof x === 'string')) {
+    throw new ClassificationError('categories');
+  }
+  // Labels of a later taxonomy this build does not know are left out; stored in taxonomy order, once each.
+  const categories = SMART_CATEGORIES.filter((x) => c.categories?.includes(x));
+  return { ...c, reasons, categories };
 }
 
 export function importanceOf(decision: unknown, reasons: unknown): Importance {
@@ -91,7 +125,8 @@ export function isKnownReason(code: string): code is KnownReason {
  * Required, Awaiting Reply and the "possibly missed" safety net, P10.07 / UX-08.
  */
 export type InboxView =
-  | 'important' | 'review' | 'all' | 'screener' | 'screened_out' | 'action_required' | 'awaiting_reply' | 'possibly_missed';
+  | 'important' | 'review' | 'all' | 'screener' | 'screened_out' | 'action_required' | 'awaiting_reply' | 'possibly_missed'
+  | CategoryView;
 
 /**
  * P10.07 (UX-08; docs/product/smart-boxes.md "Action views"): the views that select on a task's reason code, and the
@@ -145,6 +180,25 @@ export interface InboxCounts {
   screener?: number;
 }
 
+/**
+ * Every count of the box groups (P10.11), from one read of the store: the Focus views and the Smart boxes count the
+ * same rows at the same moment, so a message counted in Important is counted in All Inbox too.
+ */
+export interface BoxCounts extends InboxCounts {
+  /** Messages in Action Required / Awaiting Reply (any time). */
+  actionRequired: number;
+  awaitingReply: number;
+  /** Messages in "possibly missed" over its default window (POSSIBLY_MISSED_DAYS). */
+  possiblyMissed: number;
+  /** Unread messages in the provider inboxes (All Inbox). */
+  allUnread: number;
+  /**
+   * Unread messages per Smart box; null while no message in scope has decided categories (no calibrated category
+   * cut-off yet: the Smart group is not shown rather than shown empty).
+   */
+  categories: Record<SmartCategory, number> | null;
+}
+
 /** A mailbox as the account filter shows it. */
 export interface MailboxAccount {
   accountId: string;
@@ -162,8 +216,10 @@ export const IN_PROVIDER_INBOX = `(CASE WHEN o.has_locations = 1
 export const IS_IMPORTANT = `+c.decision = 'important'`;
 export const IS_REVIEW = `(c.decision IS NULL OR c.decision IN ('needs_review', 'pending'))`;
 /** The result carries the reason code `code` (codes are validated `[a-z0-9_]` and stored as a JSON array). */
-const HAS_REASON = (code: CorrectableTask) => `(c.decision IN ('important', 'needs_review') AND instr(c.reasons, '"${code}"') > 0)`;
+export const HAS_REASON = (code: CorrectableTask) => `(c.decision IN ('important', 'needs_review') AND instr(c.reasons, '"${code}"') > 0)`;
 export const IS_POSSIBLY_MISSED = `(c.decision = 'needs_review' AND c.score >= 0)`;
+/** The user's categories include `c` (validated labels, stored as a JSON array; NULL = not decided). */
+export const IN_CATEGORY = (c: SmartCategory) => `instr(c.categories, '"${c}"') > 0`;
 
 /**
  * WHERE clause + bindings of an inbox view (without the view predicate when `view` is null: the counts).
@@ -179,6 +235,8 @@ export function inboxWhere(
   if (view === 'review') parts.push(IS_REVIEW);
   if (isActionView(view)) parts.push(HAS_REASON(ACTION_VIEWS[view]));
   if (view === 'possibly_missed') parts.push(IS_POSSIBLY_MISSED);
+  const category = categoryOf(view);
+  if (category !== null) parts.push(IN_CATEGORY(category));
   if (view === 'screener' || view === 'screened_out') {
     if (screenerSince === null) parts.push('0');
     else if (view === 'screener') {

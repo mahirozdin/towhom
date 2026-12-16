@@ -324,6 +324,14 @@ ALTER TABLE classifications ADD COLUMN screener TEXT CHECK (screener IN ('allow'
     sql: `
 CREATE INDEX messages_attachment_unknown_idx ON messages (account_id) WHERE has_attachments IS NULL;`,
   },
+  {
+    version: 12,
+    name: 'categories per classification (P10.11)',
+    // The Smart box group: the user's taxonomy categories of a message as sync delivers them (the user's category
+    // correction, else the model's categories at the calibrated cut-off), a JSON array of labels. NULL = not decided.
+    sql: `
+ALTER TABLE classifications ADD COLUMN categories TEXT;`,
+  },
 ];
 
 /** Every table of the client schema, in an order that deletes children before parents. */

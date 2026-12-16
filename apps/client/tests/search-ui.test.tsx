@@ -51,6 +51,7 @@ function fixture() {
       { accountId: 'acc-b', folderId: 'b-in', name: 'INBOX', role: 'inbox', unread: 0, total: 1 },
     ],
     inboxCounts: () => ({ importantUnread: 0, review: 0 }),
+    boxCounts: () => ({ importantUnread: 0, review: 0, actionRequired: 0, awaitingReply: 0, possiblyMissed: 0, allUnread: 0, categories: null }),
     listInbox: () => [],
     getSetting: () => null,
     searchMail: (q: SearchQuery) => {

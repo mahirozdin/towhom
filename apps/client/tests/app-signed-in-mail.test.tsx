@@ -191,6 +191,15 @@ describe('the signed-in app reaches Smart Boxes, the Screener and the action vie
     expect(lists.length).toBeGreaterThan(0);
     expect(lists.every((s) => s.org === ORG)).toBe(true);
 
+    // Back to Mail; P10.11: the tree's Library group opens Custom boxes too.
+    await b.click('Mail');
+    await b.settle();
+    expect(b.el.textContent).toContain('Action Required');
+    await b.until(() => b.el.querySelector('[data-section="library"] [data-library="boxes"]') !== null);
+    await act(async () => (b.el.querySelector('[data-library="boxes"]') as HTMLButtonElement).click());
+    await b.until(() => b.el.querySelector('#smart-boxes-title') !== null);
+    expect(b.el.querySelector('.signed-in-mail')?.getAttribute('data-mail-section')).toBe('boxes');
+
     // Back to Mail, then sign-out: the mail area goes away with the session.
     await b.click('Mail');
     await b.settle();

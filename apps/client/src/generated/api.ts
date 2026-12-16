@@ -213,6 +213,9 @@ export interface MessageClassification {
   message_revision: number;
   /** The caller's current Screener choice for the message's From sender; none = no choice (a cleared one). */
   screener?: 'allow' | 'deny' | 'none';
+  /** Taxonomy v1 categories of the message for the caller (P10.11, Smart box groups): the caller's newest category correction, else the model's categories at the calibration record's category cut-off. Absent while not decided (pending, uncalibrated, or no measured category cut-off); empty = in no category. */
+  categories?: ('personal' | 'business' | 'finance' | 'security' | 'incident' | 'receipt' | 'promotion' | 'newsletter' | 'social' | 'support' | 'legal')[];
+  category_provenance?: Provenance;
 }
 
 export interface Snapshot {

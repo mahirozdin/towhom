@@ -3,7 +3,7 @@
 // src/app/mailRuntimes.ts) the signed-in view shows a section switch between
 //   - Mail: the mail workspace (P11.02) with the Screener (P10.06, `screener`) and the action views (P10.07,
 //     `actionViews`: Action Required, Awaiting Reply, Possibly missed with their one-action correction);
-//   - Custom boxes: the smart boxes screen (P10.05, UX-07).
+//   - Custom boxes: the smart boxes screen (P10.05, UX-07), also opened from the mail tree's Library group (P10.11).
 // The app builds the production sources over the session's backend client, acting in the organization the store was
 // opened for (src/app/mailArea.tsx, loaded on demand: entry bundle budget, blueprint §16.1). Every decision here is
 // view state at the backend and in the store: nothing moves, deletes or flags mail at the provider (I-07).
@@ -31,6 +31,9 @@ export interface SignedInMailProps {
 
 type Section = 'mail' | 'boxes';
 
+/** P10.11: the mail tree's Library group opens the Custom boxes section. */
+const LIBRARY = ['boxes'] as const;
+
 export function SignedInMail({ store, bodySource, refreshKey, screener, actionViews, smartBoxes }: SignedInMailProps) {
   const t = useT();
   const [section, setSection] = useState<Section>('mail');
@@ -46,6 +49,7 @@ export function SignedInMail({ store, bodySource, refreshKey, screener, actionVi
           bodySource={bodySource}
           screener={screener}
           actionViews={actionViews}
+          library={{ entries: LIBRARY, open: () => setSection('boxes') }}
           {...(refreshKey === undefined ? {} : { refreshKey })}
         />
       ) : (

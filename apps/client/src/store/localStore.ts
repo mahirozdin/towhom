@@ -35,7 +35,8 @@ import type { MailActionRequest } from '../generated/api';
 import { checkDraft, checkSendable, claimLive, DraftError, holdRunning, MAX_SEND_HOLD_MS, type DraftInput, type LocalDraft } from './drafts';
 import {
   checkClassification, importanceOf, inboxWhere, type ClassificationInput, type Importance, type ImportanceDecision, type InboxCounts, type InboxQuery,
-  type MailboxAccount,
+  type MailboxAccount, type BoxCounts, type SmartCategory, HAS_REASON, IN_CATEGORY, IS_POSSIBLY_MISSED, IS_REVIEW, POSSIBLY_MISSED_DAYS,
+  SMART_CATEGORIES, daysAgo,
 } from './importance';
 import { IN_FOLDER, type MailboxFolder, sortFolders } from './mailboxes';
 import {
@@ -707,6 +708,48 @@ export class LocalStore {
           coalesce(sum(CASE WHEN c.decision IS NULL OR c.decision IN ('needs_review', 'pending') THEN 1 ELSE 0 END), 0)
         FROM ${MSG_FROM} WHERE ${where}`, bind);
       return { importantUnread: Number(r?.[0] ?? 0), review: Number(r?.[1] ?? 0) };
+    });
+  }
+
+  /**
+   * Every count of the box groups (P10.11, docs/product/smart-boxes.md "Box groups") from one statement, so the
+   * Focus views and the Smart boxes count the same rows at one moment: Important unread, the review surface, Action
+   * Required, Awaiting Reply, Possibly missed (its default window), All Inbox unread, the Screener while on, and unread
+   * mail per Smart box (null while no message in scope has decided categories). Same scope as the views: provider
+   * inbox of the active mailboxes; while the Screener is on, waiting and screened-out mail is counted only there.
+   */
+  boxCounts(accountId?: string, now: Date = new Date()): Promise<BoxCounts> {
+    return this.serial(async () => {
+      const { where, bind } = inboxWhere(accountId === undefined ? {} : { accountId }, null);
+      const { since } = await this.readScreener();
+      const on = since !== null;
+      const hidden = on ? '(w + d) > 0' : '0';
+      const cats = SMART_CATEGORIES.map((c) => `coalesce(sum(CASE WHEN NOT ${hidden} AND seen = 0 AND ${IN_CATEGORY(c)} THEN 1 ELSE 0 END), 0)`);
+      const missedSince = new Date(Math.floor(Date.parse(daysAgo(POSSIBLY_MISSED_DAYS, now)) / 1000) * 1000).toISOString().replace('.000Z', 'Z');
+      const [r] = this.db.selectArrays(`SELECT
+          coalesce(sum(CASE WHEN NOT ${hidden} AND c.decision = 'important' AND seen = 0 THEN 1 ELSE 0 END), 0),
+          coalesce(sum(CASE WHEN NOT ${hidden} AND ${IS_REVIEW} THEN 1 ELSE 0 END), 0),
+          coalesce(sum(CASE WHEN NOT ${hidden} AND ${HAS_REASON('action_required')} THEN 1 ELSE 0 END), 0),
+          coalesce(sum(CASE WHEN NOT ${hidden} AND ${HAS_REASON('reply_expected')} THEN 1 ELSE 0 END), 0),
+          coalesce(sum(CASE WHEN NOT ${hidden} AND ${IS_POSSIBLY_MISSED} AND received_at >= ? THEN 1 ELSE 0 END), 0),
+          coalesce(sum(CASE WHEN NOT ${hidden} AND seen = 0 THEN 1 ELSE 0 END), 0),
+          coalesce(sum(w), 0),
+          coalesce(sum(CASE WHEN c.categories IS NOT NULL THEN 1 ELSE 0 END), 0),
+          ${cats.join(',\n          ')}
+        FROM (SELECT c.decision AS decision, c.reasons AS reasons, c.score AS score, c.categories AS categories,
+            m.received_at AS received_at, coalesce(o.seen, m.seen) AS seen,
+            ${on ? SCREENER_WAITING : '0'} AS w, ${on ? SCREENER_DENIED : '0'} AS d
+          FROM ${MSG_FROM} WHERE ${where}) c`, [missedSince, ...(on ? screenerWaitingBind(since) : []), ...bind]);
+      const n = (i: number) => Number(r?.[i] ?? 0);
+      const categorized = n(7) > 0;
+      return {
+        importantUnread: n(0), review: n(1),
+        ...(on ? { screener: n(6) } : {}),
+        actionRequired: n(2), awaitingReply: n(3), possiblyMissed: n(4), allUnread: n(5),
+        categories: categorized
+          ? Object.fromEntries(SMART_CATEGORIES.map((c, i) => [c, n(8 + i)])) as Record<SmartCategory, number>
+          : null,
+      };
     });
   }
 

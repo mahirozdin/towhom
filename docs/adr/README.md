@@ -36,6 +36,7 @@ needs an ADR. The same table (without summaries) appears in [`ARCHITECTURE.md`](
 | 0022 | ["Public computer" store open as a seam; app shell mounts it in P12.13](0022-public-computer-store-open-with-app-shell-store.md) | Accepted | P12.07 = public computer sign-in + `openSessionStore` (memory store) with test; the app-shell store open is P12.13 | — |
 | 0023 | [E01 journeys on the four machine surfaces; Android `verify:smoke mobile` and the shipped mail session later](0023-e01-journeys-machine-surfaces-android-mobile-smoke-later.md) | Accepted | P12.09 = sign-in/connect in the shipped app + read/compose/send on the mail harness in Chromium, Firefox, WebKit, Electron, and the capability matrix; Android journey P12.14, shipped mail session P8.33/P12.13, devices MV-03 | — |
 | 0024 | [Task correction override for Action Required / Awaiting Reply](0024-task-correction-override.md) | Accepted | New per-message override `task_correction` (`action_required` / `reply_expected` do not apply): the task's reason code leaves the user's view, importance stays, synced, never touches the provider (owner decision KR38) | — |
+| 0025 | [The Smart box group follows the decision model's taxonomy v1](0025-smart-group-follows-taxonomy-v1.md) | Accepted | Smart boxes = the eleven taxonomy v1 categories (incident, support, legal included; no Travel / Automated Notifications box), categories only from a measured `category_at` cut-off, the user's category correction final (owner decision KR41) | — |
 
 ## Blueprint numbering
 

@@ -174,3 +174,97 @@ test('web (Turkish): an unusable description is reported and nothing is created;
   expect(await h(page, (x) => x.actions())).toEqual([]);
   expect(errors).toEqual([]);
 });
+
+// P10.11 — box groups with consistent counts (blueprint §4.1; docs/product/smart-boxes.md "Box groups"; owner decision
+// KR41 / ADR-0025: one Smart box per taxonomy v1 category). The real MailWorkspace over the real store Worker
+// (e2e/harness/box-groups.tsx). Expected, worked by hand from the harness mail:
+//   * the tree shows Focus / Smart / Library / System; Focus counts: Important 2 unread, Needs review 1, Action Required
+//     1, Awaiting Reply 1, Possibly missed 1, All Inbox 4 unread; Smart unread counts: Finance 1, Orders 1 (the shipped
+//     one is read), Incidents 1, Support 1, Promotions 1 (Spam never counts); a box lists exactly its mail;
+//   * a category correction from another device moves the mail out of the box and its count follows;
+//   * Library opens Custom boxes; without decided categories the Smart group is absent; Turkish names throughout;
+//   * nothing is moved at the provider (I-07).
+const GROUPS = '/e2e/harness/box-groups.html';
+
+async function openGroups(page: Page, query = ''): Promise<string[]> {
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.goto(`${GROUPS}${query}`);
+  await expect(page.locator('#app-root')).toHaveAttribute('data-seeded', 'true', { timeout: 20_000 });
+  await expect(page.locator('.workspace')).toHaveAttribute('data-mail', 'ready');
+  return errors;
+}
+
+const groupHeadings = (page: Page) => page.locator('.mailbox-tree h2.tree-heading');
+const treeCount = (page: Page, view: string) => page.locator(`.tree-item[data-view="${view}"] .tree-count`);
+const rows = (page: Page) => page.locator('.inbox-row').evaluateAll((els) => els.map((e) => e.getAttribute('data-message-id')));
+
+interface GroupsHarness {
+  actions(): Promise<unknown[]>;
+  folder(id: string): Promise<string[]>;
+  correct(messageId: string, categories: string[]): Promise<void>;
+}
+const g = <T>(page: Page, fn: (h: GroupsHarness) => T | Promise<T>) =>
+  page.evaluate(`(${fn.toString()})(globalThis.__towhomE2E)`) as Promise<T>;
+
+test('web: Focus / Smart / Library / System groups with counts from one read; a box lists its mail; corrections follow', async ({ page }) => {
+  const errors = await openGroups(page);
+  await expect(groupHeadings(page)).toHaveText(['Focus', 'Smart', 'Library', 'System']);
+  await expect.poll(async () => ({
+    important: await treeCount(page, 'important').textContent(),
+    review: await treeCount(page, 'review').textContent(),
+    action: await treeCount(page, 'action_required').textContent(),
+    awaiting: await treeCount(page, 'awaiting_reply').textContent(),
+    missed: await treeCount(page, 'possibly_missed').textContent(),
+    all: await treeCount(page, 'all').textContent(),
+  })).toEqual({ important: '2', review: '1', action: '1', awaiting: '1', missed: '1', all: '4' });
+  const smart = page.locator('[data-section="smart"] .tree-item');
+  await expect(smart.locator('.tree-name')).toHaveText([
+    'Personal', 'Business', 'Finance & Invoices', 'Security & Accounts', 'Incidents & Outages', 'Orders & Deliveries',
+    'Promotions', 'Newsletters', 'Social', 'Support', 'Legal',
+  ]);
+  const counted = () => page.locator('[data-section="smart"] .tree-item').evaluateAll((els) => els
+    .filter((e) => e.querySelector('.tree-count'))
+    .map((e) => [e.getAttribute('data-view'), e.querySelector('.tree-count')?.textContent]));
+  await expect.poll(counted).toEqual([
+    ['category_finance', '1'], ['category_incident', '1'], ['category_receipt', '1'], ['category_promotion', '1'], ['category_support', '1'],
+  ]);
+
+  // a box lists exactly its mail, newest first; Spam never falls in
+  await page.locator('.tree-item[data-view="category_receipt"]').click();
+  await expect(page.locator('#workspace-list-title')).toHaveText('Orders & Deliveries');
+  await expect.poll(() => rows(page)).toEqual(['inv', 'ship']);
+  await page.locator('.tree-item[data-view="category_promotion"]').click();
+  await expect.poll(() => rows(page)).toEqual(['promo']);
+
+  // a correction from another device: the mail leaves the box and the count follows
+  await g(page, (x) => x.correct('promo', []));
+  await expect.poll(() => rows(page)).toEqual([]);
+  await expect(page.locator('.workspace')).toContainText('No mail in this box.');
+  await g(page, (x) => x.correct('out', ['support', 'incident']));
+  await expect.poll(counted).toEqual([
+    ['category_finance', '1'], ['category_incident', '1'], ['category_receipt', '1'], ['category_support', '2'],
+  ]);
+
+  // Library opens Custom boxes
+  await page.locator('[data-library="boxes"]').click();
+  await expect(page.locator('#app-root')).toHaveAttribute('data-opened', 'boxes');
+
+  // nothing moved at the provider (I-07)
+  expect(await g(page, (x) => x.actions())).toEqual([]);
+  expect(await g(page, (x) => x.folder('b-spam'))).toEqual(['junk']);
+  expect(errors).toEqual([]);
+});
+
+test('web (Turkish): group and box names; no Smart group before any category is decided', async ({ page }) => {
+  const errors = await openGroups(page, '?locale=tr');
+  await expect(groupHeadings(page)).toHaveText(['Odak', 'Akıllı kutular', 'Kitaplık', 'Sistem']);
+  await expect(page.locator('.tree-item[data-view="category_incident"] .tree-name')).toHaveText('Olaylar ve Kesintiler');
+  await expect(page.locator('.tree-item[data-view="category_incident"] .tree-count')).toHaveAttribute('aria-label', '1 okunmamış');
+  await page.goto(`${GROUPS}?locale=tr&categories=0`);
+  await expect(page.locator('#app-root')).toHaveAttribute('data-seeded', 'true', { timeout: 20_000 });
+  await expect(page.locator('.workspace')).toHaveAttribute('data-mail', 'ready');
+  await expect(groupHeadings(page)).toHaveText(['Odak', 'Kitaplık', 'Sistem']);
+  await expect(page.locator('[data-section="smart"]')).toHaveCount(0);
+  expect(errors).toEqual([]);
+});

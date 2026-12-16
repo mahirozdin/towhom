@@ -185,6 +185,7 @@ function workspaceStore(): MailStoreCaller {
     listAccounts: (): MailboxAccount[] => [{ accountId: 'acc-a', providerPreset: 'gmail', connectionState: 'connected' }],
     listMailboxFolders: (): MailboxFolder[] => [{ accountId: 'acc-a', folderId: 'acc-a-in', name: 'Inbox', role: 'inbox', unread: 1, total: 2 }],
     inboxCounts: () => ({ importantUnread: 0, review: 0 }),
+    boxCounts: () => ({ importantUnread: 0, review: 0, actionRequired: 0, awaitingReply: 0, possiblyMissed: 0, allUnread: 0, categories: null }),
     listInbox: () => messages,
     listMessages: () => messages,
     getSetting: () => null,

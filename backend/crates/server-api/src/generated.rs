@@ -669,6 +669,12 @@ pub struct MessageClassification {
     /// The caller's current Screener choice for the message's From sender; none = no choice (a cleared one).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub screener: Option<MessageClassificationScreener>,
+    /// Taxonomy v1 categories of the message for the caller (P10.11, Smart box groups): the caller's newest category correction, else the model's categories at the calibration record's category cut-off. Absent while not decided (pending, uncalibrated, or no measured category cut-off); empty = in no category.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub categories: Option<Vec<MessageClassificationCategoriesItem>>,
+    /// `category_provenance`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category_provenance: Option<Provenance>,
 }
 
 /// `Snapshot` object.
@@ -3207,6 +3213,63 @@ impl MessageClassificationScreener {
             MessageClassificationScreener::Allow => "allow",
             MessageClassificationScreener::Deny => "deny",
             MessageClassificationScreener::None => "none",
+        }
+    }
+}
+
+/// `MessageClassificationCategoriesItem` enumeration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum MessageClassificationCategoriesItem {
+    /// `personal`
+    #[serde(rename = "personal")]
+    Personal,
+    /// `business`
+    #[serde(rename = "business")]
+    Business,
+    /// `finance`
+    #[serde(rename = "finance")]
+    Finance,
+    /// `security`
+    #[serde(rename = "security")]
+    Security,
+    /// `incident`
+    #[serde(rename = "incident")]
+    Incident,
+    /// `receipt`
+    #[serde(rename = "receipt")]
+    Receipt,
+    /// `promotion`
+    #[serde(rename = "promotion")]
+    Promotion,
+    /// `newsletter`
+    #[serde(rename = "newsletter")]
+    Newsletter,
+    /// `social`
+    #[serde(rename = "social")]
+    Social,
+    /// `support`
+    #[serde(rename = "support")]
+    Support,
+    /// `legal`
+    #[serde(rename = "legal")]
+    Legal,
+}
+
+impl MessageClassificationCategoriesItem {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            MessageClassificationCategoriesItem::Personal => "personal",
+            MessageClassificationCategoriesItem::Business => "business",
+            MessageClassificationCategoriesItem::Finance => "finance",
+            MessageClassificationCategoriesItem::Security => "security",
+            MessageClassificationCategoriesItem::Incident => "incident",
+            MessageClassificationCategoriesItem::Receipt => "receipt",
+            MessageClassificationCategoriesItem::Promotion => "promotion",
+            MessageClassificationCategoriesItem::Newsletter => "newsletter",
+            MessageClassificationCategoriesItem::Social => "social",
+            MessageClassificationCategoriesItem::Support => "support",
+            MessageClassificationCategoriesItem::Legal => "legal",
         }
     }
 }

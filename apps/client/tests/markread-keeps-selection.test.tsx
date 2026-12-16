@@ -30,6 +30,7 @@ function fixture() {
     listAccounts: (): MailboxAccount[] => [{ accountId: 'acc-a', providerPreset: 'gmail', connectionState: 'connected' }],
     listMailboxFolders: (): MailboxFolder[] => [{ accountId: 'acc-a', folderId: 'a-in', name: 'Inbox', role: 'inbox', unread: 4, total: 4 }],
     inboxCounts: () => ({ importantUnread: 0, review: 0 }),
+    boxCounts: () => ({ importantUnread: 0, review: 0, actionRequired: 0, awaitingReply: 0, possiblyMissed: 0, allUnread: 0, categories: null }),
     listInbox: () => MESSAGES,
     listMessages: () => MESSAGES,
     getSetting: () => null,

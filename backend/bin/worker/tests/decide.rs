@@ -164,6 +164,7 @@ fn calibrator() -> Calibrator {
                 truncation_margin: 0.1,
                 reason_at: 0.8,
             },
+            category_at: None,
         },
     )
     .expect("calibration record")

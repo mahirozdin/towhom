@@ -1,6 +1,6 @@
 # Decision Model Engine (classification)
 
-> Last updated: 2026-12-16 — P10.12
+> Last updated: 2026-12-17 — P10.11
 > Source: blueprint §10.1–§10.6 · Owner of: how messages are classified — decisions and constraints, candidate models, the pipeline, personalization, user overrides, and the training/evaluation plan
 
 Related decisions: [ADR-0008 decision model](../adr/0008-decision-model.md) (constraints accepted; model choice pending gate G-06).
@@ -141,7 +141,9 @@ No `DecisionBackend` binding to a real model ships yet: the interim GLiNER2 sche
 - *Record:* a `towhom.calibration/1` JSON record per `model_version` + `taxonomy_version` names its held-out set
   and sample size, one Platt map (`p = sigmoid(a·logit(s) + b)`, `a > 0`) for every fixed label plus `custom`, and
   the importance band (`important_at`, `not_important_below`, `max_user_shift` ≤ 0.25, `truncation_margin` ≤ 0.5,
-  `reason_at`). `Platt::fit` (Newton with backtracking) and ECE/Brier helpers produce and check it. **No record
+  `reason_at`), and optionally `category_at` (P10.11): a `category.*` probability at or above it puts the message in
+  that category (`CalibratedResult.categories`, stored as `task_outputs.categories`; no `category_at` → no categories
+  decided, the Smart box group stays hidden — [ADR-0025](../adr/0025-smart-group-follows-taxonomy-v1.md)). `Platt::fit` (Newton with backtracking) and ECE/Brier helpers produce and check it. **No record
   ships yet**: band values come from calibrating the selected model on its held-out set (G-06, M15), never guessed.
 - *Decision* on the calibrated `important` probability: at or above the user's cut-off → `important`; below
   `not_important_below` **and** the model's own top answer is `not_important` → `not_important`; else

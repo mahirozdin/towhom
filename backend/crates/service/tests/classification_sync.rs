@@ -387,3 +387,198 @@ async fn classification_and_screener_choices_reach_only_the_callers_sync() {
             .await
     );
 }
+
+/// A calibrator like [`calibrator`] whose record also carries the fixture category cut-off 0.6 (P10.11).
+fn category_calibrator() -> Calibrator {
+    let reg = TaskRegistry::taxonomy_v1();
+    let mut maps = serde_json::Map::new();
+    for t in reg.tasks() {
+        for l in t.labels {
+            maps.insert(
+                format!("{}.{}", t.name, l.name),
+                serde_json::json!({"a": 1.0, "b": 0.0}),
+            );
+        }
+    }
+    maps.insert("custom".into(), serde_json::json!({"a": 1.0, "b": 0.0}));
+    let json = serde_json::json!({
+        "schema": "towhom.calibration/1", "model_version": MODEL, "taxonomy_version": 1,
+        "dataset": "synthetic-calibration-fixture@1", "sample_size": 1000, "maps": maps,
+        "importance": {"important_at": 0.7, "not_important_below": 0.3, "max_user_shift": 0.1,
+                       "truncation_margin": 0.1, "reason_at": 0.8},
+        "category_at": 0.6
+    });
+    let record = Calibration::from_json(&json.to_string(), &reg).expect("record");
+    Calibrator::new(reg, record).expect("calibrator")
+}
+
+/// A result for `revision` with the given category scores (every other label 0.05).
+fn categorized(c: &Calibrator, revision: u64, categories: &[(&str, f32)]) -> CalibratedResult {
+    let reg = TaskRegistry::taxonomy_v1();
+    let mut m: BTreeMap<String, BTreeMap<String, f32>> = BTreeMap::new();
+    for t in reg.tasks() {
+        m.insert(
+            t.name.into(),
+            t.labels.iter().map(|l| (l.name.to_owned(), 0.05)).collect(),
+        );
+    }
+    for (label, p) in categories {
+        m.get_mut("category")
+            .expect("task")
+            .insert((*label).into(), *p);
+    }
+    m.get_mut("importance")
+        .expect("task")
+        .insert("important".into(), 0.5);
+    c.calibrate(
+        &Classification {
+            model_version: MODEL.into(),
+            taxonomy_version: 1,
+            message_revision: revision,
+            fixed: TaskScores::new(m),
+            custom: vec![],
+        },
+        CalibrationInput::default(),
+    )
+}
+
+type Cats = Option<(Option<Vec<String>>, Option<String>)>;
+
+/// The caller's (categories, category provenance) per message in a fresh snapshot.
+async fn snapshot_categories(s: &Service, user: &str) -> BTreeMap<String, Cats> {
+    s.snapshot(&caller(user), id(ACCT_A), None, Some(1000))
+        .await
+        .expect("snapshot")
+        .messages
+        .iter()
+        .map(|m| {
+            (
+                m.message.to_string(),
+                m.classification
+                    .as_ref()
+                    .map(|c| (c.categories.clone(), c.category_provenance.clone())),
+            )
+        })
+        .collect()
+}
+
+fn cats(list: &[&str], provenance: &str) -> Cats {
+    Some((
+        Some(list.iter().map(|s| (*s).to_owned()).collect()),
+        Some(provenance.to_owned()),
+    ))
+}
+
+/// P10.11 acceptance (Smart box groups need the categories and the user's category corrections on the client):
+/// expected from TODO P10.11 and docs/product/smart-boxes.md — the model's categories reach sync only from a record
+/// with a measured category cut-off (else not decided: absent, never guessed); the caller's newest
+/// `category_correction` replaces them (an empty one = in no category) with `user_override` provenance, through the
+/// feed and the snapshot; clearing it shows the model's categories again; another member sees none of it (I-09).
+#[tokio::test(flavor = "multi_thread")]
+async fn categories_and_category_corrections_reach_only_the_callers_sync() {
+    let f = ApiFixture::start().await.expect("fixture");
+    let s = &f.service;
+    let mut revisions = Vec::new();
+    for m in MSG_A {
+        let rev = f
+            .count(&format!("SELECT revision FROM messages WHERE id = '{m}'"))
+            .await;
+        revisions.push(u64::try_from(rev).expect("revision"));
+    }
+    let with_cut = category_calibrator();
+    // MSG_A[0]: finance 0.9 and receipt 0.6 reach the cut-off, promotion 0.59 does not.
+    classify(
+        &f,
+        U_OWNER_A,
+        MSG_A[0],
+        &categorized(
+            &with_cut,
+            revisions[0],
+            &[("finance", 0.9), ("receipt", 0.6), ("promotion", 0.59)],
+        ),
+    )
+    .await;
+    // MSG_A[1]: a record without a category cut-off decides no categories, whatever the scores.
+    classify(
+        &f,
+        U_OWNER_A,
+        MSG_A[1],
+        &categorized(&calibrator(), revisions[1], &[("finance", 0.99)]),
+    )
+    .await;
+
+    let got = snapshot_categories(s, U_OWNER_A).await;
+    assert_eq!(
+        got.get(MSG_A[0]),
+        Some(&cats(&["finance", "receipt"], "model"))
+    );
+    assert_eq!(got.get(MSG_A[1]), Some(&Some((None, None))));
+    assert_eq!(got.get(MSG_A[2]), Some(&None));
+
+    // A category correction made on another device reaches the feed and the snapshot.
+    let cursor = head_cursor(s, U_OWNER_A).await;
+    change(
+        s,
+        U_OWNER_A,
+        MSG_A[1],
+        "p1011-support",
+        &OverrideRequest {
+            categories: Some(vec!["support".into(), "legal".into()]),
+            ..set("category_correction")
+        },
+    )
+    .await;
+    let page = changes(s, U_OWNER_A, &cursor).await;
+    let k = page
+        .changes
+        .iter()
+        .filter(|c| c.kind == "priority.updated")
+        .find(|c| c.entity_id.to_string() == MSG_A[1])
+        .and_then(|c| c.classification.as_ref())
+        .expect("priority change of the corrected message");
+    assert_eq!(
+        (k.categories.clone(), k.category_provenance.as_deref()),
+        (
+            Some(vec!["support".to_owned(), "legal".to_owned()]),
+            Some("user_override")
+        )
+    );
+    // An empty correction: in no category. Clearing it shows the model's categories again.
+    change(
+        s,
+        U_OWNER_A,
+        MSG_A[0],
+        "p1011-none",
+        &OverrideRequest {
+            categories: Some(vec![]),
+            ..set("category_correction")
+        },
+    )
+    .await;
+    let got = snapshot_categories(s, U_OWNER_A).await;
+    assert_eq!(got.get(MSG_A[0]), Some(&cats(&[], "user_override")));
+    assert_eq!(
+        got.get(MSG_A[1]),
+        Some(&cats(&["support", "legal"], "user_override"))
+    );
+    change(
+        s,
+        U_OWNER_A,
+        MSG_A[0],
+        "p1011-clear",
+        &OverrideRequest {
+            clear: true,
+            ..set("category_correction")
+        },
+    )
+    .await;
+    let got = snapshot_categories(s, U_OWNER_A).await;
+    assert_eq!(
+        got.get(MSG_A[0]),
+        Some(&cats(&["finance", "receipt"], "model"))
+    );
+
+    // The reader holds no priority row: none of it reaches them.
+    let reader = snapshot_categories(s, U_READER_A).await;
+    assert!(reader.values().all(Option::is_none), "{reader:?}");
+}

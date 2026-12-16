@@ -525,3 +525,52 @@ fn malformed_or_mismatched_records_are_refused() {
     c.importance.reason_at = 1.5;
     assert!(Calibrator::new(registry(), c).is_err());
 }
+
+/// P10.11 (Smart box groups): categories come only from a measured category cut-off in the record. Fixture cut-off
+/// 0.6 (identity maps, so calibrated = raw): at or above → in the category, in taxonomy order; below → not; no cut-off
+/// in the record, no record, or a pending message → categories not decided (`None`), never a guessed threshold.
+#[test]
+fn categories_need_the_records_category_cut_off() {
+    let mut v = record_json();
+    v["category_at"] = json!(0.6);
+    let with_cut = Calibrator::new(registry(), record(&v).expect("record")).expect("calibrator");
+    let r = raw(&[
+        ("category.finance", 0.93),
+        ("category.business", 0.60),
+        ("category.promotion", 0.59),
+        ("category.legal", 0.61),
+    ]);
+    let out = decide(&with_cut, &r, CalibrationInput::default());
+    assert_eq!(out.categories, Some(vec!["business", "finance", "legal"]));
+    assert_eq!(
+        out.task_outputs_json()["categories"],
+        json!(["business", "finance", "legal"])
+    );
+    // A message in no category: decided, empty.
+    let none = decide(&with_cut, &raw(&[]), CalibrationInput::default());
+    assert_eq!(none.categories, Some(vec![]));
+
+    // The plain fixture record has no category cut-off: nothing decided, nothing stored.
+    let plain = decide(&calibrator(), &r, CalibrationInput::default());
+    assert_eq!(plain.categories, None);
+    assert!(plain.task_outputs_json().get("categories").is_none());
+    let unc = Calibrator::uncalibrated(registry()).calibrate(&r, CalibrationInput::default());
+    assert_eq!(unc.categories, None);
+    let pending = with_cut.settle(
+        &Err(ServingError::Unavailable("down".into())),
+        MODEL,
+        7,
+        CalibrationInput::default(),
+    );
+    assert_eq!(pending.categories, None);
+
+    // The cut-off must be a probability strictly inside (0, 1).
+    for bad in [0.0, 1.0, -0.2, 1.5] {
+        let mut b = record_json();
+        b["category_at"] = json!(bad);
+        assert_eq!(
+            record(&b).unwrap_err(),
+            CalibrationError::Band("category_at out of (0, 1)")
+        );
+    }
+}

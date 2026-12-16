@@ -44,6 +44,7 @@ function fakeStore() {
     listAccounts: (): MailboxAccount[] => [{ accountId: 'acc-a', providerPreset: 'gmail', connectionState: 'connected' }],
     listMailboxFolders: (): MailboxFolder[] => [{ accountId: 'acc-a', folderId: 'a-in', name: 'Inbox', role: 'inbox', unread: 5, total: 5 }],
     inboxCounts: () => ({ importantUnread: 0, review: 0 }),
+    boxCounts: () => ({ importantUnread: 0, review: 0, actionRequired: 0, awaitingReply: 0, possiblyMissed: 0, allUnread: 0, categories: null }),
     listInbox: (q: InboxQuery) => rows.filter((m) => {
       const recent = q.since === undefined || m.receivedAt >= q.since;
       if (q.view === 'important') return m.importance.decision === 'important';

@@ -148,7 +148,7 @@ export const SCENARIOS: Scenario[] = [
       await page.locator('[data-action="back"]').click();
       await expect(ws).toHaveAttribute('data-stage', 'nav');
       await expect(page.locator('.workspace-sidebar')).toBeVisible();
-      await expect(page.locator('[data-section="views"] .tree-heading')).toHaveText('Görünümler');
+      await expect(page.locator('[data-section="views"] .tree-heading')).toHaveText('Odak');
       await expect(page.locator('.tree-item[data-view="all"] .tree-name')).toHaveText('Tüm Gelen Kutusu');
       await expect(page.locator('.tree-item[aria-current="page"]')).toBeFocused();
       await page.locator('.tree-item[data-folder-id="a-sent"]').click();

@@ -929,6 +929,15 @@ fn classification(
             service::sync::ScreenerState::Deny => wire::MessageClassificationScreener::Deny,
             service::sync::ScreenerState::None => wire::MessageClassificationScreener::None,
         }),
+        categories: c
+            .categories
+            .map(|list| list.iter().map(|l| wire_enum(l)).collect())
+            .transpose()?,
+        category_provenance: c
+            .category_provenance
+            .as_deref()
+            .map(wire_enum)
+            .transpose()?,
     })
 }
 
