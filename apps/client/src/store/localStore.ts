@@ -971,17 +971,23 @@ export class LocalStore {
    * returns the same queued draft and key, so a double press or a retry after a crash never makes a second send.
    * `holdMs` is the Undo Send window (P12.02, at most MAX_SEND_HOLD_MS): no dispatcher claims the send before
    * `sendAfter`, so a cancel within the window always takes it back. The hold is stored, so it survives closing the
-   * composer, going offline and restarts.
+   * composer, going offline and restarts. `sendAt` (P12.10) schedules the send: the chosen time is stored with the
+   * queued draft and sent as `send_at`; a scheduled send has no Undo Send hold (it waits for its time, cancellable).
+   * A `sendAt` that is not a date is refused (`bad_send_time`), never turned into an immediate send.
    */
-  queueSend(draftId: string, now: string = new Date().toISOString(), holdMs = 0): Promise<LocalDraft> {
+  queueSend(draftId: string, now: string = new Date().toISOString(), holdMs = 0, sendAt: string | null = null): Promise<LocalDraft> {
     return this.serial(async () => {
       const prev = await this.readDraft(draftId);
       if (!prev) throw new DraftError('unknown_draft');
       if (prev.status === 'pending_send') return prev;
       checkSendable(prev);
-      const hold = Number.isFinite(holdMs) ? Math.min(Math.max(Math.round(holdMs), 0), MAX_SEND_HOLD_MS) : 0;
+      if (sendAt !== null && !Number.isFinite(Date.parse(sendAt))) throw new DraftError('bad_send_time');
+      const at = sendAt === null ? null : new Date(Date.parse(sendAt)).toISOString();
+      const hold = at === null && Number.isFinite(holdMs) ? Math.min(Math.max(Math.round(holdMs), 0), MAX_SEND_HOLD_MS) : 0;
       const sendAfter = hold > 0 ? new Date(Date.parse(now) + hold).toISOString() : null;
-      const queued: LocalDraft = { ...prev, status: 'pending_send', sendKey: crypto.randomUUID(), queuedAt: now, updatedAt: now, sendAfter };
+      const queued: LocalDraft = {
+        ...prev, status: 'pending_send', sendKey: crypto.randomUUID(), queuedAt: now, updatedAt: now, sendAfter, sendAt: at,
+      };
       await this.writeDraft(queued);
       return queued;
     });
@@ -1003,6 +1009,7 @@ export class LocalStore {
       }
       const draft: LocalDraft = {
         ...prev, status: 'draft', sendKey: null, queuedAt: null, updatedAt: now, claimedAt: null, sendRevision: null, sendAfter: null,
+        sendAt: null,
       };
       await this.writeDraft(draft);
       return draft;

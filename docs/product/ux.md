@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-17 — P12.01, P12.02, P12.04, P12.06, P12.09, P14.06, P10.07, P10.13, P10.14
+> Last updated: 2026-12-17 — P12.10, P12.01, P12.02, P12.04, P12.06, P12.09, P14.06, P10.07, P10.13, P10.14
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -132,8 +132,13 @@ state, the pause / cancel reason and Cancel only for a member who may send; a re
 and **Follow-ups** (waiting, overdue, replied, or "maybe replied" for an uncertain thread match; Stop). The working
 hours editor (UX-12 setting) stores days, a daily window and a time zone. Nothing here changes provider state
 (**I-07**). Backend: [snooze, follow-up and working hours](../architecture/sync.md#snooze-follow-up-and-working-hours).
-Locked by `apps/client/tests/reminders.test.ts` and `apps/client/tests/reminders-ui.test.tsx`. Not yet wired:
-choosing a send time in the composer (TODO follow-up of P12.04) and mounting the prop in the app shell.
+Locked by `apps/client/tests/reminders.test.ts` and `apps/client/tests/reminders-ui.test.tsx`. P12.10: the
+signed-in app mounts the panel with the production source (`createRemindersSource`, `pushAvailable` from the surface's
+and server's Web Push capability); the composer's **Send later** offers the start of working hours (when now is outside
+them), Tomorrow and Next week at the start of the working day (one entry per distinct time) or a custom future time;
+a scheduled send has no Undo Send hold, and until the backend holds it the composer and the Scheduled tab show it as
+waiting for sync, cancellable on this device ([scheduled send](../architecture/sync.md#scheduled-send)). Locked by
+`apps/client/tests/composer-schedule.test.tsx` and `apps/client/tests/app-signed-in-mail.test.tsx`.
 
 **UX-12 in code (P12.05):** `apps/client/src/features/settings/Settings.tsx` (sources in `settings.ts`), one section per
 area under its own heading, linked from a section list. **Server:** the server in use (official, or custom by name and

@@ -7,7 +7,9 @@
 //     views in the sidebar;
 //   * Custom boxes: the smart boxes screen, whose requests go to the session's server in the organization the store
 //     was opened for (`X-Organization-Id` from `GET /v1/me`);
-//   * before the store is open (no connection yet) there is no mail area, and sign-out removes it.
+//   * before the store is open (no connection yet) there is no mail area, and sign-out removes it;
+//   * P12.10: the mail workspace has the reminders panel over the session's server (same organization), and says
+//     whether this device can be notified (here: the server offers no Web Push).
 import { StrictMode, act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -82,6 +84,9 @@ function backend(seen: Seen[], net: { online: boolean }): typeof fetch {
     if (path === '/v1/me') return json({ user_id: 'u-1', locale: 'en', organization_id: ORG, organizations: [] });
     if (path === '/v1/accounts' && method === 'GET') return json({ accounts: [account(ACC)] });
     if (path === '/v1/smart-boxes' && method === 'GET') return json({ boxes: [] });
+    if (path === '/v1/reminders' && method === 'GET') return json({ reminders: [] });
+    if (path === '/v1/sends/scheduled' && method === 'GET') return json({ sends: [] });
+    if (path === '/v1/me/working-hours' && method === 'GET') return json({ enabled: false, days: [], inside_now: true, revision: 0 });
     if (path === '/v1/sessions/current' && method === 'DELETE') return json({ session_id: 's', revoked: true });
     return new Response('{}', { status: 404 });
   }) as typeof fetch;
@@ -179,6 +184,17 @@ describe('the signed-in app reaches Smart Boxes, the Screener and the action vie
     expect(text).toContain('Action Required');
     expect(text).toContain('Awaiting Reply');
     expect(text).toContain('Possibly missed');
+
+    // P12.10: the reminders panel is mounted with the production source in the store's organization; this server
+    // offers no Web Push, so the Snoozed tab says items only reappear in the list.
+    await b.until(() => b.el.querySelector('section.reminders[data-reminders="ready"]') !== null);
+    expect(b.el.querySelector('section.reminders')?.getAttribute('data-reminders')).toBe('ready');
+    for (const p of ['/v1/reminders', '/v1/sends/scheduled', '/v1/me/working-hours']) {
+      const hits = seen.filter((s) => s.path === p && s.method === 'GET');
+      expect(hits.length, p).toBeGreaterThan(0);
+      expect(hits.every((s) => s.org === ORG), p).toBe(true);
+    }
+    expect(b.el.querySelector('[data-capability="push"]')?.textContent).toContain('This server cannot notify this device');
 
     // Custom boxes: the smart boxes screen, asking the session's server in the store's organization.
     expect(seen.some((s) => s.path === '/v1/smart-boxes')).toBe(false);

@@ -128,6 +128,19 @@ export function applicationServerKey(key: string): Uint8Array | null {
   return out.length === 65 && out[0] === 4 ? out : null;
 }
 
+/**
+ * Whether this device can get background push from this server (P12.10, the reminders panel's `pushAvailable`): a
+ * Web Push surface, a server that offers Web Push with a usable VAPID key, and not a public-computer session.
+ */
+export function pushAvailable(
+  adapter: Pick<PlatformAdapter, 'capabilities'>,
+  server: Pick<ServerIdentity, 'webPush' | 'vapidPublicKey'>,
+  publicComputer = false,
+): boolean {
+  const key = server.vapidPublicKey === undefined ? null : applicationServerKey(server.vapidPublicKey);
+  return adapter.capabilities.webPush && server.webPush && key !== null && !publicComputer;
+}
+
 export function createPushRegistrar(o: PushRegistrarOptions): PushRegistrar {
   const newKey = o.newKey ?? (() => crypto.randomUUID());
   const org = async (): Promise<{ organizationId?: string }> => {
@@ -135,7 +148,7 @@ export function createPushRegistrar(o: PushRegistrarOptions): PushRegistrar {
     return id === undefined ? {} : { organizationId: id };
   };
   const key = o.server.vapidPublicKey === undefined ? null : applicationServerKey(o.server.vapidPublicKey);
-  const available = o.adapter.capabilities.webPush && o.server.webPush && key !== null && !o.publicComputer;
+  const available = pushAvailable(o.adapter, o.server, o.publicComputer);
   return {
     available,
     async enable() {

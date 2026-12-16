@@ -40,6 +40,11 @@ export interface LocalDraft extends DraftInput {
    * no dispatcher claims it before, so the user's cancel always succeeds within the hold. Absent = no hold.
    */
   sendAfter?: string | null;
+  /**
+   * Schedule send (P12.10, docs/architecture/sync.md "Scheduled send"): the time the user chose (ISO 8601 UTC), sent to
+   * the backend as `send_at`; the backend holds the send until then. Absent = send after the Undo Send hold.
+   */
+  sendAt?: string | null;
 }
 
 /** Longest Undo Send hold the store accepts (the configurable window is 5–30 s). */
@@ -62,7 +67,7 @@ export function claimLive(d: LocalDraft, now: string): boolean {
   return Number.isFinite(age) && age < SEND_CLAIM_MS;
 }
 
-export type DraftProblem = 'no_recipient' | 'bad_address' | 'too_many_recipients' | 'too_large' | 'not_editable' | 'unknown_draft';
+export type DraftProblem = 'no_recipient' | 'bad_address' | 'too_many_recipients' | 'too_large' | 'not_editable' | 'unknown_draft' | 'bad_send_time';
 
 export class DraftError extends Error {
   constructor(readonly problem: DraftProblem, readonly detail?: string) {

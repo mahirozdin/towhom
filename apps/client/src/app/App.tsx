@@ -306,7 +306,8 @@ export function App({ adapter, fetch: fetchFn, localStore, connectivity }: AppPr
   );
   const mail: ReactNode = api && mailStore ? (
     <Suspense fallback={null}>
-      <MailArea api={api} organizationId={mailStore.organizationId} store={mailStore.store} refreshKey={mailRefresh} />
+      <MailArea api={api} organizationId={mailStore.organizationId} store={mailStore.store} refreshKey={mailRefresh}
+        {...(signedIn ? { push: { adapter: surface, server: signedIn.server, publicComputer } } : {})} />
     </Suspense>
   ) : undefined;
   const onboarding = useMemo<Omit<OnboardingProps, 'onFinish'> | undefined>(() => {

@@ -20,6 +20,10 @@
 //      of that operation). Network failures, 429 and retryable errors keep the draft queued for the next run with
 //      the same key; any other refusal keeps it queued too and is reported with its code for the UI (a definite
 //      refusal of the key's first send request also drops the pin: nothing was recorded, so a local cancel is safe).
+//   4. Schedule send (P12.10): a queued draft with `sendAt` carries it as `send_at`; the backend holds the send until
+//      then. `409 waiting_for_sync` (the provider draft is not there yet) records nothing at the backend: the draft
+//      stays queued with its pin and key and the next run replays the same request, so the UI shows the send as
+//      waiting for sync until the backend takes it (docs/architecture/sync.md "Scheduled send").
 // Nothing here sends without the user's Send: only `pending_send` drafts with a send key are dispatched.
 // The production caller is the mail runtime (src/sync/runtime.ts): every run dispatches its account's queued sends
 // after the outbox flush, so a Send pressed offline leaves when the runtime runs again (tick, `online`, kick).
@@ -100,8 +104,13 @@ async function saveDraft(api: DraftApi, d: LocalDraft, org: { organizationId?: s
   return updated.revision;
 }
 
+function waitingForSync(e: unknown): boolean {
+  return e instanceof ApiError && e.status === 409 && e.code === 'waiting_for_sync';
+}
+
 function outcome(draftId: string, e: unknown): DispatchResult {
   if (!(e instanceof ApiError)) return { draftId, outcome: 'retry' };
+  if (waitingForSync(e)) return { draftId, outcome: 'retry', code: 'waiting_for_sync' };
   if (e.retryable || e.status === 429 || e.status >= 500) return { draftId, outcome: 'retry', code: e.code };
   return { draftId, outcome: 'failed', code: e.code };
 }
@@ -127,7 +136,7 @@ export async function dispatchPendingSends(
         ...org,
         draftId: d.draftId,
         idempotencyKey: sendKey,
-        body: { draft_revision: revision },
+        body: { draft_revision: revision, ...(d.sendAt ? { send_at: d.sendAt } : {}) },
       });
       await store.finishSend(d.draftId, sendKey);
       results.push({ draftId: d.draftId, outcome: 'sent', operation });

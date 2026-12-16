@@ -28,6 +28,8 @@
 // P12.04 (`reminders`, UX-09): Snooze / Follow up on the open message (buttons, and the palette's snooze on the open
 // message or selection), live snoozes keep their rows out of the lists until their time, and the Snoozed / Scheduled /
 // Follow-ups panel with working hours in the sidebar (features/reminders). View state only (I-07).
+// P12.10: with `reminders` the composer offers Send later (suggestions from the working hours) and a scheduled send
+// shows in the Scheduled tab, first as waiting for sync while it is still on this device.
 // P10.07 (`actionViews`, UX-08): Action Required, Awaiting Reply and Possibly missed in the tree, with a date filter;
 // each action row has its one-action correction ("Doesn't need action" / "No reply needed"): the backend override
 // first (`task_correction`), then the store records the backend's answer and the row leaves only that view
@@ -693,7 +695,11 @@ export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width:
           {composing && (compose.accountId ?? sendFrom) ? (
             <Composer key={compose.key} store={store} accountId={compose.accountId ?? sendFrom ?? ''} {...(compose.initial ? { initial: compose.initial } : {})}
               {...(compose.reply ? { reply: compose.reply } : {})} {...(drafts ? { autosave: drafts } : {})}
-              {...(ai ? { ai } : {})} onQueued={() => actions?.onQueued?.()} />
+              {...(ai ? { ai } : {})} {...(reminders ? { schedule: { hours: rem.hours, ...(reminders.now ? { now: reminders.now } : {}) } } : {})}
+              onQueued={() => {
+                actions?.onQueued?.();
+                if (reminders) rem.refresh();
+              }} />
           ) : open ? (
             <>
               {actions ? <ActionBar targets={[open]} folders={folders} onAction={(r) => act(r, [open])} /> : null}
