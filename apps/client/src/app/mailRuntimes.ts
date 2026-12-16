@@ -7,7 +7,10 @@
 // of waiting for a harness that only tests construct. The accounts are the store's active (not disabled) mailboxes;
 // a local draft always belongs to one of the store's accounts.
 // The organization comes from `GET /v1/me`; when that fails (no connection) the bootstrap retries on the next
-// `online` event or tick, and every hint and tick also rescans the accounts. `stop()` (sign-out, unmount) stops every runtime, removes the listeners and closes the store.
+// `online` event or tick, and every hint and tick also rescans the accounts. `stop()` (unmount, another session)
+// stops every runtime, removes the listeners and closes the store; `stop('signOut')` (the session ended: sign-out,
+// a device sign-out, a refused refresh) instead wipes it — rows purged, profile keys dropped, the file deleted — the
+// ADR-0002 sign-out default (P8 review r1).
 import type { ApiClient } from '../generated/api';
 import type { ServerIdentity } from '../session/handshake';
 import { profileFor } from '../session/handshake';
@@ -19,7 +22,7 @@ import type { OutboxApi } from '../sync/outbox';
 import { type ConnectivityEvents, MailRuntime, type MailRuntimeOptions, type RuntimeStoreCaller } from '../sync/runtime';
 
 /** The store the app's runtimes use (the store Worker client, or a test double). */
-export type MailRuntimeStore = Pick<LocalStoreClient, 'open' | 'close'> & RuntimeStoreCaller & {
+export type MailRuntimeStore = Pick<LocalStoreClient, 'open' | 'close' | 'signOut'> & RuntimeStoreCaller & {
   call(method: 'listAccounts'): Promise<MailboxAccount[]>;
 };
 
@@ -45,9 +48,14 @@ export interface MailRuntimes {
   /** Settles after the first pass that opened the store and started the runtimes found (or on `stop()`). */
   readonly ready: Promise<readonly MailRuntime[]>;
   readonly runtimes: readonly MailRuntime[];
-  /** Settles once `stop()` was called and the store, if this session opened it, was closed. */
+  /** Settles once `stop()` was called and the store, if this session opened it, was closed (or wiped). */
   readonly closed: Promise<void>;
-  stop(): void;
+  /**
+   * Stops every runtime. `close` (default: unmount, a session change) keeps the local cache; `signOut` (the session
+   * ended) wipes it (ADR-0002: sign-out deletes the local cache by default), opening the session's profile first when
+   * the organization is known but the store was not open yet.
+   */
+  stop(mode?: 'close' | 'signOut'): void;
 }
 
 const DEFAULT_INTERVAL_MS = 30_000;
@@ -138,15 +146,26 @@ export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
     ready,
     runtimes,
     closed,
-    stop() {
+    stop(mode = 'close') {
       if (stopped) return;
       stopped = true;
       timers.clearInterval(timer as never);
       o.connectivity?.removeEventListener('online', onHint);
       for (const rt of runtimes) rt.stop();
       settle(runtimes);
-      void (pass ?? Promise.resolve(true)).then(() => (opened ? o.store.close() : undefined)).catch(() => undefined)
-        .then(() => markClosed());
+      const end = async (): Promise<void> => {
+        await (pass ?? Promise.resolve(true));
+        if (mode === 'signOut') {
+          if (!opened && organizationId !== null) {
+            await openSessionStore(o.store, profileFor(o.server, organizationId), { publicComputer: o.publicComputer });
+            opened = true;
+          }
+          if (opened) await o.store.signOut('delete');
+        } else if (opened) {
+          await o.store.close();
+        }
+      };
+      void end().catch(() => undefined).then(() => markClosed());
     },
   };
 }

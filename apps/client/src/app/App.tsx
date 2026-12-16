@@ -20,6 +20,8 @@
 // P8.33: a signed-in session starts the mail runtimes (src/app/mailRuntimes.ts) over the session's backend client and
 // local store, with the window's `online` event as reconnect hint, so queued sends and actions leave once the
 // connection returns; sign-out and unmount stop them.
+// P8 review r1: a session that ended (sign-out, a device sign-out, a refused refresh) wipes its local store (ADR-0002
+// sign-out default); unmount or a session change only closes it.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { I18nProvider } from '../i18n/I18nProvider';
 import { type MessageKey, resolveLocale, translate } from '../i18n';
@@ -106,6 +108,8 @@ export function App({ adapter, fetch: fetchFn, localStore, connectivity }: AppPr
   const [publicComputer, setPublicComputer] = useState(false);
   const [signInError, setSignInError] = useState<MessageKey | null>(null);
   const session = useRef<SignedIn | null>(null);
+  // Set when the session ended (not on unmount or a session change): its store is wiped, not just closed.
+  const sessionEnded = useRef(false);
   const [mailboxCallback, setMailboxCallback] = useState<MailboxCallback | null>(null);
   const [mailboxReturned, setMailboxReturned] = useState(false);
   // Read during render: absent when rendered outside a browser (static markup).
@@ -154,6 +158,7 @@ export function App({ adapter, fetch: fetchFn, localStore, connectivity }: AppPr
         pending,
         onSignedOut: () => {
           session.current = null;
+          sessionEnded.current = true;
           setSignedIn(null);
         },
       }).then(
@@ -201,6 +206,7 @@ export function App({ adapter, fetch: fetchFn, localStore, connectivity }: AppPr
     if (store.current === undefined) store.current = (localStore ? localStore() : defaultLocalStore(surface)) ?? null;
     if (!store.current) return undefined;
     const events = connectivity ?? (globalThis as unknown as Partial<ConnectivityEvents>);
+    sessionEnded.current = false;
     const running = startMailRuntimes({
       api,
       store: store.current,
@@ -210,11 +216,12 @@ export function App({ adapter, fetch: fetchFn, localStore, connectivity }: AppPr
       ...(typeof events.addEventListener === 'function' ? { connectivity: events as ConnectivityEvents } : {}),
     });
     storeClosed.current = running.closed;
-    return () => running.stop();
+    return () => running.stop(sessionEnded.current ? 'signOut' : 'close');
   }, [signedIn, api, publicComputer, localStore, connectivity, surface]);
   const dropSession = useCallback(() => {
     session.current?.tokens.signOut();
     session.current = null;
+    sessionEnded.current = true;
     setSignedIn(null);
     setPublicComputer(false);
   }, []);
@@ -278,6 +285,7 @@ export function App({ adapter, fetch: fetchFn, localStore, connectivity }: AppPr
             const ending = session.current;
             const revoke = api?.revokeSession({ sessionId: 'current', idempotencyKey: crypto.randomUUID() });
             session.current = null;
+            sessionEnded.current = true;
             setSignedIn(null);
             setPublicComputer(false);
             void (revoke ?? Promise.resolve()).catch(() => undefined).finally(() => ending?.tokens.signOut());

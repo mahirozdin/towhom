@@ -7,7 +7,8 @@
 //     send key as soon as the connection returns (the `online` hint), exactly once;
 //   * a bootstrap that failed for lack of a connection is retried on the next `online` hint;
 //   * an account that reaches the store later (the change feed, onboarding) gets its runtime on the next hint;
-//   * sign-out stops it all: no listener is left and the store is closed.
+//   * sign-out stops it all: no listener is left and the store is wiped (P8 review r1, ADR-0002: the sign-out default
+//     deletes the local cache — rows and profile keys); unmount or a session change only closes it.
 import { StrictMode, act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -21,7 +22,7 @@ import { createWebAdapter, type WebScope } from '../src/platform/web';
 import { LocalStoreClient, type StorePort } from '../src/store/client';
 import { createStoreHost, type StoreRequest } from '../src/store/host';
 import { MemoryKeyStore } from '../src/store/keyStore';
-import type { LocalProfile } from '../src/store/profile';
+import { type LocalProfile, profileKey } from '../src/store/profile';
 import type { ConnectivityEvents } from '../src/sync/runtime';
 import { account, memDb, wrapDb } from './store-support';
 
@@ -47,7 +48,9 @@ async function storeDevice() {
     close: () => undefined,
     exec: ((sql: string, opts?: { bind?: unknown }) => (opts ? db.exec(sql, { ...opts, bind: fix(opts.bind) } as never) : db.exec(sql))) as never,
   });
-  const host = createStoreHost({ openDb: async () => file, deleteDb: async () => undefined, keyStore: new MemoryKeyStore(), memoryKeyStore: () => new MemoryKeyStore() });
+  const keys = new MemoryKeyStore();
+  const deleted: string[] = [];
+  const host = createStoreHost({ openDb: async () => file, deleteDb: async (f) => void deleted.push(f), keyStore: keys, memoryKeyStore: () => new MemoryKeyStore() });
   const listeners: ((e: MessageEvent) => void)[] = [];
   const port: StorePort = {
     postMessage: (req: StoreRequest) => void host(req).then((res) => listeners.forEach((l) => l({ data: res } as MessageEvent))),
@@ -65,8 +68,12 @@ async function storeDevice() {
       log.push('close');
       return client.close();
     },
+    signOut: (mode?: 'delete' | 'keep_locked_archive') => {
+      log.push(`signOut ${mode ?? 'delete'}`);
+      return client.signOut(mode);
+    },
   } as unknown as MailRuntimeStore;
-  return { client, store, log };
+  return { client, store, log, keys, deleted };
 }
 
 /** Queues a Send offline the way the composer does (store/mailbox saveDraft + queueSend). */
@@ -160,6 +167,42 @@ describe('mail runtimes of the shipped app (P8.33)', () => {
     await running.closed;
     expect(c.fns.size).toBe(0);
     expect(dev.log.at(-1)).toBe('close');
+  });
+
+  it('stop("signOut") wipes the session store: rows and profile keys are gone, the file is deleted (ADR-0002)', async () => {
+    const dev = await storeDevice();
+    const b = api();
+    const running = startMailRuntimes({ api: b.client, store: dev.store, server: SERVER_ID, publicComputer: false, timers: noTimers });
+    await running.ready;
+    b.net.online = false;
+    await queueSend(dev.client, DRAFT, ACC);
+    const profile = { instanceId: SERVER, organizationId: ORG };
+    expect(await dev.keys.load(await profileKey(profile))).not.toBeNull();
+
+    running.stop('signOut');
+    await running.closed;
+    expect(dev.log).toEqual([`open ${SERVER} ${ORG} persistent`, 'signOut delete']);
+    expect(dev.deleted).toHaveLength(1);
+    expect(await dev.keys.load(await profileKey(profile))).toBeNull();
+    // The next sign-in of the same profile finds nothing of the first one's mail.
+    await dev.client.open(profile, { persistent: true });
+    expect(await dev.client.call('listAccounts')).toEqual([]);
+    expect(await dev.client.call('getDraft', DRAFT)).toBeNull();
+  });
+
+  it('plain stop() (unmount, another session) keeps the cache: it only closes the store', async () => {
+    const dev = await storeDevice();
+    const b = api();
+    const running = startMailRuntimes({ api: b.client, store: dev.store, server: SERVER_ID, publicComputer: false, timers: noTimers });
+    await running.ready;
+    b.net.online = false;
+    await queueSend(dev.client, DRAFT, ACC);
+    running.stop();
+    await running.closed;
+    expect(dev.log.at(-1)).toBe('close');
+    expect(dev.deleted).toEqual([]);
+    await dev.client.open({ instanceId: SERVER, organizationId: ORG }, { persistent: true });
+    expect((await dev.client.call('getDraft', DRAFT))?.status).toBe('pending_send');
   });
 
   it('retries a bootstrap that failed offline and starts an account that appears later', async () => {
@@ -320,10 +363,13 @@ describe('the shipped app runs the mail runtimes (P8.33)', () => {
     expect(await dev.client.call('getDraft', DRAFT)).toBeNull();
     expect(key).toBeTruthy();
 
-    // Sign-out: the runtimes stop listening and the store is closed.
+    // Sign-out: the runtimes stop listening and the store is wiped (ADR-0002 default), not merely closed.
     await b.click('Sign out');
     await b.settle();
     expect(c.fns.size).toBe(0);
-    expect(dev.log.at(-1)).toBe('close');
+    expect(dev.log.at(-1)).toBe('signOut delete');
+    expect(dev.log).not.toContain('close');
+    expect(dev.deleted).toHaveLength(1);
+    expect(await dev.keys.load(await profileKey({ instanceId: SERVER, organizationId: ORG }))).toBeNull();
   });
 });
