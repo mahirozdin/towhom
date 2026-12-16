@@ -402,9 +402,12 @@ request resolves and checks afresh), `Basic` or `Bearer` auth (redacted).
   anchor is `cursor_invalid`); delta = `Email/changes` + `Email/get` (ids gone before the read are tombstones);
   actions = keyword / `mailboxIds` patches under `ifInState` (`stateMismatch` → `conflict`, a replay that changes
   nothing is not applied); drafts via upload + `Email/import`; submission via `EmailSubmission/set` with the
-  sender's identity and `onSuccessUpdateEmail` (draft → Sent, `$draft` cleared); `find_by_message_id` compares
-  the parsed `messageId` of every message of the folder (no header filter); notices from EventSource. Test:
-  `stalwart_worker_adapter`.
+  sender's identity and `onSuccessUpdateEmail` (draft → Sent, `$draft` cleared); JMAP has no idempotency key, so
+  a retried submission (lost response) first looks for the earlier acceptance and submits nothing when the draft
+  already sits in Sent without `$draft` or the provider holds a non-cancelled `EmailSubmission` of that Email
+  (`EmailSubmission/query` by `emailIds` + `/get` in the `Identity/get` request; P8.26); `find_by_message_id` compares
+  the parsed `messageId` of every message of the folder (no header filter); notices from EventSource. Tests:
+  `stalwart_worker_adapter`, `a_retried_submission_after_a_lost_response_delivers_once` (scripted).
 
 <sub>Blueprint §7.6</sub>
 

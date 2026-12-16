@@ -1026,3 +1026,210 @@ async fn save_draft_imports_into_drafts_and_destroys_the_previous_copy() {
     );
     assert_eq!(server.requests().len(), n);
 }
+
+/// The provider side of the P8.26 submission scenarios: one draft, the submissions it holds, and how the next
+/// `EmailSubmission/set` behaves.
+#[derive(Default)]
+struct Outbox {
+    in_sent: bool,
+    draft_keyword: bool,
+    /// `(id, emailId, undoStatus)`.
+    submissions: Vec<(String, String, String)>,
+    /// `EmailSubmission/set` creations the provider accepted (each one a delivery).
+    delivered: usize,
+    /// The next accepted submission's response is lost (it arrives after the client's deadline).
+    lose_next_response: bool,
+    /// Whether `onSuccessUpdateEmail` takes effect on acceptance.
+    apply_on_success: bool,
+}
+
+fn outbox_reply(outbox: &std::sync::Mutex<Outbox>, req: &Recorded) -> Reply {
+    let mut o = outbox.lock().unwrap();
+    let mut out = Vec::new();
+    let mut lost = false;
+    for c in calls(req) {
+        let (name, args, id) = (c[0].as_str().unwrap(), &c[1], c[2].clone());
+        let matching = |o: &Outbox| -> Vec<(String, String, String)> {
+            o.submissions
+                .iter()
+                .filter(|(_, e, _)| e == "e7")
+                .cloned()
+                .collect()
+        };
+        let r = match name {
+            "Mailbox/get" => json!({"accountId": "a1", "state": "m1", "notFound": [], "list": [
+                {"id": "mb-in", "name": "Inbox", "role": "inbox"},
+                {"id": "mb-d", "name": "Drafts", "role": "drafts"},
+                {"id": "mb-s", "name": "Sent", "role": "sent"}]}),
+            "Email/get" => {
+                let mailbox = if o.in_sent { "mb-s" } else { "mb-d" };
+                let mut keywords = json!({"$seen": true});
+                if o.draft_keyword {
+                    keywords["$draft"] = json!(true);
+                }
+                json!({"accountId": "a1", "state": "s1", "notFound": [], "list": [{
+                    "id": "e7", "blobId": "b7", "threadId": "t7", "mailboxIds": {mailbox: true},
+                    "keywords": keywords, "size": 10, "messageId": ["d7@example.test"],
+                    "from": [{"name": "Alice", "email": USER}], "to": [{"name": null, "email": USER}]}]})
+            }
+            "Identity/get" => json!({"accountId": "a1", "state": "i1", "notFound": [], "list": [
+                {"id": "id-other", "email": "other@example.test"}, {"id": "id-alice", "email": USER}]}),
+            "EmailSubmission/query" => {
+                assert_eq!(args["filter"], json!({"emailIds": ["e7"]}));
+                let ids: Vec<String> = matching(&o).into_iter().map(|(i, _, _)| i).collect();
+                json!({"accountId": "a1", "queryState": "q1", "canCalculateChanges": false,
+                    "position": 0, "ids": ids})
+            }
+            "EmailSubmission/get" => {
+                assert_eq!(args["#ids"]["resultOf"], "c1");
+                let list: Vec<Value> = matching(&o)
+                    .into_iter()
+                    .map(|(i, e, u)| json!({"id": i, "emailId": e, "undoStatus": u}))
+                    .collect();
+                json!({"accountId": "a1", "state": "es1", "notFound": [], "list": list})
+            }
+            "EmailSubmission/set" => {
+                let create = &args["create"]["send"];
+                assert_eq!(create["identityId"], "id-alice");
+                assert_eq!(create["emailId"], "e7");
+                o.delivered += 1;
+                let sid = format!("s{}", o.submissions.len() + 1);
+                o.submissions
+                    .push((sid.clone(), "e7".into(), "final".into()));
+                if o.apply_on_success {
+                    let update = &args["onSuccessUpdateEmail"]["#send"];
+                    assert_eq!(update["keywords/$draft"], Value::Null);
+                    assert_eq!(update["mailboxIds/mb-s"], true);
+                    o.in_sent = true;
+                    o.draft_keyword = false;
+                }
+                lost |= std::mem::take(&mut o.lose_next_response);
+                json!({"accountId": "a1", "newState": "es2", "created": {"send": {"id": sid}}})
+            }
+            other => panic!("unexpected method {other}"),
+        };
+        out.push(json!([name, r, id]));
+    }
+    let reply = responses(out);
+    if lost {
+        reply.delayed(Duration::from_millis(1500))
+    } else {
+        reply
+    }
+}
+
+fn submission_methods(server: &Server) -> Vec<String> {
+    server
+        .to("/jmap/")
+        .iter()
+        .flat_map(|r| {
+            calls(r)
+                .into_iter()
+                .map(|c| c[0].as_str().unwrap().to_owned())
+        })
+        .collect()
+}
+
+// P8.26 (blueprint §8.5, `.claude/rules/sync-send.md`): the provider accepts `EmailSubmission/set` but its response
+// is lost (deadline). The send engine retries; the retried submission finds the earlier acceptance (the draft in Sent
+// without `$draft`, or the provider's non-cancelled submission of that Email) and never submits the draft again. A
+// cancelled earlier submission is no evidence: the draft is submitted.
+#[tokio::test(flavor = "current_thread")]
+async fn a_retried_submission_after_a_lost_response_delivers_once() {
+    use domain::id::{FolderId, OperationId, OrganizationId};
+    use provider_core::{AccountRef, ProviderAdapter, ProviderKey, ProviderRef, SubmissionOutcome};
+    use provider_jmap::JmapAdapter;
+
+    let org: OrganizationId = "01900000-0000-7000-8000-0000000000b1".parse().unwrap();
+    let acct = AccountRef::new(org, "01900000-0000-7000-8000-0000000000a1".parse().unwrap());
+    let op: OperationId = "01900000-0000-7000-8000-0000000000c1".parse().unwrap();
+    let cert = cert();
+
+    // `(lose the first response, onSuccessUpdateEmail applied, earlier cancelled submission)`.
+    for (lose, apply_on_success, cancelled) in [
+        (true, true, false),
+        (true, false, false),
+        (false, true, false),
+        (false, true, true),
+    ] {
+        let outbox = Arc::new(std::sync::Mutex::new(Outbox {
+            draft_keyword: true,
+            lose_next_response: lose,
+            apply_on_success,
+            ..Outbox::default()
+        }));
+        if cancelled {
+            outbox
+                .lock()
+                .unwrap()
+                .submissions
+                .push(("s0".into(), "e7".into(), "canceled".into()));
+        }
+        let state = outbox.clone();
+        let server = jmap_server(cert, json!({}), move |req| outbox_reply(&state, req)).await;
+        let limits = Limits {
+            request_timeout: Duration::from_millis(500),
+            ..Limits::default()
+        };
+        let adapter = JmapAdapter::new(acct, connect(&server, limits).await);
+        adapter.list_folders(&acct).await.unwrap();
+        let folders = [("mb-in", 1u8), ("mb-d", 2), ("mb-s", 3)].map(|(m, i)| {
+            let f: FolderId = format!("01900000-0000-7000-8000-0000000010{i:02x}")
+                .parse()
+                .unwrap();
+            (m, f)
+        });
+        adapter.use_folder_map(folders);
+        let key = ProviderKey::Jmap(domain::provider::JmapKey {
+            account: acct.account(),
+            email_id: domain::provider::OpaqueId::new("e7").unwrap(),
+        });
+        let draft = ProviderRef::new(acct, key);
+        let case = format!("lose={lose} on_success={apply_on_success} cancelled={cancelled}");
+
+        let first = adapter.submit(&draft, op).await;
+        if lose {
+            assert!(first.is_err(), "{case}: the lost response is an error");
+            let before = server.to("/jmap/").len();
+            assert_eq!(
+                adapter.submit(&draft, op).await.unwrap(),
+                SubmissionOutcome::Accepted,
+                "{case}: the retry reports the earlier acceptance"
+            );
+            let retry: Vec<String> = server.to("/jmap/")[before..]
+                .iter()
+                .flat_map(|r| {
+                    calls(r)
+                        .into_iter()
+                        .map(|c| c[0].as_str().unwrap().to_owned())
+                })
+                .collect();
+            assert!(
+                !retry.iter().any(|m| m == "EmailSubmission/set"),
+                "{case}: the retry submits nothing: {retry:?}"
+            );
+        } else {
+            assert_eq!(first.unwrap(), SubmissionOutcome::Accepted, "{case}");
+        }
+        assert_eq!(
+            outbox.lock().unwrap().delivered,
+            1,
+            "{case}: delivered once"
+        );
+        // A further retry of the accepted send never delivers again either.
+        assert_eq!(
+            adapter.submit(&draft, op).await.unwrap(),
+            SubmissionOutcome::Accepted,
+            "{case}"
+        );
+        assert_eq!(outbox.lock().unwrap().delivered, 1, "{case}: still once");
+        assert_eq!(
+            submission_methods(&server)
+                .iter()
+                .filter(|m| *m == "EmailSubmission/set")
+                .count(),
+            1,
+            "{case}"
+        );
+    }
+}
