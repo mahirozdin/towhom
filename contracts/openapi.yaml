@@ -1776,9 +1776,11 @@ paths:
         fresh sibling pair in the same session (secrets are never stored, so the first answer itself is not
         replayed); the pair the first answer carried stays valid, and the first refresh with either pair ends the
         others. Once the client has refreshed, a late duplicate is refused with 401 (400 for a code) without
-        revoking the session. The first refresh with a sibling pair another pair's refresh ended is refused with
-        401 without revoking the session as well; a second refresh with it is reuse. The same grant under another
-        key, or after the window, is reuse.
+        revoking the session. The first refresh with a superseded sibling (a sibling pair another pair's refresh
+        ended) is refused with 401 without revoking the session as well, and that refused request retried with the
+        same Idempotency-Key within 300 s is refused with 401 again without revoking the session (a retry, not a
+        second presentation). Another refresh with the superseded pair, under another key or after the window, is
+        reuse. The same grant under another key, or after the window, is reuse.
       tags: [auth]
       security: []
       x-scope: public

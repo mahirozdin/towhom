@@ -19,7 +19,7 @@
 | P3 | BLOCKED | Feasibility: external gates, exit | P3.01 (⏸M05), P3.04 (⏸M07,M08,M09), P3.07 (⏸M04) |
 | P4 | DONE | Foundation: monorepo, gates | — |
 | P5 | DONE | Foundation: backend core | — |
-| P6 | IN_PROGRESS | Foundation: client core | P6.18 |
+| P6 | IN_PROGRESS | Foundation: client core | — |
 | P7 | IN_PROGRESS | Providers: MIME, IMAP/SMTP | P7.12, P7.13 |
 | P8 | IN_PROGRESS | Providers: JMAP, sync, send | P8.12 (⏸M05,M06), P8.24–P8.34 (P8.33, P8.34 bilinen sorun) |
 | P9 | IN_PROGRESS | Smart mail: decision engine | P9.08 (⏸M15), P9.10 (⏸M12,M15), P9.15 |
@@ -289,7 +289,7 @@ Closed tasks keep their title here; full text: [docs/todo/archive.md](docs/todo/
 - [x] **P6.15 — Do not revoke the winning session on a superseded retry pair.**
 - [x] **P6.16 — Do not let an older handshake overwrite the server chosen in another tab.** `apps/client/src/session/connect.ts:33` (major, preexisting): the latest-check counter is per store object, so a slow check for A in one tab still saves A over B that another tab connected on the same origin; compare against the stored address or a shared token, regression test with two stores. Kaynak: P6 faz review.
 - [x] **P6.17 — Keep an explicitly entered official URL custom when a legacy callback resumes.** `apps/client/src/session/signIn.ts:147` (minor): on a build storing only instanceId, the callback maps the official REST URL to an empty address, so a session the user selected as custom shows as official when capabilities report official=true; preserve the custom selection, regression test. Kaynak: P6 faz review.
-- [ ] **P6.18 — Document the superseded-sibling retry exception in the token contract.** `contracts/openapi.yaml:1174` (minor): the contract calls a second presentation of a superseded sibling's token reuse, but a same-key retry within the window returns 401 again and keeps the session; describe it in the token endpoint, drift check green. Kaynak: P6 faz review.
+- [x] **P6.18 — Document the superseded-sibling retry exception in the token contract.** `contracts/openapi.yaml:1174` (minor): the contract calls a second presentation of a superseded sibling's token reuse, but a same-key retry within the window returns 401 again and keeps the session; describe it in the token endpoint, drift check green. Kaynak: P6 faz review.
 
 ### Kabul kriterleri
 - Blueprint P1 exit gate: offline round-trip with fake provider in `verify:smoke`; boundary (I-03, CSP) and cross-tenant tests green; I-01/I-02 gates green.
