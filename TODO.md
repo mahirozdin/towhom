@@ -19,7 +19,7 @@
 | P3 | BLOCKED | Feasibility: external gates, exit | P3.01 (⏸M05), P3.04 (⏸M07,M08,M09), P3.07 (⏸M04) |
 | P4 | DONE | Foundation: monorepo, gates | — |
 | P5 | DONE | Foundation: backend core | — |
-| P6 | IN_PROGRESS | Foundation: client core | — |
+| P6 | DONE | Foundation: client core | — |
 | P7 | IN_PROGRESS | Providers: MIME, IMAP/SMTP | P7.12, P7.13 |
 | P8 | IN_PROGRESS | Providers: JMAP, sync, send | P8.12 (⏸M05,M06), P8.24–P8.34 (P8.33, P8.34 bilinen sorun) |
 | P9 | IN_PROGRESS | Smart mail: decision engine | P9.08 (⏸M15), P9.10 (⏸M12,M15), P9.15 |
