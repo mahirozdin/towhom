@@ -278,6 +278,9 @@ impl Service {
             ));
         }
         self.charge(&auth, Some(account))?;
+        // P15.08: a (re)connect attempt passes the free-tier abuse controls.
+        self.abuse_check(&mut auth, crate::abuse::AbuseAction::ConnectMailbox)
+            .await?;
         let organization = auth.context.organization;
         let (preset, email_enc): (String, Vec<u8>) = sqlx::query_as(
             "SELECT provider_preset, email_enc FROM mailbox_accounts WHERE id = $1::uuid",

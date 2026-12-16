@@ -40,6 +40,7 @@
 //! transient content a granted reader asks for (stream bodies, search hits' sender and subject). Errors are
 //! [`ServiceError`]: codes of the contract's `ErrorCode`, never an internal message.
 
+pub mod abuse;
 pub mod accounts;
 pub mod actions;
 pub mod agents;
@@ -140,6 +141,9 @@ pub enum ServiceError {
     InsufficientCredits,
     /// Continuing needs the user's permission to switch provider or model (409 `needs_permission`).
     NeedsPermission,
+    /// The free-tier abuse controls refuse the account: unverified or under a risk hold (403 `scope_required`,
+    /// P15.08); the detail is a static message.
+    AccountRestricted(&'static str),
 }
 
 impl ServiceError {
@@ -167,6 +171,7 @@ impl ServiceError {
             Self::ConsentRequired => ApiErrorCode::ConsentRequired,
             Self::InsufficientCredits => ApiErrorCode::InsufficientCredits,
             Self::NeedsPermission => ApiErrorCode::NeedsPermission,
+            Self::AccountRestricted(_) => ApiErrorCode::ScopeRequired,
         }
     }
 
@@ -208,6 +213,7 @@ impl ServiceError {
             Self::NeedsPermission => {
                 "Continuing needs permission to send the context to another provider or model"
             }
+            Self::AccountRestricted(detail) => detail,
         }
     }
 }
@@ -279,6 +285,7 @@ pub struct Service {
     ai: Option<Arc<ai_requests::AiConfig>>,
     webhooks: Option<Arc<webhooks::WebhookConfig>>,
     entitlements: Arc<billing::entitlements::EntitlementMatrix>,
+    abuse: Arc<billing::abuse::AbuseGuard>,
 }
 
 impl std::fmt::Debug for Service {
@@ -339,6 +346,7 @@ impl Service {
             ai: None,
             webhooks: None,
             entitlements: Arc::new(billing::entitlements::EntitlementMatrix::proposed()),
+            abuse: Arc::new(billing::abuse::AbuseGuard::off()),
         }
     }
 

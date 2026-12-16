@@ -525,6 +525,9 @@ impl Service {
                 next: plan.next(),
             });
         }
+        // P15.08: a new connection attempt (not a replay) passes the free-tier abuse controls.
+        self.abuse_check(&mut auth, crate::abuse::AbuseAction::ConnectMailbox)
+            .await?;
 
         let candidates: Vec<Vec<u8>> = keys
             .lookup_candidates(HashPurpose::ProviderIdentity, &plan.email)

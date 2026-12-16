@@ -18,6 +18,7 @@
 //! | `TOWHOM_QUOTA_ORGANIZATION`, `_USER`, `_AGENT`, `_MAILBOX` | `<requests>/<seconds>` per subject; unset = unlimited (plan limits are an open item) |
 //! | `TOWHOM_BILLING` | `self_hosted` (default: the local entitlement provider, everything unlocked, no billing) or `official_cloud` (plan matrix, P15.07) |
 //! | `TOWHOM_ENTITLEMENT_MATRIX_FILE` | `official_cloud` only: the plan matrix JSON (default: the §2.1 proposal); refused on a self-hosted instance |
+//! | `TOWHOM_ABUSE_CONFIG_FILE` | `official_cloud` only: the free-tier abuse controls JSON (`billing::abuse::AbuseConfig::from_json`) in front of mailbox connect and send (P15.08); unset = no controls (amounts [TBD]); refused on a self-hosted instance |
 //! | `TOWHOM_INSTANCE_NAME` | name shown by `GET /v1/capabilities` (default `ToWhom`) |
 //! | `TOWHOM_VAPID_PRIVATE_KEY_FILE`, `TOWHOM_VAPID_SUBJECT` | the instance's own Web Push identity (P16.05, `service::webpush`): a PKCS#8 PEM P-256 secret file and the operator's `mailto:`/`https:` contact; both or neither. Set → `GET /v1/capabilities` reports `push.web_push: true` with `push.vapid_public_key`; unset → no Web Push |
 //! | `TOWHOM_WEB_ROOT` | directory of the built web client (`apps/client/dist`, holds `index.html`); set → served at `/` for every path no route answers (P16.01, `server_api::web`); unset → API only |
@@ -46,6 +47,7 @@ use std::sync::Arc;
 use auth::oidc::OidcProvider;
 use auth::session::{NewAccountDefaults, RedirectUris, SessionPolicy};
 use server_api::http::{InstanceConfig, router};
+use service::abuse::{AbuseConfig, AbuseConfigError, AbuseGuard};
 use service::entitlements::{Deployment, DeploymentError, EntitlementMatrix};
 use service::signin::{ClientSecret, HttpsIdentityProvider, SignInConfig};
 use service::{Limit, QuotaConfig, Service, ServiceConfig};
@@ -78,6 +80,8 @@ pub struct RootConfig {
     pub instance_name: String,
     /// The entitlement provider (P15.07): local all-unlocked on a self-hosted instance.
     pub entitlements: EntitlementMatrix,
+    /// The free-tier abuse controls (P15.08): off unless the official cloud's operator configures them.
+    pub abuse: AbuseConfig,
     /// Product sign-in (P6.11); `None` = not configured (the sign-in endpoints answer `503`).
     pub sign_in: Option<SignInSettings>,
     /// The mailbox services (accounts, streams, search, drafts, remote content, mailbox OAuth) of
@@ -242,6 +246,7 @@ impl std::fmt::Debug for RootConfig {
             .field("quota", &self.quota)
             .field("instance_name", &self.instance_name)
             .field("entitlements_local", &self.entitlements.is_local())
+            .field("abuse_off", &self.abuse.is_off())
             .field("sign_in", &self.sign_in)
             .field("mail", &self.mail)
             .field("web_root", &self.web_root)
@@ -296,6 +301,7 @@ impl RootConfig {
             .filter(|n| !n.is_empty())
             .unwrap_or_else(|| InstanceConfig::default().name);
         let entitlements = parse_billing(var)?;
+        let abuse = parse_abuse(var)?;
         let sign_in = parse_sign_in(var)?;
         let mail = parse_mail(var)?;
         let mcp = parse_mcp(var)?;
@@ -309,6 +315,7 @@ impl RootConfig {
             quota,
             instance_name,
             entitlements,
+            abuse,
             sign_in,
             mail,
             mcp,
@@ -437,6 +444,29 @@ pub fn parse_billing(var: impl Fn(&str) -> Option<String>) -> Result<Entitlement
     })
 }
 
+/// The free-tier abuse controls from `TOWHOM_ABUSE_CONFIG_FILE` (P15.08): unset → off on every instance; set on the
+/// official cloud (`TOWHOM_BILLING=official_cloud`) → the file's controls; set on a self-hosted instance → refused
+/// rather than enforced. Errors name the variable, never the file's content. Blank values count as unset.
+pub fn parse_abuse(var: impl Fn(&str) -> Option<String>) -> Result<AbuseConfig, String> {
+    let var = |name: &str| var(name).filter(|v| !v.trim().is_empty());
+    let deployment = Deployment::parse(var("TOWHOM_BILLING").as_deref())
+        .map_err(|_| "TOWHOM_BILLING must be self_hosted or official_cloud".to_owned())?;
+    let Some(path) = var("TOWHOM_ABUSE_CONFIG_FILE") else {
+        return Ok(AbuseConfig::off());
+    };
+    let text = std::fs::read_to_string(path.trim())
+        .map_err(|_| "TOWHOM_ABUSE_CONFIG_FILE: cannot read the file it names".to_owned())?;
+    let config =
+        AbuseConfig::from_json(&text).map_err(|e| format!("TOWHOM_ABUSE_CONFIG_FILE: {e}"))?;
+    AbuseGuard::new(deployment, config.clone()).map_err(|e| match e {
+        AbuseConfigError::SelfHostedLimits => {
+            "TOWHOM_ABUSE_CONFIG_FILE is set but TOWHOM_BILLING is self_hosted: a self-hosted instance has no usage limits".to_owned()
+        }
+        AbuseConfigError::InvalidDocument => format!("TOWHOM_ABUSE_CONFIG_FILE: {e}"),
+    })?;
+    Ok(config)
+}
+
 pub(crate) fn read_secret(path: &str, var: &str) -> Result<String, String> {
     std::fs::read_to_string(path).map_err(|_| format!("{var}: cannot read the file it names"))
 }
@@ -503,14 +533,19 @@ pub enum RootError {
     Database,
     /// The listening socket failed (exit 1).
     Serve,
+    /// A configuration the service refused at start (exit 1); names the variable only.
+    Config(&'static str),
 }
 
 impl std::fmt::Display for RootError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            RootError::Database => "cannot connect to the database (check DATABASE_URL)",
-            RootError::Serve => "the listening socket failed",
-        })
+        match self {
+            RootError::Database => {
+                f.write_str("cannot connect to the database (check DATABASE_URL)")
+            }
+            RootError::Serve => f.write_str("the listening socket failed"),
+            RootError::Config(var) => write!(f, "invalid configuration: {var}"),
+        }
     }
 }
 
@@ -555,6 +590,17 @@ pub async fn run(
         },
     );
     service = service.with_entitlements(config.entitlements.clone());
+    if !config.abuse.is_off() {
+        // `parse_abuse` admits controls only on the official cloud; the local provider means self-hosted.
+        let deployment = if config.entitlements.is_local() {
+            Deployment::SelfHosted
+        } else {
+            Deployment::OfficialCloud
+        };
+        let guard = AbuseGuard::new(deployment, config.abuse.clone())
+            .map_err(|_| RootError::Config("TOWHOM_ABUSE_CONFIG_FILE"))?;
+        service = service.with_abuse_guard(guard);
+    }
     if let Some(sign_in) = config.sign_in.clone() {
         service = service.with_sign_in(sign_in.config, Arc::new(sign_in.transport));
     }

@@ -280,6 +280,39 @@ impl ApiFixture {
         &self.app
     }
 
+    /// Runs `sql` on the application pool as `user` (`towhom.user_id` set, rolled back); `Err` carries the
+    /// database refusal. For privilege tests (P15.08).
+    pub async fn app_exec_as(&self, user: &str, sql: &str) -> Result<u64, String> {
+        let mut tx = self.app.begin().await.map_err(|e| e.to_string())?;
+        sqlx::query("SELECT set_config('towhom.user_id', $1, true)")
+            .bind(user)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+        let done = sqlx::query(AssertSqlSafe(sql.to_owned()))
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+        tx.rollback().await.map_err(|e| e.to_string())?;
+        Ok(done.rows_affected())
+    }
+
+    /// Counts the rows `sql` returns on the application pool as `user` (RLS applies).
+    pub async fn app_rows_as(&self, user: &str, sql: &str) -> Result<usize, String> {
+        let mut tx = self.app.begin().await.map_err(|e| e.to_string())?;
+        sqlx::query("SELECT set_config('towhom.user_id', $1, true)")
+            .bind(user)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+        let rows = sqlx::query(AssertSqlSafe(sql.to_owned()))
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+        tx.rollback().await.map_err(|e| e.to_string())?;
+        Ok(rows.len())
+    }
+
     /// Runs `sql` as the owner (setup only).
     pub async fn exec(&self, sql: &str) {
         self.admin

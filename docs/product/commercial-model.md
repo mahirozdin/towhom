@@ -122,7 +122,17 @@ every one unset, and each unset value takes the side that never takes anything a
   user, sends per user and a short send burst window (`{"count", "window_s"}` each). A refused attempt consumes
   nothing and carries `Retry-After`; users never share a budget; paid plans are not held back. The amounts are
   [TBD] ([open items](../reference/open-items.md)): nothing ships a number and the default is off.
-- Not wired into the mailbox connect and send paths yet: that needs the account verification and risk signals and
-  the operator's configuration variable (TODO P15.08).
+- **Wired (P15.08, `service::abuse`).** The guard runs in front of `POST /v1/accounts` (a new attempt, not an
+  idempotent replay), `POST /v1/accounts/{id}/oauth/authorize` (connect attempts) and `POST /v1/drafts/{id}/send`
+  (sends, agent sends included), after authorization, account grant and quota. It reads the plan from the
+  organization's entitlements and, only when the configuration names that plan, the caller's signals from
+  `account_standing` (`verified_at`, `risk_hold_at`; no row = unverified, no hold). The application role reads only
+  the caller's own row and never writes it, so a user cannot verify itself or lift its own hold; the verification
+  and risk tooling that sets them is operator-side (not built; with `require_verified_account` on, an account stays
+  unverified until that tooling marks it). Mapping: unverified or risk hold → `403 scope_required` (static
+  message, no `Retry-After`); a window → `429 rate_limited` with `Retry-After`. The operator sets the controls
+  with `TOWHOM_ABUSE_CONFIG_FILE` on the official cloud
+  ([API process configuration](../self-hosting/deployment.md#api-process-configuration)); unset = off, and a
+  self-hosted instance refuses it. Windows are per API process (like the request quota).
 
 <sub>Blueprint §2.2</sub>

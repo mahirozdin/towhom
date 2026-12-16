@@ -763,6 +763,9 @@ impl Service {
             .ok_or_else(hidden)?;
         Self::require_scopes(&mut auth, account, SEND_SCOPES, hidden()).await?;
         self.charge(&auth, Some(account))?;
+        // P15.08: every send (agent sends included) passes the free-tier abuse controls.
+        self.abuse_check(&mut auth, crate::abuse::AbuseAction::Send)
+            .await?;
         let organization = auth.context.organization;
         let membership = auth.context.membership;
         let mut operation = OperationId::from_uuid(new_id()?);
