@@ -220,6 +220,19 @@ async fn push_reaches_devices_while_all_clients_are_off() {
     let s: Service = f.service.clone().with_push(PushConfig { gateways });
     let a = |u: &str| caller(u, ORG_A);
 
+    // Every device below is signed in (a live session with its installation ID): push reaches only those.
+    for (user, device) in [
+        (U_OWNER_A, "owner-browser"),
+        (U_OWNER_A, "owner-phone"),
+        (U_READER_A, "reader-phone"),
+        (U_TEAM_A, "team-browser"),
+        (U_NOGRANT_A, "nogrant-browser"),
+        (U_READER_A, "reader-b-browser"),
+        (U_OWNER_B, "owner-b-browser"),
+    ] {
+        f.sign_in_device(user, device).await;
+    }
+
     // ---- registration: validation, platform ↔ channel, tenant binding.
     s.register_push(&a(U_OWNER_A), "owner-browser", "web", &web(1))
         .await
@@ -731,6 +744,8 @@ async fn a_dispatch_in_flight_honours_withdrawn_consent_and_unregistered_devices
     let s: Service = f.service.clone().with_push(PushConfig { gateways });
     let owner = caller(U_OWNER_A, ORG_A);
     let acct: MailboxAccountId = id(ACCT_A);
+    f.sign_in_device(U_OWNER_A, "owner-browser").await;
+    f.sign_in_device(U_OWNER_A, "owner-phone").await;
     s.register_push(&owner, "owner-browser", "web", &web(1))
         .await
         .expect("web");
@@ -890,5 +905,103 @@ async fn concurrent_first_registrations_of_one_device_both_succeed() {
         Subscription::open(&keys, winner_row, enc).expect("sealed for the winner's row"),
         web(2),
         "the later registration replaced the subscription"
+    );
+}
+
+/// Review P10-R0-1 (round 1): a device the user signed out, revoked from the Sessions list, or whose session
+/// expired gets no push any more, though its subscription row is still stored (sign-out wipe, ADR-0002; device theft,
+/// threat model). Only a device with a live session of that user is a delivery target — for important mail and for
+/// due reminders alike.
+#[tokio::test(flavor = "multi_thread")]
+async fn signed_out_and_revoked_devices_get_no_push() {
+    use service::sessions::{SessionCaller, SessionTarget};
+    let f = ApiFixture::start().await.expect("fixture");
+    let gw = MockGateway::new();
+    let s: Service = f.service.clone().with_push(PushConfig {
+        gateways: PushGateways {
+            web_push: Some(gw.clone()),
+            apns: None,
+            fcm: None,
+        },
+    });
+    let owner = caller(U_OWNER_A, ORG_A);
+    let acct: MailboxAccountId = id(ACCT_A);
+    let here = f.sign_in_device(U_OWNER_A, "owner-browser").await;
+    let laptop = f.sign_in_device(U_OWNER_A, "owner-laptop").await;
+    let old = f.sign_in_device(U_OWNER_A, "owner-old").await;
+    // Another user's live session on the same installation ID does not make the owner's device a target.
+    f.sign_in_device(U_READER_A, "owner-unsigned").await;
+    for (device, n) in [
+        ("owner-browser", 1),
+        ("owner-laptop", 2),
+        ("owner-old", 3),
+        ("owner-unsigned", 4),
+    ] {
+        s.register_push(&owner, device, "web", &web(n))
+            .await
+            .expect("register");
+    }
+    for m in [MSG_A[0], MSG_A[1], MSG_A[2]] {
+        classify(&f, ORG_A, ACCT_A, U_OWNER_A, m, 0.95).await;
+    }
+    let delivered_to = |r: &events::push::DispatchReport| {
+        r.attempts
+            .iter()
+            .filter(|a| matches!(a.outcome, events::push::AttemptOutcome::Delivered(_)))
+            .count()
+    };
+
+    // All three signed-in devices get the wake-up; the device without the owner's session does not.
+    let r = s
+        .dispatch_push(id(ORG_A), acct, id(MSG_A[0]))
+        .await
+        .expect("dispatch");
+    assert_eq!(delivered_to(&r), 3, "{:?}", r.attempts);
+    assert_eq!(gw.sent().len(), 3);
+    assert!(
+        !gw.sent().iter().any(|(sub, _)| *sub == web(4)),
+        "no session of the owner on it"
+    );
+
+    // The laptop is revoked from the Sessions list here; the old session expired.
+    let who = SessionCaller {
+        caller: owner,
+        session: here,
+    };
+    s.revoke_session(&who, "rv1", SessionTarget::Id(laptop))
+        .await
+        .expect("revoke laptop");
+    f.exec(&format!(
+        "UPDATE auth_sessions SET authenticated_at = now() - interval '2 days',
+                                  expires_at = now() - interval '1 second' WHERE id = '{old}'"
+    ))
+    .await;
+    let before = gw.sent().len();
+    let r = s
+        .dispatch_push(id(ORG_A), acct, id(MSG_A[1]))
+        .await
+        .expect("dispatch");
+    assert_eq!(delivered_to(&r), 1, "{:?}", r.attempts);
+    assert_eq!(gw.sent().len(), before + 1);
+    assert_eq!(
+        gw.sent().last().expect("sent").0,
+        web(1),
+        "only this browser"
+    );
+
+    // This browser signs out: no device of the owner is reached any more.
+    s.revoke_session(&who, "rv2", SessionTarget::Current)
+        .await
+        .expect("sign out");
+    let before = gw.sent().len();
+    let r = s
+        .dispatch_push(id(ORG_A), acct, id(MSG_A[2]))
+        .await
+        .expect("dispatch");
+    assert_eq!(delivered_to(&r), 0, "{:?}", r.attempts);
+    assert_eq!(
+        gw.sent().len(),
+        before,
+        "a signed-out device gets no wake-up"
     );
 }

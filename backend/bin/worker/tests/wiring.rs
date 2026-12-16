@@ -2171,6 +2171,15 @@ async fn due_reminders_are_pushed_through_the_process_gateways() {
     .execute(&db)
     .await
     .expect("device");
+    // The user is signed in on that browser: push reaches only devices with a live session.
+    sqlx::query(
+        "INSERT INTO auth_sessions (id, user_id, device_id, platform, authenticated_at, expires_at)
+         VALUES (uuidv7(), $1::uuid, 'browser-1', 'web', now(), now() + interval '1 day')",
+    )
+    .bind(user)
+    .execute(&db)
+    .await
+    .expect("session");
 
     let lease = claim(&pool, "worker-r", T0).await;
     let mut w = account_worker(

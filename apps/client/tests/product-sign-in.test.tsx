@@ -153,6 +153,32 @@ describe('product sign-in in the shipped app (P6 review r1)', () => {
     expect(b.el.querySelector('[data-session="signed-in"]')).toBeNull();
   });
 
+  it('sign-out drops this browser\'s push subscription, so a signed-out device gets no wake-ups (P10 review r1)', async () => {
+    const seen: Seen[] = [];
+    const start = surface('/');
+    const a = await mount(<App adapter={start.adapter} fetch={backend(seen)} />);
+    await a.click('Connect');
+    await a.settle();
+    await a.click('Continue in your browser');
+    await a.settle();
+    const state = new URL(start.assigned[0] ?? '').searchParams.get('state') ?? '';
+    await act(async () => root?.unmount());
+    root = undefined;
+
+    const back = surface(`/auth/callback?code=twc_one-time&state=${encodeURIComponent(state)}`);
+    let unsubscribed = 0;
+    Object.assign(back.adapter, { unsubscribePush: async () => { unsubscribed += 1; return true; } });
+    const b = await mount(<App adapter={back.adapter} fetch={backend(seen)} />);
+    await b.settle();
+    expect(b.el.querySelector('[data-session="signed-in"]')).not.toBeNull();
+    expect(unsubscribed).toBe(0);
+
+    await b.click('Sign out');
+    await b.settle();
+    expect(b.el.querySelector('section.signin')).not.toBeNull();
+    expect(unsubscribed).toBe(1);
+  });
+
   it('a refused login or a refused code comes back to the sign-in screen with a message', async () => {
     const seen: Seen[] = [];
     const start = surface('/');

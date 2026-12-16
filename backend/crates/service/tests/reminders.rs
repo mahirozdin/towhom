@@ -262,6 +262,8 @@ async fn due_reminders_push_once_and_only_inside_working_hours() {
     });
     let owner = caller(U_OWNER_A, ORG_A);
     let reader = caller(U_READER_A, ORG_A);
+    f.sign_in_device(U_OWNER_A, "owner-browser").await;
+    f.sign_in_device(U_READER_A, "reader-browser").await;
     s.register_push(&owner, "owner-browser", "web", &web(1))
         .await
         .expect("owner web");
@@ -520,4 +522,54 @@ async fn follow_ups_see_replies_and_uncertain_thread_matches() {
         (unsure.id, ReminderState::Due, Some(ReplyState::Uncertain))
     );
     let _: Uuid = listed[0].id;
+}
+
+/// Review P10-R0-1 (round 1): a due reminder wakes only devices the member is still signed in on; a revoked or
+/// signed-out device keeps its stored subscription but gets nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn due_reminders_skip_devices_without_a_live_session() {
+    let f = ApiFixture::start().await.expect("fixture");
+    let gw = MockGateway::new();
+    let s: Service = f.service.clone().with_push(PushConfig {
+        gateways: PushGateways {
+            web_push: Some(gw.clone()),
+            apns: None,
+            fcm: None,
+        },
+    });
+    let reader = caller(U_READER_A, ORG_A);
+    let live = f.sign_in_device(U_READER_A, "reader-browser").await;
+    let gone = f.sign_in_device(U_READER_A, "reader-stolen").await;
+    s.register_push(&reader, "reader-browser", "web", &web(1))
+        .await
+        .expect("browser");
+    s.register_push(&reader, "reader-stolen", "web", &web(2))
+        .await
+        .expect("stolen");
+    s.register_push(&reader, "reader-never-signed-in", "web", &web(3))
+        .await
+        .expect("unsigned");
+    s.revoke_session(
+        &service::sessions::SessionCaller {
+            caller: reader,
+            session: live,
+        },
+        "rv",
+        service::sessions::SessionTarget::Id(gone),
+    )
+    .await
+    .expect("revoke");
+    s.create_reminder(&reader, "r", &snooze(ACCT_A, MSG_A[1], FRI_09))
+        .await
+        .expect("snooze");
+    let sat = s
+        .fire_due_reminders(id(ORG_A), id(ACCT_A), SAT_10)
+        .await
+        .expect("pass");
+    assert_eq!(sat.notified, 1);
+    assert_eq!(
+        gw.sent().into_iter().map(|(s, _)| s).collect::<Vec<_>>(),
+        vec![web(1)],
+        "only the device with a live session"
+    );
 }

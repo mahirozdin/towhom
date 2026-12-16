@@ -281,12 +281,15 @@ export function App({ adapter, fetch: fetchFn, localStore, connectivity }: AppPr
     };
   }, [signedIn, api, publicComputer, localStore, connectivity, surface]);
   const dropSession = useCallback(() => {
+    // Sign-out wipe (ADR-0002): this browser's push subscription goes with the session. The backend no longer pushes
+    // to a device without a live session either (P10 review r1); a dropped endpoint also answers `gone` there.
+    void surface.unsubscribePush().catch(() => false);
     session.current?.tokens.signOut();
     session.current = null;
     sessionEnded.current = true;
     setSignedIn(null);
     setPublicComputer(false);
-  }, []);
+  }, [surface]);
   const security = useMemo<DeviceSecurityProps | undefined>(() => {
     if (!signedIn || !api) return undefined;
     return {
@@ -366,6 +369,8 @@ export function App({ adapter, fetch: fetchFn, localStore, connectivity }: AppPr
             // The view signs out at once, but the tokens stay until the revoke settled: the revoke may first refresh an
             // expired access token (P12 review r1), and dropping them earlier would send it unauthenticated.
             const ending = session.current;
+            // Sign-out wipe (ADR-0002): this browser's push subscription goes with the session (P10 review r1).
+            void surface.unsubscribePush().catch(() => false);
             const revoke = api?.revokeSession({ sessionId: 'current', idempotencyKey: crypto.randomUUID() });
             session.current = null;
             sessionEnded.current = true;

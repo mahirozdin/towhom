@@ -490,6 +490,22 @@ impl ApiFixture {
         .await;
     }
 
+    /// Signs `user` in on installation `device` (a live `auth_sessions` row, platform `web`, valid for a day) and
+    /// returns the session. Push reaches a device only while the user has a live session on it.
+    pub async fn sign_in_device(&self, user: &str, device: &str) -> Uuid {
+        let id: String = sqlx::query_scalar(
+            "INSERT INTO auth_sessions (id, user_id, device_id, platform, authenticated_at, expires_at)
+             VALUES (uuidv7(), $1::uuid, $2, 'web', now(), now() + interval '1 day')
+             RETURNING id::text",
+        )
+        .bind(user)
+        .bind(device)
+        .fetch_one(&self.admin)
+        .await
+        .unwrap_or_else(|e| panic!("fixture sign-in failed: {e}"));
+        id.parse().expect("session id")
+    }
+
     /// Runs `sql` as the owner and returns the single `bigint` it selects (inspection only).
     pub async fn count(&self, sql: &str) -> i64 {
         sqlx::query_scalar(AssertSqlSafe(sql.to_owned()))

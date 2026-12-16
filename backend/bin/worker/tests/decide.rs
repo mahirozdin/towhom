@@ -395,6 +395,7 @@ async fn worker_classifies_new_mail_and_drains_box_rescoring_to_full_coverage() 
                 ..PushGateways::default()
             },
         });
+    f.sign_in_device(U_OWNER_A, "owner-browser").await;
     service
         .register_push(
             &caller(U_OWNER_A),
