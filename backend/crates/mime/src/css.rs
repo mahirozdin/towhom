@@ -727,7 +727,9 @@ impl<'a> MathParser<'a> {
             let mut inner = self.args()?;
             return inner.pop().filter(|_| inner.is_empty());
         }
-        if let Some(end) = number_end(self.text(self.pos, self.s.len())) {
+        // Scan the bytes in place: converting the whole remaining value to `&str` here would re-validate it for
+        // every term and make a long `calc(0 + 0 + …)` quadratic.
+        if let Some(end) = number_end_bytes(rest) {
             let value: f64 = self.text(self.pos, self.pos + end).parse().ok()?;
             let unit_start = self.pos + end;
             let mut unit_end = unit_start;
@@ -787,7 +789,11 @@ impl<'a> MathParser<'a> {
 
 /// End of the CSS `<number>` at the start of `value` (sign, digits, fraction, exponent), if there is one.
 fn number_end(value: &str) -> Option<usize> {
-    let b = value.as_bytes();
+    number_end_bytes(value.as_bytes())
+}
+
+/// [`number_end`] over bytes; the number is ASCII, so the returned end is always a char boundary.
+fn number_end_bytes(b: &[u8]) -> Option<usize> {
     let mut i = usize::from(matches!(b.first(), Some(b'+' | b'-')));
     let mut digits = 0;
     while b.get(i).is_some_and(u8::is_ascii_digit) {

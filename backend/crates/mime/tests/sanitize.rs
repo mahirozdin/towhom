@@ -640,6 +640,38 @@ fn a_type_invalid_or_unverifiable_function_value_does_not_override_a_zero() {
     }
 }
 
+/// P7 review r1 regression: a math function with many terms is evaluated in linear time. The parser used to
+/// re-validate the whole rest of the value as UTF-8 for every number, so a ~1 MiB `calc(0 + 0 + … + 0)` style
+/// took seconds of CPU (about 17 s near the 2 MiB HTML limit) and a hostile sender could stall the parse worker.
+/// The value still evaluates correctly: a sum of zeros is zero and hides the element; a sum of ones does not.
+#[test]
+fn a_math_function_with_many_terms_is_evaluated_in_linear_time() {
+    let terms = 256 * 1024;
+    for (term, hidden) in [("0", true), ("1", false)] {
+        let sum = vec![term; terms].join(" + ");
+        let html = format!("<p>Visible</p><p style=\"opacity:calc({sum})\">payload</p>");
+        let started = Instant::now();
+        let out = run(&html);
+        let took = started.elapsed();
+        assert!(
+            took < Duration::from_secs(2),
+            "{} bytes of calc terms took {took:?}",
+            html.len()
+        );
+        let expected_text = if hidden {
+            "Visible"
+        } else {
+            "Visible\n\npayload"
+        };
+        assert_eq!(out.text, expected_text, "term `{term}`");
+        assert_eq!(
+            out.report.hidden_elements,
+            usize::from(hidden),
+            "term `{term}`"
+        );
+    }
+}
+
 /// P7.13 regression: a `;` inside a quoted string or a `()`, `[]` or `{}` block does not end a declaration
 /// (CSS Syntax §5.4.5 consumes strings and blocks as one component value), so `font-family:'x;opacity:1;y'` is one
 /// font-family string to the browser and never a fake `opacity:1` that overrides the zero. A string ended by a
