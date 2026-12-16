@@ -17,7 +17,7 @@
 | P1 | DONE | Feasibility: client | — |
 | P2 | BLOCKED | Feasibility: backend, model, push | P2.08 (⏸M15), P2.10 (⏸M07,M08) |
 | P3 | BLOCKED | Feasibility: external gates, exit | P3.01 (⏸M05), P3.04 (⏸M07,M08,M09), P3.07 (⏸M04) |
-| P4 | IN_PROGRESS | Foundation: monorepo, gates | P4.18, P4.19, P4.20 |
+| P4 | IN_PROGRESS | Foundation: monorepo, gates | — |
 | P5 | IN_PROGRESS | Foundation: backend core | P5.20 |
 | P6 | IN_PROGRESS | Foundation: client core | P6.16, P6.17, P6.18 |
 | P7 | IN_PROGRESS | Providers: MIME, IMAP/SMTP | P7.12, P7.13 |
@@ -190,9 +190,9 @@ Closed tasks keep their title here; full text: [docs/todo/archive.md](docs/todo/
 - [x] **P4.15 — towhom-api stub: P4.06 error envelope and X-Request-Id.**
 - [x] **P4.16 — Rust client: reject a JSON array as an error envelope.**
 - [x] **P4.17 — towhom-api stub: echo X-Request-Id past a non-UTF-8 header.**
-- [x] **P4.18 — Rust client: an extra field must not hide a valid error envelope.** `infra/scripts/openapi_gen.py:1002`: a 429 with `Retry-After: 120` and `{"error":{...},"diagnostic":1e400}` returned `ClientError::Api` before the JSON-first decode; now the unrepresentable extra number yields `Unexpected` and drops the retry info. Decode only the `error` object strictly; test in `generated_client.rs`. Kaynak: P4 faz review (P4-R0-2, minor).
-- [x] **P4.19 — Rust client: reject a duplicate `error` key.** `infra/scripts/openapi_gen.py:1002`: a 403 body `{"error":[],"error":{"code":"scope_required",...}}` is accepted as `ClientError::Api` because `serde_json::Value` keeps the last key; the direct parse rejected it as `Unexpected`. Keep duplicate-key rejection; test in `generated_client.rs`. Kaynak: P4 faz review (P4-R0-3, minor).
-- [ ] **P4.20 — Bring TODO.md under the 60 KB budget.** `infra/scripts/doc_budget.py:32`: TODO.md is 64 KB > 60 KB, so `docs:check` exits 5 and full K2 is red (pre-existing; archiving P4 alone leaves 61.5 KB). Archive closed phases with `--archive-phases` until under budget. Kaynak: P4 faz review (P4-R0-4, P4-K2, major).
+- [x] **P4.18 — Rust client: an extra field must not hide a valid error envelope.**
+- [x] **P4.19 — Rust client: reject a duplicate `error` key.**
+- [x] **P4.20 — Bring TODO.md under the 60 KB budget.**
 
 ### Kabul kriterleri
 - Fresh checkout → bootstrap → green K2; I-05/I-11/I-13/I-14/I-16 gates each shown red once.
