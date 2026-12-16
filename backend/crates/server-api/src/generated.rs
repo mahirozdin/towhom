@@ -1752,13 +1752,16 @@ pub struct SearchResult {
     pub complete: bool,
 }
 
-/// A plain-text draft. Transient: composed into the provider copy and never stored by the backend (I-06). Addresses are bare mailboxes (internationalized parts allowed); at most 100 recipients in all; subject plus body at most 1 MiB (UTF-8).
+/// A plain-text draft. Transient: composed into the provider copy and never stored by the backend (I-06). Addresses are bare mailboxes (internationalized parts allowed), distinct across To, Cc and Bcc; at most 100 recipients in all; subject plus body at most 1 MiB (UTF-8).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DraftContent {
     /// `to`
     pub to: Vec<String>,
     /// `cc`
     pub cc: Vec<String>,
+    /// Blind recipients (P12.01). Kept in the provider draft's `Bcc` field; at submission they are envelope recipients only and the field is removed from the message on the wire. Omitted = none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bcc: Option<Vec<String>>,
     /// `subject`
     pub subject: String,
     /// `body_text`

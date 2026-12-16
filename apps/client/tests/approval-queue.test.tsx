@@ -175,6 +175,8 @@ describe('approval queue panel', () => {
     expect(preview.textContent).toContain('gönderen@örnek.test');
     expect(preview.querySelector('[data-field="to"]')?.textContent).toBe('müşteri@example.test');
     expect(preview.querySelector('[data-field="cc"]')?.textContent).toBe(t('approvals.preview.none'));
+    // No blind recipients: no Bcc row (P12.01).
+    expect(preview.querySelector('[data-field="bcc"]')).toBeNull();
     expect(preview.querySelector('[data-field="subject"]')?.textContent).toBe('Teklif — onay');
     expect(preview.querySelector('[data-field="body"]')?.textContent).toBe(BODY);
     // Markup in the message is shown, never rendered: no image is loaded, no link is created.
@@ -184,6 +186,16 @@ describe('approval queue panel', () => {
     expect(decided).toEqual([{ id: PENDING.approval_id, verdict: 'approve', hash: PREVIEW_HASH }]);
     expect(ui.row(PENDING.approval_id).dataset.status).toBe('approved');
     expect(ui.el.querySelector('[data-approvals="preview"]')).toBeNull();
+  });
+
+  it('P12.01: a draft with blind recipients shows them in the preview', async () => {
+    const withBcc: ApprovalPreview = { ...PREVIEW, content: { ...PREVIEW.content, bcc: ['gizli@örnek.test'] } };
+    const { source } = fakeSource({ preview: vi.fn(async () => withBcc) });
+    const ui = await mount(source);
+    await ui.click(t('approvals.review'), ui.row(PENDING.approval_id));
+    const preview = ui.el.querySelector('[data-approvals="preview"]') as HTMLElement;
+    expect(preview.querySelector('[data-field="bcc"]')?.textContent).toBe('gizli@örnek.test');
+    expect(preview.textContent).toContain(t('approvals.preview.bcc'));
   });
 
   it('cannot approve a changed draft but can deny it with the listed hash', async () => {

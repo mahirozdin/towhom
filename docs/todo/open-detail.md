@@ -28,10 +28,11 @@
 
 ## P12.01
 
-- [ ] **P12.01 — Composer (UX-04).** ADR-0004 editor: To/CC/BCC, reply/all/forward, rich + plain, signature + alias, attachments, provider draft autosave, offline pending send.
+- [x] **P12.01 — Composer (UX-04).** ADR-0004 editor: To/CC/BCC, reply/all/forward, rich + plain, signature + alias, attachments, provider draft autosave, offline pending send.
 - Done (chain towhom-202612112319, stopped by the owner 2026-12-14): reply / reply-all / forward context (`src/features/mail/replyContext.ts`, `src/composer/reply.ts`), provider draft autosave (`src/composer/autosave.ts`), UX-04 composer wiring in `MailWorkspace`; tests `composer-reply`, `composer-autosave`, `composer-ux04`, `composer-safety`.
-- Open: Bcc, threading headers, rich text (ADR-0004 editor), attachments, From aliases.
-- From aliases, owner decision KR39 (2026-12-13): JMAP identities (`Identity/get`) offered automatically, plus user-declared aliases for IMAP/SMTP accounts; each alias is verified once (test submission / provider acceptance) before it can be used. Needs an ADR (alias store, verification flow) + OpenAPI + Settings (P12.05) entry.
+- Done (2026-12-17): Bcc end to end — `DraftContent.bcc` (additive OpenAPI), `service::drafts` checks it with To/Cc (distinct, 100 in all) and writes the provider draft's `Bcc` (envelope-only at submission), approval hashes bind it (unchanged without Bcc), an agent approval request with Bcc is `400`, the approval preview lists it; client "Add Bcc" field, local draft `bcc`, autosave and dispatch send it, the send review counts it; tests `composer-bcc`, `drafts-dispatch`, `approval-queue`, `server-api/tests/drafts.rs`, `server-api/tests/approvals.rs`, unit tests in `service::drafts` / `service::approvals`.
+- Split out (the box closes on the delivered plain composer): threading headers → P12.18, attachments → P12.19, rich text (ADR-0004 editor) → P12.20, From aliases → P12.21.
+- From aliases (P12.21), owner decision KR39 (2026-12-13): JMAP identities (`Identity/get`) offered automatically, plus user-declared aliases for IMAP/SMTP accounts; each alias is verified once (test submission / provider acceptance) before it can be used. Needs an ADR (alias store, verification flow) + OpenAPI + Settings (P12.05) entry.
 
 ## P14.01
 

@@ -85,6 +85,7 @@ fn content(to: &[&str]) -> wire::DraftContent {
     wire::DraftContent {
         to: to.iter().map(|a| (*a).to_owned()).collect(),
         cc: Vec::new(),
+        bcc: None,
         subject: "Teklif — ğüşiöç".to_owned(),
         body_text: "Merhaba,\nteklif ektedir.".to_owned(),
     }

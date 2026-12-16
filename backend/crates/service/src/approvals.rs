@@ -148,7 +148,9 @@ impl std::fmt::Debug for ApprovalPreview {
 }
 
 /// SHA-256 of the exact payload an approval binds: action, account, draft, revision and the content (recipients in
-/// their order, subject, body), unambiguously encoded.
+/// their order, subject, body), unambiguously encoded. Bcc recipients (P12.01) are bound too: appended only when
+/// there are any, so the hash of a payload without blind recipients is unchanged (approvals recorded before stay
+/// valid).
 pub fn payload_hash(
     action: &str,
     account: MailboxAccountId,
@@ -156,7 +158,7 @@ pub fn payload_hash(
     revision: i64,
     content: &DraftContent,
 ) -> [u8; 32] {
-    let fields = serde_json::json!([
+    let mut fields = serde_json::json!([
         action,
         account.to_string(),
         draft.to_string(),
@@ -166,18 +168,24 @@ pub fn payload_hash(
         content.subject,
         content.body_text,
     ]);
+    if !content.bcc.is_empty()
+        && let Some(list) = fields.as_array_mut()
+    {
+        list.push(serde_json::json!({ "bcc": content.bcc }));
+    }
     let mut h = Sha256::new();
     h.update(b"towhom.approval.v1\n");
     h.update(fields.to_string().as_bytes());
     h.finalize().into()
 }
 
-/// SHA-256 of the recipient set (To and Cc, case-insensitive, order-free).
+/// SHA-256 of the recipient set (To, Cc and Bcc, case-insensitive, order-free).
 pub fn recipients_hash(content: &DraftContent) -> [u8; 32] {
     let mut all: Vec<String> = content
         .to
         .iter()
         .chain(&content.cc)
+        .chain(&content.bcc)
         .map(|a| a.to_lowercase())
         .collect();
     all.sort();
@@ -193,7 +201,7 @@ pub fn hex(hash: &[u8; 32]) -> String {
     hash.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// The content and `From` of a raw draft as the parser reads it: the top-level plain-text body, the To and Cc
+/// The content and `From` of a raw draft as the parser reads it: the top-level plain-text body, the To, Cc and Bcc
 /// addresses and the decoded subject. Both the request and the preview hash this form, so the preview shows exactly
 /// what the hash covers.
 pub fn read_draft(raw: &[u8]) -> Result<(String, DraftContent), ServiceError> {
@@ -219,6 +227,7 @@ pub fn read_draft(raw: &[u8]) -> Result<(String, DraftContent), ServiceError> {
         DraftContent {
             to: addresses(&parsed.headers.to),
             cc: addresses(&parsed.headers.cc),
+            bcc: addresses(&parsed.headers.bcc),
             subject: parsed.headers.subject.clone().unwrap_or_default(),
             body_text: body,
         },
@@ -335,6 +344,12 @@ impl Service {
         if content.to.is_empty() && content.cc.is_empty() {
             return Err(ServiceError::BadRequest(
                 "a send approval needs at least one recipient",
+            ));
+        }
+        // P12.01: an agent adds no blind recipients (no hidden recipient by default; the MCP tool has no field).
+        if !content.bcc.is_empty() {
+            return Err(ServiceError::BadRequest(
+                "an agent cannot add blind recipients",
             ));
         }
         if base_revision < 1 {
@@ -756,6 +771,7 @@ mod tests {
         DraftContent {
             to: vec!["a@example.test".to_owned()],
             cc: vec!["B@Example.test".to_owned()],
+            bcc: Vec::new(),
             subject: "Toplantı".to_owned(),
             body_text: "Merhaba,\r\nyarın.".to_owned(),
         }
@@ -792,6 +808,7 @@ mod tests {
             Box::new(|c| std::mem::swap(&mut c.to, &mut c.cc)),
             Box::new(|c| c.subject.push(' ')),
             Box::new(|c| c.body_text = "Merhaba,\nyarın.".to_owned()),
+            Box::new(|c| c.bcc.push("gizli@example.test".to_owned())),
         ];
         for edit in edits {
             let mut c = content();
@@ -820,6 +837,32 @@ mod tests {
         let mut added = content();
         added.cc.push("c@example.test".to_owned());
         assert_ne!(recipients_hash(&content()), recipients_hash(&added));
+        // P12.01: a hidden recipient added after the decision changes the set.
+        let mut blind = content();
+        blind.bcc.push("gizli@example.test".to_owned());
+        assert_ne!(recipients_hash(&content()), recipients_hash(&blind));
+    }
+
+    #[test]
+    fn hashes_without_blind_recipients_keep_their_v1_value() {
+        // The v1 encoding before Bcc existed: approvals recorded then must still verify.
+        let (account, draft) = ids();
+        let c = content();
+        let fields = serde_json::json!([
+            "send",
+            account.to_string(),
+            draft.to_string(),
+            2,
+            c.to,
+            c.cc,
+            c.subject,
+            c.body_text,
+        ]);
+        let mut h = Sha256::new();
+        h.update(b"towhom.approval.v1\n");
+        h.update(fields.to_string().as_bytes());
+        let v1: [u8; 32] = h.finalize().into();
+        assert_eq!(payload_hash("send", account, draft, 2, &c), v1);
     }
 
     #[test]
@@ -846,6 +889,7 @@ mod tests {
         assert_eq!(from, "gönderen@örnek.test");
         assert_eq!(read.to, vec!["a@example.test"]);
         assert_eq!(read.cc, vec!["B@example.test"]);
+        assert!(read.bcc.is_empty());
         assert_eq!(read.subject, "Toplantı");
         assert!(
             read.body_text.starts_with("Merhaba,"),
@@ -853,5 +897,11 @@ mod tests {
             read.body_text
         );
         assert!(read.body_text.contains("yarın."));
+        let mut blind = content();
+        blind.bcc = vec!["gizli@örnek.test".to_owned()];
+        let raw = crate::drafts::compose("a@example.test", &blind, 0, "id2@example.test");
+        let read = read_draft(&raw).expect("read").1;
+        assert_eq!(read.bcc, vec!["gizli@örnek.test"]);
+        assert_eq!(read.to, vec!["a@example.test"]);
     }
 }

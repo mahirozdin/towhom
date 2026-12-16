@@ -113,6 +113,7 @@ fn draft(id: &str, account: &str) -> wire::CreateDraftRequest {
         content: wire::DraftContent {
             to: vec!["alıcı@example.test".to_owned()],
             cc: Vec::new(),
+            bcc: None,
             subject: "Konu".to_owned(),
             body_text: "Merhaba".to_owned(),
         },

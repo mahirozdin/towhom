@@ -134,6 +134,7 @@ fn content(to: &[&str]) -> wire::DraftContent {
     wire::DraftContent {
         to: to.iter().map(|a| (*a).to_owned()).collect(),
         cc: vec![],
+        bcc: None,
         subject: SUBJECT.to_owned(),
         body_text: BODY.to_owned(),
     }

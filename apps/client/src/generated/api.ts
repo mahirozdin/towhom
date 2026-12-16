@@ -687,10 +687,12 @@ export interface SearchResult {
   complete: boolean;
 }
 
-/** A plain-text draft. Transient: composed into the provider copy and never stored by the backend (I-06). Addresses are bare mailboxes (internationalized parts allowed); at most 100 recipients in all; subject plus body at most 1 MiB (UTF-8). */
+/** A plain-text draft. Transient: composed into the provider copy and never stored by the backend (I-06). Addresses are bare mailboxes (internationalized parts allowed), distinct across To, Cc and Bcc; at most 100 recipients in all; subject plus body at most 1 MiB (UTF-8). */
 export interface DraftContent {
   to: string[];
   cc: string[];
+  /** Blind recipients (P12.01). Kept in the provider draft's `Bcc` field; at submission they are envelope recipients only and the field is removed from the message on the wire. Omitted = none. */
+  bcc?: string[];
   subject: string;
   body_text: string;
 }

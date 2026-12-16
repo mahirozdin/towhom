@@ -714,12 +714,7 @@ async fn request_approval(
             .draft_id
             .parse()
             .map_err(|_| ServiceError::BadRequest("draft_id must be an ID"))?;
-        let content = service::drafts::DraftContent {
-            to: body.content.to,
-            cc: body.content.cc,
-            subject: body.content.subject,
-            body_text: body.content.body_text,
-        };
+        let content = draft_content(body.content);
         let a = state
             .service
             .request_approval(
@@ -754,6 +749,7 @@ async fn get_approval(
             content: wire::DraftContent {
                 to: p.content.to,
                 cc: p.content.cc,
+                bcc: (!p.content.bcc.is_empty()).then_some(p.content.bcc),
                 subject: p.content.subject,
                 body_text: p.content.body_text,
             },
@@ -1109,6 +1105,7 @@ fn draft_content(c: wire::DraftContent) -> DraftContent {
     DraftContent {
         to: c.to,
         cc: c.cc,
+        bcc: c.bcc.unwrap_or_default(),
         subject: c.subject,
         body_text: c.body_text,
     }

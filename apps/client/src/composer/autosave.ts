@@ -36,7 +36,7 @@ export interface AutosaveOptions {
 }
 
 function content(d: DraftInput): DraftContent {
-  return { to: d.to, cc: d.cc, subject: d.subject, body_text: d.body };
+  return { to: d.to, cc: d.cc, ...(d.bcc?.length ? { bcc: d.bcc } : {}), subject: d.subject, body_text: d.body };
 }
 
 function conflict(e: unknown): boolean {

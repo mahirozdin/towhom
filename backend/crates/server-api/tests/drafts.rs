@@ -89,6 +89,7 @@ fn content(to: &[&str], subject: &str, body: &str) -> wire::DraftContent {
     wire::DraftContent {
         to: to.iter().map(|a| (*a).to_owned()).collect(),
         cc: Vec::new(),
+        bcc: None,
         subject: subject.to_owned(),
         body_text: body.to_owned(),
     }
@@ -869,4 +870,89 @@ async fn input_checks_provider_failure_and_configuration() {
     )
     .await;
     assert_eq!((r.status, r.code().as_str()), (503, "provider_unavailable"));
+}
+
+/// P12.01: blind recipients reach the provider draft's `Bcc` field (the envelope reads them at submission and the
+/// SMTP path removes the field on the wire); they are checked like To and Cc and count toward the 100-recipient limit.
+#[tokio::test(flavor = "multi_thread")]
+async fn blind_recipients_reach_the_provider_draft_and_are_checked() {
+    let e = env().await;
+    let app = &e.app;
+    let org = Some(ORG_A);
+    let with_bcc = |to: &[&str], bcc: &[&str]| wire::DraftContent {
+        bcc: Some(bcc.iter().map(|a| (*a).to_owned()).collect()),
+        ..content(to, "s", "b")
+    };
+    for (to, bcc) in [
+        (vec!["a@example.test"], vec!["a@EXAMPLE.test"]),
+        (vec!["a@example.test"], vec!["x@example.test\r\nX-Evil: 1"]),
+        (vec!["a@example.test"], vec!["Name <x@example.test>"]),
+    ] {
+        let r = call(
+            app,
+            wire::create_draft_request("k", None, org, &create(D1, ACCT_A, with_bcc(&to, &bcc))),
+            U_OWNER_A,
+        )
+        .await;
+        assert_eq!(
+            (r.status, r.code().as_str()),
+            (400, "bad_request"),
+            "{bcc:?}"
+        );
+    }
+    let many: Vec<String> = (0..100).map(|i| format!("u{i}@example.test")).collect();
+    let refs: Vec<&str> = many.iter().map(String::as_str).collect();
+    let r = call(
+        app,
+        wire::create_draft_request(
+            "k",
+            None,
+            org,
+            &create(D1, ACCT_A, with_bcc(&refs, &["gizli@example.test"])),
+        ),
+        U_OWNER_A,
+    )
+    .await;
+    assert_eq!(r.status, 400, "100 + 1 bcc");
+    assert_eq!(e.mail.draft_count(ORG_A, ACCT_A), 0);
+
+    let r = call(
+        app,
+        wire::create_draft_request(
+            "k",
+            None,
+            org,
+            &create(
+                D1,
+                ACCT_A,
+                with_bcc(&["a@example.test"], &["gizli@örnek.test", "b@example.test"]),
+            ),
+        ),
+        U_OWNER_A,
+    )
+    .await;
+    assert_eq!(r.status, 201, "{}", r.show());
+    let raw = e.raw(D1).await;
+    assert_eq!(header(&raw, "To"), vec!["a@example.test"]);
+    assert_eq!(header(&raw, "Bcc"), vec!["gizli@örnek.test,"]);
+    assert!(
+        raw.contains("Bcc: gizli@örnek.test,\r\n b@example.test\r\n"),
+        "{raw}"
+    );
+    assert!(header(&raw, "Cc").is_empty());
+
+    // Omitted bcc (older clients) = none.
+    let r = call(
+        app,
+        wire::create_draft_request(
+            "k",
+            None,
+            org,
+            &create(D2, ACCT_A, content(&["a@example.test"], "s", "b")),
+        ),
+        U_OWNER_A,
+    )
+    .await;
+    assert_eq!(r.status, 201, "{}", r.show());
+    assert!(header(&e.raw(D2).await, "Bcc").is_empty());
 }

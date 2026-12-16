@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-16 — P12.02, P12.04, P12.06, P12.09, P14.06, P10.07, P10.13, P10.14
+> Last updated: 2026-12-17 — P12.01, P12.02, P12.04, P12.06, P12.09, P14.06, P10.07, P10.13, P10.14
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -190,8 +190,10 @@ and blocks Send over it. **Paste** (`paste.ts`): the ADR-0004 paste policy for t
 elements, active content and remote images dropped, pasted raster images turned into `cid:` inline parts ≤ 256 KB,
 only referenced parts sent, outgoing blocks `dir="auto"`); the plain composer drops control characters from pasted
 text. Locked by `apps/client/tests/composer-guards.test.ts`, `composer-paste.test.ts` and `composer-safety.test.tsx`.
-Not yet wired: Reply / Reply all buttons, Bcc field, rich editor and attachments are P12.01 (they pass `replyAllOf`,
-the Bcc list, the HTML and parts to these functions); the mailbox's message limit is not in the client API yet
+Reply / Reply all and the Bcc field are wired (P12.01: "Add Bcc" opens the field, a reopened draft with blind
+recipients shows it; the Bcc list goes to `sendReview` and to the backend draft as `bcc`; the approval preview lists
+Bcc when a draft has it); the rich editor and attachments are P12.20 / P12.19 (they pass the HTML and parts to these
+functions); the mailbox's message limit is not in the client API yet
 (`attachment_size_limit` stays in the backend capabilities), so `messageLimitBytes` is unset in the workspace and only
 the 1 MiB local draft bound applies. Typing ≤ 30 ms stays a `[TARGET]` measured by E19 (P17): the composer does no
 store work while typing (tested), no reference-device measurement in this task.

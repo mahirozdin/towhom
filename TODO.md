@@ -25,7 +25,7 @@
 | P9 | IN_PROGRESS | Smart mail: decision engine | P9.08 (⏸M15), P9.10 (⏸M12,M15) |
 | P10 | IN_PROGRESS | Smart mail: boxes, push | P10.09 (⏸M15), P10.18–P10.19 (P10.09, P10.12–P10.14 bilinen sorun) |
 | P11 | DONE | Product UX: inbox, reader, search | — |
-| P12 | IN_PROGRESS | Product UX: compose, settings | P12.01, P12.10–P12.17 |
+| P12 | IN_PROGRESS | Product UX: compose, settings | P12.10–P12.21 |
 | P13 | IN_PROGRESS | AI | P13.10 (⏸M13) |
 | P14 | IN_PROGRESS | Agents | P14.01, P14.11–P14.17 |
 | P15 | IN_PROGRESS | Commerce | P15.04 (⏸M10), P15.05 (⏸M07), P15.09–P15.10 |
@@ -432,7 +432,7 @@ P12 completes compose and settings.
 - **Blueprint:** P4 Product UX · docs: [ux](docs/product/ux.md), [ADR-0004](docs/adr/0004-composer-library.md)
 
 ### Alt işler
-- [ ] **P12.01 — Composer (UX-04).** Partial. Full text, remainder, KR39: [docs/todo/open-detail.md](docs/todo/open-detail.md#p1201).
+- [x] **P12.01 — Composer (UX-04), plain composer with To/Cc/Bcc.** Reply / Reply all / Forward, signature, provider draft autosave, offline pending send, Bcc end to end; threading headers, attachments, rich text and From aliases split into P12.18–P12.21. Record: [docs/todo/open-detail.md](docs/todo/open-detail.md#p1201).
 - [x] **P12.02 — Compose safety and Undo Send.**
 - [x] **P12.03 — Palette, shortcuts, gestures (UX-06).**
 - [x] **P12.04 — Snooze, scheduled, follow-up (UX-09).**
@@ -449,6 +449,10 @@ P12 completes compose and settings.
 - [ ] **P12.15 — Reset the swipe flag on pointer down.** A recognised swipe leaves `swiped.current` true because touch devices fire no click after a 64 px drag, so the next tap in the list pane is swallowed (`apps/client/src/features/commands/useWorkspaceCommands.tsx:144`); reset it in `onPointerDown`, with a regression test (swipe, then tap another row). Kaynak: P12 faz review.
 - [ ] **P12.16 — Guard delayed sign-out against a newer session.** A slow revoke's `.finally(() => ending?.tokens.signOut())` runs the old `onSignedOut` closure that nulls `session.current` and the signed-in state, dropping a session started after sign-out (`apps/client/src/app/App.tsx:236`, closure at 133-136); make the closure act only while its own session is current, with a test (slow revoke, sign in again). Kaynak: P12 faz review.
 - [ ] **P12.17 — Narrow the P12.06 step text to its delivered scope.** The P12.06 step list in `TODO.md:569` still names "Other IMAP/JMAP with autodiscovery" while the box is `[x]`; reword it to the delivered steps and point the Other part at P12.12 and ADR-0021. Kaynak: P12 faz review.
+- [ ] **P12.18 — Threading headers in replies.** A Reply / Reply all / Forward draft carries `In-Reply-To` and `References` of the original: the backend does not keep RFC Message-IDs, so the draft request names the original by its canonical message ID and the backend reads the original's `Message-ID` / `References` from the provider transiently when composing (I-06: nothing stored); OpenAPI additive field, client `reply` context passes it; plus a Stalwart JMAP contract check that a submitted draft's `Bcc` reaches only the envelope (the IMAP/SMTP path already strips it, `provider_imap::smtp`). Kaynak: P12.01. Kritik yol.
+- [ ] **P12.19 — Composer attachments.** Attach files in the composer (size against the mailbox limit, `composer/size.ts`), carried to the provider draft as MIME parts transiently (I-06: no attachment stored by the backend; streaming upload in `contracts/openapi.yaml`), forwarded originals keep their parts on the user's choice; offline the parts stay in the sealed local draft. Kaynak: P12.01. Kritik yol.
+- [ ] **P12.20 — Rich text composer (ADR-0004, Lexical).** The Lexical editor (pinned version, its own chunk, NOTICE entry) behind the existing paste policy (`composer/paste.ts`), `cid:` inline images, `dir="auto"` on outgoing blocks, plain-text alternative; the draft request gains an HTML part composed as `multipart/alternative`; quoted history stays outside the editable document; typing-latency check per G-04. Kaynak: P12.01. Bağımlılık: P12.19.
+- [ ] **P12.21 — From aliases (owner decision KR39).** JMAP identities (`Identity/get`) offered automatically, user-declared aliases for IMAP/SMTP accounts, each verified once (test submission / provider acceptance) before use; ADR (alias store, verification flow) + OpenAPI + a Settings entry + a From picker in the composer. Kaynak: P12.01, KR39. Kritik yol.
 
 ### Kabul kriterleri
 - Blueprint P4 exit gate: six-surface journeys (machine part green, devices in MV-03) and capability matrix.

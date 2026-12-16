@@ -7,7 +7,8 @@
 //! * an agent never sends on the `mail:send` scope alone (403 without an approval); asking for an approval needs that
 //!   scope (403 without it) and is agents-only (a human gets 403); the request saves the exact content as the next
 //!   draft revision and binds the approval to the payload hash, account, recipients, action and expiry; a stale
-//!   revision or a repeated Idempotency-Key is 409; bad input (no recipient, out-of-range expiry) is 400;
+//!   revision or a repeated Idempotency-Key is 409; bad input (no recipient, a blind recipient (P12.01),
+//!   out-of-range expiry) is 400;
 //! * the exact preview and the decision are first-party only (an agent is 403) and need a send grant on the
 //!   account (a read grantee 403; an ungranted member, another tenant or an unknown approval 404); the preview shows
 //!   exactly the content the agent submitted, and approving needs the payload hash of that preview (another hash 409);
@@ -116,6 +117,7 @@ fn content(to: &[&str], subject: &str, body: &str) -> wire::DraftContent {
     wire::DraftContent {
         to: to.iter().map(|a| (*a).to_owned()).collect(),
         cc: vec!["cc-kişi@example.test".to_owned()],
+        bcc: None,
         subject: subject.to_owned(),
         body_text: body.to_owned(),
     }
@@ -321,6 +323,13 @@ async fn approval_queue_binds_previews_decides_and_redeems_once() {
     no_rcpt.cc.clear();
     is(
         &e.request(&sender, "r-b2", &ask(D1, 1, no_rcpt, None)).await,
+        BAD,
+    );
+    // P12.01: an agent cannot add a blind recipient.
+    let mut blind = exact.clone();
+    blind.bcc = Some(vec!["gizli@example.test".to_owned()]);
+    is(
+        &e.request(&sender, "r-bcc", &ask(D1, 1, blind, None)).await,
         BAD,
     );
     is(

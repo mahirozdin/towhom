@@ -15,8 +15,10 @@
 // signature (a sealed device setting, editable here) follows the "-- " separator; both are appended to the plain-text
 // body only when the draft is saved. After the user stops typing the composer saves the local draft and, with the
 // backend's draft endpoints and a connection, the provider draft (src/composer/autosave.ts); offline the local draft
-// and the pending send cover it. Bcc, threading headers, rich text, attachments and From aliases (owner decision
-// KR39) are the open remainder of P12.01 (docs/todo/open-detail.md#p1201).
+// and the pending send cover it. Bcc (P12.01): an "Add Bcc" control opens the Bcc field (open from the start when
+// the draft already has blind recipients); its addresses go to the backend draft as `bcc` and count in the send
+// review's external check. Threading headers, rich text, attachments and From aliases (owner decision KR39) are
+// P12.18–P12.21 (docs/todo/open-detail.md).
 import { type ClipboardEvent, type FormEvent, useEffect, useRef, useState } from 'react';
 import { AiPanel } from '../ai/AiPanel';
 import type { AiApply, AiSource } from '../ai/aiPanel';
@@ -38,6 +40,8 @@ import { type MailStoreCaller, cancelSend, draftProblem, queueSend, saveDraft } 
 export interface ComposerFields {
   to: string;
   cc: string;
+  /** P12.01: blind recipients (optional so callers that predate Bcc keep working; absent = none). */
+  bcc?: string;
   subject: string;
   body: string;
 }
@@ -143,6 +147,7 @@ export function ComposerView({
   undoSeconds, onUndoSecondsChange, mode = 'new', quote, signature, autosave = null,
 }: ComposerViewProps) {
   const t = useT();
+  const [bccOpen, setBccOpen] = useState(() => Boolean(fields.bcc));
   const queued = status.step === 'queued';
   const holding = status.step === 'holding';
   const reviewing = status.step === 'review';
@@ -154,7 +159,7 @@ export function ComposerView({
     if (!locked && !busy && !over) onSend();
   };
   const field = (k: keyof ComposerFields) => ({
-    value: fields[k],
+    value: fields[k] ?? '',
     readOnly: locked,
     onChange: (e: { currentTarget: { value: string } }) => onChange({ ...fields, [k]: e.currentTarget.value }),
   });
@@ -177,6 +182,16 @@ export function ComposerView({
       <input id="composer-to" type="email" multiple autoComplete="email" {...field('to')} />
       <label htmlFor="composer-cc">{t('mail.compose.cc')}</label>
       <input id="composer-cc" type="email" multiple autoComplete="email" {...field('cc')} />
+      {bccOpen || fields.bcc ? (
+        <>
+          <label htmlFor="composer-bcc">{t('mail.compose.bcc')}</label>
+          <input id="composer-bcc" type="email" multiple autoComplete="email" {...field('bcc')} />
+        </>
+      ) : (
+        <button type="button" data-action="show-bcc" disabled={locked} onClick={() => setBccOpen(true)}>
+          {t('mail.compose.bcc.show')}
+        </button>
+      )}
       <label htmlFor="composer-subject">{t('mail.compose.subject')}</label>
       <input id="composer-subject" type="text" {...field('subject')} />
       <label htmlFor="composer-body">{t('mail.compose.body')}</label>
@@ -270,7 +285,8 @@ export interface ComposerProps {
 }
 
 const fieldsOf = (d?: LocalDraft): ComposerFields =>
-  d ? { to: d.to.join(', '), cc: d.cc.join(', '), subject: d.subject, body: d.body } : { to: '', cc: '', subject: '', body: '' };
+  d ? { to: d.to.join(', '), cc: d.cc.join(', '), bcc: (d.bcc ?? []).join(', '), subject: d.subject, body: d.body }
+    : { to: '', cc: '', bcc: '', subject: '', body: '' };
 
 function replyFields(original: OriginalAddresses, own: readonly string[]): Pick<ComposerFields, 'to' | 'cc'> {
   const r = replyAllRecipients(original, own);
@@ -419,7 +435,8 @@ export function Composer({
   const bodyOf = (f: ComposerFields) => (signatureOn || quote
     ? composeBody({ text: f.body, ...(signatureOn ? { signature } : {}), quote }) : f.body);
   const inputOf = (f: ComposerFields) => ({
-    draftId, accountId, to: parseRecipients(f.to), cc: parseRecipients(f.cc), subject: f.subject, body: bodyOf(f),
+    draftId, accountId, to: parseRecipients(f.to), cc: parseRecipients(f.cc), bcc: parseRecipients(f.bcc ?? ''),
+    subject: f.subject, body: bodyOf(f),
   });
   // The signature setting is written on leaving its field, on save and with the autosave, never per keystroke.
   const persistSignature = () => {
@@ -532,7 +549,9 @@ export function Composer({
         if (size?.state === 'over') return;
         setStatus({ step: 'saving' });
         save().then(() => {
-          const review = sendReview({ to: parseRecipients(fields.to), cc: parseRecipients(fields.cc) }, {
+          const review = sendReview({
+            to: parseRecipients(fields.to), cc: parseRecipients(fields.cc), bcc: parseRecipients(fields.bcc ?? ''),
+          }, {
             own, ...(replyAllBase ? { replyAllOf: replyAllBase } : {}),
           });
           if (review) setStatus({ step: 'review', review });

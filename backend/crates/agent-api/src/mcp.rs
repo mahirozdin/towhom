@@ -461,6 +461,8 @@ impl From<Content> for service::drafts::DraftContent {
         Self {
             to: c.to,
             cc: c.cc,
+            // Agents add no blind recipients (I-08: no new hidden recipients by default).
+            bcc: Vec::new(),
             subject: c.subject,
             body_text: c.body_text,
         }

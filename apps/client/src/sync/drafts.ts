@@ -69,7 +69,7 @@ export type DispatchResult =
   | { draftId: string; outcome: 'failed'; code: string };
 
 function content(d: LocalDraft): DraftContent {
-  return { to: d.to, cc: d.cc, subject: d.subject, body_text: d.body };
+  return { to: d.to, cc: d.cc, ...(d.bcc?.length ? { bcc: d.bcc } : {}), subject: d.subject, body_text: d.body };
 }
 
 function conflict(e: unknown): boolean {

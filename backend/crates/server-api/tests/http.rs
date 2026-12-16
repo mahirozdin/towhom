@@ -235,6 +235,7 @@ fn draft_content() -> wire::DraftContent {
     wire::DraftContent {
         to: vec!["b@example.test".to_owned()],
         cc: Vec::new(),
+        bcc: None,
         subject: "s".to_owned(),
         body_text: "b".to_owned(),
     }
@@ -645,6 +646,7 @@ fn request_for(
                 content: wire::DraftContent {
                     to: vec!["to@example.test".to_owned()],
                     cc: Vec::new(),
+                    bcc: None,
                     subject: "s".to_owned(),
                     body_text: "b".to_owned(),
                 },
@@ -786,6 +788,7 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                 content: wire::DraftContent {
                     to: Vec::new(),
                     cc: Vec::new(),
+                    bcc: None,
                     subject: "s".to_owned(),
                     body_text: "b".to_owned(),
                 },
@@ -829,6 +832,7 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                 content: wire::DraftContent {
                     to: vec!["to@example.test".to_owned()],
                     cc: Vec::new(),
+                    bcc: None,
                     subject: "s".to_owned(),
                     body_text: "b".to_owned(),
                 },
