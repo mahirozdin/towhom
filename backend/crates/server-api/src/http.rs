@@ -1615,6 +1615,26 @@ fn account_servers(s: wire::AccountServers) -> Result<ManualSettings, ServiceErr
     Ok(ManualSettings { imap, smtp, jmap })
 }
 
+/// `GET /v1/accounts` (P8 review r1): the request organization's accounts the caller can read.
+async fn list_accounts(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+) -> Reply<Json<wire::AccountList>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let accounts = state
+            .service
+            .list_accounts(&c)
+            .await?
+            .into_iter()
+            .map(account_summary)
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok::<_, ServiceError>(wire::AccountList { accounts })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
 async fn connect_account(
     State(state): State<AppState>,
     axum::Extension(rid): axum::Extension<RequestId>,
@@ -3065,7 +3085,7 @@ pub fn router(service: Service, instance: InstanceConfig) -> Router {
         .route("/v1/me", get(me))
         .route("/v1/entitlements", get(get_entitlements))
         .route("/v1/models", get(list_models))
-        .route("/v1/accounts", post(connect_account))
+        .route("/v1/accounts", get(list_accounts).post(connect_account))
         .route("/v1/accounts/{account_id}", delete(disconnect_account))
         .route(
             "/v1/accounts/{account_id}/oauth/authorize",

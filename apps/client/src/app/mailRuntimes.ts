@@ -5,13 +5,16 @@
 // browser's `online` event as the reconnect hint. So a Send pressed offline (a `pending_send` draft in the store) and
 // pending outbox actions leave on the first run with a connection — the periodic tick, the `online` event — instead
 // of waiting for a harness that only tests construct. The accounts are the store's active (not disabled) mailboxes;
-// a local draft always belongs to one of the store's accounts.
+// a local draft always belongs to one of the store's accounts. Every pass first seeds the store from the backend's
+// account list (`GET /v1/accounts`, P8 review r1), so a fresh profile — a first sign-in on this device, any sign-in
+// after the sign-out wipe — starts syncing the accounts connected elsewhere or just now in onboarding; without a
+// connection (or on an older server) the pass goes on with what the store already holds.
 // The organization comes from `GET /v1/me`; when that fails (no connection) the bootstrap retries on the next
 // `online` event or tick, and every hint and tick also rescans the accounts. `stop()` (unmount, another session)
 // stops every runtime, removes the listeners and closes the store; `stop('signOut')` (the session ended: sign-out,
 // a device sign-out, a refused refresh) instead wipes it — rows purged, profile keys dropped, the file deleted — the
 // ADR-0002 sign-out default (P8 review r1).
-import type { ApiClient } from '../generated/api';
+import type { AccountSummary, ApiClient } from '../generated/api';
 import type { ServerIdentity } from '../session/handshake';
 import { profileFor } from '../session/handshake';
 import { openSessionStore, type LocalStoreClient } from '../store/client';
@@ -24,9 +27,10 @@ import { type ConnectivityEvents, MailRuntime, type MailRuntimeOptions, type Run
 /** The store the app's runtimes use (the store Worker client, or a test double). */
 export type MailRuntimeStore = Pick<LocalStoreClient, 'open' | 'close' | 'signOut'> & RuntimeStoreCaller & {
   call(method: 'listAccounts'): Promise<MailboxAccount[]>;
+  call(method: 'upsertAccount', account: AccountSummary): Promise<void>;
 };
 
-export type MailRuntimeApi = SyncApi & OutboxApi & DraftApi & Pick<ApiClient, 'getMe'>;
+export type MailRuntimeApi = SyncApi & OutboxApi & DraftApi & Pick<ApiClient, 'getMe' | 'listAccounts'>;
 
 export interface MailRuntimesOptions {
   api: MailRuntimeApi;
@@ -63,7 +67,7 @@ const DEFAULT_INTERVAL_MS = 30_000;
 /**
  * Opens the session's store and keeps one runtime per account running. The bootstrap (`GET /v1/me`, store open) and
  * the account scan repeat on every `online` hint and tick until `stop()`: a failed bootstrap (no connection) is retried,
- * and an account that appears later (the change feed or onboarding filling it) gets its runtime.
+ * and an account the backend lists later (connected in onboarding or on another device) gets its runtime.
  */
 export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
   const timers = o.timers ?? globalThis;
@@ -93,6 +97,11 @@ export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
       await openSessionStore(o.store, profileFor(o.server, organizationId), { publicComputer: o.publicComputer });
       opened = true;
     }
+    if (stopped) return true;
+    const listed = await o.api.listAccounts({ organizationId }).catch(() => null);
+    if (stopped) return true;
+    // Revision-guarded upsert: a summary older than what the change feed already stored changes nothing.
+    for (const a of listed?.accounts ?? []) await o.store.call('upsertAccount', a);
     if (stopped) return true;
     const accounts = await o.store.call('listAccounts');
     if (stopped) return true;

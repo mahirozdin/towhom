@@ -443,6 +443,56 @@ impl Service {
         self.accounts.clone().ok_or(ServiceError::Unavailable)
     }
 
+    /// `GET /v1/accounts` (P8 review r1): the request organization's mailbox accounts on which the caller holds a
+    /// live grant of any scope (directly or through a team; an agent only its grant's accounts), ordered by ID.
+    /// An ungranted account is never listed (its existence is not revealed). Read-only.
+    pub async fn list_accounts(
+        &self,
+        caller: &Caller,
+    ) -> Result<Vec<AccountSummary>, ServiceError> {
+        let mut auth = self.begin(caller, Permission::MailboxRead).await?;
+        self.charge(&auth, None)?;
+        let scopes: Vec<String> = READ_SCOPES.iter().map(|s| (*s).to_owned()).collect();
+        use sqlx::Row as _;
+        let rows = sqlx::query(concat!(
+            "SELECT a.id::text, a.kind, a.protocol, a.provider_preset, a.connection_state, a.revision
+               FROM mailbox_accounts a
+              WHERE a.organization_id = $1::uuid
+                AND EXISTS (
+                    SELECT 1 FROM mailbox_grants g
+                     WHERE g.mailbox_account_id = a.id AND g.revoked_at IS NULL
+                       AND (g.expires_at IS NULL OR g.expires_at > now())
+                       AND g.scope = ANY($3)
+                       AND ((g.grantee_type = 'member' AND g.grantee_membership_id = $2::uuid)
+                         OR (g.grantee_type = 'team' AND EXISTS (
+                                 SELECT 1 FROM team_members tm
+                                  WHERE tm.team_id = g.grantee_team_id AND tm.membership_id = $2::uuid)))",
+            crate::agents::agent_account_filter!(),
+            ")
+              ORDER BY a.id"
+        ))
+        .bind(auth.context.organization.to_string())
+        .bind(auth.context.membership.to_string())
+        .bind(scopes)
+        .fetch_all(&mut *auth.tx)
+        .await?;
+        let mut out = Vec::with_capacity(rows.len());
+        for r in rows {
+            out.push(AccountSummary {
+                account: r
+                    .get::<&str, _>(0)
+                    .parse()
+                    .map_err(|_| ServiceError::Internal("unreadable_id"))?,
+                kind: r.get(1),
+                protocol: r.get(2),
+                provider_preset: r.get(3),
+                connection_state: r.get(4),
+                revision: r.get(5),
+            });
+        }
+        Ok(out)
+    }
+
     /// `POST /v1/accounts` with `Idempotency-Key: key`.
     pub async fn connect_account(
         &self,

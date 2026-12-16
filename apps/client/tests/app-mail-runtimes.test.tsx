@@ -7,6 +7,9 @@
 //     send key as soon as the connection returns (the `online` hint), exactly once;
 //   * a bootstrap that failed for lack of a connection is retried on the next `online` hint;
 //   * an account that reaches the store later (the change feed, onboarding) gets its runtime on the next hint;
+//   * a fresh profile (first sign-in on a device, any sign-in after the sign-out wipe) learns its accounts from the
+//     backend (`GET /v1/accounts`, P8 review r1): each listed account gets a runtime without anything pre-seeded,
+//     and a backend that cannot list (offline, older server) leaves the store's own accounts running;
 //   * sign-out stops it all: no listener is left and the store is wiped (P8 review r1, ADR-0002: the sign-out default
 //     deletes the local cache — rows and profile keys); unmount or a session change only closes it.
 import { StrictMode, act } from 'react';
@@ -15,7 +18,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../src/app/App';
 import { type MailRuntimeApi, type MailRuntimeStore, startMailRuntimes } from '../src/app/mailRuntimes';
 import { API_VERSION } from '../src/generated/api';
-import type { CreateDraftOptions, Draft, Me, Operation, SendDraftOptions } from '../src/generated/api';
+import type { AccountSummary, CreateDraftOptions, Draft, Me, Operation, SendDraftOptions } from '../src/generated/api';
 import { apiMinor, type ServerIdentity } from '../src/session/handshake';
 import { ServerAddressStore, parseServerAddress } from '../src/session/serverAddress';
 import { createWebAdapter, type WebScope } from '../src/platform/web';
@@ -103,7 +106,14 @@ function api() {
   };
   const drafts = new Map<string, Draft>();
   const sends: { draftId: string; key: string; org: string | undefined }[] = [];
+  const listed: { accounts: AccountSummary[] | null; orgs: (string | undefined)[] } = { accounts: [], orgs: [] };
   const client = {
+    listAccounts: async (o?: { organizationId?: string }) => {
+      gate();
+      listed.orgs.push(o?.organizationId);
+      if (listed.accounts === null) throw new TypeError('404 not_found');
+      return { accounts: listed.accounts };
+    },
     getMe: async (): Promise<Me> => (gate(), { user_id: 'u-1', locale: 'tr', organization_id: ORG, organizations: [] }),
     createDraft: async (o: CreateDraftOptions): Promise<Draft> => {
       gate();
@@ -124,7 +134,7 @@ function api() {
     getOperation: async () => { throw new TypeError('Failed to fetch'); },
     createAction: async () => { throw new TypeError('Failed to fetch'); },
   } as unknown as MailRuntimeApi;
-  return { client, net, drafts, sends };
+  return { client, net, drafts, sends, listed };
 }
 
 const settle = async () => {
@@ -205,6 +215,31 @@ describe('mail runtimes of the shipped app (P8.33)', () => {
     expect((await dev.client.call('getDraft', DRAFT))?.status).toBe('pending_send');
   });
 
+  it('a fresh profile starts the accounts the backend lists; a failed listing keeps the stored ones running', async () => {
+    const dev = await storeDevice();
+    const b = api();
+    b.listed.accounts = [account(ACC), account(ACC2, 3)];
+    const c = connectivity();
+    const running = startMailRuntimes({ api: b.client, store: dev.store, server: SERVER_ID, publicComputer: false, connectivity: c.events, timers: noTimers });
+    await running.ready;
+    expect(b.listed.orgs).toEqual([ORG]);
+    expect(running.runtimes.map((r) => r.health.accountId)).toEqual([ACC, ACC2]);
+    expect((await dev.client.call('listAccounts')).map((a) => a.accountId)).toEqual([ACC, ACC2]);
+
+    // A Send queued offline for a listed account leaves once the connection returns.
+    b.net.online = false;
+    await dev.client.call('saveDraft', { draftId: DRAFT, accountId: ACC2, to: ['ayşe@örnek.tr'], cc: [], subject: 'Toplantı', body: 'Yarın 10:00' });
+    const { sendKey } = await dev.client.call('queueSend', DRAFT);
+    b.net.online = true;
+    b.listed.accounts = null; // the listing now fails: the pass goes on with the store's accounts
+    c.online();
+    await settle();
+    expect(b.sends).toEqual([{ draftId: DRAFT, key: sendKey, org: ORG }]);
+    expect(running.runtimes).toHaveLength(2);
+    running.stop();
+    await running.closed;
+  });
+
   it('retries a bootstrap that failed offline and starts an account that appears later', async () => {
     const dev = await storeDevice();
     await dev.client.open({ instanceId: SERVER, organizationId: ORG }, { persistent: true });
@@ -247,7 +282,7 @@ interface Seen {
   body: string | undefined;
 }
 
-function backend(seen: Seen[], net: { online: boolean }): typeof fetch {
+function backend(seen: Seen[], net: { online: boolean }, accounts: AccountSummary[] = []): typeof fetch {
   const caps = {
     instance: { name: 'Example Mail', official: false },
     api: { current: API_VERSION, supported: [apiMinor(API_VERSION)] },
@@ -267,6 +302,7 @@ function backend(seen: Seen[], net: { online: boolean }): typeof fetch {
     if (!net.online) throw new TypeError('Failed to fetch');
     seen.push({ url, method, body: typeof init?.body === 'string' ? init.body : undefined });
     if (path === '/v1/me') return json({ user_id: 'u-1', locale: 'tr', organization_id: ORG, organizations: [] });
+    if (path === '/v1/accounts' && method === 'GET') return json({ accounts });
     if (path === '/v1/drafts' && method === 'POST') {
       const body = JSON.parse(String(init?.body)) as { draft_id: string; account_id: string };
       return json({ draft_id: body.draft_id, account_id: body.account_id, revision: 1, held: false });
@@ -371,5 +407,32 @@ describe('the shipped app runs the mail runtimes (P8.33)', () => {
     expect(dev.log).not.toContain('close');
     expect(dev.deleted).toHaveLength(1);
     expect(await dev.keys.load(await profileKey({ instanceId: SERVER, organizationId: ORG }))).toBeNull();
+  });
+
+  it('a first sign-in on a fresh device seeds the store from GET /v1/accounts and syncs the listed account', async () => {
+    const dev = await storeDevice();
+    const seen: Seen[] = [];
+    const net = { online: true };
+    const c = connectivity();
+    const start = surface('/');
+    const a = await mount(<App adapter={start.adapter} fetch={backend(seen, net, [account(ACC2)])} localStore={() => dev.store} connectivity={c.events} />);
+    await a.click('Connect');
+    await a.settle();
+    await a.click('Continue in your browser');
+    await a.settle();
+    const state = new URL(start.assigned[0] ?? '').searchParams.get('state') ?? '';
+    await act(async () => root?.unmount());
+    root = undefined;
+
+    const back = surface(`/auth/callback?code=twc_one-time&state=${encodeURIComponent(state)}`);
+    const b = await mount(<App adapter={back.adapter} fetch={backend(seen, net, [account(ACC2)])} localStore={() => dev.store} connectivity={c.events} />);
+    await b.settle();
+    await act(async () => c.online());
+    await b.settle();
+    expect(dev.log[0]).toBe(`open ${SERVER} ${ORG} persistent`);
+    expect(seen.some((s) => s.url === `${SERVER}/v1/accounts` && s.method === 'GET')).toBe(true);
+    expect((await dev.client.call('listAccounts')).map((x) => x.accountId)).toEqual([ACC2]);
+    // Its runtime runs: the change feed of the listed account is asked for.
+    expect(seen.some((s) => s.url.startsWith(`${SERVER}/v1/accounts/${ACC2}/`))).toBe(true);
   });
 });

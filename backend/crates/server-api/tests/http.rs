@@ -298,6 +298,8 @@ fn request_for(
         "getMe" => wire::get_me_request(None, org),
         // P15.01: the request organization's plan.
         "getEntitlements" => wire::get_entitlements_request(None, org),
+        // P8 review r1: the organization's readable mailbox accounts.
+        "listAccounts" => wire::list_accounts_request(None, org),
         "listModels" => wire::list_models_request(None, org),
         // P13.06: the caller's own AI consent in the organization.
         "getAiConsent" => wire::get_ai_consent_request(None, org),
@@ -1165,6 +1167,25 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
             {
                 continue; // own organization, own profile
             }
+            if spec.id == "listAccounts"
+                && ((*user == U_PERSONAL && org.is_none())
+                    || (*user == U_OWNER_B && *org == Some(ORG_B)))
+            {
+                // P8 review r1: one's own organization lists only one's own accounts, never A's.
+                let r = send(
+                    &app,
+                    wire::list_accounts_request(None, *org),
+                    Some(&token(user)),
+                )
+                .await;
+                assert_eq!(r.status, 200, "listAccounts as {user} in {org:?}");
+                let listed = r.decode_as(wire::list_accounts_decode).expect("accounts");
+                assert!(
+                    listed.accounts.iter().all(|a| a.account_id != ACCT_A),
+                    "listAccounts as {user} in {org:?} revealed A's account"
+                );
+                continue;
+            }
             if spec.id == "connectAccount"
                 && ((*user == U_PERSONAL && org.is_none())
                     || (*user == U_OWNER_B && *org == Some(ORG_B)))
@@ -1246,6 +1267,26 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                     // Device sessions are listed with a session token only (P12.07): an agent token is no session.
                     Ok(()) if spec.path.starts_with("/v1/sessions") => (401, "unauthorized"),
                     Ok(()) if org.is_none() && AGENT_OWN.contains(&spec.id) => continue,
+                    // P8 review r1: in its own organization an agent lists only the accounts its grant names.
+                    Ok(()) if org.is_none() && spec.id == "listAccounts" => {
+                        let r =
+                            send(&app, wire::list_accounts_request(None, None), Some(agent)).await;
+                        assert_eq!(r.status, 200, "listAccounts as {label}");
+                        let ids: Vec<String> = r
+                            .decode_as(wire::list_accounts_decode)
+                            .expect("accounts")
+                            .accounts
+                            .into_iter()
+                            .map(|a| a.account_id)
+                            .collect();
+                        let own = if label.contains("unlisted") {
+                            ACCT_A3
+                        } else {
+                            ACCT_B
+                        };
+                        assert_eq!(ids, vec![own.to_owned()], "listAccounts as {label}");
+                        continue;
+                    }
                     // AI consent is the member's own decision (P14.02): refused to any agent, whatever it names.
                     Ok(()) if org.is_none() && spec.id == "setAiConsent" => (403, "scope_required"),
                     // A smart box is its member's view state, not account data (P10.04): the member's own agent
@@ -1311,11 +1352,13 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
             }
         }
         // An ungranted member of A, and an ungranted account for the owner, are 404 on account endpoints.
-        // (A member may connect a mailbox of their own into the organization: covered by `accounts_over_http`.)
+        // (A member may connect a mailbox of their own into the organization: covered by `accounts_over_http`; an
+        // ungranted member lists an empty account list: `list_accounts_lists_only_granted_accounts`.)
         if !matches!(
             spec.id,
             "getMe"
                 | "getEntitlements"
+                | "listAccounts"
                 | "connectAccount"
                 | "listModels"
                 | "getAiConsent"
@@ -1739,6 +1782,81 @@ async fn recv(ws: &mut Ws) -> serde_json::Value {
             other => panic!("unexpected {other:?}"),
         }
     }
+}
+
+/// P8 review r1: `GET /v1/accounts` lists exactly the request organization's accounts the caller holds a live grant
+/// on (directly or through a team), ordered by ID, as summaries; an ungranted, revoked or other-tenant account is
+/// never listed. The client seeds its local store from this list on a fresh profile.
+#[tokio::test(flavor = "multi_thread")]
+async fn list_accounts_lists_only_granted_accounts() {
+    let f = ApiFixture::start().await.expect("fixture");
+    let app = router(f.service.clone(), InstanceConfig::default());
+    let list = |user: &'static str, org: Option<&'static str>| {
+        let app = app.clone();
+        async move {
+            let r = send(
+                &app,
+                wire::list_accounts_request(None, org),
+                Some(&token(user)),
+            )
+            .await;
+            assert_eq!(
+                r.status,
+                200,
+                "{user} {org:?}: {}",
+                String::from_utf8_lossy(&r.body)
+            );
+            let raw = String::from_utf8_lossy(&r.body).into_owned();
+            assert!(!raw.contains("email") && !raw.contains("servers"), "{raw}");
+            r.decode_as(wire::list_accounts_decode)
+                .expect("accounts")
+                .accounts
+        }
+    };
+    let ids =
+        |v: &[wire::AccountSummary]| v.iter().map(|a| a.account_id.clone()).collect::<Vec<_>>();
+
+    let owner = list(U_OWNER_A, Some(ORG_A)).await;
+    assert_eq!(ids(&owner), vec![ACCT_A.to_owned(), ACCT_A2.to_owned()]);
+    assert_eq!(owner[0].kind, wire::AccountKind::Shared);
+    assert_eq!(owner[0].protocol, wire::MailProtocol::Jmap);
+    assert_eq!(owner[0].provider_preset, "fastmail");
+    assert_eq!(owner[0].connection_state, wire::ConnectionState::Connected);
+    assert!(owner[0].revision >= 1);
+    // A read grant, a team grant: only that account; no grant: nothing (A2's existence is not revealed).
+    assert_eq!(
+        ids(&list(U_READER_A, Some(ORG_A)).await),
+        vec![ACCT_A.to_owned()]
+    );
+    assert_eq!(
+        ids(&list(U_TEAM_A, Some(ORG_A)).await),
+        vec![ACCT_A.to_owned()]
+    );
+    assert!(list(U_NOGRANT_A, Some(ORG_A)).await.is_empty());
+    // An admin of B without a grant there lists nothing of B, and never A's accounts.
+    assert!(list(U_READER_A, Some(ORG_B)).await.is_empty());
+    assert_eq!(
+        ids(&list(U_OWNER_B, Some(ORG_B)).await),
+        vec![ACCT_B.to_owned()]
+    );
+    assert_eq!(ids(&list(U_PERSONAL, None).await), vec![ACCT_P.to_owned()]);
+    // A revoked or expired grant no longer lists the account.
+    f.exec(
+        "UPDATE mailbox_grants SET revoked_at = now() WHERE id = '01900000-0000-7000-8000-00000006a003';
+         UPDATE mailbox_grants SET expires_at = now() - interval '1 minute'
+          WHERE id = '01900000-0000-7000-8000-00000006a004';",
+    )
+    .await;
+    assert!(list(U_READER_A, Some(ORG_A)).await.is_empty());
+    assert!(list(U_TEAM_A, Some(ORG_A)).await.is_empty());
+    // Not a member: the same 404 as every member endpoint.
+    let r = send(
+        &app,
+        wire::list_accounts_request(None, Some(ORG_A)),
+        Some(&token(U_OUTSIDER)),
+    )
+    .await;
+    assert_eq!((r.status, r.error_code().as_str()), (404, "not_found"));
 }
 
 #[tokio::test(flavor = "multi_thread")]

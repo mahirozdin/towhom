@@ -544,6 +544,13 @@ pub struct AccountSummary {
     pub revision: i64,
 }
 
+/// `AccountList` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AccountList {
+    /// `accounts`
+    pub accounts: Vec<AccountSummary>,
+}
+
 /// `FolderRole` enumeration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum FolderRole {
@@ -3617,6 +3624,13 @@ pub const OPERATIONS: &[OperationSpec] = &[
         public: false,
     },
     OperationSpec {
+        id: "listAccounts",
+        method: "GET",
+        path: "/v1/accounts",
+        scope: "accounts:read",
+        public: false,
+    },
+    OperationSpec {
         id: "connectAccount",
         method: "POST",
         path: "/v1/accounts",
@@ -4166,6 +4180,29 @@ pub fn get_entitlements_request(
 
 /// Decodes the response of [`get_entitlements_request`].
 pub fn get_entitlements_decode(response: &Response<'_>) -> Result<Entitlements, ClientError> {
+    decode(response)
+}
+
+/// The mailbox accounts of the request organization the caller can read. `GET /v1/accounts` · scope `accounts:read`.
+pub fn list_accounts_request(request_id: Option<&str>, organization_id: Option<&str>) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "GET",
+        path: "/v1/accounts".to_string(),
+        headers: hdrs,
+        body: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`list_accounts_request`].
+pub fn list_accounts_decode(response: &Response<'_>) -> Result<AccountList, ClientError> {
     decode(response)
 }
 

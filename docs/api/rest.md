@@ -1,6 +1,6 @@
 # REST API
 
-> Last updated: 2026-12-16 — P8.30
+> Last updated: 2026-12-16 — P8.30, P8 review r1
 > Source: blueprint §13.1–13.2 · Owner of: agent-access decisions, REST API conventions (headers, status mapping, errors) and the `/v1` endpoint map
 
 Related: [MCP server](mcp.md) · [webhooks](webhooks.md) · [automation and send safety](../architecture/automation.md) · [AI Gateway](../architecture/ai-gateway.md) · [ADR-0011 API contracts, scopes, approvals](../adr/0011-api-contracts-scopes-approvals.md)
@@ -63,7 +63,7 @@ Contract choices (P4.06, [`contracts/openapi.yaml`](../../contracts/openapi.yaml
 | GET/POST /v1/organizations, /teams, /memberships | Tenancy management (API only in MVP) | org:read / org:manage |
 | GET/POST/DELETE /v1/mailbox-grants | Shared/delegated mailbox access | org:manage |
 | GET/PUT /v1/policies | Organization and user policies | policy:manage |
-| GET/POST /v1/accounts | List / connect mailbox (preset, credentials or OAuth start) | accounts:read/write |
+| GET/POST /v1/accounts | List / connect mailbox (preset, credentials or OAuth start); `GET` (P8 review r1): the request organization's accounts the caller holds a live grant on (directly or through a team; an agent only its grant's accounts), ordered by ID, summaries only — an ungranted account is never listed; the client seeds its local store from it | accounts:read/write |
 | DELETE /v1/accounts/{id} | Disconnect and revoke | accounts:manage + step-up |
 | POST /v1/accounts/{id}/oauth/authorize, GET /v1/accounts/oauth/callback | Mailbox OAuth connect/reconnect; provider redirect | accounts:write / public |
 | GET /v1/accounts/{id}/folders | Provider folders + virtual mapping | mail:metadata |

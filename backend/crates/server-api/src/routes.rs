@@ -46,6 +46,11 @@ pub const ROUTES: &[Declared] = &[
         id: "getEntitlements",
         access: Access::Member(Permission::OrganizationRead),
     },
+    // P8 review r1: listing needs what reading an account needs; only accounts with a live grant are returned.
+    Declared {
+        id: "listAccounts",
+        access: Access::Member(Permission::MailboxRead),
+    },
     Declared {
         id: "connectAccount",
         access: Access::Member(Permission::MailboxModify),

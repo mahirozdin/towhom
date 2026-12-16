@@ -15,6 +15,7 @@
 # caller's AI processing consent (`GET`/`PUT /v1/ai/consent`) for the AI panel. P15.01: the organization's plan
 # entitlements (`GET /v1/entitlements`). P15.02: the organization's managed AI credits (`GET /v1/credits`). P12.04:
 # snoozes and follow-ups (`/v1/reminders`), working hours (`/v1/me/working-hours`) and the scheduled-send list.
+# P8 review r1: the readable mailbox accounts (`GET /v1/accounts`) the client seeds its local store from.
 # Further endpoints of the map in
 # docs/api/rest.md are added here first, additively, by the task that builds them. `WS /v1/live` is not an
 # OpenAPI operation; its frames are specified in docs/architecture/sync.md#live-channel.
@@ -174,6 +175,39 @@ paths:
         default:
           $ref: '#/components/responses/Error'
   /v1/accounts:
+    get:
+      operationId: listAccounts
+      summary: The mailbox accounts of the request organization the caller can read.
+      description: >-
+        Every mailbox account of the request's organization on which the caller holds a live grant (directly or
+        through a team; an agent only the accounts its grant lists), in a stable order. An account without such a
+        grant is not listed, so its existence is never revealed. Summaries only: no address, credential, server or
+        provider cursor. The client seeds its local store from this list (P8 review r1), so a fresh profile — a
+        first sign-in on a device, or any sign-in after the sign-out wipe — starts syncing the accounts connected
+        elsewhere. Read-only; nothing at the provider changes.
+      tags: [accounts]
+      x-scope: accounts:read
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+      responses:
+        '200':
+          description: The readable accounts (possibly none).
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccountList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
     post:
       operationId: connectAccount
       summary: Connect a mailbox account (credential to the vault, or OAuth start).
@@ -3683,6 +3717,14 @@ components:
           type: integer
           format: int64
           minimum: 1
+    AccountList:
+      type: object
+      required: [accounts]
+      properties:
+        accounts:
+          type: array
+          items:
+            $ref: '#/components/schemas/AccountSummary'
     FolderRole:
       type: string
       enum:

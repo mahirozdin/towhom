@@ -165,6 +165,10 @@ export interface AccountSummary {
   revision: number;
 }
 
+export interface AccountList {
+  accounts: AccountSummary[];
+}
+
 export type FolderRole = 'inbox' | 'sent' | 'drafts' | 'trash' | 'junk' | 'archive' | 'all' | 'flagged' | 'important';
 
 export interface FolderMeta {
@@ -1503,6 +1507,16 @@ export interface GetEntitlementsOptions {
   signal?: AbortSignal;
 }
 
+/** Options of listAccounts. */
+export interface ListAccountsOptions {
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
 /** Options of connectAccount. */
 export interface ConnectAccountOptions {
   /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
@@ -2424,6 +2438,8 @@ export interface ApiClient {
   getMe(options?: GetMeOptions): Promise<Me>;
   /** The request organization's plan and what it includes. `GET /v1/entitlements` · scope `profile:read`. */
   getEntitlements(options?: GetEntitlementsOptions): Promise<Entitlements>;
+  /** The mailbox accounts of the request organization the caller can read. `GET /v1/accounts` · scope `accounts:read`. */
+  listAccounts(options?: ListAccountsOptions): Promise<AccountList>;
   /** Connect a mailbox account (credential to the vault, or OAuth start). `POST /v1/accounts` · scope `accounts:write`. */
   connectAccount(options: ConnectAccountOptions): Promise<ConnectedAccount>;
   /** Disconnect a mailbox account and revoke everything tied to it (step-up). `DELETE /v1/accounts/{account_id}` · scope `accounts:manage`. */
@@ -2580,6 +2596,13 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       };
       if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
       return call<Entitlements>(options, 'GET', `/v1/entitlements`, headers, true, opts.signal, undefined);
+    },
+    listAccounts(opts = {}) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<AccountList>(options, 'GET', `/v1/accounts`, headers, true, opts.signal, undefined);
     },
     connectAccount(opts) {
       const headers: Record<string, string> = {
