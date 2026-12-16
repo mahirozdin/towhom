@@ -956,6 +956,86 @@ async fn backfill_job_steps_with_sealed_state_and_completes() {
     assert_eq!(bodies.0.load(Ordering::SeqCst) - before, 2);
 }
 
+/// P8.31: a backfill that finishes in the cycle that fetched its only message keeps the final counters in the job
+/// record, so `GET /v1/accounts/{id}/backfill` reports `done` with what was fetched (not `fetched = 0`).
+#[tokio::test]
+async fn backfill_finishing_in_one_cycle_persists_its_final_counters() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new();
+    let lease = claim(&pool, "worker-a", T0).await;
+    let bodies = CountingBodies::default();
+    let r = roots();
+    let mut w = AccountWorker::new(
+        pool.clone(),
+        "worker-a",
+        lease,
+        env.adapter(),
+        bodies.clone(),
+        r.keyring(org()).unwrap(),
+        r.keyring(org()).unwrap(),
+        AccountConfig {
+            backfill_steps: 8,
+            ..config()
+        },
+        clock(&now),
+    )
+    .expect("worker");
+    w.start().await.unwrap();
+    env.deliver(1);
+    w.hint();
+    w.cycle().await.unwrap();
+
+    let keys = roots().keyring(org()).unwrap();
+    let plan = BackfillPlan::new(Timestamp(T0 - 2 * 3_600_000 - 1));
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SELECT set_config('towhom.organization_id', $1, true)")
+        .bind(ORG_A)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let job = enqueue_backfill(&mut tx, &keys, acct(), &plan, T0)
+        .await
+        .unwrap()
+        .id;
+    tx.commit().await.unwrap();
+
+    // One cycle fetches the single recent message and runs every stage to the end.
+    assert_eq!(w.cycle().await.unwrap().backfilled, 1);
+    assert_eq!(job_row(&db, job).await.0, "done");
+
+    let sealed: Vec<u8> =
+        sqlx::query_scalar("SELECT cursor_hint_enc FROM jobs WHERE id = $1::uuid")
+            .bind(job.to_string())
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    let (_, state) = provider_sync::backfill_job::open(&keys, acct(), &sealed).unwrap();
+    assert_eq!(state.status, BackfillStatus::Done);
+    assert_eq!(
+        state.fetched, 1,
+        "the stored state carries the final fetched count"
+    );
+
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SELECT set_config('towhom.organization_id', $1, true)")
+        .bind(ORG_A)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let view = provider_sync::backfill_job::view(&mut tx, &keys, acct())
+        .await
+        .unwrap()
+        .expect("a backfill");
+    tx.rollback().await.unwrap();
+    assert_eq!(view.status, provider_sync::backfill_job::ViewStatus::Done);
+    assert_eq!(view.fetched, 1);
+    assert_eq!(view.skipped, 0);
+}
+
 #[tokio::test]
 async fn process_claims_syncs_and_releases_on_shutdown() {
     let server = TestServer::start().await.expect("test database");

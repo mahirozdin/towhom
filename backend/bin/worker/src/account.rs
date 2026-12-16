@@ -35,7 +35,9 @@ use storage::jobs::{Backoff, FailOutcome, Failure, JobQueue, Lane, LeasedJob};
 use crate::WorkerError;
 use crate::actions::{ActionResult, run_action};
 use crate::connector::MailboxAdapter;
-use crate::jobs::{BACKFILL_JOB, fence, open_backfill, seal_backfill, tenant_tx, yield_job};
+use crate::jobs::{
+    BACKFILL_JOB, complete_job, fence, open_backfill, seal_backfill, tenant_tx, yield_job,
+};
 use connection_manager::lease::{AccountLease, LeaseManager};
 
 /// Job type of a recorded action (`service::actions::ACTION_JOB`).
@@ -583,10 +585,9 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
         let fetched = state.fetched - before;
         match state.status {
             BackfillStatus::Done | BackfillStatus::Cancelled => {
-                self.queue
-                    .complete(&job, self.now())
-                    .await
-                    .map_err(|_| WorkerError::Database)?;
+                // The final counters go into the record with the completion: the view reads them from there.
+                let sealed = seal_backfill(&self.keys, self.lease.account, &plan, &state)?;
+                complete_job(&self.pool, &job, &sealed, self.now()).await?;
             }
             BackfillStatus::Running | BackfillStatus::Paused => {
                 let sealed = seal_backfill(&self.keys, self.lease.account, &plan, &state)?;

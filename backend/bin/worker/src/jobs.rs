@@ -190,6 +190,40 @@ pub async fn yield_job(
     Ok(done.rows_affected() == 1)
 }
 
+/// Completes a held job and stores its final state (`cursor_hint_enc`) in the same transaction, so a finished
+/// backfill keeps the counters of its last cycle (P8.31). `Ok(false)`: the job lease was lost; nothing changes.
+pub async fn complete_job(
+    pool: &PgPool,
+    job: &LeasedJob,
+    state_enc: &[u8],
+    now_ms: i64,
+) -> Result<bool, WorkerError> {
+    let mut tx = tenant_tx(pool, job.organization).await?;
+    let held = sqlx::query(
+        "UPDATE jobs SET cursor_hint_enc = $3
+          WHERE id = $1::uuid AND lease_token = $2::uuid AND status = 'running'",
+    )
+    .bind(job.id.to_string())
+    .bind(job.lease_token.to_string())
+    .bind(state_enc)
+    .execute(&mut *tx)
+    .await?;
+    if held.rows_affected() != 1 {
+        tx.rollback().await?;
+        return Ok(false);
+    }
+    let done: bool = sqlx::query_scalar(
+        "SELECT towhom_jobs_complete($1::uuid, $2::uuid, to_timestamp($3::float8 / 1000))",
+    )
+    .bind(job.id.to_string())
+    .bind(job.lease_token.to_string())
+    .bind(now_ms)
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(done)
+}
+
 /// The plain encoding of a backfill job's plan and state (positions and counters only; the one codec is
 /// `provider_sync::backfill_job`, shared with the service's backfill endpoints, P8.23).
 pub fn encode_backfill(plan: &BackfillPlan, state: &BackfillState) -> String {
