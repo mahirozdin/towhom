@@ -17,7 +17,7 @@
 | P1 | DONE | Feasibility: client | — |
 | P2 | BLOCKED | Feasibility: backend, model, push | P2.08 (⏸M15), P2.10 (⏸M07,M08) |
 | P3 | BLOCKED | Feasibility: external gates, exit | P3.01 (⏸M05), P3.04 (⏸M07,M08,M09), P3.07 (⏸M04) |
-| P4 | IN_PROGRESS | Foundation: monorepo, gates | — |
+| P4 | DONE | Foundation: monorepo, gates | — |
 | P5 | IN_PROGRESS | Foundation: backend core | P5.20 |
 | P6 | IN_PROGRESS | Foundation: client core | P6.16, P6.17, P6.18 |
 | P7 | IN_PROGRESS | Providers: MIME, IMAP/SMTP | P7.12, P7.13 |
@@ -166,7 +166,7 @@ Foundation starts on the decided stack.
 ## P4 — Foundation: monorepo, contracts, gates
 
 - **ID:** P4
-- **Durum:** IN_PROGRESS
+- **Durum:** DONE
 - **Bağımlılık:** P1, P2
 - **Amaç:** A pinned monorepo whose K1/K2 entry points run real lint, type, test, build and gates.
 - **Blueprint:** P1 Foundation · docs: [conventions](docs/development/conventions.md), [verification](docs/development/verification.md)
