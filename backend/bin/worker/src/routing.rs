@@ -8,7 +8,9 @@
 //! that adapter in production: a call for an account opens it through the same [`Connector`] the worker uses
 //! (account row, preset servers, vault credential or OAuth token; I-10), enumerates its provider mailboxes (so
 //! IMAP knows the special-use folders such as Drafts) and hands it the folder map the worker keeps in `folders`
-//! (message keys carry ToWhom folder ids). An open account is reused for [`OPEN_TTL`] and dropped after any
+//! (message keys carry ToWhom folder ids). Every call on an open account reads the stored folder map again and, when
+//! the worker added or removed a folder since, enumerates the mailboxes and hands the adapter the new map, so a
+//! newly synced folder is searched at once (P8.32). An open account is reused for [`OPEN_TTL`] and dropped after any
 //! failed call, so a changed credential or a broken connection is opened again; at most [`MAX_OPEN`] accounts
 //! stay open per process.
 //!
@@ -38,8 +40,8 @@ pub const OPEN_TTL: Duration = Duration::from_secs(300);
 /// Most accounts one process keeps open.
 pub const MAX_OPEN: usize = 256;
 
-/// The open accounts: when each was opened and its adapter.
-type Open<A> = HashMap<AccountRef, (Instant, Arc<A>)>;
+/// The open accounts: when each was opened, its adapter and the folder map it was last given.
+type Open<A> = HashMap<AccountRef, (Instant, Arc<A>, FolderMap)>;
 
 /// Every account of the deployment, each opened on demand through `C` (see the module docs).
 pub struct ConnectedAccounts<C: Connector> {
@@ -108,12 +110,30 @@ impl<C: Connector> ConnectedAccounts<C> {
             .collect()
     }
 
-    /// The open adapter of `account`, opening it when needed.
+    /// The open adapter of `account`, opening it when needed. An open adapter whose stored folder map changed
+    /// since it was last given one enumerates the mailboxes again and gets the new map (P8.32).
     async fn adapter(&self, account: &AccountRef) -> Result<Arc<C::Adapter>, ProviderError> {
-        if let Some((at, a)) = self.lock().get(account)
-            && at.elapsed() < OPEN_TTL
-        {
-            return Ok(a.clone());
+        let warm = self
+            .lock()
+            .get(account)
+            .filter(|(at, _, _)| at.elapsed() < OPEN_TTL)
+            .map(|(_, a, map)| (a.clone(), map.clone()));
+        if let Some((adapter, given)) = warm {
+            let map = self.folder_map(account).await?;
+            if map != given {
+                let refreshed = MailboxAdapter::list_folders(adapter.as_ref(), account).await;
+                if let Err(e) = refreshed {
+                    self.lock().remove(account);
+                    return Err(e);
+                }
+                adapter.use_folder_map(&map);
+                if let Some(entry) = self.lock().get_mut(account)
+                    && Arc::ptr_eq(&entry.1, &adapter)
+                {
+                    entry.2 = map;
+                }
+            }
+            return Ok(adapter);
         }
         let adapter = self
             .connector
@@ -121,16 +141,20 @@ impl<C: Connector> ConnectedAccounts<C> {
             .await
             .map_err(connect_error)?;
         MailboxAdapter::list_folders(&adapter, account).await?;
-        adapter.use_folder_map(&self.folder_map(account).await?);
+        let map = self.folder_map(account).await?;
+        adapter.use_folder_map(&map);
         let adapter = Arc::new(adapter);
         let mut open = self.lock();
-        open.retain(|_, (at, _)| at.elapsed() < OPEN_TTL);
+        open.retain(|_, (at, _, _)| at.elapsed() < OPEN_TTL);
         if open.len() >= MAX_OPEN
-            && let Some(oldest) = open.iter().min_by_key(|(_, (at, _))| *at).map(|(k, _)| *k)
+            && let Some(oldest) = open
+                .iter()
+                .min_by_key(|(_, (at, _, _))| *at)
+                .map(|(k, _)| *k)
         {
             open.remove(&oldest);
         }
-        open.insert(*account, (Instant::now(), adapter.clone()));
+        open.insert(*account, (Instant::now(), adapter.clone(), map));
         Ok(adapter)
     }
 

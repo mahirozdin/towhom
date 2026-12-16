@@ -2041,3 +2041,88 @@ async fn the_api_provider_port_opens_accounts_with_the_stored_folder_map() {
     assert_eq!(e.kind(), ProviderErrorKind::Unauthorized);
     assert_eq!(revoked.open_count(), 0);
 }
+
+/// P8.32 (P8 review): an account the API port already holds open must see a folder the worker synced afterwards
+/// (and lose one the worker deleted) on its next call, without waiting for the open account to expire or
+/// connecting again, so provider search covers the new folder.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_api_provider_port_refreshes_the_folder_map_of_an_open_account() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let insert = |provider_id: &'static str, id: &'static str| {
+        let db = db.clone();
+        async move {
+            db.execute(AssertSqlSafe(format!(
+                "INSERT INTO folders (id, organization_id, mailbox_account_id, provider_id, name)
+                 VALUES ('{id}', '{ORG_A}', '{ACCT_A}', '{provider_id}', '{provider_id}')"
+            )))
+            .await
+            .expect("folder");
+        }
+    };
+    insert("inbox", "01900000-0000-7000-8000-0000000000f1").await;
+    insert("trash", "01900000-0000-7000-8000-0000000000f2").await;
+    insert("drafts", "01900000-0000-7000-8000-0000000000f3").await;
+    let pool = app_pool(&db).await;
+    let env = Env::new();
+    let connects = Arc::new(AtomicU64::new(0));
+    let port = worker::routing::ConnectedAccounts::new(
+        CountingConnector {
+            env: env.clone(),
+            connects: connects.clone(),
+            revoked: AtomicBool::new(false),
+        },
+        pool,
+    );
+    // The fake provider has no search; every call of the port goes through the same open-account path.
+    port.capabilities(&account()).await.expect("opened");
+    assert_eq!(connects.load(Ordering::SeqCst), 1);
+    assert!(
+        env.map
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .get("projects")
+            .is_none()
+    );
+
+    // Another client creates "Projekte İş 日本"; the worker syncs it into the folder table.
+    env.created
+        .lock()
+        .unwrap()
+        .push(user_folder("projects", "Projekte İş 日本"));
+    insert("projects", "01900000-0000-7000-8000-0000000000f5").await;
+    port.capabilities(&account()).await.expect("reused");
+    let projects = FolderId::from_uuid(
+        "01900000-0000-7000-8000-0000000000f5"
+            .parse::<Uuid>()
+            .unwrap(),
+    );
+    assert_eq!(
+        env.map.lock().unwrap().as_ref().unwrap().get("projects"),
+        Some(projects),
+        "the open account sees the newly synced folder"
+    );
+    assert_eq!(connects.load(Ordering::SeqCst), 1, "no reconnect needed");
+
+    // The worker deletes it again: the next call drops it from the map.
+    db.execute(AssertSqlSafe(format!(
+        "UPDATE folders SET deleted_at = now() WHERE provider_id = 'projects' AND mailbox_account_id = '{ACCT_A}'"
+    )))
+    .await
+    .expect("delete");
+    port.capabilities(&account()).await.expect("capabilities");
+    assert!(
+        env.map
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .get("projects")
+            .is_none()
+    );
+    assert_eq!(env.map.lock().unwrap().as_ref().unwrap().len(), 3);
+    assert_eq!(connects.load(Ordering::SeqCst), 1);
+}
