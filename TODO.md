@@ -26,7 +26,7 @@
 | P10 | IN_PROGRESS | Smart mail: boxes, push | P10.09 (⏸M15), P10.04, P10.11, P10.18–P10.19 (P10.09, P10.12–P10.14 bilinen sorun) |
 | P11 | DONE | Product UX: inbox, reader, search | — |
 | P12 | IN_PROGRESS | Product UX: compose, settings | P12.01, P12.10–P12.17 |
-| P13 | IN_PROGRESS | AI | P13.10 (⏸M13), P13.12–P13.13 |
+| P13 | IN_PROGRESS | AI | P13.10 (⏸M13), P13.13 |
 | P14 | IN_PROGRESS | Agents | P14.01, P14.11–P14.17 |
 | P15 | IN_PROGRESS | Commerce | P15.04 (⏸M10), P15.05 (⏸M07), P15.08 |
 | P16 | IN_PROGRESS | Self-hosting, distribution | P16.04, P16.06 (⏸M17), P16.10–P16.14 |
@@ -490,7 +490,7 @@ Closed tasks keep their title here; full text: [docs/todo/archive.md](docs/todo/
 - [x] **P13.09 — AI eval suite.**
 - [ ] ⏸M13 **P13.10 — Managed AI vendors.** Adapters for approved vendors with no-training terms verified per model/region; opt-in live eval recorded. Kritik yol.
 - [x] **P13.11 — Raise the body limit on `POST /v1/ai/requests` to fit `MAX_DRAFT_CHARS`.** `backend/crates/server-api/src/http.rs:2055`: the route inherits the 64 KiB `MAX_BODY`, so a contract-valid 65,536-char or ~33,000-char multi-byte Turkish draft gets 400 `bad_request` before validation; add a route-specific `DefaultBodyLimit` with a test. Kaynak: P13 faz review (P13-R0-5).
-- [ ] **P13.12 — Record `policy_version` in the audit row when org AI policy denies.** `backend/crates/service/src/ai_requests.rs:415` (and `ai_search.rs:233`): revision is read only from `result.as_ref().ok()`, so a denied request under `ai_models` revision 3 is audited with `policy_version = NULL`; take it from the evaluated `policy.refs()` with a test. Kaynak: P13 faz review (P13-R0-6).
+- [x] **P13.12 — Record `policy_version` in the audit row when org AI policy denies.** `backend/crates/service/src/ai_requests.rs:415` (and `ai_search.rs:233`): revision is read only from `result.as_ref().ok()`, so a denied request under `ai_models` revision 3 is audited with `policy_version = NULL`; take it from the evaluated `policy.refs()` with a test. Kaynak: P13 faz review (P13-R0-6).
 - [ ] **P13.13 — Stop an unclosed `<name` in prose from widening guard false positives.** `backend/crates/ai-gateway/src/guard.rs:209`: "If x<y then set data = 5" enters `State::Tag` with no `>` and a later `data=`/`src=`/`style=`/`on*=` anywhere rejects the candidate; bound the tag state (fail-closed stays) with a test. Kaynak: P13 faz review (P13-R1-1).
 
 ### Kabul kriterleri

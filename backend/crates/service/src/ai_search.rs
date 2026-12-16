@@ -213,6 +213,7 @@ impl Service {
         self.charge(&auth, Some(account))?;
         let policy = organization_ai_policy(&mut auth.tx, organization).await?;
         drop(auth);
+        let revision = crate::ai_requests::policy_version(policy.refs());
 
         let result = if consented {
             self.run_search(caller, key, request, model, policy, organization, user)
@@ -230,16 +231,6 @@ impl Service {
             ) => AuditOutcome::Denied,
             Err(_) => AuditOutcome::Failed,
         };
-        let revision = result.as_ref().ok().and_then(|o| {
-            o.answer.as_ref().and_then(|a| {
-                a.policy_refs
-                    .iter()
-                    .map(|p| p.revision)
-                    .max()
-                    .and_then(|r| u64::try_from(r).ok())
-                    .filter(|r| *r > 0)
-            })
-        });
         let mut tx = tenancy::scoped(&self.pool, organization, Some(caller.user)).await?;
         let mut event = AuditEvent::new(
             organization,

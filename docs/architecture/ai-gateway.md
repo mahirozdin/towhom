@@ -163,7 +163,7 @@ P13.07 (`ai_gateway::search`, `service::ai_search`, `POST /v1/ai/search`; client
 - **Client** — while a search is active the workspace shows "Ask AI about these results" (`MailWorkspace ai.search`):
   a question, the mailbox when the results span several, one run per click, the plain-text answer, its sources
   (only returned candidates), scope and coverage with the gaps named; consent as in the panel; auto model only.
-- Audit `ai.search` (actor, account, outcome, policy revision). Tests: `backend/crates/ai-gateway/tests/search.rs`,
+- Audit `ai.search` (actor, account, outcome, evaluated policy revision, also when denied). Tests: `backend/crates/ai-gateway/tests/search.rs`,
   `backend/crates/server-api/tests/ai_search.rs` (incl. no vector extension/type/column/index and no row written but
   the audit record), `apps/client/tests/ai-search.test.tsx`.
 
@@ -272,7 +272,8 @@ Implementation (P13.05): `POST /v1/ai/requests` ([REST](../api/rest.md)) → `se
   `<key>#<n>`.
 - **Step 6** — the candidate (`text` or `output_json`), `finish`, usage, credits and the source IDs. Nothing is stored,
   logged or cached (the no-body canary scan covers an AI request). One `ai.request` audit record per authorized
-  request: actor, account, outcome, highest policy revision. The audit table has no model column, so the model ID is
+  request: actor, account, outcome, highest revision of the evaluated organization policy (also on a request
+  that policy denies, P13.12). The audit table has no model column, so the model ID is
   not recorded yet.
 
 Database ledger (P15.02, `billing::ledger` behind `service::credits::PgCreditLedger`): every reserve and settle is

@@ -151,6 +151,16 @@ pub struct AiConsent {
     pub version: &'static str,
 }
 
+/// The audit `policy_version` of an evaluated organization AI policy: the highest revision among the policies it
+/// used, none without one. Taken from the evaluation itself, so a request the policy denies names it too.
+pub(crate) fn policy_version(refs: &[ai_gateway::PolicyRef]) -> Option<u64> {
+    refs.iter()
+        .map(|p| p.revision)
+        .max()
+        .and_then(|r| u64::try_from(r).ok())
+        .filter(|r| *r > 0)
+}
+
 /// Records `user`'s AI processing choice (append-only consent record; the newest one counts).
 pub async fn record_ai_consent(
     conn: &mut PgConnection,
@@ -390,6 +400,7 @@ impl Service {
         self.charge(&auth, Some(account))?;
         let policy = organization_ai_policy(&mut auth.tx, organization).await?;
         drop(auth);
+        let revision = policy_version(policy.refs());
 
         let result = if consented {
             self.run_ai(
@@ -416,14 +427,6 @@ impl Service {
             ) => AuditOutcome::Denied,
             Err(_) => AuditOutcome::Failed,
         };
-        let revision = result.as_ref().ok().and_then(|o| {
-            o.policy_refs
-                .iter()
-                .map(|p| p.revision)
-                .max()
-                .and_then(|r| u64::try_from(r).ok())
-                .filter(|r| *r > 0)
-        });
         self.audit_ai(organization, caller, account, outcome, revision)
             .await?;
         result
