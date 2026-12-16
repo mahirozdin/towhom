@@ -246,7 +246,7 @@ describe('newest-first search through time-keyed IDs (P11.11)', { timeout: 60_00
       .toEqual(expected(rows, (r) => has('notes')(r) && r.at >= after && r.at < before, 3));
     expect(scans, 'the candidate pass ran').toHaveLength(1);
     const beforeSecond = Date.parse(before) / 1000;
-    const newer = scans[0].filter((id) => Math.floor(id / 2 ** 20) > beforeSecond);
+    const newer = (scans[0] ?? []).filter((id) => Math.floor(id / 2 ** 20) > beforeSecond);
     expect(newer, 'candidates newer than the range').toEqual([]);
     store.close();
   });
