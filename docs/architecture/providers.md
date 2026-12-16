@@ -276,6 +276,8 @@ Crate: `provider-imap` · ADR: [ADR-0006](../adr/0006-canonical-ids-threading-sy
   `permission_denied`) and name the UIDVALIDITY of their UIDs; another epoch is `imap_uidvalidity_mismatch`
   (kind `cursor_invalid`: re-map first) and nothing is sent. Sets are compressed and sent in chunks of 200 ranges.
 - **Flags:** desired state, `UID STORE <set> +FLAGS.SILENT (\Seen)` / `-FLAGS.SILENT`; a replay is harmless.
+  The adapter skips a store whose state its known-message cache already holds and records every accepted
+  store in that cache, so Mark read then Mark unread before the next delta sends both (P8.28, `tests/flag_cache.rs`).
 - **Move:** `UID MOVE` with `MOVE`; else `UID COPY`, then `\Deleted` on exactly the copied UIDs, then
   `UID EXPUNGE` of exactly those UIDs (`UIDPLUS`). Without `UIDPLUS` the source copies are only flagged
   `\Deleted` (`CopyMarkDeleted`) — a plain `EXPUNGE`/`CLOSE` would also remove messages someone else marked, so

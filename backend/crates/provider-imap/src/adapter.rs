@@ -873,6 +873,7 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
                     });
                 }
                 set_flag(SystemFlag::Seen, v).await?;
+                self.remember_flags(key, |f| f.seen = v);
                 Ok(CommandOutcome {
                     applied: true,
                     new_key: None,
@@ -886,6 +887,7 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
                     });
                 }
                 set_flag(SystemFlag::Flagged, v).await?;
+                self.remember_flags(key, |f| f.flagged = v);
                 Ok(CommandOutcome {
                     applied: true,
                     new_key: None,
@@ -926,6 +928,26 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
                 })
             }
             ProviderAction::SetLabel { .. } => Err(err(ProviderErrorKind::Unsupported)),
+        }
+    }
+
+    /// Records a flag write the provider accepted in the known-message cache, so a later action on the same
+    /// message before the next delta compares against the written state (Mark read then Mark unread both
+    /// reach the provider). Only the same epoch's entry is touched; the next delta still reports the
+    /// provider's real flags.
+    fn remember_flags(&self, key: ImapKey, change: impl FnOnce(&mut MessageFlags)) {
+        let mut st = self.state();
+        let Some(folder) = st.folders.get_mut(&key.folder) else {
+            return;
+        };
+        if folder
+            .cursor
+            .is_some_and(|c| c.uidvalidity != key.uidvalidity)
+        {
+            return;
+        }
+        if let Some(known) = folder.known.get_mut(&key.uid) {
+            change(&mut known.flags);
         }
     }
 
