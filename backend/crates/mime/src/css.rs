@@ -344,7 +344,7 @@ pub(crate) fn hides(css: &str) -> bool {
 fn zero_value(lower: &str, prop: &str) -> bool {
     let mut last = None;
     let mut last_important = None;
-    for decl in lower.split(';') {
+    for decl in declarations(lower) {
         let Some((name, value)) = decl.split_once(':') else {
             continue;
         };
@@ -363,6 +363,48 @@ fn zero_value(lower: &str, prop: &str) -> bool {
         last = Some(zero);
     }
     last_important.or(last).unwrap_or(false)
+}
+
+/// Splits an inline declaration list on top-level `;` only, as the browser tokenises it (CSS Syntax §5.4.5): a
+/// quoted string (to its closing quote, a newline, which makes it a bad string, or the end), a backslash escape and
+/// a `()`/`[]`/`{}` block are each consumed whole, so a `;` inside them (`font-family:'x;opacity:1'`) never starts a
+/// new declaration. A block ends only at its own closer (`x(];…)` stays one block); other closers are ordinary
+/// tokens.
+fn declarations(css: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    let mut open: Vec<char> = Vec::new();
+    let mut quote = None;
+    let mut chars = css.char_indices();
+    while let Some((i, c)) = chars.next() {
+        if c == '\\' {
+            // An escape consumes the next code point (a hex escape's digits are never `;`, quotes or brackets).
+            chars.next();
+            continue;
+        }
+        if let Some(q) = quote {
+            if c == q || matches!(c, '\n' | '\r' | '\x0c') {
+                quote = None;
+            }
+            continue;
+        }
+        match c {
+            '"' | '\'' => quote = Some(c),
+            '(' => open.push(')'),
+            '[' => open.push(']'),
+            '{' => open.push('}'),
+            ')' | ']' | '}' if open.last() == Some(&c) => {
+                open.pop();
+            }
+            ';' if open.is_empty() => {
+                out.push(&css[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    out.push(&css[start..]);
+    out
 }
 
 /// What a single declaration value of `prop` does to the hiding check.
