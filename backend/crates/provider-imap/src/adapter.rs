@@ -846,26 +846,53 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
             // UIDVALIDITY change the folder is searched again from the top.
             let at = if n == 0 { resume } else { None };
             let want = limit - hits.len();
-            let found = self
+            // Gmail keys carry `X-GM-MSGID`: taken from this instance's sync state when it knows the message,
+            // else read from the server, so a hit's key equals the one sync stored even in a process that never
+            // synced the account (the API's adapter has only the folder map) — the service looks hits up by
+            // exact key and would drop one without it.
+            let (epoch, cached): (Option<NonZeroU32>, BTreeMap<NonZeroU32, u64>) = self
+                .state()
+                .folders
+                .get(&id)
+                .map(|f| {
+                    let known = f
+                        .known
+                        .iter()
+                        .filter_map(|(uid, k)| k.gm_msgid.map(|g| (*uid, g)))
+                        .collect();
+                    (f.cursor.map(|c| c.uidvalidity), known)
+                })
+                .unwrap_or_default();
+            let (found, gm) = self
                 .with_session(async |s| {
                     let state = s.examine(&name).await?;
                     let below = at
                         .filter(|(uidvalidity, _)| *uidvalidity == state.uidvalidity)
                         .map(|(_, uid)| uid);
-                    s.search_below(&text, want, below).await
+                    let found = s.search_below(&text, want, below).await?;
+                    // The cache belongs to the epoch sync saw; after a UIDVALIDITY change nothing in it holds.
+                    let fresh = epoch == Some(found.uidvalidity);
+                    let mut gm: BTreeMap<NonZeroU32, u64> = BTreeMap::new();
+                    let mut missing = Vec::new();
+                    for uid in &found.uids {
+                        match cached.get(uid).filter(|_| fresh) {
+                            Some(g) => {
+                                gm.insert(*uid, *g);
+                            }
+                            None => missing.push(*uid),
+                        }
+                    }
+                    gm.extend(s.fetch_gm_msgids(&missing).await?);
+                    Ok((found, gm))
                 })
                 .await?;
-            let gm = self.state().folders.get(&id).map(|f| f.known.clone());
             for uid in found.uids.iter().rev() {
                 hits.push(ProviderKey::Imap(ImapKey {
                     account,
                     folder: id,
                     uidvalidity: found.uidvalidity,
                     uid: *uid,
-                    gm_msgid: gm
-                        .as_ref()
-                        .and_then(|k| k.get(uid))
-                        .and_then(|k| k.gm_msgid),
+                    gm_msgid: gm.get(uid).copied(),
                 }));
             }
             if found.truncated()

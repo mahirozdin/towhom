@@ -4,7 +4,8 @@
 //! [`ImapSession::fetch_raw`] reads one message (header block or the whole message) by its canonical key in a
 //! read-only `EXAMINE` with `BODY.PEEK` — never `\Seen`-setting — and refuses a key of another UIDVALIDITY epoch.
 //! [`ImapSession::fetch_thread_headers`] reads the threading header fields (`Message-ID`, `In-Reply-To`,
-//! `References`, `Subject`) of a batch of UIDs. The bytes are handed to the caller and never stored here.
+//! `References`, `Subject`) of a batch of UIDs; [`ImapSession::fetch_gm_msgids`] Gmail's `X-GM-MSGID` of a
+//! batch (search hits, P8.34). The bytes are handed to the caller and never stored here.
 
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
@@ -128,6 +129,48 @@ impl ImapSession {
                 };
                 if let Some(bytes) = section_bytes(&items) {
                     out.insert(uid, bytes);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Gmail's `X-GM-MSGID` of each of `uids` in the mailbox opened by [`ImapSession::examine`] (P8.34): the
+    /// identity part a search result lacks when no sync ran in this process. Read-only (`UID` and `X-GM-MSGID`
+    /// only, nothing that sets `\Seen`); UIDs that no longer exist are absent; an empty map on a server
+    /// without `X-GM-EXT-1`.
+    pub async fn fetch_gm_msgids(
+        &mut self,
+        uids: &[NonZeroU32],
+    ) -> Result<BTreeMap<NonZeroU32, u64>> {
+        self.require_auth()?;
+        let mut out = BTreeMap::new();
+        if uids.is_empty() || !self.caps.gmail() {
+            return Ok(out);
+        }
+        let wanted: std::collections::BTreeSet<NonZeroU32> = uids.iter().copied().collect();
+        let set = UidSet::from_uids(uids.iter().copied());
+        for chunk in set.chunks(MAX_SET_RANGES) {
+            let done = self
+                .command(&[
+                    Arg::Raw("UID FETCH"),
+                    Arg::Raw(&chunk),
+                    Arg::Raw("(UID X-GM-MSGID)"),
+                ])
+                .await?;
+            if done.status != Status::Ok {
+                return Err(refusal(done.status, &done.code, ImapError::CommandRefused));
+            }
+            for u in done.untagged {
+                let Untagged::Fetch { items, .. } = u else {
+                    continue;
+                };
+                let data = fetch_data(&items)?;
+                // An unsolicited FETCH (a flag change the server pushes) carries no UID: not an identity.
+                if let (Some(uid), Some(gm)) =
+                    (data.uid.filter(|u| wanted.contains(u)), data.gm_msgid)
+                {
+                    out.insert(uid, gm);
                 }
             }
         }

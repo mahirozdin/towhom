@@ -348,7 +348,10 @@ Crate: `provider-imap` · ADR: [ADR-0006](../adr/0006-canonical-ids-threading-sy
   query's folder when it names one); a page that fills before every match was returned carries a stateless
   `next_page` naming the folder, its UIDVALIDITY and the UID it stopped at (older epoch → that folder again from
   the top; unknown folder or malformed token → `cursor_invalid`), so no match is dropped behind a "last" page
-  (P8.30, `tests/search_paging.rs`); label membership is `unsupported`.
+  (P8.30, `tests/search_paging.rs`). On Gmail every hit carries `X-GM-MSGID` — from the sync state when this
+  instance synced the folder's epoch, else read with `UID FETCH (UID X-GM-MSGID)` — so a hit's key equals the
+  stored one even in the API process, whose adapter has only the folder map (P8.34, `tests/gmail_search.rs`);
+  label membership is `unsupported`.
   Submission fetches the draft, takes the envelope from `From` and `To`/`Cc`/`Bcc`, submits over SMTP, then
   (best effort) appends the Sent copy exactly once for `ClientAppends` and removes the draft only once a Sent copy
   is confirmed: appended or already there, or for `ProviderSaves` found by Message-ID in the mapped Sent from its
