@@ -26,7 +26,7 @@ const msg = (id: string, accountId: string, receivedAt: string, sender: string, 
 const A1 = msg('a1', 'acc-a', '2026-12-01T09:00:00Z', 'Ayşe Yılmaz', 'IŞIK faturası', 'a-in');
 const A2 = msg('a2', 'acc-a', '2026-12-02T09:00:00Z', 'Mehmet', 'Işık ayarları', 'a-ar');
 const B1 = msg('b1', 'acc-b', '2026-12-03T09:00:00Z', 'Bob', 'Lunch', 'b-in', true);
-const cover = (accountId: string, messages: number): MailboxCoverage => ({ accountId, sync: 'live', messages, indexed: messages, bodies: 0, oldest: '2026-12-01T09:00:00Z' });
+const cover = (accountId: string, messages: number): MailboxCoverage => ({ accountId, sync: 'live', messages, indexed: messages, attachmentsKnown: messages, bodies: 0, oldest: '2026-12-01T09:00:00Z' });
 
 /**
  * A fake store (the real LocalStore cannot bind jsdom-realm byte arrays; its search is covered in search.test.ts):

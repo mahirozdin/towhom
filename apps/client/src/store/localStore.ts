@@ -498,20 +498,23 @@ export class LocalStore {
   }
 
   private mailboxCoverage(accountId: string | undefined): MailboxCoverage[] {
-    // body_cache drives its count (CROSS JOIN): far fewer bodies than messages; the unindexed rows have a partial index
+    // body_cache drives its count (CROSS JOIN): far fewer bodies than messages; the unindexed rows and the rows with an
+    // unknown attachment flag have partial indexes
     const rows = this.db.selectArrays(`SELECT a.account_id, s.phase,
         (SELECT count(*) FROM messages m WHERE m.account_id = a.account_id),
         (SELECT count(*) FROM messages m INDEXED BY messages_unindexed_idx WHERE m.account_id = a.account_id AND m.envelope IS NULL),
+        (SELECT count(*) FROM messages m INDEXED BY messages_attachment_unknown_idx WHERE m.account_id = a.account_id AND m.has_attachments IS NULL),
         (SELECT count(*) FROM body_cache b CROSS JOIN messages m ON m.id = b.message WHERE m.account_id = a.account_id),
         (SELECT min(m.received_at) FROM messages m WHERE m.account_id = a.account_id)
       FROM accounts a LEFT JOIN sync_cursors s ON s.account_id = a.account_id
       WHERE a.connection_state <> 'disabled' ${accountId === undefined ? '' : 'AND a.account_id = ?'} ORDER BY a.account_id`,
     accountId === undefined ? [] : [accountId]);
-    return rows.map(([id, phase, messages, unindexed, bodies, oldest]) => ({
+    return rows.map(([id, phase, messages, unindexed, unknownAttachments, bodies, oldest]) => ({
       accountId: String(id),
       sync: phase === null || phase === undefined ? 'not_synced' : phase === 'live' ? 'live' : 'syncing',
       messages: Number(messages),
       indexed: Number(messages) - Number(unindexed),
+      attachmentsKnown: Number(messages) - Number(unknownAttachments),
       bodies: Number(bodies),
       oldest: oldest === null || oldest === undefined ? null : String(oldest),
     }));

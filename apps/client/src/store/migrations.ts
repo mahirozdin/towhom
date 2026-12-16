@@ -315,6 +315,15 @@ CREATE TABLE screener_senders (
     sql: `
 ALTER TABLE classifications ADD COLUMN screener TEXT CHECK (screener IN ('allow', 'deny', 'none'));`,
   },
+  {
+    version: 11,
+    name: 'unknown attachment flags in search coverage (P11.17)',
+    // An envelope may arrive without saying whether the message has attachments (has_attachments stays NULL). The
+    // search coverage counts those rows per mailbox so a has-attachment search is not reported complete while some
+    // flags are unknown; the partial index lets it count them without reading every row.
+    sql: `
+CREATE INDEX messages_attachment_unknown_idx ON messages (account_id) WHERE has_attachments IS NULL;`,
+  },
 ];
 
 /** Every table of the client schema, in an order that deletes children before parents. */

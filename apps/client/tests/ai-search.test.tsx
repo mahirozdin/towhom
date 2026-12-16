@@ -33,7 +33,7 @@ const msg = (id: string, accountId: string, subject: string): StoredMessage => (
 });
 
 const mailbox = (accountId: string, full: boolean): MailboxCoverage => ({
-  accountId, sync: 'live', messages: 10, indexed: full ? 10 : 7, bodies: full ? 10 : 7, oldest: '2026-01-01T00:00:00Z',
+  accountId, sync: 'live', messages: 10, indexed: full ? 10 : 7, attachmentsKnown: full ? 10 : 7, bodies: full ? 10 : 7, oldest: '2026-01-01T00:00:00Z',
 });
 
 function view(o: { query?: SearchQuery; local?: StoredMessage[]; server?: StoredMessage[]; full?: boolean; truncated?: boolean } = {}): SearchView {

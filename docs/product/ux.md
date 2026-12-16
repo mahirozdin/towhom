@@ -370,4 +370,4 @@ Invariants behind specific rows: UX-10 never mutates the provider (I-07, [ADR-00
 
 ## Known gaps (P11 phase review)
 
-None open: the P11.12 and P11.13 gaps are fixed.
+None open: the P11.12, P11.13 and P11.17 gaps are fixed.

@@ -48,6 +48,8 @@ export interface MailboxCoverage {
   messages: number;
   /** Of those, messages whose sender/subject/participants are indexed. */
   indexed: number;
+  /** Of those, messages whose attachment flag is known (the envelope stated it or listed attachment metadata). */
+  attachmentsKnown: number;
   /** Of those, messages whose body text is cached and indexed. */
   bodies: number;
   /** Oldest locally known message (RFC 3339), null when none. */
@@ -194,12 +196,15 @@ export function buildCoverage(mailboxes: MailboxCoverage[], q: SearchQuery): Sea
 
 /**
  * A mailbox is fully searched locally when it is live (no snapshot or resync running) and every message carries what
- * the query reads: indexed envelope and participants for text filters and the attachment filter (`has_attachments` is
- * NULL until the envelope arrives, P11.13), cached body text for free text. Read state is message metadata, so an
+ * the query reads: indexed envelope and participants for text filters, a known attachment flag for the attachment
+ * filter (`has_attachments` is NULL until the envelope arrives, P11.13, and stays NULL when the envelope states neither
+ * the flag nor attachment metadata, P11.17), cached body text for free text. Read state is message metadata, so an
  * unread filter needs no envelope.
  */
 export function mailboxComplete(m: MailboxCoverage, q: SearchQuery): boolean {
   const textual = q.text !== undefined || q.from !== undefined || q.to !== undefined || q.subject !== undefined;
-  const needsEnvelope = textual || q.hasAttachment === true;
-  return m.sync === 'live' && (!needsEnvelope || m.indexed === m.messages) && (q.text === undefined || m.bodies === m.messages);
+  return m.sync === 'live'
+    && (!textual || m.indexed === m.messages)
+    && (q.hasAttachment !== true || m.attachmentsKnown === m.messages)
+    && (q.text === undefined || m.bodies === m.messages);
 }
