@@ -353,7 +353,7 @@ Closed tasks keep their title here; full text: [docs/todo/archive.md](docs/todo/
 - [x] **P10.14 — Bilinen sorun: Smart Boxes and Screener have no shipped entry point.** `apps/client/src/features/boxes/SmartBoxes.tsx:46`: SmartBoxes, Screener and the P10.07 action views (`actionViews`) are not wired into the app shell or navigation, so users cannot reach them in the running client; wire them with a test. Open after 1 fix round (major, P10-R1-3). Kaynak: P10 faz review.
 - [x] **P10.15 — Clearing one sender override must not clear its opposite.** `backend/crates/decision-engine/src/overrides.rs:641`: with `screener_deny` set, `screener_allow` + `clear` deletes by family and removes the Deny; delete by kind (P10-R0-9). Kaynak: P10 faz review.
 - [x] **P10.16 — Concurrent first push registrations must recover from the insert race.** `backend/crates/events/src/push.rs:496`: the losing insert violates the pair constraint and aborts the PostgreSQL transaction, so the winning-row lookup fails; use a savepoint or ON CONFLICT (P10-R0-10). Kaynak: P10 faz review.
-- [ ] **P10.17 — An exact threshold score must match a Smart Box.** `backend/crates/decision-engine/src/boxes.rs:113`: a score of 0.9000 stored as f32 widens to ~0.899999976 and fails `>= 0.9` (f64); compare on the stored precision (P10-R0-11). Kaynak: P10 faz review.
+- [x] **P10.17 — An exact threshold score must match a Smart Box.** `backend/crates/decision-engine/src/boxes.rs:113`: a score of 0.9000 stored as f32 widens to ~0.899999976 and fails `>= 0.9` (f64); compare on the stored precision (P10-R0-11). Kaynak: P10 faz review.
 
 ### Kabul kriterleri
 - Blueprint P3 exit gate: EN + TR quality/latency review recorded; E09 green (boxes never mutate the provider).

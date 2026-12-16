@@ -173,7 +173,9 @@ becomes a `BoxTask`: its labels as `CustomLabel`s (cleaned like every custom lab
 is refused at save) and their `min_score`s. `custom_labels` lays the user's boxes out as one request's custom
 labels, box after box; `box_scores` reads the calibrated answers back per box (`pending` → nothing cached). A message
 matches when **any** label reaches its own `min_score` (the labels are alternative descriptions); the box score is
-the highest label score; scores are kept to four places and the match is decided on the kept value. Malformed output
+the highest label score; scores are kept to four places and the match is decided on the kept value at the stored
+f32/`real` precision (the threshold is narrowed the same way, so a score equal to its `min_score` matches, P10.17;
+the re-key SQL compares the same way). Malformed output
 (count, range, NaN) is refused, never read as zero. The cache (`semantic_box_matches`) holds one row per box and
 message, valid only for `box_id + box_version + model_version + message_revision` (`cached_score` answers only the
 whole key). `commit_box_score` writes inside the tenant transaction only while the message is live at the scored

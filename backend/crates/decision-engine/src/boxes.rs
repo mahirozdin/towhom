@@ -8,7 +8,8 @@
 //!   the model, and `min_score` only cuts the model's calibrated score.
 //! * **Score of a box.** A message matches a box when **any** of its labels reaches that label's `min_score` (the
 //!   labels are alternative descriptions); the box's score is the highest label score. Scores are rounded to four
-//!   places, and the match is decided on the rounded value, so a re-keyed row decides exactly as a fresh one.
+//!   places, and the match is decided on the rounded value at the stored (f32/`real`) precision, so a score equal to
+//!   its `min_score` matches and a re-keyed row decides exactly as a fresh one.
 //! * **Versioned score cache** (`semantic_box_matches`): a row is valid only for its key `box_id + box_version +
 //!   model_version + message_revision` ([`ScoreKey`]); [`cached_score`] answers a hit only on the whole key.
 //!   [`commit_box_score`] writes inside the caller's tenant transaction (RLS, I-09) only while the message is still
@@ -110,7 +111,7 @@ impl BoxTask {
         let matched = rounded
             .iter()
             .zip(&self.min_scores)
-            .any(|(s, min)| f64::from(*s) >= *min);
+            .any(|(s, min)| reaches(*s, *min));
         let score = rounded.iter().copied().fold(0.0f32, f32::max);
         Ok(BoxScore {
             label_scores: rounded,
@@ -118,6 +119,13 @@ impl BoxTask {
             matched,
         })
     }
+}
+
+/// Whether a stored (f32) label score reaches `min_score`. The comparison runs on the stored precision: the
+/// threshold is narrowed to f32 the same way the score was, so a score equal to its threshold (0.9 is 0.899999976...
+/// as f32) matches instead of falling just short in f64. `rekey_box_scores` compares the same way (`real`).
+fn reaches(score: f32, min_score: f64) -> bool {
+    score >= min_score as f32
 }
 
 fn round4(s: f32) -> f32 {
@@ -429,7 +437,7 @@ pub async fn rekey_box_scores(
     let done = sqlx::query(
         "UPDATE semantic_box_matches SET
              box_version = $3,
-             matched = EXISTS (SELECT 1 FROM unnest(label_scores, $4::float8[]) AS t (s, m) WHERE s::float8 >= m)
+             matched = EXISTS (SELECT 1 FROM unnest(label_scores, $4::float8[]) AS t (s, m) WHERE s >= m::real)
           WHERE box_id = $1::uuid AND box_version = $2 AND cardinality(label_scores) = $5",
     )
     .bind(task.box_id.to_string())
