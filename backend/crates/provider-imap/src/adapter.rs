@@ -221,6 +221,33 @@ fn page_text(instance: u64, snapshot: u64, offset: usize) -> OpaqueCursor {
         .expect("short ASCII")
 }
 
+/// A search page token: resume in `folder`, below `at`'s UID when the folder still has `at`'s UIDVALIDITY
+/// (from the folder's newest match without `at`). Stateless, so any adapter instance of the account resumes it.
+fn search_page_text(folder: FolderId, at: Option<(NonZeroU32, NonZeroU32)>) -> OpaqueCursor {
+    let (uidvalidity, uid) = at.map_or((0, 0), |(v, u)| (v.get(), u.get()));
+    OpaqueCursor::new(format!("imapsrch1.{folder}.{uidvalidity}.{uid}")).expect("short ASCII")
+}
+
+#[allow(clippy::type_complexity)]
+fn parse_search_page(c: &OpaqueCursor) -> Option<(FolderId, Option<(NonZeroU32, NonZeroU32)>)> {
+    let mut p = c.expose().split('.');
+    if p.next()? != "imapsrch1" {
+        return None;
+    }
+    let folder = p.next()?.parse().ok()?;
+    let uidvalidity: u32 = p.next()?.parse().ok()?;
+    let uid: u32 = p.next()?.parse().ok()?;
+    if p.next().is_some() {
+        return None;
+    }
+    let at = match (NonZeroU32::new(uidvalidity), NonZeroU32::new(uid)) {
+        (Some(v), Some(u)) => Some((v, u)),
+        (None, None) => None,
+        _ => return None,
+    };
+    Some((folder, at))
+}
+
 fn parse_page(c: &OpaqueCursor) -> Option<(u64, u64, usize)> {
     let mut p = c.expose().split('.');
     if p.next()? != "imapsnap1" {
@@ -774,8 +801,11 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
         Ok(MessagePayload::new(message.key().clone(), flags, raw))
     }
 
+    /// Server search, INBOX first, then the other folders in folder order, each newest UID first. A page that
+    /// fills before every match was returned carries a `next_page` naming the folder and the UID it stopped
+    /// at, so no match is dropped while the page claims to be the last (P8.30).
     async fn do_search(&self, query: ProviderQuery) -> Result<SearchPage, ProviderError> {
-        let folders: Vec<(FolderId, MailboxName)> = {
+        let mut folders: Vec<(FolderId, MailboxName)> = {
             let st = self.state();
             let mut v: Vec<(FolderId, &Folder)> = st
                 .folders
@@ -790,19 +820,39 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
         if query.folder.is_some() && folders.is_empty() {
             return Err(err(ProviderErrorKind::NotFound));
         }
+        let resume = match &query.page {
+            None => None,
+            Some(token) => {
+                let (folder, at) = parse_search_page(token).ok_or_else(invalid)?;
+                let i = folders
+                    .iter()
+                    .position(|(id, _)| *id == folder)
+                    .ok_or_else(invalid)?;
+                folders.drain(..i);
+                at
+            }
+        };
         let limit = usize::try_from(query.limit.max(1)).unwrap_or(usize::MAX);
         let account = self.account.account();
         let text = SearchQuery::Text(query.text.clone());
         let mut hits = Vec::new();
-        for (id, name) in folders {
+        let mut next_page = None;
+        for (n, (id, name)) in folders.into_iter().enumerate() {
             if hits.len() >= limit {
+                next_page = Some(search_page_text(id, None));
                 break;
             }
+            // The page token's position applies to its own folder only, and only in the same epoch: after a
+            // UIDVALIDITY change the folder is searched again from the top.
+            let at = if n == 0 { resume } else { None };
             let want = limit - hits.len();
             let found = self
                 .with_session(async |s| {
-                    s.examine(&name).await?;
-                    s.search(&text, want).await
+                    let state = s.examine(&name).await?;
+                    let below = at
+                        .filter(|(uidvalidity, _)| *uidvalidity == state.uidvalidity)
+                        .map(|(_, uid)| uid);
+                    s.search_below(&text, want, below).await
                 })
                 .await?;
             let gm = self.state().folders.get(&id).map(|f| f.known.clone());
@@ -818,11 +868,14 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
                         .and_then(|k| k.gm_msgid),
                 }));
             }
+            if found.truncated()
+                && let Some(lowest) = found.uids.first()
+            {
+                next_page = Some(search_page_text(id, Some((found.uidvalidity, *lowest))));
+                break;
+            }
         }
-        Ok(SearchPage {
-            hits,
-            next_page: None,
-        })
+        Ok(SearchPage { hits, next_page })
     }
 
     async fn do_apply(&self, command: &ProviderCommand) -> Result<CommandOutcome, ProviderError> {

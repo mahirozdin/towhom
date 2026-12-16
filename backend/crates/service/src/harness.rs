@@ -561,6 +561,37 @@ pub fn stream_keyring() -> provider_sync::stream::StreamKeyring {
     StreamKeyring::new(StreamKey::new(1, [0x5a; 32]))
 }
 
+/// A search source that drops every `next_page` ([`FakeMail::search_first_page_only`]).
+struct FirstPageOnly<S>(S);
+
+impl<S: crate::search::SearchSource> crate::search::SearchSource for FirstPageOnly<S> {
+    fn search<'a>(
+        &'a self,
+        account: &'a provider_core::AccountRef,
+        mut query: provider_core::ProviderQuery,
+    ) -> crate::search::SearchFuture<'a, provider_core::SearchPage> {
+        Box::pin(async move {
+            if query.page.take().is_some() {
+                return Ok(provider_core::SearchPage {
+                    hits: Vec::new(),
+                    next_page: None,
+                });
+            }
+            let mut page = self.0.search(account, query).await?;
+            page.next_page = None;
+            Ok(page)
+        })
+    }
+
+    fn fetch<'a>(
+        &'a self,
+        message: &'a provider_core::ProviderRef,
+        fields: provider_core::FetchFields,
+    ) -> crate::search::SearchFuture<'a, provider_core::MessagePayload> {
+        self.0.fetch(message, fields)
+    }
+}
+
 /// The mail provider behind the seeded accounts for the body and attachment streams (P8.15): a
 /// [`provider_core::fake::FakeProvider`] that holds raw messages under the seeded JMAP keys (`jmap:<email id>`).
 pub struct FakeMail {
@@ -617,8 +648,30 @@ impl FakeMail {
     }
 
     /// Delivers `raw` to `account` of `org` as JMAP Email `email_id` (the seeded `messages.provider_key` is
-    /// `jmap:<email_id>`, e.g. `M0` for [`MSG_A`]`[0]`).
+    /// `jmap:<email_id>`, e.g. `M0` for [`MSG_A`]`[0]`), in the account's seeded Inbox folder when it has one
+    /// ([`FOLDER_A_INBOX`], [`FOLDER_B_INBOX`]; adapter folder IDs are ToWhom folder IDs, as in production).
     pub fn deliver(&self, org: &str, account: &str, email_id: &str, raw: Vec<u8>) {
+        let inbox = match account {
+            ACCT_A => Some(FOLDER_A_INBOX),
+            ACCT_B => Some(FOLDER_B_INBOX),
+            _ => None,
+        };
+        self.deliver_in(org, account, email_id, raw, inbox);
+    }
+
+    /// [`FakeMail::deliver`] into `folder` (a seeded ToWhom folder ID).
+    pub fn deliver_to(&self, org: &str, account: &str, email_id: &str, raw: Vec<u8>, folder: &str) {
+        self.deliver_in(org, account, email_id, raw, Some(folder));
+    }
+
+    fn deliver_in(
+        &self,
+        org: &str,
+        account: &str,
+        email_id: &str,
+        raw: Vec<u8>,
+        folder: Option<&str>,
+    ) {
         use domain::provider::{JmapKey, OpaqueId, ProviderKey};
         let acct = Self::account(org, account);
         let key = ProviderKey::Jmap(JmapKey {
@@ -630,7 +683,10 @@ impl FakeMail {
             provider_core::RemoteMessage {
                 key,
                 thread: None,
-                locations: Vec::new(),
+                locations: folder
+                    .map(|f| f.parse().expect("folder id"))
+                    .into_iter()
+                    .collect(),
                 flags: domain::mail::MessageFlags::default(),
                 received_at: domain::mail::Timestamp(0),
                 size: raw.len() as u64,
@@ -732,6 +788,21 @@ impl FakeMail {
     pub fn search(&self, limits: crate::search::SearchLimits) -> crate::search::SearchConfig {
         crate::search::SearchConfig {
             source: Box::new(crate::search::AdapterSearch::new(self.provider.clone())),
+            limits,
+        }
+    }
+
+    /// [`FakeMail::search`] over a source that answers only the first page of every search and never reports a next
+    /// page: an adapter that fills its page from the first folders it searches (P8.30). A search whose provider
+    /// query is not scoped to the request's folder loses that folder's matches behind the page.
+    pub fn search_first_page_only(
+        &self,
+        limits: crate::search::SearchLimits,
+    ) -> crate::search::SearchConfig {
+        crate::search::SearchConfig {
+            source: Box::new(FirstPageOnly(crate::search::AdapterSearch::new(
+                self.provider.clone(),
+            ))),
             limits,
         }
     }

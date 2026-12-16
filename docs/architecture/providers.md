@@ -1,6 +1,6 @@
 # Provider integrations (IMAP/SMTP and JMAP)
 
-> Last updated: 2026-12-09 — P8.09
+> Last updated: 2026-12-16 — P8.30
 > Source: blueprint §7.1–§7.6 · Owner of: the canonical `ProviderAdapter` contract, provider presets, provider authentication reality, the Google Workspace path, and the IMAP + SMTP and JMAP adapters, and MIME parse/canonicalization, the server HTML pass and text extraction.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model](data-model.md) · [threat model](../security/threat-model.md)
@@ -344,7 +344,11 @@ Crate: `provider-imap` · ADR: [ADR-0006](../adr/0006-canonical-ids-threading-sy
   cursor names the adapter instance and its generation, so another process's cursor, an uncommitted page's
   cursor, a UIDVALIDITY change or a vanished folder is `cursor_invalid` (controlled snapshot). Fetches use
   `BODY.PEEK` in `EXAMINE` ([`fetch.rs`](../../backend/crates/provider-imap/src/fetch.rs), 50 MiB response bound);
-  search runs `UID SEARCH TEXT` per folder (INBOX first, no paging); label membership is `unsupported`.
+  search runs `UID SEARCH TEXT` per folder (INBOX first, then folder order, newest UID first; scoped to the
+  query's folder when it names one); a page that fills before every match was returned carries a stateless
+  `next_page` naming the folder, its UIDVALIDITY and the UID it stopped at (older epoch → that folder again from
+  the top; unknown folder or malformed token → `cursor_invalid`), so no match is dropped behind a "last" page
+  (P8.30, `tests/search_paging.rs`); label membership is `unsupported`.
   Submission fetches the draft, takes the envelope from `From` and `To`/`Cc`/`Bcc`, submits over SMTP, then
   (best effort) appends the Sent copy exactly once for `ClientAppends` and removes the draft only once a Sent copy
   is confirmed: appended or already there, or for `ProviderSaves` found by Message-ID in the mapped Sent from its

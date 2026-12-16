@@ -16,7 +16,9 @@
 //!   Turkish dotted/dotless I match case-insensitively; dates or unread alone are a search, an account alone is not;
 //! * one ungranted, foreign or unknown account in the request, or a folder of another account, is 404 for the whole
 //!   request (cross-tenant negatives); a read-only grantee may search;
-//! * terms, senders and subjects are never stored (canary scan).
+//! * terms, senders and subjects are never stored (canary scan);
+//! * a folder filter scopes the provider query itself, so matches in other folders cannot fill the provider pages and
+//!   hide the folder's own (P8.30).
 //!
 //! Needs PostgreSQL: `TOWHOM_TEST_DATABASE_URL`, else a throwaway `postgres:18.6` container through Docker.
 
@@ -426,6 +428,84 @@ async fn an_unsynced_provider_hit_leaves_a_filtered_search_incomplete() {
     .await
     .result();
     assert_eq!((ids(&r), r.complete), (vec![MSG_A[2]], true));
+}
+
+/// The synced Archive message of the P8.30 scenario.
+const MSG_A_ARCHIVED: &str = "01900000-0000-7000-8000-0000000ca001";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_search_is_scoped_at_the_provider() {
+    // P8.30 (P8 review): a term with 200 synced Inbox matches and one synced Archive match, Archive selected. An
+    // adapter fills a 200-hit page from the Inbox and reports no next page; an unscoped provider query then loses
+    // the Archive match and the answer was empty with complete=true. The provider query must carry the folder.
+    let f = ApiFixture::start().await.expect("fixture");
+    let mail = FakeMail::new();
+    let needle = |n: &str| {
+        format!("From: n{n}@example.test\r\nTo: team@example.test\r\nSubject: igne-p830 {n}\r\n\r\nx\r\n")
+            .into_bytes()
+    };
+    f.exec(&format!(
+        "INSERT INTO messages (id, organization_id, mailbox_account_id, provider_key, thread_id, received_at, size)
+         SELECT ('01900000-0000-7000-8000-0000000c' || lpad(to_hex(n), 4, '0'))::uuid, '{ORG_A}', '{ACCT_A}',
+                'jmap:I' || n, '01900000-0000-7000-8000-00000007a001',
+                '2026-12-01T00:00:00Z'::timestamptz + n * interval '1 minute', 100
+           FROM generate_series(1, 200) n;
+         INSERT INTO message_locations (id, organization_id, mailbox_account_id, message_id, folder_id)
+         SELECT ('01900000-0000-7000-8000-0000000d' || lpad(to_hex(n), 4, '0'))::uuid, '{ORG_A}', '{ACCT_A}',
+                ('01900000-0000-7000-8000-0000000c' || lpad(to_hex(n), 4, '0'))::uuid, '{FOLDER_A_INBOX}'
+           FROM generate_series(1, 200) n;
+         INSERT INTO messages (id, organization_id, mailbox_account_id, provider_key, thread_id, received_at, size)
+         VALUES ('{MSG_A_ARCHIVED}', '{ORG_A}', '{ACCT_A}', 'jmap:A1', '01900000-0000-7000-8000-00000007a001',
+                 '2026-11-30T00:00:00Z', 100);
+         INSERT INTO message_locations (id, organization_id, mailbox_account_id, message_id, folder_id)
+         VALUES ('01900000-0000-7000-8000-0000000da001', '{ORG_A}', '{ACCT_A}', '{MSG_A_ARCHIVED}',
+                 '{FOLDER_A_ARCHIVE}');"
+    ))
+    .await;
+    for n in 1..=200 {
+        mail.deliver(ORG_A, ACCT_A, &format!("I{n}"), needle(&n.to_string()));
+    }
+    mail.deliver_to(ORG_A, ACCT_A, "A1", needle("arsiv"), FOLDER_A_ARCHIVE);
+    let app = router(
+        f.service
+            .clone()
+            .with_search(mail.search_first_page_only(SearchLimits::default())),
+        InstanceConfig::default(),
+    );
+
+    let r = search(
+        &app,
+        U_OWNER_A,
+        ORG_A,
+        &wire::SearchRequest {
+            folder_id: Some(FOLDER_A_ARCHIVE.into()),
+            ..text(&[ACCT_A], "igne-p830")
+        },
+    )
+    .await
+    .result();
+    assert_eq!(
+        (ids(&r), r.complete),
+        (vec![MSG_A_ARCHIVED], true),
+        "the Archive match is found and the coverage is real"
+    );
+    assert_eq!(r.hits[0].subject, "igne-p830 arsiv");
+
+    // The Inbox scope still answers from the Inbox only (newest first, cut at the default limit).
+    let r = search(
+        &app,
+        U_OWNER_A,
+        ORG_A,
+        &wire::SearchRequest {
+            folder_id: Some(FOLDER_A_INBOX.into()),
+            ..text(&[ACCT_A], "igne-p830")
+        },
+    )
+    .await
+    .result();
+    assert_eq!(r.hits.len(), 50);
+    assert!(!r.complete, "cut at limit");
+    assert!(!ids(&r).contains(&MSG_A_ARCHIVED));
 }
 
 #[tokio::test(flavor = "multi_thread")]

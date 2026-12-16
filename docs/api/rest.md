@@ -1,6 +1,6 @@
 # REST API
 
-> Last updated: 2026-12-16 — P4.19
+> Last updated: 2026-12-16 — P8.30
 > Source: blueprint §13.1–13.2 · Owner of: agent-access decisions, REST API conventions (headers, status mapping, errors) and the `/v1` endpoint map
 
 Related: [MCP server](mcp.md) · [webhooks](webhooks.md) · [automation and send safety](../architecture/automation.md) · [AI Gateway](../architecture/ai-gateway.md) · [ADR-0011 API contracts, scopes, approvals](../adr/0011-api-contracts-scopes-approvals.md)
@@ -200,7 +200,7 @@ Implemented in P8.21 (`service::search`; operation `searchMail`; permission `Mai
 
 - **Request** (`SearchRequest`): `account_ids` (1–50, each once), optional `folder_id` (needs exactly one account), `text`, `from`, `to`, `subject` (≤ 256 printable characters), `after` (inclusive) / `before` (exclusive) RFC 3339, `has_attachment`, `unread`, `limit` (1–500, default 50). A term or filter is required (`400` otherwise). The `Idempotency-Key` must be present (POST convention); a search changes nothing, so a repeat searches again.
 - **Answer** (`SearchResult`): `hits` newest first (`account_id`, `message_id`, `thread_id`, `received_at`, `sender` — From name, else address —, `subject`, `seen`) and `complete`: `false` when a mailbox has no server search or failed, a provider hit is not synced yet (it has no backend ID), a fetch failed or was too large, or the result was cut (`limit`, 1 000 provider hits per account, fetch budget). No account searchable and at least one failing at the provider → `503 provider_unavailable` (retryable).
-- **Order:** checks → authorization → grants and folder → quota (organization, user, each account) → transaction closed → provider search per account (`service::search::SearchSource`; textual term = `text`, else `subject`, `from`, `to`; no term → the synced messages are the candidates) → stored rows (synced, live; date, unread, folder) → newest first: header block fetched transiently and `from` / `to` (To/Cc/Bcc) / `subject` checked (case-insensitive, Turkish I folded); `has_attachment` fetches the message (≤ 25 MiB stored size) and needs a non-inline part. Terms, headers and bodies stay in memory (**I-06**); `Debug` redacts terms.
+- **Order:** checks → authorization → grants and folder → quota (organization, user, each account) → transaction closed → provider search per account (`service::search::SearchSource`; textual term = `text`, else `subject`, `from`, `to`; with `folder_id` the provider query is scoped to that folder, P8.30; no term → the synced messages are the candidates) → stored rows (synced, live; date, unread, folder) → newest first: header block fetched transiently and `from` / `to` (To/Cc/Bcc) / `subject` checked (case-insensitive, Turkish I folded); `has_attachment` fetches the message (≤ 25 MiB stored size) and needs a non-inline part. Terms, headers and bodies stay in memory (**I-06**); `Debug` redacts terms.
 - **Wiring:** `Service::with_search(SearchConfig { source, limits })`; without it every call is `503`. `towhom-api --real-providers` wires the production `SearchSource` (`AdapterSearch` over `worker::routing::ConnectedAccounts`). The client's production source is `createServerSearchSource` (`apps/client/src/sync/search.ts`).
 - Tests: `backend/crates/server-api/tests/search.rs`, the search case of `tests/http.rs`, `apps/client/tests/server-search.test.ts`.
 
