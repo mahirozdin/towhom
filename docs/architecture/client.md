@@ -83,7 +83,9 @@ The mobile shell choice (Capacitor) and the local store on mobile web views rema
   credentials, query or fragment) and remembers a custom address in local storage (blocked or tampered storage reads
   as official); `connect.ts` binds the network layer to it and runs `handshake.ts` (`GET /v1/capabilities`: a TLS or
   network failure = unreachable, a non-capabilities answer = not ToWhom, no shared API minor = incompatible; a custom
-  server is never shown as official), and only a verified address is remembered. `signIn.ts` is the client OIDC leg:
+  server is never shown as official), and only a verified address is remembered — by the latest remembering check
+  only: per store object (P6.13) and across tabs on one origin via a shared check token in the same storage
+  (`towhom.serverAddress.check`, freed when its check ends; P6.16). `signIn.ts` is the client OIDC leg:
   PKCE S256 + 256-bit `state`, `PlatformAdapter.openSystemBrowser` to the backend's `/v1/auth/authorize` (web: the
   page navigates, redirect URI `<origin>/auth/callback` from `authRedirectUri()`), a single-use 10-minute pending
   login in per-tab storage, callback checked for exact redirect URI and constant-time `state` before the code is

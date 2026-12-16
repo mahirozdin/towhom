@@ -68,6 +68,10 @@ export interface KeyValueStorage {
 }
 
 export const SERVER_ADDRESS_KEY = 'towhom.serverAddress';
+/** Token of the latest remembering server check on this device, shared by every tab on the origin (P6.16). */
+export const SERVER_CHECK_KEY = 'towhom.serverAddress.check';
+
+let checkSeq = 0;
 
 /**
  * Remembers the chosen address on this device. Only a custom address is written (official = no entry). Storage
@@ -84,6 +88,41 @@ export class ServerAddressStore {
       return parsed;
     } catch {
       return { kind: 'official' };
+    }
+  }
+
+  /**
+   * Claims the shared check slot for a new remembering check and returns its token, or undefined when the storage
+   * cannot hold it (then only the per-tab ordering applies). A later claim from any tab supersedes this one.
+   */
+  beginCheck(): string | undefined {
+    const token = `${Date.now().toString(36)}-${(++checkSeq).toString(36)}-${Math.random().toString(36).slice(2)}`;
+    try {
+      if (!this.storage) return undefined;
+      this.storage.setItem(SERVER_CHECK_KEY, token);
+      return this.storage.getItem(SERVER_CHECK_KEY) === token ? token : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** False when a check started later (in this or another tab) claimed the slot; true when no slot is shared. */
+  isLatestCheck(token: string | undefined): boolean {
+    if (token === undefined) return true;
+    try {
+      return this.storage?.getItem(SERVER_CHECK_KEY) === token;
+    } catch {
+      return true;
+    }
+  }
+
+  /** Frees the shared slot when the check ends and is still the latest, so no token outlives its check. */
+  endCheck(token: string | undefined): void {
+    if (token === undefined) return;
+    try {
+      if (this.storage?.getItem(SERVER_CHECK_KEY) === token) this.storage.removeItem(SERVER_CHECK_KEY);
+    } catch {
+      // Nothing to free.
     }
   }
 
