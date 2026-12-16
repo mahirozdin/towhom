@@ -1075,6 +1075,77 @@ export interface AiConsentChange {
   granted: boolean;
 }
 
+/** The member's explicit consent to send selected mail context to the provider of their own key. */
+export interface ByokConsentInput {
+  /** The member ticked the consent; false is 403 consent_required. */
+  accepted: boolean;
+  /** Version of the consent text the member was shown. */
+  version: string;
+}
+
+export interface ByokKeyPut {
+  /** The API key; stored sealed in the vault and never answered again. */
+  key: string;
+  /** Optional custom `https` endpoint (checked by the SSRF egress guard). */
+  base_url?: string;
+  consent: ByokConsentInput;
+}
+
+/** One stored BYOK key, metadata only (never the key). */
+export interface ByokKey {
+  /** Changes when the key is replaced. */
+  key_id: string;
+  provider: string;
+  /** The normalized custom endpoint, when one was given. */
+  base_url?: string;
+  consent_version: string;
+  consented_at: string;
+}
+
+export interface ByokKeyList {
+  keys: ByokKey[];
+}
+
+export interface ByokKeyRevoked {
+  provider: string;
+}
+
+export type ConsentStatus = 'granted' | 'withdrawn';
+
+/** One recorded consent choice of the caller (append-only history). */
+export interface ExportedConsent {
+  purpose: string;
+  policy_version: string;
+  status: ConsentStatus;
+  recorded_at: string;
+}
+
+/** What ToWhom stores about the caller (P12.11): profile and memberships, granted mailbox accounts of the request organization, consent records, live sessions and BYOK key metadata. Never a body, credential or key. */
+export interface AccountExport {
+  /** Document format and version, `towhom.account-export.v1`. */
+  format: string;
+  generated_at: string;
+  profile: Me;
+  accounts: AccountSummary[];
+  consents: ExportedConsent[];
+  sessions: DeviceSession[];
+  /** Empty when this server does not offer BYOK. */
+  byok_keys: ByokKey[];
+}
+
+export type DeletionState = 'requested' | 'running' | 'completed' | 'failed' | 'cancelled';
+
+/** The caller's account deletion request (P12.11; ADR-0015 retention rule). */
+export interface AccountDeletion {
+  deletion_id: string;
+  state: DeletionState;
+  requested_at: string;
+  /** The latest time the erase completes (requested_at + 30 days, ADR-0015 [PROPOSED]). */
+  complete_by: string;
+  /** Sessions of the caller this request revoked (0 on a replay). */
+  sessions_revoked: number;
+}
+
 /** The AI feature (MVP; AI search has its own endpoint, `POST /v1/ai/search`). */
 export type AiTask = 'summary' | 'reply_draft' | 'compose' | 'translate';
 
@@ -1535,6 +1606,18 @@ export interface GetCapabilitiesOptions {
 
 /** Options of getMe. */
 export interface GetMeOptions {
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of requestAccountDeletion. */
+export interface RequestAccountDeletionOptions {
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
   /** Request correlation ID; the server generates one when absent and echoes it on every response. */
   requestId?: string;
   /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
@@ -2441,6 +2524,58 @@ export interface SetAiConsentOptions {
   signal?: AbortSignal;
 }
 
+/** Options of exportAccountData. */
+export interface ExportAccountDataOptions {
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of listByokKeys. */
+export interface ListByokKeysOptions {
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of putByokKey. */
+export interface PutByokKeyOptions {
+  /** Model provider ID of the registry (`[a-z0-9][a-z0-9._-]{0,63}`). */
+  provider: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: ByokKeyPut;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of revokeByokKey. */
+export interface RevokeByokKeyOptions {
+  /** Model provider ID of the registry (`[a-z0-9][a-z0-9._-]{0,63}`). */
+  provider: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
 /** Options of listReminders. */
 export interface ListRemindersOptions {
   /** Request correlation ID; the server generates one when absent and echoes it on every response. */
@@ -2536,6 +2671,8 @@ export interface ApiClient {
   getCapabilities(options?: GetCapabilitiesOptions): Promise<Capabilities>;
   /** The signed-in user and their organizations. `GET /v1/me` · scope `profile:read`. */
   getMe(options?: GetMeOptions): Promise<Me>;
+  /** Request deletion of the caller's ToWhom account (step-up). `DELETE /v1/me` · scope `privacy:manage`. */
+  requestAccountDeletion(options: RequestAccountDeletionOptions): Promise<AccountDeletion>;
   /** The request organization's plan and what it includes. `GET /v1/entitlements` · scope `profile:read`. */
   getEntitlements(options?: GetEntitlementsOptions): Promise<Entitlements>;
   /** The mailbox accounts of the request organization the caller can read. `GET /v1/accounts` · scope `accounts:read`. */
@@ -2662,6 +2799,14 @@ export interface ApiClient {
   getAiConsent(options?: GetAiConsentOptions): Promise<AiConsent>;
   /** Record the caller's AI processing choice. `PUT /v1/ai/consent` · scope `ai:invoke`. */
   setAiConsent(options: SetAiConsentOptions): Promise<AiConsent>;
+  /** Export what ToWhom stores about the caller. `POST /v1/privacy/export` · scope `privacy:manage`. */
+  exportAccountData(options: ExportAccountDataOptions): Promise<AccountExport>;
+  /** The caller's own model-provider keys (metadata only). `GET /v1/ai/byok-keys` · scope `ai:read`. */
+  listByokKeys(options?: ListByokKeysOptions): Promise<ByokKeyList>;
+  /** Store the caller's own key for one model provider. `PUT /v1/ai/byok-keys/{provider}` · scope `profile:write`. */
+  putByokKey(options: PutByokKeyOptions): Promise<ByokKey>;
+  /** Revoke the caller's own key for one model provider. `DELETE /v1/ai/byok-keys/{provider}` · scope `profile:write`. */
+  revokeByokKey(options: RevokeByokKeyOptions): Promise<ByokKeyRevoked>;
   /** The caller's live snoozes and follow-ups. `GET /v1/reminders` · scope `sync:read`. */
   listReminders(options?: ListRemindersOptions): Promise<ReminderList>;
   /** Snooze a message or thread, or set a follow-up on a message (virtual, I-07). `POST /v1/reminders` · scope `mail:modify`. */
@@ -2697,6 +2842,14 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       };
       if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
       return call<Me>(options, 'GET', `/v1/me`, headers, true, opts.signal, undefined);
+    },
+    requestAccountDeletion(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<AccountDeletion>(options, 'DELETE', `/v1/me`, headers, true, opts.signal, undefined);
     },
     getEntitlements(opts = {}) {
       const headers: Record<string, string> = {
@@ -3173,6 +3326,37 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
       if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
       return call<AiConsent>(options, 'PUT', `/v1/ai/consent`, headers, true, opts.signal, opts.body);
+    },
+    exportAccountData(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<AccountExport>(options, 'POST', `/v1/privacy/export`, headers, true, opts.signal, undefined);
+    },
+    listByokKeys(opts = {}) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<ByokKeyList>(options, 'GET', `/v1/ai/byok-keys`, headers, true, opts.signal, undefined);
+    },
+    putByokKey(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<ByokKey>(options, 'PUT', `/v1/ai/byok-keys/${encodeURIComponent(opts.provider)}`, headers, true, opts.signal, opts.body);
+    },
+    revokeByokKey(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<ByokKeyRevoked>(options, 'DELETE', `/v1/ai/byok-keys/${encodeURIComponent(opts.provider)}`, headers, true, opts.signal, undefined);
     },
     listReminders(opts = {}) {
       const headers: Record<string, string> = {

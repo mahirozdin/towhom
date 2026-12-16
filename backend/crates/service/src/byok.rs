@@ -14,6 +14,9 @@
 //! is what is stored, and it is bound into the sealed key) → sealed into the vault through the vault role
 //! ([`ByokStore`]; the application role never reaches `byok_secrets`, I-10) → audit `ai.byok_key.store`.
 //!
+//! Every call authorizes the organization first and only then answers `Unavailable` when BYOK is not configured, so
+//! a non-member learns nothing about the instance's configuration (P12.11, the cross-tenant sweep).
+//!
 //! **Revoke** ([`Service::revoke_byok_key`]): always allowed, even with AI off; the vault row is deleted at once,
 //! audited `ai.byok_key.revoke`. **List** ([`Service::list_byok_keys`]): metadata only.
 //!
@@ -25,7 +28,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use ai_gateway::byok::{validate_api_key, validate_base_url, validate_provider};
-use ai_gateway::{ByokConsent, ByokError, ByokProviders, PolicyDenial};
+use ai_gateway::{ByokError, ByokProviders, PolicyDenial};
 use domain::id::{OrganizationId, UserId};
 use egress::{EgressError, EgressGuard, Resolve};
 use storage::audit::{self, AuditActor, AuditEvent, AuditOutcome};
@@ -33,6 +36,7 @@ use storage::vault::byok::{ByokWriter, NewByokKey};
 use storage::vault::{KeyEncryptionKey, SecretBytes, VaultError};
 use tenancy::authz::Permission;
 
+pub use ai_gateway::ByokConsent;
 pub use storage::vault::byok::ByokKeyInfo;
 
 use crate::accounts::VaultFuture;
@@ -188,9 +192,9 @@ impl Service {
         request: &ByokKeyRequest,
         request_id: Option<&str>,
     ) -> Result<ByokKeyInfo, ByokFailure> {
-        let config = self.byok_config()?;
         let mut auth = self.begin(caller, Permission::MailboxRead).await?;
         self.charge(&auth, None)?;
+        let config = self.byok_config()?;
         validate_provider(&request.provider).map_err(ByokFailure::Invalid)?;
         validate_api_key(request.key.expose()).map_err(ByokFailure::Invalid)?;
         request.consent.validate().map_err(ByokFailure::Invalid)?;
@@ -256,9 +260,9 @@ impl Service {
     /// The caller's stored keys in the caller's organization: provider, custom URL, consent version and time —
     /// never the key.
     pub async fn list_byok_keys(&self, caller: &Caller) -> Result<Vec<ByokKeyInfo>, ByokFailure> {
-        let config = self.byok_config()?;
         let auth = self.begin(caller, Permission::MailboxRead).await?;
         self.charge(&auth, None)?;
+        let config = self.byok_config()?;
         let organization = auth.context.organization;
         drop(auth);
         config
@@ -276,9 +280,9 @@ impl Service {
         provider: &str,
         request_id: Option<&str>,
     ) -> Result<bool, ByokFailure> {
-        let config = self.byok_config()?;
         let mut auth = self.begin(caller, Permission::MailboxRead).await?;
         self.charge(&auth, None)?;
+        let config = self.byok_config()?;
         validate_provider(provider).map_err(ByokFailure::Invalid)?;
         let organization = auth.context.organization;
         let deleted = config

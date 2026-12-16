@@ -1,6 +1,6 @@
 # Distribution
 
-> Last updated: 2026-12-13 — P16.07, P16.08, P16.09
+> Last updated: 2026-12-17 — P12.11, P16.07, P16.08, P16.09
 > Source: blueprint §15.4 · Owner of: how each ToWhom surface is packaged, signed, updated and released
 
 ## Distribution per surface
@@ -121,8 +121,8 @@ Code: `apps/shell-capacitor` (`scripts/native.cjs`, `src/privacy.cjs`), packaged
 - **Android permissions (S-12):** allowlist INTERNET, POST_NOTIFICATIONS and the Firebase Messaging set
   (ACCESS_NETWORK_STATE, WAKE_LOCK, `c2dm.permission.RECEIVE`, the app-scoped dynamic-receiver permission); checked on
   the app manifest at every generation and on the merged manifest after a Gradle build.
-- **In-app account deletion (S-04):** waits for the deletion endpoint (P12.11); the Settings entry, its web link for
-  Play and the data safety deletion answer are TODO P16.13.
+- **In-app account deletion (S-04):** the deletion endpoint (`DELETE /v1/me`) and the Settings entry exist since
+  P12.11; reaching it in the store builds, its web link for Play and the data safety deletion answer are TODO P16.13.
 - Device checks of the built apps are MV-03; nothing here runs in CI (I-18).
 
 <sub>Blueprint §15.4</sub>

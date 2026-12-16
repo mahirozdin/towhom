@@ -32,7 +32,8 @@
 - **Remaining slices (open TODO items):**
   - **P10.13** — the preview consent endpoint and the production `NotificationPreviewSource` passed to
     Settings;
-  - **P12.11** — BYOK key REST façade + Settings section; account export and deletion endpoints + sections;
+  - **P12.11** (done 2026-12-17) — BYOK key REST façade + Settings section; account export and deletion endpoints +
+    sections;
   - **P14.06** — agent access (developer settings, UX-15) and its link from Settings;
   - **P12.13** — mount Settings in the signed-in app shell with the production sources.
 - **Fallback until a slice lands:** the section's source prop is absent, and Settings either omits the section

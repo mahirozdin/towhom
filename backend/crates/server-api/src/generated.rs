@@ -2658,6 +2658,158 @@ pub struct AiConsentChange {
     pub granted: bool,
 }
 
+/// The member's explicit consent to send selected mail context to the provider of their own key.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ByokConsentInput {
+    /// The member ticked the consent; false is 403 consent_required.
+    pub accepted: bool,
+    /// Version of the consent text the member was shown.
+    pub version: String,
+}
+
+/// `ByokKeyPut` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ByokKeyPut {
+    /// The API key; stored sealed in the vault and never answered again.
+    pub key: String,
+    /// Optional custom `https` endpoint (checked by the SSRF egress guard).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
+    /// `consent`
+    pub consent: ByokConsentInput,
+}
+
+/// One stored BYOK key, metadata only (never the key).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ByokKey {
+    /// Changes when the key is replaced.
+    pub key_id: String,
+    /// `provider`
+    pub provider: String,
+    /// The normalized custom endpoint, when one was given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
+    /// `consent_version`
+    pub consent_version: String,
+    /// `consented_at`
+    pub consented_at: String,
+}
+
+/// `ByokKeyList` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ByokKeyList {
+    /// `keys`
+    pub keys: Vec<ByokKey>,
+}
+
+/// `ByokKeyRevoked` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ByokKeyRevoked {
+    /// `provider`
+    pub provider: String,
+}
+
+/// `ConsentStatus` enumeration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ConsentStatus {
+    /// `granted`
+    #[serde(rename = "granted")]
+    Granted,
+    /// `withdrawn`
+    #[serde(rename = "withdrawn")]
+    Withdrawn,
+}
+
+impl ConsentStatus {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            ConsentStatus::Granted => "granted",
+            ConsentStatus::Withdrawn => "withdrawn",
+        }
+    }
+}
+
+/// One recorded consent choice of the caller (append-only history).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExportedConsent {
+    /// `purpose`
+    pub purpose: String,
+    /// `policy_version`
+    pub policy_version: String,
+    /// `status`
+    pub status: ConsentStatus,
+    /// `recorded_at`
+    pub recorded_at: String,
+}
+
+/// What ToWhom stores about the caller (P12.11): profile and memberships, granted mailbox accounts of the request organization, consent records, live sessions and BYOK key metadata. Never a body, credential or key.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AccountExport {
+    /// Document format and version, `towhom.account-export.v1`.
+    pub format: String,
+    /// `generated_at`
+    pub generated_at: String,
+    /// `profile`
+    pub profile: Me,
+    /// `accounts`
+    pub accounts: Vec<AccountSummary>,
+    /// `consents`
+    pub consents: Vec<ExportedConsent>,
+    /// `sessions`
+    pub sessions: Vec<DeviceSession>,
+    /// Empty when this server does not offer BYOK.
+    pub byok_keys: Vec<ByokKey>,
+}
+
+/// `DeletionState` enumeration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum DeletionState {
+    /// `requested`
+    #[serde(rename = "requested")]
+    Requested,
+    /// `running`
+    #[serde(rename = "running")]
+    Running,
+    /// `completed`
+    #[serde(rename = "completed")]
+    Completed,
+    /// `failed`
+    #[serde(rename = "failed")]
+    Failed,
+    /// `cancelled`
+    #[serde(rename = "cancelled")]
+    Cancelled,
+}
+
+impl DeletionState {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            DeletionState::Requested => "requested",
+            DeletionState::Running => "running",
+            DeletionState::Completed => "completed",
+            DeletionState::Failed => "failed",
+            DeletionState::Cancelled => "cancelled",
+        }
+    }
+}
+
+/// The caller's account deletion request (P12.11; ADR-0015 retention rule).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AccountDeletion {
+    /// `deletion_id`
+    pub deletion_id: String,
+    /// `state`
+    pub state: DeletionState,
+    /// `requested_at`
+    pub requested_at: String,
+    /// The latest time the erase completes (requested_at + 30 days, ADR-0015 [PROPOSED]).
+    pub complete_by: String,
+    /// Sessions of the caller this request revoked (0 on a replay).
+    pub sessions_revoked: i64,
+}
+
 /// The AI feature (MVP; AI search has its own endpoint, `POST /v1/ai/search`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum AiTask {
@@ -3770,6 +3922,13 @@ pub const OPERATIONS: &[OperationSpec] = &[
         public: false,
     },
     OperationSpec {
+        id: "requestAccountDeletion",
+        method: "DELETE",
+        path: "/v1/me",
+        scope: "privacy:manage",
+        public: false,
+    },
+    OperationSpec {
         id: "getEntitlements",
         method: "GET",
         path: "/v1/entitlements",
@@ -4232,6 +4391,34 @@ pub const OPERATIONS: &[OperationSpec] = &[
         public: false,
     },
     OperationSpec {
+        id: "exportAccountData",
+        method: "POST",
+        path: "/v1/privacy/export",
+        scope: "privacy:manage",
+        public: false,
+    },
+    OperationSpec {
+        id: "listByokKeys",
+        method: "GET",
+        path: "/v1/ai/byok-keys",
+        scope: "ai:read",
+        public: false,
+    },
+    OperationSpec {
+        id: "putByokKey",
+        method: "PUT",
+        path: "/v1/ai/byok-keys/{provider}",
+        scope: "profile:write",
+        public: false,
+    },
+    OperationSpec {
+        id: "revokeByokKey",
+        method: "DELETE",
+        path: "/v1/ai/byok-keys/{provider}",
+        scope: "profile:write",
+        public: false,
+    },
+    OperationSpec {
         id: "listReminders",
         method: "GET",
         path: "/v1/reminders",
@@ -4335,6 +4522,36 @@ pub fn get_me_request(request_id: Option<&str>, organization_id: Option<&str>) -
 
 /// Decodes the response of [`get_me_request`].
 pub fn get_me_decode(response: &Response<'_>) -> Result<Me, ClientError> {
+    decode(response)
+}
+
+/// Request deletion of the caller's ToWhom account (step-up). `DELETE /v1/me` · scope `privacy:manage`.
+pub fn request_account_deletion_request(
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "DELETE",
+        path: "/v1/me".to_string(),
+        headers: hdrs,
+        body: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`request_account_deletion_request`].
+pub fn request_account_deletion_decode(
+    response: &Response<'_>,
+) -> Result<AccountDeletion, ClientError> {
     decode(response)
 }
 
@@ -6295,6 +6512,116 @@ pub fn set_ai_consent_request(
 
 /// Decodes the response of [`set_ai_consent_request`].
 pub fn set_ai_consent_decode(response: &Response<'_>) -> Result<AiConsent, ClientError> {
+    decode(response)
+}
+
+/// Export what ToWhom stores about the caller. `POST /v1/privacy/export` · scope `privacy:manage`.
+pub fn export_account_data_request(
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "POST",
+        path: "/v1/privacy/export".to_string(),
+        headers: hdrs,
+        body: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`export_account_data_request`].
+pub fn export_account_data_decode(response: &Response<'_>) -> Result<AccountExport, ClientError> {
+    decode(response)
+}
+
+/// The caller's own model-provider keys (metadata only). `GET /v1/ai/byok-keys` · scope `ai:read`.
+pub fn list_byok_keys_request(request_id: Option<&str>, organization_id: Option<&str>) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "GET",
+        path: "/v1/ai/byok-keys".to_string(),
+        headers: hdrs,
+        body: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`list_byok_keys_request`].
+pub fn list_byok_keys_decode(response: &Response<'_>) -> Result<ByokKeyList, ClientError> {
+    decode(response)
+}
+
+/// Store the caller's own key for one model provider. `PUT /v1/ai/byok-keys/{provider}` · scope `profile:write`.
+pub fn put_byok_key_request(
+    provider: &str,
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+    body: &ByokKeyPut,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "PUT",
+        path: format!("/v1/ai/byok-keys/{}", encode_component(provider)),
+        headers: hdrs,
+        body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`put_byok_key_request`].
+pub fn put_byok_key_decode(response: &Response<'_>) -> Result<ByokKey, ClientError> {
+    decode(response)
+}
+
+/// Revoke the caller's own key for one model provider. `DELETE /v1/ai/byok-keys/{provider}` · scope `profile:write`.
+pub fn revoke_byok_key_request(
+    provider: &str,
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "DELETE",
+        path: format!("/v1/ai/byok-keys/{}", encode_component(provider)),
+        headers: hdrs,
+        body: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`revoke_byok_key_request`].
+pub fn revoke_byok_key_decode(response: &Response<'_>) -> Result<ByokKeyRevoked, ClientError> {
     decode(response)
 }
 

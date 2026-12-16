@@ -270,6 +270,20 @@ impl ApiFixture {
         })
     }
 
+    /// The fixture's service with BYOK configured (P12.11): the production vault path ([`ByokWriter`] on a login
+    /// role that is a member of `towhom_vault` only, the fixture KEK) and a scripted SSRF check that refuses every
+    /// custom URL whose host starts with `internal.` as a private target and normalizes nothing else.
+    pub async fn with_byok(&self) -> Result<Service, String> {
+        let vault = harness::login_pool(&self.admin, VAULT_ROLE)
+            .await
+            .map_err(|e| e.to_string())?;
+        let kek = FileKek::from_roots(&[(1, VAULT_ROOT)], 1).map_err(|e| e.to_string())?;
+        Ok(self.service.clone().with_byok(crate::byok::ByokConfig {
+            store: Box::new(storage::vault::byok::ByokWriter::new(vault, kek)),
+            url_guard: Box::new(ScriptedUrlGuard),
+        }))
+    }
+
     /// The owner pool (superuser of the throwaway database; RLS does not apply). Setup and inspection only.
     pub fn admin_pool(&self) -> &PgPool {
         &self.admin
@@ -969,4 +983,19 @@ pub async fn webhook_echo_receiver() -> String {
         }
     });
     base
+}
+
+/// The scripted SSRF check of [`ApiFixture::with_byok`].
+struct ScriptedUrlGuard;
+
+impl crate::byok::ByokUrlGuard for ScriptedUrlGuard {
+    fn check<'a>(&'a self, url: &'a str) -> crate::byok::UrlFuture<'a> {
+        Box::pin(async move {
+            if url.starts_with("https://internal.") {
+                Err(egress::EgressError::Denied(egress::AddressClass::Private))
+            } else {
+                Ok(url.to_owned())
+            }
+        })
+    }
 }

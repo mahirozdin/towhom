@@ -355,6 +355,28 @@ pub const ROUTES: &[Declared] = &[
         id: "setAiConsent",
         access: Access::Member(Permission::MailboxRead),
     },
+    // P12.11: the caller's own BYOK keys (service::byok authorizes MailboxRead: any member may bring their own key);
+    // export and the step-up deletion request are about the caller themself, readable by every active member.
+    Declared {
+        id: "listByokKeys",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "putByokKey",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "revokeByokKey",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "exportAccountData",
+        access: Access::Member(Permission::OrganizationRead),
+    },
+    Declared {
+        id: "requestAccountDeletion",
+        access: Access::Member(Permission::OrganizationRead),
+    },
     // P15.02: every member sees the organization's managed AI credits (the AI panel's credit indicator).
     Declared {
         id: "getCredits",

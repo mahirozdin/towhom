@@ -57,6 +57,8 @@ tags:
     description: Product sign-in (system-browser authorization-code flow with PKCE) and the token endpoint.
   - name: ai
     description: The AI gateway's model registry (generative AI runs only on the backend; I-02).
+  - name: privacy
+    description: Export of what ToWhom stores about the caller and account deletion (ADR-0015).
 paths:
   /health:
     get:
@@ -135,6 +137,45 @@ paths:
                 $ref: '#/components/schemas/Me'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+    delete:
+      operationId: requestAccountDeletion
+      summary: Request deletion of the caller's ToWhom account (step-up).
+      description: >-
+        High-risk and first-party only: needs a recent authentication (step-up; otherwise 401 step_up_required,
+        audited denied). Records one irreversible deletion request for the caller (a `deletion_jobs` row in the
+        request organization, target the user) and revokes every session of the caller at once, so every device
+        is signed out. The erase itself completes within the retention rule of ADR-0015 (within 30 days, subject
+        to legal exceptions: the billing ledger keeps its statutory retention, audit events their retention
+        window). A repeat while the request is open answers the same request. Provider mail is never touched: the
+        provider stays the source of truth.
+      tags: [privacy]
+      x-scope: privacy:manage
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+      responses:
+        '202':
+          description: The deletion request is recorded (or replayed); every session of the caller is revoked.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccountDeletion'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
         '404':
           $ref: '#/components/responses/NotFound'
         '429':
@@ -2844,6 +2885,164 @@ paths:
           $ref: '#/components/responses/RateLimited'
         default:
           $ref: '#/components/responses/Error'
+  /v1/privacy/export:
+    post:
+      operationId: exportAccountData
+      summary: Export what ToWhom stores about the caller.
+      description: >-
+        First-party only. A JSON document (format `towhom.account-export.v1`) of the caller's profile and
+        memberships, the request organization's mailbox accounts the caller holds a grant on (summaries), the
+        caller's consent records there, their live sessions and their BYOK key metadata (never a key). Mail itself
+        stays at the provider (the source of truth); the backend never stores bodies (I-06), so none is exported.
+        Nothing is changed; the export is audited `privacy.export`.
+      tags: [privacy]
+      x-scope: privacy:manage
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+      responses:
+        '200':
+          description: The export document.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccountExport'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/ai/byok-keys:
+    get:
+      operationId: listByokKeys
+      summary: The caller's own model-provider keys (metadata only).
+      description: >-
+        The BYOK keys the caller stored in the request organization: provider, optional custom URL, the consent
+        version and time. The key itself is never answered. 503 provider_unavailable when this server does not
+        offer BYOK.
+      tags: [ai]
+      x-scope: ai:read
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+      responses:
+        '200':
+          description: The caller's keys.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ByokKeyList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/ai/byok-keys/{provider}:
+    put:
+      operationId: putByokKey
+      summary: Store the caller's own key for one model provider.
+      description: >-
+        First-party only. Stores the member's own key (sealed in the vault, never answered, logged or audited;
+        I-10) for the provider, replacing an earlier one. Needs explicit consent bound to the consent text version
+        (`403 consent_required` without it); a malformed provider, key or URL is 400; the organization AI policy
+        may refuse BYOK or the provider (`403 ai_unavailable`, audited denied); a custom `https` URL whose target
+        the SSRF egress guard refuses is 400. Audited `ai.byok_key.store`.
+      tags: [ai]
+      x-scope: profile:write
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/ByokProviderPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ByokKeyPut'
+      responses:
+        '200':
+          description: The stored key's metadata.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ByokKey'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+    delete:
+      operationId: revokeByokKey
+      summary: Revoke the caller's own key for one model provider.
+      description: >-
+        First-party only. Deletes the caller's key for the provider from the vault at once (also: consent
+        withdrawn); always allowed, also with AI switched off. No key for that provider is 404. Audited
+        `ai.byok_key.revoke`.
+      tags: [ai]
+      x-scope: profile:write
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/ByokProviderPath'
+      responses:
+        '200':
+          description: The key is revoked.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ByokKeyRevoked'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
   /v1/reminders:
     get:
       operationId: listReminders
@@ -3150,6 +3349,14 @@ components:
       in: path
       required: true
       description: Session ID (UUID) from listSessions, or `current` for the session making the request.
+      schema:
+        type: string
+        maxLength: 64
+    ByokProviderPath:
+      name: provider
+      in: path
+      required: true
+      description: Model provider ID of the registry (`[a-z0-9][a-z0-9._-]{0,63}`).
       schema:
         type: string
         maxLength: 64
@@ -5717,6 +5924,148 @@ components:
         granted:
           type: boolean
           description: true grants, false withdraws.
+    ByokConsentInput:
+      type: object
+      description: The member's explicit consent to send selected mail context to the provider of their own key.
+      required: [accepted, version]
+      properties:
+        accepted:
+          type: boolean
+          description: The member ticked the consent; false is 403 consent_required.
+        version:
+          type: string
+          minLength: 1
+          maxLength: 64
+          description: Version of the consent text the member was shown.
+    ByokKeyPut:
+      type: object
+      required: [key, consent]
+      properties:
+        key:
+          type: string
+          minLength: 8
+          maxLength: 4096
+          description: The API key; stored sealed in the vault and never answered again.
+        base_url:
+          type: string
+          maxLength: 2048
+          description: Optional custom `https` endpoint (checked by the SSRF egress guard).
+        consent:
+          $ref: '#/components/schemas/ByokConsentInput'
+    ByokKey:
+      type: object
+      description: One stored BYOK key, metadata only (never the key).
+      required: [key_id, provider, consent_version, consented_at]
+      properties:
+        key_id:
+          type: string
+          format: uuid
+          description: Changes when the key is replaced.
+        provider:
+          type: string
+        base_url:
+          type: string
+          description: The normalized custom endpoint, when one was given.
+        consent_version:
+          type: string
+        consented_at:
+          type: string
+          format: date-time
+    ByokKeyList:
+      type: object
+      required: [keys]
+      properties:
+        keys:
+          type: array
+          items:
+            $ref: '#/components/schemas/ByokKey'
+    ByokKeyRevoked:
+      type: object
+      required: [provider]
+      properties:
+        provider:
+          type: string
+    ConsentStatus:
+      type: string
+      enum:
+        - granted
+        - withdrawn
+    ExportedConsent:
+      type: object
+      description: One recorded consent choice of the caller (append-only history).
+      required: [purpose, policy_version, status, recorded_at]
+      properties:
+        purpose:
+          type: string
+        policy_version:
+          type: string
+        status:
+          $ref: '#/components/schemas/ConsentStatus'
+        recorded_at:
+          type: string
+          format: date-time
+    AccountExport:
+      type: object
+      description: >-
+        What ToWhom stores about the caller (P12.11): profile and memberships, granted mailbox accounts of the
+        request organization, consent records, live sessions and BYOK key metadata. Never a body, credential or key.
+      required: [format, generated_at, profile, accounts, consents, sessions, byok_keys]
+      properties:
+        format:
+          type: string
+          description: Document format and version, `towhom.account-export.v1`.
+        generated_at:
+          type: string
+          format: date-time
+        profile:
+          $ref: '#/components/schemas/Me'
+        accounts:
+          type: array
+          items:
+            $ref: '#/components/schemas/AccountSummary'
+        consents:
+          type: array
+          items:
+            $ref: '#/components/schemas/ExportedConsent'
+        sessions:
+          type: array
+          items:
+            $ref: '#/components/schemas/DeviceSession'
+        byok_keys:
+          type: array
+          description: Empty when this server does not offer BYOK.
+          items:
+            $ref: '#/components/schemas/ByokKey'
+    DeletionState:
+      type: string
+      enum:
+        - requested
+        - running
+        - completed
+        - failed
+        - cancelled
+    AccountDeletion:
+      type: object
+      description: The caller's account deletion request (P12.11; ADR-0015 retention rule).
+      required: [deletion_id, state, requested_at, complete_by, sessions_revoked]
+      properties:
+        deletion_id:
+          type: string
+          format: uuid
+        state:
+          $ref: '#/components/schemas/DeletionState'
+        requested_at:
+          type: string
+          format: date-time
+        complete_by:
+          type: string
+          format: date-time
+          description: The latest time the erase completes (requested_at + 30 days, ADR-0015 [PROPOSED]).
+        sessions_revoked:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Sessions of the caller this request revoked (0 on a replay).
     AiTask:
       type: string
       description: The AI feature (MVP; AI search has its own endpoint, `POST /v1/ai/search`).

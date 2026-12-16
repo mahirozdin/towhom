@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-17 — P12.10, P12.01, P12.02, P12.04, P12.06, P12.09, P14.06, P10.07, P10.13, P10.14
+> Last updated: 2026-12-17 — P12.11, P12.10, P12.01, P12.02, P12.04, P12.06, P12.09, P14.06, P10.07, P10.13, P10.14
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -157,9 +157,15 @@ it on or off on this device, the permission prompt coming from that click (P10.1
 note that BYOK is free on every plan. **Privacy:** remote images blocked until loaded per message, no training on
 user mail, previews and AI off until turned on. **Plan:** the P15.06 plan panel with the mailbox count. Locked by
 `apps/client/tests/settings.test.tsx`. **Agent access** (P14.06): the UX-15 developer settings below, as a section
-after AI, shown only when a `DeveloperSource` is passed. Not yet here, each with its owner: signatures (P12.01),
-working hours (P12.04), BYOK key management and account export / deletion (P12.11: no
-REST façade exists yet). The app does not mount Settings yet (P12.13). These slices and the no-placeholder fallback
+after AI, shown only when a `DeveloperSource` is passed. **BYOK keys and your data** (P12.11,
+`features/settings/AccountData.tsx` over `accountData.ts`): inside AI, the member's own keys by provider, custom URL
+and consent date, each removable; a key is sent only with the consent tick (bound to `BYOK_CONSENT_VERSION`), the key
+field is a password field cleared once stored, and the key is never shown again. "Your data" downloads the export as
+`towhom-export-<date>.json` and deletes the account: the 30-day rule and its legal exceptions (billing records,
+security log) are stated first, the deletion needs an explicit tick, a stale sign-in asks for a fresh one, and after
+the request the app signs out (`onAccountDeleted`). Locked by `apps/client/tests/settings-account-data.test.tsx`.
+Not yet here, each with its owner: signatures (P12.01), working hours (P12.04). The app does not mount Settings yet
+(P12.13). These slices and the no-placeholder fallback
 are [ADR-0020](../adr/0020-settings-ux12-delivered-in-slices.md).
 
 **UX-15 in code (P14.06):** `apps/client/src/features/developer/DeveloperSettings.tsx` (source and rules in

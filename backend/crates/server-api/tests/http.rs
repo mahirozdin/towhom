@@ -34,6 +34,9 @@
 //!   principal and to a member without any grant; working hours are each member's own (details in
 //!   `tests/reminders.rs`).
 //!
+//! * P12.11: the BYOK key, export and account deletion endpoints are the caller's own (like getMe): served in one's
+//!   own organization, 404 to every denied principal naming A (details in `tests/privacy.rs`).
+//!
 //! * P8.16: the draft, send and cancel endpoints are served to the owner and answer 404 to every denied principal
 //!   and account like the other mailbox endpoints (details in `tests/drafts.rs`).
 //!
@@ -201,6 +204,8 @@ const AGENT_OWN: &[&str] = &[
     "listScheduledSends",
     "listApprovals",
     "listWebhooks",
+    // P12.11: its member's own BYOK key list (metadata; this fixture configures no BYOK).
+    "listByokKeys",
 ];
 
 /// P10.04: a minimal custom box definition (contracts/box-schema).
@@ -592,6 +597,26 @@ fn request_for(
             },
         ),
         "listScheduledSends" => wire::list_scheduled_sends_request(None, org),
+        // P12.11: the caller's own BYOK keys (this fixture configures no BYOK: 503 after authorization), the export
+        // and the step-up deletion request (tests/privacy.rs covers them end to end).
+        "listByokKeys" => wire::list_byok_keys_request(None, org),
+        "putByokKey" => wire::put_byok_key_request(
+            "own",
+            key,
+            None,
+            org,
+            &wire::ByokKeyPut {
+                key: "canary-BYOK-sweep-123".to_owned(),
+                base_url: None,
+                consent: wire::ByokConsentInput {
+                    accepted: true,
+                    version: "byok-consent-2026-12".to_owned(),
+                },
+            },
+        ),
+        "revokeByokKey" => wire::revoke_byok_key_request("own", key, None, org),
+        "exportAccountData" => wire::export_account_data_request(key, None, org),
+        "requestAccountDeletion" => wire::request_account_deletion_request(key, None, org),
         // P12.07: the caller's own sessions; the revoke targets a second session of the owner of A (never the
         // requesting one, so the owner's token keeps working for the operations after it).
         "listSessions" => wire::list_sessions_request(None, org),
@@ -1133,8 +1158,27 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
             );
         }
         // The owner of A is allowed.
+        if spec.id == "requestAccountDeletion" {
+            // P12.11: with a stale authentication the request is refused (typed step-up) and changes nothing, so the
+            // owner's sessions survive for the operations after it; the accepted path is in tests/privacy.rs.
+            f.set_authenticated_ago(U_OWNER_A, 3600).await;
+        }
         let r = send(&app, allowed, Some(&owner)).await;
-        if spec.id == "authorizeAccountOAuth" {
+        if spec.id == "requestAccountDeletion" {
+            f.set_authenticated_ago(U_OWNER_A, 0).await;
+            assert_eq!(
+                (r.status, r.error_code().as_str()),
+                (401, "step_up_required")
+            );
+        } else if matches!(spec.id, "listByokKeys" | "putByokKey" | "revokeByokKey") {
+            // Authorized, then refused: this fixture configures no BYOK.
+            assert_eq!(
+                (r.status, r.error_code().as_str()),
+                (503, "provider_unavailable"),
+                "{}",
+                spec.id
+            );
+        } else if spec.id == "authorizeAccountOAuth" {
             // Authorized, then refused: no mail OAuth provider in this fixture.
             assert_eq!(
                 (r.status, r.error_code().as_str()),
@@ -1178,6 +1222,11 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                     | "listAgentGrants"
                     | "listApprovals"
                     | "listWebhooks"
+                    | "listByokKeys"
+                    | "putByokKey"
+                    | "revokeByokKey"
+                    | "exportAccountData"
+                    | "requestAccountDeletion"
             ) && *user == U_PERSONAL
             {
                 continue; // the personal owner's own profile (and the model registry, own consent) is theirs
@@ -1200,6 +1249,11 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                     | "listAgentGrants"
                     | "listApprovals"
                     | "listWebhooks"
+                    | "listByokKeys"
+                    | "putByokKey"
+                    | "revokeByokKey"
+                    | "exportAccountData"
+                    | "requestAccountDeletion"
             ) && *user == U_OWNER_B
                 && *org == Some(ORG_B)
             {
@@ -1414,6 +1468,11 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                 | "listWebhooks"
                 | "listAutomations"
                 | "createAutomation"
+                | "listByokKeys"
+                | "putByokKey"
+                | "revokeByokKey"
+                | "exportAccountData"
+                | "requestAccountDeletion"
         ) {
             let r = send(
                 &app,

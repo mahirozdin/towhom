@@ -67,6 +67,10 @@
 //! * **Custom server address** (P16.03) — a CORS layer grants the instance's allowlisted web origins
 //!   ([`InstanceConfig::cors_origins`], `crate::cors`); `GET /v1/capabilities` advertises the current and previous
 //!   API minor version ([`supported_api_minors`]).
+//! * **Privacy and BYOK** (P12.11) — `POST /v1/privacy/export` answers what ToWhom stores about the caller,
+//!   `DELETE /v1/me` records the step-up account deletion request and signs the caller out everywhere
+//!   (`service::privacy`); `GET /v1/ai/byok-keys`, `PUT`/`DELETE /v1/ai/byok-keys/{provider}` manage the caller's own
+//!   model keys (`service::byok`; the key is never answered).
 //! * **Nothing is logged** here: no path, header, query or body (I-06, I-15).
 
 use std::sync::Arc;
@@ -835,26 +839,186 @@ async fn me(
 ) -> Reply<Json<wire::Me>> {
     let run = async {
         let c = caller(&state, &headers, None, None).await?;
-        let me = state.service.me(&c).await?;
-        Ok::<_, ServiceError>(wire::Me {
-            user_id: me.user.to_string(),
-            locale: me.locale,
-            organization_id: me.organization.to_string(),
-            organizations: me
-                .organizations
-                .into_iter()
-                .map(|m| {
-                    Ok(wire::OrganizationMembership {
-                        organization_id: m.organization.to_string(),
-                        kind: wire_enum(m.kind.as_str())?,
-                        name: m.name,
-                        role: wire_enum(m.role.as_str())?,
-                    })
+        me_wire(state.service.me(&c).await?)
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+fn me_wire(me: service::Me) -> Result<wire::Me, ServiceError> {
+    Ok(wire::Me {
+        user_id: me.user.to_string(),
+        locale: me.locale,
+        organization_id: me.organization.to_string(),
+        organizations: me
+            .organizations
+            .into_iter()
+            .map(|m| {
+                Ok(wire::OrganizationMembership {
+                    organization_id: m.organization.to_string(),
+                    kind: wire_enum(m.kind.as_str())?,
+                    name: m.name,
+                    role: wire_enum(m.role.as_str())?,
                 })
-                .collect::<Result<_, ServiceError>>()?,
+            })
+            .collect::<Result<_, ServiceError>>()?,
+    })
+}
+
+fn byok_key_wire(k: service::byok::ByokKeyInfo) -> wire::ByokKey {
+    wire::ByokKey {
+        key_id: k.id.to_string(),
+        provider: k.provider,
+        base_url: k.base_url,
+        consent_version: k.consent_version,
+        consented_at: service::streams::rfc3339_ms(k.consented_at_ms),
+    }
+}
+
+/// `GET /v1/ai/byok-keys` (P12.11): metadata only, never a key.
+async fn list_byok_keys(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+) -> Reply<Json<wire::ByokKeyList>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let keys = state.service.list_byok_keys(&c).await?;
+        Ok::<_, ServiceError>(wire::ByokKeyList {
+            keys: keys.into_iter().map(byok_key_wire).collect(),
         })
     };
     run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+/// `PUT /v1/ai/byok-keys/{provider}` (P12.11): the key moves into a zeroizing buffer at once and is never answered.
+async fn put_byok_key(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path(provider): Path<String>,
+    body: Result<Json<wire::ByokKeyPut>, JsonRejection>,
+) -> Reply<Json<wire::ByokKey>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        idempotency_key(&headers)?;
+        let Json(body) = body.map_err(|_| ServiceError::BadRequest("malformed JSON body"))?;
+        let request = service::byok::ByokKeyRequest {
+            provider,
+            // Moved, not copied: the only copy of the key is the zeroizing buffer.
+            key: SecretBytes::new(body.key.into_bytes()),
+            base_url: body.base_url,
+            consent: service::byok::ByokConsent {
+                accepted: body.consent.accepted,
+                version: body.consent.version,
+            },
+        };
+        let info = state
+            .service
+            .put_byok_key(&c, &request, Some(&rid.0))
+            .await?;
+        Ok::<_, ServiceError>(byok_key_wire(info))
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+/// `DELETE /v1/ai/byok-keys/{provider}` (P12.11): always allowed; no key for the provider is `404`.
+async fn revoke_byok_key(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path(provider): Path<String>,
+) -> Reply<Json<wire::ByokKeyRevoked>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        idempotency_key(&headers)?;
+        if !state
+            .service
+            .revoke_byok_key(&c, &provider, Some(&rid.0))
+            .await?
+        {
+            return Err(ServiceError::NotFound);
+        }
+        Ok::<_, ServiceError>(wire::ByokKeyRevoked { provider })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+/// `POST /v1/privacy/export` (P12.11).
+async fn export_account_data(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+) -> Reply<Json<wire::AccountExport>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let key = idempotency_key(&headers)?;
+        let e = state.service.export_account(&c, &key, Some(&rid.0)).await?;
+        let rfc = service::streams::rfc3339_ms;
+        Ok::<_, ServiceError>(wire::AccountExport {
+            format: service::privacy::EXPORT_FORMAT.to_owned(),
+            generated_at: rfc(e.generated_at_ms),
+            profile: me_wire(e.profile)?,
+            accounts: e
+                .accounts
+                .into_iter()
+                .map(account_summary)
+                .collect::<Result<_, _>>()?,
+            consents: e
+                .consents
+                .into_iter()
+                .map(|r| {
+                    Ok(wire::ExportedConsent {
+                        purpose: r.purpose,
+                        policy_version: r.policy_version,
+                        status: wire_enum(&r.status)?,
+                        recorded_at: rfc(r.recorded_at_ms),
+                    })
+                })
+                .collect::<Result<_, ServiceError>>()?,
+            sessions: e
+                .sessions
+                .into_iter()
+                .map(|s| wire::DeviceSession {
+                    session_id: s.session.to_string(),
+                    device_id: s.device_id,
+                    platform: s.platform,
+                    authenticated_at: rfc(s.authenticated_at_s * 1000),
+                    last_used_at: s.last_used_at_s.map(|t| rfc(t * 1000)),
+                    expires_at: rfc(s.expires_at_s * 1000),
+                    current: s.current,
+                })
+                .collect(),
+            byok_keys: e.byok_keys.into_iter().map(byok_key_wire).collect(),
+        })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+/// `DELETE /v1/me` (P12.11): step-up, then the deletion request; `202`.
+async fn request_account_deletion(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+) -> Result<(StatusCode, Json<wire::AccountDeletion>), ApiError> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let key = idempotency_key(&headers)?;
+        let d = state
+            .service
+            .request_account_deletion(&c, &key, Some(&rid.0))
+            .await?;
+        let rfc = service::streams::rfc3339_ms;
+        Ok::<_, ServiceError>(wire::AccountDeletion {
+            deletion_id: d.deletion.to_string(),
+            state: wire_enum(d.state.as_str())?,
+            requested_at: rfc(d.requested_at_ms),
+            complete_by: rfc(d.complete_by_ms),
+            sessions_revoked: i64::try_from(d.sessions_revoked).unwrap_or(i64::MAX),
+        })
+    };
+    run.await
+        .map(|d| (StatusCode::ACCEPTED, Json(d)))
+        .map_err(|e| fail(&rid, e))
 }
 
 /// `GET /v1/entitlements` (P15.01): computed by the backend; nothing in the request can grant a plan.
@@ -3221,7 +3385,8 @@ pub fn router(service: Service, instance: InstanceConfig) -> Router {
     Router::new()
         .route("/health", get(health))
         .route("/v1/capabilities", get(capabilities))
-        .route("/v1/me", get(me))
+        .route("/v1/me", get(me).delete(request_account_deletion))
+        .route("/v1/privacy/export", post(export_account_data))
         .route("/v1/entitlements", get(get_entitlements))
         .route("/v1/models", get(list_models))
         .route("/v1/accounts", get(list_accounts).post(connect_account))
@@ -3335,6 +3500,11 @@ pub fn router(service: Service, instance: InstanceConfig) -> Router {
         )
         .route("/v1/ai/search", post(ai_search))
         .route("/v1/ai/consent", get(get_ai_consent).put(set_ai_consent))
+        .route("/v1/ai/byok-keys", get(list_byok_keys))
+        .route(
+            "/v1/ai/byok-keys/{provider}",
+            put(put_byok_key).delete(revoke_byok_key),
+        )
         .route("/v1/credits", get(get_credits))
         .route("/v1/operations/{operation_id}", get(get_operation))
         .route(

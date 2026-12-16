@@ -1,6 +1,6 @@
 # Data model and retention
 
-> Last updated: 2026-12-17 — P10.11
+> Last updated: 2026-12-17 — P12.11, P10.11
 > Source: blueprint §9.1–§9.5 · Owner of: what data lives where (provider/backend/client), retention defaults, the tenancy model, the PostgreSQL logical schema and the client SQLite schema
 
 Related decisions: [ADR-0005 server-side sync, no body persistence, credential vault](../adr/0005-server-side-sync-and-credential-vault.md) ·
@@ -48,6 +48,11 @@ Limits of RAM-only processing: swap, core dumps, APM and request tracing of bodi
 
 - Disconnecting a mailbox revokes credentials, cancels jobs, deletes its metadata and classification, and removes related webhook/agent access.
 - Account deletion and export are tested end to end.
+- **Export and deletion request (P12.11, `service::privacy`):** `POST /v1/privacy/export` reads the caller's profile,
+  memberships, granted accounts, consent records, live sessions and BYOK metadata; `DELETE /v1/me` (step-up) inserts
+  one `deletion_jobs` row (`target_kind = 'user'`, the request organization, one open request per user and
+  organization), revokes every session of the user and answers `complete_by` = `requested_at` + 30 days. The erase
+  runner and the full E08 lifecycle are P17.03.
 
 Privacy lifecycle obligations beyond these defaults are owned by [privacy-compliance.md](../security/privacy-compliance.md).
 

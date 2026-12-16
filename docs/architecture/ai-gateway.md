@@ -1,6 +1,6 @@
 # AI Gateway and Context Engine
 
-> Last updated: 2026-12-12 — P13.01, P13.02, P13.03, P13.04, P13.05, P13.06, P13.07, P13.09, P15.02
+> Last updated: 2026-12-17 — P12.11, P13.01, P13.02, P13.03, P13.04, P13.05, P13.06, P13.07, P13.09, P15.02
 > Source: blueprint §11.1–11.5 · Owner of: generative AI through the AI Gateway — managed AI and BYOK, AI feature list, token-optimized context representations, AI request lifecycle and credits, prompt-injection defense
 
 Related: [decision engine](decision-engine.md) (classification, never an LLM) · [automation and send safety](automation.md) · [REST API](../api/rest.md) · [MCP server](../api/mcp.md) · [ADR-0012 billing, credits and entitlements](../adr/0012-billing-credits-entitlements.md) · [ADR-0011 API contracts, scopes, approvals](../adr/0011-api-contracts-scopes-approvals.md)
@@ -88,7 +88,10 @@ BYOK (P13.04, E13; `src/byok.rs`, `service::byok`, `storage::vault::byok`, `conn
 - **Use** — the key is decrypted only by `connection_manager::byok::ByokKeySource` (timeout, zeroizing buffer,
   redacted `Debug`), right before the provider call; the caller re-checks the bound URL with the egress guard on
   every connection. Wiring it into the request lifecycle is P13.05; the composition root does not configure BYOK
-  yet, and no REST route exposes it yet (the settings screen, P12.05, needs one).
+  yet.
+- **REST façade (P12.11)** — `GET /v1/ai/byok-keys`, `PUT`/`DELETE /v1/ai/byok-keys/{provider}`
+  ([REST](../api/rest.md)); the organization is authorized before the not-configured `503`, so a non-member learns
+  nothing. Settings manages the keys (`features/settings/AccountData.tsx`).
 
 <sub>Blueprint §11.1</sub>
 

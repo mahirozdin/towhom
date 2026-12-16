@@ -35,7 +35,7 @@
 //! rotatable signing secrets, the event outbox, scope-re-checked signed delivery with retries, dead letter, log and
 //! replay, P14.05; transport through the SSRF guard in [`webhook_http`]), [`automations`] (draft-only automation
 //! policies: strict definition with the §12.3 guardrails, revision, expiry, pause, kill switch and a dry run of the
-//! deterministic validator, P14.10).
+//! deterministic validator, P14.10), [`privacy`] (account export and the step-up account deletion request, P12.11).
 //! Responses carry IDs, codes, flags, times and counts — never a body, subject or address (I-06, I-15) — except the
 //! transient content a granted reader asks for (stream bodies, search hits' sender and subject). Errors are
 //! [`ServiceError`]: codes of the contract's `ErrorCode`, never an internal message.
@@ -59,6 +59,7 @@ pub mod harness;
 pub mod mailbox_oauth;
 pub mod models;
 pub mod overrides;
+pub mod privacy;
 pub mod push;
 pub mod reminders;
 pub mod remote;
