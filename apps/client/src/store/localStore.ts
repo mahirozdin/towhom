@@ -472,8 +472,8 @@ export class LocalStore {
   /**
    * P11.11: the IDs that can hold the newest `limit + 1` matches, without sorting every hit. The FTS index is read in
    * descending rowid (= time key) order with the filters until `limit + 1` keyed rows match; then every hit from two
-   * days below the oldest of them (KEY_ORDER_MARGIN_SECONDS) plus every stale-keyed hit is a candidate, and the caller
-   * sorts the candidates exactly. Null when too many rows are stale-keyed (a store from before P11.11): sort every hit.
+   * days below the oldest of them (KEY_ORDER_MARGIN_SECONDS) up to the date range's upper key bound (P11.16), plus
+   * every stale-keyed hit, is a candidate, and the caller sorts the candidates exactly. Null when too many rows are stale-keyed (a store from before P11.11): sort every hit.
    */
   private keyedCandidates(match: string, q: SearchQuery, where: string[], bind: SqlValue[], limit: number): number[] | null {
     const stale = Number(this.db.selectValue('SELECT count(*) FROM (SELECT 1 FROM messages WHERE key_stale = 1 LIMIT ?)', [MAX_STALE_KEYS + 1]));
@@ -486,7 +486,9 @@ export class LocalStore {
       ORDER BY f.rowid DESC LIMIT ?`, [match, low, high, ...bind, limit + 1]).map(([id]) => Number(id));
     const boundary = keyed.length > limit ? keyed[keyed.length - 1] : undefined;
     const out = boundary === undefined ? keyed
-      : this.db.selectArrays('SELECT rowid FROM fts_messages WHERE fts_messages MATCH ? AND rowid >= ?', [match, windowLow(boundary)])
+      // the range's key bounds stay: keyed hits outside them fail the date filter, so they are never candidates
+      : this.db.selectArrays('SELECT rowid FROM fts_messages WHERE fts_messages MATCH ? AND rowid >= ? AND rowid < ?',
+        [match, Math.max(low, windowLow(boundary)), high])
         .map(([id]) => Number(id));
     if (stale > 0) {
       for (const [id] of this.db.selectArrays(`SELECT m.id FROM messages m WHERE m.key_stale = 1
