@@ -89,7 +89,9 @@ casing/diacritics and CJK in each surface's SQLite build, local first, coverage,
 P11.08 the attachment explorer and contacts (sandboxed preview, sniff check, executables never opened, correspondent
 history; the browser-download scenario runs in the three browsers only); since P11.09 the connection / sync health and the
 offline scope (offline, server outage, Retry now, reconnect sends the waiting changes, provider outage, scope narrowing
-removes local copies only, EN + TR); since P12.09 the E01 journeys — sign-in, connecting an iCloud mailbox and sign-out in
+removes local copies only, EN + TR); since P11.18 the UX-01 Important/Unified Inbox (account filter, "Why important?"),
+UX-02 provider folders and pane layouts and UX-03 reader (thread, real sender and Reply-To) scenarios, whose visual
+baselines stay Chromium-only in the default config; since P12.09 the E01 journeys — sign-in, connecting an iCloud mailbox and sign-out in
 the shipped app, read → compose → send on the mail harness — with each surface's reported capabilities checked against
 the [capability matrix](../product/capability-matrix.md) ([ADR-0023](../adr/0023-e01-journeys-machine-surfaces-android-mobile-smoke-later.md)). Since P11.10 it ends with the client performance benches
 (`apps/client/playwright.perf.config.ts`, [client performance benches](../benchmarks/client-perf.md)): 100k-message

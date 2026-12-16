@@ -224,7 +224,9 @@ folder unread/total counts follow pending (optimistic) actions. The list header 
 its mailbox. Layout by width: ≥ 1024 px three panes with a collapsible sidebar, 640–1023 px two adaptive panes (sidebar +
 list while choosing, list + reader otherwise), < 640 px a one-pane stack with Back buttons and focus moved to the
 incoming pane. Styles (`src/design/layout.ts`) use only tokens and logical properties, so dark, compact and RTL need no
-extra rules; Chromium visual baselines cover light, dark, compact, RTL, two and one pane (`apps/client/e2e/workspace.spec.ts`).
+extra rules; Chromium visual baselines cover light, dark, compact, RTL, two and one pane (`apps/client/e2e/workspace-visual.spec.ts`).
+Since P11.18 the UX-01, UX-02 and UX-03 e2e scenarios (`apps/client/e2e/{inbox,workspace,reader}-support.ts`) run in Chromium,
+Firefox, WebKit and the Electron shell (`playwright.surfaces.config.ts`, `verify:smoke`).
 Pane resizing by drag is not built yet.
 
 **UX-03 in code (P11.03):** `apps/client/src/features/mail/MessageReader.tsx`. **Thread view:** the messages of the
