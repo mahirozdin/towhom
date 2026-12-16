@@ -9,7 +9,7 @@
 //     product names, pure {placeholder} formats and words that are the same in Turkish (reviewed list below);
 //   * axe-core (WCAG A/AA, structure rules; colour contrast is the browser layer's job) finds no serious or critical
 //     violation on the sign-in screen in every state, the onboarding provider step, the workspace with the command
-//     palette open and the composer, in English and Turkish.
+//     palette open, the composer and (P12.13) Settings with every delivered section, in English and Turkish.
 import axe from 'axe-core';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -17,6 +17,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Composer } from '../src/features/mail/Composer';
 import { MailWorkspace } from '../src/features/mail/MailWorkspace';
 import { Onboarding } from '../src/features/onboarding/Onboarding';
+import { Settings } from '../src/features/settings/Settings';
+import type { DeveloperSource } from '../src/features/developer/developerSettings';
 import type { OnboardingApi } from '../src/features/onboarding/mailboxConnect';
 import { SignInView, type SignInState } from '../src/features/signin/SignInScreen';
 import { type Locale, catalogues } from '../src/i18n';
@@ -167,6 +169,36 @@ describe('axe on the component screens', { timeout: 30_000 }, () => {
       const caller = { call: (m: string, ...a: unknown[]) => (store as unknown as Record<string, (...x: unknown[]) => Promise<unknown>>)[m]?.(...a) } as unknown as MailStoreCaller;
       const el = await mount(<Composer store={caller} accountId="acc-1" own={['ayse@example.org']} newId={() => '00000000-0000-4000-8000-0000000000d1'} />, locale);
       expect(el.querySelector('form, [role="form"], textarea, [contenteditable]')).not.toBeNull();
+      expect(await serious(el)).toEqual([]);
+    });
+
+    it(`settings with every delivered section (${locale})`, async () => {
+      const store = await LocalStore.open({ db: await jsdomDb(), profile: { instanceId: 'https://mail.example.org', organizationId: 'org-1' }, keyStore: new MemoryKeyStore() });
+      await store.upsertAccount(account('acc-1'));
+      const caller = { call: (m: string, ...a: unknown[]) => (store as unknown as Record<string, (...x: unknown[]) => Promise<unknown>>)[m]?.(...a) } as unknown as MailStoreCaller;
+      const developer = {
+        listGrants: vi.fn(async () => []), listWebhooks: vi.fn(async () => []), deliveries: vi.fn(async () => []),
+      } as unknown as DeveloperSource;
+      const el = await mount(
+        <Settings store={caller} server={server} checkServer={vi.fn(async () => server)} onSwitchServer={vi.fn()}
+          disconnect={vi.fn()} surface={{ webPush: true, nativePush: false, tray: false }}
+          notifications={{ get: vi.fn(async () => false), set: vi.fn(async (v: boolean) => v) }}
+          ai={{ consent: vi.fn(async () => ({ granted: false, version: 'v1' })), setConsent: vi.fn(), listModels: vi.fn(async () => ({ revision: 1, models: [] })) }}
+          byok={{ list: vi.fn(async () => []), add: vi.fn(), remove: vi.fn() }}
+          developer={developer}
+          accountData={{ exportData: vi.fn(), requestDeletion: vi.fn() }}
+          plan={{
+            entitlements: vi.fn(async () => ({
+              organization_id: 'org-1', plan: 'free', status: 'active', source: 'default', config_version: 1, provisional: true,
+              classification: true, mailboxes: { unlimited: false, max: 2 }, custom_smart_boxes: { unlimited: false, max: 3 },
+              byok_ai: true, managed_ai_credits: false, api_tier: 'low',
+            }) as never),
+            credits: vi.fn(async () => ({ available: 0, reserved: 0 })),
+          }} />, locale);
+      expect([...el.querySelectorAll('[data-section]')].map((x) => x.getAttribute('data-section')))
+        .toEqual(['server', 'mailboxes', 'offline', 'notifications', 'ai', 'developer', 'privacy', 'data']);
+      expect(el.querySelector('[data-section="mailboxes"] li')).not.toBeNull();
+      expect(el.querySelector('#plan-panel-title')).not.toBeNull();
       expect(await serious(el)).toEqual([]);
     });
   }

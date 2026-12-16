@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-17 — P12.11, P12.10, P12.01, P12.02, P12.04, P12.06, P12.09, P14.06, P10.07, P10.13, P10.14
+> Last updated: 2026-12-17 — P12.13, P12.11, P12.10, P12.01, P12.02, P12.04, P12.06, P12.09, P14.06, P10.07, P10.13, P10.14
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -33,9 +33,9 @@ checks Tab order (sidebar → list → reader, RTL too) with a visible focus rin
 reduced transparency applied without an app setting, and no sideways scroll at text scale 2.
 `apps/client/tests/accessibility.test.tsx` runs axe in jsdom (structure rules; contrast stays in the browser) on
 sign-in, onboarding, the workspace with the command palette open and the composer (EN/TR), and fails on any Turkish
-text left equal to English outside a reviewed list of names and formats. Appearance follows the OS and browser
-(contrast, motion, transparency, text size); there is no in-app appearance setting. Settings is audited when it is
-mounted in the app (P12.13).
+text left equal to English outside a reviewed list of names and formats, and (P12.13) on Settings with every
+delivered section (EN/TR). Appearance follows the OS and browser (contrast, motion, transparency, text size); there
+is no in-app appearance setting.
 
 <sub>Blueprint §3.1</sub>
 
@@ -164,8 +164,13 @@ field is a password field cleared once stored, and the key is never shown again.
 `towhom-export-<date>.json` and deletes the account: the 30-day rule and its legal exceptions (billing records,
 security log) are stated first, the deletion needs an explicit tick, a stale sign-in asks for a fresh one, and after
 the request the app signs out (`onAccountDeleted`). Locked by `apps/client/tests/settings-account-data.test.tsx`.
-Not yet here, each with its owner: signatures (P12.01), working hours (P12.04). The app does not mount Settings yet
-(P12.13). These slices and the no-placeholder fallback
+Not yet here, each with its owner: signatures (P12.01), working hours (P12.04). **Mounted (P12.13):** once the
+session's store is open (`openSessionStore(…, { publicComputer })`, ADR-0022), the signed-in app's "Mail sections"
+switch has a Settings entry (`features/mail/SignedInMail.tsx`); `src/app/mailArea.tsx` passes every production source
+in the store's organization (Disconnect, preview consent and the push switch, AI, BYOK, agent access, your data,
+plan) and `src/app/App.tsx` the session's parts: the server check (verified, not remembered), the switch (address
+remembered, sign-out here, sign-in there), a refresh after a store change and the sign-out after an account
+deletion. Locked by `apps/client/tests/app-settings.test.tsx`. These slices and the no-placeholder fallback
 are [ADR-0020](../adr/0020-settings-ux12-delivered-in-slices.md).
 
 **UX-15 in code (P14.06):** `apps/client/src/features/developer/DeveloperSettings.tsx` (source and rules in
@@ -183,7 +188,8 @@ delivery says so); its secret and a rotated secret are shown once, a rotation sa
 still signs; Rotate and Delete are confirmed first. **Delivery log:** event, state, attempts, HTTP status, error code
 and next try or time — never a payload — with "Send again" only for delivered, dead or skipped deliveries (a conflict
 says so). Tokens and secrets stay only in component state. Locked by `apps/client/tests/developer-settings.test.tsx`
-and `apps/client/tests/settings.test.tsx`; no browser e2e (the app does not mount Settings until P12.13).
+and `apps/client/tests/settings.test.tsx`; issuing and revoking a token through the mounted app is
+`apps/client/tests/app-settings.test.tsx` (P12.13, jsdom app journey; no Playwright spec yet).
 
 **Compose safety and Undo Send in code (P12.02):** library-agnostic pieces in `apps/client/src/composer/` used by the
 composer (`apps/client/src/features/mail/Composer.tsx`). On Send the guards run once, never per keystroke

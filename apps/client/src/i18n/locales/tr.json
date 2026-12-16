@@ -32,6 +32,7 @@
   "session.nav.label": "Posta bölümleri",
   "session.nav.mail": "Posta",
   "session.nav.boxes": "Özel kutular",
+  "session.nav.settings": "Ayarlar",
   "signin.public.label": "Bu ortak ya da herkese açık bir bilgisayar",
   "signin.public.hint": "Bu cihazda hiçbir şey saklanmaz: posta önbelleği, kayıtlı cihaz ve uygulama kilidi olmaz. İşiniz bitince oturumu kapatın.",
   "security.title": "Cihazlar ve güvenlik",

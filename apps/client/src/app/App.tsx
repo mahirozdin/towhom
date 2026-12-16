@@ -30,6 +30,11 @@
 // P10.14: once the runtimes opened the session's store, the signed-in view gets the mail area (`mail`): the workspace
 // with the Screener and the action views, and the custom boxes screen, acting in the store's organization; a runtime
 // run that changed what the user sees bumps its refresh key. The area goes away when the session's runtimes stop.
+// P12.13 (ADR-0020, ADR-0022): the mail area offers Settings with the session's parts: the server check (verified,
+// never remembered) and the switch (remembers the new address, signs out here, starts sign-in there), this device's
+// ID and public computer choice for the push switch, a refresh after Settings changed the store, and the sign-out
+// (store wiped) once an account deletion was requested. The store Settings uses is the one the runtimes opened with
+// `openSessionStore(…, { publicComputer })`.
 import { type ReactNode, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { I18nProvider } from '../i18n/I18nProvider';
 import { type MessageKey, resolveLocale, translate } from '../i18n';
@@ -55,6 +60,7 @@ import { startLocalStoreWorker } from '../store/client';
 import { createBackendClient } from '../sync/network';
 import type { ConnectivityEvents } from '../sync/runtime';
 import type { MailRuntimeStore, MailRuntimes } from './mailRuntimes';
+import type { MailAreaSettings } from './mailArea';
 import { AppShell } from './AppShell';
 import { type BackendStatus, checkConfiguredBackend } from './backendStatus';
 
@@ -290,6 +296,57 @@ export function App({ adapter, fetch: fetchFn, localStore, connectivity }: AppPr
     setSignedIn(null);
     setPublicComputer(false);
   }, [surface]);
+  const startSignIn = useCallback((server: ServerIdentity, opts?: { publicComputer: boolean }) => {
+    if (!pending) return;
+    setSignInError(null);
+    const shared = opts?.publicComputer ?? false;
+    rememberPublicComputer(pending, shared);
+    void beginSignIn(server, {
+      pending,
+      openSystemBrowser: (url) => surface.openSystemBrowser(url),
+      redirectUri: surface.authRedirectUri(),
+      device: shared
+        ? publicDeviceIdentity(surface.devicePlatform())
+        : deviceIdentity(storage('localStorage'), surface.devicePlatform()),
+    });
+  }, [pending, surface]);
+  const signOut = useCallback(() => {
+    // The backend revokes this session first (a copied token dies with it); the tokens leave memory either way.
+    // The view signs out at once, but the tokens stay until the revoke settled: the revoke may first refresh an
+    // expired access token (P12 review r1), and dropping them earlier would send it unauthenticated.
+    const ending = session.current;
+    // Sign-out wipe (ADR-0002): this browser's push subscription goes with the session (P10 review r1).
+    void surface.unsubscribePush().catch(() => false);
+    const revoke = api?.revokeSession({ sessionId: 'current', idempotencyKey: crypto.randomUUID() });
+    session.current = null;
+    sessionEnded.current = true;
+    setSignedIn(null);
+    setPublicComputer(false);
+    void (revoke ?? Promise.resolve()).catch(() => undefined).finally(() => ending?.tokens.signOut());
+  }, [surface, api]);
+  // P12.13: Settings' server switch remembers the verified address, signs out here and starts sign-in there.
+  const switchServer = useCallback((server: ServerIdentity) => {
+    addresses.save(server.address);
+    signOut();
+    startSignIn(server, { publicComputer });
+  }, [addresses, signOut, startSignIn, publicComputer]);
+  // P12.13: the session's part of Settings.
+  const settings = useMemo<MailAreaSettings | undefined>(() => {
+    if (!signedIn) return undefined;
+    return {
+      server: signedIn.server,
+      // Only verifies: the address is remembered when the member switches.
+      checkServer: (input) => connectToServer(input, { store: addresses, pageOrigin, remember: false, ...(fetchFn ? { fetch: fetchFn } : {}) }),
+      onChanged: () => setMailRefresh((k) => k + 1),
+      adapter: surface,
+      // A public computer keeps no device ID in storage (P12.07); it never registers push either.
+      deviceId: (publicComputer
+        ? publicDeviceIdentity(surface.devicePlatform())
+        : deviceIdentity(storage('localStorage'), surface.devicePlatform())).id,
+      publicComputer,
+      preparePush: () => surface.registerServiceWorker(SERVICE_WORKER_URL),
+    };
+  }, [signedIn, addresses, pageOrigin, fetchFn, publicComputer, surface]);
   const security = useMemo<DeviceSecurityProps | undefined>(() => {
     if (!signedIn || !api) return undefined;
     return {
@@ -307,7 +364,8 @@ export function App({ adapter, fetch: fetchFn, localStore, connectivity }: AppPr
   const mail: ReactNode = api && mailStore ? (
     <Suspense fallback={null}>
       <MailArea api={api} organizationId={mailStore.organizationId} store={mailStore.store} refreshKey={mailRefresh}
-        {...(signedIn ? { push: { adapter: surface, server: signedIn.server, publicComputer } } : {})} />
+        {...(signedIn ? { push: { adapter: surface, server: signedIn.server, publicComputer } } : {})}
+        {...(settings ? { settings } : {})} onSwitchServer={switchServer} onAccountDeleted={dropSession} />
     </Suspense>
   ) : undefined;
   const onboarding = useMemo<Omit<OnboardingProps, 'onFinish'> | undefined>(() => {
@@ -351,34 +409,8 @@ export function App({ adapter, fetch: fetchFn, localStore, connectivity }: AppPr
           security={security}
           approvals={approvals}
           mail={mail}
-          signIn={(server, opts) => {
-            if (!pending) return;
-            setSignInError(null);
-            const shared = opts?.publicComputer ?? false;
-            rememberPublicComputer(pending, shared);
-            void beginSignIn(server, {
-              pending,
-              openSystemBrowser: (url) => surface.openSystemBrowser(url),
-              redirectUri: surface.authRedirectUri(),
-              device: shared
-                ? publicDeviceIdentity(surface.devicePlatform())
-                : deviceIdentity(storage('localStorage'), surface.devicePlatform()),
-            });
-          }}
-          signOut={() => {
-            // The backend revokes this session first (a copied token dies with it); the tokens leave memory either way.
-            // The view signs out at once, but the tokens stay until the revoke settled: the revoke may first refresh an
-            // expired access token (P12 review r1), and dropping them earlier would send it unauthenticated.
-            const ending = session.current;
-            // Sign-out wipe (ADR-0002): this browser's push subscription goes with the session (P10 review r1).
-            void surface.unsubscribePush().catch(() => false);
-            const revoke = api?.revokeSession({ sessionId: 'current', idempotencyKey: crypto.randomUUID() });
-            session.current = null;
-            sessionEnded.current = true;
-            setSignedIn(null);
-            setPublicComputer(false);
-            void (revoke ?? Promise.resolve()).catch(() => undefined).finally(() => ending?.tokens.signOut());
-          }}
+          signIn={startSignIn}
+          signOut={signOut}
         />
       </I18nProvider>
     </main>

@@ -32,6 +32,7 @@
   "session.nav.label": "Mail sections",
   "session.nav.mail": "Mail",
   "session.nav.boxes": "Custom boxes",
+  "session.nav.settings": "Settings",
   "signin.public.label": "This is a public or shared computer",
   "signin.public.hint": "Nothing is kept on this device: no mail cache, no saved device, no app lock. Sign out when you are done.",
   "security.title": "Devices and security",

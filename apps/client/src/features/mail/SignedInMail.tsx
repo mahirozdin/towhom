@@ -3,7 +3,9 @@
 // src/app/mailRuntimes.ts) the signed-in view shows a section switch between
 //   - Mail: the mail workspace (P11.02) with the Screener (P10.06, `screener`) and the action views (P10.07,
 //     `actionViews`: Action Required, Awaiting Reply, Possibly missed with their one-action correction);
-//   - Custom boxes: the smart boxes screen (P10.05, UX-07), also opened from the mail tree's Library group (P10.11).
+//   - Custom boxes: the smart boxes screen (P10.05, UX-07), also opened from the mail tree's Library group (P10.11);
+//   - Settings (P12.13, ADR-0020): the Settings screen (UX-12) over the same store, with the production sources the
+//     app hands in (`settings`); without them there is no Settings entry.
 // The app builds the production sources over the session's backend client, acting in the organization the store was
 // opened for (src/app/mailArea.tsx, loaded on demand: entry bundle budget, blueprint §16.1). Every decision here is
 // view state at the backend and in the store: nothing moves, deletes or flags mail at the provider (I-07).
@@ -13,6 +15,7 @@ import type { BodySource, MailStoreCaller } from '../../store/mailbox';
 import type { SmartBoxSource } from '../../sync/smartBoxes';
 import { SmartBoxes } from '../boxes/SmartBoxes';
 import type { WorkspaceReminders } from '../reminders/Reminders';
+import { Settings, type SettingsProps } from '../settings/Settings';
 import { MailWorkspace, type WorkspaceActionViews, type WorkspaceScreener } from './MailWorkspace';
 
 export interface SignedInMailProps {
@@ -30,14 +33,16 @@ export interface SignedInMailProps {
   smartBoxes: SmartBoxSource;
   /** P12.10: snooze, follow-up, scheduled sends and working hours (`createRemindersSource`); omitted = none. */
   reminders?: WorkspaceReminders;
+  /** P12.13: the Settings screen's sources and callbacks (everything but the store); omitted = no Settings entry. */
+  settings?: Omit<SettingsProps, 'store'>;
 }
 
-type Section = 'mail' | 'boxes';
+type Section = 'mail' | 'boxes' | 'settings';
 
 /** P10.11: the mail tree's Library group opens the Custom boxes section. */
 const LIBRARY = ['boxes'] as const;
 
-export function SignedInMail({ store, bodySource, refreshKey, screener, actionViews, smartBoxes, reminders }: SignedInMailProps) {
+export function SignedInMail({ store, bodySource, refreshKey, screener, actionViews, smartBoxes, reminders, settings }: SignedInMailProps) {
   const t = useT();
   const [section, setSection] = useState<Section>('mail');
   return (
@@ -45,6 +50,9 @@ export function SignedInMail({ store, bodySource, refreshKey, screener, actionVi
       <nav className="mail-sections" aria-label={t('session.nav.label')}>
         <button type="button" aria-pressed={section === 'mail'} onClick={() => setSection('mail')}>{t('session.nav.mail')}</button>
         <button type="button" aria-pressed={section === 'boxes'} onClick={() => setSection('boxes')}>{t('session.nav.boxes')}</button>
+        {settings ? (
+          <button type="button" aria-pressed={section === 'settings'} onClick={() => setSection('settings')}>{t('session.nav.settings')}</button>
+        ) : null}
       </nav>
       {section === 'mail' ? (
         <MailWorkspace
@@ -56,6 +64,8 @@ export function SignedInMail({ store, bodySource, refreshKey, screener, actionVi
           {...(reminders ? { reminders } : {})}
           {...(refreshKey === undefined ? {} : { refreshKey })}
         />
+      ) : section === 'settings' && settings ? (
+        <Settings store={store} {...settings} />
       ) : (
         <SmartBoxes source={smartBoxes} store={store} />
       )}
