@@ -24,7 +24,7 @@
 | P8 | IN_PROGRESS | Providers: JMAP, sync, send | P8.12 (⏸M05,M06), P8.35 |
 | P9 | IN_PROGRESS | Smart mail: decision engine | P9.08 (⏸M15), P9.10 (⏸M12,M15) |
 | P10 | IN_PROGRESS | Smart mail: boxes, push | P10.09 (⏸M15), P10.11–P10.17 (P10.09, P10.12–P10.14 bilinen sorun) |
-| P11 | IN_PROGRESS | Product UX: inbox, reader, search | P11.16–P11.18 |
+| P11 | DONE | Product UX: inbox, reader, search | — |
 | P12 | IN_PROGRESS | Product UX: compose, settings | P12.01, P12.10–P12.17 |
 | P13 | IN_PROGRESS | AI | P13.10 (⏸M13), P13.11–P13.13 |
 | P14 | IN_PROGRESS | Agents | P14.01, P14.11–P14.17 |
@@ -377,7 +377,7 @@ P11 surfaces Important and boxes.
 ## P11 — Product UX: inbox, reader, search
 
 - **ID:** P11
-- **Durum:** NOT_STARTED
+- **Durum:** DONE
 - **Bağımlılık:** P6, P8
 - **Amaç:** Reading and finding mail works on every surface within the performance budget.
 - **Blueprint:** P4 Product UX · docs: [ux](docs/product/ux.md), [ADR-0003](docs/adr/0003-html-reader-sandbox.md)
