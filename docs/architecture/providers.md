@@ -344,8 +344,11 @@ Crate: `provider-imap` · ADR: [ADR-0006](../adr/0006-canonical-ids-threading-sy
   `BODY.PEEK` in `EXAMINE` ([`fetch.rs`](../../backend/crates/provider-imap/src/fetch.rs), 50 MiB response bound);
   search runs `UID SEARCH TEXT` per folder (INBOX first, no paging); label membership is `unsupported`.
   Submission fetches the draft, takes the envelope from `From` and `To`/`Cc`/`Bcc`, submits over SMTP, then
-  (best effort) appends the Sent copy exactly once for `ClientAppends` and removes the draft. Test:
-  `stalwart_worker_adapter`.
+  (best effort) appends the Sent copy exactly once for `ClientAppends` and removes the draft only once a Sent copy
+  is confirmed: appended or already there, or for `ProviderSaves` found by Message-ID in the mapped Sent from its
+  pre-submission `UIDNEXT`. No mapped Sent, a refused append or an unseen provider copy keeps the draft as the only
+  sender-side copy (P8.27). Tests: `stalwart_worker_adapter`,
+  [`submit_sent_copy.rs`](../../backend/crates/provider-imap/tests/submit_sent_copy.rs).
 
 <sub>Blueprint §7.5</sub>
 

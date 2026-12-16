@@ -22,7 +22,9 @@
 //!   trash; label membership is `unsupported` here.
 //! * **Drafts and submission:** `APPEND` to `\Drafts`; a submission fetches the draft, submits it over SMTP
 //!   (587 STARTTLS / 465 TLS through the SSRF guard), appends the sender's copy to Sent exactly once when the
-//!   provider keeps none, and removes the draft. A lost final SMTP reply is `ambiguous_submission`.
+//!   provider keeps none, and removes the draft only once a Sent copy is confirmed (appended, already there, or
+//!   the provider's own copy found by Message-ID); otherwise the draft stays as the sender-side copy. A lost
+//!   final SMTP reply is `ambiguous_submission`.
 //!
 //! Nothing here is persisted: payloads go to the caller (I-06); errors are taxonomy kinds only.
 
@@ -1008,13 +1010,28 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
             .ok_or(err(ProviderErrorKind::Unsupported))?;
         let key = *self.imap_key(draft.key())?;
         let folder = self.folder(key.folder)?;
-        let (_, raw) = self
+        let sent = self.special(SpecialUse::Sent);
+        let client_appends = self.config.sent_copy == SentCopy::ClientAppends;
+        let (fetched, sent_from) = self
             .with_session(async |s| {
-                s.fetch_raw(&folder.name, key.uidvalidity, key.uid, RawSection::Full)
-                    .await
+                let fetched = s
+                    .fetch_raw(&folder.name, key.uidvalidity, key.uid, RawSection::Full)
+                    .await?;
+                // A provider that keeps the copy itself files it at or after Sent's current UIDNEXT; taken
+                // before the submission so the confirmation below reads only the new messages (best effort:
+                // without it the whole of Sent is read).
+                let mut sent_from = None;
+                if !client_appends
+                    && fetched.is_some()
+                    && let Some((_, sent)) = &sent
+                    && let Ok(state) = s.examine(sent).await
+                {
+                    sent_from = state.uidnext.and_then(NonZeroU32::new);
+                }
+                Ok((fetched, sent_from))
             })
-            .await?
-            .ok_or(err(ProviderErrorKind::NotFound))?;
+            .await?;
+        let (_, raw) = fetched.ok_or(err(ProviderErrorKind::NotFound))?;
         let envelope = draft_envelope(&raw)?;
         let message = OutgoingMessage::prepare(&raw).map_err(ProviderError::from)?;
         let mut smtp_session = SmtpSession::connect(
@@ -1031,14 +1048,25 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
         let submitted = smtp_session.submit(&envelope, &message).await?;
         smtp_session.quit().await;
         // After a definite accept: the sender's copy (exactly once) and the draft's removal, best effort — the
-        // submission itself stands either way.
-        let sent = self.special(SpecialUse::Sent);
-        let client_appends = self.config.sent_copy == SentCopy::ClientAppends;
+        // submission itself stands either way. The draft goes only once a Sent copy is confirmed (appended or
+        // already there; for a provider that keeps it, found by Message-ID): without one — no mapped Sent, a
+        // refused append, a provider copy not (yet) visible — the draft is the only sender-side copy and stays.
         let _ = self
             .with_session(async |s| {
-                if client_appends && let Some((_, sent)) = &sent {
+                let Some((_, sent)) = &sent else {
+                    return Ok(());
+                };
+                let confirmed = if client_appends {
                     s.append_sent_copy(sent, &raw, &submitted.message_id, None)
                         .await?;
+                    true
+                } else {
+                    !s.find_by_message_id(sent, &submitted.message_id, sent_from)
+                        .await?
+                        .is_empty()
+                };
+                if !confirmed {
+                    return Ok(());
                 }
                 let state = s.select(&folder.name).await?;
                 if state.uidvalidity == key.uidvalidity {
