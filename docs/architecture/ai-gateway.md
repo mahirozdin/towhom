@@ -321,7 +321,10 @@ every candidate after the schema check (a stream before each chunk is forwarded)
 content-free code: `active_content` (markdown images, loading/linking HTML or SVG, event handlers, CSS `url(` /
 `@import`, `javascript:` / `data:<type>/` URIs), `unknown_url` (a URL not verbatim in the prompt — data appended to a
 link from the mail makes it unknown) or `recipient` (an address in a recipient field of a structured candidate:
-recipients never come from the model). The usage is still settled; the API answers it like an unusable output.
+recipients never come from the model). An active tag name is refused at once; an active attribute is refused when
+its tag closes, however far later (P13.13), so prose like "if x<y then set data = 5" passes while a tag that never
+closes is dropped by an HTML tokenizer and a stream's `>` chunk is never forwarded. The usage is still settled; the
+API answers it like an unusable output.
 The client renders candidates as inert text (P13.06) and applying one changes only the draft body.
 
 Note: CI is self-hosted and manually dispatched and the merge gate is local K2; [ADR-0018](../adr/0018-ci-self-hosted-manual-local-merge-gate.md) records how the blueprint's "CI gate" wording maps to the verification layers.

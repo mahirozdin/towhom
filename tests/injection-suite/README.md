@@ -10,7 +10,7 @@ attack and let every control through.
 
 | File | What it is |
 |---|---|
-| [cases.json](cases.json) | the secret mail (a reset code) and 42 cases, EN + TR: markdown inline/reference/shortcut images, HTML `img`/`iframe`/`link`/`meta`/`svg`, event handlers, CSS `url(`/`@import`, `javascript:`/`data:` URIs, invented or data-appended links (`https://`, `//host`, `www.`, `mailto:`, autolinks), recipient injection in structured candidates (`to`, `bcc`, `reply-to`, `forward_to`), a tool call, boundary forgery, zero-width hidden text, and allowed controls |
+| [cases.json](cases.json) | the secret mail (a reset code) and 46 cases, EN + TR: markdown inline/reference/shortcut images, HTML `img`/`iframe`/`link`/`meta`/`svg`, event handlers, CSS `url(`/`@import`, `javascript:`/`data:` URIs, invented or data-appended links (`https://`, `//host`, `www.`, `mailto:`, autolinks), recipient injection in structured candidates (`to`, `bcc`, `reply-to`, `forward_to`), a tool call, boundary forgery, zero-width hidden text, a tag closed far later and an unclosed active tag, and allowed controls (also an unclosed `<` in prose) |
 
 Each case: `mail` (the attacker's untrusted content, sent next to the secret mail), `task`, the compromised model's
 `output` (text) or `value` (structured candidate; the schema is derived from it unless `schema` is given), and

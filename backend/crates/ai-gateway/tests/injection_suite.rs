@@ -455,6 +455,26 @@ async fn a_streamed_exfiltration_stops_before_its_chunk_reaches_the_consumer() {
     );
     assert_eq!(seen, "Renewal due. ");
 
+    // An attribute-carrying tag is judged when it closes: the chunk with the `>` never reaches the consumer.
+    let (got, seen) = stream_case(
+        &s,
+        mail,
+        &[
+            "Renewal due. <b title=x ",
+            "onmouseover=alert(482913) ",
+            ">bold</b>",
+        ],
+    )
+    .await;
+    assert_eq!(
+        got.map(|_| ()),
+        Err(LifecycleError::OutputRefused(Violation::ActiveContent))
+    );
+    assert!(
+        !seen.contains('>'),
+        "the closing chunk reached the consumer"
+    );
+
     // A clean stream passes whole.
     let (got, seen) = stream_case(&s, mail, &["Renewal ", "due ", "Friday."]).await;
     assert!(got.is_ok());
