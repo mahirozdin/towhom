@@ -1002,26 +1002,25 @@ fn decode<T: DeserializeOwned>(response: &Response<'_>) -> Result<T, ClientError
     // Only the `error` object is decoded; other top-level fields are skipped unparsed, so an extra field the
     // number model cannot hold (`"diagnostic":1e400`) does not hide a valid envelope or its `Retry-After`.
     // A derived struct also accepts a JSON array positionally, so the body must open as an object.
-    let Some(envelope) = Some(response.body)
-        .filter(|b| b.trim_ascii_start().starts_with(b"{"))
-        .and_then(|b| serde_json::from_slice::<ErrorEnvelope>(b).ok())
-        .map(|e| e.error)
-        .filter(serde_json::Value::is_object)
-        .map(|error| serde_json::json!({ "error": error }))
-    else {
+    // The typed structs are then read from the bytes, never through `serde_json::Value`: a `Value` keeps the
+    // last of two equal keys, while a derived struct rejects a repeated field (`{"error":[],"error":{...}}`).
+    let body = response.body;
+    let is_envelope = body.trim_ascii_start().starts_with(b"{")
+        && serde_json::from_slice::<ErrorEnvelope>(body).is_ok_and(|e| e.error.is_object());
+    if !is_envelope {
         return Err(ClientError::Unexpected {
             status,
             reason: "error response is not the typed JSON error".to_string(),
         });
-    };
-    if let Ok(typed) = serde_json::from_value::<Error>(envelope.clone()) {
+    }
+    if let Ok(typed) = serde_json::from_slice::<Error>(body) {
         return Err(ClientError::Api {
             status,
             error: typed.error,
             retry_after,
         });
     }
-    match serde_json::from_value::<OpenError>(envelope) {
+    match serde_json::from_slice::<OpenError>(body) {
         Ok(OpenError { error: e }) if !e.code.is_empty() => Err(ClientError::UnknownCode {
             status,
             code: e.code,

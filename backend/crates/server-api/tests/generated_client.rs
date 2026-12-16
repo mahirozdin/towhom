@@ -223,6 +223,38 @@ fn unrepresentable_extra_field_keeps_the_error_envelope() {
     }
 }
 
+// P4.19: JSON with a repeated key is not the typed error. `serde_json::Value` keeps the last key, so a
+// decode through it would accept `{"error":[],"error":{...}}`; the direct parse rejected it, and so must the
+// client, at the top level and inside the `error` object.
+
+#[test]
+fn duplicate_key_is_never_an_error_envelope() {
+    for body in [
+        &br#"{"error":[],"error":{"code":"scope_required","message":"m","retryable":false,"request_id":"req_d1"}}"#[..],
+        &br#"{"error":{"code":"scope_required","message":"m","retryable":false,"request_id":"req_d1"},"error":{"code":"scope_required","message":"m","retryable":false,"request_id":"req_d1"}}"#[..],
+        &br#"{"error":{"code":"internal","code":"scope_required","message":"m","retryable":false,"request_id":"req_d2"}}"#[..],
+        &br#"{"error":{"code":"scope_required","message":"m","retryable":false,"retryable":true,"request_id":"req_d3"}}"#[..],
+        &br#"{"error":{"code":"brand_new_code","message":"m","message":"n","retryable":false,"request_id":"req_d4"}}"#[..],
+    ] {
+        match api::get_health_decode(&response(403, &[], body)) {
+            Err(ClientError::Unexpected { status, .. }) => assert_eq!(status, 403),
+            other => panic!(
+                "expected Unexpected for {}, got {other:?}",
+                String::from_utf8_lossy(body)
+            ),
+        }
+    }
+    // The same envelope without the repeated key is the typed error.
+    let ok = br#"{"error":{"code":"scope_required","message":"m","retryable":false,"request_id":"req_d1"}}"#;
+    match api::get_health_decode(&response(403, &[], ok)) {
+        Err(ClientError::Api { status, error, .. }) => {
+            assert_eq!(status, 403);
+            assert_eq!(error.code, ErrorCode::ScopeRequired);
+        }
+        other => panic!("expected an API error, got {other:?}"),
+    }
+}
+
 #[test]
 fn error_envelope_serializes_to_the_contract_shape() {
     let envelope = api::Error {

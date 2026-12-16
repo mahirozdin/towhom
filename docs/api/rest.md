@@ -1,6 +1,6 @@
 # REST API
 
-> Last updated: 2026-12-13 — P13.01, P13.02, P13.03, P13.05, P13.06, P13.07, P15.01, P15.02, P12.04, P14.02, P14.10, P10.07
+> Last updated: 2026-12-16 — P4.19
 > Source: blueprint §13.1–13.2 · Owner of: agent-access decisions, REST API conventions (headers, status mapping, errors) and the `/v1` endpoint map
 
 Related: [MCP server](mcp.md) · [webhooks](webhooks.md) · [automation and send safety](../architecture/automation.md) · [AI Gateway](../architecture/ai-gateway.md) · [ADR-0011 API contracts, scopes, approvals](../adr/0011-api-contracts-scopes-approvals.md)
@@ -293,7 +293,7 @@ Error shape:
 {"error": {"code": "rate_limited", "message": "Try again later", "retryable": true, "request_id": "req_123"}}
 ```
 
-Error codes are additive: a client that meets a code it does not know keeps the envelope (message, `retryable`, `request_id`, `Retry-After`) and treats the error by its HTTP status. The generated TypeScript client maps such a code to `unexpected_response`; the Rust client returns `ClientError::UnknownCode` with the wire code (P4.14). Only a body that is not the typed error shape is `Unexpected`; that includes a JSON array in place of the envelope or its `error` object, which is never read positionally (P4.16).
+Error codes are additive: a client that meets a code it does not know keeps the envelope (message, `retryable`, `request_id`, `Retry-After`) and treats the error by its HTTP status. The generated TypeScript client maps such a code to `unexpected_response`; the Rust client returns `ClientError::UnknownCode` with the wire code (P4.14). Only a body that is not the typed error shape is `Unexpected`; that includes a JSON array in place of the envelope or its `error` object, which is never read positionally (P4.16), and a body that repeats a key, at the top level or inside the `error` object (P4.19). Other top-level fields beside `error` are skipped unparsed (P4.18).
 
 <sub>Blueprint §13.2</sub>
 
