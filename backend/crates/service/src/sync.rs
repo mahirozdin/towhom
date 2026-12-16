@@ -264,13 +264,25 @@ impl PageToken {
     }
 }
 
+/// Suffix of a page token's `received_at` before the common era (P5.20): `to_char(…, 'YYYY')` prints 2 BC as
+/// `0002`, which Postgres reads back as 2 AD, so the token carries the era Postgres' `timestamptz` input understands.
+const BC_SUFFIX: &str = " BC";
+
 /// `YYYY-MM-DDTHH:MM:SS[.f{1,6}]Z` naming a real instant (calendar day checked, no leap second): the form the
 /// snapshot emits, and nothing Postgres would refuse as `timestamptz` (P5.17). The year is 0001–9999 in four digits
 /// or, as `to_char(…, 'YYYY')` prints a later year, 10000 up to Postgres' largest year 294276 in five or six digits
-/// without a leading zero (P5.18).
+/// without a leading zero (P5.18). A page token adds ` BC` before the common era (P5.20): the year is then 0001–4714
+/// in four digits (proleptic Gregorian, 1 BC a leap year), no earlier than Postgres' first instant
+/// `4714-11-24T00:00:00Z BC`.
 fn is_utc_timestamp(s: &str) -> bool {
     /// Postgres' largest `timestamptz` year (its last instant is `294276-12-31T23:59:59.999999Z`).
     const MAX_YEAR: u32 = 294_276;
+    /// Postgres' earliest `timestamptz` year, BC (its first instant is `4714-11-24T00:00:00Z BC`).
+    const MIN_BC_YEAR: u32 = 4714;
+    let (s, bc) = match s.strip_suffix(BC_SUFFIX) {
+        Some(rest) => (rest, true),
+        None => (s, false),
+    };
     let digits = |d: &[u8]| -> Option<u32> {
         d.iter()
             .all(u8::is_ascii_digit)
@@ -281,7 +293,7 @@ fn is_utc_timestamp(s: &str) -> bool {
     let Some(y) = full.iter().position(|&c| c == b'-') else {
         return false;
     };
-    if !(4..=6).contains(&y) || (y > 4 && full[0] == b'0') {
+    if !(4..=6).contains(&y) || (y > 4 && (full[0] == b'0' || bc)) {
         return false;
     }
     let year = digits(&full[..y]);
@@ -311,7 +323,9 @@ fn is_utc_timestamp(s: &str) -> bool {
     ) else {
         return false;
     };
-    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    // Leap years follow the astronomical year: 1 BC is year 0, 5 BC is year -4.
+    let astro = if bc { year.wrapping_sub(1) } else { year };
+    let leap = astro % 4 == 0 && (astro % 100 != 0 || astro % 400 == 0);
     let days = match month {
         1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
         4 | 6 | 9 | 11 => 30,
@@ -319,9 +333,14 @@ fn is_utc_timestamp(s: &str) -> bool {
         2 => 28,
         _ => return false,
     };
+    let in_range = if bc {
+        (1..MIN_BC_YEAR).contains(&year) || (year == MIN_BC_YEAR && (month, day) >= (11, 24))
+    } else {
+        (1..=MAX_YEAR).contains(&year)
+    };
     shape
         && tail
-        && (1..=MAX_YEAR).contains(&year)
+        && in_range
         && (1..=days).contains(&day)
         && hour < 24
         && minute < 60
@@ -516,7 +535,8 @@ impl Service {
                     to_char(m.received_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'),
                     m.flags, m.size, m.revision,
                     ARRAY(SELECT l.folder_id::text FROM message_locations l
-                           WHERE l.message_id = m.id ORDER BY 1)
+                           WHERE l.message_id = m.id ORDER BY 1),
+                    to_char(m.received_at AT TIME ZONE 'UTC', 'BC') = 'BC'
                FROM messages m
               WHERE m.mailbox_account_id = $1::uuid AND m.deleted_at IS NULL
                 AND ($2::timestamptz IS NULL OR (m.received_at, m.id) < ($2::timestamptz, $3::uuid))
@@ -531,8 +551,11 @@ impl Service {
         .await?;
         let more = rows.len() > limit as usize;
         let mut messages = Vec::with_capacity(rows.len().min(limit as usize));
+        // Whether the last returned row is before the common era: its token position needs the era (P5.20).
+        let mut last_bc = false;
         for r in rows.into_iter().take(limit as usize) {
             let folder_ids: Vec<String> = r.get(6);
+            last_bc = r.get(7);
             messages.push(MessageMeta {
                 message: parse_id(r.get::<&str, _>(0))?,
                 thread: parse_id(r.get::<&str, _>(1))?,
@@ -556,7 +579,11 @@ impl Service {
             (true, Some(last)) => Some(
                 PageToken {
                     cursor: cursor.clone(),
-                    received_at: last.received_at.clone(),
+                    received_at: if last_bc {
+                        format!("{}{BC_SUFFIX}", last.received_at)
+                    } else {
+                        last.received_at.clone()
+                    },
                     message: last.message,
                 }
                 .encode(),
@@ -677,6 +704,13 @@ mod tests {
             "99999-12-31T23:59:59.999999Z",
             "294276-12-31T23:59:59.999999Z",
             "200000-02-29T00:00:00Z",
+            // P5.20: before the common era the token carries ` BC`; 1 BC and 5 BC are leap years.
+            "0002-06-01T00:00:00.000000Z BC",
+            "0001-02-29T00:00:00Z BC",
+            "0005-02-29T00:00:00Z BC",
+            "4713-01-01T00:00:00Z BC",
+            "4714-11-24T00:00:00.000000Z BC",
+            "4714-12-31T23:59:59.999999Z BC",
         ] {
             let t = PageToken::decode(&token(good)).unwrap_or_else(|_| panic!("{good}"));
             assert_eq!(t.received_at, good);
@@ -714,6 +748,18 @@ mod tests {
             "--::TZ",
             "2026",
             "",
+            // P5.20: no BC year before Postgres' first instant, none past four digits, no other era spelling.
+            "0000-01-01T00:00:00Z BC",
+            "4714-11-23T23:59:59.999999Z BC",
+            "4715-01-01T00:00:00Z BC",
+            "10000-01-01T00:00:00Z BC",
+            "0002-02-29T00:00:00Z BC",
+            "0004-02-29T00:00:00Z BC",
+            "0002-06-01T00:00:00Z bc",
+            "0002-06-01T00:00:00ZBC",
+            "0002-06-01T00:00:00Z  BC",
+            "0002-06-01T00:00:00Z AD",
+            "0002-06-01T00:00:00Z BC BC",
         ] {
             assert!(PageToken::decode(&token(bad)).is_err(), "{bad}");
         }
