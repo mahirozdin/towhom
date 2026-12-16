@@ -319,10 +319,16 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
         self.gate.hint()
     }
 
-    /// One delta run (with a reconciliation snapshot when due); paused sends of vanished drafts are returned.
+    /// One delta run (with a reconciliation snapshot when due) after a fresh mailbox enumeration; paused sends of
+    /// vanished drafts are returned.
     async fn delta(&mut self, report: &mut CycleReport) -> Result<(), WorkerError> {
         let account = self.account();
         let now = self.now();
+        // P8.29: enumerate the mailboxes before every delta run (and so before every periodic snapshot), so a
+        // mailbox created in another client after the account was taken is mapped: IMAP enumerates it and JMAP
+        // keeps its locations instead of dropping them as unmapped. An unchanged map leaves the adapter as it is.
+        self.keep_lease().await?;
+        self.sync_folders().await?;
         let recording = Recording {
             inner: &self.store,
             vanished: Mutex::new(Vec::new()),

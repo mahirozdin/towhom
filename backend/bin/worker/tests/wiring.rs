@@ -44,6 +44,7 @@ use provider_sync::BodySink;
 use provider_sync::backfill::{BackfillPlan, BackfillState, BackfillStatus, Position};
 use provider_sync::folders::{FolderMap, FolderRole, RemoteFolder};
 use provider_sync::pg::PgSendStore;
+use provider_sync::pipeline::ReconcilePolicy;
 use provider_sync::send::{SendConfig, SendEngine, SendRequest, SendStore};
 use sqlx::postgres::{PgPool, PgPoolOptions};
 use sqlx::{AssertSqlSafe, Executor, Row};
@@ -90,6 +91,14 @@ fn key(n: u32) -> ProviderKey {
     })
 }
 
+/// A mailbox without a special-use role (a user folder).
+fn user_folder(id: &str, name: &str) -> RemoteFolder {
+    RemoteFolder {
+        role: None,
+        ..remote(id, name, FolderRole::Inbox)
+    }
+}
+
 fn remote(id: &str, name: &str, role: FolderRole) -> RemoteFolder {
     RemoteFolder {
         provider_id: OpaqueId::new(id).unwrap(),
@@ -106,6 +115,7 @@ fn remote(id: &str, name: &str, role: FolderRole) -> RemoteFolder {
 struct TestAdapter {
     fake: Arc<FakeProvider>,
     folders: Vec<RemoteFolder>,
+    created: Arc<Mutex<Vec<RemoteFolder>>>,
     map: Arc<Mutex<Option<FolderMap>>>,
     notice: Arc<Notify>,
     on_submit: Arc<Mutex<Option<SubmitHook>>>,
@@ -199,7 +209,8 @@ impl ProviderAdapter for TestAdapter {
 
 impl MailboxAdapter for TestAdapter {
     async fn list_folders(&self, _: &AccountRef) -> Result<Vec<RemoteFolder>, ProviderError> {
-        Ok(self.folders.clone())
+        let created = self.created.lock().unwrap().clone();
+        Ok(self.folders.iter().cloned().chain(created).collect())
     }
 
     fn use_folder_map(&self, map: &FolderMap) {
@@ -238,6 +249,8 @@ struct Env {
     on_submit: Arc<Mutex<Option<SubmitHook>>>,
     on_fetch: Arc<Mutex<Option<SubmitHook>>>,
     extra: Vec<RemoteFolder>,
+    /// Mailboxes created at the provider after the adapters were made (another client), shared by all of them.
+    created: Arc<Mutex<Vec<RemoteFolder>>>,
 }
 
 impl Env {
@@ -249,6 +262,7 @@ impl Env {
             on_submit: Arc::new(Mutex::new(None)),
             on_fetch: Arc::new(Mutex::new(None)),
             extra: Vec::new(),
+            created: Arc::new(Mutex::new(Vec::new())),
         }
     }
     /// The account also has a Sent mailbox.
@@ -267,6 +281,7 @@ impl Env {
             .into_iter()
             .chain(self.extra.iter().cloned())
             .collect(),
+            created: self.created.clone(),
             map: self.map.clone(),
             notice: self.notice.clone(),
             on_submit: self.on_submit.clone(),
@@ -1032,6 +1047,124 @@ async fn synced(
     w.hint();
     w.cycle().await.unwrap();
     w
+}
+
+/// Live folders of the account and the stored locations of message e`n`.
+async fn folder_count(db: &PgPool) -> i64 {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM folders WHERE mailbox_account_id = $1::uuid AND deleted_at IS NULL",
+    )
+    .bind(ACCT_A)
+    .fetch_one(db)
+    .await
+    .unwrap()
+}
+
+async fn locations(db: &PgPool, n: u32) -> Vec<String> {
+    sqlx::query_scalar(
+        "SELECT l.folder_id::text FROM message_locations l JOIN messages m ON m.id = l.message_id
+          WHERE m.provider_key = $1 ORDER BY 1",
+    )
+    .bind(format!("jmap:e{n}"))
+    .fetch_all(db)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_folder_created_after_the_claim_is_mapped_on_the_next_delta_and_periodic_snapshot() {
+    // P8.29 (P8 review): a mailbox created in another client after the account was taken must reach the folder map
+    // on a normal delta run (no refused cursor, no new claim), so its messages keep their location; the same holds
+    // for a periodic reconciliation snapshot. Without a hint nothing runs (no delta, no enumeration).
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new();
+    // Reconciliation every minute, well inside the 10-minute lease.
+    let lease = claim(&pool, "worker-a", T0).await;
+    let r = roots();
+    let mut w = AccountWorker::new(
+        pool.clone(),
+        "worker-a",
+        lease,
+        env.adapter(),
+        CountingBodies::default(),
+        r.keyring(org()).unwrap(),
+        r.keyring(org()).unwrap(),
+        AccountConfig {
+            reconcile: ReconcilePolicy::every(60_000),
+            ..config()
+        },
+        clock(&now),
+    )
+    .expect("worker");
+    w.start().await.unwrap();
+    env.deliver(1);
+    env.deliver(2);
+    w.hint();
+    w.cycle().await.unwrap();
+    assert_eq!(live_keys(&db).await.len(), 2);
+    assert_eq!(folder_count(&db).await, 3);
+    let created_before = events(&db, "folder.created").await;
+
+    // Another client creates "Projekte İş 日本" at the provider.
+    env.created
+        .lock()
+        .unwrap()
+        .push(user_folder("projects", "Projekte İş 日本"));
+    assert_eq!(w.cycle().await.unwrap().delta, None);
+    assert!(
+        env.map
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .get("projects")
+            .is_none()
+    );
+
+    // A notice: a normal delta run (the cursor is accepted) maps the new mailbox first.
+    w.hint();
+    let r = w.cycle().await.unwrap();
+    let delta = r.delta.expect("delta ran");
+    assert!(!delta.restarted && !r.reconciled, "{delta:?}");
+    assert_eq!(folder_count(&db).await, 4);
+    assert_eq!(events(&db, "folder.created").await, created_before + 1);
+    let projects = env.folder("projects");
+
+    // A message filed there by the other client comes in with that location.
+    let mut m3 = env.msg(3);
+    m3.locations = vec![projects];
+    env.fake
+        .deliver(&account(), m3, b"Subject: s3\r\n\r\nx\r\n".to_vec());
+    w.hint();
+    w.cycle().await.unwrap();
+    assert_eq!(locations(&db, 3).await, vec![projects.to_string()]);
+
+    // A second mailbox created before the periodic reconciliation is mapped by that snapshot run.
+    env.created
+        .lock()
+        .unwrap()
+        .push(user_folder("receipts", "Receipts"));
+    now.store(T0 + 120_000, Ordering::SeqCst);
+    w.hint();
+    let r = w.cycle().await.unwrap();
+    assert!(r.reconciled);
+    assert_eq!(folder_count(&db).await, 5);
+    assert!(
+        env.map
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .get("receipts")
+            .is_some()
+    );
+    // The snapshot kept every message and its location.
+    assert_eq!(live_keys(&db).await.len(), 3);
+    assert_eq!(locations(&db, 3).await, vec![projects.to_string()]);
 }
 
 #[tokio::test]
