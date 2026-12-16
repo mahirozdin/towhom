@@ -1,0 +1,329 @@
+// @vitest-environment jsdom
+// SPDX-License-Identifier: AGPL-3.0-only
+// P8.33 (P8 review): the shipped app drives the mail runtime. Expected behaviour (docs/architecture/sync.md "Offline
+// commands", src/sync/runtime.ts): once a product session exists the app opens that session's local store (the
+// organization `GET /v1/me` names, on the verified server) and runs every mailbox account found there, so
+//   * a Send pressed offline (a local `pending_send` draft) creates the backend draft and sends it with the draft's
+//     send key as soon as the connection returns (the `online` hint), exactly once;
+//   * a bootstrap that failed for lack of a connection is retried on the next `online` hint;
+//   * an account that reaches the store later (the change feed, onboarding) gets its runtime on the next hint;
+//   * sign-out stops it all: no listener is left and the store is closed.
+import { StrictMode, act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { App } from '../src/app/App';
+import { type MailRuntimeApi, type MailRuntimeStore, startMailRuntimes } from '../src/app/mailRuntimes';
+import { API_VERSION } from '../src/generated/api';
+import type { CreateDraftOptions, Draft, Me, Operation, SendDraftOptions } from '../src/generated/api';
+import { apiMinor, type ServerIdentity } from '../src/session/handshake';
+import { ServerAddressStore, parseServerAddress } from '../src/session/serverAddress';
+import { createWebAdapter, type WebScope } from '../src/platform/web';
+import { LocalStoreClient, type StorePort } from '../src/store/client';
+import { createStoreHost, type StoreRequest } from '../src/store/host';
+import { MemoryKeyStore } from '../src/store/keyStore';
+import type { LocalProfile } from '../src/store/profile';
+import type { ConnectivityEvents } from '../src/sync/runtime';
+import { account, memDb, wrapDb } from './store-support';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const PAGE = 'https://app.towhom.example';
+const SERVER = 'https://mail.example.org';
+const ORG = '01900000-0000-7000-8000-00000000a001';
+const ACC = '01900000-0000-7000-8000-00000000acc1';
+const ACC2 = '01900000-0000-7000-8000-00000000acc2';
+const DRAFT = '01900000-0000-7000-8000-0000000de0a1';
+const DRAFT2 = '01900000-0000-7000-8000-0000000de0a2';
+
+/** A store Worker (host ↔ client) over one in-memory database; records every open and close. */
+async function storeDevice() {
+  const db = await memDb();
+  // jsdom swaps the global typed-array constructors, so the store's byte values (Node's TextEncoder and WebCrypto)
+  // fail SQLite WASM's bind type check; re-wrap them in the current realm's Uint8Array (test plumbing only, as in
+  // sync-health-ui.test.tsx).
+  const fix = (bind: unknown) => (Array.isArray(bind)
+    ? bind.map((v) => (ArrayBuffer.isView(v) ? new Uint8Array(v.buffer, v.byteOffset, v.byteLength) : v)) : bind);
+  const file = wrapDb(db, {
+    close: () => undefined,
+    exec: ((sql: string, opts?: { bind?: unknown }) => (opts ? db.exec(sql, { ...opts, bind: fix(opts.bind) } as never) : db.exec(sql))) as never,
+  });
+  const host = createStoreHost({ openDb: async () => file, deleteDb: async () => undefined, keyStore: new MemoryKeyStore(), memoryKeyStore: () => new MemoryKeyStore() });
+  const listeners: ((e: MessageEvent) => void)[] = [];
+  const port: StorePort = {
+    postMessage: (req: StoreRequest) => void host(req).then((res) => listeners.forEach((l) => l({ data: res } as MessageEvent))),
+    addEventListener: (_t, fn) => listeners.push(fn as (e: MessageEvent) => void),
+  };
+  const client = new LocalStoreClient(port);
+  const log: string[] = [];
+  const store = {
+    call: (...args: unknown[]) => (client.call as (...a: unknown[]) => Promise<unknown>)(...args),
+    open: (p: LocalProfile, o: { persistent: boolean }) => {
+      log.push(`open ${p.instanceId} ${p.organizationId} ${o.persistent ? 'persistent' : 'memory'}`);
+      return client.open(p, o);
+    },
+    close: () => {
+      log.push('close');
+      return client.close();
+    },
+  } as unknown as MailRuntimeStore;
+  return { client, store, log };
+}
+
+/** Queues a Send offline the way the composer does (store/mailbox saveDraft + queueSend). */
+async function queueSend(client: LocalStoreClient, draftId: string, accountId: string) {
+  await client.call('upsertAccount', account(accountId));
+  await client.call('saveDraft', { draftId, accountId, to: ['ayşe@örnek.tr'], cc: [], subject: 'Toplantı', body: 'Yarın 10:00' });
+  const queued = await client.call('queueSend', draftId);
+  expect(queued.status).toBe('pending_send');
+  return queued.sendKey;
+}
+
+/** Connectivity hints as `window` delivers them. */
+function connectivity() {
+  const fns = new Set<() => void>();
+  const events: ConnectivityEvents = {
+    addEventListener: (_t, fn) => void fns.add(fn),
+    removeEventListener: (_t, fn) => void fns.delete(fn),
+  };
+  return { events, fns, online: () => [...fns].forEach((f) => f()) };
+}
+
+/** The backend behind a switchable connection; only what the dispatcher and the bootstrap need. */
+function api() {
+  const net = { online: true };
+  const gate = () => {
+    if (!net.online) throw new TypeError('Failed to fetch');
+  };
+  const drafts = new Map<string, Draft>();
+  const sends: { draftId: string; key: string; org: string | undefined }[] = [];
+  const client = {
+    getMe: async (): Promise<Me> => (gate(), { user_id: 'u-1', locale: 'tr', organization_id: ORG, organizations: [] }),
+    createDraft: async (o: CreateDraftOptions): Promise<Draft> => {
+      gate();
+      const d: Draft = { draft_id: o.body.draft_id, account_id: o.body.account_id, revision: 1, held: false };
+      drafts.set(d.draft_id, d);
+      return d;
+    },
+    getDraft: async () => { throw new TypeError('not used'); },
+    updateDraft: async () => { throw new TypeError('not used'); },
+    sendDraft: async (o: SendDraftOptions): Promise<Operation> => {
+      gate();
+      sends.push({ draftId: o.draftId, key: o.idempotencyKey, org: o.organizationId });
+      return { operation_id: `op-${sends.length}`, status: 'accepted', provider_confirmed: false, revision: 1, request_id: 'r', send_state: 'pending_undo' } as Operation;
+    },
+    // The change feed is not part of this test: every sync read fails after the sends went out.
+    getAccountSnapshot: async () => { throw new TypeError('Failed to fetch'); },
+    getAccountChanges: async () => { throw new TypeError('Failed to fetch'); },
+    getOperation: async () => { throw new TypeError('Failed to fetch'); },
+    createAction: async () => { throw new TypeError('Failed to fetch'); },
+  } as unknown as MailRuntimeApi;
+  return { client, net, drafts, sends };
+}
+
+const settle = async () => {
+  for (let i = 0; i < 50; i++) await new Promise((res) => setTimeout(res, 0));
+};
+
+const SERVER_ID = { instanceId: SERVER, name: 'Example Mail' } as unknown as ServerIdentity;
+const noTimers = { setInterval: vi.fn(() => 1), clearInterval: vi.fn() };
+
+describe('mail runtimes of the shipped app (P8.33)', () => {
+  it('a Send queued while offline leaves once the connection returns, exactly once', async () => {
+    const dev = await storeDevice();
+    const b = api();
+    const c = connectivity();
+    const running = startMailRuntimes({ api: b.client, store: dev.store, server: SERVER_ID, publicComputer: false, connectivity: c.events, timers: noTimers });
+    await running.ready;
+    expect(dev.log).toEqual([`open ${SERVER} ${ORG} persistent`]);
+
+    // Offline: the Send is queued locally; a hint without a connection sends nothing and keeps it queued.
+    b.net.online = false;
+    const key = await queueSend(dev.client, DRAFT, ACC);
+    c.online();
+    await settle();
+    expect(b.drafts.size).toBe(0);
+    expect((await dev.client.call('getDraft', DRAFT))?.status).toBe('pending_send');
+
+    // The connection returns: the `online` hint creates the backend draft and sends it with the send key.
+    b.net.online = true;
+    c.online();
+    await settle();
+    expect(b.drafts.get(DRAFT)).toMatchObject({ account_id: ACC });
+    expect(b.sends).toEqual([{ draftId: DRAFT, key, org: ORG }]);
+    expect(await dev.client.call('getDraft', DRAFT)).toBeNull();
+    c.online();
+    await settle();
+    expect(b.sends).toHaveLength(1);
+
+    // Stop: no listener left, the store is closed.
+    running.stop();
+    await running.closed;
+    expect(c.fns.size).toBe(0);
+    expect(dev.log.at(-1)).toBe('close');
+  });
+
+  it('retries a bootstrap that failed offline and starts an account that appears later', async () => {
+    const dev = await storeDevice();
+    await dev.client.open({ instanceId: SERVER, organizationId: ORG }, { persistent: true });
+    const key = await queueSend(dev.client, DRAFT, ACC);
+    await dev.client.close();
+
+    const b = api();
+    b.net.online = false;
+    const c = connectivity();
+    const running = startMailRuntimes({ api: b.client, store: dev.store, server: SERVER_ID, publicComputer: true, connectivity: c.events, timers: noTimers });
+    await settle();
+    expect(dev.log).toEqual([]); // no organization without a connection: nothing opened, nothing sent
+    expect(b.sends).toHaveLength(0);
+
+    b.net.online = true;
+    c.online();
+    await running.ready;
+    await settle();
+    expect(dev.log).toEqual([`open ${SERVER} ${ORG} memory`]);
+    expect(running.runtimes).toHaveLength(0); // a "public computer" store starts empty: the old draft is not there
+
+    // An account reaches the store later and a Send is queued for it: the next hint starts its runtime and it sends.
+    const key2 = await queueSend(dev.client, DRAFT2, ACC2);
+    c.online();
+    await settle();
+    expect(running.runtimes.map((r) => r.health.accountId)).toEqual([ACC2]);
+    expect(b.sends).toEqual([{ draftId: DRAFT2, key: key2, org: ORG }]);
+    expect(key2).not.toBe(key);
+    running.stop();
+    await running.closed;
+    expect(c.fns.size).toBe(0);
+  });
+});
+
+// ---- The App wiring: a completed product sign-in starts the runtimes over the session's backend client. ----
+
+interface Seen {
+  url: string;
+  method: string;
+  body: string | undefined;
+}
+
+function backend(seen: Seen[], net: { online: boolean }): typeof fetch {
+  const caps = {
+    instance: { name: 'Example Mail', official: false },
+    api: { current: API_VERSION, supported: [apiMinor(API_VERSION)] },
+    features: [],
+    push: { web_push: false, mobile: 'none' },
+  };
+  const json = (v: unknown) => new Response(JSON.stringify(v), { status: 200 });
+  return (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    const method = init?.method ?? 'GET';
+    const path = url.slice(SERVER.length);
+    if (url === `${SERVER}/v1/capabilities`) return json(caps);
+    if (url === `${SERVER}/health`) return new Response('{"status":"ok","provider":"fake"}', { status: 200 });
+    if (url === `${SERVER}/v1/auth/token`) {
+      return json({ access_token: 'twa_access', token_type: 'Bearer', expires_in: 600, refresh_token: 'twr_refresh', refresh_expires_in: 2_592_000 });
+    }
+    if (!net.online) throw new TypeError('Failed to fetch');
+    seen.push({ url, method, body: typeof init?.body === 'string' ? init.body : undefined });
+    if (path === '/v1/me') return json({ user_id: 'u-1', locale: 'tr', organization_id: ORG, organizations: [] });
+    if (path === '/v1/drafts' && method === 'POST') {
+      const body = JSON.parse(String(init?.body)) as { draft_id: string; account_id: string };
+      return json({ draft_id: body.draft_id, account_id: body.account_id, revision: 1, held: false });
+    }
+    if (path === `/v1/drafts/${DRAFT}/send` && method === 'POST') {
+      return json({ operation_id: 'op-1', status: 'accepted', provider_confirmed: false, revision: 1, request_id: 'r', send_state: 'pending_undo' });
+    }
+    if (path === '/v1/sessions/current' && method === 'DELETE') return json({ session_id: 's', revoked: true });
+    return new Response('{}', { status: 404 });
+  }) as typeof fetch;
+}
+
+function surface(path: string) {
+  const assigned: string[] = [];
+  const scope: WebScope = {
+    location: { origin: PAGE, href: `${PAGE}${path}`, pathname: new URL(`${PAGE}${path}`).pathname, assign: (u) => assigned.push(u) },
+    history: { replaceState: () => undefined },
+  };
+  return { adapter: createWebAdapter(scope), assigned };
+}
+
+let host: HTMLDivElement | undefined;
+let root: Root | undefined;
+
+beforeEach(() => {
+  localStorage.clear();
+  sessionStorage.clear();
+  new ServerAddressStore(localStorage).save(parseServerAddress(SERVER));
+});
+
+afterEach(async () => {
+  if (root) await act(async () => root?.unmount());
+  host?.remove();
+  root = undefined;
+  host = undefined;
+});
+
+async function mount(app: React.ReactElement) {
+  host = document.createElement('div');
+  document.body.append(host);
+  const r = createRoot(host);
+  root = r;
+  await act(async () => r.render(<StrictMode>{app}</StrictMode>));
+  const el = host;
+  const click = (text: string) => act(async () => {
+    const b = [...el.querySelectorAll('button')].find((x) => x.textContent === text);
+    if (!b) throw new Error(`no button "${text}" in ${el.innerHTML}`);
+    b.click();
+  });
+  return { el, click, settle: () => act(settle) };
+}
+
+describe('the shipped app runs the mail runtimes (P8.33)', () => {
+  it('after sign-in, a Send queued offline leaves on the online event; sign-out stops the runtimes', async () => {
+    const dev = await storeDevice();
+    await dev.client.open({ instanceId: SERVER, organizationId: ORG }, { persistent: true });
+    const key = await queueSend(dev.client, DRAFT, ACC);
+    await dev.client.close();
+    dev.log.length = 0;
+
+    const seen: Seen[] = [];
+    const net = { online: true };
+    const c = connectivity();
+    const start = surface('/');
+    const a = await mount(<App adapter={start.adapter} fetch={backend(seen, net)} localStore={() => dev.store} connectivity={c.events} />);
+    await a.click('Connect');
+    await a.settle();
+    await a.click('Continue in your browser');
+    await a.settle();
+    const state = new URL(start.assigned[0] ?? '').searchParams.get('state') ?? '';
+    await act(async () => root?.unmount());
+    root = undefined;
+
+    // The browser comes back while the connection is down: signed in, but nothing reaches the backend yet.
+    net.online = false;
+    const back = surface(`/auth/callback?code=twc_one-time&state=${encodeURIComponent(state)}`);
+    const b = await mount(<App adapter={back.adapter} fetch={backend(seen, net)} localStore={() => dev.store} connectivity={c.events} />);
+    await b.settle();
+    expect(b.el.querySelector('[data-session="signed-in"]')).not.toBeNull();
+    expect(seen).toHaveLength(0);
+    expect(c.fns.size).toBeGreaterThan(0);
+
+    // The connection returns: the session's store opens and the queued Send is created and sent with its key.
+    net.online = true;
+    await act(async () => c.online());
+    await b.settle();
+    await act(async () => c.online());
+    await b.settle();
+    expect(dev.log[0]).toBe(`open ${SERVER} ${ORG} persistent`);
+    const draftCreate = seen.find((s) => s.url === `${SERVER}/v1/drafts` && s.method === 'POST');
+    expect(JSON.parse(draftCreate?.body ?? '{}')).toMatchObject({ draft_id: DRAFT, account_id: ACC });
+    const sends = seen.filter((s) => s.url === `${SERVER}/v1/drafts/${DRAFT}/send`);
+    expect(sends).toHaveLength(1);
+    expect(await dev.client.call('getDraft', DRAFT)).toBeNull();
+    expect(key).toBeTruthy();
+
+    // Sign-out: the runtimes stop listening and the store is closed.
+    await b.click('Sign out');
+    await b.settle();
+    expect(c.fns.size).toBe(0);
+    expect(dev.log.at(-1)).toBe('close');
+  });
+});

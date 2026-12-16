@@ -17,6 +17,9 @@
 // are dropped; the signed-in view lists the devices and offers the app lock; a "public computer" sign-in (chosen on
 // the sign-in screen, carried in the pending-login storage) uses a one-off device ID and offers no app lock.
 // P12.08: <html lang> and dir follow the resolved UI language.
+// P8.33: a signed-in session starts the mail runtimes (src/app/mailRuntimes.ts) over the session's backend client and
+// local store, with the window's `online` event as reconnect hint, so queued sends and actions leave once the
+// connection returns; sign-out and unmount stop them.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { I18nProvider } from '../i18n/I18nProvider';
 import { type MessageKey, resolveLocale, translate } from '../i18n';
@@ -37,7 +40,10 @@ import { type SignedIn, deviceIdentity, finishSignIn, signInProblem } from '../s
 import { type KeyValueStorage, ServerAddressStore, addressText, endpointFor } from '../session/serverAddress';
 import { beginSignIn, pendingServerAddress } from '../session/signIn';
 import { createTokenEndpoint } from '../session/tokenEndpoint';
+import { startLocalStoreWorker } from '../store/client';
 import { createBackendClient } from '../sync/network';
+import type { ConnectivityEvents } from '../sync/runtime';
+import { type MailRuntimeStore, startMailRuntimes } from './mailRuntimes';
 import { AppShell } from './AppShell';
 import { type BackendStatus, checkConfiguredBackend } from './backendStatus';
 
@@ -77,9 +83,21 @@ export interface AppProps {
   adapter?: PlatformAdapter;
   /** Fetch for the backend calls (tests); default the global one. */
   fetch?: typeof fetch;
+  /**
+   * The local store the mail runtimes use (tests); default the store Worker, started once per app when the surface
+   * has Workers. Without a store no runtime starts.
+   */
+  localStore?: () => MailRuntimeStore | undefined;
+  /** Connectivity hints of the mail runtimes (tests); default the window. */
+  connectivity?: ConnectivityEvents;
 }
 
-export function App({ adapter, fetch: fetchFn }: AppProps = {}) {
+function defaultLocalStore(surface: PlatformAdapter): MailRuntimeStore | undefined {
+  if (typeof Worker === 'undefined') return undefined;
+  return startLocalStoreWorker(surface.keyStore()) as unknown as MailRuntimeStore;
+}
+
+export function App({ adapter, fetch: fetchFn, localStore, connectivity }: AppProps = {}) {
   const surface = useMemo(() => adapter ?? platform(), [adapter]);
   const [backend, setBackend] = useState<BackendStatus>('checking');
   const addresses = useMemo(() => new ServerAddressStore(storage('localStorage')), []);
@@ -175,6 +193,25 @@ export function App({ adapter, fetch: fetchFn }: AppProps = {}) {
       ...(fetchFn ? { fetch: fetchFn } : {}),
     })
     : null), [signedIn, fetchFn]);
+  // P8.33: one store client per app (a Worker per sign-in would outlive its session), opened per session.
+  const store = useRef<MailRuntimeStore | null | undefined>(undefined);
+  const storeClosed = useRef<Promise<void>>(Promise.resolve());
+  useEffect(() => {
+    if (!signedIn || !api) return undefined;
+    if (store.current === undefined) store.current = (localStore ? localStore() : defaultLocalStore(surface)) ?? null;
+    if (!store.current) return undefined;
+    const events = connectivity ?? (globalThis as unknown as Partial<ConnectivityEvents>);
+    const running = startMailRuntimes({
+      api,
+      store: store.current,
+      server: signedIn.server,
+      publicComputer,
+      after: storeClosed.current,
+      ...(typeof events.addEventListener === 'function' ? { connectivity: events as ConnectivityEvents } : {}),
+    });
+    storeClosed.current = running.closed;
+    return () => running.stop();
+  }, [signedIn, api, publicComputer, localStore, connectivity, surface]);
   const dropSession = useCallback(() => {
     session.current?.tokens.signOut();
     session.current = null;
