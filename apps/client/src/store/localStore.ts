@@ -235,9 +235,13 @@ export class LocalStore {
       }
       transaction(this.db, () => {
         run(this.db, "INSERT INTO fts_messages (fts_messages) VALUES ('delete-all')");
-        for (const t of ['attachments', 'message_correspondents', 'correspondents']) run(this.db, `DELETE FROM ${t}`);
+        // Correspondent rows stay: a name kept from mail that is gone (the address still linked by an address-only
+        // message) is not in any surviving envelope, and writeDerived keeps a stored name when it sees none (P11.15).
+        // Rows no message links any more go after the links are rebuilt.
+        for (const t of ['attachments', 'message_correspondents']) run(this.db, `DELETE FROM ${t}`);
         for (const [id, c] of cols) this.writeFts(id, c);
         for (const [id, d] of derived) this.writeDerived(id, d);
+        pruneCorrespondents(this.db);
         run(this.db, 'DELETE FROM settings WHERE k = ?', [FTS_REINDEX_KEY]);
       });
     });
