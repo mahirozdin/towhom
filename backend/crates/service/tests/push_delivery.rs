@@ -810,3 +810,85 @@ async fn a_dispatch_in_flight_honours_withdrawn_consent_and_unregistered_devices
         1
     );
 }
+
+/// Review P10-R0-10: two first registrations of the same device race. The loser's insert meets the winner's row
+/// (another row ID) and must end up storing its own subscription in the winner's row, sealed for that row — not
+/// fail with a database error because the losing statement aborted its transaction.
+#[tokio::test(flavor = "multi_thread")]
+async fn concurrent_first_registrations_of_one_device_both_succeed() {
+    let f = ApiFixture::start().await.expect("fixture");
+    let s: Service = f.service.clone().with_push(PushConfig {
+        gateways: PushGateways {
+            web_push: Some(MockGateway::new()),
+            apns: None,
+            fcm: None,
+        },
+    });
+    let owner = caller(U_OWNER_A, ORG_A);
+    let keys = FieldKeyring::derive(id(ORG_A), &[(1, FIELD_ROOT)], 1).expect("keyring A");
+
+    // The winner inserts the device row in an open transaction.
+    let mut winner = tenancy::scoped(f.app_pool(), id(ORG_A), None)
+        .await
+        .expect("scope");
+    let winner_row = events::push::register(
+        &mut winner,
+        &keys,
+        id(U_OWNER_A),
+        "race-browser",
+        "web",
+        &web(1),
+    )
+    .await
+    .expect("winner registers");
+
+    // The loser saw no row and inserts with its own row ID; it waits on the winner's uncommitted row.
+    let svc = s.clone();
+    let loser = tokio::spawn(async move {
+        svc.register_push(&owner, "race-browser", "web", &web(2))
+            .await
+    });
+    let mut waiting = false;
+    for _ in 0..200 {
+        let n: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%INSERT INTO devices%'",
+        )
+        .fetch_one(f.admin_pool())
+        .await
+        .expect("activity");
+        if n > 0 {
+            waiting = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert!(
+        waiting,
+        "the second registration blocks on the first insert"
+    );
+    winner.commit().await.expect("winner commits");
+
+    loser
+        .await
+        .expect("join")
+        .expect("the losing registration recovers from the insert race");
+
+    let rows: Vec<(String, Option<Vec<u8>>)> = sqlx::query_as(
+        "SELECT id::text, push_token_enc FROM devices WHERE device_id = 'race-browser'",
+    )
+    .fetch_all(f.admin_pool())
+    .await
+    .expect("rows");
+    assert_eq!(rows.len(), 1, "one device row");
+    assert_eq!(
+        rows[0].0,
+        winner_row.to_string(),
+        "the winner's row is kept"
+    );
+    let enc = rows[0].1.as_deref().expect("subscription stored");
+    assert_eq!(
+        Subscription::open(&keys, winner_row, enc).expect("sealed for the winner's row"),
+        web(2),
+        "the later registration replaced the subscription"
+    );
+}

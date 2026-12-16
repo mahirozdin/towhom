@@ -471,7 +471,8 @@ pub async fn register(
         None => new_row_id()?,
     };
     // Two attempts: a concurrent first registration may win the insert with another row ID, and the envelope is
-    // bound to the row, so seal again for the winner's ID.
+    // bound to the row, so seal again for the winner's ID. On that conflict the statement leaves the winner's
+    // subscription untouched (no error that would abort the transaction) and returns the winner's ID.
     for _ in 0..2 {
         let sealed = subscription.seal(keys, row)?;
         let stored: String = sqlx::query_scalar(
@@ -479,8 +480,11 @@ pub async fn register(
                                   last_seen_at)
              VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7, now())
              ON CONFLICT ON CONSTRAINT devices_org_user_device_key DO UPDATE
-                SET platform = EXCLUDED.platform, push_channel = EXCLUDED.push_channel,
-                    push_token_enc = CASE WHEN devices.id = EXCLUDED.id THEN EXCLUDED.push_token_enc ELSE NULL END,
+                SET platform = CASE WHEN devices.id = EXCLUDED.id THEN EXCLUDED.platform ELSE devices.platform END,
+                    push_channel = CASE WHEN devices.id = EXCLUDED.id THEN EXCLUDED.push_channel
+                                        ELSE devices.push_channel END,
+                    push_token_enc = CASE WHEN devices.id = EXCLUDED.id THEN EXCLUDED.push_token_enc
+                                          ELSE devices.push_token_enc END,
                     last_seen_at = now(), revoked_at = NULL
              RETURNING id::text",
         )
@@ -492,26 +496,11 @@ pub async fn register(
         .bind(subscription.channel().as_str())
         .bind(sealed.as_slice())
         .fetch_one(&mut *conn)
-        .await
-        .or_else(|e| match &e {
-            // The pair check fails when the row ID differs (token NULL, channel set): retry with the winner's ID.
-            sqlx::Error::Database(d) if d.constraint() == Some("devices_push_pair_check") => {
-                Ok(String::new())
-            }
-            _ => Err(e),
-        })?;
+        .await?;
         if stored == row.to_string() {
             return Ok(row);
         }
-        let winner: String = sqlx::query_scalar(
-            "SELECT id::text FROM devices WHERE organization_id = $1::uuid AND user_id = $2::uuid AND device_id = $3",
-        )
-        .bind(organization.to_string())
-        .bind(user.to_string())
-        .bind(device_id)
-        .fetch_one(&mut *conn)
-        .await?;
-        row = winner.parse().map_err(|_| PushError::Database)?;
+        row = stored.parse().map_err(|_| PushError::Database)?;
     }
     Err(PushError::Database)
 }

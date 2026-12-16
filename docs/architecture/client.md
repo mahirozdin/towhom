@@ -272,7 +272,8 @@ Web Push, APNs and FCM carry an opaque event ID and notification type by default
 
 **Backend delivery (P10.08, `events::push`, `service::push`).** A device registers its subscription for its
 platform's only channel (web → Web Push, iOS → APNs, Android → FCM; desktop shells use the tray WebSocket); it is
-stored only as a field envelope bound to the device row. After a classification commit the backend sends one wake-up
+stored only as a field envelope bound to the device row (two concurrent first registrations of one device
+converge on one row: the later one reseals for the winner's row ID and replaces the subscription, P10.16). After a classification commit the backend sends one wake-up
 per member whose own decision is `important` and who still holds a grant, to every live device of that member, with
 no client online (E07): `{"v":1,"e":<22-char base64url random ID>,"t":"mail"}` — the same `e` on every device of the
 user, at most once per user and message (`push_events`). With the user's `notification_previews` consent, unless an enabled
