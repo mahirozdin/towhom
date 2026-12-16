@@ -189,6 +189,7 @@ const ACCT_A3: &str = "01900000-0000-7000-8000-00000001a003";
 /// P14.09: operations an agent may run in its own organization on its member's own data (no A resource named).
 const AGENT_OWN: &[&str] = &[
     "getMe",
+    "getNotificationPreviews",
     "getEntitlements",
     "listModels",
     "getCredits",
@@ -594,6 +595,31 @@ fn request_for(
         // requesting one, so the owner's token keeps working for the operations after it).
         "listSessions" => wire::list_sessions_request(None, org),
         "revokeSession" => wire::revoke_session_request(OWNER_A_SECOND_SESSION, key, None, org),
+        // P10.13: the owner's own device; the delete removes what the register stored (operation order).
+        "registerPush" => wire::register_push_request(
+            "push-device",
+            key,
+            None,
+            org,
+            &wire::PushRegistration {
+                platform: "web".to_owned(),
+                subscription: wire::PushSubscription {
+                    channel: wire::PushChannel::WebPush,
+                    endpoint: Some("https://push.example.test/send/e".to_owned()),
+                    p256dh: Some(format!("BA{}", "A".repeat(85))),
+                    auth: Some("A".repeat(22)),
+                    token: None,
+                },
+            },
+        ),
+        "unregisterPush" => wire::unregister_push_request("push-device", key, None, org),
+        "getNotificationPreviews" => wire::get_notification_previews_request(None, org),
+        "setNotificationPreviews" => wire::set_notification_previews_request(
+            key,
+            None,
+            org,
+            &wire::NotificationPreviewsChange { granted: true },
+        ),
         "listAgentGrants" => wire::list_agent_grants_request(None, org),
         "createAgentGrant" => wire::create_agent_grant_request(
             key,
@@ -1141,6 +1167,10 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                     | "getWorkingHours"
                     | "setWorkingHours"
                     | "listSessions"
+                    | "registerPush"
+                    | "unregisterPush"
+                    | "getNotificationPreviews"
+                    | "setNotificationPreviews"
                     | "listAgentGrants"
                     | "listApprovals"
                     | "listWebhooks"
@@ -1159,6 +1189,10 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                     | "getWorkingHours"
                     | "setWorkingHours"
                     | "listSessions"
+                    | "registerPush"
+                    | "unregisterPush"
+                    | "getNotificationPreviews"
+                    | "setNotificationPreviews"
                     | "listAgentGrants"
                     | "listApprovals"
                     | "listWebhooks"
@@ -1367,6 +1401,10 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                 | "getWorkingHours"
                 | "setWorkingHours"
                 | "listSessions"
+                | "registerPush"
+                | "unregisterPush"
+                | "getNotificationPreviews"
+                | "setNotificationPreviews"
                 | "listAgentGrants"
                 | "listApprovals"
                 | "listWebhooks"

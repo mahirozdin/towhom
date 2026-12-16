@@ -1,6 +1,6 @@
 # Client architecture — one codebase, six surfaces
 
-> Last updated: 2026-12-12 — P10.10
+> Last updated: 2026-12-16 — P10.10, P10.13
 > Source: blueprint §6.1–§6.6 · Owner of: ToWhom's single TypeScript/React client, its shells, surface matrix, client rules, local storage/offline, HTML mail rendering and notifications.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model (client SQLite schema)](data-model.md) · [threat model](../security/threat-model.md) · [performance budget](../benchmarks/performance-budget.md)
@@ -280,7 +280,19 @@ organization policy `notification_previews` is not `{"allowed": true}`, the send
 (display name, else address) and subject, control characters removed and cut to 100 / 200 characters, are added
 (`"p":{"f","s"}`; APNs: `aps.alert` title/body). Envelopes: Web Push = that JSON (encrypted per RFC 8291 by the
 sender); APNs = `{"aps":{"content-available":1},"towhom":{…}}`; FCM = data-only `{"data":{…strings},"android":
-{"priority":"high"}}`. `gone` answers drop the subscription; failures are not retried. Real senders: Web Push port of
-the G-07 sender and the registration REST endpoints + client wake-up handling are P10.13; APNs/FCM wait for M07/M08.
+{"priority":"high"}}`. `gone` answers drop the subscription; failures are not retried. Real senders: Web Push (P16.05
+sender, built by the worker from the instance's VAPID identity, P10.13); APNs/FCM wait for M07/M08.
+
+**Push wake-up on the client (P10.13, `src/sync/push.ts`, `src/sw.ts`).** Turning notifications on is a user action
+in context — the onboarding "Turn on notifications" button or the Settings switch — and only then does the browser
+ask for permission: the app registers the service worker (`/sw.js`), subscribes with the server's
+`push.vapid_public_key` and sends the subscription to `PUT /v1/devices/{device_id}/push` in the session's
+organization (a refused permission registers nothing; a backend refusal also drops the browser subscription; a
+public-computer session never subscribes). The service worker decodes each push (exactly the version-1 shape,
+anything else ignored), shows one notification — sender and subject only when the payload carries `p`, otherwise the
+opaque EN/TR "important mail" text, tagged with the event ID — and posts the wake-up to every open page; the page's
+mail runtimes run one delta pass of every account per new event ID (repeats are ignored). The preview choice is
+`createNotificationPreviewSource` (`GET`/`PUT /v1/me/notification-previews`), the production source for Settings
+(ADR-0020 slice).
 
 <sub>Blueprint §6.6</sub>

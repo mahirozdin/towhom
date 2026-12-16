@@ -443,6 +443,47 @@ export interface SessionRevoked {
   current: boolean;
 }
 
+/** The channel a device's wake-ups go through (web → web_push, ios → apns, android → fcm). */
+export type PushChannel = 'web_push' | 'apns' | 'fcm';
+
+/** A device's push address. `web_push`: the browser's `PushSubscription` — an https `endpoint` (at most 2048 characters) and the `p256dh` (65-byte uncompressed P-256 key) and `auth` (16 bytes) keys, base64url. `apns` / `fcm`: the device `token`. Fields of another channel are refused. */
+export interface PushSubscription {
+  channel: PushChannel;
+  endpoint?: string;
+  p256dh?: string;
+  auth?: string;
+  token?: string;
+}
+
+export interface PushRegistration {
+  /** The device platform (web, ios or android); it decides the only accepted channel. */
+  platform: string;
+  subscription: PushSubscription;
+}
+
+export interface PushRegistered {
+  device_id: string;
+  channel: PushChannel;
+}
+
+export interface PushUnregistered {
+  device_id: string;
+}
+
+/** The member's choice for sender and subject on the lock screen (default not granted). */
+export interface NotificationPreviews {
+  granted: boolean;
+  /** false when an organization policy keeps every push opaque. */
+  allowed_by_policy: boolean;
+  /** Version of the consent text the choice refers to. */
+  version: string;
+}
+
+export interface NotificationPreviewsChange {
+  /** true grants, false withdraws. */
+  granted: boolean;
+}
+
 /** The one surface an agent token is valid on (P14.02). */
 export type AgentAudience = 'rest' | 'mcp';
 
@@ -2099,6 +2140,60 @@ export interface RevokeSessionOptions {
   signal?: AbortSignal;
 }
 
+/** Options of registerPush. */
+export interface RegisterPushOptions {
+  /** The caller's installation ID (the `device_id` the device signs in with), 1–128 characters. */
+  deviceId: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: PushRegistration;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of unregisterPush. */
+export interface UnregisterPushOptions {
+  /** The caller's installation ID (the `device_id` the device signs in with), 1–128 characters. */
+  deviceId: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of getNotificationPreviews. */
+export interface GetNotificationPreviewsOptions {
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of setNotificationPreviews. */
+export interface SetNotificationPreviewsOptions {
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: NotificationPreviewsChange;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
 /** Options of listAgentGrants. */
 export interface ListAgentGrantsOptions {
   /** Request correlation ID; the server generates one when absent and echoes it on every response. */
@@ -2516,6 +2611,14 @@ export interface ApiClient {
   listSessions(options?: ListSessionsOptions): Promise<SessionList>;
   /** Revoke one of the caller's sessions (sign a device out). `DELETE /v1/sessions/{session_id}` · scope `profile:write`. */
   revokeSession(options: RevokeSessionOptions): Promise<SessionRevoked>;
+  /** Register (or replace) the push subscription of one of the caller's devices. `PUT /v1/devices/{device_id}/push` · scope `profile:write`. */
+  registerPush(options: RegisterPushOptions): Promise<PushRegistered>;
+  /** Remove the push subscription of one of the caller's devices. `DELETE /v1/devices/{device_id}/push` · scope `profile:write`. */
+  unregisterPush(options: UnregisterPushOptions): Promise<PushUnregistered>;
+  /** The caller's choice for sender and subject in notifications. `GET /v1/me/notification-previews` · scope `profile:read`. */
+  getNotificationPreviews(options?: GetNotificationPreviewsOptions): Promise<NotificationPreviews>;
+  /** Record the caller's choice for sender and subject in notifications. `PUT /v1/me/notification-previews` · scope `profile:write`. */
+  setNotificationPreviews(options: SetNotificationPreviewsOptions): Promise<NotificationPreviews>;
   /** The caller's agent grants. `GET /v1/agent-grants` · scope `grants:manage`. */
   listAgentGrants(options?: ListAgentGrantsOptions): Promise<AgentGrantList>;
   /** Issue scoped, audience-bound agent access. `POST /v1/agent-grants` · scope `grants:manage`. */
@@ -2890,6 +2993,37 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
       if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
       return call<SessionRevoked>(options, 'DELETE', `/v1/sessions/${encodeURIComponent(opts.sessionId)}`, headers, true, opts.signal, undefined);
+    },
+    registerPush(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<PushRegistered>(options, 'PUT', `/v1/devices/${encodeURIComponent(opts.deviceId)}/push`, headers, true, opts.signal, opts.body);
+    },
+    unregisterPush(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<PushUnregistered>(options, 'DELETE', `/v1/devices/${encodeURIComponent(opts.deviceId)}/push`, headers, true, opts.signal, undefined);
+    },
+    getNotificationPreviews(opts = {}) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<NotificationPreviews>(options, 'GET', `/v1/me/notification-previews`, headers, true, opts.signal, undefined);
+    },
+    setNotificationPreviews(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<NotificationPreviews>(options, 'PUT', `/v1/me/notification-previews`, headers, true, opts.signal, opts.body);
     },
     listAgentGrants(opts = {}) {
       const headers: Record<string, string> = {

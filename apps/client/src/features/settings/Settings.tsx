@@ -6,8 +6,8 @@
 //     cascade (step-up protected), then this device drops the mailbox's local copy; nothing changes at the provider;
 //   - offline cache scope per mailbox (OfflineScopeList.tsx, shared with the sync health details);
 //   - notifications: how notifications reach this device on this server (push, tray, degraded or only while open;
-//     P16.05, notificationMode.ts), and sender and subject on the lock screen only with the member's opt-in (default
-//     off);
+//     P16.05, notificationMode.ts), a switch for background push on this device (P10.13: the permission prompt comes
+//     from that click), and sender and subject on the lock screen only with the member's opt-in (default off);
 //   - AI: the AI processing consent (allow / withdraw, also with AI off) and the models this server offers, managed
 //     or with the member's own key (BYOK);
 //   - privacy: what stays blocked or out of training by design;
@@ -35,6 +35,7 @@ import type { PlanSource } from '../plan/planPanel';
 import { errorMessage } from '../signin/SignInScreen';
 import type { PlatformCapabilities } from '../../platform/adapter';
 import { notificationMode } from './notificationMode';
+import type { PushEnableOutcome, PushRegistrar } from '../../sync/push';
 import { type AccountDisconnector, type DisconnectOutcome, type NotificationPreviewSource, disconnectOutcome } from './settings';
 
 export interface SettingsProps {
@@ -51,8 +52,10 @@ export interface SettingsProps {
   disconnect?: AccountDisconnector;
   /** This surface's capability flags (`PlatformAdapter.capabilities`); omitted = the delivery mode is not shown. */
   surface?: Pick<PlatformCapabilities, 'webPush' | 'nativePush' | 'tray'>;
-  /** Notification preview consent (P10.13); omitted = the server does not offer it yet. */
+  /** Notification preview consent (`createNotificationPreviewSource`, P10.13); omitted = the server does not offer it. */
   notifications?: NotificationPreviewSource;
+  /** Background push on this device (`createPushRegistrar`, P10.13); omitted or unavailable = no switch. */
+  push?: Pick<PushRegistrar, 'available' | 'enable' | 'disable'>;
   /** AI consent and models (`createAiSource`); omitted = AI is not offered by this server. */
   ai?: Pick<AiSource, 'consent' | 'setConsent' | 'listModels'>;
   /** Agent access (`createDeveloperSource`, UX-15); omitted = no agent access section. */
@@ -134,6 +137,7 @@ export function Settings(props: SettingsProps) {
       </Section>
       <Section id="notifications" title={t('settings.notifications.title')}>
         {props.surface ? <NotificationModeNote server={props.server} surface={props.surface} /> : null}
+        {props.push?.available ? <PushOnThisDevice push={props.push} /> : null}
         <NotificationSettings source={props.notifications} />
       </Section>
       <Section id="ai" title={t('settings.ai.title')}>
@@ -319,6 +323,34 @@ function NotificationModeNote({ server, surface }: { server: ServerIdentity; sur
   const t = useT();
   const mode = notificationMode(server, surface);
   return <p data-push-mode={mode}>{t(`settings.notifications.mode.${mode}`)}</p>;
+}
+
+/**
+ * Turning background push on asks the browser for permission at that moment (a user action in context, never on
+ * load); the subscription is registered with the backend. Turning it off removes it there and in the browser.
+ */
+function PushOnThisDevice({ push }: { push: NonNullable<SettingsProps['push']> }) {
+  const t = useT();
+  const [state, setState] = useState<'idle' | 'busy' | PushEnableOutcome | 'off' | 'offFailed'>('idle');
+  const enable = () => {
+    setState('busy');
+    push.enable().then(setState, () => setState('failed'));
+  };
+  const disable = () => {
+    setState('busy');
+    push.disable().then(() => setState('off'), () => setState('offFailed'));
+  };
+  return (
+    <div data-push-device={state}>
+      <button type="button" onClick={enable} disabled={state === 'busy'}>{t('settings.notifications.push.enable')}</button>
+      <button type="button" onClick={disable} disabled={state === 'busy'}>{t('settings.notifications.push.disable')}</button>
+      {state === 'enabled' ? <p role="status">{t('settings.notifications.push.enabled')}</p> : null}
+      {state === 'off' ? <p role="status">{t('settings.notifications.push.off')}</p> : null}
+      {state === 'refused' ? <p role="alert">{t('settings.notifications.push.refused')}</p> : null}
+      {state === 'failed' || state === 'unavailable' || state === 'offFailed'
+        ? <p role="alert">{t('settings.notifications.push.failed')}</p> : null}
+    </div>
+  );
 }
 
 type Loadable<T> = { readonly step: 'loading' } | { readonly step: 'failed' } | { readonly step: 'ready'; readonly value: T };

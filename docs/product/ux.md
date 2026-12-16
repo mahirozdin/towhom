@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-13 — P12.02, P12.04, P12.06, P12.09, P14.06, P10.07
+> Last updated: 2026-12-16 — P12.02, P12.04, P12.06, P12.09, P14.06, P10.07, P10.13
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -145,7 +145,9 @@ once the backend no longer holds the mailbox (also `not_found` on a repeat), its
 step-up, missing permission and other errors keep it and say why. **Offline mail:** the per-mailbox scope list
 (`features/mail/OfflineScopeList.tsx`, shared with the sync health details). **Notifications:** sender and subject
 only with the member's `notification_previews` opt-in (default off), read and written only through a
-`NotificationPreviewSource`; until P10.13 supplies its REST façade the section says the server does not offer it.
+`NotificationPreviewSource` (production: `createNotificationPreviewSource` over `/v1/me/notification-previews`,
+P10.13; without one the section says the server does not offer it); where background push is available a switch turns
+it on or off on this device, the permission prompt coming from that click (P10.13).
 **AI:** AI processing consent (allow / withdraw) and the server's available models, each managed or BYOK, with the
 note that BYOK is free on every plan. **Privacy:** remote images blocked until loaded per message, no training on
 user mail, previews and AI off until turned on. **Plan:** the P15.06 plan panel with the mailbox count. Locked by

@@ -1,6 +1,6 @@
 # Self-hosted deployment and custom server address
 
-> Last updated: 2026-12-13 — P16.01, P16.02, P16.08
+> Last updated: 2026-12-16 — P16.01, P16.02, P16.08, P10.13
 > Source: blueprint §15.2–15.3 · Owner of: the self-host deployment bundle, production compose requirements, official apps with a custom server address, self-hosted mobile push options
 
 Self-hosting is allowed by the [license](licensing.md) without feature or usage limits. A backend account is
@@ -209,6 +209,7 @@ account leases and drives each account through the IMAP + SMTP or JMAP adapter o
 | `TOWHOM_EGRESS` | `self_hosted` (default; private provider hosts allowed) or `official_cloud` (public addresses only) |
 | `TOWHOM_DB_MAX_CONNECTIONS` | Application pool size, 1–1000 (default 16); the vault pool has 4 more |
 | `TOWHOM_MAILBOX_OAUTH_MICROSOFT_CLIENT_ID` | ToWhom's mailbox OAuth client at Microsoft (the same client as the API process). Unset → OAuth mailboxes are unavailable and every other `TOWHOM_MAILBOX_OAUTH_MICROSOFT_*` must be unset |
+| `TOWHOM_VAPID_PRIVATE_KEY_FILE`, `TOWHOM_VAPID_SUBJECT` | The same Web Push identity as the API process (P10.13), both or neither. Set → the worker delivers wake-ups (due reminders; important new mail once a decision model is bound) through the Web Push sender; unset → nothing is pushed and due reminders wait. See [push on a self-hosted instance](#push-on-a-self-hosted-instance) |
 | `TOWHOM_MAILBOX_OAUTH_MICROSOFT_ISSUER`, `_AUTHORIZATION_ENDPOINT`, `_TOKEN_ENDPOINT`, `_JWKS_URI`, `_REDIRECT_URI`, `_CLIENT_SECRET_FILE` | Required with the client ID except the optional secret file: the issuer (one `{tenantid}` placeholder allowed), HTTPS endpoints and the backend's exact callback `https://<api>/v1/accounts/oauth/callback`; access tokens are refreshed single-flight through the token endpoint and kept in the vault |
 
 Servers of per-server presets (Stalwart, Thundermail, Other) are not process configuration: each account stores

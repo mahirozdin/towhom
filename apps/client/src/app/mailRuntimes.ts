@@ -14,6 +14,8 @@
 // stops every runtime, removes the listeners and closes the store; `stop('signOut')` (the session ended: sign-out,
 // a device sign-out, a refused refresh) instead wipes it — rows purged, profile keys dropped, the file deleted — the
 // ADR-0002 sign-out default (P8 review r1).
+// P10.13: a push wake-up (the service worker forwards it, `wakeUps`) is one more hint: decoded, deduplicated by event
+// ID, then a pass plus a delta run of every account's runtime (the change feed carries the truth, never the push).
 import type { AccountSummary, ApiClient } from '../generated/api';
 import type { ServerIdentity } from '../session/handshake';
 import { profileFor } from '../session/handshake';
@@ -22,6 +24,7 @@ import type { MailboxAccount } from '../store/importance';
 import type { DraftApi } from '../sync/drafts';
 import type { SyncApi } from '../sync/engine';
 import type { OutboxApi } from '../sync/outbox';
+import { createWakeUpHandler, parseWakeUp, type WakeUpSource } from '../sync/push';
 import { type ConnectivityEvents, MailRuntime, type MailRuntimeOptions, type RuntimeStoreCaller } from '../sync/runtime';
 
 /** The store the app's runtimes use (the store Worker client, or a test double). */
@@ -39,6 +42,8 @@ export interface MailRuntimesOptions {
   publicComputer: boolean;
   /** Connectivity hints (`window` in the app). */
   connectivity?: ConnectivityEvents;
+  /** Push wake-ups of this device (the platform adapter, P10.13). */
+  wakeUps?: WakeUpSource;
   /** Run period of each runtime and of the bootstrap retry (default 30 s). */
   intervalMs?: number;
   timers?: MailRuntimeOptions['timers'];
@@ -149,6 +154,15 @@ export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
   };
   const timer = timers.setInterval(onHint, interval);
   o.connectivity?.addEventListener('online', onHint);
+  const onWake = createWakeUpHandler(() => {
+    if (stopped) return;
+    void run();
+    for (const rt of runtimes) void rt.kick();
+  });
+  const stopWakeUps = o.wakeUps?.onPushWakeUp((payload) => {
+    const w = parseWakeUp(payload);
+    if (w) onWake(w);
+  });
   void run();
 
   return {
@@ -160,6 +174,7 @@ export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
       stopped = true;
       timers.clearInterval(timer as never);
       o.connectivity?.removeEventListener('online', onHint);
+      stopWakeUps?.();
       for (const rt of runtimes) rt.stop();
       settle(runtimes);
       const end = async (): Promise<void> => {

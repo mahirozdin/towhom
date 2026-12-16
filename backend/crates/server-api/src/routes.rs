@@ -189,6 +189,24 @@ pub const ROUTES: &[Declared] = &[
         id: "revokeSession",
         access: Access::Member(Permission::OwnDevicesManage),
     },
+    // P10.13: push subscriptions of the caller's own devices and the caller's own preview consent (every role holds
+    // OwnDevicesManage). Changing them needs `profile:write`, which no agent grant can hold.
+    Declared {
+        id: "registerPush",
+        access: Access::Member(Permission::OwnDevicesManage),
+    },
+    Declared {
+        id: "unregisterPush",
+        access: Access::Member(Permission::OwnDevicesManage),
+    },
+    Declared {
+        id: "getNotificationPreviews",
+        access: Access::Member(Permission::OwnDevicesManage),
+    },
+    Declared {
+        id: "setNotificationPreviews",
+        access: Access::Member(Permission::OwnDevicesManage),
+    },
     // P14.02: agent grants are issued, listed and revoked by the member for their own membership (every role;
     // the accounts must be readable by the member). First-party only: no agent can hold `grants:manage`.
     Declared {

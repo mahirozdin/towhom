@@ -80,6 +80,7 @@ pub struct Worker<C, B> {
     clock: Clock,
     running: Arc<Mutex<BTreeSet<MailboxAccountId>>>,
     decisions: Option<crate::decide::Decisions>,
+    push: service::reminders::PushGateways,
 }
 
 impl<C, B> std::fmt::Debug for Worker<C, B> {
@@ -121,12 +122,19 @@ impl<C: Connector, B: BodySink + Send + Sync + 'static> Worker<C, B> {
             clock,
             running: Arc::new(Mutex::new(BTreeSet::new())),
             decisions: None,
+            push: service::reminders::PushGateways::default(),
         })
     }
 
     /// P10.12: every account worker classifies and rescores with `decisions` (the deployment's model pool).
     pub fn with_decisions(mut self, decisions: crate::decide::Decisions) -> Self {
         self.decisions = Some(decisions);
+        self
+    }
+
+    /// P10.13: every account worker pushes due reminders through `gateways` (the process's production gateways).
+    pub fn with_push(mut self, gateways: service::reminders::PushGateways) -> Self {
+        self.push = gateways;
         self
     }
 
@@ -170,6 +178,7 @@ impl<C: Connector, B: BodySink + Send + Sync + 'static> Worker<C, B> {
             clock: self.clock.clone(),
             running: self.running.clone(),
             decisions: self.decisions.clone(),
+            push: self.push.clone(),
         }
     }
 
@@ -262,7 +271,9 @@ impl<C: Connector, B: BodySink + Send + Sync + 'static> Worker<C, B> {
             self.clock.clone(),
         ) {
             Ok(w) => {
-                let w = w.with_lease_renewal(self.leases.clone(), self.config.lease_ms);
+                let w = w
+                    .with_lease_renewal(self.leases.clone(), self.config.lease_ms)
+                    .with_push(self.push.clone());
                 match &self.decisions {
                     Some(d) => w.with_decisions(d.clone()),
                     None => w,

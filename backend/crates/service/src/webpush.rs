@@ -230,6 +230,49 @@ impl WebPushSettings {
             _ => Err(WebPushError::Incomplete),
         }
     }
+
+    /// From `TOWHOM_VAPID_PRIVATE_KEY_FILE` (PKCS#8 PEM secret file) and `TOWHOM_VAPID_SUBJECT` read through `var`
+    /// (the process environment in production; shared by the API and worker processes, P10.13): both unset or
+    /// blank → `None`; one of them, an unreadable file, a malformed key or contact → an error naming the variable,
+    /// never the key.
+    pub fn from_env(var: impl Fn(&str) -> Option<String>) -> Result<Option<Self>, String> {
+        let var = |name: &str| var(name).filter(|v| !v.trim().is_empty());
+        let pem = var("TOWHOM_VAPID_PRIVATE_KEY_FILE")
+            .map(|path| {
+                std::fs::read_to_string(path.trim())
+                    .map(Zeroizing::new)
+                    .map_err(|_| {
+                        "TOWHOM_VAPID_PRIVATE_KEY_FILE: cannot read the file it names".to_owned()
+                    })
+            })
+            .transpose()?;
+        let subject = var("TOWHOM_VAPID_SUBJECT");
+        Self::from_values(pem.as_deref().map(String::as_str), subject.as_deref()).map_err(|e| {
+            let name = match e {
+                WebPushError::InvalidSubject => "TOWHOM_VAPID_SUBJECT",
+                WebPushError::Incomplete => "TOWHOM_VAPID_PRIVATE_KEY_FILE / TOWHOM_VAPID_SUBJECT",
+                _ => "TOWHOM_VAPID_PRIVATE_KEY_FILE",
+            };
+            format!("{name}: {e}")
+        })
+    }
+}
+
+/// The push gateways of a production process (P10.13): Web Push with the instance's VAPID identity when `settings`
+/// is configured, delivered through the SSRF-guarded transport under the public-only egress policy (a browser's
+/// push service is always a public HTTPS endpoint, also for a self-hosted instance); APNs and FCM stay unset
+/// until their credentials exist (M07/M08), so those devices are skipped as `unavailable`.
+pub fn production_gateways(settings: Option<WebPushSettings>) -> events::push::PushGateways {
+    events::push::PushGateways {
+        web_push: settings.map(|s| {
+            let transport = crate::webhook_http::GuardedWebhookTransport::new(
+                egress::EgressGuard::new(egress::EgressPolicy::official_cloud()),
+            );
+            Arc::new(WebPushGateway::new(s, transport)) as Arc<dyn PushGateway>
+        }),
+        apns: None,
+        fcm: None,
+    }
 }
 
 struct Len(usize);

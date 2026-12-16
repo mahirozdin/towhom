@@ -1161,6 +1161,93 @@ pub struct SessionRevoked {
     pub current: bool,
 }
 
+/// The channel a device's wake-ups go through (web → web_push, ios → apns, android → fcm).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PushChannel {
+    /// `web_push`
+    #[serde(rename = "web_push")]
+    WebPush,
+    /// `apns`
+    #[serde(rename = "apns")]
+    Apns,
+    /// `fcm`
+    #[serde(rename = "fcm")]
+    Fcm,
+}
+
+impl PushChannel {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            PushChannel::WebPush => "web_push",
+            PushChannel::Apns => "apns",
+            PushChannel::Fcm => "fcm",
+        }
+    }
+}
+
+/// A device's push address. `web_push`: the browser's `PushSubscription` — an https `endpoint` (at most 2048 characters) and the `p256dh` (65-byte uncompressed P-256 key) and `auth` (16 bytes) keys, base64url. `apns` / `fcm`: the device `token`. Fields of another channel are refused.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PushSubscription {
+    /// `channel`
+    pub channel: PushChannel,
+    /// `endpoint`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<String>,
+    /// `p256dh`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p256dh: Option<String>,
+    /// `auth`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth: Option<String>,
+    /// `token`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
+}
+
+/// `PushRegistration` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PushRegistration {
+    /// The device platform (web, ios or android); it decides the only accepted channel.
+    pub platform: String,
+    /// `subscription`
+    pub subscription: PushSubscription,
+}
+
+/// `PushRegistered` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PushRegistered {
+    /// `device_id`
+    pub device_id: String,
+    /// `channel`
+    pub channel: PushChannel,
+}
+
+/// `PushUnregistered` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PushUnregistered {
+    /// `device_id`
+    pub device_id: String,
+}
+
+/// The member's choice for sender and subject on the lock screen (default not granted).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NotificationPreviews {
+    /// `granted`
+    pub granted: bool,
+    /// false when an organization policy keeps every push opaque.
+    pub allowed_by_policy: bool,
+    /// Version of the consent text the choice refers to.
+    pub version: String,
+}
+
+/// `NotificationPreviewsChange` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NotificationPreviewsChange {
+    /// true grants, false withdraws.
+    pub granted: bool,
+}
+
 /// The one surface an agent token is valid on (P14.02).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum AgentAudience {
@@ -3918,6 +4005,34 @@ pub const OPERATIONS: &[OperationSpec] = &[
         public: false,
     },
     OperationSpec {
+        id: "registerPush",
+        method: "PUT",
+        path: "/v1/devices/{device_id}/push",
+        scope: "profile:write",
+        public: false,
+    },
+    OperationSpec {
+        id: "unregisterPush",
+        method: "DELETE",
+        path: "/v1/devices/{device_id}/push",
+        scope: "profile:write",
+        public: false,
+    },
+    OperationSpec {
+        id: "getNotificationPreviews",
+        method: "GET",
+        path: "/v1/me/notification-previews",
+        scope: "profile:read",
+        public: false,
+    },
+    OperationSpec {
+        id: "setNotificationPreviews",
+        method: "PUT",
+        path: "/v1/me/notification-previews",
+        scope: "profile:write",
+        public: false,
+    },
+    OperationSpec {
         id: "listAgentGrants",
         method: "GET",
         path: "/v1/agent-grants",
@@ -5467,6 +5582,124 @@ pub fn revoke_session_request(
 
 /// Decodes the response of [`revoke_session_request`].
 pub fn revoke_session_decode(response: &Response<'_>) -> Result<SessionRevoked, ClientError> {
+    decode(response)
+}
+
+/// Register (or replace) the push subscription of one of the caller's devices. `PUT /v1/devices/{device_id}/push` · scope `profile:write`.
+pub fn register_push_request(
+    device_id: &str,
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+    body: &PushRegistration,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "PUT",
+        path: format!("/v1/devices/{}/push", encode_component(device_id)),
+        headers: hdrs,
+        body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`register_push_request`].
+pub fn register_push_decode(response: &Response<'_>) -> Result<PushRegistered, ClientError> {
+    decode(response)
+}
+
+/// Remove the push subscription of one of the caller's devices. `DELETE /v1/devices/{device_id}/push` · scope `profile:write`.
+pub fn unregister_push_request(
+    device_id: &str,
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "DELETE",
+        path: format!("/v1/devices/{}/push", encode_component(device_id)),
+        headers: hdrs,
+        body: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`unregister_push_request`].
+pub fn unregister_push_decode(response: &Response<'_>) -> Result<PushUnregistered, ClientError> {
+    decode(response)
+}
+
+/// The caller's choice for sender and subject in notifications. `GET /v1/me/notification-previews` · scope `profile:read`.
+pub fn get_notification_previews_request(
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "GET",
+        path: "/v1/me/notification-previews".to_string(),
+        headers: hdrs,
+        body: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`get_notification_previews_request`].
+pub fn get_notification_previews_decode(
+    response: &Response<'_>,
+) -> Result<NotificationPreviews, ClientError> {
+    decode(response)
+}
+
+/// Record the caller's choice for sender and subject in notifications. `PUT /v1/me/notification-previews` · scope `profile:write`.
+pub fn set_notification_previews_request(
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+    body: &NotificationPreviewsChange,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "PUT",
+        path: "/v1/me/notification-previews".to_string(),
+        headers: hdrs,
+        body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`set_notification_previews_request`].
+pub fn set_notification_previews_decode(
+    response: &Response<'_>,
+) -> Result<NotificationPreviews, ClientError> {
     decode(response)
 }
 

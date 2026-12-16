@@ -331,6 +331,35 @@ describe('Notification previews (opt-in)', () => {
     expect(must(r.el.querySelector<HTMLInputElement>('input[name="notification-previews"]')).checked).toBe(false);
     expect(r.text('[data-section="notifications"] [role="alert"]')).toContain('could not be loaded or saved');
   });
+
+  // P10.13: background push on this device is turned on by a click (the permission prompt comes from it, never on
+  // load), off again through the backend; no switch where push is unavailable.
+  it('turns background push on and off on this device only through the switch', async () => {
+    const push = { available: true, enable: vi.fn(() => Promise.resolve('enabled' as const)), disable: vi.fn(() => Promise.resolve()) };
+    const r = await render(await seededStore(), { push, locale: 'tr' });
+    expect(push.enable).not.toHaveBeenCalled();
+    const [on, off] = [...r.el.querySelectorAll<HTMLButtonElement>('[data-push-device] button')];
+    expect(on?.textContent).toBe('Bu cihazda bildirimleri aç');
+    await act(async () => on?.click());
+    await settle();
+    expect(push.enable).toHaveBeenCalledTimes(1);
+    expect(r.text('[data-push-device] [role="status"]')).toContain('arka planda bildirim alıyor');
+    await act(async () => off?.click());
+    await settle();
+    expect(push.disable).toHaveBeenCalledTimes(1);
+    expect(r.el.querySelector('[data-push-device]')?.getAttribute('data-push-device')).toBe('off');
+  });
+
+  it('says so when the permission is refused, and shows no switch without push', async () => {
+    const push = { available: true, enable: vi.fn(() => Promise.resolve('refused' as const)), disable: vi.fn(() => Promise.resolve()) };
+    const r = await render(await seededStore(), { push });
+    await r.click('[data-push-device] button');
+    expect(r.text('[data-push-device] [role="alert"]')).toContain('not allowed');
+    act(() => root?.unmount());
+    host?.remove();
+    const none = await render(await seededStore(), { push: { ...push, available: false } });
+    expect(none.el.querySelector('[data-push-device]')).toBeNull();
+  });
 });
 
 describe('AI consent and models', () => {

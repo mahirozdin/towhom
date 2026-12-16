@@ -339,6 +339,11 @@ export function createCapacitorAdapter(
       return runtime.platform;
     },
 
+    onPushWakeUp() {
+      // No Web Push on this shell (desktop: the tray keeps the live connection; mobile: APNs/FCM wait for M07/M08).
+      return () => undefined;
+    },
+
     onAuthCallback(listener) {
       let live = true;
       let handle: ListenerHandle | null = null;

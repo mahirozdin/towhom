@@ -179,6 +179,7 @@ pub struct AccountWorker<A, B> {
     clock: Clock,
     renewal: Option<(Arc<LeaseManager>, u64)>,
     decisions: Option<Decisions>,
+    push: service::reminders::PushGateways,
 }
 
 impl<A, B> std::fmt::Debug for AccountWorker<A, B> {
@@ -246,6 +247,7 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
             clock,
             renewal: None,
             decisions: None,
+            push: service::reminders::PushGateways::default(),
         })
     }
 
@@ -259,6 +261,13 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
     /// P10.12: classifies the account's mail and runs its `box.rescore` jobs every cycle with `decisions`.
     pub fn with_decisions(mut self, decisions: Decisions) -> Self {
         self.decisions = Some(decisions);
+        self
+    }
+
+    /// P10.13: the push gateways of this process (`service::webpush::production_gateways`); due reminders are
+    /// pushed through them. Without them (the default) due reminders wait unclaimed.
+    pub fn with_push(mut self, gateways: service::reminders::PushGateways) -> Self {
+        self.push = gateways;
         self
     }
 
@@ -468,15 +477,16 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
         .await
     }
 
-    /// P12.04: the reminder due pass of this account (`service::reminders::fire_due`). This process holds no push
-    /// gateway, so due reminders wait unclaimed for a process that can push (`notified_at` stays empty); falling due
-    /// and closing answered follow-ups happen here. Virtual state only: no provider call (I-07).
+    /// P12.04: the reminder due pass of this account (`service::reminders::fire_due`) with this process's push
+    /// gateways ([`Self::with_push`], P10.13). Without a gateway due reminders wait unclaimed for a process that can
+    /// push (`notified_at` stays empty); falling due and closing answered follow-ups happen here either way. Virtual
+    /// state only: no provider call (I-07).
     pub async fn run_reminders(&self) -> Result<service::reminders::ReminderPass, WorkerError> {
         self.keep_lease().await?;
         service::reminders::fire_due(
             &self.pool,
             &self.keys,
-            &service::reminders::PushGateways::default(),
+            &self.push,
             self.lease.account,
             self.now(),
         )

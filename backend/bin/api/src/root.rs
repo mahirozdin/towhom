@@ -408,27 +408,7 @@ pub fn parse_cors(var: impl Fn(&str) -> Option<String>) -> Result<Vec<String>, S
 pub fn parse_web_push(
     var: impl Fn(&str) -> Option<String>,
 ) -> Result<Option<service::webpush::WebPushSettings>, String> {
-    let var = |name: &str| var(name).filter(|v| !v.trim().is_empty());
-    let pem = var("TOWHOM_VAPID_PRIVATE_KEY_FILE")
-        .map(|path| {
-            read_secret(path.trim(), "TOWHOM_VAPID_PRIVATE_KEY_FILE").map(zeroize::Zeroizing::new)
-        })
-        .transpose()?;
-    let subject = var("TOWHOM_VAPID_SUBJECT");
-    service::webpush::WebPushSettings::from_values(
-        pem.as_deref().map(String::as_str),
-        subject.as_deref(),
-    )
-    .map_err(|e| {
-        let name = match e {
-            service::webpush::WebPushError::InvalidSubject => "TOWHOM_VAPID_SUBJECT",
-            service::webpush::WebPushError::Incomplete => {
-                "TOWHOM_VAPID_PRIVATE_KEY_FILE / TOWHOM_VAPID_SUBJECT"
-            }
-            _ => "TOWHOM_VAPID_PRIVATE_KEY_FILE",
-        };
-        format!("{name}: {e}")
-    })
+    service::webpush::WebPushSettings::from_env(var)
 }
 
 /// The entitlement provider from `TOWHOM_BILLING` and `TOWHOM_ENTITLEMENT_MATRIX_FILE` (P15.07): unset → a

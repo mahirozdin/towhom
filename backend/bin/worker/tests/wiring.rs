@@ -2126,3 +2126,97 @@ async fn the_api_provider_port_refreshes_the_folder_map_of_an_open_account() {
     assert_eq!(env.map.lock().unwrap().as_ref().unwrap().len(), 3);
     assert_eq!(connects.load(Ordering::SeqCst), 1);
 }
+
+/// P10.13: the process's push gateways reach the reminder due pass. Expected (docs/architecture/sync.md "Snooze,
+/// follow-up and working hours"): without a gateway a due snooze waits unclaimed; with the gateway it is claimed
+/// once and its member's registered browser gets one opaque wake-up (kind `mail`, no preview).
+#[tokio::test]
+async fn due_reminders_are_pushed_through_the_process_gateways() {
+    use base64::Engine;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use events::push::{MockGateway, PushGateways, Subscription};
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new();
+    let user = "01900000-0000-7000-8000-000000000001";
+    // The member reads the account and has one browser registered for Web Push.
+    let device = uuid(0xd0);
+    let mut key = vec![4u8];
+    key.extend([7u8; 64]);
+    let sub = Subscription::WebPush {
+        endpoint: "https://push.example.test/send/worker".to_owned(),
+        p256dh: URL_SAFE_NO_PAD.encode(&key),
+        auth: URL_SAFE_NO_PAD.encode([7u8; 16]),
+    };
+    let sealed = sub.seal(&roots().keyring(org()).unwrap(), device).unwrap();
+    db.execute(AssertSqlSafe(format!(
+        "INSERT INTO mailbox_grants (id, organization_id, mailbox_account_id, grantee_type, grantee_membership_id,
+                                     grantee_team_id, scope, granted_by_membership_id)
+         VALUES ('{grant}', '{ORG_A}', '{ACCT_A}', 'member', '{MEMBER_A}', NULL, 'manage', '{MEMBER_A}')",
+        grant = uuid(0x9a)
+    )))
+    .await
+    .expect("grant");
+    sqlx::query(
+        "INSERT INTO devices (id, organization_id, user_id, device_id, platform, push_channel, push_token_enc)
+         VALUES ($1::uuid, $2::uuid, $3::uuid, 'browser-1', 'web', 'web_push', $4)",
+    )
+    .bind(device.to_string())
+    .bind(ORG_A)
+    .bind(user)
+    .bind(&sealed)
+    .execute(&db)
+    .await
+    .expect("device");
+
+    let lease = claim(&pool, "worker-r", T0).await;
+    let mut w = account_worker(
+        &pool,
+        "worker-r",
+        lease,
+        &env,
+        CountingBodies::default(),
+        clock(&now),
+    );
+    w.start().await.expect("start");
+    env.deliver(1);
+    w.hint();
+    w.cycle().await.expect("cycle");
+    let message = message_id(&db, 1).await;
+    db.execute(AssertSqlSafe(format!(
+        "INSERT INTO snoozes (id, organization_id, user_id, mailbox_account_id, message_id, due_at)
+         VALUES ('{id}', '{ORG_A}', '{user}', '{ACCT_A}', '{message}', to_timestamp({at}))",
+        id = uuid(0x5001),
+        at = (T0 - 60_000) / 1000
+    )))
+    .await
+    .expect("snooze");
+
+    // No gateway: due, but waiting unclaimed.
+    let pass = w.run_reminders().await.expect("pass");
+    assert_eq!((pass.notified, pass.deferred), (0, 1), "{pass:?}");
+
+    // The process's gateway: claimed once, one opaque wake-up to the browser.
+    let gw = MockGateway::new();
+    let w = w.with_push(PushGateways {
+        web_push: Some(gw.clone()),
+        apns: None,
+        fcm: None,
+    });
+    let pass = w.run_reminders().await.expect("pass");
+    assert_eq!((pass.notified, pass.deferred), (1, 0), "{pass:?}");
+    let sent = gw.sent();
+    assert_eq!(sent.len(), 1, "one wake-up to the registered browser");
+    assert_eq!(sent[0].0, sub);
+    let payload = String::from_utf8(sent[0].1.clone()).unwrap();
+    assert!(
+        payload.contains("\"t\":\"mail\"") && !payload.contains("\"p\""),
+        "{payload}"
+    );
+    // At most once: the next pass sends nothing.
+    let pass = w.run_reminders().await.expect("pass");
+    assert_eq!((pass.notified, gw.sent().len()), (0, 1));
+}

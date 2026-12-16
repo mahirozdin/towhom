@@ -13,6 +13,7 @@ import type {
   SaveOutcome,
   StorageStatus,
 } from './adapter';
+import { WAKE_UP_MESSAGE } from './wakeUpMessage';
 
 interface PushSubLike {
   toJSON(): { endpoint?: string | null; keys?: Record<string, string> };
@@ -39,6 +40,8 @@ export interface WebScope {
     serviceWorker?: {
       register(url: string, o: { scope: string; type: 'module' }): Promise<unknown>;
       getRegistration(): Promise<RegistrationLike | undefined>;
+      addEventListener?(type: 'message', fn: (e: { data: unknown }) => void): void;
+      removeEventListener?(type: 'message', fn: (e: { data: unknown }) => void): void;
     } | undefined;
     storage?: {
       persist?(): Promise<boolean>;
@@ -253,6 +256,18 @@ export function createWebAdapter(scope: WebScope = globalThis as unknown as WebS
 
     devicePlatform(): DevicePlatform {
       return 'web';
+    },
+
+    onPushWakeUp(listener) {
+      // The service worker (src/sw.ts) posts `{type: WAKE_UP_MESSAGE, payload}` for every push it received.
+      const sw = nav.serviceWorker;
+      if (!capabilities.webPush || typeof sw?.addEventListener !== 'function') return () => undefined;
+      const onMessage = (e: { data: unknown }) => {
+        const d = e.data as { type?: unknown; payload?: unknown } | null;
+        if (d && typeof d === 'object' && d.type === WAKE_UP_MESSAGE) listener(d.payload);
+      };
+      sw.addEventListener('message', onMessage);
+      return () => sw.removeEventListener?.('message', onMessage);
     },
   };
 }

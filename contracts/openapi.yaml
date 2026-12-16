@@ -1916,6 +1916,161 @@ paths:
           $ref: '#/components/responses/RateLimited'
         default:
           $ref: '#/components/responses/Error'
+  /v1/devices/{device_id}/push:
+    put:
+      operationId: registerPush
+      summary: Register (or replace) the push subscription of one of the caller's devices.
+      description: >-
+        P10.13 (ADR-0013, blueprint §6.6). Stores the Web Push subscription (endpoint + browser keys) or the APNs/FCM
+        device token of the caller's device `device_id` (the installation ID it signs in with). The channel must be
+        the platform's own (web → `web_push`, ios → `apns`, android → `fcm`); desktop shells have no push channel.
+        The subscription is stored only field-encrypted and is never returned or logged. A push is an opaque wake-up
+        hint (an event ID and a kind; sender and subject only after the member opted in with
+        `PUT /v1/me/notification-previews`); the client reconciles through the change feed. A repeat replaces the
+        earlier subscription. Applies to the caller's own devices only.
+      tags: [profile]
+      x-scope: profile:write
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/DeviceIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PushRegistration'
+      responses:
+        '200':
+          description: The subscription is stored.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PushRegistered'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+    delete:
+      operationId: unregisterPush
+      summary: Remove the push subscription of one of the caller's devices.
+      description: >-
+        P10.13. The device gets no further wake-ups (also one already planned but not yet sent). A device without a
+        subscription, another user's device or an unknown one is not_found (a repeat is not_found).
+      tags: [profile]
+      x-scope: profile:write
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/DeviceIdPath'
+      responses:
+        '200':
+          description: The subscription is removed.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PushUnregistered'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/me/notification-previews:
+    get:
+      operationId: getNotificationPreviews
+      summary: The caller's choice for sender and subject in notifications.
+      description: >-
+        P10.13 (consent purpose `notification_previews`; the newest recorded choice counts; default not granted).
+        `allowed_by_policy` is false when an enabled organization policy refuses previews: then every push stays
+        opaque whatever the member chose.
+      tags: [profile]
+      x-scope: profile:read
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+      responses:
+        '200':
+          description: The caller's current choice.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotificationPreviews'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+    put:
+      operationId: setNotificationPreviews
+      summary: Record the caller's choice for sender and subject in notifications.
+      description: >-
+        P10.13. Appends the member's own choice (grant or withdraw) to the append-only consent record. Withdrawing
+        takes effect for every push not yet started. Applies to the caller only, in the caller's organization.
+      tags: [profile]
+      x-scope: profile:write
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NotificationPreviewsChange'
+      responses:
+        '200':
+          description: The recorded choice.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotificationPreviews'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
   /v1/agent-grants:
     get:
       operationId: listAgentGrants
@@ -2998,6 +3153,15 @@ components:
       schema:
         type: string
         maxLength: 64
+    DeviceIdPath:
+      name: device_id
+      in: path
+      required: true
+      description: The caller's installation ID (the `device_id` the device signs in with), 1–128 characters.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 128
     AgentGrantIdPath:
       name: grant_id
       in: path
@@ -4292,6 +4456,76 @@ components:
         current:
           type: boolean
           description: The revoked session was the requesting one (this device is now signed out).
+    PushChannel:
+      type: string
+      description: The channel a device's wake-ups go through (web → web_push, ios → apns, android → fcm).
+      enum: [web_push, apns, fcm]
+    PushSubscription:
+      type: object
+      description: >-
+        A device's push address. `web_push`: the browser's `PushSubscription` — an https `endpoint` (at most 2048
+        characters) and the `p256dh` (65-byte uncompressed P-256 key) and `auth` (16 bytes) keys, base64url.
+        `apns` / `fcm`: the device `token`. Fields of another channel are refused.
+      required: [channel]
+      properties:
+        channel:
+          $ref: '#/components/schemas/PushChannel'
+        endpoint:
+          type: string
+          maxLength: 2048
+        p256dh:
+          type: string
+          maxLength: 128
+        auth:
+          type: string
+          maxLength: 64
+        token:
+          type: string
+          maxLength: 4096
+    PushRegistration:
+      type: object
+      required: [platform, subscription]
+      properties:
+        platform:
+          type: string
+          description: The device platform (web, ios or android); it decides the only accepted channel.
+          maxLength: 16
+        subscription:
+          $ref: '#/components/schemas/PushSubscription'
+    PushRegistered:
+      type: object
+      required: [device_id, channel]
+      properties:
+        device_id:
+          type: string
+        channel:
+          $ref: '#/components/schemas/PushChannel'
+    PushUnregistered:
+      type: object
+      required: [device_id]
+      properties:
+        device_id:
+          type: string
+    NotificationPreviews:
+      type: object
+      description: The member's choice for sender and subject on the lock screen (default not granted).
+      required: [granted, allowed_by_policy, version]
+      properties:
+        granted:
+          type: boolean
+        allowed_by_policy:
+          type: boolean
+          description: false when an organization policy keeps every push opaque.
+        version:
+          type: string
+          description: Version of the consent text the choice refers to.
+    NotificationPreviewsChange:
+      type: object
+      required: [granted]
+      properties:
+        granted:
+          type: boolean
+          description: true grants, false withdraws.
     AgentAudience:
       type: string
       description: The one surface an agent token is valid on (P14.02).

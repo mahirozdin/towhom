@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import react from '@vitejs/plugin-react';
-import type { Plugin } from 'vite';
+import { resolve } from 'node:path';
+import { build, type Plugin } from 'vite';
 import { defineConfig } from 'vitest/config';
 import { contentSecurityPolicy, cspBackendFromOrigin } from './src/sync/csp';
 
@@ -34,8 +35,49 @@ export function backendCsp(backendOrigin = process.env.TOWHOM_BACKEND_ORIGIN): P
   };
 }
 
+// P10.13: the web service worker (src/sw.ts) is served at /sw.js so its scope is the whole app: in development the
+// dev server answers /sw.js with the transformed module; a build writes it as a self-contained dist/sw.js in its own
+// pass after the app (so it shares no chunk with the entry bundle, whose §16.1 budget stays the app's alone).
+export const SERVICE_WORKER_PATH = '/sw.js';
+export function serviceWorkerEntry(): Plugin {
+  let root = process.cwd();
+  let outDir = 'dist';
+  let sourcemap: boolean | 'inline' | 'hidden' = false;
+  let app = false;
+  return {
+    name: 'towhom-service-worker',
+    configResolved(config) {
+      root = config.root;
+      outDir = resolve(config.root, config.build.outDir);
+      sourcemap = config.build.sourcemap;
+      app = config.command === 'build' && !config.build.ssr && !config.build.lib;
+    },
+    configureServer(server) {
+      server.middlewares.use((req, _res, next) => {
+        if (req.url === SERVICE_WORKER_PATH) req.url = '/src/sw.ts';
+        next();
+      });
+    },
+    async closeBundle() {
+      if (!app) return;
+      await build({
+        configFile: false,
+        root,
+        logLevel: 'warn',
+        build: {
+          outDir,
+          emptyOutDir: false,
+          copyPublicDir: false,
+          sourcemap,
+          lib: { entry: resolve(root, 'src/sw.ts'), formats: ['es'], fileName: () => 'sw.js' },
+        },
+      });
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [backendCsp(), react()],
+  plugins: [backendCsp(), serviceWorkerEntry(), react()],
   server: { proxy: apiProxy },
   preview: { proxy: apiProxy },
   build: { outDir: 'dist', sourcemap: true },

@@ -58,6 +58,9 @@
 //!   scheduled sends (`service::reminders`); provider state is never touched (I-07).
 //! * **Sessions** (P12.07) — `GET /v1/sessions` lists the caller's own live sessions (the requesting one marked
 //!   `current`), `DELETE /v1/sessions/{id}` revokes one (`current` = this device signs out) (`service::sessions`).
+//! * **Push** (P10.13) — `PUT`/`DELETE /v1/devices/{device_id}/push` store or remove the push subscription of one
+//!   of the caller's devices (`service::push`, field-encrypted, never echoed); `GET`/`PUT
+//!   /v1/me/notification-previews` read and record the caller's preview consent.
 //! * **Webhooks** (P14.05) — `GET`/`POST /v1/webhooks`, `DELETE /v1/webhooks/{id}`, `POST …/rotate-secret`,
 //!   `GET …/deliveries` and `POST …/deliveries/{id}/replay` (`service::webhooks`); the signing secret is moved into
 //!   the response body only, once.
@@ -76,7 +79,7 @@ use axum::extract::{DefaultBodyLimit, MatchedPath, Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, patch, post};
+use axum::routing::{delete, get, patch, post, put};
 use domain::error::ApiErrorCode;
 use domain::id::{DraftId, FolderId, MailboxAccountId, MessageId, OperationId, OrganizationId};
 use serde::Deserialize;
@@ -2812,6 +2815,126 @@ async fn revoke_session(
     run.await.map(Json).map_err(|e| fail(&rid, e))
 }
 
+/// The push subscription of a `PUT /v1/devices/{device_id}/push` body; fields of another channel are refused.
+fn push_subscription(
+    s: wire::PushSubscription,
+) -> Result<events::push::Subscription, ServiceError> {
+    use events::push::Subscription;
+    let wire::PushSubscription {
+        channel,
+        endpoint,
+        p256dh,
+        auth,
+        token,
+    } = s;
+    match (channel, endpoint, p256dh, auth, token) {
+        (wire::PushChannel::WebPush, Some(endpoint), Some(p256dh), Some(auth), None) => {
+            Ok(Subscription::WebPush {
+                endpoint,
+                p256dh,
+                auth,
+            })
+        }
+        (wire::PushChannel::Apns, None, None, None, Some(token)) => {
+            Ok(Subscription::Apns { token })
+        }
+        (wire::PushChannel::Fcm, None, None, None, Some(token)) => Ok(Subscription::Fcm { token }),
+        _ => Err(ServiceError::BadRequest(
+            "subscription fields do not match the channel",
+        )),
+    }
+}
+
+fn push_channel(c: events::push::PushChannel) -> wire::PushChannel {
+    match c {
+        events::push::PushChannel::WebPush => wire::PushChannel::WebPush,
+        events::push::PushChannel::Apns => wire::PushChannel::Apns,
+        events::push::PushChannel::Fcm => wire::PushChannel::Fcm,
+    }
+}
+
+/// `PUT /v1/devices/{device_id}/push` (P10.13): the caller's own device only.
+async fn register_push(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path(device_id): Path<String>,
+    body: Result<Json<wire::PushRegistration>, JsonRejection>,
+) -> Reply<Json<wire::PushRegistered>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        idempotency_key(&headers)?;
+        let Json(body) = body.map_err(|_| ServiceError::BadRequest("malformed JSON body"))?;
+        let subscription = push_subscription(body.subscription)?;
+        state
+            .service
+            .register_push(&c, &device_id, &body.platform, &subscription)
+            .await?;
+        Ok::<_, ServiceError>(wire::PushRegistered {
+            device_id,
+            channel: push_channel(subscription.channel()),
+        })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+/// `DELETE /v1/devices/{device_id}/push` (P10.13).
+async fn unregister_push(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path(device_id): Path<String>,
+) -> Reply<Json<wire::PushUnregistered>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        idempotency_key(&headers)?;
+        state.service.unregister_push(&c, &device_id).await?;
+        Ok::<_, ServiceError>(wire::PushUnregistered { device_id })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+fn notification_previews(p: service::push::PushPreviews) -> wire::NotificationPreviews {
+    wire::NotificationPreviews {
+        granted: p.granted,
+        allowed_by_policy: p.allowed_by_policy,
+        version: p.version.to_owned(),
+    }
+}
+
+/// `GET /v1/me/notification-previews` (P10.13).
+async fn get_notification_previews(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+) -> Reply<Json<wire::NotificationPreviews>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        Ok::<_, ServiceError>(notification_previews(
+            state.service.push_previews(&c).await?,
+        ))
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+/// `PUT /v1/me/notification-previews` (P10.13): the caller's own choice only.
+async fn set_notification_previews(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    body: Result<Json<wire::NotificationPreviewsChange>, JsonRejection>,
+) -> Reply<Json<wire::NotificationPreviews>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        idempotency_key(&headers)?;
+        let Json(body) = body.map_err(|_| ServiceError::BadRequest("malformed JSON body"))?;
+        Ok::<_, ServiceError>(notification_previews(
+            state.service.set_push_previews(&c, body.granted).await?,
+        ))
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
 #[derive(Deserialize)]
 struct LiveQuery {
     organization_id: Option<String>,
@@ -3157,6 +3280,14 @@ pub fn router(service: Service, instance: InstanceConfig) -> Router {
         .route("/v1/sends/scheduled", get(list_scheduled_sends))
         .route("/v1/sessions", get(list_sessions))
         .route("/v1/sessions/{session_id}", delete(revoke_session))
+        .route(
+            "/v1/devices/{device_id}/push",
+            put(register_push).delete(unregister_push),
+        )
+        .route(
+            "/v1/me/notification-previews",
+            get(get_notification_previews).put(set_notification_previews),
+        )
         .route(
             "/v1/agent-grants",
             get(list_agent_grants).post(create_agent_grant),

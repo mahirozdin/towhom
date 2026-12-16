@@ -24,6 +24,9 @@
 // sign-out default); unmount or a session change only closes it. The runtimes module (sync engine, outbox, drafts)
 // is a separate chunk loaded once the app starts, so it stays out of the entry bundle budget (blueprint §16.1); a
 // failed load (no connection) is retried on the next `online` hint.
+// P10.13: the onboarding "Turn on notifications" button subscribes this device to Web Push (the browser asks for
+// permission then) and registers the subscription in the session's organization when the server offers it; the
+// runtimes reconcile on every push wake-up the service worker forwards (`wakeUps`). A public computer never subscribes.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { I18nProvider } from '../i18n/I18nProvider';
 import { type MessageKey, resolveLocale, translate } from '../i18n';
@@ -50,6 +53,9 @@ import type { ConnectivityEvents } from '../sync/runtime';
 import type { MailRuntimeStore, MailRuntimes } from './mailRuntimes';
 import { AppShell } from './AppShell';
 import { type BackendStatus, checkConfiguredBackend } from './backendStatus';
+
+/** The web service worker (src/sw.ts, served at the app root so its scope is the whole app). */
+const SERVICE_WORKER_URL = '/sw.js';
 
 function storage(kind: 'localStorage' | 'sessionStorage'): KeyValueStorage | undefined {
   try {
@@ -241,6 +247,7 @@ export function App({ adapter, fetch: fetchFn, localStore, connectivity }: AppPr
           server: signedIn.server,
           publicComputer,
           after,
+          wakeUps: surface,
           ...(hints ? { connectivity: hints } : {}),
         });
         void running.closed.then(markClosed);
@@ -285,9 +292,24 @@ export function App({ adapter, fetch: fetchFn, localStore, connectivity }: AppPr
       pending,
       defaultScope: defaultOfflineScope(surface.capabilities),
       notificationsAvailable: surface.capabilities.notifications,
-      enableNotifications: () => surface.notify({ title: translate(locale, 'onboarding.first.notifyShown') }),
+      enableNotifications: async () => {
+        // Background push when this server and surface offer it (registered in the session's organization); else a
+        // local test notification, shown only while the app is open. Loaded on the click (entry budget, §16.1).
+        const { createPushRegistrar } = await import('../sync/push');
+        const push = createPushRegistrar({
+          api,
+          adapter: surface,
+          server: signedIn.server,
+          deviceId: deviceIdentity(storage('localStorage'), surface.devicePlatform()).id,
+          publicComputer,
+          organizationId: async () => (await api.getMe()).organization_id,
+          prepare: () => surface.registerServiceWorker(SERVICE_WORKER_URL),
+        });
+        if (push.available) return (await push.enable()) === 'enabled';
+        return surface.notify({ title: translate(locale, 'onboarding.first.notifyShown') });
+      },
     };
-  }, [signedIn, api, surface, pending, locale]);
+  }, [signedIn, api, surface, pending, locale, publicComputer]);
   return (
     <main id="app-root" data-backend={backend}>
       <I18nProvider locale={locale}>

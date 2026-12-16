@@ -240,6 +240,53 @@ describe('mail runtimes of the shipped app (P8.33)', () => {
     await running.closed;
   });
 
+  it('a push wake-up reconciles every account through the change feed, once per event ID (P10.13, E07)', async () => {
+    // Expected (docs/architecture/client.md "Push wake-up", ADR-0013): a push is a hint; the page runs a delta pass
+    // of every account on each new event ID, ignores a repeated ID and anything that is not a wake-up, and stops
+    // listening on stop().
+    const dev = await storeDevice();
+    const b = api();
+    b.listed.accounts = [account(ACC), account(ACC2, 3)];
+    const reads: string[] = [];
+    const feed = b.client as unknown as Record<string, (o: { accountId: string }) => Promise<never>>;
+    for (const name of ['getAccountSnapshot', 'getAccountChanges']) {
+      feed[name] = async (o) => {
+        reads.push(o.accountId);
+        throw new TypeError('Failed to fetch');
+      };
+    }
+    const listeners = new Set<(payload: unknown) => void>();
+    const wakeUps = { onPushWakeUp: (fn: (payload: unknown) => void) => (listeners.add(fn), () => void listeners.delete(fn)) };
+    const push = (payload: unknown) => [...listeners].forEach((fn) => fn(payload));
+    const running = startMailRuntimes({ api: b.client, store: dev.store, server: SERVER_ID, publicComputer: false, wakeUps, timers: noTimers });
+    await running.ready;
+    await settle();
+    const before = reads.length;
+    expect(new Set(reads)).toEqual(new Set([ACC, ACC2]));
+
+    push({ v: 1, e: 'AAAAAAAAAAAAAAAAAAAAAA', t: 'mail' });
+    await settle();
+    const afterFirst = reads.length;
+    expect(reads.slice(before).sort()).toEqual([ACC, ACC2]);
+
+    // The same event again (another delivery of the same push), junk, an unknown kind: nothing more.
+    push({ v: 1, e: 'AAAAAAAAAAAAAAAAAAAAAA', t: 'mail' });
+    push('not a wake-up');
+    push({ v: 1, e: 'BBBBBBBBBBBBBBBBBBBBBB', t: 'calendar' });
+    push({ v: 2, e: 'CCCCCCCCCCCCCCCCCCCCCC', t: 'mail' });
+    await settle();
+    expect(reads.length).toBe(afterFirst);
+
+    // A new event reconciles again.
+    push({ v: 1, e: 'DDDDDDDDDDDDDDDDDDDDDD', t: 'mail', p: { f: 'Ayşe', s: 'Toplantı' } });
+    await settle();
+    expect(reads.slice(afterFirst).sort()).toEqual([ACC, ACC2]);
+
+    running.stop();
+    await running.closed;
+    expect(listeners.size).toBe(0);
+  });
+
   it('retries a bootstrap that failed offline and starts an account that appears later', async () => {
     const dev = await storeDevice();
     await dev.client.open({ instanceId: SERVER, organizationId: ORG }, { persistent: true });
