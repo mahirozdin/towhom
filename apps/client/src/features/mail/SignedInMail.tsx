@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The signed-in app's mail area (P10.14, P10 review r1): once the session's local store is open (the mail runtimes,
+// src/app/mailRuntimes.ts) the signed-in view shows a section switch between
+//   - Mail: the mail workspace (P11.02) with the Screener (P10.06, `screener`) and the action views (P10.07,
+//     `actionViews`: Action Required, Awaiting Reply, Possibly missed with their one-action correction);
+//   - Custom boxes: the smart boxes screen (P10.05, UX-07).
+// The app builds the production sources over the session's backend client, acting in the organization the store was
+// opened for (src/app/mailArea.tsx, loaded on demand: entry bundle budget, blueprint §16.1). Every decision here is
+// view state at the backend and in the store: nothing moves, deletes or flags mail at the provider (I-07).
+import { useState } from 'react';
+import { useT } from '../../i18n/I18nProvider';
+import type { BodySource, MailStoreCaller } from '../../store/mailbox';
+import type { SmartBoxSource } from '../../sync/smartBoxes';
+import { SmartBoxes } from '../boxes/SmartBoxes';
+import { MailWorkspace, type WorkspaceActionViews, type WorkspaceScreener } from './MailWorkspace';
+
+export interface SignedInMailProps {
+  /** The session's open local store. */
+  store: MailStoreCaller;
+  /** Message bodies through the backend (`createBodySource`). */
+  bodySource: BodySource;
+  /** Bumped by the mail runtimes whenever a run changed what the lists show. */
+  refreshKey?: number;
+  /** Screener decisions (`createScreenerDecider`). */
+  screener: WorkspaceScreener;
+  /** Action view corrections (`createTaskCorrector`). */
+  actionViews: WorkspaceActionViews;
+  /** Custom boxes (`createSmartBoxSource`). */
+  smartBoxes: SmartBoxSource;
+}
+
+type Section = 'mail' | 'boxes';
+
+export function SignedInMail({ store, bodySource, refreshKey, screener, actionViews, smartBoxes }: SignedInMailProps) {
+  const t = useT();
+  const [section, setSection] = useState<Section>('mail');
+  return (
+    <div className="signed-in-mail" data-mail-section={section}>
+      <nav className="mail-sections" aria-label={t('session.nav.label')}>
+        <button type="button" aria-pressed={section === 'mail'} onClick={() => setSection('mail')}>{t('session.nav.mail')}</button>
+        <button type="button" aria-pressed={section === 'boxes'} onClick={() => setSection('boxes')}>{t('session.nav.boxes')}</button>
+      </nav>
+      {section === 'mail' ? (
+        <MailWorkspace
+          store={store}
+          bodySource={bodySource}
+          screener={screener}
+          actionViews={actionViews}
+          {...(refreshKey === undefined ? {} : { refreshKey })}
+        />
+      ) : (
+        <SmartBoxes source={smartBoxes} store={store} />
+      )}
+    </div>
+  );
+}

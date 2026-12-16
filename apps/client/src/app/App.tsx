@@ -27,13 +27,17 @@
 // P10.13: the onboarding "Turn on notifications" button subscribes this device to Web Push (the browser asks for
 // permission then) and registers the subscription in the session's organization when the server offers it; the
 // runtimes reconcile on every push wake-up the service worker forwards (`wakeUps`). A public computer never subscribes.
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+// P10.14: once the runtimes opened the session's store, the signed-in view gets the mail area (`mail`): the workspace
+// with the Screener and the action views, and the custom boxes screen, acting in the store's organization; a runtime
+// run that changed what the user sees bumps its refresh key. The area goes away when the session's runtimes stop.
+import { type ReactNode, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { I18nProvider } from '../i18n/I18nProvider';
 import { type MessageKey, resolveLocale, translate } from '../i18n';
 import { applyDocumentLanguage } from '../i18n/document';
 import type { OnboardingProps } from '../features/onboarding/Onboarding';
 import type { DeviceSecurityProps } from '../features/security/DeviceSecurity';
 import type { ApprovalQueueProps } from '../features/approvals/ApprovalQueue';
+import type { MailStoreCaller } from '../store/mailbox';
 import { createApprovalsSource } from '../features/approvals/approvalQueue';
 import {
   AppLockStore, createSessionsSource, publicComputerChosen, publicDeviceIdentity, rememberPublicComputer,
@@ -53,6 +57,9 @@ import type { ConnectivityEvents } from '../sync/runtime';
 import type { MailRuntimeStore, MailRuntimes } from './mailRuntimes';
 import { AppShell } from './AppShell';
 import { type BackendStatus, checkConfiguredBackend } from './backendStatus';
+
+/** The mail area (P10.14): its own chunk, loaded once the session's store is open (entry bundle budget, §16.1). */
+const MailArea = lazy(() => import('./mailArea').then((m) => ({ default: m.MailArea })));
 
 /** The web service worker (src/sw.ts, served at the app root so its scope is the whole app). */
 const SERVICE_WORKER_URL = '/sw.js';
@@ -220,6 +227,9 @@ export function App({ adapter, fetch: fetchFn, localStore, connectivity }: AppPr
   // P8.33: one store client per app (a Worker per sign-in would outlive its session), opened per session.
   const store = useRef<MailRuntimeStore | null | undefined>(undefined);
   const storeClosed = useRef<Promise<void>>(Promise.resolve());
+  // P10.14: the session's open store and its organization, set once the runtimes opened it.
+  const [mailStore, setMailStore] = useState<{ store: MailStoreCaller; organizationId: string } | null>(null);
+  const [mailRefresh, setMailRefresh] = useState(0);
   useEffect(() => {
     void loadRuntimes().catch(() => undefined); // fetch the chunk while the user signs in
   }, []);
@@ -248,7 +258,14 @@ export function App({ adapter, fetch: fetchFn, localStore, connectivity }: AppPr
           publicComputer,
           after,
           wakeUps: surface,
+          onChange: () => setMailRefresh((k) => k + 1),
           ...(hints ? { connectivity: hints } : {}),
+        });
+        const started = running;
+        void started.ready.then(() => {
+          const organizationId = started.organizationId;
+          if (ended || organizationId === null) return;
+          setMailStore({ store: sessionStore as unknown as MailStoreCaller, organizationId });
         });
         void running.closed.then(markClosed);
       }, () => undefined);
@@ -257,6 +274,7 @@ export function App({ adapter, fetch: fetchFn, localStore, connectivity }: AppPr
     attempt();
     return () => {
       ended = true;
+      setMailStore(null);
       hints?.removeEventListener('online', attempt);
       if (running) running.stop(sessionEnded.current ? 'signOut' : 'close');
       else void after.then(markClosed);
@@ -283,6 +301,11 @@ export function App({ adapter, fetch: fetchFn, localStore, connectivity }: AppPr
     () => (api ? { approvals: createApprovalsSource(api) } : undefined),
     [api],
   );
+  const mail: ReactNode = api && mailStore ? (
+    <Suspense fallback={null}>
+      <MailArea api={api} organizationId={mailStore.organizationId} store={mailStore.store} refreshKey={mailRefresh} />
+    </Suspense>
+  ) : undefined;
   const onboarding = useMemo<Omit<OnboardingProps, 'onFinish'> | undefined>(() => {
     if (!signedIn || !api) return undefined;
     return {
@@ -323,6 +346,7 @@ export function App({ adapter, fetch: fetchFn, localStore, connectivity }: AppPr
           connect={connect}
           security={security}
           approvals={approvals}
+          mail={mail}
           signIn={(server, opts) => {
             if (!pending) return;
             setSignInError(null);

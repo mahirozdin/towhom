@@ -1,6 +1,6 @@
 # Smart boxes and views
 
-> Last updated: 2026-12-16 — P10.12
+> Last updated: 2026-12-16 — P10.12, P10.14
 > Source: blueprint §4.1–§4.4 · Owner of: virtual boxes vs provider folders, box groups, classification taxonomy as the user sees it, importance policy and natural-language custom boxes
 
 The model that answers every question on this page: [decision engine](../architecture/decision-engine.md) (I-05). Storage of model outputs, overrides and box definitions: [data model](../architecture/data-model.md).
@@ -77,8 +77,9 @@ Thresholds and launch languages are decided by gate G-06 ([implementation plan](
 - **Code:** views in `apps/client/src/store/importance.ts` (`inboxWhere`), screen parts in
   `apps/client/src/features/mail/ActionViews.tsx` inside `MailWorkspace` (prop `actionViews`, shown when a corrector
   is wired), the request in `apps/client/src/sync/taskCorrection.ts`, the store side `LocalStore.recordPriority`.
-  Counts per action view in the tree and wiring into the shipped app shell come with box groups (P10.11) and the
-  shell wiring (P10.14).
+  Counts per action view in the tree come with box groups (P10.11). In the shipped app (P10.14) the signed-in view's
+  mail area (`apps/client/src/features/mail/SignedInMail.tsx`) mounts the workspace with the corrector and the
+  Screener decider once the session's store is open (test `apps/client/tests/app-signed-in-mail.test.tsx`).
 - **Tests:** `apps/client/tests/action-views.test.ts`, `apps/client/tests/action-views-ui.test.tsx`,
   `apps/client/e2e/action-views.spec.ts`; backend `decision-engine/tests/overrides.rs`, `server-api/tests/overrides.rs`.
 
@@ -123,7 +124,9 @@ Example (the contract's own, checked by the tests): [`contracts/box-schema/examp
 - **Clarification:** `no_matches` / `matches_everything` show a localized request to rephrase with three example descriptions and a "Rephrase" button into the correction form; `label_unusable` at save says so with an example.
 - **Correction:** "Change description" edits name and first label as version + 1 (other labels, filters, sort kept) and previews again; a stale edit (`409`) reloads the box, a deleted one leaves the screen. Per-message corrections of box membership are not in the P10.04 contract; a box is corrected through its description (assumption recorded in P10.05).
 - **Drag reorder:** boxes reorder by drag and drop and by Move up / Move down (keyboard). The order is the device-local setting `smart_boxes.order` (box IDs; unknown boxes follow in server order). Delete removes the box only.
-- **Not built yet:** filter controls (mailbox, date range, sender/domain, attachment, unread) — the contract accepts them, the UI sends none; the box's place in the Library group of the mail tree and opening a box as a mail list come with box groups (P10.11); the app shell wiring with the other workspace options.
+- **Not built yet:** filter controls (mailbox, date range, sender/domain, attachment, unread) — the contract accepts them, the UI sends none; the box's place in the Library group of the mail tree and opening a box as a mail list come with box groups (P10.11). Entry point (P10.14): the signed-in view's mail area has a "Custom boxes" section
+  beside "Mail" (`apps/client/src/features/mail/SignedInMail.tsx`), acting in the organization the session's store was
+  opened for.
 - **Tests:** `apps/client/tests/smart-boxes.test.tsx` (contract shape, limits, correction, refusal kinds, order, EN/TR preview texts), `apps/client/e2e/boxes.spec.ts` (E10 in a browser: create → partial → complete preview, explanation, confirm, correction, both clarifications, drag + keyboard reorder, delete; the inbox unchanged and no provider action queued, I-07).
 
 <sub>Blueprint §4.4</sub>

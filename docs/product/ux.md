@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-16 — P12.02, P12.04, P12.06, P12.09, P14.06, P10.07, P10.13
+> Last updated: 2026-12-16 — P12.02, P12.04, P12.06, P12.09, P14.06, P10.07, P10.13, P10.14
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -214,6 +214,12 @@ on another device reach this one with the classification sync (P10.10), also whe
 (`apps/client/src/features/mail/ActionViews.tsx`), with a date filter and the one-action correction "Doesn't need
 action" / "No reply needed" (a `task_correction` override, [ADR-0024](../adr/0024-task-correction-override.md)); the
 message leaves only that view and stays in Important. Semantics: [smart boxes — action views](smart-boxes.md#action-views-and-safety-net-p1007-ux-08).
+
+**Entry point in the shipped app (P10.14):** once the session's local store is open, the signed-in view shows a
+"Mail sections" switch (`apps/client/src/features/mail/SignedInMail.tsx`; its production sources in
+`apps/client/src/app/mailArea.tsx`, loaded as its own chunk): **Mail** is the workspace with the Screener (UX-10) and
+the action views (UX-08), **Custom boxes** the smart boxes screen (UX-07); the sources act in the store's
+organization. Before the store opens and after sign-out the area is not shown.
 
 **UX-02 and the layouts in code (P11.02):** `apps/client/src/features/mail/MailWorkspace.tsx` with the sidebar
 `MailboxTree.tsx` ([client](../architecture/client.md#client-rules)). The tree keeps **Views** (Important, Needs review,

@@ -16,6 +16,7 @@
 // ADR-0002 sign-out default (P8 review r1).
 // P10.13: a push wake-up (the service worker forwards it, `wakeUps`) is one more hint: decoded, deduplicated by event
 // ID, then a pass plus a delta run of every account's runtime (the change feed carries the truth, never the push).
+// P10.14: `organizationId` names the organization the store was opened for, so the app's mail views act in it.
 import type { AccountSummary, ApiClient } from '../generated/api';
 import type { ServerIdentity } from '../session/handshake';
 import { profileFor } from '../session/handshake';
@@ -57,6 +58,8 @@ export interface MailRuntimes {
   /** Settles after the first pass that opened the store and started the runtimes found (or on `stop()`). */
   readonly ready: Promise<readonly MailRuntime[]>;
   readonly runtimes: readonly MailRuntime[];
+  /** The organization `GET /v1/me` named (the store's profile); null until the bootstrap learned it. */
+  readonly organizationId: string | null;
   /** Settles once `stop()` was called and the store, if this session opened it, was closed (or wiped). */
   readonly closed: Promise<void>;
   /**
@@ -168,6 +171,9 @@ export function startMailRuntimes(o: MailRuntimesOptions): MailRuntimes {
   return {
     ready,
     runtimes,
+    get organizationId() {
+      return organizationId;
+    },
     closed,
     stop(mode = 'close') {
       if (stopped) return;
