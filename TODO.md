@@ -23,7 +23,7 @@
 | P7 | IN_PROGRESS | Providers: MIME, IMAP/SMTP | P7.14–P7.15 |
 | P8 | IN_PROGRESS | Providers: JMAP, sync, send | P8.12 (⏸M05,M06), P8.35 |
 | P9 | IN_PROGRESS | Smart mail: decision engine | P9.08 (⏸M15), P9.10 (⏸M12,M15) |
-| P10 | IN_PROGRESS | Smart mail: boxes, push | P10.09 (⏸M15), P10.04, P10.11, P10.18–P10.19 (P10.09, P10.12–P10.14 bilinen sorun) |
+| P10 | IN_PROGRESS | Smart mail: boxes, push | P10.09 (⏸M15), P10.11, P10.18–P10.19 (P10.09, P10.12–P10.14 bilinen sorun) |
 | P11 | DONE | Product UX: inbox, reader, search | — |
 | P12 | IN_PROGRESS | Product UX: compose, settings | P12.01, P12.10–P12.17 |
 | P13 | IN_PROGRESS | AI | P13.10 (⏸M13) |
@@ -340,7 +340,7 @@ Closed tasks keep their title here; full text: [docs/todo/archive.md](docs/todo/
 - [x] **P10.01 — Importance, overrides, virtual boxes.**
 - [x] **P10.02 — Provider-immutability test (I-07, E09).**
 - [x] **P10.03 — Custom box contract.**
-- [ ] **P10.04 — Custom box scoring and API.** (partial until P10.12; P10-R1-5) Label as model task, versioned score cache, low-priority rescoring with partial coverage, `/v1/smart-boxes`, clarification step.
+- [x] **P10.04 — Custom box scoring and API.** (closed with P10.12; P10-R1-5; production scores still wait on the P2.08 model binding) Label as model task, versioned score cache, low-priority rescoring with partial coverage, `/v1/smart-boxes`, clarification step.
 - [x] **P10.05 — Smart boxes UI (UX-07, E10).**
 - [x] **P10.06 — Screener (UX-10).**
 - [x] **P10.07 — Action views and safety net (UX-08).**
