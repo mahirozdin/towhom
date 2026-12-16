@@ -18,7 +18,7 @@
 | P2 | BLOCKED | Feasibility: backend, model, push | P2.08 (⏸M15), P2.10 (⏸M07,M08) |
 | P3 | BLOCKED | Feasibility: external gates, exit | P3.01 (⏸M05), P3.04 (⏸M07,M08,M09), P3.07 (⏸M04) |
 | P4 | DONE | Foundation: monorepo, gates | — |
-| P5 | IN_PROGRESS | Foundation: backend core | — |
+| P5 | DONE | Foundation: backend core | — |
 | P6 | IN_PROGRESS | Foundation: client core | P6.16, P6.17, P6.18 |
 | P7 | IN_PROGRESS | Providers: MIME, IMAP/SMTP | P7.12, P7.13 |
 | P8 | IN_PROGRESS | Providers: JMAP, sync, send | P8.12 (⏸M05,M06), P8.24–P8.34 (P8.33, P8.34 bilinen sorun) |
@@ -215,7 +215,7 @@ P5/P6 build inside this skeleton.
 ## P5 — Foundation: backend core
 
 - **ID:** P5
-- **Durum:** NOT_STARTED
+- **Durum:** DONE
 - **Bağımlılık:** P4
 - **Amaç:** The backend core is proven by security-boundary and cross-tenant tests.
 - **Blueprint:** P1 Foundation · docs: [data model](docs/architecture/data-model.md), [ADR-0010](docs/adr/0010-tenancy-roles-policy-audit.md)
