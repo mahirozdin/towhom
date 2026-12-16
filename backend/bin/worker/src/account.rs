@@ -35,6 +35,7 @@ use storage::jobs::{Backoff, FailOutcome, Failure, JobQueue, Lane, LeasedJob};
 use crate::WorkerError;
 use crate::actions::{ActionResult, run_action};
 use crate::connector::MailboxAdapter;
+use crate::decide::{ClassifyPass, Decisions, RescorePass};
 use crate::jobs::{
     BACKFILL_JOB, complete_job, fence, open_backfill, seal_backfill, tenant_tx, yield_job,
 };
@@ -109,6 +110,10 @@ pub struct CycleReport {
     pub confirmed: Vec<SendRecord>,
     /// P12.04: the account's snoozes and follow-ups that fell due or were closed by their reply.
     pub reminders: service::reminders::ReminderPass,
+    /// P10.12: the classification pass (new mail first), when the worker has a decision client.
+    pub classified: crate::decide::ClassifyPass,
+    /// P10.12: the account's `box.rescore` jobs, when the worker has a decision client.
+    pub rescored: crate::decide::RescorePass,
 }
 
 /// The sync store, recording the provider keys that vanished in committed change pages (the draft keys a
@@ -173,6 +178,7 @@ pub struct AccountWorker<A, B> {
     reconnected: bool,
     clock: Clock,
     renewal: Option<(Arc<LeaseManager>, u64)>,
+    decisions: Option<Decisions>,
 }
 
 impl<A, B> std::fmt::Debug for AccountWorker<A, B> {
@@ -239,6 +245,7 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
             reconnected: true,
             clock,
             renewal: None,
+            decisions: None,
         })
     }
 
@@ -246,6 +253,12 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
     /// only checked there.
     pub fn with_lease_renewal(mut self, leases: Arc<LeaseManager>, lease_ms: u64) -> Self {
         self.renewal = Some((leases, lease_ms));
+        self
+    }
+
+    /// P10.12: classifies the account's mail and runs its `box.rescore` jobs every cycle with `decisions`.
+    pub fn with_decisions(mut self, decisions: Decisions) -> Self {
+        self.decisions = Some(decisions);
         self
     }
 
@@ -386,7 +399,8 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
     }
 
     /// One cycle: the delta run while hints are pending (each hint during a run is one follow-up), then the
-    /// account's `mail.action` jobs, a few backfill steps and the due sends.
+    /// classification pass, the account's `mail.action` jobs, a few backfill steps, the due sends, the reminder due
+    /// pass and the `box.rescore` jobs.
     pub async fn cycle(&mut self) -> Result<CycleReport, WorkerError> {
         let mut report = CycleReport::default();
         self.keep_lease().await?;
@@ -404,12 +418,54 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
             }
         }
         self.keep_lease().await?;
+        // New mail is classified first (then pushed); custom-box rescoring is the lowest-priority work of a cycle.
+        report.classified = self.run_classification().await?;
         report.confirmed = self.reconcile_sent().await?;
         report.actions = self.run_actions().await?;
         report.backfilled = self.run_backfill().await?;
         report.submitted = self.run_sends().await?;
         report.reminders = self.run_reminders().await?;
+        report.rescored = self.run_box_rescore().await?;
         Ok(report)
+    }
+
+    /// P10.12: one bounded classification pass of the account (`crate::decide::run_classification`); nothing
+    /// without a decision client.
+    pub async fn run_classification(&self) -> Result<ClassifyPass, WorkerError> {
+        let Some(decisions) = &self.decisions else {
+            return Ok(ClassifyPass::default());
+        };
+        self.keep_lease().await?;
+        crate::decide::run_classification(
+            &self.pool,
+            &self.owner,
+            &self.lease,
+            &self.adapter,
+            &self.keys,
+            decisions,
+            self.now(),
+        )
+        .await
+    }
+
+    /// P10.12: the account's due `box.rescore` jobs (`crate::decide::run_box_rescore`); nothing without a
+    /// decision client.
+    pub async fn run_box_rescore(&self) -> Result<RescorePass, WorkerError> {
+        let Some(decisions) = &self.decisions else {
+            return Ok(RescorePass::default());
+        };
+        self.keep_lease().await?;
+        crate::decide::run_box_rescore(
+            &self.pool,
+            &self.owner,
+            &self.lease,
+            &self.adapter,
+            &self.keys,
+            &self.queue,
+            decisions,
+            self.now(),
+        )
+        .await
     }
 
     /// P12.04: the reminder due pass of this account (`service::reminders::fire_due`). This process holds no push

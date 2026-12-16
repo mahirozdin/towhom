@@ -181,13 +181,23 @@ pub struct BoxUpdate {
     pub confirm: Option<bool>,
 }
 
+/// What [`BoxScorer::score`] answers: one entry per message, in order.
+pub type ScoreFuture<'a> =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Vec<Option<Vec<f32>>>> + Send + 'a>>;
+
 /// The decision model in the background lane, as the rescoring job sees it: calibrated label scores per message
 /// (definition order), or `None` when the model could not answer now (the message stays unscored, never hidden).
+/// Scoring may fetch the message transiently from the provider (P10.12), so it is asynchronous; it runs outside
+/// any database transaction.
 pub trait BoxScorer: Send {
     /// The model that scores (must be the active one for the scores to be kept).
     fn model_version(&self) -> &str;
-    /// Scores `task`'s labels for each message.
-    fn score(&mut self, task: &BoxTask, messages: &[(MessageId, u64)]) -> Vec<Option<Vec<f32>>>;
+    /// Scores `task`'s labels for each message (`(message, revision)`).
+    fn score<'a>(
+        &'a mut self,
+        task: &'a BoxTask,
+        messages: &'a [(MessageId, u64)],
+    ) -> ScoreFuture<'a>;
 }
 
 /// What one rescoring pass did.
@@ -199,6 +209,9 @@ pub struct RescoreOutcome {
     pub pending: u64,
     /// Results discarded as stale (message, box or model changed meanwhile).
     pub stale: u64,
+    /// In-scope messages of the account still not scored for the current key after this pass (beyond the pass
+    /// limit, not answered, or stale): `0` means the account's coverage of the box is complete (P10.12).
+    pub remaining: u64,
 }
 
 impl Service {
@@ -547,17 +560,19 @@ impl Service {
         .bind(&ids)
         .fetch_all(&mut *tx)
         .await?;
-        let todo: Vec<(MessageId, u64)> = candidates
+        let all: Vec<(MessageId, u64)> = candidates
             .iter()
             .filter(|c| !current.contains(&c.message.to_string()))
-            .take(limit)
             .map(|c| (c.message, c.revision))
             .collect();
+        let not_current = all.len() as u64;
+        let todo: Vec<(MessageId, u64)> = all.into_iter().take(limit).collect();
         tx.commit().await?;
+        out.remaining = not_current;
         if todo.is_empty() {
             return Ok(out);
         }
-        let answers = scorer.score(&task, &todo);
+        let answers = scorer.score(&task, &todo).await;
         let active = ActiveModel {
             model_version: model,
             taxonomy_version: TAXONOMY_VERSION,
@@ -588,6 +603,7 @@ impl Service {
             }
         }
         tx.commit().await?;
+        out.remaining = not_current.saturating_sub(out.scored);
         Ok(out)
     }
 

@@ -118,7 +118,14 @@ async fn run(config: ProcessConfig) -> ExitCode {
         shutdown_signal().await;
         let _ = stop.send(true);
     });
-    eprintln!("towhom-worker: running as {}", config.worker_id);
+    // P10.12: classification and `box.rescore` jobs run once the process holds a decision model
+    // (`Worker::with_decisions` over a `decision_engine::ModelPool`). The runtime binding of the selected artifact
+    // comes with the model selection (P2.08 / G-06, pending M15); until then mail stays visibly unclassified and
+    // custom boxes at partial coverage, never guessed.
+    eprintln!(
+        "towhom-worker: running as {} (no decision model loaded)",
+        config.worker_id
+    );
     match worker.run(stopped).await {
         Ok(()) => {
             eprintln!("towhom-worker: stopped");

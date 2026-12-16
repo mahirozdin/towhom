@@ -22,6 +22,9 @@ path = "src/main.rs"
 # (`service::mailbox_oauth`), shared with the API process, so the worker refreshes OAuth mailboxes' access tokens.
 auth = { path = "../../crates/auth" }
 connection-manager = { path = "../../crates/connection-manager" }
+# P10.12: the decision engine client (model pool, calibration, versioned commit) for classification and
+# `box.rescore` jobs; no LLM, no ai-gateway (I-05).
+decision-engine = { path = "../../crates/decision-engine" }
 domain = { path = "../../crates/domain" }
 # P8.22: every provider connection goes through the SSRF guard.
 egress = { path = "../../crates/egress" }
@@ -39,6 +42,9 @@ tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "
 zeroize = "1.9.2"
 
 [dev-dependencies]
+base64 = "0.22.1"
+events = { path = "../../crates/events" }
+service = { path = "../../crates/service", features = ["harness"] }
 storage = { path = "../../crates/storage", features = ["harness"] }
 
 [lints]

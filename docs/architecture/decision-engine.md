@@ -1,6 +1,6 @@
 # Decision Model Engine (classification)
 
-> Last updated: 2026-12-13 — P9.11, P9.12, P9.13, P10.01, P10.07
+> Last updated: 2026-12-16 — P10.12
 > Source: blueprint §10.1–§10.6 · Owner of: how messages are classified — decisions and constraints, candidate models, the pipeline, personalization, user overrides, and the training/evaluation plan
 
 Related decisions: [ADR-0008 decision model](../adr/0008-decision-model.md) (constraints accepted; model choice pending gate G-06).
@@ -182,6 +182,23 @@ otherwise `BoxStale` and nothing is written; an equal or older key never replace
 labels (`same_labels`) runs `rekey_box_scores`: the rows move to the new version and `matched` is re-decided from the
 stored label scores, without a model run. Rescoring runs in the background lane ([smart boxes](../product/smart-boxes.md#scoring-and-api-p1004)).
 Acceptance: [`tests/boxes.rs`](../../backend/crates/decision-engine/tests/boxes.rs).
+
+### Worker client
+
+**As built (P10.12, [`decide.rs`](../../backend/bin/worker/src/decide.rs)):** the worker is the decision engine's
+client, given a `DecisionClient` (model pool, calibration record, pass bounds) and the service. Every account cycle
+first runs a bounded **classification pass** (default 50): live messages without a current classification (no row,
+an older revision, another model or task set, or `pending`), never-classified first, newest first. Each is fetched
+transiently from the provider (RAM only), preprocessed (account address from the vault-encrypted account row; trusted
+authentication facts unknown until the adapters expose them; per-user facts default) and submitted — mail received
+within the new-mail window (default 24 h) in the `NewMail` lane, older mail in `CatchUp`. Each outcome is settled
+(calibrated or `pending`; an unreadable message is `pending`) and committed for every member holding a live grant on
+the account, with that user's corrections, behind the account lease fence. After a committed classified **new-mail**
+result the worker calls `Service::dispatch_push` (E07); history is never pushed and a failed or unconfigured push
+never undoes the commit. Last in the cycle it runs the account's `box.rescore` jobs ([smart boxes](../product/smart-boxes.md#scoring-and-api-p1004)).
+The only provider call is the read-only full fetch (I-07). The production process loads no model yet: the runtime
+binding of the selected artifact comes with P2.08 (pending M15), so mail stays visibly unclassified until then.
+Acceptance: [`tests/decide.rs`](../../backend/bin/worker/tests/decide.rs).
 
 ### Availability and overload
 

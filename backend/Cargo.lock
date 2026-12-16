@@ -2804,9 +2804,12 @@ name = "worker"
 version = "0.0.0"
 dependencies = [
  "auth",
+ "base64 0.22.1",
  "connection-manager",
+ "decision-engine",
  "domain",
  "egress",
+ "events",
  "provider-core",
  "provider-imap",
  "provider-jmap",
