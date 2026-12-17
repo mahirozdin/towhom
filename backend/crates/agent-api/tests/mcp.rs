@@ -718,3 +718,139 @@ async fn agent_draft_update_keeps_the_members_blind_recipients() {
         (vec![RECIPIENT.to_owned()], members, "Üçüncü".to_owned())
     );
 }
+
+/// P12.24 (review): an agent's `mail.messages.send` with content keeps the member's blind recipients too. Expected
+/// from the task (an agent's draft rewrite must not silently drop the member's Bcc) and I-08 (an agent adds no hidden
+/// recipient; the human approves exactly what is sent): the draft revision the approval binds has the agent's
+/// To/Subject/body and exactly the member's Bcc, and the first-party preview the human approves shows that Bcc; a
+/// send request that would move a blind recipient into To is refused and changes nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_send_request_keeps_the_members_blind_recipients() {
+    let f = ApiFixture::start().await.expect("fixture");
+    f.store_email(ORG_A, ACCT_A, FROM).await;
+    let mail = FakeMail::new();
+    let service = f
+        .service
+        .clone()
+        .with_drafts(mail.drafts(f.app_pool().clone()));
+    let config = McpConfig {
+        public_origin: ORIGIN.to_owned(),
+        authorization_servers: vec![],
+        allowed_origins: vec![APP_ORIGIN.to_owned()],
+    };
+    let app = mcp::router(service.clone(), config);
+    let (agent, _) = grant(
+        &f,
+        "g-bcc-send",
+        Audience::Mcp,
+        &["mail:draft", "mail:send"],
+    )
+    .await;
+    let hidden = ["gizli@örnek.tr", "Arşiv@Example.test"];
+
+    service
+        .create_draft(
+            &owner(),
+            "m-bcc-send-1",
+            ACCT_A.parse().unwrap(),
+            D1.parse().unwrap(),
+            &service::drafts::DraftContent {
+                to: vec![RECIPIENT.to_owned()],
+                cc: Vec::new(),
+                bcc: hidden.iter().map(|a| (*a).to_owned()).collect(),
+                subject: "İlk taslak".to_owned(),
+                body_text: "ilk".to_owned(),
+                rich: None,
+                from: None,
+            },
+            None,
+            &[],
+        )
+        .await
+        .expect("member draft");
+    let read = |key: String| {
+        let mail = &mail;
+        async move {
+            let raw = mail.raw(ORG_A, ACCT_A, &key).await.expect("provider copy");
+            service::approvals::read_draft(&raw).expect("readable").1
+        }
+    };
+    let members = read(f.draft_key(D1).await).await.bcc;
+    assert_eq!(
+        members.iter().map(|a| a.to_lowercase()).collect::<Vec<_>>(),
+        hidden.map(str::to_lowercase)
+    );
+
+    let ask = |key: &str, revision: i64, to: &[&str], subject: &str| {
+        json!({
+            "idempotency_key": key,
+            "draft_id": D1,
+            "draft_revision": revision,
+            "content": { "to": to, "cc": [], "subject": subject, "body_text": BODY },
+        })
+    };
+
+    // Moving a blind recipient into To (any letter case) is refused; the draft is unchanged.
+    let r = call(
+        &app,
+        mcp::MCP_PATH,
+        &agent,
+        "mail.messages.send",
+        ask("ask-bcc-0", 1, &["ARŞIV@example.test"], "Sızdır"),
+    )
+    .await;
+    assert_eq!(tool_error(&r), "bad_request");
+    let copy = read(f.draft_key(D1).await).await;
+    assert_eq!(
+        (copy.to, copy.bcc.clone(), copy.subject),
+        (
+            vec![RECIPIENT.to_owned()],
+            members.clone(),
+            "İlk taslak".to_owned()
+        )
+    );
+
+    // The agent asks to send its rewrite: the bound revision keeps the member's Bcc.
+    let asked = data(
+        &call(
+            &app,
+            mcp::MCP_PATH,
+            &agent,
+            "mail.messages.send",
+            ask("ask-bcc-1", 1, &["yeni@example.test"], SUBJECT),
+        )
+        .await,
+    );
+    assert_eq!(asked["status"], "pending", "{asked}");
+    assert_eq!(asked["draft_revision"], 2, "{asked}");
+    let copy = read(f.draft_key(D1).await).await;
+    assert_eq!(copy.to, ["yeni@example.test"]);
+    assert_eq!(copy.subject, SUBJECT);
+    assert_eq!(
+        copy.bcc, members,
+        "the member's Bcc must survive the agent's send request"
+    );
+
+    // The human approves exactly that: the preview shows the member's Bcc.
+    let preview = service
+        .approval_preview(
+            &owner(),
+            asked["approval_id"].as_str().unwrap().parse().unwrap(),
+        )
+        .await
+        .expect("preview");
+    assert_eq!(preview.content.to, ["yeni@example.test"]);
+    assert_eq!(preview.content.bcc, members);
+    assert_eq!(
+        asked["payload_hash"].as_str(),
+        Some(
+            preview
+                .approval
+                .payload_hash
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+                .as_str()
+        )
+    );
+}

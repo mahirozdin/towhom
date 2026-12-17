@@ -1316,7 +1316,7 @@ impl Service {
     /// The draft's current provider copy, read for an edit made from `base_revision` (P12.19): a stale revision is
     /// `conflict` and a draft held by a send `conflict` (busy), both checked in the store before the provider is
     /// read; a copy that moved meanwhile is `conflict` too.
-    async fn current_copy(
+    pub(crate) async fn current_copy(
         config: &DraftsConfig,
         reference: &AccountRef,
         draft: DraftId,

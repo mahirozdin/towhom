@@ -436,7 +436,22 @@ impl Service {
         if repeated {
             return Err(ServiceError::Conflict);
         }
-        let message = self.compose_for(&mut auth, account, content).await?;
+        // P12.24: the agent's content replaces the draft but keeps the Bcc of the current copy at `base_revision`
+        // exactly, so the member's blind recipients are never dropped (and the human approves them in the preview).
+        let current = Self::current_copy(
+            &config,
+            &AccountRef::new(auth.context.organization, account),
+            draft,
+            base_revision,
+        )
+        .await?;
+        let (_, existing) = read_draft(&current)?;
+        let content = DraftContent {
+            bcc: existing.bcc,
+            ..content.clone()
+        };
+        content.validate()?;
+        let message = self.compose_for(&mut auth, account, &content).await?;
         let (_, exact) = read_draft(message.raw())?;
         let organization = auth.context.organization;
         drop(auth);
