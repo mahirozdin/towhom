@@ -598,3 +598,123 @@ async fn context_tool_needs_the_representation_scope() {
     .await;
     assert_eq!(tool_error(&reply), "scope_required");
 }
+
+/// P12.24: an agent's `mail.drafts.update` keeps the blind recipients the member put on the draft. Expected from the
+/// task (an agent update must not silently drop the member's Bcc) and I-08 (an agent adds no hidden recipient):
+/// the provider copy after the update has the agent's To/Subject/body and exactly the member's Bcc; a later
+/// update keeps them again; an update that would move a blind recipient into To is refused and changes nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_draft_update_keeps_the_members_blind_recipients() {
+    let f = ApiFixture::start().await.expect("fixture");
+    f.store_email(ORG_A, ACCT_A, FROM).await;
+    let mail = FakeMail::new();
+    let service = f
+        .service
+        .clone()
+        .with_drafts(mail.drafts(f.app_pool().clone()));
+    let config = McpConfig {
+        public_origin: ORIGIN.to_owned(),
+        authorization_servers: vec![],
+        allowed_origins: vec![APP_ORIGIN.to_owned()],
+    };
+    let app = mcp::router(service.clone(), config);
+    let (agent, _) = grant(&f, "g-bcc", Audience::Mcp, &["mail:draft"]).await;
+    let hidden = ["gizli@örnek.tr", "Arşiv@Example.test"];
+
+    // The member writes the draft with two blind recipients (Turkish IDN and mixed-case addresses).
+    service
+        .create_draft(
+            &owner(),
+            "m-bcc-1",
+            ACCT_A.parse().unwrap(),
+            D1.parse().unwrap(),
+            &service::drafts::DraftContent {
+                to: vec![RECIPIENT.to_owned()],
+                cc: Vec::new(),
+                bcc: hidden.iter().map(|a| (*a).to_owned()).collect(),
+                subject: "İlk taslak".to_owned(),
+                body_text: "ilk".to_owned(),
+                rich: None,
+                from: None,
+            },
+            None,
+            &[],
+        )
+        .await
+        .expect("member draft");
+    let read = |key: String| {
+        let mail = &mail;
+        async move {
+            let raw = mail.raw(ORG_A, ACCT_A, &key).await.expect("provider copy");
+            service::approvals::read_draft(&raw).expect("readable").1
+        }
+    };
+
+    // The member's copy as saved (domains are case-insensitive; the provider copy may lower-case them).
+    let members = read(f.draft_key(D1).await).await.bcc;
+    assert_eq!(
+        members.iter().map(|a| a.to_lowercase()).collect::<Vec<_>>(),
+        hidden.map(str::to_lowercase)
+    );
+
+    // The agent rewrites recipients, subject and body: the member's Bcc stays.
+    let update = |key: &str, revision: i64, to: &[&str], subject: &str| {
+        json!({
+            "idempotency_key": key,
+            "draft_id": D1,
+            "base_revision": revision,
+            "content": { "to": to, "cc": ["cc@example.test"], "subject": subject, "body_text": BODY },
+        })
+    };
+    let d = data(
+        &call(
+            &app,
+            mcp::MCP_PATH,
+            &agent,
+            "mail.drafts.update",
+            update("a-bcc-1", 1, &["yeni@example.test"], SUBJECT),
+        )
+        .await,
+    );
+    assert_eq!(d["revision"], 2, "{d}");
+    let copy = read(f.draft_key(D1).await).await;
+    assert_eq!(copy.to, ["yeni@example.test"]);
+    assert_eq!(copy.cc, ["cc@example.test"]);
+    assert_eq!(copy.subject, SUBJECT);
+    assert_eq!(
+        copy.bcc, members,
+        "the member's Bcc must survive the agent update"
+    );
+
+    // A second agent update keeps them again.
+    let d = data(
+        &call(
+            &app,
+            mcp::MCP_PATH,
+            &agent,
+            "mail.drafts.update",
+            update("a-bcc-2", 2, &[RECIPIENT], "Üçüncü"),
+        )
+        .await,
+    );
+    assert_eq!(d["revision"], 3, "{d}");
+    let copy = read(f.draft_key(D1).await).await;
+    assert_eq!(copy.bcc, members);
+    assert_eq!(copy.subject, "Üçüncü");
+
+    // Moving a blind recipient into To (any letter case) is refused; the draft is unchanged.
+    let r = call(
+        &app,
+        mcp::MCP_PATH,
+        &agent,
+        "mail.drafts.update",
+        update("a-bcc-3", 3, &["arşiv@example.TEST"], "Sızdır"),
+    )
+    .await;
+    assert_eq!(tool_error(&r), "bad_request");
+    let copy = read(f.draft_key(D1).await).await;
+    assert_eq!(
+        (copy.to, copy.bcc, copy.subject),
+        (vec![RECIPIENT.to_owned()], members, "Üçüncü".to_owned())
+    );
+}

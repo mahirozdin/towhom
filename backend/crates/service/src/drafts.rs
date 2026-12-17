@@ -1384,6 +1384,14 @@ impl Service {
         original: Option<MessageId>,
         attachments: Option<&[AttachmentRef]>,
     ) -> Result<DraftView, ServiceError> {
+        // P12.24: an agent (REST or MCP) names no blind recipients (I-08); its edit keeps the Bcc of the current
+        // copy at `base_revision` exactly, so the member's blind recipients are never dropped (or added).
+        let keep_bcc = crate::agents::current_agent().is_some();
+        if keep_bcc && !content.bcc.is_empty() {
+            return Err(ServiceError::BadRequest(
+                "an agent cannot add blind recipients",
+            ));
+        }
         validate_key(key)?;
         content.validate()?;
         if base_revision < 1 {
@@ -1409,12 +1417,26 @@ impl Service {
         let reference = AccountRef::new(auth.context.organization, account);
         drop(auth);
         let from = crate::aliases::finish_sender(&config, &reference, plan).await?;
-        let current_needed =
-            attachments.is_none_or(|refs| refs.iter().any(|r| r.source == AttachmentSource::Draft));
+        let current_needed = keep_bcc
+            || attachments
+                .is_none_or(|refs| refs.iter().any(|r| r.source == AttachmentSource::Draft));
         let current = if current_needed {
             Some(Self::current_copy(&config, &reference, draft, base_revision).await?)
         } else {
             None
+        };
+        let kept;
+        let content = match current.as_deref() {
+            Some(raw) if keep_bcc => {
+                let (_, existing) = crate::approvals::read_draft(raw)?;
+                kept = DraftContent {
+                    bcc: existing.bcc,
+                    ..content.clone()
+                };
+                kept.validate()?;
+                &kept
+            }
+            _ => content,
         };
         let (threading, mut parts) = Self::threading_and_parts(
             &config,

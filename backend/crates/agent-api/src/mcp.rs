@@ -461,7 +461,8 @@ impl From<Content> for service::drafts::DraftContent {
         Self {
             to: c.to,
             cc: c.cc,
-            // Agents add no blind recipients (I-08: no new hidden recipients by default).
+            // Agents add no blind recipients (I-08: no new hidden recipients by default); an update keeps the
+            // draft's existing Bcc (P12.24, `Service::update_draft`).
             bcc: Vec::new(),
             subject: c.subject,
             body_text: c.body_text,

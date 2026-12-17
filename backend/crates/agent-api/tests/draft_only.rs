@@ -358,6 +358,18 @@ fn every_grantable_scope() -> Vec<&'static str> {
         .collect()
 }
 
+/// The lower-cased camelCase words of an operation ID (`addSenderAlias` → add, sender, alias).
+fn id_words(id: &str) -> Vec<String> {
+    let mut words: Vec<String> = Vec::new();
+    for c in id.chars() {
+        if c.is_uppercase() || words.is_empty() {
+            words.push(String::new());
+        }
+        words.last_mut().unwrap().extend(c.to_lowercase());
+    }
+    words
+}
+
 /// No contract operation runs under a granted high-risk scope except the two that verify an approval themselves,
 /// and every operation that reaches a send (`mail:send`) is high-risk — for an agent holding every grantable scope.
 #[test]
@@ -378,11 +390,18 @@ fn only_approval_gated_operations_pass_a_high_risk_scope() {
                 op.scope
             );
         }
-        // Anything on a send path names the send scope.
-        if (op.path.contains("/send") || op.id.to_lowercase().contains("send"))
+        // Anything on a send path names the send scope. "send" is a whole path segment or camelCase word: the
+        // P12.21 sender-address operations ("Sender", "/sender-addresses") are not a send path, and they — the
+        // alias verification makes one test submission to the member's own address — change first-party only, never
+        // admitted for an agent holding every grantable scope (listing them is a `mail:draft` read).
+        let words = id_words(op.id);
+        if (op.path.split('/').any(|s| s == "send") || words.iter().any(|w| w == "send"))
             && op.method != "GET"
         {
             assert_eq!(op.scope, "mail:send", "{}", op.id);
+        }
+        if words.iter().any(|w| w == "sender") && op.method != "GET" {
+            assert!(!admitted, "{} ({}) admitted for an agent", op.id, op.scope);
         }
     }
     for gated in APPROVAL_GATED_OPERATIONS {
