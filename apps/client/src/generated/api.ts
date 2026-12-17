@@ -1349,7 +1349,7 @@ export interface AccountDeletion {
   requested_at: string;
   /** The latest time the erase completes (requested_at + 30 days, ADR-0015 [PROPOSED]). */
   complete_by: string;
-  /** Sessions of the caller this request revoked (0 on a replay). */
+  /** Sessions of the caller this call revoked (on a replay, those signed in since the last revoke). */
   sessions_revoked: number;
 }
 

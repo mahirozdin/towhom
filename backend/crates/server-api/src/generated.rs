@@ -3298,7 +3298,7 @@ pub struct AccountDeletion {
     pub requested_at: String,
     /// The latest time the erase completes (requested_at + 30 days, ADR-0015 [PROPOSED]).
     pub complete_by: String,
-    /// Sessions of the caller this request revoked (0 on a replay).
+    /// Sessions of the caller this call revoked (on a replay, those signed in since the last revoke).
     pub sessions_revoked: i64,
 }
 

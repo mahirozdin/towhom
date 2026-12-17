@@ -18,7 +18,8 @@
 //!   metadata (never the key); it is audited;
 //! * deletion with a stale authentication is `401 step_up_required`, audited `denied`, and changes nothing; a fresh
 //!   one is `202` with a recorded request whose `complete_by` is 30 days after `requested_at`, and every session of
-//!   the caller is revoked at once (their token is 401 afterwards); a repeat answers the same request;
+//!   the caller is revoked at once (their token is 401 afterwards); a repeat answers the same request and revokes
+//!   again every session signed in since, also after a failed revoke (P12.23);
 //! * another tenant naming A is 404 on every one of these and changes nothing.
 //!
 //! Needs PostgreSQL: `TOWHOM_TEST_DATABASE_URL`, else a throwaway `postgres:18.6` container through Docker.
@@ -515,7 +516,7 @@ async fn byok_keys_export_and_deletion_over_http() {
         );
     }
 
-    // A repeat (signed in again) answers the same open request and revokes nothing more.
+    // A repeat (signed in again) answers the same open request and signs that new session out too (P12.23).
     let again = sign_in_again(&f, U_OWNER_A, "phone").await;
     let r = call(
         &app,
@@ -526,7 +527,13 @@ async fn byok_keys_export_and_deletion_over_http() {
     assert_eq!(r.status, 202, "{}", r.text());
     let repeat = r.ok(wire::request_account_deletion_decode);
     assert_eq!(repeat.deletion_id, d.deletion_id);
-    assert_eq!(repeat.sessions_revoked, 0);
+    assert_eq!(repeat.sessions_revoked, 1);
+    assert_eq!(
+        call(&app, wire::get_me_request(None, Some(ORG_A)), &again)
+            .await
+            .code(),
+        (401, "unauthorized".to_owned())
+    );
     assert_eq!(jobs().await, 1);
 
     // The personal organization is the default: its owner's request lands there.
@@ -543,6 +550,78 @@ async fn byok_keys_export_and_deletion_over_http() {
         ))
         .await,
         1
+    );
+}
+
+/// P12.23: the request row commits before the sessions are revoked. When that revoke fails the call is a 500;
+/// the retry finds the open request and must still sign every device out (the user asked to delete the account,
+/// so no session of theirs may outlive an accepted request).
+#[tokio::test(flavor = "multi_thread")]
+async fn deletion_retry_after_failed_revoke_signs_every_device_out() {
+    let f = ApiFixture::start().await.expect("fixture");
+    let app = router(f.service.clone(), InstanceConfig::default());
+    let owner = token(U_OWNER_A);
+    let reader = token(U_READER_A);
+    let jobs = || f.count("SELECT count(*) FROM deletion_jobs");
+    f.set_authenticated_ago(U_OWNER_A, 0).await;
+    let laptop = sign_in_again(&f, U_OWNER_A, "laptop").await;
+
+    // The revoke fails once (the session store refuses the sign-out update).
+    f.exec(
+        "CREATE FUNCTION p1223_refuse_revoke() RETURNS trigger LANGUAGE plpgsql AS
+           $$ BEGIN RAISE EXCEPTION 'p1223 revoke refused'; END $$;
+         CREATE TRIGGER p1223_refuse_revoke BEFORE UPDATE OF revoked_at ON auth_sessions
+           FOR EACH ROW EXECUTE FUNCTION p1223_refuse_revoke();",
+    )
+    .await;
+    let r = call(
+        &app,
+        wire::request_account_deletion_request("del-fail", None, Some(ORG_A)),
+        &owner,
+    )
+    .await;
+    assert_eq!(r.code().0, 500, "{}", r.text());
+    assert_eq!(jobs().await, 1, "the request itself was recorded");
+    for t in [&owner, &laptop] {
+        assert_eq!(
+            call(&app, wire::get_me_request(None, Some(ORG_A)), t)
+                .await
+                .status,
+            200,
+            "the failed revoke signed nobody out"
+        );
+    }
+    f.exec(
+        "DROP TRIGGER p1223_refuse_revoke ON auth_sessions; DROP FUNCTION p1223_refuse_revoke();",
+    )
+    .await;
+
+    // The retry answers the same open request and signs every device out.
+    let r = call(
+        &app,
+        wire::request_account_deletion_request("del-retry", None, Some(ORG_A)),
+        &laptop,
+    )
+    .await;
+    assert_eq!(r.status, 202, "{}", r.text());
+    let d = r.ok(wire::request_account_deletion_decode);
+    assert_eq!(d.state, wire::DeletionState::Requested);
+    assert_eq!(d.sessions_revoked, 2);
+    assert_eq!(jobs().await, 1);
+    for t in [&owner, &laptop] {
+        assert_eq!(
+            call(&app, wire::get_me_request(None, Some(ORG_A)), t)
+                .await
+                .code(),
+            (401, "unauthorized".to_owned())
+        );
+    }
+    // Nobody else is signed out.
+    assert_eq!(
+        call(&app, wire::get_me_request(None, Some(ORG_A)), &reader)
+            .await
+            .status,
+        200
     );
 }
 

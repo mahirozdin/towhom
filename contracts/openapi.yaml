@@ -159,7 +159,8 @@ paths:
         request organization, target the user) and revokes every session of the caller at once, so every device
         is signed out. The erase itself completes within the retention rule of ADR-0015 (within 30 days, subject
         to legal exceptions: the billing ledger keeps its statutory retention, audit events their retention
-        window). A repeat while the request is open answers the same request. Provider mail is never touched: the
+        window). A repeat while the request is open answers the same request and revokes every session of the
+        caller again. Provider mail is never touched: the
         provider stays the source of truth.
       tags: [privacy]
       x-scope: privacy:manage
@@ -7222,7 +7223,7 @@ components:
           type: integer
           format: int64
           minimum: 0
-          description: Sessions of the caller this request revoked (0 on a replay).
+          description: Sessions of the caller this call revoked (on a replay, those signed in since the last revoke).
     AiTask:
       type: string
       description: The AI feature (MVP; AI search has its own endpoint, `POST /v1/ai/search`).

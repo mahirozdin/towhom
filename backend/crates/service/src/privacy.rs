@@ -269,13 +269,12 @@ impl Service {
         .bind(caller.user.to_string())
         .fetch_optional(&mut *auth.tx)
         .await?;
-        let (deletion, state, requested_at_ms, new) = match open {
+        let (deletion, state, requested_at_ms) = match open {
             Some((id, state, at)) => (
                 id.parse::<Uuid>()
                     .map_err(|_| ServiceError::Internal("unreadable_id"))?,
                 DeletionState::parse(&state)?,
                 at as i64,
-                false,
             ),
             None => {
                 let id = crate::new_id()?;
@@ -301,15 +300,14 @@ impl Service {
                 audit::record(&mut auth.tx, &event)
                     .await
                     .map_err(audit_err)?;
-                (id, DeletionState::Requested, at as i64, true)
+                (id, DeletionState::Requested, at as i64)
             }
         };
         auth.tx.commit().await?;
-        let sessions_revoked = if new {
-            revoke_everywhere(self, caller.user).await?
-        } else {
-            0
-        };
+        // Revoke on every call while the request is open, not only on the first: the request row commits
+        // before the revoke, so a failed revoke (500) is retried here, and a session signed in since is signed
+        // out again (P12.23).
+        let sessions_revoked = revoke_everywhere(self, caller.user).await?;
         Ok(DeletionRequest {
             deletion,
             state,
