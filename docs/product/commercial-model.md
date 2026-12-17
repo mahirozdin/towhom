@@ -128,9 +128,12 @@ every one unset, and each unset value takes the side that never takes anything a
   original operation without spending or hitting the send windows, P15.09), after authorization, account grant and quota. It reads the plan from the
   organization's entitlements and, only when the configuration names that plan, the caller's signals from
   `account_standing` (`verified_at`, `risk_hold_at`; no row = unverified, no hold). The application role reads only
-  the caller's own row and never writes it, so a user cannot verify itself or lift its own hold; the verification
-  and risk tooling that sets them is operator-side (not built; with `require_verified_account` on, an account stays
-  unverified until that tooling marks it). Mapping: unverified or risk hold → `403 scope_required` (static
+  the caller's own row and never writes it, so a user cannot verify itself or lift its own hold. The only writer is
+  operator tooling (P15.10): support, as `towhom_operator`, calls `towhom_operator_set_account_standing(operator,
+  user, verify|unverify|hold|release, ticket, now)` (`storage::audit::operator_set_account_standing`), audited in
+  the user's personal organization; an operator cannot change its own standing
+  ([operator access](../architecture/data-model.md#audit-trail-and-operator-access)). Until an operator verifies an account it
+  stays unverified, so with `require_verified_account` on every new free-tier account waits for that step. Mapping: unverified or risk hold → `403 scope_required` (static
   message, no `Retry-After`); a window → `429 rate_limited` with `Retry-After`. The operator sets the controls
   with `TOWHOM_ABUSE_CONFIG_FILE` on the official cloud
   ([API process configuration](../self-hosting/deployment.md#api-process-configuration)); unset = off, and a
