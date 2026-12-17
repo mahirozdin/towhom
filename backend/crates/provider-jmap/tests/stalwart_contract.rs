@@ -859,9 +859,27 @@ async fn stalwart_worker_adapter() {
     import(5, 5).await;
     assert!(wait.await.unwrap(), "EventSource notice");
 
+    // P12.21 (ADR-0027): the sender identities offered for the From picker, read live: the account's own address
+    // is among them; another account of the organization is unknown to this adapter.
+    let identities = adapter.sender_identities(&acct).await.expect("identities");
+    assert!(
+        identities
+            .iter()
+            .any(|i| i.email.eq_ignore_ascii_case(USER)),
+        "{identities:?}"
+    );
+
     let stranger = AccountRef::new(org, "01900000-0000-7000-8000-0000000000a9".parse().unwrap());
     assert_eq!(
         adapter.bootstrap(&stranger, None).await.unwrap_err().kind(),
+        ProviderErrorKind::NotFound
+    );
+    assert_eq!(
+        adapter
+            .sender_identities(&stranger)
+            .await
+            .unwrap_err()
+            .kind(),
         ProviderErrorKind::NotFound
     );
 }

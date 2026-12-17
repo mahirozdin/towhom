@@ -113,8 +113,16 @@ async function render(props: ComposerProps) {
 
 const bytes = (text: string, extra: number[] = [0, 255, 254, 10, 13]) => new Uint8Array([...new TextEncoder().encode(text), ...extra]);
 const fileOf = (name: string, data: Uint8Array, type = 'application/pdf') => new File([data as Uint8Array<ArrayBuffer>], name, { type });
+// jsdom's btoa is plain JavaScript: encode each buffer once (the 18 MiB case reuses one buffer twice), so the test
+// stays far from the timeout on a loaded machine. The bytes and assertions are unchanged.
+const encoded = new WeakMap<Uint8Array, string>();
+const base64Of = (data: Uint8Array) => {
+  let b = encoded.get(data);
+  if (b === undefined) encoded.set(data, (b = toBase64(data)));
+  return b;
+};
 const att = (key: string, data: Uint8Array, over: Partial<DraftAttachment> = {}): DraftAttachment => ({
-  key, name: `${key}.pdf`, type: 'application/pdf', size: data.length, data: toBase64(data), ...over,
+  key, name: `${key}.pdf`, type: 'application/pdf', size: data.length, data: base64Of(data), ...over,
 });
 const input = (over: Partial<DraftInput> = {}): DraftInput => ({
   draftId: D1, accountId: 'acc-1', to: ['can@partner.com'], cc: [], subject: 'Rapor', body: 'Ekte.', ...over,

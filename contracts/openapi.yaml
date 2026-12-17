@@ -394,6 +394,173 @@ paths:
           $ref: '#/components/responses/RateLimited'
         default:
           $ref: '#/components/responses/Error'
+  /v1/accounts/{account_id}/sender-addresses:
+    get:
+      operationId: listSenderAddresses
+      summary: The From addresses of one mailbox account (own address, provider identities, declared aliases).
+      description: >-
+        P12.21 (ADR-0027, owner decision KR39). The account's own address first, then for a JMAP account the
+        identities its provider offers (`Identity/get`, read live, never stored; `verified` because the provider
+        vouches for them), and for an IMAP/SMTP account the aliases the user declared with their verification
+        status. Only an address with `usable: true` may be a draft's `from`. A JMAP provider that cannot be reached
+        is 503 provider_unavailable. Needs a draft grant (draft, send_as, send_on_behalf or manage); a read-only
+        grantee is 403, an ungranted or foreign account not_found.
+      tags: [accounts]
+      x-scope: mail:draft
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/AccountId'
+      responses:
+        '200':
+          description: The account's sender addresses.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SenderAddressList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+    post:
+      operationId: addSenderAlias
+      summary: Declare a From alias of an IMAP/SMTP account (unverified until checked once).
+      description: >-
+        P12.21 (ADR-0027). First-party only. Stores the address field-encrypted with a tenant-scoped keyed lookup
+        hash; it starts `unverified` and cannot be used until verifySenderAlias succeeds once. A JMAP account takes
+        its aliases from the provider's identities: declaring one is 400. A malformed address, the account's own
+        address or more than 20 live aliases is 400; an alias the account already has is 409. Needs a manage grant;
+        a lesser grantee is 403, an ungranted or foreign account not_found. Audited `account.alias.add`.
+      tags: [accounts]
+      x-scope: accounts:manage
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/AccountId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AddSenderAliasRequest'
+      responses:
+        '201':
+          description: The alias, unverified.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SenderAddress'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/accounts/{account_id}/sender-addresses/{alias_id}:
+    delete:
+      operationId: removeSenderAlias
+      summary: Remove a declared From alias.
+      description: >-
+        P12.21 (ADR-0027). First-party only. The alias is tombstoned and can no longer be a draft's `from` (drafts
+        already saved with it keep their provider copy). An unknown or already removed alias is not_found. Needs a
+        manage grant. Audited `account.alias.remove`.
+      tags: [accounts]
+      x-scope: accounts:manage
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/AccountId'
+        - $ref: '#/components/parameters/AliasIdPath'
+      responses:
+        '200':
+          description: The alias is removed.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SenderAliasRemoved'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/accounts/{account_id}/sender-addresses/{alias_id}/verify:
+    post:
+      operationId: verifySenderAlias
+      summary: Verify a declared alias once with a test submission to the account's own address (human action).
+      description: >-
+        P12.21 (ADR-0027). First-party only: a human action (I-08). The backend submits one short, fixed test
+        message `From` the alias `To` the account's own address through the account's SMTP submission server;
+        provider acceptance makes the alias `verified` (for good: it is not checked again). A refusal of the sender
+        (5xx: sender not allowed, permission denied) makes it `failed` (200, verify again after fixing the
+        provider's settings); a transient or ambiguous answer is 503 and leaves the status as it was. An already
+        verified alias answers at once without a new submission. The test message is composed in memory and never
+        stored (I-06). Needs a manage grant. Audited `account.alias.verify` with the outcome.
+      tags: [accounts]
+      x-scope: accounts:manage
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/AccountId'
+        - $ref: '#/components/parameters/AliasIdPath'
+      responses:
+        '200':
+          description: The alias after the check (`verified` or `failed`).
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SenderAddress'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
   /v1/accounts/{account_id}/snapshot:
     get:
       operationId: getAccountSnapshot
@@ -713,7 +880,8 @@ paths:
       operationId: createDraft
       summary: Save a new draft to the provider's Drafts.
       description: >-
-        Composes a plain-text RFC 5322 message (From is the account's own address) and saves it to the
+        Composes a plain-text RFC 5322 message (From is the account's own address, or the content's `from`: one of
+        its usable sender addresses, P12.21) and saves it to the
         provider's Drafts through the account's adapter (IMAP APPEND, JMAP Email/import). The message is
         transient: the backend keeps only the provider reference and a revision, never the content (I-06). The
         draft ID is chosen by the client (its local draft ID); an ID that already exists is 409 conflict (read
@@ -3778,6 +3946,14 @@ components:
       schema:
         type: string
         maxLength: 64
+    AliasIdPath:
+      name: alias_id
+      in: path
+      required: true
+      description: A declared sender alias (UUID). An unknown, removed or foreign alias is not_found.
+      schema:
+        type: string
+        maxLength: 64
     OperationIdPath:
       name: operation_id
       in: path
@@ -5998,6 +6174,13 @@ components:
         body_text:
           type: string
           description: The plain-text body; with `body_html` it is the plain-text alternative of the rich body.
+        from:
+          type: string
+          maxLength: 320
+          description: >-
+            P12.21 (ADR-0027): the From address, one of the account's `usable` sender addresses
+            (listSenderAddresses: its own address, a JMAP identity, or a declared IMAP/SMTP alias verified once).
+            Compared case-insensitively; anything else is 400. Omitted = the account's own address.
         body_html:
           type: string
           description: >-
@@ -6011,6 +6194,76 @@ components:
             WebP), written as inline parts with their Content-ID. Needs `body_html`. Omitted = none.
           items:
             $ref: '#/components/schemas/DraftInlinePart'
+    SenderAddress:
+      type: object
+      description: >-
+        One From address of a mailbox account (P12.21, ADR-0027). `source`: `account` (its own address), `provider`
+        (a JMAP identity, read live) or `declared` (an IMAP/SMTP alias the user added). Only `usable` addresses may
+        be a draft's `from`.
+      required: [address, source, status, usable]
+      properties:
+        alias_id:
+          type: string
+          format: uuid
+          description: 'The declared alias (only for source declared).'
+        address:
+          type: string
+          maxLength: 320
+        name:
+          type: string
+          maxLength: 256
+          description: "The display name the provider's identity carries (only for source provider, when set)."
+        source:
+          $ref: '#/components/schemas/SenderAddressSource'
+        status:
+          $ref: '#/components/schemas/SenderAddressStatus'
+        usable:
+          type: boolean
+          description: 'Whether a draft may use it as from (status verified).'
+        verified_at:
+          type: string
+          format: date-time
+          description: When a declared alias passed its test submission.
+    SenderAddressSource:
+      type: string
+      enum:
+        - account
+        - provider
+        - declared
+    SenderAddressStatus:
+      type: string
+      enum:
+        - verified
+        - unverified
+        - failed
+    SenderAddressList:
+      type: object
+      required: [addresses, declarable]
+      properties:
+        declarable:
+          type: boolean
+          description: >-
+            Whether the account takes declared aliases (an IMAP/SMTP account). A JMAP account's aliases are its
+            provider identities: false.
+        addresses:
+          type: array
+          items:
+            $ref: '#/components/schemas/SenderAddress'
+    AddSenderAliasRequest:
+      type: object
+      required: [address]
+      properties:
+        address:
+          type: string
+          maxLength: 320
+          description: A bare mailbox (local@domain; internationalized parts allowed).
+    SenderAliasRemoved:
+      type: object
+      required: [alias_id]
+      properties:
+        alias_id:
+          type: string
+          format: uuid
     DraftInlinePart:
       type: object
       description: One inline image of a rich draft (P12.20), referenced from `body_html` as `cid:<content_id>`.

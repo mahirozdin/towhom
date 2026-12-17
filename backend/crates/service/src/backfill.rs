@@ -164,7 +164,7 @@ fn to_view(account: MailboxAccountId, view: Option<backfill_job::BackfillView>) 
 
 impl Service {
     /// Step 3 for a change: a `manage` grant; a read-only grantee is 403, anyone else 404.
-    async fn require_manage(
+    pub(crate) async fn require_manage(
         &self,
         auth: &mut Authorized,
         account: MailboxAccountId,

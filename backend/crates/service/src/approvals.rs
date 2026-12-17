@@ -270,6 +270,7 @@ pub fn read_draft(raw: &[u8]) -> Result<(String, DraftContent), ServiceError> {
             subject: parsed.headers.subject.clone().unwrap_or_default(),
             body_text: body,
             rich: None,
+            from: None,
         },
     ))
 }
@@ -919,6 +920,7 @@ mod tests {
             subject: "Toplantı".to_owned(),
             body_text: "Merhaba,\r\nyarın.".to_owned(),
             rich: None,
+            from: None,
         }
     }
 

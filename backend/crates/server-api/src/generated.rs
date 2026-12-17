@@ -2106,12 +2106,110 @@ pub struct DraftContent {
     pub subject: String,
     /// The plain-text body; with `body_html` it is the plain-text alternative of the rich body.
     pub body_text: String,
+    /// P12.21 (ADR-0027): the From address, one of the account's `usable` sender addresses (listSenderAddresses: its own address, a JMAP identity, or a declared IMAP/SMTP alias verified once). Compared case-insensitively; anything else is 400. Omitted = the account's own address.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
     /// P12.20: the rich text body (the composer's HTML, already cleaned by its paste policy; images only by `cid:`). With it the body of the provider copy is `multipart/alternative` of `body_text` and this HTML (with `inline_parts`, the HTML and its images as `multipart/related`). Omitted = a plain-text draft.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body_html: Option<String>,
     /// P12.20: the images the HTML shows by `cid:` (at most 50, each at most 256 KiB decoded; PNG, JPEG, GIF or WebP), written as inline parts with their Content-ID. Needs `body_html`. Omitted = none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inline_parts: Option<Vec<DraftInlinePart>>,
+}
+
+/// One From address of a mailbox account (P12.21, ADR-0027). `source`: `account` (its own address), `provider` (a JMAP identity, read live) or `declared` (an IMAP/SMTP alias the user added). Only `usable` addresses may be a draft's `from`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SenderAddress {
+    /// The declared alias (only for source declared).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alias_id: Option<String>,
+    /// `address`
+    pub address: String,
+    /// The display name the provider's identity carries (only for source provider, when set).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// `source`
+    pub source: SenderAddressSource,
+    /// `status`
+    pub status: SenderAddressStatus,
+    /// Whether a draft may use it as from (status verified).
+    pub usable: bool,
+    /// When a declared alias passed its test submission.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verified_at: Option<String>,
+}
+
+/// `SenderAddressSource` enumeration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SenderAddressSource {
+    /// `account`
+    #[serde(rename = "account")]
+    Account,
+    /// `provider`
+    #[serde(rename = "provider")]
+    Provider,
+    /// `declared`
+    #[serde(rename = "declared")]
+    Declared,
+}
+
+impl SenderAddressSource {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            SenderAddressSource::Account => "account",
+            SenderAddressSource::Provider => "provider",
+            SenderAddressSource::Declared => "declared",
+        }
+    }
+}
+
+/// `SenderAddressStatus` enumeration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SenderAddressStatus {
+    /// `verified`
+    #[serde(rename = "verified")]
+    Verified,
+    /// `unverified`
+    #[serde(rename = "unverified")]
+    Unverified,
+    /// `failed`
+    #[serde(rename = "failed")]
+    Failed,
+}
+
+impl SenderAddressStatus {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            SenderAddressStatus::Verified => "verified",
+            SenderAddressStatus::Unverified => "unverified",
+            SenderAddressStatus::Failed => "failed",
+        }
+    }
+}
+
+/// `SenderAddressList` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SenderAddressList {
+    /// Whether the account takes declared aliases (an IMAP/SMTP account). A JMAP account's aliases are its provider identities: false.
+    pub declarable: bool,
+    /// `addresses`
+    pub addresses: Vec<SenderAddress>,
+}
+
+/// `AddSenderAliasRequest` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AddSenderAliasRequest {
+    /// A bare mailbox (local@domain; internationalized parts allowed).
+    pub address: String,
+}
+
+/// `SenderAliasRemoved` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SenderAliasRemoved {
+    /// `alias_id`
+    pub alias_id: String,
 }
 
 /// One inline image of a rich draft (P12.20), referenced from `body_html` as `cid:<content_id>`.
@@ -4402,6 +4500,34 @@ pub const OPERATIONS: &[OperationSpec] = &[
         public: false,
     },
     OperationSpec {
+        id: "listSenderAddresses",
+        method: "GET",
+        path: "/v1/accounts/{account_id}/sender-addresses",
+        scope: "mail:draft",
+        public: false,
+    },
+    OperationSpec {
+        id: "addSenderAlias",
+        method: "POST",
+        path: "/v1/accounts/{account_id}/sender-addresses",
+        scope: "accounts:manage",
+        public: false,
+    },
+    OperationSpec {
+        id: "removeSenderAlias",
+        method: "DELETE",
+        path: "/v1/accounts/{account_id}/sender-addresses/{alias_id}",
+        scope: "accounts:manage",
+        public: false,
+    },
+    OperationSpec {
+        id: "verifySenderAlias",
+        method: "POST",
+        path: "/v1/accounts/{account_id}/sender-addresses/{alias_id}/verify",
+        scope: "accounts:manage",
+        public: false,
+    },
+    OperationSpec {
         id: "getAccountSnapshot",
         method: "GET",
         path: "/v1/accounts/{account_id}/snapshot",
@@ -5216,6 +5342,145 @@ pub fn disconnect_account_request(
 pub fn disconnect_account_decode(
     response: &Response<'_>,
 ) -> Result<AccountDisconnected, ClientError> {
+    decode(response)
+}
+
+/// The From addresses of one mailbox account (own address, provider identities, declared aliases). `GET /v1/accounts/{account_id}/sender-addresses` · scope `mail:draft`.
+pub fn list_sender_addresses_request(
+    account_id: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "GET",
+        path: format!(
+            "/v1/accounts/{}/sender-addresses",
+            encode_component(account_id)
+        ),
+        headers: hdrs,
+        body: None,
+        bytes: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`list_sender_addresses_request`].
+pub fn list_sender_addresses_decode(
+    response: &Response<'_>,
+) -> Result<SenderAddressList, ClientError> {
+    decode(response)
+}
+
+/// Declare a From alias of an IMAP/SMTP account (unverified until checked once). `POST /v1/accounts/{account_id}/sender-addresses` · scope `accounts:manage`.
+pub fn add_sender_alias_request(
+    account_id: &str,
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+    body: &AddSenderAliasRequest,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "POST",
+        path: format!(
+            "/v1/accounts/{}/sender-addresses",
+            encode_component(account_id)
+        ),
+        headers: hdrs,
+        body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`add_sender_alias_request`].
+pub fn add_sender_alias_decode(response: &Response<'_>) -> Result<SenderAddress, ClientError> {
+    decode(response)
+}
+
+/// Remove a declared From alias. `DELETE /v1/accounts/{account_id}/sender-addresses/{alias_id}` · scope `accounts:manage`.
+pub fn remove_sender_alias_request(
+    account_id: &str,
+    alias_id: &str,
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "DELETE",
+        path: format!(
+            "/v1/accounts/{}/sender-addresses/{}",
+            encode_component(account_id),
+            encode_component(alias_id)
+        ),
+        headers: hdrs,
+        body: None,
+        bytes: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`remove_sender_alias_request`].
+pub fn remove_sender_alias_decode(
+    response: &Response<'_>,
+) -> Result<SenderAliasRemoved, ClientError> {
+    decode(response)
+}
+
+/// Verify a declared alias once with a test submission to the account's own address (human action). `POST /v1/accounts/{account_id}/sender-addresses/{alias_id}/verify` · scope `accounts:manage`.
+pub fn verify_sender_alias_request(
+    account_id: &str,
+    alias_id: &str,
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "POST",
+        path: format!(
+            "/v1/accounts/{}/sender-addresses/{}/verify",
+            encode_component(account_id),
+            encode_component(alias_id)
+        ),
+        headers: hdrs,
+        body: None,
+        bytes: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`verify_sender_alias_request`].
+pub fn verify_sender_alias_decode(response: &Response<'_>) -> Result<SenderAddress, ClientError> {
     decode(response)
 }
 

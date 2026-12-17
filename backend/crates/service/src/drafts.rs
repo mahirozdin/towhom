@@ -9,8 +9,9 @@
 //!
 //! * **Drafts** ([`Service::create_draft`], [`Service::update_draft`], [`Service::get_draft`]): a draft grant
 //!   (`draft`, `send_as`, `send_on_behalf` or `manage`). The plain-text [`DraftContent`] is composed into an
-//!   RFC 5322 message ([`compose`]: `From` is the account's own address, decrypted from `email_enc`; headers
-//!   cannot be injected) and handed to the account's adapter (`save_draft`) — transient, never stored or logged
+//!   RFC 5322 message ([`compose`]: `From` is the account's own address, decrypted from `email_enc`, or the content's
+//!   `from` when it is one of the account's usable sender addresses (P12.21, [`crate::aliases`]); headers cannot be
+//!   injected) and handed to the account's adapter (`save_draft`) — transient, never stored or logged
 //!   (I-06); the backend keeps the provider key and a revision. An edit names its base revision: stale →
 //!   `conflict`, a draft held by a send → `conflict`, both before the provider is touched.
 //! * **Threading** (P12.18): a Reply / Reply all / Forward names its original by canonical message ID. The backend
@@ -181,6 +182,9 @@ pub struct DraftContent {
     pub body_text: String,
     /// P12.20: the rich text body; `None` = a plain-text draft.
     pub rich: Option<RichBody>,
+    /// P12.21 (ADR-0027): the From address, one of the account's usable sender addresses
+    /// ([`crate::aliases`]); `None` = the account's own address.
+    pub from: Option<String>,
 }
 
 impl fmt::Debug for DraftContent {
@@ -192,6 +196,7 @@ impl fmt::Debug for DraftContent {
             .field("subject_len", &self.subject.len())
             .field("body_len", &self.body_text.len())
             .field("rich", &self.rich)
+            .field("from", &self.from.is_some())
             .finish()
     }
 }
@@ -242,6 +247,11 @@ impl DraftContent {
                 return Err(ServiceError::BadRequest("recipients must be distinct"));
             }
             seen.push(key);
+        }
+        if self.from.as_deref().is_some_and(|f| !is_address(f)) {
+            return Err(ServiceError::BadRequest(
+                "from must be a bare address (local@domain)",
+            ));
         }
         let html = self.rich.as_ref().map_or(0, |r| r.html.len());
         if self.subject.len() + self.body_text.len() + html > MAX_CONTENT_BYTES {
@@ -529,7 +539,7 @@ fn body_entity(content: &DraftContent, boundary: &str) -> String {
 
 /// The provider copy of `content` from `from` (a fresh `Message-ID` in the account's domain) with `threading` and
 /// the attachment `parts`; a copy over [`MAX_DRAFT_BYTES`] is `too_large`.
-fn compose_from(
+pub(crate) fn compose_from(
     from: &str,
     content: &DraftContent,
     threading: &Threading,
@@ -756,6 +766,19 @@ pub trait DraftPort: Send + Sync {
     /// The whole of `message` (the original of a forward whose attachments the draft keeps, P12.19), fetched for
     /// transient use (never stored, I-06).
     fn original_raw<'a>(&'a self, message: &'a ProviderRef) -> DraftFuture<'a, Vec<u8>>;
+
+    /// P12.21: the sender identities the provider offers for the account (JMAP `Identity/get`), read live.
+    fn sender_identities<'a>(
+        &'a self,
+        account: &'a AccountRef,
+    ) -> DraftFuture<'a, Vec<provider_core::SenderIdentity>>;
+
+    /// P12.21: submits a declared alias's one-time test message (never stored, I-06).
+    fn sender_check<'a>(
+        &'a self,
+        account: &'a AccountRef,
+        message: &'a DraftMessage,
+    ) -> DraftFuture<'a, ()>;
 }
 
 /// The production [`DraftPort`]: the send engine over one adapter (that serves every account it knows) and the
@@ -888,6 +911,31 @@ impl<A: ProviderAdapter + Send + Sync> DraftPort for EngineDrafts<A> {
                 .await
                 .map_err(SendError::Provider)?;
             Ok(payload.raw().to_vec())
+        })
+    }
+
+    fn sender_identities<'a>(
+        &'a self,
+        account: &'a AccountRef,
+    ) -> DraftFuture<'a, Vec<provider_core::SenderIdentity>> {
+        Box::pin(async move {
+            self.adapter
+                .sender_identities(account)
+                .await
+                .map_err(SendError::Provider)
+        })
+    }
+
+    fn sender_check<'a>(
+        &'a self,
+        account: &'a AccountRef,
+        message: &'a DraftMessage,
+    ) -> DraftFuture<'a, ()> {
+        Box::pin(async move {
+            self.adapter
+                .submit_sender_check(account, message)
+                .await
+                .map_err(SendError::Provider)
         })
     }
 }
@@ -1097,7 +1145,7 @@ impl Service {
     }
 
     /// The account's own address (`From`), decrypted from `email_enc`.
-    async fn account_address(
+    pub(crate) async fn account_address(
         &self,
         auth: &mut Authorized,
         account: MailboxAccountId,
@@ -1126,14 +1174,19 @@ impl Service {
         }
     }
 
-    /// Composes `content` for `account` (its `From`, a fresh `Message-ID`), with the transaction still open.
+    /// Composes `content` for `account` (its `From`, a fresh `Message-ID`), with the transaction still open (the
+    /// agent approval path, P14.03; P12.21: a JMAP identity named as `from` is checked at the provider meanwhile).
     pub(crate) async fn compose_for(
         &self,
         auth: &mut Authorized,
         account: MailboxAccountId,
         content: &DraftContent,
     ) -> Result<DraftMessage, ServiceError> {
-        let from = self.account_address(auth, account).await?;
+        let plan = self
+            .sender_plan(auth, account, content.from.as_deref())
+            .await?;
+        let reference = AccountRef::new(auth.context.organization, account);
+        let from = crate::aliases::finish_sender(&*self.drafts_config()?, &reference, plan).await?;
         compose_from(&from, content, &Threading::default(), &[])
     }
 
@@ -1207,10 +1260,13 @@ impl Service {
             None => None,
         };
         self.charge(&auth, Some(account))?;
-        let from = self.account_address(&mut auth, account).await?;
+        let plan = self
+            .sender_plan(&mut auth, account, content.from.as_deref())
+            .await?;
         let reference = AccountRef::new(auth.context.organization, account);
         let membership = auth.context.membership;
         drop(auth);
+        let from = crate::aliases::finish_sender(&config, &reference, plan).await?;
         let (threading, parts) =
             Self::threading_and_parts(&config, original.as_ref(), None, attachments).await?;
         let message = compose_from(&from, content, &threading, &parts)?;
@@ -1347,9 +1403,12 @@ impl Service {
             None => None,
         };
         self.charge(&auth, Some(account))?;
-        let from = self.account_address(&mut auth, account).await?;
+        let plan = self
+            .sender_plan(&mut auth, account, content.from.as_deref())
+            .await?;
         let reference = AccountRef::new(auth.context.organization, account);
         drop(auth);
+        let from = crate::aliases::finish_sender(&config, &reference, plan).await?;
         let current_needed =
             attachments.is_none_or(|refs| refs.iter().any(|r| r.source == AttachmentSource::Draft));
         let current = if current_needed {
@@ -1597,6 +1656,7 @@ mod tests {
             subject: subject.to_owned(),
             body_text: body.to_owned(),
             rich: None,
+            from: None,
         }
     }
 
@@ -1686,6 +1746,7 @@ mod tests {
             subject: "Toplantı\r\nBcc: evil@x.test".into(),
             body_text: "Merhaba,\nyarın görüşelim.\n".into(),
             rich: None,
+            from: None,
         };
         // 2026-12-12T08:30:15.250Z, a Saturday.
         let raw = compose("a@example.test", &c, 1_797_064_215_250, "m1@example.test");
@@ -1721,6 +1782,7 @@ mod tests {
             subject: "s".into(),
             body_text: "x".into(),
             rich: None,
+            from: None,
         };
         let raw = compose("a@example.test", &c, 0, "m2@example.test");
         let text = String::from_utf8(raw.clone()).unwrap();

@@ -824,10 +824,46 @@ export interface DraftContent {
   subject: string;
   /** The plain-text body; with `body_html` it is the plain-text alternative of the rich body. */
   body_text: string;
+  /** P12.21 (ADR-0027): the From address, one of the account's `usable` sender addresses (listSenderAddresses: its own address, a JMAP identity, or a declared IMAP/SMTP alias verified once). Compared case-insensitively; anything else is 400. Omitted = the account's own address. */
+  from?: string;
   /** P12.20: the rich text body (the composer's HTML, already cleaned by its paste policy; images only by `cid:`). With it the body of the provider copy is `multipart/alternative` of `body_text` and this HTML (with `inline_parts`, the HTML and its images as `multipart/related`). Omitted = a plain-text draft. */
   body_html?: string;
   /** P12.20: the images the HTML shows by `cid:` (at most 50, each at most 256 KiB decoded; PNG, JPEG, GIF or WebP), written as inline parts with their Content-ID. Needs `body_html`. Omitted = none. */
   inline_parts?: DraftInlinePart[];
+}
+
+/** One From address of a mailbox account (P12.21, ADR-0027). `source`: `account` (its own address), `provider` (a JMAP identity, read live) or `declared` (an IMAP/SMTP alias the user added). Only `usable` addresses may be a draft's `from`. */
+export interface SenderAddress {
+  /** The declared alias (only for source declared). */
+  alias_id?: string;
+  address: string;
+  /** The display name the provider's identity carries (only for source provider, when set). */
+  name?: string;
+  source: SenderAddressSource;
+  status: SenderAddressStatus;
+  /** Whether a draft may use it as from (status verified). */
+  usable: boolean;
+  /** When a declared alias passed its test submission. */
+  verified_at?: string;
+}
+
+export type SenderAddressSource = 'account' | 'provider' | 'declared';
+
+export type SenderAddressStatus = 'verified' | 'unverified' | 'failed';
+
+export interface SenderAddressList {
+  /** Whether the account takes declared aliases (an IMAP/SMTP account). A JMAP account's aliases are its provider identities: false. */
+  declarable: boolean;
+  addresses: SenderAddress[];
+}
+
+export interface AddSenderAliasRequest {
+  /** A bare mailbox (local@domain; internationalized parts allowed). */
+  address: string;
+}
+
+export interface SenderAliasRemoved {
+  alias_id: string;
 }
 
 /** One inline image of a rich draft (P12.20), referenced from `body_html` as `cid:<content_id>`. */
@@ -1863,6 +1899,66 @@ export interface DiscoverAccountSettingsOptions {
 export interface DisconnectAccountOptions {
   /** Mailbox account ID (UUID). An ungranted or foreign account is not_found. */
   accountId: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of listSenderAddresses. */
+export interface ListSenderAddressesOptions {
+  /** Mailbox account ID (UUID). An ungranted or foreign account is not_found. */
+  accountId: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of addSenderAlias. */
+export interface AddSenderAliasOptions {
+  /** Mailbox account ID (UUID). An ungranted or foreign account is not_found. */
+  accountId: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: AddSenderAliasRequest;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of removeSenderAlias. */
+export interface RemoveSenderAliasOptions {
+  /** Mailbox account ID (UUID). An ungranted or foreign account is not_found. */
+  accountId: string;
+  /** A declared sender alias (UUID). An unknown, removed or foreign alias is not_found. */
+  aliasId: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of verifySenderAlias. */
+export interface VerifySenderAliasOptions {
+  /** Mailbox account ID (UUID). An ungranted or foreign account is not_found. */
+  accountId: string;
+  /** A declared sender alias (UUID). An unknown, removed or foreign alias is not_found. */
+  aliasId: string;
   /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
   idempotencyKey: string;
   /** Request correlation ID; the server generates one when absent and echoes it on every response. */
@@ -3026,6 +3122,14 @@ export interface ApiClient {
   discoverAccountSettings(options: DiscoverAccountSettingsOptions): Promise<AccountDiscovery>;
   /** Disconnect a mailbox account and revoke everything tied to it (step-up). `DELETE /v1/accounts/{account_id}` · scope `accounts:manage`. */
   disconnectAccount(options: DisconnectAccountOptions): Promise<AccountDisconnected>;
+  /** The From addresses of one mailbox account (own address, provider identities, declared aliases). `GET /v1/accounts/{account_id}/sender-addresses` · scope `mail:draft`. */
+  listSenderAddresses(options: ListSenderAddressesOptions): Promise<SenderAddressList>;
+  /** Declare a From alias of an IMAP/SMTP account (unverified until checked once). `POST /v1/accounts/{account_id}/sender-addresses` · scope `accounts:manage`. */
+  addSenderAlias(options: AddSenderAliasOptions): Promise<SenderAddress>;
+  /** Remove a declared From alias. `DELETE /v1/accounts/{account_id}/sender-addresses/{alias_id}` · scope `accounts:manage`. */
+  removeSenderAlias(options: RemoveSenderAliasOptions): Promise<SenderAliasRemoved>;
+  /** Verify a declared alias once with a test submission to the account's own address (human action). `POST /v1/accounts/{account_id}/sender-addresses/{alias_id}/verify` · scope `accounts:manage`. */
+  verifySenderAlias(options: VerifySenderAliasOptions): Promise<SenderAddress>;
   /** Initial or resync metadata of one mailbox account. `GET /v1/accounts/{account_id}/snapshot` · scope `sync:read`. */
   getAccountSnapshot(options: GetAccountSnapshotOptions): Promise<Snapshot>;
   /** Changes of one mailbox account after a cursor. `GET /v1/accounts/{account_id}/changes` · scope `sync:read`. */
@@ -3253,6 +3357,37 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
       if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
       return call<AccountDisconnected>(options, 'DELETE', `/v1/accounts/${encodeURIComponent(opts.accountId)}`, headers, true, opts.signal, undefined);
+    },
+    listSenderAddresses(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<SenderAddressList>(options, 'GET', `/v1/accounts/${encodeURIComponent(opts.accountId)}/sender-addresses`, headers, true, opts.signal, undefined);
+    },
+    addSenderAlias(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<SenderAddress>(options, 'POST', `/v1/accounts/${encodeURIComponent(opts.accountId)}/sender-addresses`, headers, true, opts.signal, opts.body);
+    },
+    removeSenderAlias(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<SenderAliasRemoved>(options, 'DELETE', `/v1/accounts/${encodeURIComponent(opts.accountId)}/sender-addresses/${encodeURIComponent(opts.aliasId)}`, headers, true, opts.signal, undefined);
+    },
+    verifySenderAlias(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<SenderAddress>(options, 'POST', `/v1/accounts/${encodeURIComponent(opts.accountId)}/sender-addresses/${encodeURIComponent(opts.aliasId)}/verify`, headers, true, opts.signal, undefined);
     },
     getAccountSnapshot(opts) {
       const headers: Record<string, string> = {

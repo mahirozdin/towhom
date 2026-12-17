@@ -114,6 +114,8 @@ pub enum HashPurpose {
     ApprovalPayload,
     /// The recipient set an approval binds (`approvals.recipients_hash`, P14.16; [`FieldKeyring::digest`]).
     ApprovalRecipients,
+    /// A declared From alias of a mailbox account (`sender_aliases.address_hash`, P12.21).
+    SenderAlias,
 }
 
 impl HashPurpose {
@@ -125,6 +127,7 @@ impl HashPurpose {
             Self::ThreadSubject => b"thread-subject",
             Self::ApprovalPayload => b"approval-payload",
             Self::ApprovalRecipients => b"approval-recipients",
+            Self::SenderAlias => b"sender-alias",
         }
     }
 }

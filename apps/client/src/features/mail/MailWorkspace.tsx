@@ -101,6 +101,8 @@ export interface MailWorkspaceProps {
   actionViews?: WorkspaceActionViews;
   /** P12.01: provider draft autosave for the composer (the backend's draft endpoints); omitted = local drafts only. */
   drafts?: ComposerProps['autosave'];
+  /** P12.21: the composer's From choices; omitted = From is the account's own address. */
+  senders?: ComposerProps['senders'];
   /** P10.11: the Library group's entries the host opens (Custom boxes); omitted = no Library group. */
   library?: WorkspaceLibrary;
 }
@@ -178,7 +180,7 @@ function useWidth(fixed: number | undefined): number {
   return fixed ?? width;
 }
 
-export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width: fixedWidth, actions, search, attachmentFiles, health, screener, ai, commands, reminders, actionViews, drafts, library }: MailWorkspaceProps) {
+export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width: fixedWidth, actions, search, attachmentFiles, health, screener, ai, commands, reminders, actionViews, drafts, senders, library }: MailWorkspaceProps) {
   const t = useT();
   const layout = paneLayout(useWidth(fixedWidth));
   const [selection, setSelection] = useState<MailboxSelection>(IMPORTANT);
@@ -695,6 +697,7 @@ export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width:
           {composing && (compose.accountId ?? sendFrom) ? (
             <Composer key={compose.key} store={store} accountId={compose.accountId ?? sendFrom ?? ''} {...(compose.initial ? { initial: compose.initial } : {})}
               {...(compose.reply ? { reply: compose.reply } : {})} {...(drafts ? { autosave: drafts } : {})}
+              {...(senders ? { senders } : {})}
               {...(ai ? { ai } : {})} {...(reminders ? { schedule: { hours: rem.hours, ...(reminders.now ? { now: reminders.now } : {}) } } : {})}
               onQueued={() => {
                 actions?.onQueued?.();

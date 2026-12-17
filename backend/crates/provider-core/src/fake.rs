@@ -42,8 +42,8 @@ use domain::provider::{ImapKey, OpaqueCursor, ProviderKey};
 use crate::{
     AccountRef, ChangePage, CommandOutcome, DraftMessage, FetchFields, MessagePayload,
     ProviderAction, ProviderAdapter, ProviderCommand, ProviderDraftRef, ProviderError,
-    ProviderQuery, ProviderRef, RemoteChange, RemoteMessage, Result, SearchPage, SnapshotPage,
-    SubmissionOutcome, ThreadHeaders,
+    ProviderQuery, ProviderRef, RemoteChange, RemoteMessage, Result, SearchPage, SenderIdentity,
+    SnapshotPage, SubmissionOutcome, ThreadHeaders,
 };
 
 /// An adapter operation, for scripting failures.
@@ -67,6 +67,10 @@ pub enum Op {
     Submit,
     /// `find_by_message_id`.
     FindByMessageId,
+    /// `sender_identities` (P12.21).
+    SenderIdentities,
+    /// `submit_sender_check` (P12.21).
+    SenderCheck,
 }
 
 /// When a scripted failure is reported relative to the operation's effect.
@@ -174,6 +178,12 @@ struct AccountState {
     submissions: BTreeMap<OperationId, ProviderKey>,
     sent: u64,
     script: VecDeque<(Op, ScriptedFailure)>,
+    /// P12.21: the identities offered (`None` = the protocol has none: `unsupported`).
+    identities: Option<Vec<SenderIdentity>>,
+    /// P12.21: senders the submission server refuses (lowercase).
+    refused_senders: Vec<String>,
+    /// P12.21: the raw test messages accepted by `submit_sender_check`.
+    sender_checks: Vec<Vec<u8>>,
 }
 
 impl AccountState {
@@ -267,6 +277,9 @@ impl FakeProvider {
                 submissions: BTreeMap::new(),
                 sent: 0,
                 script: VecDeque::new(),
+                identities: None,
+                refused_senders: Vec::new(),
+                sender_checks: Vec::new(),
             },
         );
     }
@@ -345,6 +358,21 @@ impl FakeProvider {
                 .count(),
             None => 0,
         })
+    }
+
+    /// P12.21: the account offers these sender identities (a JMAP account's `Identity/get`).
+    pub fn set_identities(&self, account: &AccountRef, identities: Vec<SenderIdentity>) {
+        self.with_setup(account, |s| s.identities = Some(identities));
+    }
+
+    /// P12.21: the account's submission server refuses `sender` as envelope sender (`permission_denied`).
+    pub fn refuse_sender(&self, account: &AccountRef, sender: &str) {
+        self.with_setup(account, |s| s.refused_senders.push(sender.to_lowercase()));
+    }
+
+    /// P12.21: the raw test messages `submit_sender_check` accepted for the account, in order.
+    pub fn sender_checks(&self, account: &AccountRef) -> Vec<Vec<u8>> {
+        self.with_setup(account, |s| s.sender_checks.clone())
     }
 
     /// Resolves the account, fires a scripted failure for `op`, and runs `f`.
@@ -650,6 +678,27 @@ impl FakeProvider {
         })
     }
 
+    fn do_sender_identities(&self, account: &AccountRef) -> Result<Vec<SenderIdentity>> {
+        self.call(account, Op::SenderIdentities, |s, _| {
+            s.identities.clone().ok_or_else(unsupported)
+        })
+    }
+
+    fn do_submit_sender_check(&self, account: &AccountRef, message: &DraftMessage) -> Result<()> {
+        self.call(account, Op::SenderCheck, |s, _| {
+            let from = header_field(message.raw(), "from")
+                .ok_or_else(|| ProviderError::new(ProviderErrorKind::Permanent))?;
+            if header_field(message.raw(), "to").is_none() {
+                return Err(ProviderError::new(ProviderErrorKind::Permanent));
+            }
+            if s.refused_senders.contains(&from.to_lowercase()) {
+                return Err(ProviderError::new(ProviderErrorKind::PermissionDenied));
+            }
+            s.sender_checks.push(message.raw().to_vec());
+            Ok(())
+        })
+    }
+
     fn do_find_by_message_id(
         &self,
         account: &AccountRef,
@@ -666,6 +715,22 @@ impl FakeProvider {
                 .collect())
         })
     }
+}
+
+/// The value of the first `name:` field of the raw header block (unfolded, trimmed), if any.
+fn header_field(raw: &[u8], name: &str) -> Option<String> {
+    let end = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .unwrap_or(raw.len());
+    String::from_utf8_lossy(&raw[..end])
+        .split("\r\n")
+        .find_map(|line| {
+            let (n, value) = line.split_once(':')?;
+            n.trim()
+                .eq_ignore_ascii_case(name)
+                .then(|| value.trim().to_owned())
+        })
 }
 
 /// The own `Message-ID` of a stored message (without angle brackets): the metadata's header value, else the
@@ -773,5 +838,20 @@ impl ProviderAdapter for FakeProvider {
         message_id: &str,
     ) -> impl Future<Output = Result<Vec<ProviderKey>>> + Send {
         ready(self.do_find_by_message_id(account, folder, message_id))
+    }
+
+    fn sender_identities(
+        &self,
+        account: &AccountRef,
+    ) -> impl Future<Output = Result<Vec<SenderIdentity>>> + Send {
+        ready(self.do_sender_identities(account))
+    }
+
+    fn submit_sender_check(
+        &self,
+        account: &AccountRef,
+        message: &DraftMessage,
+    ) -> impl Future<Output = Result<()>> + Send {
+        ready(self.do_submit_sender_check(account, message))
     }
 }

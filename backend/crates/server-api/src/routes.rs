@@ -59,6 +59,24 @@ pub const ROUTES: &[Declared] = &[
         id: "disconnectAccount",
         access: Access::Member(Permission::MailboxModify),
     },
+    // P12.21: the From picker reads an account's sender addresses with a draft grant (service::aliases authorizes
+    // MailboxRead, then the grant); declaring, verifying and removing an alias need a manage grant (MailboxModify).
+    Declared {
+        id: "listSenderAddresses",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "addSenderAlias",
+        access: Access::Member(Permission::MailboxModify),
+    },
+    Declared {
+        id: "removeSenderAlias",
+        access: Access::Member(Permission::MailboxModify),
+    },
+    Declared {
+        id: "verifySenderAlias",
+        access: Access::Member(Permission::MailboxModify),
+    },
     // P12.12: autodiscovery for the "Other" preset needs what connecting needs; it reads nothing of the tenant.
     Declared {
         id: "discoverAccountSettings",

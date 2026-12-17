@@ -122,6 +122,7 @@ fn content(to: &[&str], subject: &str, body: &str) -> wire::DraftContent {
         body_text: body.to_owned(),
         body_html: None,
         inline_parts: None,
+        from: None,
     }
 }
 
@@ -718,6 +719,7 @@ async fn approval_hashes_are_keyed_per_tenant_and_legacy_rows_still_verify() {
         subject: p.content.subject.clone(),
         body_text: p.content.body_text.clone(),
         rich: None,
+        from: None,
     };
     let account: MailboxAccountId = ACCT_A.parse().expect("account");
     let draft: DraftId = D1.parse().expect("draft");

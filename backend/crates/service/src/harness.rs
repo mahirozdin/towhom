@@ -833,6 +833,50 @@ impl FakeMail {
         self.provider.draft_count(&Self::account(org, account))
     }
 
+    /// P12.21: `account` of `org` offers these sender identities `(email, name)` (JMAP `Identity/get`).
+    pub fn set_identities(&self, org: &str, account: &str, identities: &[(&str, &str)]) {
+        self.provider.set_identities(
+            &Self::account(org, account),
+            identities
+                .iter()
+                .map(|(email, name)| provider_core::SenderIdentity {
+                    email: (*email).to_owned(),
+                    name: (*name).to_owned(),
+                })
+                .collect(),
+        );
+    }
+
+    /// P12.21: the submission server of `account` refuses `sender` as envelope sender.
+    pub fn refuse_sender(&self, org: &str, account: &str, sender: &str) {
+        self.provider
+            .refuse_sender(&Self::account(org, account), sender);
+    }
+
+    /// P12.21: the alias test messages the provider accepted for `account`, in order.
+    pub fn sender_checks(&self, org: &str, account: &str) -> Vec<Vec<u8>> {
+        self.provider.sender_checks(&Self::account(org, account))
+    }
+
+    /// P12.21: the next `Identity/get` of `account` fails with a transient provider error.
+    pub fn fail_next_identities(&self, org: &str, account: &str) {
+        self.fail_next(org, account, provider_core::fake::Op::SenderIdentities);
+    }
+
+    /// P12.21: the next alias test submission of `account` fails with a transient provider error.
+    pub fn fail_next_sender_check(&self, org: &str, account: &str) {
+        self.fail_next(org, account, provider_core::fake::Op::SenderCheck);
+    }
+
+    fn fail_next(&self, org: &str, account: &str, op: provider_core::fake::Op) {
+        use provider_core::fake::ScriptedFailure;
+        self.provider.script(
+            &Self::account(org, account),
+            op,
+            ScriptedFailure::new(domain::error::ProviderErrorKind::Transient),
+        );
+    }
+
     /// The next draft save of `account` fails with a transient provider error.
     pub fn fail_next_save(&self, org: &str, account: &str) {
         use provider_core::fake::{Op, ScriptedFailure};

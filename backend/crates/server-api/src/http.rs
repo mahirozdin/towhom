@@ -1040,6 +1040,7 @@ async fn get_approval(
                 body_text: p.content.body_text,
                 body_html: None,
                 inline_parts: None,
+                from: None,
             },
         })
     };
@@ -1617,6 +1618,7 @@ fn draft_content(c: wire::DraftContent) -> Result<DraftContent, ServiceError> {
         subject: c.subject,
         body_text: c.body_text,
         rich,
+        from: c.from,
     })
 }
 
@@ -2399,6 +2401,113 @@ async fn disconnect_account(
             agent_grants_changed: d.agent_grants_changed,
             webhook_endpoints_changed: d.webhook_endpoints_changed,
         })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+fn sender_address_wire(v: service::aliases::SenderAddressView) -> wire::SenderAddress {
+    use service::aliases::{SenderSource, SenderStatus};
+    wire::SenderAddress {
+        usable: v.usable(),
+        alias_id: v.alias.map(|a| a.to_string()),
+        address: v.address,
+        name: v.name,
+        source: match v.source {
+            SenderSource::Account => wire::SenderAddressSource::Account,
+            SenderSource::Provider => wire::SenderAddressSource::Provider,
+            SenderSource::Declared => wire::SenderAddressSource::Declared,
+        },
+        status: match v.status {
+            SenderStatus::Verified => wire::SenderAddressStatus::Verified,
+            SenderStatus::Unverified => wire::SenderAddressStatus::Unverified,
+            SenderStatus::Failed => wire::SenderAddressStatus::Failed,
+        },
+        verified_at: v.verified_at_ms.map(service::streams::rfc3339_ms),
+    }
+}
+
+/// `GET /v1/accounts/{account_id}/sender-addresses` (P12.21).
+async fn list_sender_addresses(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path(account): Path<String>,
+) -> Reply<Json<wire::SenderAddressList>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let account: MailboxAccountId = path_id(&account)?;
+        let (list, declarable) = state.service.list_sender_addresses(&c, account).await?;
+        Ok::<_, ServiceError>(wire::SenderAddressList {
+            declarable,
+            addresses: list.into_iter().map(sender_address_wire).collect(),
+        })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+/// `POST /v1/accounts/{account_id}/sender-addresses` (P12.21).
+async fn add_sender_alias(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path(account): Path<String>,
+    body: Result<Json<wire::AddSenderAliasRequest>, JsonRejection>,
+) -> Reply<(StatusCode, Json<wire::SenderAddress>)> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let key = idempotency_key(&headers)?;
+        let account: MailboxAccountId = path_id(&account)?;
+        let Json(body) = body.map_err(|_| ServiceError::BadRequest("malformed JSON body"))?;
+        state
+            .service
+            .add_sender_alias(&c, &key, account, &body.address, Some(&rid.0))
+            .await
+    };
+    run.await
+        .map(|v| (StatusCode::CREATED, Json(sender_address_wire(v))))
+        .map_err(|e| fail(&rid, e))
+}
+
+/// `DELETE /v1/accounts/{account_id}/sender-addresses/{alias_id}` (P12.21).
+async fn remove_sender_alias(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path((account, alias)): Path<(String, String)>,
+) -> Reply<Json<wire::SenderAliasRemoved>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let key = idempotency_key(&headers)?;
+        let account: MailboxAccountId = path_id(&account)?;
+        let alias: domain::id::Uuid = path_id(&alias)?;
+        state
+            .service
+            .remove_sender_alias(&c, &key, account, alias, Some(&rid.0))
+            .await?;
+        Ok::<_, ServiceError>(wire::SenderAliasRemoved {
+            alias_id: alias.to_string(),
+        })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+/// `POST /v1/accounts/{account_id}/sender-addresses/{alias_id}/verify` (P12.21).
+async fn verify_sender_alias(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path((account, alias)): Path<(String, String)>,
+) -> Reply<Json<wire::SenderAddress>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let key = idempotency_key(&headers)?;
+        let account: MailboxAccountId = path_id(&account)?;
+        let alias: domain::id::Uuid = path_id(&alias)?;
+        let v = state
+            .service
+            .verify_sender_alias(&c, &key, account, alias, Some(&rid.0))
+            .await?;
+        Ok::<_, ServiceError>(sender_address_wire(v))
     };
     run.await.map(Json).map_err(|e| fail(&rid, e))
 }
@@ -3913,6 +4022,18 @@ pub fn router(service: Service, instance: InstanceConfig) -> Router {
         .route("/v1/accounts", get(list_accounts).post(connect_account))
         .route("/v1/accounts/discovery", post(discover_account_settings))
         .route("/v1/accounts/{account_id}", delete(disconnect_account))
+        .route(
+            "/v1/accounts/{account_id}/sender-addresses",
+            get(list_sender_addresses).post(add_sender_alias),
+        )
+        .route(
+            "/v1/accounts/{account_id}/sender-addresses/{alias_id}",
+            delete(remove_sender_alias),
+        )
+        .route(
+            "/v1/accounts/{account_id}/sender-addresses/{alias_id}/verify",
+            post(verify_sender_alias),
+        )
         .route(
             "/v1/accounts/{account_id}/oauth/authorize",
             post(authorize_account_oauth),

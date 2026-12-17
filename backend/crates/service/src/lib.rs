@@ -46,6 +46,7 @@ pub mod actions;
 pub mod agents;
 pub mod ai_requests;
 pub mod ai_search;
+pub mod aliases;
 pub mod approvals;
 pub mod automations;
 pub mod backfill;

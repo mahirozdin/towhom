@@ -261,4 +261,29 @@ impl<C: Connector> ProviderAdapter for ConnectedAccounts<C> {
             .await;
         self.settle(account, r)
     }
+
+    async fn sender_identities(
+        &self,
+        account: &AccountRef,
+    ) -> provider_core::Result<Vec<provider_core::SenderIdentity>> {
+        let r = self
+            .adapter(account)
+            .await?
+            .sender_identities(account)
+            .await;
+        self.settle(account, r)
+    }
+
+    async fn submit_sender_check(
+        &self,
+        account: &AccountRef,
+        message: &DraftMessage,
+    ) -> provider_core::Result<()> {
+        let r = self
+            .adapter(account)
+            .await?
+            .submit_sender_check(account, message)
+            .await;
+        self.settle(account, r)
+    }
 }

@@ -115,6 +115,9 @@ function backend(seen: Seen[]): typeof fetch {
     if (path === '/v1/models') return json({ revision: 1, models: [] });
     if (path === '/v1/ai/byok-keys') return json({ keys: [] });
     if (path === '/v1/webhooks') return json({ webhooks: [] });
+    if (path === `/v1/accounts/${ACC}/sender-addresses` && method === 'GET') {
+      return json({ declarable: true, addresses: [{ address: 'me@example.org', source: 'account', status: 'verified', usable: true }] });
+    }
     if (path === '/v1/agent-grants' && method === 'GET') return json({ grants: [] });
     if (path === '/v1/agent-grants' && method === 'POST') return json({ grant, token: 'tw_agent_once_123' }, 201);
     if (path === `/v1/agent-grants/${GRANT}` && method === 'DELETE') return json({ ...grant, revoked_at: '2026-12-17T10:05:00.000Z', revision: 2 });
@@ -230,7 +233,8 @@ async function openSettings(store: MailRuntimeStore, seen: Seen[]) {
   return b;
 }
 
-const SECTIONS = ['server', 'mailboxes', 'offline', 'notifications', 'ai', 'developer', 'privacy', 'data'];
+// P12.21 added the Sender addresses section after the mailboxes.
+const SECTIONS = ['server', 'mailboxes', 'senders', 'offline', 'notifications', 'ai', 'developer', 'privacy', 'data'];
 
 describe('the signed-in app opens Settings with the production sources (P12.13)', { timeout: 30_000 }, () => {
   it('reaches every delivered section; every source asks the session server in the store organization', async () => {
@@ -247,7 +251,7 @@ describe('the signed-in app opens Settings with the production sources (P12.13)'
     expect(b.q('[data-current-server="custom"]').textContent).toContain('Example Mail');
     expect(b.q('[data-section="mailboxes"]').querySelectorAll('li')).toHaveLength(1);
     expect(b.q('[data-section="mailboxes"]').textContent).toContain('Disconnect');
-    for (const p of ['/v1/me/notification-previews', '/v1/ai/consent', '/v1/models', '/v1/ai/byok-keys', '/v1/agent-grants', '/v1/webhooks', '/v1/entitlements']) {
+    for (const p of ['/v1/me/notification-previews', '/v1/ai/consent', '/v1/models', '/v1/ai/byok-keys', '/v1/agent-grants', '/v1/webhooks', '/v1/entitlements', `/v1/accounts/${ACC}/sender-addresses`]) {
       const hits = seen.filter((s) => s.path === p && s.method === 'GET');
       expect(hits.length, p).toBeGreaterThan(0);
       expect(hits.every((s) => s.org === ORG), p).toBe(true);

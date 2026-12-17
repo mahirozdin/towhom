@@ -425,6 +425,12 @@ request resolves and checks afresh), `Basic` or `Bearer` auth (redacted).
   delivers to the blind recipient without the `Bcc` field on any delivered copy (the Sent copy keeps it; P12.18,
   `stalwart_jmap_bcc_reaches_only_the_envelope`). Tests: `stalwart_worker_adapter`,
   `a_retried_submission_after_a_lost_response_delivers_once` (scripted).
+- **From aliases (P12.21, [ADR-0027](../adr/0027-from-aliases-store-and-verification.md)):** `sender_identities`
+  (JMAP) reads `Identity/get` on the submission account and keeps well-formed, non-wildcard, case-insensitively
+  distinct addresses; submission matches `From` to an identity with the same Unicode lower-case fold.
+  `submit_sender_check` (IMAP/SMTP) submits one test message through the account's SMTP server without a Sent
+  copy; a 5xx at `MAIL FROM` or end of data is `permission_denied` (the sender was refused). Both default to
+  `unsupported`. Tests: the `stalwart_worker_adapter` contracts of both crates.
 
 <sub>Blueprint §7.6</sub>
 

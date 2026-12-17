@@ -54,7 +54,9 @@ use crate::mailbox::{Mailbox, MailboxName, SpecialUse};
 use crate::mutate::{ArchiveTarget, SystemFlag, archive_target};
 use crate::search::SearchQuery;
 use crate::session::{Credentials, ImapServer, ImapSession, OAuthBearer};
-use crate::smtp::{Envelope, OutgoingMessage, SmtpConfig, SmtpServer, SmtpSession};
+use crate::smtp::{
+    Envelope, OutgoingMessage, SmtpConfig, SmtpError, SmtpServer, SmtpSession, SmtpStage,
+};
 use crate::tls::TlsTrust;
 use crate::wire::Limits;
 
@@ -293,6 +295,18 @@ pub fn draft_envelope(raw: &[u8]) -> Result<Envelope, ProviderError> {
             .filter_map(|m| m.address.clone())
             .collect();
     Envelope::new(from, recipients).map_err(ProviderError::from)
+}
+
+/// P12.21: the kind of a failed sender check. A 5xx refusal of `MAIL FROM` or of the message itself is the provider
+/// refusing this sender (`permission_denied`); the rest keeps its taxonomy kind.
+fn sender_check_error(e: SmtpError) -> ProviderError {
+    match e {
+        SmtpError::Rejected {
+            stage: SmtpStage::MailFrom | SmtpStage::EndOfData,
+            code: 500..=599,
+        } => err(ProviderErrorKind::PermissionDenied),
+        other => ProviderError::from(other),
+    }
 }
 
 fn remote(key: ImapKey, k: &Known, headers: ThreadHeaders) -> RemoteMessage {
@@ -1180,6 +1194,35 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
         Ok(SubmissionOutcome::Accepted)
     }
 
+    /// P12.21 (ADR-0027): submits a declared alias's one-time test message through the account's submission server
+    /// (envelope sender = its `From`, recipients = its `To`/`Cc`). Nothing is appended to Sent or kept. A refusal of
+    /// the sender — `MAIL FROM` or the final reply after the data with a 5xx — is `permission_denied`; every other
+    /// failure keeps its taxonomy kind (a lost final reply is `ambiguous_submission`).
+    async fn do_submit_sender_check(&self, message: &DraftMessage) -> Result<(), ProviderError> {
+        let smtp = self
+            .config
+            .smtp
+            .clone()
+            .ok_or(err(ProviderErrorKind::Unsupported))?;
+        let raw = message.raw();
+        let envelope = draft_envelope(raw)?;
+        let outgoing = OutgoingMessage::prepare(raw).map_err(ProviderError::from)?;
+        let mut smtp_session = SmtpSession::connect(
+            &self.guard,
+            &smtp,
+            &self.config.trust,
+            self.config.smtp_config.clone(),
+        )
+        .await?;
+        match self.login.login().await? {
+            Login::Password(c) => smtp_session.login(&c).await?,
+            Login::XOAuth2(b) => smtp_session.login_xoauth2(&b).await?,
+        }
+        let submitted = smtp_session.submit(&envelope, &outgoing).await;
+        smtp_session.quit().await;
+        submitted.map(|_| ()).map_err(sender_check_error)
+    }
+
     async fn do_find(
         &self,
         folder: FolderId,
@@ -1301,6 +1344,15 @@ impl<R: Resolve + 'static, L: LoginSource> ProviderAdapter for ImapAdapter<R, L>
     ) -> provider_core::Result<Vec<ProviderKey>> {
         self.check(account)?;
         self.do_find(folder, message_id).await
+    }
+
+    async fn submit_sender_check(
+        &self,
+        account: &AccountRef,
+        message: &DraftMessage,
+    ) -> provider_core::Result<()> {
+        self.check(account)?;
+        self.do_submit_sender_check(message).await
     }
 }
 

@@ -3,6 +3,7 @@
 // the composer's provider autosave (composer/autosave.ts) and the dispatch of a queued send (sync/drafts.ts).
 // P12.20: a rich draft adds `body_html` (the composed HTML; `body_text` is its plain-text alternative) and its inline
 // images as `inline_parts` (Content-ID, image type, base64 bytes) — the backend writes `multipart/alternative`.
+// P12.21: the From the user picked goes as `from` (the backend accepts only the account's usable sender addresses).
 import type { DraftContent, DraftInlinePart } from '../generated/api';
 import type { DraftInput } from '../store/drafts';
 
@@ -17,7 +18,11 @@ export function inlinePart(contentId: string, url: string): DraftInlinePart | nu
 }
 
 export function draftContent(d: DraftInput): DraftContent {
-  const base: DraftContent = { to: d.to, cc: d.cc, ...(d.bcc?.length ? { bcc: d.bcc } : {}), subject: d.subject, body_text: d.body };
+  const base: DraftContent = {
+    to: d.to, cc: d.cc, ...(d.bcc?.length ? { bcc: d.bcc } : {}), subject: d.subject, body_text: d.body,
+    // P12.21: the picked From (omitted = the account's own address, as older backends expect).
+    ...(d.from ? { from: d.from } : {}),
+  };
   if (d.html === undefined) return base;
   const parts = Object.entries(d.inline ?? {}).flatMap(([cid, url]) => {
     const p = inlinePart(cid, url);

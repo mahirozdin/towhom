@@ -106,6 +106,7 @@ fn content(to: &[&str], subject: &str, body: &str) -> wire::DraftContent {
         body_text: body.to_owned(),
         body_html: None,
         inline_parts: None,
+        from: None,
     }
 }
 

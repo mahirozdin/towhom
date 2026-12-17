@@ -187,11 +187,15 @@ struct Grants {
     webhook_del: String,
     /// P14.10: the owner's automation policy (get, update, kill, dry run).
     automation: String,
+    /// P12.21: declared aliases of the owner's IMAP account [`ACCT_A3`]: one to remove, one already verified.
+    alias_remove: String,
+    alias_verify: String,
 }
 
 /// P12.07: a second live session of the owner of A (no token), the target of revokeSession.
 const OWNER_A_SECOND_SESSION: &str = "01900000-0000-7000-8000-0000000c2a01";
 /// P14.09: a third account of A (the owner holds `manage`), the only account of the owner's agent in the sweep.
+/// P12.21: an IMAP/SMTP account, the target of the declared-alias operations.
 const ACCT_A3: &str = "01900000-0000-7000-8000-00000001a003";
 /// P14.01: an open invitation of A (to a person outside every organization) that the sweep withdraws.
 const SWEEP_INVITATION: &str = "01900000-0000-7000-8000-00000003a0f1";
@@ -253,6 +257,7 @@ fn draft_content() -> wire::DraftContent {
         body_text: "b".to_owned(),
         body_html: None,
         inline_parts: None,
+        from: None,
     }
 }
 
@@ -501,6 +506,31 @@ fn request_for(
             &wire::DiscoverAccountRequest {
                 email: "me@posta.example.org".to_owned(),
             },
+        ),
+        // P12.21: the From picker reads ACCT_A (JMAP: its own address); the alias changes go to the IMAP ACCT_A3.
+        "listSenderAddresses" => wire::list_sender_addresses_request(account, None, org),
+        "addSenderAlias" => wire::add_sender_alias_request(
+            if account == ACCT_A { ACCT_A3 } else { account },
+            key,
+            None,
+            org,
+            &wire::AddSenderAliasRequest {
+                address: format!("{key}@alpha.test"),
+            },
+        ),
+        "removeSenderAlias" => wire::remove_sender_alias_request(
+            if account == ACCT_A { ACCT_A3 } else { account },
+            &grants.alias_remove,
+            key,
+            None,
+            org,
+        ),
+        "verifySenderAlias" => wire::verify_sender_alias_request(
+            if account == ACCT_A { ACCT_A3 } else { account },
+            &grants.alias_verify,
+            key,
+            None,
+            org,
         ),
         // ACCT_A stays for the other operations: disconnect the owner's second account.
         "disconnectAccount" => wire::disconnect_account_request(
@@ -754,6 +784,7 @@ fn request_for(
                     body_text: "b".to_owned(),
                     body_html: None,
                     inline_parts: None,
+                    from: None,
                 },
                 expires_in_s: None,
             },
@@ -842,6 +873,8 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
         webhook_delivery: "01900000-0000-7000-8000-0000000ed001".to_owned(),
         webhook_del: String::new(),
         automation: String::new(),
+        alias_remove: String::new(),
+        alias_verify: String::new(),
     };
     // P14.05: two endpoints of the owner; a dead delivery of the first to replay.
     for (key, slot) in [("seed-webhook", 0), ("seed-webhook-del", 1)] {
@@ -900,6 +933,7 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                     body_text: "b".to_owned(),
                     body_html: None,
                     inline_parts: None,
+                    from: None,
                 },
             },
         ),
@@ -946,6 +980,7 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                     body_text: "b".to_owned(),
                     body_html: None,
                     inline_parts: None,
+                    from: None,
                 },
                 expires_in_s: None,
             },
@@ -1144,7 +1179,7 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
     f.exec(&format!(
         "INSERT INTO mailbox_accounts (id, organization_id, kind, provider_preset, protocol, external_identity_hash,
                                        identity_key_version, email_enc, connection_state)
-         VALUES ('{ACCT_A3}', '{ORG_A}', 'shared', 'fastmail', 'jmap', decode(repeat('a3', 32), 'hex'), 1,
+         VALUES ('{ACCT_A3}', '{ORG_A}', 'shared', 'fastmail', 'imap', decode(repeat('a3', 32), 'hex'), 1,
                  decode('01' || repeat('ab', 48), 'hex'), 'connected');
          INSERT INTO mailbox_grants (id, organization_id, mailbox_account_id, grantee_type, grantee_membership_id,
                                      scope, granted_by_membership_id)
@@ -1157,6 +1192,43 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                  '01900000-0000-7000-8000-00000003a001');"
     ))
     .await;
+    // P12.21: two declared aliases of ACCT_A3 (IMAP): one for removeSenderAlias, one already verified (as if its test
+    // submission had been accepted) so verifySenderAlias answers without the provider.
+    f.store_email(ORG_A, ACCT_A3, "third@alpha.test").await;
+    for (n, address) in ["remove-me@alpha.test", "verified@alpha.test"]
+        .iter()
+        .enumerate()
+    {
+        let r = send(
+            &app,
+            wire::add_sender_alias_request(
+                ACCT_A3,
+                &format!("seed-alias-{n}"),
+                None,
+                Some(ORG_A),
+                &wire::AddSenderAliasRequest {
+                    address: (*address).to_owned(),
+                },
+            ),
+            Some(&owner),
+        )
+        .await;
+        assert_eq!(r.status, 201, "{}", String::from_utf8_lossy(&r.body));
+        let id = r
+            .decode_as(wire::add_sender_alias_decode)
+            .expect("alias")
+            .alias_id
+            .expect("alias id");
+        if n == 0 {
+            grants.alias_remove = id;
+        } else {
+            f.exec(&format!(
+                "UPDATE sender_aliases SET status = 'verified', verified_at = now() WHERE id = '{id}'"
+            ))
+            .await;
+            grants.alias_verify = id;
+        }
+    }
     let agent_scopes: Vec<String> = tenancy::scopes::AGENT_SCOPES
         .iter()
         .chain(&["mail:send"])

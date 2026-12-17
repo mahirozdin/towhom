@@ -466,6 +466,8 @@ impl From<Content> for service::drafts::DraftContent {
             subject: c.subject,
             body_text: c.body_text,
             rich: None,
+            // The MCP draft tools write from the account's own address (P12.21 aliases are a REST/UI choice).
+            from: None,
         }
     }
 }

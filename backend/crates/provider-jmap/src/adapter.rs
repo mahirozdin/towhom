@@ -34,7 +34,8 @@ use provider_core::{
     AccountRef, Capabilities, ChangePage, CommandOutcome, DraftMessage, FetchFields,
     MessagePayload, OpaqueCursor, ProviderAction, ProviderAdapter, ProviderCommand,
     ProviderDraftRef, ProviderError, ProviderErrorKind, ProviderKey, ProviderQuery, ProviderRef,
-    RemoteChange, RemoteMessage, SearchPage, SnapshotPage, SubmissionOutcome, ThreadHeaders,
+    RemoteChange, RemoteMessage, SearchPage, SenderIdentity, SnapshotPage, SubmissionOutcome,
+    ThreadHeaders,
 };
 use serde_json::{Map, Value, json};
 use tokio::sync::Mutex;
@@ -677,7 +678,7 @@ impl<R: Resolve> JmapAdapter<R> {
         let from = e
             .from
             .first()
-            .map(|a| a.email.to_ascii_lowercase())
+            .map(|a| a.email.to_lowercase())
             .ok_or(err(ProviderErrorKind::Permanent))?;
         let responses = self
             .client
@@ -723,7 +724,8 @@ impl<R: Resolve> JmapAdapter<R> {
             .find(|i| {
                 i.get("email")
                     .and_then(Value::as_str)
-                    .is_some_and(|m| m.eq_ignore_ascii_case(&from))
+                    // P12.21: Unicode case folding, so an internationalized alias finds its identity.
+                    .is_some_and(|m| m.to_lowercase() == from)
             })
             .or_else(|| identities.first())
             .and_then(|i| i.get("id").and_then(Value::as_str))
@@ -767,6 +769,24 @@ impl<R: Resolve> JmapAdapter<R> {
             // No definite answer about the submission.
             _ => ProviderErrorKind::AmbiguousSubmission,
         }))
+    }
+
+    /// P12.21 (ADR-0027): the identities of the submission account (`Identity/get`), read live and never stored.
+    async fn do_sender_identities(&self) -> Result<Vec<SenderIdentity>, ProviderError> {
+        let submission_account = self
+            .client
+            .session
+            .submission_account
+            .clone()
+            .ok_or(err(ProviderErrorKind::Unsupported))?;
+        let responses = self
+            .client
+            .call(&[Invocation::new(
+                "Identity/get",
+                json!({"accountId": submission_account, "ids": null, "properties": ["email", "name"]}),
+            )])
+            .await?;
+        Ok(identities_of(response_for(&responses, 0)?))
     }
 
     async fn do_find(
@@ -876,11 +896,91 @@ impl<R: Resolve + 'static> ProviderAdapter for JmapAdapter<R> {
         self.check(account)?;
         self.do_find(folder, message_id).await
     }
+
+    async fn sender_identities(
+        &self,
+        account: &AccountRef,
+    ) -> provider_core::Result<Vec<SenderIdentity>> {
+        self.check(account)?;
+        self.do_sender_identities().await
+    }
+}
+
+/// The sender identities of an `Identity/get` response: entries with a well-formed `email` (at most 320 bytes, one
+/// `@`, no whitespace, angle brackets or wildcard `*`), the `name` kept when it is a string; duplicates (case-insensitive) once.
+fn identities_of(response: &Value) -> Vec<SenderIdentity> {
+    let mut out: Vec<SenderIdentity> = Vec::new();
+    for i in response
+        .get("list")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+    {
+        let Some(email) = i.get("email").and_then(Value::as_str).map(str::trim) else {
+            continue;
+        };
+        let well_formed = email.len() <= 320
+            && email.matches('@').count() == 1
+            && !email.starts_with('@')
+            && !email.ends_with('@')
+            && !email.chars().any(|c| {
+                c.is_whitespace() || c.is_control() || matches!(c, '<' | '>' | ',' | '"' | '*')
+            });
+        if !well_formed
+            || out
+                .iter()
+                .any(|o| o.email.to_lowercase() == email.to_lowercase())
+        {
+            continue;
+        }
+        let name = i
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(256)
+            .collect();
+        out.push(SenderIdentity {
+            email: email.to_owned(),
+            name,
+        });
+    }
+    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn identities_keep_well_formed_distinct_addresses() {
+        let response = json!({"list": [
+            {"id": "i1", "email": "Ayşe@Örnek.test", "name": "Ayşe Y."},
+            {"id": "i2", "email": "ayşe@örnek.test", "name": "duplicate"},
+            {"id": "i3", "email": "sales@example.test"},
+            {"id": "i4", "email": "no-at-sign"},
+            {"id": "i5", "email": "a@b@c.test"},
+            {"id": "i6", "email": "x <y@z.test>"},
+            {"id": "i7", "email": "team@example.test", "name": "Line\r\nBreak"},
+            {"id": "i8"},
+            {"id": "i9", "email": "*@wildcard.test", "name": "Any address"}
+        ]});
+        let got = identities_of(&response);
+        let emails: Vec<&str> = got.iter().map(|i| i.email.as_str()).collect();
+        // A wildcard identity (Fastmail `*@domain`) is not an address a From can carry.
+        assert_eq!(
+            emails,
+            ["Ayşe@Örnek.test", "sales@example.test", "team@example.test"]
+        );
+        assert_eq!(got[0].name, "Ayşe Y.");
+        assert_eq!(got[1].name, "");
+        assert_eq!(
+            got[2].name, "LineBreak",
+            "control characters never reach a header"
+        );
+        assert!(identities_of(&json!({})).is_empty());
+    }
 
     #[test]
     fn dates_parse_as_utc_milliseconds() {

@@ -67,6 +67,7 @@ Contract choices (P4.06, [`contracts/openapi.yaml`](../../contracts/openapi.yaml
 | POST /v1/accounts/discovery | "Other" autodiscovery: proposed preset or servers for an address (P12.12) | accounts:write |
 | GET/POST /v1/accounts | List / connect mailbox (preset, credentials or OAuth start); `GET` (P8 review r1): the request organization's accounts the caller holds a live grant on (directly or through a team; an agent only its grant's accounts), ordered by ID, summaries only — an ungranted account is never listed; the client seeds its local store from it | accounts:read/write |
 | DELETE /v1/accounts/{id} | Disconnect and revoke | accounts:manage + step-up |
+| GET/POST /v1/accounts/{id}/sender-addresses, DELETE …/{alias_id}, POST …/{alias_id}/verify | From addresses: own address, JMAP identities, declared IMAP/SMTP aliases; declare, remove, verify once (P12.21, [sender addresses](#sender-addresses-from-aliases)) | mail:draft / accounts:manage |
 | POST /v1/accounts/{id}/oauth/authorize, GET /v1/accounts/oauth/callback | Mailbox OAuth connect/reconnect; provider redirect | accounts:write / public |
 | GET /v1/accounts/{id}/folders | Provider folders + virtual mapping | mail:metadata |
 | GET /v1/messages, GET /v1/messages/{id} | Scoped list; representations metadata/clean/relevant/raw | mail:metadata / body / raw |
@@ -227,6 +228,10 @@ Implemented in P8.16 (`service::drafts` over `provider_sync::send`; operations `
 - Privacy export/deletion: [privacy and compliance](../security/privacy-compliance.md).
 - Capabilities (instance identity, push support): [deployment](../self-hosting/deployment.md) for custom server addresses.
 - Product sign-in: [Product sign-in](#product-sign-in) below.
+
+### Sender addresses (From aliases)
+
+P12.21 ([ADR-0027](../adr/0027-from-aliases-store-and-verification.md), owner decision KR39; `service::aliases`, operations `listSenderAddresses`, `addSenderAlias`, `removeSenderAlias`, `verifySenderAlias`). `GET /v1/accounts/{id}/sender-addresses` (`mail:draft`) answers `{declarable, addresses}`: the account's own address first (`source: account`), then a JMAP account's live provider identities (`provider`, `Identity/get`, never stored) or an IMAP/SMTP account's declared aliases (`declared`, with `alias_id`, `status` `verified` / `unverified` / `failed`, `verified_at`); `usable` marks what a draft may use. `POST` (`accounts:manage`, `Idempotency-Key`) `{address}` declares an alias `unverified` (`201`); a JMAP account, the own address or a malformed address is `400`, a live duplicate `409`, more than 20 live aliases `400`. `POST …/{alias_id}/verify` submits one short test message `From` the alias `To` the own address through the account's SMTP server: accepted → `verified`, a sender refusal → `failed` (both `200` with the alias), anything else `503 provider_unavailable` with the status unchanged; an already verified alias answers at once. `DELETE …/{alias_id}` tombstones it. Declare, verify and remove are first-party only and audited (`account.alias.*`). `DraftContent.from` (optional, omitted = own address) must be a usable address of the draft's account, compared case-insensitively; anything else is `400`.
 
 ### Memberships and invitations
 

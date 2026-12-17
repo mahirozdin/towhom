@@ -17,6 +17,7 @@ import { createDeveloperSource } from '../features/developer/developerSettings';
 import { createPlanSource } from '../features/plan/planPanel';
 import type { SettingsProps } from '../features/settings/Settings';
 import { createAccountDataSource, createByokSource } from '../features/settings/accountData';
+import { createSenderAliasSource } from '../features/settings/senderAliases';
 import { createAccountDisconnector } from '../features/settings/settings';
 import type { MailStoreCaller } from '../store/mailbox';
 import type { PlatformAdapter } from '../platform/adapter';
@@ -74,6 +75,7 @@ export function MailArea({ api, organizationId, store, refreshKey, push, setting
       actionViews: { correct: createTaskCorrector(api, o) },
       smartBoxes: createSmartBoxSource(api, o),
       reminders: { source: createRemindersSource(api, o), pushAvailable: canPush },
+      senders: createSenderAliasSource(api, o),
     };
   }, [api, organizationId, canPush]);
   const settingsProps = useMemo<Omit<SettingsProps, 'store'> | undefined>(() => {
@@ -93,6 +95,7 @@ export function MailArea({ api, organizationId, store, refreshKey, push, setting
       }),
       ai: createAiSource(api, o),
       byok: createByokSource(api, o),
+      senders: createSenderAliasSource(api, o),
       developer: createDeveloperSource(api, o),
       accountData: createAccountDataSource(api, o),
       plan: createPlanSource(api, organizationId),

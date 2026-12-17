@@ -34,6 +34,12 @@ export interface DraftInput {
   /** Stable draft ID (UUID); the composer keeps it across saves. */
   draftId: string;
   accountId: string;
+  /**
+   * P12.21 (ADR-0027): the From address the user picked, one of the account's usable sender addresses (its own, a
+   * JMAP identity or a verified IMAP/SMTP alias); sent to the backend's draft as `from`. Absent = the account's own
+   * address.
+   */
+  from?: string;
   to: string[];
   cc: string[];
   /**
@@ -226,6 +232,8 @@ export function checkDraft(d: DraftInput): DraftInput {
   if (new TextEncoder().encode(subject + d.body + (html ?? '')).length > MAX_DRAFT_BYTES) throw new DraftError('too_large');
   if (html === undefined && d.inline && Object.keys(d.inline).length) throw new DraftError('bad_attachment', 'inline images need html');
   const inline = html !== undefined && d.inline ? checkInline(d.inline) : {};
+  const from = d.from?.trim();
+  if (from && !isAddress(from)) throw new DraftError('bad_address', from);
   if (d.originalMessageId && !UUID.test(d.originalMessageId)) {
     throw new DraftError('unknown_draft', 'originalMessageId must be a UUID');
   }
@@ -233,7 +241,7 @@ export function checkDraft(d: DraftInput): DraftInput {
     throw new DraftError('bad_attachment', 'original attachments need the original');
   }
   return {
-    draftId: d.draftId, accountId: d.accountId, to, cc, ...(bcc.length ? { bcc } : {}), subject, body: d.body,
+    draftId: d.draftId, accountId: d.accountId, ...(from ? { from } : {}), to, cc, ...(bcc.length ? { bcc } : {}), subject, body: d.body,
     ...(html !== undefined ? { html, ...(Object.keys(inline).length ? { inline } : {}) } : {}),
     ...(d.originalMessageId ? { originalMessageId: d.originalMessageId } : {}),
     ...(d.attachments !== undefined ? { attachments: checkAttachments(d.attachments) } : {}),

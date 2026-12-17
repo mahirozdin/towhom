@@ -30,6 +30,10 @@
 // local draft until it is sent, so offline drafts keep them); each can be removed while editing. A forward lists the
 // original's attachments, all kept at first; the user chooses which to keep (the backend copies those from the
 // original). Their sizes count in the message size estimate against the mailbox limit.
+// P12.21 From aliases (owner decision KR39, ADR-0027): with `senders` the composer loads the account's sender
+// addresses and, when there is more than its own, shows a From picker with the usable ones only (the own address
+// first; a JMAP identity or an IMAP/SMTP alias verified once in Settings). The pick is kept with the draft as `from`;
+// the own address is the default and is sent as no `from` at all.
 // P12.20 rich text (ADR-0004, src/composer/{lexicalEditor,richText,content}.ts): a "Rich text / Plain text" switch per
 // draft (plain by default; a reopened rich draft opens rich). Rich text is the Lexical editor (its own chunk, loaded on
 // first use) behind the paste policy; pasted raster images become `cid:` inline parts kept with the draft. The draft
@@ -52,6 +56,8 @@ import { estimateMessageBytes, megabytes, sizeState, type SizeState } from '../.
 import { attachFile, attachmentSizes } from '../../composer/attachments';
 import { customTime } from '../reminders/reminderTime';
 import type { WorkingHoursView } from '../../sync/reminders';
+import type { SenderAddress } from '../../generated/api';
+import { type SenderChoices, fromChoices } from '../settings/senderAliases';
 import {
   UNDO_SEND_CHOICES, UNDO_SEND_DEFAULT_S, UNDO_SEND_SETTING, secondsLeft, undoSendSeconds,
 } from '../../composer/undoSend';
@@ -71,6 +77,8 @@ export interface ComposerFields {
   body: string;
   /** P12.20: the rich editor's document (outgoing HTML, without signature and quote); absent = plain text. */
   html?: string;
+  /** P12.21: the From address picked (absent = the account's own address). */
+  from?: string;
 }
 
 export type ComposerStatus =
@@ -128,6 +136,8 @@ export interface ComposerViewProps {
   attachments?: ComposerAttachments;
   /** P12.20: rich text (the format switch and the editor); omitted = plain text only. */
   rich?: ComposerRich;
+  /** P12.21: the usable From addresses, the account's own first; the picker shows when there is more than one. */
+  senders?: readonly SenderAddress[];
 }
 
 export type RichNotice = 'remoteDropped' | 'imageRefused' | 'missingImage';
@@ -318,7 +328,7 @@ function Review({ review, onConfirm, onBack }: { review: SendReview; onConfirm: 
 
 export function ComposerView({
   fields, status, onChange, onSave, onSend, onCancelSend, onConfirmSend, onBackToEdit, onUndoSend, now, size = null,
-  undoSeconds, onUndoSecondsChange, mode = 'new', quote, signature, autosave = null, schedule, attachments, rich,
+  undoSeconds, onUndoSecondsChange, mode = 'new', quote, signature, autosave = null, schedule, attachments, rich, senders,
 }: ComposerViewProps) {
   const t = useT();
   const time = useTimeText();
@@ -354,6 +364,25 @@ export function ComposerView({
   return (
     <form className="composer" aria-labelledby="composer-title" data-composer={status.step} onSubmit={submit} noValidate>
       <h2 id="composer-title">{t(TITLE[mode])}</h2>
+      {senders && (senders.length > 1 || (fields.from && senders.length > 0)) ? (
+        <>
+          <label htmlFor="composer-from">{t('mail.compose.from')}</label>
+          <select id="composer-from" disabled={locked} value={fields.from ?? ''}
+            onChange={(e) => {
+              const v = e.currentTarget.value;
+              const { from: _drop, ...rest } = fields;
+              void _drop;
+              onChange(v ? { ...rest, from: v } : rest);
+            }}>
+            {senders.map((s, i) => (
+              <option key={s.address} value={i === 0 ? '' : s.address}>{s.name ? `${s.name} <${s.address}>` : s.address}</option>
+            ))}
+            {fields.from && !senders.some((s) => s.address.toLowerCase() === fields.from?.toLowerCase()) ? (
+              <option value={fields.from}>{fields.from}</option>
+            ) : null}
+          </select>
+        </>
+      ) : null}
       <label htmlFor="composer-to">{t('mail.compose.to')}</label>
       <input id="composer-to" type="email" multiple autoComplete="email" {...field('to')} />
       <label htmlFor="composer-cc">{t('mail.compose.cc')}</label>
@@ -481,11 +510,16 @@ export interface ComposerProps {
   schedule?: { hours: WorkingHoursView | null; now?: () => Date };
   /** P12.20: the rich editor's loader and options (tests); omitted = the Lexical chunk with its defaults. */
   richEditor?: { load?: () => Promise<LexicalModule>; options?: RichEditorProps['options'] };
+  /** P12.21: the account's sender addresses (`createSenderAliasSource`); omitted = From is the own address. */
+  senders?: SenderChoices;
 }
 
 const fieldsOf = (d?: LocalDraft): ComposerFields => {
   if (!d) return { to: '', cc: '', bcc: '', subject: '', body: '' };
-  const base = { to: d.to.join(', '), cc: d.cc.join(', '), bcc: (d.bcc ?? []).join(', '), subject: d.subject, body: d.body };
+  const base = {
+    to: d.to.join(', '), cc: d.cc.join(', '), bcc: (d.bcc ?? []).join(', '), subject: d.subject, body: d.body,
+    ...(d.from ? { from: d.from } : {}),
+  };
   if (d.html === undefined) return base;
   // A reopened rich draft: the editable document only; its signature and quoted history stay outside it.
   const html = splitComposed(d.html).html;
@@ -515,7 +549,7 @@ function startStatus(draft?: LocalDraft): ComposerStatus {
 export function Composer({
   store, accountId, draft, initial, ai, newId = () => crypto.randomUUID(), onQueued, own: ownProp, replyAllOf, messageLimitBytes,
   undoSendSeconds: undoProp, reply, signature: signatureProp, autosave, autosaveDelayMs = AUTOSAVE_DELAY_MS, schedule,
-  richEditor,
+  richEditor, senders,
 }: ComposerProps) {
   const t = useT();
   const locale = useLocale();
@@ -595,6 +629,15 @@ export function Composer({
       live = false;
     };
   }, [store, accountId, ownProp, replyAllOf, reply]);
+
+  // P12.21: the From choices of this account (usable addresses only; a failed load leaves the own address).
+  const [fromList, setFromList] = useState<SenderAddress[] | null>(null);
+  useEffect(() => {
+    if (!senders || !accountId) return;
+    const ctl = new AbortController();
+    senders.list(accountId, ctl.signal).then((l) => setFromList(fromChoices(l.addresses)), () => undefined);
+    return () => ctl.abort();
+  }, [senders, accountId]);
 
   useEffect(() => {
     if (signatureProp !== undefined || !signatureOn) return;
@@ -693,7 +736,7 @@ export function Composer({
   // P12.18: a reply or forward names its original (a reopened draft keeps the one it was saved with).
   const originalMessageId = reply?.original.messageId ?? draft?.originalMessageId;
   const inputOf = (f: ComposerFields) => ({
-    draftId, accountId, to: parseRecipients(f.to), cc: parseRecipients(f.cc), bcc: parseRecipients(f.bcc ?? ''),
+    draftId, accountId, ...(f.from ? { from: f.from } : {}), to: parseRecipients(f.to), cc: parseRecipients(f.cc), bcc: parseRecipients(f.bcc ?? ''),
     subject: f.subject, body: bodyOf(f), ...richOf(f, latest.current.richTail, latest.current.inline), ...(originalMessageId ? { originalMessageId } : {}),
     ...(latest.current.attachments !== undefined ? { attachments: latest.current.attachments } : {}),
   });
@@ -796,6 +839,7 @@ export function Composer({
     <ComposerView
       fields={fields}
       status={status}
+      {...(fromList ? { senders: fromList } : {})}
       {...(schedule ? {
         schedule: {
           suggestions: sendTimeSuggestions(schedNow, schedule.hours),
