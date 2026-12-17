@@ -25,7 +25,9 @@
 //! retried. The POST carries the envelope, `ToWhom-Signature` (current and, during an overlap, previous secret),
 //! `ToWhom-Event-Id` and `ToWhom-Delivery-Id`; no transaction is held during it. `2xx` → `delivered`; anything else
 //! → `failed` with a jittered retry, `dead` after [`MAX_ATTEMPTS`]. A lease that expires (worker died) is claimed
-//! again: at-least-once, consumers dedupe by event ID.
+//! again: at-least-once, consumers dedupe by event ID. One delivery's error (a corrupt endpoint row, a database
+//! error in its transaction) is recorded on that row and the batch goes on (P14.17): an unreadable row is `dead`
+//! (`unreadable_webhook`), any other error `failed` (`internal_error`) with the same retry schedule.
 
 use std::sync::Arc;
 
@@ -202,8 +204,11 @@ fn audit_err(_: audit::AuditError) -> ServiceError {
     ServiceError::Internal("audit")
 }
 
+/// Error code of an endpoint or event row that cannot be read (a corrupt field, an unparsable ID).
+const UNREADABLE: &str = "unreadable_webhook";
+
 fn bad_row() -> ServiceError {
-    ServiceError::Internal("unreadable_webhook")
+    ServiceError::Internal(UNREADABLE)
 }
 
 fn strings(v: Option<&Value>) -> Option<Vec<String>> {
@@ -739,13 +744,22 @@ impl Service {
         .await?;
         let mut report = DeliveryReport::default();
         for (delivery, organization, attempt) in claimed {
+            // An unreadable claim cannot be fenced; its lease expires and it is claimed again.
             let (Ok(delivery), Ok(organization)) = (delivery.parse(), organization.parse()) else {
-                return Err(ServiceError::Internal("unreadable_claim"));
+                continue;
             };
-            match self
+            let outcome = match self
                 .deliver_one(&config, organization, delivery, attempt)
-                .await?
+                .await
             {
+                Ok(outcome) => outcome,
+                // One row's failure never aborts the batch: it is recorded on that row and the next goes on.
+                Err(e) => {
+                    self.record_error(organization, delivery, attempt, &e)
+                        .await?
+                }
+            };
+            match outcome {
                 Outcome::Delivered => report.delivered += 1,
                 Outcome::Failed => report.failed += 1,
                 Outcome::Dead => report.dead += 1,
@@ -754,6 +768,38 @@ impl Service {
             }
         }
         Ok(report)
+    }
+
+    /// Records a `deliver_one` error on its row (fenced by the claimed attempt): an unreadable endpoint or event
+    /// row is `dead` at once (`unreadable_webhook`, retrying cannot help); any other error is `failed`
+    /// (`internal_error`) with the usual jittered retry, `dead` after [`MAX_ATTEMPTS`]. Only an error recording it
+    /// (database unavailable) ends the run.
+    async fn record_error(
+        &self,
+        organization: OrganizationId,
+        delivery: Uuid,
+        attempt: i32,
+        error: &ServiceError,
+    ) -> Result<Outcome, ServiceError> {
+        let unreadable = matches!(error, ServiceError::Internal(c) if *c == UNREADABLE);
+        let how = if unreadable {
+            Finish::Dead(UNREADABLE, None)
+        } else {
+            let mut j = [0u8; 4];
+            getrandom::fill(&mut j).map_err(|_| ServiceError::Internal("randomness"))?;
+            match webhooks::retry_delay_s(attempt, u32::from_be_bytes(j)) {
+                Some(delay) => Finish::Failed("internal_error", None, delay),
+                None => Finish::Dead("internal_error", None),
+            }
+        };
+        let outcome = match how {
+            Finish::Failed(..) => Outcome::Failed,
+            _ => Outcome::Dead,
+        };
+        let mut tx = tenancy::scoped(&self.pool, organization, None).await?;
+        let recorded = finish(&mut tx, delivery, attempt, how).await?;
+        tx.commit().await?;
+        Ok(if recorded { outcome } else { Outcome::Stale })
     }
 
     async fn deliver_one(
@@ -1022,14 +1068,14 @@ async fn finish(
     delivery: Uuid,
     attempt: i32,
     how: Finish,
-) -> Result<(), ServiceError> {
+) -> Result<bool, ServiceError> {
     let (status, code, http, delay): (&str, Option<&str>, Option<u16>, Option<i64>) = match how {
         Finish::Delivered(s) => ("delivered", None, Some(s), None),
         Finish::Failed(c, s, d) => ("failed", Some(c), s, Some(d)),
         Finish::Dead(c, s) => ("dead", Some(c), s, None),
         Finish::Skipped(c) => ("skipped", Some(c), None, None),
     };
-    sqlx::query(
+    let done = sqlx::query(
         "UPDATE webhook_deliveries
             SET status = $3, redacted_error = $4,
                 last_status_code = coalesce($5, last_status_code),
@@ -1046,7 +1092,7 @@ async fn finish(
     .bind(delay.map(|d| d as f64))
     .execute(&mut *tx)
     .await?;
-    Ok(())
+    Ok(done.rows_affected() == 1)
 }
 
 fn delivery_view(row: DeliveryRow) -> Result<DeliveryView, ServiceError> {

@@ -1069,3 +1069,109 @@ async fn box_changes_reach_only_the_owners_box_updated_endpoint() {
         3
     );
 }
+
+// ---------------------------------------------------------------- P14.17: one row's failure stays on that row
+
+/// P14.17: a delivery whose endpoint row cannot be read (corrupt `url_enc`) does not abort the claimed batch. It is
+/// recorded on its own row (`dead`, `unreadable_webhook`: retrying a corrupt row cannot help), every other claimed
+/// delivery still goes out, nothing is left `delivering` with its attempt spent, and the next run claims nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_corrupt_endpoint_row_fails_alone_and_the_batch_goes_on() {
+    let f = ApiFixture::start().await.expect("fixture");
+    let service = f.service.clone().with_webhooks(loopback_webhooks());
+    let app = router(service.clone(), InstanceConfig::default());
+    let (rx, base) = start_receiver().await;
+    let owner = token(U_OWNER_A);
+    // The broken endpoint is registered first, so its deliveries are queued (and claimed) ahead of the good ones.
+    let broken = create(
+        &app,
+        &owner,
+        ORG_A,
+        "k-1",
+        &hook(&format!("{base}/broken"), &["box.updated"], None),
+    )
+    .await
+    .ok(wire::create_webhook_decode);
+    let good = create(
+        &app,
+        &owner,
+        ORG_A,
+        "k-2",
+        &hook(&format!("{base}/good"), &["box.updated"], None),
+    )
+    .await
+    .ok(wire::create_webhook_decode);
+    f.exec(&format!(
+        // Still well-formed field ciphertext (the column check holds), but the last tag byte is flipped.
+        "UPDATE webhook_endpoints
+            SET url_enc = set_byte(url_enc, length(url_enc) - 1, get_byte(url_enc, length(url_enc) - 1) # 255)
+          WHERE id = '{}'",
+        broken.webhook.webhook_id
+    ))
+    .await;
+
+    let def = serde_json::json!({
+        "name": "Receipts — Makbuzlar",
+        "version": 1,
+        "semantic": [{"label": "a shop sends a receipt for a purchase", "min_score": 0.8}],
+        "action": "view_only"
+    })
+    .to_string();
+    let made = call(
+        &app,
+        wire::create_smart_box_request(
+            "kb-1",
+            None,
+            Some(ORG_A),
+            &wire::SmartBoxCreate { definition: def },
+        ),
+        &owner,
+    )
+    .await
+    .ok(wire::create_smart_box_decode);
+    let deleted = call(
+        &app,
+        wire::delete_smart_box_request(&made.id, "kb-2", None, Some(ORG_A)),
+        &owner,
+    )
+    .await;
+    assert!((200..300).contains(&deleted.status), "{}", deleted.status);
+    assert_eq!(
+        f.count("SELECT count(*) FROM webhook_deliveries WHERE status = 'pending'")
+            .await,
+        4
+    );
+
+    let report = service.deliver_due_webhooks(50).await.expect("deliver");
+    assert_eq!(
+        (report.delivered, report.failed, report.dead, report.skipped),
+        (2, 0, 2, 0),
+        "{report:?}"
+    );
+    let got = rx.take();
+    assert_eq!(got.len(), 2);
+    assert!(
+        got.iter()
+            .all(|r| r.path == "/good" && signed_by(r, &good.secret))
+    );
+    for entry in log(&app, &owner, ORG_A, &broken.webhook.webhook_id).await {
+        assert_eq!(entry.status, wire::WebhookDeliveryStatus::Dead);
+        assert_eq!(entry.error_code.as_deref(), Some("unreadable_webhook"));
+        assert_eq!(entry.attempt, 1);
+        assert!(entry.next_attempt_at.is_none());
+    }
+    for entry in log(&app, &owner, ORG_A, &good.webhook.webhook_id).await {
+        assert_eq!(entry.status, wire::WebhookDeliveryStatus::Delivered);
+    }
+    assert_eq!(
+        f.count("SELECT count(*) FROM webhook_deliveries WHERE status = 'delivering'")
+            .await,
+        0
+    );
+    // Dead is final: the next run claims nothing and posts nothing.
+    assert_eq!(
+        service.deliver_due_webhooks(50).await.expect("deliver"),
+        Default::default()
+    );
+    assert!(rx.take().is_empty());
+}
