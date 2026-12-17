@@ -160,7 +160,8 @@ The mobile shell choice (Capacitor) and the local store on mobile web views rema
   cache-first (P6.07). `onQueued` lets the mail runtime flush. Proof: `apps/client/tests/mail-actions.test.ts`,
   `apps/client/e2e/actions-support.ts` in Chromium, Firefox, WebKit (`actions.spec.ts`) and the Electron shell
   (`actions-electron.spec.ts`), in `verify:smoke` (≤ 50 ms from click to DOM change measured in the page, each action on
-  its first and only attempt).
+  its first and only attempt in the page; an over-budget action fails only when a fresh second run of the scenario is
+  over budget too: [second opinion](../benchmarks/client-perf.md#gate)).
 - Electron: `contextIsolation` on, `sandbox` on, `nodeIntegration` off, strict IPC allowlist, no remote code, navigation locked to the app origin.
   **Implementation (P6.08):** [`apps/shell-electron`](../../apps/shell-electron/README.md) — `policy.cjs` (window
   flags incl. no Node in workers/subframes and no `<webview>`; the client build served from its directory through the

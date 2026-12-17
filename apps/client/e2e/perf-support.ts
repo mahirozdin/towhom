@@ -22,7 +22,7 @@ import { cpus, loadavg, platform, release, totalmem } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, type Page, type TestInfo } from '@playwright/test';
-import { type Baselines, METRICS, type Metric, judge, loadFactor, stats } from './perf-gate';
+import { type Baselines, METRICS, type Metric, judge, loadFactor, needsSecondRun, secondOpinion, stats } from './perf-gate';
 
 export const HARNESS = '/e2e/harness/perf.html';
 /** The corpus of the gate; PERF_ROWS (development only) measures a smaller one and never touches the baseline. */
@@ -292,25 +292,41 @@ export function pageBench(cfg: BenchConfig): Promise<Samples & { searchHits: num
 /** Measures, records (attachment + JSON in the output dir + console line) and gates one surface. */
 export async function runBench(page: Page, surface: string, runtime: string, url: string, info: TestInfo): Promise<void> {
   const { errors, seedMs } = await openHarness(page, url);
-  const raw = await page.evaluate(pageBench, BENCH);
   const gate = ROWS === GATE_ROWS;
   const recordBaseline = gate && process.env['PERF_RECORD_BASELINE'] === '1';
   const baselines = readBaselines();
   const opts = { enforceBudget: process.env['PERF_ENFORCE_BUDGET'] === '1', requireBaseline: gate && !recordBaseline };
-  const metrics = Object.fromEntries(METRICS.map((m) => [m, stats(raw[m])])) as Record<Metric, ReturnType<typeof stats>>;
-  const calibration = stats(raw.calibration);
   const base = gate && !recordBaseline ? baselines[surface] : undefined;
-  const factor = loadFactor(calibration.median, base?.calibrationMs);
-  const verdicts = METRICS.map((m) => judge(m, metrics[m], base?.metrics[m], { ...opts, loadFactor: factor }));
+  const measure = async () => {
+    const raw = await page.evaluate(pageBench, BENCH);
+    const metrics = Object.fromEntries(METRICS.map((m) => [m, stats(raw[m])])) as Record<Metric, ReturnType<typeof stats>>;
+    const calibration = stats(raw.calibration);
+    const factor = loadFactor(calibration.median, base?.calibrationMs);
+    const verdicts = METRICS.map((m) => judge(m, metrics[m], base?.metrics[m], { ...opts, loadFactor: factor }));
+    return { raw, metrics, calibration, factor, verdicts };
+  };
+  const first = await measure();
+  const { raw, metrics, calibration, factor } = first;
+  // Second opinion (perf-gate.ts): a metric over its regression limit is measured once more on a fresh, reseeded page
+  // and fails only if it is over the limit there too (a baseline run has no limit, so it never needs one).
+  let second: Awaited<ReturnType<typeof measure>> | null = null;
+  if (needsSecondRun(first.verdicts)) {
+    console.log(`perf ${surface}: over the regression limit in the first run (${first.verdicts.filter((v) => !v.ok).map((v) => `${v.metric} ${v.reason}`).join('; ')}); measuring once more on a fresh page`);
+    await openHarness(page, url); // the first call's page-error listener still collects into `errors`
+    second = await measure();
+  }
+  const verdicts = secondOpinion(first.verdicts, second?.verdicts ?? null);
   const record = {
     surface, date: new Date().toISOString(), rows: ROWS, seedMs: Math.round(seedMs), env: environment(runtime),
     searchRowsShown: { min: Math.min(...raw.searchHits), max: Math.max(...raw.searchHits) },
     calibration, baselineCalibrationMs: base?.calibrationMs ?? null, loadFactor: factor, metrics, verdicts,
+    secondRun: second ? { calibration: second.calibration, loadFactor: second.factor, metrics: second.metrics, verdicts: second.verdicts } : null,
   };
   const json = JSON.stringify(record, null, 2);
   writeFileSync(info.outputPath(`perf-${surface}.json`), json);
   await info.attach(`perf-${surface}.json`, { body: json, contentType: 'application/json' });
-  console.log(`perf ${surface} (${ROWS} rows, ${record.env.background}, calibration ${calibration.median} ms, load factor ${factor}): ${verdicts.map((v) =>
+  const rerun = second ? `; second run for the metrics over the limit: calibration ${second.calibration.median} ms, load factor ${second.factor}` : '';
+  console.log(`perf ${surface} (${ROWS} rows, ${record.env.background}, calibration ${calibration.median} ms, load factor ${factor}${rerun}): ${verdicts.map((v) =>
     `${v.metric} median ${v.median} / p95 ${v.p95} ms (budget ${v.budget}${v.overBudget ? ' OVER' : ''}, limit ${v.regressionLimit ?? '-'})`).join(' · ')}`);
   if (recordBaseline) {
     const next = readBaselines();

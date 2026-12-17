@@ -85,7 +85,8 @@ structure + visual regression and the escape probes with their controls in Chrom
 shell (Firefox/WebKit are installed into the shared Playwright cache when missing; WebKit's missing host libraries come
 from `infra/scripts/webkit_host.sh`, no root). Since P11.06 it runs the UX e2e that must hold on every surface
 (`apps/client/playwright.surfaces.config.ts`): the optimistic mail actions in Chromium, Firefox, WebKit and the Electron
-shell, each action's ≤ 50 ms feedback asserted on its first and only attempt; since P11.07 also mail search (Turkish
+shell, each action's ≤ 50 ms feedback asserted on its first and only attempt in the page (over budget: one fresh
+second run of the scenario, [second opinion](../benchmarks/client-perf.md#gate)); since P11.07 also mail search (Turkish
 casing/diacritics and CJK in each surface's SQLite build, local first, coverage, server completion, filters); since
 P11.08 the attachment explorer and contacts (sandboxed preview, sniff check, executables never opened, correspondent
 history; the browser-download scenario runs in the three browsers only); since P11.09 the connection / sync health and the

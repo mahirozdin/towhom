@@ -54,6 +54,15 @@ measured. Mobile surfaces (Android WebView, iOS) are not part of this bench: [G-
   Without it the median gate failed unchanged code: a gated run right after the first baseline went from load average
   ~30 to 57 (Firefox) and 123 (Electron) and their open/search medians doubled. A quieter host never tightens the
   limit; a real 2× slowdown of the code under the same load still fails.
+- **Second opinion** (P14 review r2): the calibration follows the host's CPU share, not every spike. At load average
+  61 the Electron `openCached` median was 87.9 ms against a limit of 78.9 ms (load factor 2.2), and a Chromium run at
+  factor 1.07 gave `searchComplex` 60.3 ms against 53.4 ms; the same code gave 16.9 ms and 35.9 ms on its reruns.
+  Other load only adds time, so when a metric is over its regression limit the surface reloads and reseeds a fresh
+  page, runs the whole bench once more and the metric fails only if it is over the limit in that run too
+  (`needsSecondRun` / `secondOpinion`; both runs are in `perf-<surface>.json`, `secondRun`). Other failures (no samples,
+  no baseline, an enforced budget) never get a second run. The 50 ms action feedback of the UX e2e
+  (`e2e/actions-support.ts`) follows the same rule: an action over budget fails its scenario only when a fresh second
+  run of the scenario is over budget too (`withSecondOpinion`); functional assertions fail at once.
 - **Budget:** every run records each p95 against its [TARGET] budget (`overBudget` in `perf-<surface>.json`); it fails
   the run only with `PERF_ENFORCE_BUDGET=1`, i.e. on a reference device (TODO P17.02). The development host is not a
   reference device ([recording rules](performance-budget.md#benchmark-recording-rules)).
