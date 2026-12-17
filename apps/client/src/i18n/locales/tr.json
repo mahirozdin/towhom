@@ -1293,6 +1293,7 @@
   "mcpConsent.invalid.scopes": "En az bir izin seçin.",
   "mcpConsent.invalid.accounts": "1 ile 50 arasında posta kutusu seçin.",
   "mcpConsent.problem.gone": "Bu istek zaten yanıtlandı ya da süresi doldu. Bağlantıyı uygulamada yeniden başlatın.",
+  "mcpConsent.problem.mailbox": "Seçilen posta kutularından biri artık kullanımınızda değil. Posta kutularını yeniden seçin.",
   "mcpConsent.problem.invalid": "Sunucu bu seçimi reddetti. İzinleri ve posta kutularını kontrol edin.",
   "mcpConsent.problem.forbidden": "Burada ajan erişimi veremezsiniz.",
   "mcpConsent.problem.failed": "Olmadı. Bağlantınızı kontrol edip tekrar deneyin."

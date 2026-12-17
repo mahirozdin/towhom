@@ -4,7 +4,9 @@
 // as unverified, the host the code goes back to, the MCP endpoint it named, the scopes it may get (high-risk ones in
 // their own group, never preselected, each action still waiting for approval, I-08), the mailboxes (1-50, chosen by
 // the member), the grant's expiry and when this request expires. Approve or Deny sends the browser back to the client
-// (`redirect_to`); a used or expired request says so and offers to continue to ToWhom. Logic: mcpConsent.ts.
+// (`redirect_to`); a used or expired request says so and offers to continue to ToWhom. An approval refused with
+// not_found while the request still loads was a mailbox the member can no longer read (the server keeps the request
+// pending): the form stays with the mailboxes reloaded (P14 review r1). Logic: mcpConsent.ts.
 import { type FormEvent, useEffect, useState } from 'react';
 import { useLocale, useT } from '../../i18n/I18nProvider';
 import type { MessageKey } from '../../i18n';
@@ -32,6 +34,7 @@ type Screen =
 
 const PROBLEM: Record<ConsentProblem, MessageKey> = {
   gone: 'mcpConsent.problem.gone',
+  mailbox: 'mcpConsent.problem.mailbox',
   invalid: 'mcpConsent.problem.invalid',
   forbidden: 'mcpConsent.problem.forbidden',
   failed: 'mcpConsent.problem.failed',
@@ -76,7 +79,7 @@ export function McpConsent({ source, navigate, onClose, now = () => new Date() }
   );
 }
 
-function ConsentForm({ auth, accounts, source, now, onDecided, onGone }: {
+function ConsentForm({ auth, accounts: initialAccounts, source, now, onDecided, onGone }: {
   auth: McpAuthorization;
   accounts: AccountSummary[];
   source: McpConsentSource;
@@ -88,7 +91,8 @@ function ConsentForm({ auth, accounts, source, now, onDecided, onGone }: {
   const locale = useLocale();
   const when = (iso: string) => new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(iso));
   const [scopes, setScopes] = useState<readonly string[]>(() => initialScopes(auth));
-  const [chosen, setChosen] = useState<readonly string[]>(() => (accounts.length === 1 ? accounts.map((a) => a.account_id) : []));
+  const [accounts, setAccounts] = useState<AccountSummary[]>(initialAccounts);
+  const [chosen, setChosen] = useState<readonly string[]>(() => (initialAccounts.length === 1 ? initialAccounts.map((a) => a.account_id) : []));
   const [expiry, setExpiry] = useState<GrantExpiry>(30);
   const [invalid, setInvalid] = useState<MessageKey | null>(null);
   const [problem, setProblem] = useState<ConsentProblem | null>(null);
@@ -100,13 +104,28 @@ function ConsentForm({ auth, accounts, source, now, onDecided, onGone }: {
   const toggle = (set: (f: (l: readonly string[]) => readonly string[]) => void, v: string, on: boolean) =>
     set((l) => (on ? [...l.filter((x) => x !== v), v] : l.filter((x) => x !== v)));
 
-  const decided = (p: Promise<string>) => {
+  // not_found on an approval is either the request (used or expired) or a chosen mailbox the member lost meanwhile,
+  // which leaves the request pending: whether the request still loads tells them apart.
+  const recheck = (): Promise<void> =>
+    Promise.all([source.load(), source.accounts()]).then(([, fresh]) => {
+      setAccounts(fresh);
+      setChosen((c) => c.filter((id) => fresh.some((a) => a.account_id === id)));
+      setProblem('mailbox');
+    }, (e: unknown) => {
+      const why = consentProblem(e);
+      if (why === 'gone') onGone(why);
+      else setProblem(why);
+    });
+
+  const decided = (p: Promise<string>, approving: boolean) => {
     setBusy(true);
     setProblem(null);
     p.then(onDecided, (e: unknown) => {
       const why = consentProblem(e);
+      if (why === 'gone' && approving) return recheck();
       if (why === 'gone') onGone(why);
       else setProblem(why);
+      return undefined;
     }).finally(() => setBusy(false));
   };
 
@@ -116,7 +135,7 @@ function ConsentForm({ auth, accounts, source, now, onDecided, onGone }: {
     const bad = approveInvalid(input);
     setInvalid(bad ? (`mcpConsent.invalid.${bad}` as MessageKey) : null);
     if (bad) return;
-    decided(source.approve(input));
+    decided(source.approve(input), true);
   };
 
   const scopeBox = (s: string) => (
@@ -183,7 +202,7 @@ function ConsentForm({ auth, accounts, source, now, onDecided, onGone }: {
       {invalid ? <p role="alert" data-mcp-consent="invalid">{t(invalid)}</p> : null}
       {problem ? <p role="alert" data-mcp-consent="problem" data-problem={problem}>{t(PROBLEM[problem])}</p> : null}
       <button type="submit" data-action="consent-approve" disabled={busy}>{t('mcpConsent.approve')}</button>
-      <button type="button" data-action="consent-deny" disabled={busy} onClick={() => decided(source.deny())}>
+      <button type="button" data-action="consent-deny" disabled={busy} onClick={() => decided(source.deny(), false)}>
         {t('mcpConsent.deny')}
       </button>
     </form>

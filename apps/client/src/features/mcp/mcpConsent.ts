@@ -168,6 +168,8 @@ export function approveInvalid(i: ApproveInput): ApproveInvalid | null {
 export type ConsentProblem =
   /** not_found: the request was already answered, expired (10 min) or never existed. */
   | 'gone'
+  /** not_found on an approval while the request still loads: a chosen mailbox is no longer the member's to grant. */
+  | 'mailbox'
   /** bad_request: the server refused the choice. */
   | 'invalid'
   /** scope_required: this sign-in may not grant agent access. */

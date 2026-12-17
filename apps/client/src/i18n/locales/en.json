@@ -1293,6 +1293,7 @@
   "mcpConsent.invalid.scopes": "Choose at least one permission.",
   "mcpConsent.invalid.accounts": "Choose between 1 and 50 mailboxes.",
   "mcpConsent.problem.gone": "This request was already answered or has expired. Start the connection again in the app.",
+  "mcpConsent.problem.mailbox": "A chosen mailbox is no longer available to you. Choose your mailboxes again.",
   "mcpConsent.problem.invalid": "The server refused this choice. Check the permissions and mailboxes.",
   "mcpConsent.problem.forbidden": "You may not grant agent access here.",
   "mcpConsent.problem.failed": "That did not work. Check your connection and try again."

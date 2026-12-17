@@ -296,6 +296,47 @@ describe('the consent screen', () => {
     expect(refused.navigate).not.toHaveBeenCalled();
   });
 
+  it('a mailbox refused while the request is still pending keeps the form with fresh mailboxes (P14 review r1)', async () => {
+    // The backend answers not_found for a mailbox the member can no longer read and keeps the request pending: the
+    // request still loads, so the form stays, the revoked mailbox is gone and the other one can be approved.
+    let revoked = false;
+    const approve = vi.fn(async (i: { accountIds: readonly string[] }) => {
+      if (i.accountIds.includes(ACC_A)) throw apiError(404, 'not_found');
+      return CLIENT_BACK;
+    });
+    const source = fakeSource({
+      accounts: vi.fn(async () => (revoked ? [acc(ACC_B, 'outlook')] : [acc(ACC_A, 'gmail'), acc(ACC_B, 'outlook')])),
+      approve,
+    });
+    const s = await mountScreen(source);
+    await s.press(`input[name="consent-account"][value="${ACC_A}"]`);
+    revoked = true;
+    await s.press('[data-action="consent-approve"]');
+    expect(s.q('[data-mcp-consent="form"]')).not.toBeNull();
+    const problem = s.q('[data-mcp-consent="form"] [data-mcp-consent="problem"]');
+    expect(problem?.getAttribute('data-problem')).toBe('mailbox');
+    expect(problem?.textContent).toBe(catalogues.en['mcpConsent.problem.mailbox']);
+    expect(s.q(`input[name="consent-account"][value="${ACC_A}"]`)).toBeNull();
+    expect(s.navigate).not.toHaveBeenCalled();
+    await s.press(`input[name="consent-account"][value="${ACC_B}"]`);
+    await s.press('[data-action="consent-approve"]');
+    expect(approve).toHaveBeenCalledTimes(2);
+    expect(approve.mock.calls[1]?.[0].accountIds).toEqual([ACC_B]);
+    expect(s.navigate).toHaveBeenCalledWith(CLIENT_BACK);
+  });
+
+  it('an approval on a request that is really gone still shows the gone state', async () => {
+    let gone = false;
+    const s = await mountScreen(fakeSource({
+      load: vi.fn(async () => { if (gone) throw apiError(404, 'not_found'); return AUTH; }),
+      approve: vi.fn(async () => { gone = true; throw apiError(404, 'not_found'); }),
+    }));
+    await s.press(`input[name="consent-account"][value="${ACC_A}"]`);
+    await s.press('[data-action="consent-approve"]');
+    expect(s.q('[data-mcp-consent="problem"]')?.getAttribute('data-problem')).toBe('gone');
+    expect(s.q('[data-mcp-consent="form"]')).toBeNull();
+  });
+
   it('a failed load can be retried', async () => {
     let offline = true;
     const source = fakeSource({
