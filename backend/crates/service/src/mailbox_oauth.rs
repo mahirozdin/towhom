@@ -48,7 +48,7 @@ use domain::id::{MailboxAccountId, MembershipId, OrganizationId, UserId};
 /// The preset table's OAuth providers (re-exported for the composition root and the façades' tests).
 pub use provider_presets::OAuthProvider;
 use provider_presets::PresetId;
-use storage::audit::{self, AuditActor, AuditEvent, AuditOutcome};
+use storage::audit::{self, AuditEvent, AuditOutcome};
 use storage::field::{FieldContext, normalize};
 use storage::vault::{AuthMethod, RefreshStatus};
 use tenancy::authz::Permission;
@@ -529,7 +529,7 @@ impl Service {
         let mut tx = tenancy::scoped(&self.pool, organization, Some(user)).await?;
         let mut event = AuditEvent::new(
             organization,
-            AuditActor::User(user),
+            crate::agents::audit_actor(user),
             AUDIT_ACTION,
             outcome,
             now_ms(),

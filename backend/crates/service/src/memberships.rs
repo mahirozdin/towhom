@@ -23,7 +23,7 @@
 
 use base64::Engine;
 use domain::id::{MembershipId, Uuid};
-use storage::audit::{self, AuditActor, AuditEvent, AuditOutcome};
+use storage::audit::{self, AuditEvent, AuditOutcome};
 use tenancy::authz::{OrgRole, Permission};
 
 use crate::agents::current_agent;
@@ -206,7 +206,7 @@ impl Service {
     ) -> Result<(), ServiceError> {
         let mut event = AuditEvent::new(
             organization,
-            AuditActor::User(caller.user),
+            crate::agents::audit_actor(caller.user),
             action,
             AuditOutcome::Succeeded,
             now_ms(),
@@ -520,7 +520,8 @@ impl Service {
             })
     }
 
-    /// `GET /v1/audit`: the organization's events for owners and admins, the caller's own for members.
+    /// `GET /v1/audit`: the organization's events for owners and admins, the caller's own for members — their own
+    /// acts and those of their own agent grants (P14.11: an agent's call is audited as the agent).
     pub async fn list_audit_events(
         &self,
         caller: &Caller,
@@ -553,7 +554,9 @@ impl Service {
                     approval_ref::text, request_id,
                     ((extract(epoch FROM at) * 1000000)::numeric)::int8
                FROM audit_events
-              WHERE ($1 OR (actor_type = 'user' AND actor_id = $2::uuid))
+              WHERE ($1 OR (actor_type = 'user' AND actor_id = $2::uuid)
+                        OR (actor_type = 'agent' AND actor_id IN (
+                                SELECT id FROM agent_grants WHERE membership_id = $6::uuid)))
                 AND ($3::int8 IS NULL
                      OR at < timestamptz 'epoch' + $3::int8 * interval '1 microsecond'
                      OR (at = timestamptz 'epoch' + $3::int8 * interval '1 microsecond' AND id < $4::uuid))
@@ -565,6 +568,7 @@ impl Service {
         .bind(after.map(|a| a.0))
         .bind(after.map(|a| a.1.to_string()))
         .bind(limit + 1)
+        .bind(auth.context.membership.to_string())
         .fetch_all(&mut *auth.tx)
         .await?;
         let more = rows.len() as i64 > limit;

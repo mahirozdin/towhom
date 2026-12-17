@@ -49,7 +49,7 @@ use provider_presets::{AuthPolicy, PresetId, Protocol};
 /// Server settings of a connect request (re-exported for the façades, P8.25).
 pub use provider_presets::{ImapServer, JmapServer, ManualSettings, Security, SmtpServer};
 use sha2::{Digest, Sha256};
-use storage::audit::{self, AuditActor, AuditEvent, AuditOutcome};
+use storage::audit::{self, AuditEvent, AuditOutcome};
 use storage::field::{FieldContext, FieldKeyring, HashPurpose, normalize};
 /// Credential bytes held in a zeroizing buffer, never printed (re-exported for the façades, which have no storage
 /// dependency of their own).
@@ -612,7 +612,7 @@ impl Service {
         .await?;
         let mut event = AuditEvent::new(
             organization,
-            AuditActor::User(caller.user),
+            crate::agents::audit_actor(caller.user),
             "mailbox.connect",
             // With a credential the connect succeeds only once the vault holds it (recorded below).
             match plan.vault_method() {
@@ -693,7 +693,7 @@ impl Service {
         if !fresh {
             let mut event = AuditEvent::new(
                 organization,
-                AuditActor::User(caller.user),
+                crate::agents::audit_actor(caller.user),
                 "mailbox.disconnect",
                 AuditOutcome::Denied,
                 now_ms(),
@@ -799,7 +799,7 @@ impl Service {
             .await?;
         let mut event = AuditEvent::new(
             organization,
-            AuditActor::User(user),
+            crate::agents::audit_actor(user),
             recorded.0,
             recorded.1,
             now_ms(),

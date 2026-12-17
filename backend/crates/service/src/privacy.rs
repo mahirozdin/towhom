@@ -17,7 +17,7 @@
 //! request is P17.03. A repeat while the request is open answers the same request and revokes nothing more.
 
 use domain::id::{UserId, Uuid};
-use storage::audit::{self, AuditActor, AuditEvent, AuditOutcome};
+use storage::audit::{self, AuditEvent, AuditOutcome};
 use tenancy::authz::Permission;
 
 use crate::accounts::DEFAULT_STEP_UP_MAX_AGE_S;
@@ -175,7 +175,7 @@ impl Service {
             .collect();
         let mut event = AuditEvent::new(
             organization,
-            AuditActor::User(caller.user),
+            crate::agents::audit_actor(caller.user),
             "privacy.export",
             AuditOutcome::Succeeded,
             now_ms(),
@@ -239,7 +239,7 @@ impl Service {
         if !fresh {
             let mut event = AuditEvent::new(
                 organization,
-                AuditActor::User(caller.user),
+                crate::agents::audit_actor(caller.user),
                 "privacy.deletion.request",
                 AuditOutcome::Denied,
                 now_ms(),
@@ -291,7 +291,7 @@ impl Service {
                 .await?;
                 let mut event = AuditEvent::new(
                     organization,
-                    AuditActor::User(caller.user),
+                    crate::agents::audit_actor(caller.user),
                     "privacy.deletion.request",
                     AuditOutcome::Succeeded,
                     now_ms(),

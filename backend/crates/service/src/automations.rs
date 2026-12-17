@@ -35,7 +35,7 @@ use domain::id::{MailboxAccountId, MembershipId, MessageId, Uuid};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::postgres::PgConnection;
-use storage::audit::{self, AuditActor, AuditEvent, AuditOutcome};
+use storage::audit::{self, AuditEvent, AuditOutcome};
 use storage::field::FieldContext;
 use tenancy::authz::Permission;
 
@@ -726,10 +726,7 @@ impl Service {
         revision: u64,
         request_id: Option<&str>,
     ) -> Result<(), ServiceError> {
-        let actor = match crate::agents::current_agent() {
-            Some(a) => AuditActor::Agent(a.grant),
-            None => AuditActor::User(caller.user),
-        };
+        let actor = crate::agents::audit_actor(caller.user);
         let mut event = AuditEvent::new(
             auth.context.organization,
             actor,

@@ -27,7 +27,7 @@
 | P11 | DONE | Product UX: inbox, reader, search | — |
 | P12 | IN_PROGRESS | Product UX: compose, settings | P12.14, P12.18–P12.24 |
 | P13 | IN_PROGRESS | AI | P13.10 (⏸M13) |
-| P14 | IN_PROGRESS | Agents | P14.11–P14.18 |
+| P14 | IN_PROGRESS | Agents | P14.12–P14.18 |
 | P15 | IN_PROGRESS | Commerce | P15.04 (⏸M10), P15.05 (⏸M07), P15.09–P15.10 |
 | P16 | IN_PROGRESS | Self-hosting, distribution | P16.04, P16.06 (⏸M17), P16.10–P16.14 |
 | P17 | NOT_STARTED | Hardening, beta | P17.01 |
@@ -537,7 +537,7 @@ P14 reuses the context builder.
 - [x] **P14.08 — One-gateway test (I-11, E16).** UI/REST/MCP share service layer, authz, quotas; all plans within limits; replay works; a bypassing handler fails. Kritik yol.
 - [x] **P14.09 — Tenancy acceptance (E17).**
 - [x] **P14.10 — Automation policies (draft-only).**
-- [ ] **P14.11 — Audit agent calls as the agent.** P14.02 runs agent requests through the shared service methods, whose audit events still record `AuditActor::User` (the grant's member); record `AuditActor::Agent(grant)` for every audited call an agent makes (one helper from `service::agents::current_agent`), with a test per audited endpoint. Kaynak: P14.02. Kritik yol.
+- [x] **P14.11 — Audit agent calls as the agent.** P14.02 runs agent requests through the shared service methods, whose audit events still record `AuditActor::User` (the grant's member); record `AuditActor::Agent(grant)` for every audited call an agent makes (one helper from `service::agents::current_agent`), with a test per audited endpoint. Kaynak: P14.02. Kritik yol.
 - [ ] **P14.12 — MCP OAuth, consent, stdio, 8 tools.** OAuth code endpoint + consent (EN+TR), stdio command, 8 TODO tools of [MCP](docs/api/mcp.md#tools); cross-tenant tests. Kaynak: P14.04. Kritik yol.
 - [ ] **P14.13 — Wire webhook delivery and the remaining emitters.** Composition root (webhook root key file, guarded transport, delivery loop) and `message.*`/`thread.*`/`account.*`/`box.updated` events via `webhooks::emit_event`, with tests. Kaynak: P14.05. Kritik yol.
 - [ ] **P14.14 — Enforce body/raw scopes for agent context and AI.** `POST /v1/context`, `mail.context.get`, `createAiRequest` and `aiSearch` check only one `x-scope`; require `mail:context` plus `mail:metadata`/`mail:body`/`mail:raw` per representation (and a body scope for AI), with a test per representation. Kaynak: P14 faz review (P14-R0-1, `backend/crates/tenancy/src/scopes.rs:118`). Kritik yol.

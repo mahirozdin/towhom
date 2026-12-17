@@ -26,7 +26,7 @@ use ai_gateway::{
 };
 use domain::id::{MailboxAccountId, MessageId, OrganizationId, UserId};
 use sqlx::PgConnection;
-use storage::audit::{self, AuditActor, AuditEvent, AuditOutcome};
+use storage::audit::{self, AuditEvent, AuditOutcome};
 use tenancy::authz::Permission;
 
 pub use ai_gateway::lifecycle::{
@@ -343,7 +343,7 @@ impl Service {
         record_ai_consent(&mut auth.tx, organization, user, granted).await?;
         let event = AuditEvent::new(
             organization,
-            AuditActor::User(user),
+            crate::agents::audit_actor(user),
             if granted {
                 AUDIT_CONSENT_GRANT
             } else {
@@ -566,7 +566,7 @@ impl Service {
         let mut tx = tenancy::scoped(&self.pool, organization, Some(caller.user)).await?;
         let mut event = AuditEvent::new(
             organization,
-            AuditActor::User(caller.user),
+            crate::agents::audit_actor(caller.user),
             AUDIT_ACTION,
             outcome,
             now_ms(),

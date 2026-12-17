@@ -93,6 +93,13 @@ pub fn current_agent() -> Option<Arc<AgentPrincipal>> {
     AGENT.try_with(Arc::clone).ok()
 }
 
+/// The audit actor of the current call (P14.11): the agent grant when an agent makes it, else `user` — the member
+/// the call runs for. Every audit record a service method writes names its actor through this one helper, so an
+/// agent's call is never recorded as its member's.
+pub fn audit_actor(user: UserId) -> AuditActor {
+    current_agent().map_or(AuditActor::User(user), |a| AuditActor::Agent(a.grant))
+}
+
 /// Whether a bearer token is an agent token (by its type prefix).
 pub fn is_agent_token(token: &str) -> bool {
     token.starts_with(AGENT_PREFIX)
@@ -364,7 +371,7 @@ impl Service {
         };
         let mut event = AuditEvent::new(
             organization,
-            AuditActor::User(caller.user),
+            audit_actor(caller.user),
             "agent_grant.issue",
             AuditOutcome::Succeeded,
             now_ms(),
@@ -430,7 +437,7 @@ impl Service {
         let view = view(row.ok_or(ServiceError::NotFound)?)?;
         let mut event = AuditEvent::new(
             auth.context.organization,
-            AuditActor::User(caller.user),
+            audit_actor(caller.user),
             "agent_grant.revoke",
             AuditOutcome::Succeeded,
             now_ms(),

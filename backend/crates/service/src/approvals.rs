@@ -627,7 +627,7 @@ impl Service {
         }
         let mut event = AuditEvent::new(
             organization,
-            AuditActor::User(caller.user),
+            crate::agents::audit_actor(caller.user),
             match verdict {
                 Verdict::Approve => "approval.approve",
                 Verdict::Deny => "approval.deny",

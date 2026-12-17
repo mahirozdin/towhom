@@ -31,7 +31,7 @@ use ai_gateway::lifecycle::{AiRequest, task_instructions};
 use ai_gateway::search::{self as gateway, Coverage, ScopeFacts, SearchCandidate, SearchRun};
 use ai_gateway::{ModelId, ModelRegistry, Prompt, Selection, SwitchPermission, TaskType};
 use domain::id::{MailboxAccountId, MessageId, OrganizationId, UserId};
-use storage::audit::{self, AuditActor, AuditEvent, AuditOutcome};
+use storage::audit::{self, AuditEvent, AuditOutcome};
 use tenancy::authz::Permission;
 
 pub use ai_gateway::search::{CoverageGap, MAX_CANDIDATES, Origin};
@@ -234,7 +234,7 @@ impl Service {
         let mut tx = tenancy::scoped(&self.pool, organization, Some(caller.user)).await?;
         let mut event = AuditEvent::new(
             organization,
-            AuditActor::User(caller.user),
+            crate::agents::audit_actor(caller.user),
             AUDIT_ACTION,
             outcome,
             now_ms(),

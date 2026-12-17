@@ -11,7 +11,7 @@
 //! * unsubscribe re-reads the headers from the provider and POSTs only for exactly one HTTPS `List-Unsubscribe`, one
 //!   `List-Unsubscribe-Post: List-Unsubscribe=One-Click` and a DKIM signature over both that the provider's trusted
 //!   `Authentication-Results` reports as passing; never for junk or phishing-flagged mail (409, nothing sent);
-//!   rate-limited (429) and audited (`mail.unsubscribe`);
+//!   rate-limited (429) and audited (`mail.unsubscribe`; an agent's unsubscribe as the agent grant, P14.11);
 //! * cross-tenant negatives: another tenant, an ungranted member and an outsider get 404 for both endpoints and
 //!   nothing is fetched or posted; a read-only grantee may load images but not unsubscribe (403).
 //!
@@ -133,12 +133,23 @@ impl Reply {
 }
 
 async fn send(app: &Router, req: wire::Request, user: &str) -> Reply {
+    send_bearer(app, req, &token(user)).await
+}
+
+async fn send_bearer(app: &Router, req: wire::Request, bearer: &str) -> Reply {
     let mut b = Request::builder().method(req.method).uri(&req.path);
     for (k, v) in &req.headers {
         b = b.header(*k, v);
     }
-    b = b.header("authorization", format!("Bearer {}", token(user)));
-    let res = tower::ServiceExt::oneshot(app.clone(), b.body(Body::empty()).expect("request"))
+    b = b.header("authorization", format!("Bearer {bearer}"));
+    let body = match req.body {
+        Some(json) => {
+            b = b.header("content-type", "application/json");
+            Body::from(json)
+        }
+        None => Body::empty(),
+    };
+    let res = tower::ServiceExt::oneshot(app.clone(), b.body(body).expect("request"))
         .await
         .expect("infallible");
     let status = res.status().as_u16();
@@ -458,4 +469,150 @@ async fn unsubscribe_authorization_failures_and_rate_limit() {
     // B's own message, in B's tenant, works for B.
     let r = unsubscribe(&app, U_OWNER_B, ORG_B, ACCT_B, MSG_B).await;
     assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+}
+
+/// P14.11: an unsubscribe an agent makes is audited as the agent grant — allowed and refused alike — never as the
+/// member it acts for; the member's own stays theirs.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agents_unsubscribe_is_audited_as_the_agent() {
+    let f = ApiFixture::start().await.expect("fixture");
+    let mail = mail();
+    let fetch = Recorder::default();
+    let app = app(&f, &mail, &fetch, limits(), &["mx.provider.test"]);
+    let r = send(
+        &app,
+        wire::create_agent_grant_request(
+            "g-1",
+            None,
+            Some(ORG_A),
+            &wire::AgentGrantCreate {
+                principal_id: "Newsletter agent — Bülten".to_owned(),
+                audience: wire::AgentAudience::Rest,
+                scopes: vec!["mail:modify".to_owned()],
+                account_ids: vec![ACCT_A.to_owned()],
+                expires_at: None,
+            },
+        ),
+        U_OWNER_A,
+    )
+    .await;
+    assert!(
+        (200..300).contains(&r.status),
+        "{}",
+        String::from_utf8_lossy(&r.body)
+    );
+    let issued = wire::create_agent_grant_decode(&wire::Response {
+        status: r.status,
+        headers: &[],
+        body: &r.body,
+    })
+    .expect("grant");
+    let grant = issued.grant.grant_id.as_str();
+    let as_agent = |message: &'static str| {
+        send_bearer(
+            &app,
+            wire::unsubscribe_message_request(ACCT_A, message, "key-a", None, Some(ORG_A)),
+            &issued.token,
+        )
+    };
+
+    let r = as_agent(MSG_A[0]).await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    // The unsigned list mail is not offered: refused, and audited as denied — by the agent.
+    let r = as_agent(MSG_A[1]).await;
+    assert_eq!((r.status, r.code().as_str()), (409, "conflict"));
+    let r = unsubscribe(&app, U_OWNER_A, ORG_A, ACCT_A, MSG_A[2]).await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+
+    let audited = |outcome: &str, actor_type: &str, actor_id: &str, message: &str| {
+        format!(
+            "SELECT count(*) FROM audit_events WHERE action = 'mail.unsubscribe' AND outcome = '{outcome}'
+                AND actor_type = '{actor_type}' AND actor_id = '{actor_id}' AND target_ref = 'message:{message}'"
+        )
+    };
+    assert_eq!(
+        f.count(&audited("succeeded", "agent", grant, MSG_A[0]))
+            .await,
+        1
+    );
+    assert_eq!(
+        f.count(&audited("denied", "agent", grant, MSG_A[1])).await,
+        1
+    );
+    assert_eq!(
+        f.count(&audited("succeeded", "user", U_OWNER_A, MSG_A[2]))
+            .await,
+        1
+    );
+    assert_eq!(
+        f.count("SELECT count(*) FROM audit_events WHERE action = 'mail.unsubscribe'")
+            .await,
+        3
+    );
+
+    // A member's own audit trail still shows what their own agent did (it acted for them); another member's
+    // trail does not.
+    let r = send(
+        &app,
+        wire::create_agent_grant_request(
+            "g-2",
+            None,
+            Some(ORG_A),
+            &wire::AgentGrantCreate {
+                principal_id: "Team agent — Ekip".to_owned(),
+                audience: wire::AgentAudience::Rest,
+                scopes: vec!["mail:modify".to_owned()],
+                account_ids: vec![ACCT_A.to_owned()],
+                expires_at: None,
+            },
+        ),
+        U_TEAM_A,
+    )
+    .await;
+    assert!(
+        (200..300).contains(&r.status),
+        "{}",
+        String::from_utf8_lossy(&r.body)
+    );
+    let team = wire::create_agent_grant_decode(&wire::Response {
+        status: r.status,
+        headers: &[],
+        body: &r.body,
+    })
+    .expect("grant");
+    let r = send_bearer(
+        &app,
+        wire::unsubscribe_message_request(ACCT_A, MSG_A[2], "key-t", None, Some(ORG_A)),
+        &team.token,
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    let trail = |user: &'static str| {
+        let app = app.clone();
+        async move {
+            let r = send(
+                &app,
+                wire::list_audit_events_request(None, Some(200), None, Some(ORG_A)),
+                user,
+            )
+            .await;
+            assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+            wire::list_audit_events_decode(&wire::Response {
+                status: r.status,
+                headers: &[],
+                body: &r.body,
+            })
+            .expect("audit")
+            .events
+            .into_iter()
+            .filter(|e| e.action == "mail.unsubscribe")
+            .map(|e| (e.actor_type, e.actor_id.unwrap_or_default()))
+            .collect::<Vec<_>>()
+        }
+    };
+    assert_eq!(
+        trail(U_TEAM_A).await,
+        vec![(wire::AuditActorType::Agent, team.grant.grant_id.clone())]
+    );
+    assert_eq!(trail(U_READER_A).await, vec![]);
 }

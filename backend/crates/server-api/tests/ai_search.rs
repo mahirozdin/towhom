@@ -15,7 +15,8 @@
 //!   lexically and nothing was cut or unreadable, and names the gaps otherwise;
 //! * **no persistent embeddings or vector index**: the schema has no vector extension, type, embedding column or
 //!   vector index, and a search writes nothing to the database but its audit record (no content anywhere);
-//! * consent, AI policy and tenancy are checked before anything is searched or fetched; one account per search.
+//! * consent, AI policy and tenancy are checked before anything is searched or fetched; one account per search;
+//! * a search an agent makes is audited as the agent (its grant), a member's own as the member (P14.11, I-11).
 //!
 //! Needs PostgreSQL: `TOWHOM_TEST_DATABASE_URL`, else a throwaway `postgres:18.6` container through Docker.
 
@@ -61,11 +62,15 @@ impl Reply {
 }
 
 async fn call(app: &Router, req: wire::Request, user: &str) -> Reply {
+    call_bearer(app, req, &token(user)).await
+}
+
+async fn call_bearer(app: &Router, req: wire::Request, bearer: &str) -> Reply {
     let mut b = Request::builder().method(req.method).uri(&req.path);
     for (k, v) in &req.headers {
         b = b.header(*k, v);
     }
-    b = b.header("authorization", format!("Bearer {}", token(user)));
+    b = b.header("authorization", format!("Bearer {bearer}"));
     let body = match req.body {
         Some(json) => {
             b = b.header("content-type", "application/json");
@@ -498,6 +503,81 @@ async fn consent_policy_tenancy_and_malformed_searches_are_refused_first() {
             .iter()
             .filter(|e| e.kind == "reserve")
             .count(),
+        2
+    );
+}
+
+/// P14.11: the audit record names who searched — the agent grant for an agent's search, the member for their own.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agents_search_is_audited_as_the_agent() {
+    let f = ApiFixture::start().await.expect("fixture");
+    let mail = FakeMail::new();
+    deliver(&mail);
+    let ledger = Arc::new(MemoryLedger::new());
+    ledger.grant(ORG_A, 10_000);
+    let app = app(&f, &mail, &ledger);
+    consent(&f, "01900000-0000-7000-8000-0000000c0a01", U_OWNER_A).await;
+    let r = call(
+        &app,
+        wire::create_agent_grant_request(
+            "g-1",
+            None,
+            Some(ORG_A),
+            &wire::AgentGrantCreate {
+                principal_id: "Search agent — Arama".to_owned(),
+                audience: wire::AgentAudience::Rest,
+                scopes: vec!["ai:invoke".to_owned()],
+                account_ids: vec![ACCT_A.to_owned()],
+                expires_at: None,
+            },
+        ),
+        U_OWNER_A,
+    )
+    .await;
+    assert!(
+        (200..300).contains(&r.status),
+        "{}",
+        String::from_utf8_lossy(&r.body)
+    );
+    let issued = wire::create_agent_grant_decode(&wire::Response {
+        status: r.status,
+        headers: &[],
+        body: &r.body,
+    })
+    .expect("grant");
+
+    call_bearer(
+        &app,
+        wire::ai_search_request(
+            "k-agent",
+            None,
+            Some(ORG_A),
+            &search(&[MSG_A[0]], Some("renewal"), false),
+        ),
+        &issued.token,
+    )
+    .await
+    .result();
+    ask(
+        &app,
+        U_OWNER_A,
+        "k-member",
+        &search(&[MSG_A[0]], Some("renewal"), false),
+    )
+    .await
+    .result();
+
+    let audited = |actor_type: &str, actor_id: &str| {
+        format!(
+            "SELECT count(*) FROM audit_events WHERE action = 'ai.search' AND outcome = 'succeeded'
+                AND actor_type = '{actor_type}' AND actor_id = '{actor_id}'"
+        )
+    };
+    assert_eq!(f.count(&audited("agent", &issued.grant.grant_id)).await, 1);
+    assert_eq!(f.count(&audited("user", U_OWNER_A)).await, 1);
+    assert_eq!(
+        f.count("SELECT count(*) FROM audit_events WHERE action = 'ai.search'")
+            .await,
         2
     );
 }

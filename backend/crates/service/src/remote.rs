@@ -43,7 +43,7 @@ use mime::{HtmlLimits, TextKind};
 use provider_core::{AccountRef, ProviderRef};
 use provider_sync::key::parse_key;
 use provider_sync::stream::{Sniffed, StreamError, StreamLimits, admit_size, sniff};
-use storage::audit::{self, AuditActor, AuditEvent, AuditOutcome};
+use storage::audit::{self, AuditEvent, AuditOutcome};
 use tenancy::authz::Permission;
 
 use crate::streams::stream_error;
@@ -728,7 +728,7 @@ impl Service {
         let mut tx = tenancy::scoped(&self.pool, organization, Some(caller.user)).await?;
         let mut event = AuditEvent::new(
             organization,
-            AuditActor::User(caller.user),
+            crate::agents::audit_actor(caller.user),
             AUDIT_ACTION,
             outcome,
             now_ms(),

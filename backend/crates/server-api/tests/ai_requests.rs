@@ -14,7 +14,8 @@
 //! * the same Idempotency-Key is never billed twice (409 `conflict`);
 //! * another tenant, an ungranted member, an unknown message or a message of another account → 404 (one account
 //!   per request, never cross-account context); malformed input → 400;
-//! * every request leaves one `ai.request` audit record and nothing of the mail or the prompt in the database.
+//! * every request leaves one `ai.request` audit record and nothing of the mail or the prompt in the database; a
+//!   request an agent makes (allowed or refused) is audited as the agent (its grant), never as its member (P14.11).
 //!
 //! Needs PostgreSQL: `TOWHOM_TEST_DATABASE_URL`, else a throwaway `postgres:18.6` container through Docker.
 
@@ -59,11 +60,15 @@ impl Reply {
 }
 
 async fn call(app: &Router, req: wire::Request, user: &str) -> Reply {
+    call_bearer(app, req, &token(user)).await
+}
+
+async fn call_bearer(app: &Router, req: wire::Request, bearer: &str) -> Reply {
     let mut b = Request::builder().method(req.method).uri(&req.path);
     for (k, v) in &req.headers {
         b = b.header(*k, v);
     }
-    b = b.header("authorization", format!("Bearer {}", token(user)));
+    b = b.header("authorization", format!("Bearer {bearer}"));
     let body = match req.body {
         Some(json) => {
             b = b.header("content-type", "application/json");
@@ -619,5 +624,83 @@ async fn the_longest_contract_valid_draft_fits_the_body_limit() {
         String::from_utf8_lossy(&r.body).contains("draft_text is too long"),
         "{}",
         String::from_utf8_lossy(&r.body)
+    );
+}
+
+/// P14.11: an agent's AI requests — refused and answered alike — are audited as the agent grant, the member's own as
+/// the member.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agents_ai_requests_are_audited_as_the_agent() {
+    let f = ApiFixture::start().await.expect("fixture");
+    let mail_box = FakeMail::new();
+    mail_box.deliver(ORG_A, ACCT_A, "M0", mail());
+    let ledger = Arc::new(MemoryLedger::new());
+    ledger.grant(ORG_A, 1000);
+    let app = app(&f, &mail_box, &ledger, vec![ModelSource::Managed]);
+    let r = call(
+        &app,
+        wire::create_agent_grant_request(
+            "g-1",
+            None,
+            Some(ORG_A),
+            &wire::AgentGrantCreate {
+                principal_id: "Summary agent — Özet".to_owned(),
+                audience: wire::AgentAudience::Rest,
+                scopes: vec!["ai:invoke".to_owned()],
+                account_ids: vec![ACCT_A.to_owned()],
+                expires_at: None,
+            },
+        ),
+        U_OWNER_A,
+    )
+    .await;
+    assert!(
+        (200..300).contains(&r.status),
+        "{}",
+        String::from_utf8_lossy(&r.body)
+    );
+    let issued = wire::create_agent_grant_decode(&wire::Response {
+        status: r.status,
+        headers: &[],
+        body: &r.body,
+    })
+    .expect("grant");
+    let as_agent = |key: &'static str| {
+        call_bearer(
+            &app,
+            wire::create_ai_request_request(key, None, Some(ORG_A), &summary(ACCT_A, &[MSG_A[0]])),
+            &issued.token,
+        )
+    };
+
+    // Refused (no consent yet): audited as denied, by the agent.
+    let r = as_agent("k-1").await;
+    assert_eq!((r.status, r.code().as_str()), (403, "consent_required"));
+    consent(
+        &f,
+        "01900000-0000-7000-8000-0000000c0a01",
+        U_OWNER_A,
+        "granted",
+    )
+    .await;
+    as_agent("k-2").await.result();
+    ask(&app, U_OWNER_A, ORG_A, "k-3", &summary(ACCT_A, &[MSG_A[0]]))
+        .await
+        .result();
+
+    let audited = |outcome: &str, actor_type: &str, actor_id: &str| {
+        format!(
+            "SELECT count(*) FROM audit_events WHERE action = 'ai.request' AND outcome = '{outcome}'
+                AND actor_type = '{actor_type}' AND actor_id = '{actor_id}'"
+        )
+    };
+    let grant = issued.grant.grant_id.as_str();
+    assert_eq!(f.count(&audited("denied", "agent", grant)).await, 1);
+    assert_eq!(f.count(&audited("succeeded", "agent", grant)).await, 1);
+    assert_eq!(f.count(&audited("succeeded", "user", U_OWNER_A)).await, 1);
+    assert_eq!(
+        f.count("SELECT count(*) FROM audit_events WHERE action = 'ai.request'")
+            .await,
+        3
     );
 }

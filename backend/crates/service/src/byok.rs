@@ -31,7 +31,7 @@ use ai_gateway::byok::{validate_api_key, validate_base_url, validate_provider};
 use ai_gateway::{ByokError, ByokProviders, PolicyDenial};
 use domain::id::{OrganizationId, UserId};
 use egress::{EgressError, EgressGuard, Resolve};
-use storage::audit::{self, AuditActor, AuditEvent, AuditOutcome};
+use storage::audit::{self, AuditEvent, AuditOutcome};
 use storage::vault::byok::{ByokWriter, NewByokKey};
 use storage::vault::{KeyEncryptionKey, SecretBytes, VaultError};
 use tenancy::authz::Permission;
@@ -206,7 +206,7 @@ impl Service {
         if let Err(denial) = policy.check_byok_provider(&request.provider) {
             let mut event = AuditEvent::new(
                 organization,
-                AuditActor::User(caller.user),
+                crate::agents::audit_actor(caller.user),
                 "ai.byok_key.store",
                 AuditOutcome::Denied,
                 now_ms(),
@@ -243,7 +243,7 @@ impl Service {
             .map_err(vault_failure)?;
         let mut event = AuditEvent::new(
             organization,
-            AuditActor::User(caller.user),
+            crate::agents::audit_actor(caller.user),
             "ai.byok_key.store",
             AuditOutcome::Succeeded,
             now_ms(),
@@ -293,7 +293,7 @@ impl Service {
         if deleted {
             let mut event = AuditEvent::new(
                 organization,
-                AuditActor::User(caller.user),
+                crate::agents::audit_actor(caller.user),
                 "ai.byok_key.revoke",
                 AuditOutcome::Succeeded,
                 now_ms(),

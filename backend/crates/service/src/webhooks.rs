@@ -248,10 +248,7 @@ fn validate(new: &NewWebhook, allow_http: bool) -> Result<(), ServiceError> {
 }
 
 fn actor(caller: &Caller) -> AuditActor {
-    match current_agent() {
-        Some(a) => AuditActor::Agent(a.grant),
-        None => AuditActor::User(caller.user),
-    }
+    crate::agents::audit_actor(caller.user)
 }
 
 /// SQL condition on a `webhook_endpoints` row (`$2` = membership, `$3` = agent grant or NULL): the caller's own

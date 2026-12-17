@@ -662,6 +662,16 @@ async fn webhooks_challenge_sign_retry_replay_rotate_and_recheck_scopes() {
         aw.webhook.agent_grant_id.as_deref(),
         Some(agent.grant.grant_id.as_str())
     );
+    // P14.11: the agent's endpoint is audited as created by the agent grant, not by its member.
+    assert_eq!(
+        f.count(&format!(
+            "SELECT count(*) FROM audit_events WHERE action = 'webhook.create'
+                AND target_ref = 'webhook_endpoint:{}' AND actor_type = 'agent' AND actor_id = '{}'",
+            aw.webhook.webhook_id, agent.grant.grant_id
+        ))
+        .await,
+        1
+    );
     // The agent's endpoint may not name an account its grant does not list.
     is(
         &create(
