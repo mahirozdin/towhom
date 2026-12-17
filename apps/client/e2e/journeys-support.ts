@@ -134,6 +134,11 @@ export interface SignInSurface {
    * Electron: take the URL the shell opened in the system browser and deliver the redirect as a deep link.
    */
   completeSignIn(fake: ProductBackend): Promise<void>;
+  /**
+   * Called once the start page reached the backend, before Connect. Android (P12.14): stand in for the system browser
+   * view by recording what the app asks the Browser plugin to open.
+   */
+  beforeSignIn?(page: Page): Promise<void>;
 }
 
 /** Sign-in, connect a mailbox and sign out in the shipped app at `appUrl`. */
@@ -142,6 +147,7 @@ export async function signInAndConnect(page: Page, appUrl: string, fake: Product
   page.on('pageerror', (e) => errors.push(e.message));
   await page.goto(appUrl);
   await expect(page.locator('#app-root')).toHaveAttribute('data-backend', 'ok', { timeout: 20_000 });
+  await surface.beforeSignIn?.(page);
 
   // sign-in: verify the (official) server, continue in the system browser
   await page.getByRole('button', { name: 'Connect', exact: true }).click();

@@ -27,9 +27,9 @@ def make_repo(root, app=True, flow=None):
         open(os.path.join(root, 'infra', 'smoke', 'run.sh'), 'w').write(flow)
 
 
-def run(root):
-    env = dict(os.environ, SMOKE_NO_RESOURCE_MANAGER='1', T3_RESOURCE='/nonexistent', TMPDIR=root)
-    return subprocess.run(['bash', os.path.join(root, 'infra', 'scripts', 'smoke.sh')],
+def run(root, *args, **extra_env):
+    env = dict(os.environ, SMOKE_NO_RESOURCE_MANAGER='1', T3_RESOURCE='/nonexistent', TMPDIR=root, **extra_env)
+    return subprocess.run(['bash', os.path.join(root, 'infra', 'scripts', 'smoke.sh'), *args],
                           capture_output=True, text=True, env=env, timeout=60)
 
 
@@ -124,9 +124,46 @@ if start is not None:
               'DATABASE_URL=unset DATABASE_URL_FILE=unset' in r.stdout and '--fake-provider' in r.stdout,
               r.stdout + r.stderr)
 
+# P12.14: `verify:smoke mobile` is a separate, optional mode (ADR-0023): `smoke.sh mobile` sources infra/smoke/mobile.sh
+# instead of run.sh, the default run never sources it, an unknown mode fails, and the real mobile flow FAILs with the
+# reason when no Android device is ready (a stub adb in a throwaway ANDROID_HOME; nothing else is built or started).
+with tempfile.TemporaryDirectory() as root:
+    make_repo(root, flow='echo DEFAULT_FLOW\n')
+    open(os.path.join(root, 'infra', 'smoke', 'mobile.sh'), 'w').write('echo MOBILE_FLOW\n')
+    r = run(root)
+    check('default mode runs run.sh only', r.returncode == 0 and 'DEFAULT_FLOW' in r.stdout and 'MOBILE_FLOW' not in r.stdout,
+          r.stdout + r.stderr)
+    r = run(root, 'mobile')
+    check('mobile mode runs mobile.sh only', r.returncode == 0 and 'MOBILE_FLOW' in r.stdout and 'DEFAULT_FLOW' not in r.stdout,
+          r.stdout + r.stderr)
+    r = run(root, 'desktop')
+    check('unknown mode → FAIL', r.returncode == 1 and 'unknown mode' in r.stdout, r.stdout + r.stderr)
+with tempfile.TemporaryDirectory() as root:
+    make_repo(root, flow='echo DEFAULT_FLOW\n')
+    r = run(root, 'mobile')
+    check('mobile mode without mobile.sh → FAIL', r.returncode == 1 and 'mobile.sh' in r.stdout, r.stdout + r.stderr)
+
+REPO = os.path.abspath(os.path.join(HERE, '..', '..'))
+for listing, want in (('', 'no Android device'), ('R58M\tunauthorized\n', 'unauthorized device R58M'),
+                      ('emulator-5554\tdevice\nemulator-5556\tdevice\n', 'ANDROID_SERIAL')):
+    with tempfile.TemporaryDirectory() as sdk:
+        tools = os.path.join(sdk, 'platform-tools')
+        os.makedirs(tools)
+        adb = os.path.join(tools, 'adb')
+        open(adb, 'w').write('#!/usr/bin/env bash\n[ "$1" = devices ] || { echo "unexpected adb $*" >&2; exit 9; }\n'
+                             f'printf "List of devices attached\\n{listing}\\n"\n'.replace('\t', '\\t'))
+        os.chmod(adb, 0o755)
+        env = {k: v for k, v in os.environ.items() if k != 'ANDROID_SERIAL'}
+        env.update(SMOKE_NO_RESOURCE_MANAGER='1', T3_RESOURCE='/nonexistent', TMPDIR=sdk, ANDROID_HOME=sdk)
+        r = subprocess.run(['bash', os.path.join(REPO, 'infra', 'scripts', 'smoke.sh'), 'mobile'],
+                           capture_output=True, text=True, env=env, timeout=60)
+        out = r.stdout + r.stderr
+        check(f'smoke mobile without a ready device ({want}) → FAIL with the reason',
+              r.returncode == 1 and 'FAIL smoke mobile' in out and want in out and 'PASS smoke' not in out, out)
+
 if failures:
     print('FAIL test_smoke.py')
     for f in failures:
         print('  ' + f)
     raise SystemExit(1)
-print('PASS test_smoke.py (6 scenarios)')
+print('PASS test_smoke.py (10 scenarios)')
