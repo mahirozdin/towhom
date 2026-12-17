@@ -16,6 +16,7 @@
 # entitlements (`GET /v1/entitlements`). P15.02: the organization's managed AI credits (`GET /v1/credits`). P12.04:
 # snoozes and follow-ups (`/v1/reminders`), working hours (`/v1/me/working-hours`) and the scheduled-send list.
 # P8 review r1: the readable mailbox accounts (`GET /v1/accounts`) the client seeds its local store from.
+# P12.12: autodiscovery for the "Other" preset (`POST /v1/accounts/discovery`).
 # Further endpoints of the map in
 # docs/api/rest.md are added here first, additively, by the task that builds them. `WS /v1/live` is not an
 # OpenAPI operation; its frames are specified in docs/architecture/sync.md#live-channel.
@@ -291,6 +292,55 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/accounts/discovery:
+    post:
+      operationId: discoverAccountSettings
+      summary: Find the servers of an address for the "Other (IMAP/JMAP)" preset (autodiscovery, P12.12).
+      description: >-
+        Runs the backend's autodiscovery (docs/architecture/providers.md#provider-presets, blueprint §7.2) for a
+        login address, in order, first hit wins: a preset's own domain (no lookup), an MX record of Google or
+        Exchange Online (Google Workspace / Microsoft 365), a `_jmap._tcp` SRV record, the domain's JMAP
+        well-known URL (probed through the SSRF guard without any credential), `_imaps`/`_imap` and
+        `_submissions`/`_submission` SRV records, else the conventional `imap.<domain>` / `smtp.<domain>` guess.
+        The client never looks anything up itself (I-03). Nothing is stored, logged or connected and no credential
+        is sent; the answer only proposes settings for connectAccount. `confirm` = the user must confirm the hosts
+        before a password is sent to them (an SRV target outside the address domain, or a guess). POST keeps the
+        address out of URLs; it changes nothing, so the Idempotency-Key is only checked for presence. An address
+        without a DNS domain is 400; 503 when discovery is not enabled on this server.
+      tags: [accounts]
+      x-scope: accounts:write
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DiscoverAccountRequest'
+      responses:
+        '200':
+          description: The proposed settings.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccountDiscovery'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
         '429':
           $ref: '#/components/responses/RateLimited'
         '503':
@@ -4452,6 +4502,53 @@ components:
           description: >-
             Password or app password; required for those methods, refused for oauth2. Write-only: stored only in
             the encrypted vault, never returned, logged or echoed.
+        servers:
+          $ref: '#/components/schemas/AccountServers'
+    DiscoverAccountRequest:
+      type: object
+      required: [email]
+      properties:
+        email:
+          type: string
+          minLength: 3
+          maxLength: 254
+          description: The login address whose domain is looked up; never stored or logged.
+    DiscoveryResult:
+      type: string
+      description: >-
+        preset = connect with provider_preset (its own settings); jmap = preset other with servers.jmap; imap =
+        preset other with servers.imap and, when found, servers.smtp.
+      enum:
+        - preset
+        - jmap
+        - imap
+    DiscoverySource:
+      type: string
+      description: >-
+        How the result was found: known_domain (a preset's own domain), mx_record, srv, well_known (the JMAP
+        well-known URL answered) or guess (conventional host names, not looked up).
+      enum:
+        - known_domain
+        - mx_record
+        - srv
+        - well_known
+        - guess
+    AccountDiscovery:
+      type: object
+      required: [result, source, confirm]
+      properties:
+        result:
+          $ref: '#/components/schemas/DiscoveryResult'
+        provider_preset:
+          type: string
+          minLength: 1
+          maxLength: 64
+          description: The preset key to connect with (the found preset, or other for jmap / imap).
+        source:
+          $ref: '#/components/schemas/DiscoverySource'
+        confirm:
+          type: boolean
+          description: The user must confirm the hosts before a password is sent to them.
         servers:
           $ref: '#/components/schemas/AccountServers'
     AccountServers:

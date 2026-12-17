@@ -3,6 +3,9 @@
 // backend-only network layer (I-03, I-16); the client never talks to a mail provider:
 //   * connect (POST /v1/accounts): a password / app password goes once, in the request body, to the backend vault
 //     (I-10) — it is never stored, logged or kept in state after the request;
+//   * Other (P12.12): POST /v1/accounts/discovery runs autodiscovery on the backend (the client never looks up DNS or
+//     probes a server itself, I-03); its proposal — or the user's own host / port / security — goes as `servers` of
+//     the connect with preset `other`;
 //   * Microsoft (OAuth only): connect with `oauth2`, then POST …/oauth/authorize for the provider's authorization URL,
 //     opened outside the app (system browser); the backend's callback returns to the surface's redirect URI with
 //     account_id, the client's state and result or error. The authoritative outcome is the account's connection
@@ -11,7 +14,16 @@
 //     (PUT …/backfill);
 //   * optional AI: the member's data-transfer consent (GET/POST /v1/ai/consent) and the plan's AI trial
 //     (GET /v1/entitlements). Nothing here sends mail or starts an AI request (I-08).
-import type { ApiClient, Backfill, ConnectedAccount, ConnectionState, Entitlements } from '../../generated/api';
+import type {
+  AccountDiscovery,
+  AccountServers,
+  ApiClient,
+  Backfill,
+  ConnectedAccount,
+  ConnectionState,
+  Entitlements,
+  MailProtocol,
+} from '../../generated/api';
 import type { KeyValueStorage } from '../../session/serverAddress';
 import { type OfflineScope, scopeCutoff } from '../../store/offlineScope';
 import type { PresetOption } from './presets';
@@ -19,6 +31,7 @@ import type { PresetOption } from './presets';
 export type OnboardingApi = Pick<
   ApiClient,
   | 'connectAccount'
+  | 'discoverAccountSettings'
   | 'authorizeAccountOAuth'
   | 'getAccountSnapshot'
   | 'getBackfill'
@@ -69,6 +82,8 @@ export interface ConnectInput {
   email: string;
   /** Password or app password; absent for OAuth presets. */
   secret?: string;
+  /** Other (P12.12): the protocol and servers to connect with, instead of the preset's own. */
+  servers?: { protocol: MailProtocol; servers: AccountServers };
 }
 
 const newKey = () => crypto.randomUUID();
@@ -80,12 +95,34 @@ export function connectMailbox(api: OnboardingApi, input: ConnectInput, key: str
     idempotencyKey: key,
     body: {
       provider_preset: preset.key,
-      protocol: preset.protocol,
+      protocol: input.servers?.protocol ?? preset.protocol,
       email: input.email.trim(),
       auth_method: preset.method,
       ...(preset.method === 'oauth2' || input.secret === undefined ? {} : { secret: input.secret }),
+      ...(input.servers ? { servers: input.servers.servers } : {}),
     },
   });
+}
+
+/** Why autodiscovery gave no proposal: the address was refused (400) or discovery is not available / failed. */
+export type DiscoveryProblem = 'address' | 'unavailable' | 'signed_out' | 'busy';
+
+export function discoveryProblem(e: unknown): DiscoveryProblem {
+  switch (httpStatus(e)) {
+    case 400:
+      return 'address';
+    case 401:
+      return 'signed_out';
+    case 429:
+      return 'busy';
+    default:
+      return 'unavailable';
+  }
+}
+
+/** POST /v1/accounts/discovery (P12.12): the backend's proposal for an address. Nothing is stored or connected. */
+export function discoverServers(api: OnboardingApi, email: string, key: string = newKey()): Promise<AccountDiscovery> {
+  return api.discoverAccountSettings({ idempotencyKey: key, body: { email: email.trim() } });
 }
 
 /** Storage key of the pending mailbox sign-in (the account and the state the callback must carry). */

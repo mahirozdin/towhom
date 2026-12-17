@@ -468,6 +468,15 @@ fn request_for(
             org,
             &connect_body(&format!("{key}@icloud.com")),
         ),
+        // P12.12: this fixture has no discovery (tests/account_discovery.rs has one): the owner gets 503.
+        "discoverAccountSettings" => wire::discover_account_settings_request(
+            key,
+            None,
+            org,
+            &wire::DiscoverAccountRequest {
+                email: "me@posta.example.org".to_owned(),
+            },
+        ),
         // ACCT_A stays for the other operations: disconnect the owner's second account.
         "disconnectAccount" => wire::disconnect_account_request(
             if account == ACCT_A { ACCT_A2 } else { account },
@@ -1178,8 +1187,8 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                 "{}",
                 spec.id
             );
-        } else if spec.id == "authorizeAccountOAuth" {
-            // Authorized, then refused: no mail OAuth provider in this fixture.
+        } else if spec.id == "authorizeAccountOAuth" || spec.id == "discoverAccountSettings" {
+            // Authorized, then refused: no mail OAuth provider (P12.12: no discovery) in this fixture.
             assert_eq!(
                 (r.status, r.error_code().as_str()),
                 (503, "provider_unavailable")
@@ -1278,11 +1287,11 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                 );
                 continue;
             }
-            if spec.id == "connectAccount"
+            if matches!(spec.id, "connectAccount" | "discoverAccountSettings")
                 && ((*user == U_PERSONAL && org.is_none())
                     || (*user == U_OWNER_B && *org == Some(ORG_B)))
             {
-                continue; // connecting into one's own organization is allowed
+                continue; // connecting (and discovering for it) in one's own organization is allowed
             }
             if matches!(
                 spec.id,
@@ -1452,6 +1461,7 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                 | "getEntitlements"
                 | "listAccounts"
                 | "connectAccount"
+                | "discoverAccountSettings"
                 | "listModels"
                 | "getAiConsent"
                 | "setAiConsent"

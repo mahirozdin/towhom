@@ -59,6 +59,11 @@ pub const ROUTES: &[Declared] = &[
         id: "disconnectAccount",
         access: Access::Member(Permission::MailboxModify),
     },
+    // P12.12: autodiscovery for the "Other" preset needs what connecting needs; it reads nothing of the tenant.
+    Declared {
+        id: "discoverAccountSettings",
+        access: Access::Member(Permission::MailboxModify),
+    },
     // P8.13: starting a mailbox OAuth needs what connecting needs, plus a live `manage` grant on the account
     // (checked by the service). The provider's callback carries no session (a browser navigation from the
     // provider): public, bound to the pending authorization its single-use `state` names.

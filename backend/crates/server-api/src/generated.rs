@@ -913,6 +913,88 @@ pub struct ConnectAccountRequest {
     pub servers: Option<AccountServers>,
 }
 
+/// `DiscoverAccountRequest` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DiscoverAccountRequest {
+    /// The login address whose domain is looked up; never stored or logged.
+    pub email: String,
+}
+
+/// preset = connect with provider_preset (its own settings); jmap = preset other with servers.jmap; imap = preset other with servers.imap and, when found, servers.smtp.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum DiscoveryResult {
+    /// `preset`
+    #[serde(rename = "preset")]
+    Preset,
+    /// `jmap`
+    #[serde(rename = "jmap")]
+    Jmap,
+    /// `imap`
+    #[serde(rename = "imap")]
+    Imap,
+}
+
+impl DiscoveryResult {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            DiscoveryResult::Preset => "preset",
+            DiscoveryResult::Jmap => "jmap",
+            DiscoveryResult::Imap => "imap",
+        }
+    }
+}
+
+/// How the result was found: known_domain (a preset's own domain), mx_record, srv, well_known (the JMAP well-known URL answered) or guess (conventional host names, not looked up).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum DiscoverySource {
+    /// `known_domain`
+    #[serde(rename = "known_domain")]
+    KnownDomain,
+    /// `mx_record`
+    #[serde(rename = "mx_record")]
+    MxRecord,
+    /// `srv`
+    #[serde(rename = "srv")]
+    Srv,
+    /// `well_known`
+    #[serde(rename = "well_known")]
+    WellKnown,
+    /// `guess`
+    #[serde(rename = "guess")]
+    Guess,
+}
+
+impl DiscoverySource {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            DiscoverySource::KnownDomain => "known_domain",
+            DiscoverySource::MxRecord => "mx_record",
+            DiscoverySource::Srv => "srv",
+            DiscoverySource::WellKnown => "well_known",
+            DiscoverySource::Guess => "guess",
+        }
+    }
+}
+
+/// `AccountDiscovery` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AccountDiscovery {
+    /// `result`
+    pub result: DiscoveryResult,
+    /// The preset key to connect with (the found preset, or other for jmap / imap).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_preset: Option<String>,
+    /// `source`
+    pub source: DiscoverySource,
+    /// The user must confirm the hosts before a password is sent to them.
+    pub confirm: bool,
+    /// `servers`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub servers: Option<AccountServers>,
+}
+
 /// Servers the user names (P8.25), accepted only for a per-server preset (stalwart, thundermail, other) and required for other; a fixed-endpoint preset refuses them (400). An imap account names imap and smtp (submission) and no jmap; a jmap account names jmap only. TLS only (no plaintext mode), never SMTP port 25, hosts in DNS (A-label) or IP-literal form; every host still passes the server's SSRF guard at connect time. Stored field-encrypted with the account and never returned; part of the compared idempotent payload. A stalwart or thundermail account without servers uses https://<address domain>/.well-known/jmap.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AccountServers {
@@ -3950,6 +4032,13 @@ pub const OPERATIONS: &[OperationSpec] = &[
         public: false,
     },
     OperationSpec {
+        id: "discoverAccountSettings",
+        method: "POST",
+        path: "/v1/accounts/discovery",
+        scope: "accounts:write",
+        public: false,
+    },
+    OperationSpec {
         id: "disconnectAccount",
         method: "DELETE",
         path: "/v1/accounts/{account_id}",
@@ -4630,6 +4719,37 @@ pub fn connect_account_request(
 
 /// Decodes the response of [`connect_account_request`].
 pub fn connect_account_decode(response: &Response<'_>) -> Result<ConnectedAccount, ClientError> {
+    decode(response)
+}
+
+/// Find the servers of an address for the "Other (IMAP/JMAP)" preset (autodiscovery, P12.12). `POST /v1/accounts/discovery` · scope `accounts:write`.
+pub fn discover_account_settings_request(
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+    body: &DiscoverAccountRequest,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "POST",
+        path: "/v1/accounts/discovery".to_string(),
+        headers: hdrs,
+        body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`discover_account_settings_request`].
+pub fn discover_account_settings_decode(
+    response: &Response<'_>,
+) -> Result<AccountDiscovery, ClientError> {
     decode(response)
 }
 

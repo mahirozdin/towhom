@@ -92,6 +92,7 @@ use service::accounts::{ImapServer, JmapServer, ManualSettings, Security, SmtpSe
 use service::actions::{ActionKind, ActionRequest};
 use service::backfill::{BackfillChoice, BackfillControl, BackfillView};
 use service::context::{ContextRequest, Representation};
+use service::discovery::{Discovered, DiscoverySource};
 use service::drafts::{DraftContent, DraftView, parse_rfc3339_ms};
 use service::mailbox_oauth::{MailboxCallback, OAuthPurpose};
 use service::overrides::OverrideRequest;
@@ -1859,6 +1860,104 @@ async fn connect_account(
         .map_err(|e| fail(&rid, e))
 }
 
+/// The wire form of a server pair the service found or was given (P12.12).
+fn wire_servers(s: &ManualSettings) -> wire::AccountServers {
+    let security = |t: Security| match t {
+        Security::ImplicitTls => wire::TlsMode::ImplicitTls,
+        Security::StartTls => wire::TlsMode::Starttls,
+    };
+    wire::AccountServers {
+        imap: s.imap.as_ref().map(|m| wire::MailServer {
+            host: m.host.clone(),
+            port: i64::from(m.port),
+            security: security(m.security),
+        }),
+        smtp: s.smtp.as_ref().map(|m| wire::MailServer {
+            host: m.host.clone(),
+            port: i64::from(m.port),
+            security: security(m.security),
+        }),
+        jmap: s.jmap.as_ref().map(|j| match j {
+            JmapServer::SessionUrl(url) => wire::JmapServerSetting {
+                session_url: Some(url.clone()),
+                host: None,
+                port: None,
+            },
+            JmapServer::WellKnown { host, port } => wire::JmapServerSetting {
+                session_url: None,
+                host: Some(host.clone()),
+                port: port.map(i64::from),
+            },
+        }),
+    }
+}
+
+/// `POST /v1/accounts/discovery` (P12.12): the proposed settings of an address for the "Other" preset.
+async fn discover_account_settings(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    body: Result<Json<wire::DiscoverAccountRequest>, JsonRejection>,
+) -> Reply<Json<wire::AccountDiscovery>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let key = idempotency_key(&headers)?;
+        let Json(body) = body.map_err(|_| ServiceError::BadRequest("malformed JSON body"))?;
+        let found = state
+            .service
+            .discover_account_settings(&c, &key, &body.email)
+            .await?;
+        let source = |s: DiscoverySource| match s {
+            DiscoverySource::KnownDomain => wire::DiscoverySource::KnownDomain,
+            DiscoverySource::MxRecord => wire::DiscoverySource::MxRecord,
+            DiscoverySource::Srv => wire::DiscoverySource::Srv,
+            DiscoverySource::WellKnown => wire::DiscoverySource::WellKnown,
+            DiscoverySource::Guess => wire::DiscoverySource::Guess,
+        };
+        Ok::<_, ServiceError>(match found {
+            Discovered::Preset { id, source: s } => wire::AccountDiscovery {
+                result: wire::DiscoveryResult::Preset,
+                provider_preset: Some(id.key().to_owned()),
+                source: source(s),
+                confirm: false,
+                servers: None,
+            },
+            Discovered::Jmap {
+                server,
+                source: s,
+                confirm,
+            } => wire::AccountDiscovery {
+                result: wire::DiscoveryResult::Jmap,
+                provider_preset: Some("other".to_owned()),
+                source: source(s),
+                confirm,
+                servers: Some(wire_servers(&ManualSettings {
+                    imap: None,
+                    smtp: None,
+                    jmap: Some(server),
+                })),
+            },
+            Discovered::Imap {
+                imap,
+                smtp,
+                source: s,
+                confirm,
+            } => wire::AccountDiscovery {
+                result: wire::DiscoveryResult::Imap,
+                provider_preset: Some("other".to_owned()),
+                source: source(s),
+                confirm,
+                servers: Some(wire_servers(&ManualSettings {
+                    imap: Some(imap),
+                    smtp,
+                    jmap: None,
+                })),
+            },
+        })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
 async fn disconnect_account(
     State(state): State<AppState>,
     axum::Extension(rid): axum::Extension<RequestId>,
@@ -3390,6 +3489,7 @@ pub fn router(service: Service, instance: InstanceConfig) -> Router {
         .route("/v1/entitlements", get(get_entitlements))
         .route("/v1/models", get(list_models))
         .route("/v1/accounts", get(list_accounts).post(connect_account))
+        .route("/v1/accounts/discovery", post(discover_account_settings))
         .route("/v1/accounts/{account_id}", delete(disconnect_account))
         .route(
             "/v1/accounts/{account_id}/oauth/authorize",

@@ -59,9 +59,11 @@ have no password field: connect with `oauth2`, `POST …/oauth/authorize` with t
 authorization URL opens outside the app, and the step continues when the account's connection state (snapshot) leaves
 `auth_required`; callback error codes (admin consent, denied, mismatch, transient) and `503` (not configured on this
 server, M05) are explained. A redirect naming an `account_id` is a mailbox sign-in, never a product sign-in; a web tab
-without a session that receives one says it can be closed. Other: a provider's own domain opens that preset; a custom
-domain offers Workspace / Microsoft 365 and says other servers cannot be connected yet — autodiscovery and manual
-settings need a backend endpoint (P12.12, [ADR-0021](../adr/0021-onboarding-other-preset-and-journeys-deferred.md)). **Step 4** (`Onboarding.tsx`): the inbox can be opened at once; connection
+without a session that receives one says it can be closed. Other: a provider's own domain opens that preset; otherwise
+the backend's autodiscovery (P12.12, `POST /v1/accounts/discovery`) proposes a preset (Workspace / Microsoft 365 by MX)
+or IMAP / JMAP servers that fill the manual settings form (host, port, SSL/TLS or STARTTLS; never port 25); hosts
+outside the address domain or guessed must be confirmed before the password field's value is sent; when nothing is
+found the form is filled in by hand ([ADR-0021](../adr/0021-onboarding-other-preset-and-journeys-deferred.md)). **Step 4** (`Onboarding.tsx`): the inbox can be opened at once; connection
 state and history coverage (`GET …/backfill`, never 100 % while running); the offline scope (surface default) saved as
 the backfill plan; notifications asked in context (only where the surface can show them); all skippable. **Step 5**:
 Important, All Inbox, categories, VIP, visible pending classification. **Step 6**: BYOK pointer, the plan's AI trial

@@ -132,6 +132,8 @@ Code (P8.02): [`backend/crates/provider-presets`](../../backend/crates/provider-
   guesses need the user's confirmation; every host still passes the `egress` guard at connect.
   `ManualSettings::validate` refuses missing servers, invalid hosts, port 0, SMTP port 25 and a non-`https`
   or credential-bearing session URL. Tests: `tests/presets.rs`, `tests/discovery.rs`.
+  The backend runs it for the client at `POST /v1/accounts/discovery` (P12.12, `service::discovery`: system DNS
+  through `hickory-resolver`, the well-known probe through the SSRF guard without credentials; [REST](../api/rest.md#connect-and-disconnect)).
 
 <sub>Blueprint §7.2</sub>
 

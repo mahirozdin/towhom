@@ -66,6 +66,8 @@ const SAME_IN_TURKISH = new Set([
   'mail.attachments.kind.pdf', 'mail.attachments.kind.video', 'mail.attachments.kind.executable', 'ai.model',
   'security.platform.windows', 'security.platform.macos', 'security.platform.linux', 'security.platform.android',
   'developer.audience.mcp', 'developer.audience.rest', 'developer.none',
+  // P12.12: protocol names.
+  'onboarding.other.protocol.jmap', 'onboarding.other.security.implicit_tls', 'onboarding.other.security.starttls',
 ]);
 
 describe('Turkish catalogue is complete', () => {

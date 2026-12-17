@@ -330,6 +330,27 @@ export interface ConnectAccountRequest {
   servers?: AccountServers;
 }
 
+export interface DiscoverAccountRequest {
+  /** The login address whose domain is looked up; never stored or logged. */
+  email: string;
+}
+
+/** preset = connect with provider_preset (its own settings); jmap = preset other with servers.jmap; imap = preset other with servers.imap and, when found, servers.smtp. */
+export type DiscoveryResult = 'preset' | 'jmap' | 'imap';
+
+/** How the result was found: known_domain (a preset's own domain), mx_record, srv, well_known (the JMAP well-known URL answered) or guess (conventional host names, not looked up). */
+export type DiscoverySource = 'known_domain' | 'mx_record' | 'srv' | 'well_known' | 'guess';
+
+export interface AccountDiscovery {
+  result: DiscoveryResult;
+  /** The preset key to connect with (the found preset, or other for jmap / imap). */
+  provider_preset?: string;
+  source: DiscoverySource;
+  /** The user must confirm the hosts before a password is sent to them. */
+  confirm: boolean;
+  servers?: AccountServers;
+}
+
 /** Servers the user names (P8.25), accepted only for a per-server preset (stalwart, thundermail, other) and required for other; a fixed-endpoint preset refuses them (400). An imap account names imap and smtp (submission) and no jmap; a jmap account names jmap only. TLS only (no plaintext mode), never SMTP port 25, hosts in DNS (A-label) or IP-literal form; every host still passes the server's SSRF guard at connect time. Stored field-encrypted with the account and never returned; part of the compared idempotent payload. A stalwart or thundermail account without servers uses https://<address domain>/.well-known/jmap. */
 export interface AccountServers {
   imap?: MailServer;
@@ -1660,6 +1681,20 @@ export interface ConnectAccountOptions {
   signal?: AbortSignal;
 }
 
+/** Options of discoverAccountSettings. */
+export interface DiscoverAccountSettingsOptions {
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: DiscoverAccountRequest;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
 /** Options of disconnectAccount. */
 export interface DisconnectAccountOptions {
   /** Mailbox account ID (UUID). An ungranted or foreign account is not_found. */
@@ -2679,6 +2714,8 @@ export interface ApiClient {
   listAccounts(options?: ListAccountsOptions): Promise<AccountList>;
   /** Connect a mailbox account (credential to the vault, or OAuth start). `POST /v1/accounts` · scope `accounts:write`. */
   connectAccount(options: ConnectAccountOptions): Promise<ConnectedAccount>;
+  /** Find the servers of an address for the "Other (IMAP/JMAP)" preset (autodiscovery, P12.12). `POST /v1/accounts/discovery` · scope `accounts:write`. */
+  discoverAccountSettings(options: DiscoverAccountSettingsOptions): Promise<AccountDiscovery>;
   /** Disconnect a mailbox account and revoke everything tied to it (step-up). `DELETE /v1/accounts/{account_id}` · scope `accounts:manage`. */
   disconnectAccount(options: DisconnectAccountOptions): Promise<AccountDisconnected>;
   /** Initial or resync metadata of one mailbox account. `GET /v1/accounts/{account_id}/snapshot` · scope `sync:read`. */
@@ -2872,6 +2909,14 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
       if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
       return call<ConnectedAccount>(options, 'POST', `/v1/accounts`, headers, true, opts.signal, opts.body);
+    },
+    discoverAccountSettings(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<AccountDiscovery>(options, 'POST', `/v1/accounts/discovery`, headers, true, opts.signal, opts.body);
     },
     disconnectAccount(opts) {
       const headers: Record<string, string> = {

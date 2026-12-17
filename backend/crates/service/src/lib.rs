@@ -52,6 +52,7 @@ pub mod backfill;
 pub mod byok;
 pub mod context;
 pub mod credits;
+pub mod discovery;
 pub mod drafts;
 pub mod entitlements;
 #[cfg(feature = "harness")]
@@ -278,6 +279,7 @@ pub struct Service {
     streams: Option<Arc<streams::StreamsConfig>>,
     drafts: Option<Arc<drafts::DraftsConfig>>,
     remote: Option<Arc<remote::RemoteConfig>>,
+    discovery: Option<Arc<discovery::DiscoveryConfig>>,
     search: Option<Arc<search::SearchConfig>>,
     smart_boxes: Option<Arc<smart_boxes::SmartBoxConfig>>,
     push: Option<Arc<push::PushConfig>>,
@@ -339,6 +341,7 @@ impl Service {
             streams: None,
             drafts: None,
             remote: None,
+            discovery: None,
             search: None,
             smart_boxes: None,
             push: None,

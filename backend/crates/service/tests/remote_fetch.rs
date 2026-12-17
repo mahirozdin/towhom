@@ -441,3 +441,109 @@ async fn an_untrusted_certificate_fails() {
     );
     assert!(server.requests().is_empty());
 }
+
+/// P12.12: the JMAP well-known answers of "Other" autodiscovery's probe.
+fn jmap_answers(path: &str, _port: u16) -> Option<Vec<u8>> {
+    Some(match path {
+        "/.well-known/jmap" => reply(
+            "401 Unauthorized",
+            &[
+                ("WWW-Authenticate", "Basic realm=\"jmap\"".to_owned()),
+                ("Content-Length", "0".to_owned()),
+            ],
+            b"",
+        ),
+        _ => reply("404 Not Found", &[("Content-Length", "0".to_owned())], b""),
+    })
+}
+
+fn moved_answers(path: &str, _port: u16) -> Option<Vec<u8>> {
+    Some(match path {
+        "/.well-known/jmap" => reply(
+            "307 Temporary Redirect",
+            &[
+                ("Location", "https://list.test/jmap/session".to_owned()),
+                ("Content-Length", "0".to_owned()),
+            ],
+            b"",
+        ),
+        _ => reply("404 Not Found", &[("Content-Length", "0".to_owned())], b""),
+    })
+}
+
+fn absent_answers(_path: &str, _port: u16) -> Option<Vec<u8>> {
+    Some(reply(
+        "404 Not Found",
+        &[("Content-Length", "0".to_owned())],
+        b"",
+    ))
+}
+
+/// P12.12 acceptance (blueprint §7.2 "Other … with autodiscovery", RFC 8620 §2.2): the probe is one unauthenticated
+/// `GET` of the well-known URL through the egress guard. A sign-in demand (`401`) or a redirect to the session shows a
+/// JMAP server; `404` does not; no redirect is followed, no credential is sent, and a target the policy refuses is
+/// never contacted.
+#[tokio::test]
+async fn the_jmap_well_known_probe_sends_no_credential_and_follows_nothing() {
+    use service::accounts::JmapServer;
+    use service::discovery::{DiscoveryLookup, DnsDiscovery, jmap_present};
+
+    let server_at = |port: u16| JmapServer::WellKnown {
+        host: "list.test".to_owned(),
+        port: Some(port),
+    };
+    let (root, acceptor) = cert();
+    let (present, p1) = Server::https(jmap_answers, acceptor.clone()).await;
+    let (moved, p2) = Server::https(moved_answers, acceptor.clone()).await;
+    let (absent, p3) = Server::https(absent_answers, acceptor).await;
+    let lookup = DnsDiscovery::system(
+        GuardedFetch::with_guard(loopback_guard()).with_only_roots(vec![root.clone()]),
+    )
+    .expect("system DNS configuration");
+
+    assert!(lookup.jmap_well_known(&server_at(p1)).await);
+    let reqs = present.requests();
+    assert_eq!(reqs.len(), 1);
+    assert!(
+        reqs[0].starts_with("GET /.well-known/jmap HTTP/1.1\r\n"),
+        "{}",
+        reqs[0]
+    );
+    let head = reqs[0].to_ascii_lowercase();
+    assert!(
+        !head.contains("authorization:") && !head.contains("cookie:"),
+        "{head}"
+    );
+
+    assert!(lookup.jmap_well_known(&server_at(p2)).await);
+    // The redirect is evidence only: its target is never requested.
+    assert_eq!(moved.requests().len(), 1);
+
+    assert!(!lookup.jmap_well_known(&server_at(p3)).await);
+    assert_eq!(absent.requests().len(), 1);
+
+    // On the official cloud a loopback target is refused before connecting.
+    let cloud = DnsDiscovery::system(
+        GuardedFetch::with_guard(EgressGuard::with_resolver(
+            EgressPolicy::official_cloud(),
+            Names,
+        ))
+        .with_only_roots(vec![root]),
+    )
+    .expect("system DNS configuration");
+    assert!(!cloud.jmap_well_known(&server_at(p1)).await);
+    assert_eq!(present.requests().len(), 1);
+
+    for (status, expected) in [
+        (200, true),
+        (401, true),
+        (301, true),
+        (308, true),
+        (403, false),
+        (404, false),
+        (500, false),
+        (503, false),
+    ] {
+        assert_eq!(jmap_present(status), expected, "{status}");
+    }
+}
