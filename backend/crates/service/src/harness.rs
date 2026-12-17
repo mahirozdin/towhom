@@ -327,6 +327,17 @@ impl ApiFixture {
         Ok(rows.len())
     }
 
+    /// Runs `sql` as the owner inside a transaction left open: the caller commits (or drops) it. For races with a
+    /// concurrent request (row locks held until the commit).
+    pub async fn exec_held(&self, sql: &str) -> sqlx::Transaction<'static, sqlx::Postgres> {
+        let mut tx = self.admin.begin().await.expect("begin");
+        sqlx::raw_sql(AssertSqlSafe(sql.to_owned()))
+            .execute(&mut *tx)
+            .await
+            .unwrap_or_else(|e| panic!("fixture sql failed: {e}"));
+        tx
+    }
+
     /// Runs `sql` as the owner (setup only).
     pub async fn exec(&self, sql: &str) {
         self.admin

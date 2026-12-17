@@ -333,6 +333,20 @@ impl Service {
         self.charge(&auth, None)?;
         validate(new, now_ms())?;
         let membership = auth.context.membership;
+        // P14 review r1: hold the caller's membership row (shared) and recheck it is active, so a removal running
+        // concurrently either waits for this grant and revokes it, or commits first and this issuance sees the
+        // removed row (and the revoked account grants) and refuses; a grant never outlives the removal.
+        let active: Option<i32> = sqlx::query_scalar(
+            "SELECT 1 FROM memberships
+              WHERE id = $1::uuid AND status = 'active' AND deleted_at IS NULL
+                FOR SHARE",
+        )
+        .bind(membership.to_string())
+        .fetch_optional(&mut *auth.tx)
+        .await?;
+        if active.is_none() {
+            return Err(ServiceError::NotFound);
+        }
         for account in &new.accounts {
             if !has_grant(&mut auth.tx, *account, membership, READ_SCOPES).await? {
                 return Err(ServiceError::NotFound);

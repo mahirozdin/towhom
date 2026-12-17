@@ -298,3 +298,69 @@ async fn removal_revokes_grants_tokens_and_webhooks_and_a_reinvite_restores_noth
     remove(&app, M_READER_A, "rm-r3").await;
     assert_eq!(live_grants(&f, M_READER_A).await, (0, 0, 0, 0), "withdrawn");
 }
+
+/// P14 review r1 (P14-R0-1): an agent grant issued while the member is being removed never outlives the removal.
+/// The issuance has passed its membership and account checks when the removal locks the membership row and revokes
+/// what it sees; the issuance must then refuse rather than insert a live grant once the removal commits, so a
+/// re-invite of the same row cannot revive a token.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_grant_issued_during_removal_does_not_survive_it() {
+    let f = ApiFixture::start().await.expect("fixture");
+    let app = router(f.service.clone(), InstanceConfig::default());
+
+    // The removal, as `DELETE /v1/memberships/{id}` runs it, held open: row locked, status flipped, grants revoked.
+    let removal = f
+        .exec_held(&format!(
+            "SELECT id FROM memberships WHERE id = '{M_READER_A}' FOR UPDATE;
+             UPDATE memberships SET status = 'removed' WHERE id = '{M_READER_A}';
+             UPDATE agent_grants SET revoked_at = now() WHERE membership_id = '{M_READER_A}' AND revoked_at IS NULL;
+             UPDATE mailbox_grants SET revoked_at = now()
+              WHERE grantee_membership_id = '{M_READER_A}' AND revoked_at IS NULL;"
+        ))
+        .await;
+
+    // The issuance runs concurrently: it still sees the active membership and its account grant.
+    let issuing = {
+        let app = app.clone();
+        tokio::spawn(async move {
+            call(
+                &app,
+                wire::create_agent_grant_request(
+                    "ag-race",
+                    None,
+                    Some(ORG_A),
+                    &wire::AgentGrantCreate {
+                        principal_id: "Helper".to_owned(),
+                        audience: wire::AgentAudience::Rest,
+                        scopes: vec!["events:read".to_owned()],
+                        account_ids: vec![ACCT_A.to_owned()],
+                        expires_at: None,
+                    },
+                ),
+                &token(U_READER_A),
+            )
+            .await
+        })
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    removal.commit().await.expect("commit removal");
+    let issued = issuing.await.expect("join");
+    assert!(
+        !(200..300).contains(&issued.status),
+        "issuance after removal must be refused: {} {}",
+        issued.status,
+        String::from_utf8_lossy(&issued.body)
+    );
+    assert_eq!(
+        f.count(&format!(
+            "SELECT count(*) FROM agent_grants WHERE membership_id = '{M_READER_A}' AND revoked_at IS NULL"
+        ))
+        .await,
+        0,
+        "no live grant survives the removal"
+    );
+
+    // Re-invited and accepted, the member holds no working agent token.
+    reinvite_and_accept(&app, U_READER_A, M_READER_A, "re-race").await;
+    assert_eq!(live_grants(&f, M_READER_A).await, (0, 0, 0, 0));
+}
