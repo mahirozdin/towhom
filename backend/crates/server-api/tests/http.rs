@@ -28,6 +28,8 @@
 //! * P14.18: folders, the message list and a thread are served to a granted member and answer 404 to every denied
 //!   principal and account like the other mailbox endpoints; the event replay is each member's own (details in
 //!   `tests/mail_read.rs`).
+//! * P14.20: the attachment descriptors of a message are served to a granted member and answer 404 to every denied
+//!   principal and account like the stream endpoints (details in `tests/streams.rs`).
 //! * P14.10: the automation endpoints are served to the owner and answer 404 to every denied principal; a policy
 //!   naming an account outside the caller's grants is 422 like an unknown one (details in `tests/automations.rs`).
 //! * P10.01: the classification override endpoint is served to the owner and answers 404 to every denied principal
@@ -481,6 +483,8 @@ fn request_for(
         "getAttachment" => {
             wire::get_attachment_request(account, MSG_A[0], "2", &grants.part, None, org)
         }
+        // P14.20: the attachment descriptors of a message.
+        "listAttachments" => wire::list_attachments_request(account, MSG_A[0], None, org),
         "getRemoteImage" => wire::get_remote_image_request(account, MSG_A[0], "0", None, org),
         "unsubscribeMessage" => {
             wire::unsubscribe_message_request(account, MSG_A[0], key, None, org)
@@ -1738,6 +1742,7 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                 | "getStreamGrant"
                 | "getMessageBody"
                 | "getAttachment"
+                | "listAttachments"
                 | "getRemoteImage"
                 | "unsubscribeMessage"
                 | "createDraft"

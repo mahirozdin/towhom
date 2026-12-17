@@ -408,6 +408,27 @@ impl Threading {
             references,
         }
     }
+
+    /// The threading headers a draft already carries (its own `In-Reply-To` and `References`), so a rewrite of a
+    /// reply draft stays in its conversation (P14.20: an agent's send request on a reply). Unparseable or unsafe ids
+    /// are dropped, never cut; a draft without them gives none.
+    pub fn of_draft(raw: &[u8]) -> Self {
+        let Ok(parsed) = mime::parse(raw, &mime::Limits::default()) else {
+            return Self::default();
+        };
+        let h = parsed.headers;
+        let mut references: Vec<String> = Vec::new();
+        for id in h.references.iter().filter_map(|i| thread_id(i)) {
+            if !references.contains(&id) {
+                references.push(id);
+            }
+        }
+        references.truncate(MAX_REFERENCES);
+        Self {
+            in_reply_to: h.in_reply_to.first().and_then(|i| thread_id(i)),
+            references,
+        }
+    }
 }
 
 /// Composes the provider copy of a plain-text draft: `From` (the account's address), `To`, `Cc`, `Bcc` (one address
@@ -1175,19 +1196,21 @@ impl Service {
     }
 
     /// Composes `content` for `account` (its `From`, a fresh `Message-ID`), with the transaction still open (the
-    /// agent approval path, P14.03; P12.21: a JMAP identity named as `from` is checked at the provider meanwhile).
+    /// agent approval path, P14.03; P12.21: a JMAP identity named as `from` is checked at the provider meanwhile;
+    /// P14.20: with the `threading` headers the draft already carries).
     pub(crate) async fn compose_for(
         &self,
         auth: &mut Authorized,
         account: MailboxAccountId,
         content: &DraftContent,
+        threading: &Threading,
     ) -> Result<DraftMessage, ServiceError> {
         let plan = self
             .sender_plan(auth, account, content.from.as_deref())
             .await?;
         let reference = AccountRef::new(auth.context.organization, account);
         let from = crate::aliases::finish_sender(&*self.drafts_config()?, &reference, plan).await?;
-        compose_from(&from, content, &Threading::default(), &[])
+        compose_from(&from, content, threading, &[])
     }
 
     /// The provider reference of `original` (a reply's original, P12.18): a live message of an account the caller can
@@ -1937,6 +1960,22 @@ mod tests {
             send_digest(a, d, 1, Some(Timestamp(1))),
             send_digest(a, d, 1, Some(Timestamp(2)))
         );
+    }
+
+    /// P14.20: a reply draft's own threading headers are kept by a rewrite; a draft without them, or with unsafe
+    /// ids, gives none.
+    #[test]
+    fn threading_of_a_draft_keeps_its_own_headers() {
+        let t = Threading::of_draft(
+            b"Message-ID: <d@x.test>\r\nIn-Reply-To: <p@x.test>\r\nReferences: <r@x.test> <p@x.test> <p@x.test>\r\n\r\nmerhaba",
+        );
+        assert_eq!(t.in_reply_to.as_deref(), Some("p@x.test"));
+        assert_eq!(t.references, ["r@x.test", "p@x.test"]);
+        assert_eq!(
+            Threading::of_draft(b"Message-ID: <d@x.test>\r\n\r\nyeni"),
+            Threading::default()
+        );
+        assert_eq!(Threading::of_draft(b"\x00\x01"), Threading::default());
     }
 
     /// P12.18: RFC 5322 §3.6.4 threading of a reply, from the original's header block.

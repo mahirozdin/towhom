@@ -451,7 +451,12 @@ impl Service {
             ..content.clone()
         };
         content.validate()?;
-        let message = self.compose_for(&mut auth, account, &content).await?;
+        // P14.20: a reply draft stays a reply: the rewrite keeps the draft's own `In-Reply-To` and `References`.
+        let threading = crate::drafts::Threading::of_draft(&current);
+        drop(current);
+        let message = self
+            .compose_for(&mut auth, account, &content, &threading)
+            .await?;
         let (_, exact) = read_draft(message.raw())?;
         let organization = auth.context.organization;
         drop(auth);

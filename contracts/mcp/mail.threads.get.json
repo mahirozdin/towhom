@@ -1,0 +1,33 @@
+{
+  "$comment": "SPDX-License-Identifier: AGPL-3.0-only. ToWhom MCP tool contract (docs/api/mcp.md); file stem = tool name.",
+  "name": "mail.threads.get",
+  "title": "Get a thread",
+  "operation": "getThread",
+  "scope": "mail:metadata",
+  "write": false,
+  "untrusted_output": false,
+  "description": "Returns one live conversation of a granted mailbox with its live messages, oldest first, one page at a time. Metadata only: IDs, last activity, threading confidence, status, and per message its received time, flags, size, folder IDs and the member's own classification; never a subject, address or body. Side effects: none. Limits: `limit` 1-1000 (default 100); follow `next_page_token` until it is null. Failures: `not_found` for an ungranted, foreign or unknown thread, `bad_request` for a malformed page token, `rate_limited`. Approval: not needed.",
+  "inputSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "thread_id"
+    ],
+    "properties": {
+      "thread_id": {
+        "type": "string",
+        "format": "uuid"
+      },
+      "page_token": {
+        "type": "string",
+        "maxLength": 1024,
+        "description": "Opaque token of the next page from the previous answer."
+      },
+      "limit": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 1000
+      }
+    }
+  }
+}

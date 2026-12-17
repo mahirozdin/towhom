@@ -1,0 +1,86 @@
+{
+  "$comment": "SPDX-License-Identifier: AGPL-3.0-only. ToWhom MCP tool contract (docs/api/mcp.md); file stem = tool name.",
+  "name": "mail.messages.reply",
+  "title": "Request a reply",
+  "operation": "requestApproval",
+  "scope": "mail:send",
+  "write": true,
+  "untrusted_output": false,
+  "description": "Creates a reply draft to a message of a granted mailbox (threaded: `In-Reply-To` and `References` follow the original) and a pending send approval bound to its exact payload (recipients, subject, body, account, action) with an expiry. Nothing is sent: a human approves or denies it in ToWhom's Approval queue; once approved, `mail.messages.send` with the `approval_id` submits that exact revision once. The agent names the recipients itself (no Bcc); recipients are never taken from the email. Side effects: one provider draft (revision 1, then the approved revision 2) and one approval request. Limits: 100 addresses per field; expiry 60 s to 7 days. Failures: `scope_required` without the high-risk `mail:send` scope and `mail:draft`, `not_found` for an ungranted, foreign or unknown account or message, `conflict` for an existing draft ID or a reused key, `bad_request` without a recipient, `rate_limited`. Approval: always required per action (I-08); `accepted` never means delivered.",
+  "inputSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "idempotency_key",
+      "draft_id",
+      "account_id",
+      "message_id",
+      "content"
+    ],
+    "properties": {
+      "idempotency_key": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 255,
+        "description": "Idempotency key: the same key with the same arguments answers the same result; with other arguments it is a conflict."
+      },
+      "draft_id": {
+        "type": "string",
+        "format": "uuid",
+        "description": "A new draft ID chosen by the agent."
+      },
+      "account_id": {
+        "type": "string",
+        "format": "uuid"
+      },
+      "message_id": {
+        "type": "string",
+        "format": "uuid",
+        "description": "The message the reply answers."
+      },
+      "content": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "to",
+          "cc",
+          "subject",
+          "body_text"
+        ],
+        "properties": {
+          "to": {
+            "type": "array",
+            "maxItems": 100,
+            "items": {
+              "type": "string",
+              "minLength": 3,
+              "maxLength": 320
+            }
+          },
+          "cc": {
+            "type": "array",
+            "maxItems": 100,
+            "items": {
+              "type": "string",
+              "minLength": 3,
+              "maxLength": 320
+            }
+          },
+          "subject": {
+            "type": "string",
+            "maxLength": 998
+          },
+          "body_text": {
+            "type": "string",
+            "description": "Plain-text body."
+          }
+        }
+      },
+      "expires_in_s": {
+        "type": "integer",
+        "minimum": 60,
+        "maximum": 604800
+      }
+    }
+  }
+}

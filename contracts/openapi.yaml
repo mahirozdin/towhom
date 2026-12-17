@@ -1302,6 +1302,46 @@ paths:
           $ref: '#/components/responses/ProviderUnavailable'
         default:
           $ref: '#/components/responses/Error'
+  /v1/accounts/{account_id}/messages/{message_id}/attachments:
+    get:
+      operationId: listAttachments
+      summary: List the attachment parts of one message (descriptors only).
+      description: >-
+        P14.20 (blueprint §13.3 `mail.attachments.get`: metadata, then an explicit scoped download). Fetches the
+        message transiently and answers the descriptor of every attachment part, inline ones included and nested
+        `message/rfc822` containers left out (their own parts are listed): section number, sanitized file name,
+        declared type, decoded size and whether it is inline. Nothing is stored (I-06); the bytes stream through
+        getStreamGrant and getAttachment. Needs a live grant on the account (any scope reads); an ungranted, foreign
+        or unknown account or message is not_found. A message over the stream limit is too_large.
+      tags: [mail]
+      x-scope: mail:attachments
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/AccountId'
+        - $ref: '#/components/parameters/MessageIdPath'
+      responses:
+        '200':
+          description: The message's attachment parts.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AttachmentList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
   /v1/accounts/{account_id}/messages/{message_id}/attachments/{part_id}:
     get:
       operationId: getAttachment
@@ -7066,6 +7106,36 @@ components:
       type: string
       description: Sanitized HTML fragment (the client sanitizes again and renders it sandboxed) or plain text.
       enum: [html, text]
+    AttachmentPart:
+      type: object
+      description: One attachment part of a message, by descriptor (P14.20); its bytes stream through an attachment grant.
+      required: [part_id, content_type, size, inline]
+      properties:
+        part_id:
+          type: string
+          description: IMAP section number.
+        filename:
+          type: string
+          description: Sanitized file name (email-derived, untrusted).
+        content_type:
+          type: string
+          description: Declared type (lower case); the attachment stream checks it against the bytes.
+        size:
+          type: integer
+          format: int64
+          minimum: 0
+        inline:
+          type: boolean
+          description: 'Marked `Content-Disposition: inline`.'
+    AttachmentList:
+      type: object
+      description: The attachment parts of one message (P14.20), transient (never stored by the backend, I-06).
+      required: [attachments]
+      properties:
+        attachments:
+          type: array
+          items:
+            $ref: '#/components/schemas/AttachmentPart'
     InlinePart:
       type: object
       description: An inline part (`cid:` target) of a body, by descriptor; its bytes stream through an attachment grant.

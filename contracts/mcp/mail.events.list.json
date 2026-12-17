@@ -1,0 +1,26 @@
+{
+  "$comment": "SPDX-License-Identifier: AGPL-3.0-only. ToWhom MCP tool contract (docs/api/mcp.md); file stem = tool name.",
+  "name": "mail.events.list",
+  "title": "Replay events",
+  "operation": "listEvents",
+  "scope": "events:read",
+  "write": false,
+  "untrusted_output": false,
+  "description": "Replays the events the agent may receive after an opaque cursor, in ascending sequence: the same safe metadata envelopes webhooks deliver (stable event ID, type, schema version, time, account, sequence, minimal `data`), never a body or subject. An account event is shown only while the member holds the account and the grant lists it. Side effects: none. Limits: `limit` 1-1000 (default 100); continue from `next_cursor` while `has_more`; sequences have gaps. Failures: `bad_request` for a malformed cursor, `rate_limited`. Approval: not needed.",
+  "inputSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "cursor": {
+        "type": "string",
+        "maxLength": 128,
+        "description": "Opaque cursor from a previous answer; omit to start at the beginning."
+      },
+      "limit": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 1000
+      }
+    }
+  }
+}

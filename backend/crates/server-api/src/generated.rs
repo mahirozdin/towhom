@@ -2906,6 +2906,29 @@ impl BodyKind {
     }
 }
 
+/// One attachment part of a message, by descriptor (P14.20); its bytes stream through an attachment grant.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AttachmentPart {
+    /// IMAP section number.
+    pub part_id: String,
+    /// Sanitized file name (email-derived, untrusted).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filename: Option<String>,
+    /// Declared type (lower case); the attachment stream checks it against the bytes.
+    pub content_type: String,
+    /// `size`
+    pub size: i64,
+    /// Marked `Content-Disposition: inline`.
+    pub inline: bool,
+}
+
+/// The attachment parts of one message (P14.20), transient (never stored by the backend, I-06).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AttachmentList {
+    /// `attachments`
+    pub attachments: Vec<AttachmentPart>,
+}
+
 /// An inline part (`cid:` target) of a body, by descriptor; its bytes stream through an attachment grant.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct InlinePart {
@@ -4769,6 +4792,13 @@ pub const OPERATIONS: &[OperationSpec] = &[
         public: false,
     },
     OperationSpec {
+        id: "listAttachments",
+        method: "GET",
+        path: "/v1/accounts/{account_id}/messages/{message_id}/attachments",
+        scope: "mail:attachments",
+        public: false,
+    },
+    OperationSpec {
         id: "getAttachment",
         method: "GET",
         path: "/v1/accounts/{account_id}/messages/{message_id}/attachments/{part_id}",
@@ -6189,6 +6219,39 @@ pub fn get_message_body_request(
 
 /// Decodes the response of [`get_message_body_request`].
 pub fn get_message_body_decode(response: &Response<'_>) -> Result<MessageBodyContent, ClientError> {
+    decode(response)
+}
+
+/// List the attachment parts of one message (descriptors only). `GET /v1/accounts/{account_id}/messages/{message_id}/attachments` · scope `mail:attachments`.
+pub fn list_attachments_request(
+    account_id: &str,
+    message_id: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "GET",
+        path: format!(
+            "/v1/accounts/{}/messages/{}/attachments",
+            encode_component(account_id),
+            encode_component(message_id)
+        ),
+        headers: hdrs,
+        body: None,
+        bytes: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`list_attachments_request`].
+pub fn list_attachments_decode(response: &Response<'_>) -> Result<AttachmentList, ClientError> {
     decode(response)
 }
 

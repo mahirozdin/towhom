@@ -2870,7 +2870,8 @@ struct GrantQuery {
     part_id: Option<String>,
 }
 
-async fn stream_grant(
+/// `GET …/stream-grant` (`getStreamGrant`).
+async fn get_stream_grant(
     State(state): State<AppState>,
     axum::Extension(rid): axum::Extension<RequestId>,
     headers: HeaderMap,
@@ -2968,7 +2969,8 @@ async fn message_body(
     run.await.map(Json).map_err(|e| fail(&rid, e))
 }
 
-async fn attachment(
+/// `GET …/attachments/{part_id}?grant=` (`getAttachment`).
+async fn get_attachment(
     State(state): State<AppState>,
     axum::Extension(rid): axum::Extension<RequestId>,
     headers: HeaderMap,
@@ -2995,6 +2997,34 @@ async fn attachment(
         Ok::<_, ServiceError>(res)
     };
     run.await.map_err(|e| fail(&rid, e))
+}
+
+/// `GET /v1/accounts/{account_id}/messages/{message_id}/attachments` (P14.20): the message's attachment descriptors.
+async fn list_attachments(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path((account, message)): Path<(String, String)>,
+) -> Reply<Json<wire::AttachmentList>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let account: MailboxAccountId = path_id(&account)?;
+        let message: MessageId = path_id(&message)?;
+        let parts = state.service.list_attachments(&c, account, message).await?;
+        Ok::<_, ServiceError>(wire::AttachmentList {
+            attachments: parts
+                .into_iter()
+                .map(|p| wire::AttachmentPart {
+                    part_id: p.part_id,
+                    filename: p.filename,
+                    content_type: p.content_type,
+                    size: i64::try_from(p.size).unwrap_or(i64::MAX),
+                    inline: p.inline,
+                })
+                .collect(),
+        })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
 }
 
 async fn remote_image(
@@ -4213,7 +4243,7 @@ pub fn router(service: Service, instance: InstanceConfig) -> Router {
         )
         .route(
             "/v1/accounts/{account_id}/messages/{message_id}/stream-grant",
-            get(stream_grant),
+            get(get_stream_grant),
         )
         .route(
             "/v1/accounts/{account_id}/messages/{message_id}/body",
@@ -4221,7 +4251,11 @@ pub fn router(service: Service, instance: InstanceConfig) -> Router {
         )
         .route(
             "/v1/accounts/{account_id}/messages/{message_id}/attachments/{part_id}",
-            get(attachment),
+            get(get_attachment),
+        )
+        .route(
+            "/v1/accounts/{account_id}/messages/{message_id}/attachments",
+            get(list_attachments),
         )
         .route(
             "/v1/accounts/{account_id}/messages/{message_id}/remote-images/{image_index}",

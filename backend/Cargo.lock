@@ -18,6 +18,7 @@ version = "0.0.0"
 dependencies = [
  "auth",
  "axum",
+ "base64 0.22.1",
  "domain",
  "http-body-util",
  "serde",

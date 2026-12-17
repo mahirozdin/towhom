@@ -1173,6 +1173,24 @@ export interface AutomationDryRun {
 /** Sanitized HTML fragment (the client sanitizes again and renders it sandboxed) or plain text. */
 export type BodyKind = 'html' | 'text';
 
+/** One attachment part of a message, by descriptor (P14.20); its bytes stream through an attachment grant. */
+export interface AttachmentPart {
+  /** IMAP section number. */
+  part_id: string;
+  /** Sanitized file name (email-derived, untrusted). */
+  filename?: string;
+  /** Declared type (lower case); the attachment stream checks it against the bytes. */
+  content_type: string;
+  size: number;
+  /** Marked `Content-Disposition: inline`. */
+  inline: boolean;
+}
+
+/** The attachment parts of one message (P14.20), transient (never stored by the backend, I-06). */
+export interface AttachmentList {
+  attachments: AttachmentPart[];
+}
+
 /** An inline part (`cid:` target) of a body, by descriptor; its bytes stream through an attachment grant. */
 export interface InlinePart {
   /** IMAP section number. */
@@ -2281,6 +2299,20 @@ export interface GetMessageBodyOptions {
   signal?: AbortSignal;
 }
 
+/** Options of listAttachments. */
+export interface ListAttachmentsOptions {
+  /** Mailbox account ID (UUID). An ungranted or foreign account is not_found. */
+  accountId: string;
+  /** ToWhom message ID (UUID). A message of an ungranted or foreign account is not_found. */
+  messageId: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
 /** Options of getAttachment. */
 export interface GetAttachmentOptions {
   /** Mailbox account ID (UUID). An ungranted or foreign account is not_found. */
@@ -3278,6 +3310,8 @@ export interface ApiClient {
   getStreamGrant(options: GetStreamGrantOptions): Promise<StreamGrant>;
   /** Stream one message body (sanitized HTML or plain text). `GET /v1/accounts/{account_id}/messages/{message_id}/body` · scope `mail:body`. */
   getMessageBody(options: GetMessageBodyOptions): Promise<MessageBodyContent>;
+  /** List the attachment parts of one message (descriptors only). `GET /v1/accounts/{account_id}/messages/{message_id}/attachments` · scope `mail:attachments`. */
+  listAttachments(options: ListAttachmentsOptions): Promise<AttachmentList>;
   /** Stream one attachment part as a download. `GET /v1/accounts/{account_id}/messages/{message_id}/attachments/{part_id}` · scope `mail:attachments`. */
   getAttachment(options: GetAttachmentOptions): Promise<BinaryResponse>;
   /** Load one remote image of a message through the backend image proxy (user action only). `GET /v1/accounts/{account_id}/messages/{message_id}/remote-images/{image_index}` · scope `mail:body`. */
@@ -3641,6 +3675,13 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       };
       if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
       return call<MessageBodyContent>(options, 'GET', `/v1/accounts/${encodeURIComponent(opts.accountId)}/messages/${encodeURIComponent(opts.messageId)}/body` + query([['grant', opts.grant]]), headers, true, opts.signal, undefined);
+    },
+    listAttachments(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<AttachmentList>(options, 'GET', `/v1/accounts/${encodeURIComponent(opts.accountId)}/messages/${encodeURIComponent(opts.messageId)}/attachments`, headers, true, opts.signal, undefined);
     },
     getAttachment(opts) {
       const headers: Record<string, string> = {

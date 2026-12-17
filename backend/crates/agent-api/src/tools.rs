@@ -40,6 +40,10 @@ pub const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../../contracts/mcp/mail.accounts.list.json"),
     ),
     (
+        "mail.attachments.get",
+        include_str!("../../../../contracts/mcp/mail.attachments.get.json"),
+    ),
+    (
         "mail.boxes.list",
         include_str!("../../../../contracts/mcp/mail.boxes.list.json"),
     ),
@@ -60,12 +64,28 @@ pub const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../../contracts/mcp/mail.drafts.update.json"),
     ),
     (
+        "mail.events.list",
+        include_str!("../../../../contracts/mcp/mail.events.list.json"),
+    ),
+    (
         "mail.followup.set",
         include_str!("../../../../contracts/mcp/mail.followup.set.json"),
     ),
     (
         "mail.messages.archive",
         include_str!("../../../../contracts/mcp/mail.messages.archive.json"),
+    ),
+    (
+        "mail.messages.get",
+        include_str!("../../../../contracts/mcp/mail.messages.get.json"),
+    ),
+    (
+        "mail.messages.list",
+        include_str!("../../../../contracts/mcp/mail.messages.list.json"),
+    ),
+    (
+        "mail.messages.reply",
+        include_str!("../../../../contracts/mcp/mail.messages.reply.json"),
     ),
     (
         "mail.messages.send",
@@ -82,6 +102,10 @@ pub const SOURCES: &[(&str, &str)] = &[
     (
         "mail.snooze.set",
         include_str!("../../../../contracts/mcp/mail.snooze.set.json"),
+    ),
+    (
+        "mail.threads.get",
+        include_str!("../../../../contracts/mcp/mail.threads.get.json"),
     ),
     (
         "mail.webhooks.create",
@@ -117,16 +141,22 @@ const fn member(id: &'static str, permission: Permission) -> Declared {
 /// (`server_api::routes::ROUTES`), checked again by the service method itself.
 pub const TOOLS: &[Declared] = &[
     member("mail.accounts.list", Permission::MailboxRead),
+    member("mail.attachments.get", Permission::MailboxRead),
     member("mail.boxes.list", Permission::MailboxRead),
     member("mail.boxes.query", Permission::MailboxRead),
     member("mail.context.get", Permission::MailboxRead),
     member("mail.drafts.create", Permission::MailboxModify),
     member("mail.drafts.update", Permission::MailboxModify),
+    member("mail.events.list", Permission::MailboxRead),
     member("mail.followup.set", Permission::MailboxRead),
     member("mail.messages.archive", Permission::MailboxModify),
+    member("mail.messages.get", Permission::MailboxRead),
+    member("mail.messages.list", Permission::MailboxRead),
+    member("mail.messages.reply", Permission::MailboxModify),
     member("mail.messages.send", Permission::MailboxModify),
     member("mail.messages.set_flags", Permission::MailboxModify),
     member("mail.search", Permission::MailboxRead),
     member("mail.snooze.set", Permission::MailboxRead),
+    member("mail.threads.get", Permission::MailboxRead),
     member("mail.webhooks.create", Permission::MailboxRead),
 ];

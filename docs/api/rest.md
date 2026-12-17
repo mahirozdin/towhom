@@ -1,6 +1,6 @@
 # REST API
 
-> Last updated: 2026-12-17 — P14.18
+> Last updated: 2026-12-17 — P14.20
 > Source: blueprint §13.1–13.2 · Owner of: agent-access decisions, REST API conventions (headers, status mapping, errors) and the `/v1` endpoint map
 
 Related: [MCP server](mcp.md) · [webhooks](webhooks.md) · [automation and send safety](../architecture/automation.md) · [AI Gateway](../architecture/ai-gateway.md) · [ADR-0011 API contracts, scopes, approvals](../adr/0011-api-contracts-scopes-approvals.md)
@@ -73,6 +73,7 @@ Contract choices (P4.06, [`contracts/openapi.yaml`](../../contracts/openapi.yaml
 | GET /v1/messages, GET /v1/messages/{id} | Scoped list, metadata only (P14.18); one message's representations metadata/clean/relevant/raw via `POST /v1/context` | mail:metadata / body / raw |
 | GET /v1/messages/{id}/attachments/{aid} | Stream attachment | mail:attachments |
 | GET /v1/accounts/{id}/messages/{mid}/stream-grant, …/body, …/attachments/{part} | Short-lived stream grant; body and attachment streams (P8.15) | mail:body / mail:attachments |
+| GET /v1/accounts/{id}/messages/{mid}/attachments | Attachment part descriptors of one message (P14.20, [streams](#body-and-attachment-streams)) | mail:attachments |
 | GET /v1/accounts/{id}/messages/{mid}/remote-images/{n} | Image proxy by placeholder index (P8.20) | mail:body |
 | POST /v1/accounts/{id}/messages/{mid}/unsubscribe | RFC 8058 one-click unsubscribe, backend-checked (P8.20) | mail:modify |
 | GET /v1/threads/{id} | Conversation, paged, metadata only (P14.18) | mail:metadata |
@@ -137,6 +138,7 @@ Implemented in P8.15 (`service::streams` over `provider_sync::stream`; operation
 
 - **`GET /v1/accounts/{id}/messages/{mid}/stream-grant?target=body|attachment[&part_id=2.1]`** — a live message of the account (deleted, unknown, foreign or ungranted → `404`; malformed target or part → `400`) gets an opaque HMAC grant bound to organization, account, caller, message and target, 60 s (max 300 s). Answer `{grant, url, expires_at}`; `url` is the stream path with `?grant=`. Nothing is fetched or stored.
 - **`GET …/body?grant=`** — JSON `MessageBodyContent` (`kind` html/text, `content`, `simplified`, `remote_images`, `inline` descriptors of `cid:` parts, each streamed by its own grant). **`GET …/attachments/{part}?grant=`** — `application/octet-stream` contract response with the bytes and the `AttachmentStream` headers (served type, `Content-Disposition: attachment` with the sanitized RFC 5987 name, `nosniff`, `no-store`, `default-src 'none'; sandbox`, `no-referrer`, `same-origin`). Both still need the bearer token and re-check membership and the account grant (a revoked grant closes an issued stream grant); the grant must match the caller and the exact path target, else `404` like an unknown message (another user's, tenant's, message's, part's, expired, altered or missing grant).
+- **`GET /v1/accounts/{id}/messages/{mid}/attachments`** (P14.20, `listAttachments`, `Service::list_attachments`) — the same steps without a stream grant (it answers descriptors only): every attachment part of a live message (inline ones included, nested `message/rfc822` containers left out) as `AttachmentList` of `AttachmentPart` (`part_id`, sanitized `filename`, declared `content_type`, decoded `size`, `inline`); the message is fetched transiently, nothing stored (**I-06**); foreign, ungranted or unknown → `404`, over the stream limit `413`. The bytes stream through a grant as below. MCP `mail.attachments.get` lists through it.
 - **Order:** authorization → account grant → live message → grant verification → quota → stored size (`413 too_large` before any fetch) → transaction closed → transient provider fetch through the account's adapter (`service::streams::StreamSource`) → `413` for an over-limit attachment, `404` for an unknown part, `503 provider_unavailable` (retryable) for a provider failure. Bytes stay in memory for the response only (**I-06**).
 - **Wiring:** the API process enables the streams with `Service::with_streams(StreamsConfig { keyring, limits, source })`; without it every stream call is `503`. `towhom-api --real-providers` wires the production `StreamSource` over the IMAP/JMAP adapters (`AdapterStreams` over `worker::routing::ConnectedAccounts`). The client's production sources are `createBodySource` / `createAttachmentSource` (`apps/client/src/sync/streams.ts`). Headers and raw source of a message (UX reader panels) are not part of the body stream.
 - Tests: `backend/crates/server-api/tests/streams.rs`, the stream cases of `tests/http.rs` (every denied principal and account), `apps/client/tests/streams.test.ts`.
