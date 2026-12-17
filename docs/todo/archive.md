@@ -460,3 +460,21 @@ Full text of closed tasks shortened in TODO.md for the size budget.
 - [x] **P9.15 — Close the red K2 docs gate (TODO.md over 60 KB).** `TODO.md:191`: TODO.md is 68 KB > 60 KB, so `docs:check` exits 5 and P9 K2 stays red; rotating only RUNLOG.md (19d2d75) did not help. Vehicle is P4.20 (`doc_budget.py --archive-phases` on closed phases); if the red gate is deliberately accepted until then, record that in an ADR or RUNLOG. Also seen once in P9 smoke attempt 1: `e2e/explorer.spec.ts:9` failed (58 passed), full rerun result not recorded; recheck at the next K2. Kaynak: P9 faz review (P9-K2, P9-R1-1, major).
 - [x] **P8.34 — Bilinen sorun: Gmail provider search drops matches for synced messages.** `backend/bin/worker/src/routing.rs:193`: a synced Gmail message whose stored provider key includes X-GM-MSGID; the API adapter loads only the folder map, its IMAP search takes X-GM-MSGID from the sync cache it never populates, the returned key lacks the Gmail suffix and the service's exact key lookup drops the match. Populate the suffix or resolve keys in the adapter, with a test. Open after 1 fix round (major). Kaynak: P8 faz review.
 - [x] **P7.15 — Do not treat verifiable-by-browser later declarations as invalid in the CSS hiding check.** `backend/crates/mime/src/css.rs:429`: `--o:1;opacity:0;opacity:var(--o)`, `opacity:calc(1/0)`, `abs(1)`, `round()`, `sign(1)`, `-moz-calc` are visible in browsers but counted `Applied::Ignored` (hidden), dropping visible text from AI context; resolve same-element custom properties and support these functions, or record the deliberate direction in an ADR; regression test. Kaynak: P7 faz review.
+
+## Moved task detail (P12)
+
+<a id="p1218"></a>
+- [x] **P12.18 — Threading headers in replies.** A Reply / Reply all / Forward draft carries `In-Reply-To` and `References` of the original: the backend does not keep RFC Message-IDs, so the draft request names the original by its canonical message ID and the backend reads the original's `Message-ID` / `References` from the provider transiently when composing (I-06: nothing stored); OpenAPI additive field, client `reply` context passes it; plus a Stalwart JMAP contract check that a submitted draft's `Bcc` reaches only the envelope (the IMAP/SMTP path already strips it, `provider_imap::smtp`). Kaynak: P12.01. Kritik yol.
+
+<a id="p1219"></a>
+- [x] **P12.19 — Composer attachments.** Attach files in the composer (size against the mailbox limit, `composer/size.ts`), carried to the provider draft as MIME parts transiently (I-06: no attachment stored by the backend; streaming upload in `contracts/openapi.yaml`), forwarded originals keep their parts on the user's choice; offline the parts stay in the sealed local draft. Kaynak: P12.01. Kritik yol.
+
+<a id="p1220"></a>
+- [x] **P12.20 — Rich text composer (ADR-0004, Lexical).** The Lexical editor (pinned version, its own chunk, NOTICE entry) behind the existing paste policy (`composer/paste.ts`), `cid:` inline images, `dir="auto"` on outgoing blocks, plain-text alternative; the draft request gains an HTML part composed as `multipart/alternative`; quoted history stays outside the editable document; typing-latency check per G-04. Kaynak: P12.01. Bağımlılık: P12.19.
+
+<a id="p1222"></a>
+- [x] **P12.22 — Ignore a stale autodiscovery response after the address changed.** `apps/client/src/features/onboarding/ConnectMailbox.tsx:324`: Continue starts discovery for a@old.example, the email field stays editable, the user changes it to b@new.example, then the first response fills the form with old.example's servers (no confirm tick) and `submit` sends the new address plus password there; drop a response whose address no longer matches (request counter or AbortController), with a test. Kaynak: P12 faz review.
+
+<a id="p1223"></a>
+- [x] **P12.23 — Revoke sessions on every repeat account-deletion request.** `backend/crates/service/src/privacy.rs:307`: the `deletion_jobs` row commits before `revoke_everywhere`, which runs only when `new == true`; if the revoke fails the call answers 500, the retry finds the open job, answers 202 with `sessions_revoked: 0` and the other sessions stay signed in; revoke on every call while a request is open, with a test (failed revoke, retry). Kaynak: P12 faz review. Kritik yol.
+
