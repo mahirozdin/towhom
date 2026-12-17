@@ -1,0 +1,144 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Checks the production compose settings against their schema before start (P16.10, blueprint §15.2 "config schema").
+
+    python3 infra/compose/check-config.py [--env-file infra/compose/.env] [--schema FILE]
+
+The settings are the `TOWHOM_*` values of the env file, overridden by the process environment (Docker Compose's
+precedence); an empty value counts as unset. They are checked against `config.schema.json` (JSON Schema 2020-12,
+the subset this script implements: `type: string`, `pattern`, `enum`, `maxLength`, `propertyNames.pattern`,
+`additionalProperties: false`, `dependentRequired`, plus `x-towhom-secret-files`): unknown `TOWHOM_*` names are refused
+(typos), other names ignored. Then every secret file the schema lists must exist in `TOWHOM_SECRETS_DIR` (relative
+paths are relative to the compose directory, like Compose resolves them) and be non-empty: there are no default
+passwords, so a missing secret is an error, never a fallback.
+
+Exit 0 = valid, 2 = invalid (one line per problem), 1 = the schema or env file cannot be read. Messages name the
+variable or file, never a value.
+"""
+
+import json
+import os
+import re
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SCHEMA = os.path.join(HERE, 'config.schema.json')
+SUPPORTED_ROOT = {'$schema', '$id', 'title', 'description', 'type', 'propertyNames', 'additionalProperties',
+                  'properties', 'dependentRequired', 'x-towhom-secret-files'}
+SUPPORTED_PROPERTY = {'type', 'description', 'default', 'pattern', 'enum', 'maxLength'}
+LINE = re.compile(r'^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$')
+
+
+def load_schema(path):
+    with open(path, encoding='utf-8') as f:
+        schema = json.load(f)
+    unknown = set(schema) - SUPPORTED_ROOT
+    if unknown or schema.get('type') != 'object' or schema.get('additionalProperties') is not False:
+        raise ValueError(f'unsupported schema keywords or shape: {sorted(unknown)}')
+    for name, prop in schema['properties'].items():
+        extra = set(prop) - SUPPORTED_PROPERTY
+        if extra or prop.get('type') != 'string':
+            raise ValueError(f'{name}: unsupported property keywords {sorted(extra)}')
+    return schema
+
+
+def read_env_file(path):
+    """`KEY=VALUE` lines (optional `export`, `#` comments, matching single or double quotes)."""
+    values, problems = {}, []
+    with open(path, encoding='utf-8') as f:
+        for n, raw in enumerate(f, 1):
+            line = raw.strip()
+            if not line or line.startswith('#'):
+                continue
+            m = LINE.match(line)
+            if not m:
+                problems.append(f'{os.path.basename(path)} line {n}: expected NAME=VALUE')
+                continue
+            key, value = m.group(1), m.group(2).strip()
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in '"\'':
+                value = value[1:-1]
+            elif ' #' in value:
+                value = value.split(' #', 1)[0].rstrip()
+            values[key] = value
+    return values, problems
+
+
+def effective(file_values, environ):
+    merged = {k: v for k, v in file_values.items() if k.startswith('TOWHOM_')}
+    merged.update({k: v for k, v in environ.items() if k.startswith('TOWHOM_')})
+    return {k: v for k, v in merged.items() if v.strip() != ''}
+
+
+def check(settings, schema, compose_dir=HERE):
+    """Problems of `settings` (name → non-empty value) against `schema`; empty list = valid."""
+    problems = []
+    props = schema['properties']
+    name_pattern = re.compile(schema.get('propertyNames', {}).get('pattern', ''))
+    for name in sorted(settings):
+        if not name_pattern.search(name):
+            continue
+        if name not in props:
+            problems.append(f'{name}: unknown setting (see config.schema.json)')
+            continue
+        value, prop = settings[name], props[name]
+        if 'enum' in prop and value not in prop['enum']:
+            problems.append(f'{name}: must be one of {", ".join(repr(e) for e in prop["enum"] if e)}')
+        if 'pattern' in prop and not re.search(prop['pattern'], value):
+            problems.append(f'{name}: has the wrong format ({prop["description"]})')
+        if 'maxLength' in prop and len(value) > prop['maxLength']:
+            problems.append(f'{name}: longer than {prop["maxLength"]} characters')
+    for name, required in schema.get('dependentRequired', {}).items():
+        if name in settings:
+            for other in required:
+                if other not in settings:
+                    problems.append(f'{other}: required when {name} is set')
+    secrets_dir = settings.get('TOWHOM_SECRETS_DIR', props['TOWHOM_SECRETS_DIR'].get('default', './secrets'))
+    if not os.path.isabs(secrets_dir):
+        secrets_dir = os.path.join(compose_dir, secrets_dir)
+    for f in schema.get('x-towhom-secret-files', []):
+        path = os.path.join(secrets_dir, f)
+        if not os.path.isfile(path):
+            problems.append(f'secret file {f}: missing in TOWHOM_SECRETS_DIR (run infra/compose/init-secrets.sh)')
+        elif os.path.getsize(path) == 0 or not open(path, 'rb').read().strip():
+            problems.append(f'secret file {f}: empty')
+    return problems
+
+
+def main(argv):
+    env_file, schema_path = None, SCHEMA
+    args = list(argv)
+    while args:
+        flag = args.pop(0)
+        if flag in ('--env-file', '--schema') and args:
+            if flag == '--env-file':
+                env_file = args.pop(0)
+            else:
+                schema_path = args.pop(0)
+        else:
+            print('usage: check-config.py [--env-file FILE] [--schema FILE]', file=sys.stderr)
+            return 2
+    try:
+        schema = load_schema(schema_path)
+    except (OSError, ValueError) as e:
+        print(f'check-config: cannot use the schema: {e}', file=sys.stderr)
+        return 1
+    file_values, problems = {}, []
+    if env_file is not None:
+        try:
+            file_values, problems = read_env_file(env_file)
+        except OSError:
+            print('check-config: cannot read the env file', file=sys.stderr)
+            return 1
+    settings = effective(file_values, os.environ)
+    problems += check(settings, schema)
+    if problems:
+        for p in problems:
+            print(f'check-config: {p}', file=sys.stderr)
+        print(f'check-config: FAIL ({len(problems)} problem(s))', file=sys.stderr)
+        return 2
+    print(f'check-config: OK ({len(settings)} setting(s), {len(schema.get("x-towhom-secret-files", []))} secret files)')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

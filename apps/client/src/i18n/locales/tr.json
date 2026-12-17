@@ -35,6 +35,8 @@
   "session.nav.settings": "Ayarlar",
   "signin.public.label": "Bu ortak ya da herkese açık bir bilgisayar",
   "signin.public.hint": "Bu cihazda hiçbir şey saklanmaz: posta önbelleği, kayıtlı cihaz ve uygulama kilidi olmaz. İşiniz bitince oturumu kapatın.",
+  "signin.setup.label": "Kurulum kodu (yeni sunucuda ilk giriş)",
+  "signin.setup.hint": "Yalnız yeni bir kendi sunucusunu kuran kişi için gerekir: kurulumda verilen tek seferlik kod. Diğer durumlarda boş bırakın.",
   "security.title": "Cihazlar ve güvenlik",
   "security.retry": "Yeniden dene",
   "security.public.active": "Ortak bilgisayar kipi: bu cihazda hiçbir şey saklanmaz; oturumu kapattığınızda ya da bu pencereyi kapattığınızda her şey silinir.",

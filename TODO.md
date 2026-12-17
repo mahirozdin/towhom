@@ -29,7 +29,7 @@
 | P13 | IN_PROGRESS | AI | P13.10 (⏸M13) |
 | P14 | IN_PROGRESS | Agents | P14.18–P14.24 |
 | P15 | IN_PROGRESS | Commerce | P15.04 (⏸M10), P15.05 (⏸M07), P15.09–P15.10 |
-| P16 | IN_PROGRESS | Self-hosting, distribution | P16.04, P16.06 (⏸M17), P16.10, P16.15–P16.17 |
+| P16 | IN_PROGRESS | Self-hosting, distribution | P16.04, P16.06 (⏸M17), P16.15–P16.17 |
 | P17 | NOT_STARTED | Hardening, beta | P17.01 |
 | P18 | NOT_STARTED | GA | P18.01 |
 | P19 | NOT_STARTED | Post-MVP | P19.01 |
@@ -578,13 +578,13 @@ P17 runs E13/E14/E18 fully.
 - [x] **P16.01 — Images and production compose.** Non-root pinned images (api serves web client) + §15.2 production compose; boot test.
 - [x] **P16.02 — Backup and restore CLI.** Encrypted metadata/secrets/billing backup; restore re-applies tombstones and revocations; tested drill script.
 - [x] **P16.03 — Custom server address (E03, I-12).** CORS allowlist, compat window (current + previous minor), egress spy; a deliberate official call fails.
-- [ ] ⛓P16.01,P16.16,P16.17 **P16.04 — Fresh self-host e2e.** Clean compose up → official web client + Electron sign in, connect Stalwart, read, send; in `verify:smoke`. On top of P16.16/P16.17: compose overlay (test identity provider, Stalwart with a test-CA certificate, provisioning, a seeded message), web + Electron spec (towhom:// deep link, `app://towhom` CORS origin), `infra/smoke/run.sh` step.
+- [ ] ⛓P16.01,P16.16,P16.17 **P16.04 — Fresh self-host e2e.** Clean compose up → official web client + Electron sign in, connect Stalwart, read, send; in `verify:smoke`. On top of P16.16/P16.17: compose overlay (test identity provider, Stalwart with a test-CA certificate, provisioning, a seeded message), web + Electron spec (towhom:// deep link, `app://towhom` CORS origin), `infra/smoke/run.sh` step. Since P16.10 the first sign-in of the fresh stack must present the `TOWHOM_BOOTSTRAP_CODE` that `migrate` prints (Setup code field / `bootstrap_code`).
 - [x] **P16.05 — Push degraded mode.** Capability flag + documented degraded notifications per surface (option C); Web Push with the instance's own VAPID keys.
 - [ ] ⏸M17 **P16.06 — Push relay.** Chosen relay option per ADR-0013 (A: consent, opaque wake-ups, scoped installation token, rate limits); tests.
 - [x] **P16.07 — Web and desktop packaging.** §15.4 web and Electron targets (macOS arch decision, Flatpak evaluated); signed auto-update + rollback.
 - [x] **P16.08 — Release metadata.** Hashes, SBOM, source tag, changelog, migration notes, provenance signing; minimum OS/browser pins; own-build guide.
 - [x] **P16.09 — Store-ready apps.**
-- [ ] **P16.10 — Config schema and admin bootstrap credential.** §15.2 remainder after P16.01: a machine-readable schema of the production settings checked before start, and a one-time admin bootstrap credential for a fresh instance (no default password); tests.
+- [x] **P16.10 — Config schema and admin bootstrap credential.** §15.2 remainder after P16.01: a machine-readable schema of the production settings checked before start, and a one-time admin bootstrap credential for a fresh instance (no default password); tests.
 - [ ] ⏸M07,M09,M12 **P16.11 — Desktop installers and official feed.** P16.07 remainder: AppImage/deb/NSIS/dmg, signing, macOS/Windows self-install + rollback, feed host, I-12 check call, `autoUpdate` on.
 - [x] **P16.12 — Web app-shell service worker.** P16.07 remainder: precache the hashed build in the P16.05 worker; tests.
 - [x] ⛓P12.11 **P16.13 — In-app account deletion in the store builds.** P16.09 remainder (S-04). Full text: [docs/todo/open-detail.md](docs/todo/open-detail.md#p1613). Kritik yol.

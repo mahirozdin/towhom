@@ -16,6 +16,13 @@
 //!    The app and the vault login must be different roles, and neither may be the owner, a built-in role, an
 //!    existing NOLOGIN role (the product roles) or a superuser.
 //!
+//! 3. Installs the instance's one-time admin bootstrap credential (P16.10, owner decision KR42,
+//!    [`auth::session::install_bootstrap`]): on a fresh instance (no user yet) a random code is generated, only its
+//!    SHA-256 is stored, and the code is returned once for the caller to print ([`BootstrapOutcome::code`]); product
+//!    sign-in then refuses every identity until the first one that presents the code, which becomes the instance
+//!    admin. A rerun never shows the code again; `reissue_bootstrap` (`towhom-migrate --new-bootstrap-code`) replaces
+//!    the code of a still unclaimed instance. An instance that already has users is adopted as claimed.
+//!
 //! Exit codes: 0 done, 2 configuration error, 1 database failure. Messages name variables, never a value, a URL,
 //! a password or a database error (which can echo the URL).
 
@@ -31,7 +38,12 @@ pub struct MigrateConfig {
     pub app_login: Option<Login>,
     /// The vault login (`towhom_vault` member), when configured.
     pub vault_login: Option<Login>,
+    /// Replace the bootstrap code of a still unclaimed instance (`--new-bootstrap-code`).
+    pub reissue_bootstrap: bool,
 }
+
+/// What step 3 found or did; never `Debug`-prints the code.
+pub use auth::session::BootstrapInstall as BootstrapOutcome;
 
 impl std::fmt::Debug for MigrateConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -39,6 +51,7 @@ impl std::fmt::Debug for MigrateConfig {
             .field("owner_url", &"<redacted>")
             .field("app_login", &self.app_login)
             .field("vault_login", &self.vault_login)
+            .field("reissue_bootstrap", &self.reissue_bootstrap)
             .finish()
     }
 }
@@ -126,6 +139,7 @@ impl MigrateConfig {
             owner_url,
             app_login,
             vault_login,
+            reissue_bootstrap: false,
         })
     }
 }
@@ -187,8 +201,8 @@ fn percent_decode(s: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-/// Applies the migrations and provisions the logins.
-pub async fn run(config: &MigrateConfig) -> Result<(), MigrateError> {
+/// Applies the migrations, provisions the logins and installs the admin bootstrap credential.
+pub async fn run(config: &MigrateConfig) -> Result<BootstrapOutcome, MigrateError> {
     let options: PgConnectOptions = config.owner_url.parse().map_err(|_| {
         MigrateError::Config("DATABASE_URL is not a valid PostgreSQL URL".to_owned())
     })?;
@@ -208,7 +222,13 @@ pub async fn run(config: &MigrateConfig) -> Result<(), MigrateError> {
         if let Some(login) = &config.vault_login {
             provision(&pool, login, storage::VAULT_ROLE).await?;
         }
-        Ok(())
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or_default();
+        auth::session::install_bootstrap(&pool, config.reissue_bootstrap, now)
+            .await
+            .map_err(|_| MigrateError::Database("installing the admin bootstrap code"))
     }
     .await;
     pool.close().await;

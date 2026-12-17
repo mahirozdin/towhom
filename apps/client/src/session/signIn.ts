@@ -92,14 +92,20 @@ export interface SignInDeps {
   openSystemBrowser(url: string): Promise<void>;
   redirectUri: string;
   device: Device;
+  /**
+   * The one-time admin bootstrap code of a fresh self-hosted instance (P16.10), forwarded to the backend's
+   * authorization endpoint only; never stored. The backend ignores it once the instance is claimed.
+   */
+  bootstrapCode?: string;
   now?: () => number;
 }
 
 /** The authorization URL on the verified backend. */
 export function authorizationUrl(
   server: ServerIdentity,
-  p: { redirectUri: string; challenge: string; state: string; device: Device },
+  p: { redirectUri: string; challenge: string; state: string; device: Device; bootstrapCode?: string | undefined },
 ): string {
+  const bootstrapCode = p.bootstrapCode?.trim();
   // Built by the generated contract client (operation authorizeSignIn, a browser navigation; P6.11).
   return authorizeSignInUrl(server.endpoint.httpBase, {
     responseType: 'code',
@@ -109,6 +115,7 @@ export function authorizationUrl(
     state: p.state,
     deviceId: p.device.id,
     platform: p.device.platform,
+    ...(bootstrapCode ? { bootstrapCode } : {}),
   });
 }
 
@@ -125,7 +132,7 @@ export async function beginSignIn(server: ServerIdentity, deps: SignInDeps): Pro
     createdAt: (deps.now ?? Date.now)(),
   };
   deps.pending.setItem(PENDING_KEY, JSON.stringify(pending));
-  const url = authorizationUrl(server, { redirectUri: deps.redirectUri, challenge: await pkceChallenge(verifier), state, device: deps.device });
+  const url = authorizationUrl(server, { redirectUri: deps.redirectUri, challenge: await pkceChallenge(verifier), state, device: deps.device, bootstrapCode: deps.bootstrapCode });
   await deps.openSystemBrowser(url);
   return url;
 }

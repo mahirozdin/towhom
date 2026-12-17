@@ -35,6 +35,8 @@
   "session.nav.settings": "Settings",
   "signin.public.label": "This is a public or shared computer",
   "signin.public.hint": "Nothing is kept on this device: no mail cache, no saved device, no app lock. Sign out when you are done.",
+  "signin.setup.label": "Setup code (first sign-in on a new server)",
+  "signin.setup.hint": "Only the person setting up a new self-hosted server needs it: the one-time code from its installation. Leave empty otherwise.",
   "security.title": "Devices and security",
   "security.retry": "Try again",
   "security.public.active": "Public computer mode: nothing is kept on this device, and everything is gone when you sign out or close this window.",

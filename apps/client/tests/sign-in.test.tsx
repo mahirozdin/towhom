@@ -216,7 +216,7 @@ async function verified(): Promise<ServerIdentity> {
 const REDIRECT = `${PAGE}/auth/callback`;
 const tokens = (n: number): TokenResponse => ({ access_token: `at-${n}`, refresh_token: `rt-${n}`, expires_in: 600, refresh_expires_in: 2_592_000 });
 
-async function started(now = 1_000_000) {
+async function started(now = 1_000_000, bootstrapCode?: string) {
   const srv = await verified();
   const pending = new MemoryStorage();
   const opened: string[] = [];
@@ -224,6 +224,7 @@ async function started(now = 1_000_000) {
     pending,
     redirectUri: REDIRECT,
     device: { id: 'dev-1', platform: 'web' },
+    ...(bootstrapCode === undefined ? {} : { bootstrapCode }),
     openSystemBrowser: (u) => {
       opened.push(u);
       return Promise.resolve();
@@ -255,6 +256,17 @@ describe('OIDC sign-in in the system browser', () => {
     expect(stored.verifier).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(url.searchParams.get('code_challenge')).toBe(await pkceChallenge(stored.verifier));
     expect(url.searchParams.has('client_secret')).toBe(false);
+  });
+
+  it('forwards a fresh server\'s setup code to the authorize URL only, never storing it (P16.10)', async () => {
+    const code = 'twb_setup-code-0123456789';
+    const { url, pending } = await started(1_000_000, ` ${code} `);
+    expect(url.searchParams.get('bootstrap_code')).toBe(code);
+    expect(pending.getItem(PENDING_KEY) ?? '').not.toContain(code);
+    for (const none of [undefined, '', '   ']) {
+      const plain = await started(1_000_000, none);
+      expect(plain.url.searchParams.has('bootstrap_code')).toBe(false);
+    }
   });
 
   it('redeems the code once with the verifier and the same redirect URI', async () => {
@@ -418,6 +430,31 @@ describe('sign-in screen', () => {
     expect(html).toContain(`API version ${API_VERSION}`);
     expect(html).toContain('Continue in your browser');
     expect(view({ step: 'verified', server: srv }, 'tr')).toContain('Kendi sunucunuz: Acme Mail');
+  });
+
+  it('offers the setup code of a fresh self-hosted server, never on the official cloud (P16.10)', async () => {
+    const srv = await verified();
+    const withField = (server: ServerIdentity, locale: Locale = 'en') =>
+      renderToStaticMarkup(
+        <I18nProvider locale={locale}>
+          <SignInView
+            state={{ step: 'verified', server }}
+            address=""
+            onAddressChange={() => {}}
+            onConnect={() => {}}
+            onContinue={() => {}}
+            setupCode=""
+            onSetupCodeChange={() => {}}
+          />
+        </I18nProvider>,
+      );
+    const html = withField(srv);
+    expect(html).toContain('data-signin="setup-code"');
+    expect(html).toContain('Setup code (first sign-in on a new server)');
+    expect(html).not.toMatch(/type="password"|autocomplete="(current|new)-password"/i);
+    expect(withField(srv, 'tr')).toContain('Kurulum kodu (yeni sunucuda ilk giriş)');
+    expect(withField({ ...srv, official: true })).not.toContain('data-signin="setup-code"');
+    expect(view({ step: 'verified', server: srv })).not.toContain('data-signin="setup-code"');
   });
 
   it('maps every refusal to a localized message', () => {

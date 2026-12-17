@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-17 — P12.13, P12.11, P12.10, P12.01, P12.02, P12.04, P12.06, P12.09, P14.06, P10.07, P10.13, P10.14
+> Last updated: 2026-12-17 — P16.10, P12.13, P12.11, P12.10, P12.01, P12.02, P12.04, P12.06, P12.09, P14.06, P10.07, P10.13, P10.14
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -41,7 +41,7 @@ is no in-app appearance setting.
 
 ## Onboarding flow
 
-1. **Sign-in screen with server address (top right).** Empty = official cloud. If the user enters an address: HTTPS required, certificate validated, capability/version handshake (`GET /v1/capabilities`), instance identity shown. The address is cached locally and reused until changed. ([custom server address](../self-hosting/deployment.md); [REST](../api/rest.md)) Implemented in P6.06 (no password field; refusals: not HTTPS, invalid, credentials/query in the address, unreachable or bad certificate, not a ToWhom server, incompatible API version) — [client → sign-in](../architecture/client.md#client-rules).
+1. **Sign-in screen with server address (top right).** Empty = official cloud. If the user enters an address: HTTPS required, certificate validated, capability/version handshake (`GET /v1/capabilities`), instance identity shown. The address is cached locally and reused until changed. ([custom server address](../self-hosting/deployment.md); [REST](../api/rest.md)) Implemented in P6.06 (no password field; refusals: not HTTPS, invalid, credentials/query in the address, unreachable or bad certificate, not a ToWhom server, incompatible API version) — [client → sign-in](../architecture/client.md#client-rules). P16.10: on a self-hosted server an optional **Setup code** field takes the one-time [admin bootstrap code](../self-hosting/deployment.md#admin-bootstrap-code) of a fresh instance (never on the official cloud, never stored).
 2. **Create account / sign in** on that backend (OIDC or the backend's built-in auth; passkeys evaluated). There is no accountless or serverless mode. (I-12)
 3. **Connect a mailbox:** pick a provider preset or "Other (IMAP/JMAP)". Guided credential flow per preset ([provider authentication](../architecture/providers.md)), plain-language explanation of what the backend stores and what it does not. (I-06, I-10)
 4. **First usable inbox:** newest page loads without blocking; metadata and classification results stream in; progress of history coverage visible; offline cache scope and notification permission asked in context.

@@ -6184,13 +6184,14 @@ pub fn authorize_sign_in_request(
     state: &str,
     device_id: &str,
     platform: &str,
+    bootstrap_code: Option<&str>,
     request_id: Option<&str>,
 ) -> Request {
     let mut hdrs: Vec<(&'static str, String)> = Vec::new();
     if let Some(v) = request_id {
         hdrs.push((headers::REQUEST_ID, v.to_string()));
     }
-    let q: Vec<(&'static str, String)> = vec![
+    let mut q: Vec<(&'static str, String)> = vec![
         ("response_type", response_type.to_string()),
         ("redirect_uri", redirect_uri.to_string()),
         ("code_challenge", code_challenge.to_string()),
@@ -6199,6 +6200,9 @@ pub fn authorize_sign_in_request(
         ("device_id", device_id.to_string()),
         ("platform", platform.to_string()),
     ];
+    if let Some(v) = bootstrap_code {
+        q.push(("bootstrap_code", v.to_string()));
+    }
     Request {
         method: "GET",
         path: format!("/v1/auth/authorize{}", query_string(&q)),

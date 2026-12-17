@@ -1,6 +1,6 @@
 # Data model and retention
 
-> Last updated: 2026-12-17 — P14.01, P12.11, P10.11
+> Last updated: 2026-12-17 — P16.10, P14.01, P12.11, P10.11
 > Source: blueprint §9.1–§9.5 · Owner of: what data lives where (provider/backend/client), retention defaults, the tenancy model, the PostgreSQL logical schema and the client SQLite schema
 
 Related decisions: [ADR-0005 server-side sync, no body persistence, credential vault](../adr/0005-server-side-sync-and-credential-vault.md) ·
@@ -235,6 +235,18 @@ Implemented by [`backend/migrations/20261209000004_auth_sessions.up.sql`](../../
 - **User-owned, not tenant-owned:** a user is global and one session serves every organization; the organization is checked per request by `tenancy::authz::authorize`. Forced RLS keys on `towhom.user_id` (policy `own_rows`), so the application sees and changes only the acting user's rows; no user bound → nothing.
 - **Resolver role:** lookups before the user is known (resolve an access token, redeem a code, rotate a refresh token, find a user by identity) are SECURITY DEFINER functions owned by the NOLOGIN role `towhom_auth_resolver` (policy `auth_resolver` on the three tables, `SELECT` on `users`); each matches one exact hash and never lists rows. `towhom_app` executes them, is not a member of the resolver role, and holds `SELECT, INSERT, UPDATE` on `auth_sessions` but only `SELECT, INSERT` on `auth_codes` / `auth_tokens`, so code and token state changes only through the functions. No `DELETE` grant: expired rows are pruned by a later retention job.
 - **Hashes only:** `*_hash` columns hold SHA-256 of 256-bit random secrets (`length = 32`), never the token, code or PKCE verifier.
+
+### Instance bootstrap
+
+Implemented by [`backend/migrations/20261217180000_instance_bootstrap.up.sql`](../../backend/migrations/20261217180000_instance_bootstrap.up.sql)
+(P16.10, owner decision KR42, [admin bootstrap code](../self-hosting/deployment.md#admin-bootstrap-code)):
+`instance_bootstrap` holds at most one row (the instance; `singleton` unique): `code_hash` (SHA-256 of the one-time
+code while unclaimed, `NULL` after), `issued_at`, `claimed_at` and `admin_user_id` (the instance admin; `NULL` when an
+instance with existing users was adopted). Instance-owned, not tenant-owned (no `organization_id`); forced RLS with a
+policy only for `towhom_auth_resolver`. `towhom_app` holds no privilege on it and executes only
+`towhom_instance_bootstrap_state()` and `towhom_instance_bootstrap_claim(hash, user, at)` (true once, inside the
+transaction that creates or finds the user); `towhom_instance_bootstrap_install(…)` is granted only to the role that ran
+the migrations (`towhom-migrate`).
 
 ### Jobs and outbox
 

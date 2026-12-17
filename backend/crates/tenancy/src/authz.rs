@@ -508,6 +508,18 @@ pub async fn create_personal_organization(
     new: &NewPersonalAccount<'_>,
 ) -> Result<AuthContext, sqlx::Error> {
     let mut tx = crate::scoped(pool, new.organization, Some(new.user)).await?;
+    let context = create_personal_organization_in(&mut tx, new).await?;
+    tx.commit().await?;
+    Ok(context)
+}
+
+/// [`create_personal_organization`] inside the caller's transaction, which must be scoped to `new.organization`
+/// and `new.user` ([`crate::scoped`]): the caller commits, so another step (the instance bootstrap claim of P16.10)
+/// can succeed or fail together with the new account.
+pub async fn create_personal_organization_in(
+    tx: &mut sqlx::Transaction<'static, sqlx::Postgres>,
+    new: &NewPersonalAccount<'_>,
+) -> Result<AuthContext, sqlx::Error> {
     sqlx::query(
         "INSERT INTO users (id, identity_issuer, identity_subject, locale) VALUES ($1::uuid, $2, $3, $4)",
     )
@@ -515,7 +527,7 @@ pub async fn create_personal_organization(
     .bind(new.identity_issuer)
     .bind(new.identity_subject)
     .bind(new.locale)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await?;
     sqlx::query(
         "INSERT INTO organizations (id, kind, name, data_region) VALUES ($1::uuid, 'personal', $2, $3)",
@@ -523,7 +535,7 @@ pub async fn create_personal_organization(
     .bind(new.organization.to_string())
     .bind(new.organization_name)
     .bind(new.data_region)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await?;
     sqlx::query(
         "INSERT INTO memberships (id, organization_id, user_id, role, status)
@@ -532,9 +544,8 @@ pub async fn create_personal_organization(
     .bind(new.membership.to_string())
     .bind(new.organization.to_string())
     .bind(new.user.to_string())
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await?;
-    tx.commit().await?;
     Ok(AuthContext {
         organization: new.organization,
         organization_kind: OrgKind::Personal,

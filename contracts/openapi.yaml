@@ -1839,6 +1839,7 @@ paths:
         - $ref: '#/components/parameters/AuthState'
         - $ref: '#/components/parameters/DeviceId'
         - $ref: '#/components/parameters/Platform'
+        - $ref: '#/components/parameters/BootstrapCode'
       responses:
         '302':
           description: To the identity provider's authorization endpoint.
@@ -3980,6 +3981,18 @@ components:
       schema:
         type: string
         maxLength: 16
+    BootstrapCode:
+      name: bootstrap_code
+      in: query
+      required: false
+      description: >-
+        P16.10. The one-time admin bootstrap code of a fresh self-hosted instance (printed once by towhom-migrate).
+        While the instance is unclaimed every sign-in without the right code ends at the client's redirect URI with
+        error=access_denied and creates nothing; the first sign-in that presents it becomes the instance admin.
+        Ignored once the instance is claimed. Never logged or stored; only its SHA-256 is kept until the claim.
+      schema:
+        type: string
+        maxLength: 128
     AuthCode:
       name: code
       in: query

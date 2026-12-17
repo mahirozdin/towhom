@@ -517,6 +517,7 @@ fn request_for(
             "device-1",
             "web",
             None,
+            None,
         ),
         "signInCallback" => {
             wire::sign_in_callback_request("idp-state", Some("c"), None, None, None)

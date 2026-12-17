@@ -2318,6 +2318,8 @@ export interface AuthorizeSignInOptions {
   deviceId: string;
   /** web, windows, macos, linux, ios or android. */
   platform: string;
+  /** P16.10. The one-time admin bootstrap code of a fresh self-hosted instance (printed once by towhom-migrate). While the instance is unclaimed every sign-in without the right code ends at the client's redirect URI with error=access_denied and creates nothing; the first sign-in that presents it becomes the instance admin. Ignored once the instance is claimed. Never logged or stored; only its SHA-256 is kept until the claim. */
+  bootstrapCode?: string;
 }
 
 /** Options of signInCallback. */
@@ -2915,7 +2917,7 @@ export function accountOAuthCallbackUrl(baseUrl: string, opts: AccountOAuthCallb
 
 /** URL of Start a product sign-in (opened in the system browser). `GET /v1/auth/authorize` (opened in the browser, answers 302). */
 export function authorizeSignInUrl(baseUrl: string, opts: AuthorizeSignInOptions): string {
-  return baseUrl.replace(/\/+$/, '') + `/v1/auth/authorize` + query([['response_type', opts.responseType], ['redirect_uri', opts.redirectUri], ['code_challenge', opts.codeChallenge], ['code_challenge_method', opts.codeChallengeMethod], ['state', opts.state], ['device_id', opts.deviceId], ['platform', opts.platform]]);
+  return baseUrl.replace(/\/+$/, '') + `/v1/auth/authorize` + query([['response_type', opts.responseType], ['redirect_uri', opts.redirectUri], ['code_challenge', opts.codeChallenge], ['code_challenge_method', opts.codeChallengeMethod], ['state', opts.state], ['device_id', opts.deviceId], ['platform', opts.platform], ['bootstrap_code', opts.bootstrapCode]]);
 }
 
 /** URL of Identity-provider redirect back to the backend. `GET /v1/auth/callback` (opened in the browser, answers 302). */

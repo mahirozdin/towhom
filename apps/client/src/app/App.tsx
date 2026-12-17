@@ -314,7 +314,7 @@ export function App({ adapter, fetch: fetchFn, localStore, connectivity, appShel
     setSignedIn(null);
     setPublicComputer(false);
   }, [surface]);
-  const startSignIn = useCallback((server: ServerIdentity, opts?: { publicComputer: boolean }) => {
+  const startSignIn = useCallback((server: ServerIdentity, opts?: { publicComputer: boolean; bootstrapCode?: string }) => {
     if (!pending) return;
     setSignInError(null);
     const shared = opts?.publicComputer ?? false;
@@ -326,6 +326,7 @@ export function App({ adapter, fetch: fetchFn, localStore, connectivity, appShel
       device: shared
         ? publicDeviceIdentity(surface.devicePlatform())
         : deviceIdentity(storage('localStorage'), surface.devicePlatform()),
+      ...(opts?.bootstrapCode ? { bootstrapCode: opts.bootstrapCode } : {}),
     });
   }, [pending, surface]);
   const signOut = useCallback(() => {

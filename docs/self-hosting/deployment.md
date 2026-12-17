@@ -1,6 +1,6 @@
 # Self-hosted deployment and custom server address
 
-> Last updated: 2026-12-17 — P14.13, P14.12, P16.01, P16.02, P16.08, P10.13
+> Last updated: 2026-12-17 — P16.10, P14.13, P14.12, P16.01, P16.02, P16.08, P10.13
 > Source: blueprint §15.2–15.3 · Owner of: the self-host deployment bundle, production compose requirements, official apps with a custom server address, self-hosted mobile push options
 
 Self-hosting is allowed by the [license](licensing.md) without feature or usage limits. A backend account is
@@ -58,8 +58,8 @@ The production compose must provide:
 - network separation;
 - backup/restore CLI (built: `towhom-backup`, P16.02, see [Backup and restore](#backup-and-restore));
 - model download with checksum verification (built: `models/image/Dockerfile` fetches the `models/registry` pins and fails the build on any size or SHA-256 difference, P9.02);
-- config schema;
-- one-time admin bootstrap credential;
+- config schema (built: [`config.schema.json`](../../infra/compose/config.schema.json) + `check-config.py`, P16.10, see [Config schema](#config-schema));
+- one-time admin bootstrap credential (built: P16.10, see [Admin bootstrap code](#admin-bootstrap-code));
 - no default passwords;
 - a fake provider for development without real mail.
 
@@ -82,8 +82,10 @@ web client bundle, `towhom-worker`, `towhom-migrate`), [`infra/images/proxy.Dock
 ```bash
 bash infra/compose/init-secrets.sh                      # once; never overwrites an existing file
 cp infra/compose/.env.example infra/compose/.env        # set TOWHOM_DOMAIN (and release image digests)
+python3 infra/compose/check-config.py --env-file infra/compose/.env   # settings + secret files, before start
 docker compose -f infra/compose/compose.yaml build      # unless TOWHOM_*_IMAGE name released images
 docker compose -f infra/compose/compose.yaml --env-file infra/compose/.env up -d
+docker compose -f infra/compose/compose.yaml logs migrate | grep TOWHOM_BOOTSTRAP_CODE   # fresh instance only
 ```
 
 Start order: `postgres` healthy → `decision-model` (verifies the pinned model files, exits 0) and `migrate`
@@ -103,8 +105,37 @@ Start order: `postgres` healthy → `decision-model` (verifies the pinned model 
 | Model checksum verification | `decision-model` must exit 0 before the worker starts |
 | No default passwords | No secret value in the compose or `.env`; every password and key is a random secret file. Non-secret defaults only: `TOWHOM_DOMAIN=localhost` (internal CA), local image tags |
 | Backup/restore CLI | `towhom-backup` (P16.02): [Backup and restore](#backup-and-restore) |
-| Config schema, one-time admin bootstrap credential | Not yet: P16.10 (configuration errors already exit 2 naming the variable) |
+| Config schema | [`config.schema.json`](../../infra/compose/config.schema.json), checked by `check-config.py` before start (P16.10, [Config schema](#config-schema)); the processes still exit 2 naming the variable on anything the schema cannot express |
+| One-time admin bootstrap credential | `towhom-migrate` prints a one-time code on a fresh instance; sign-in stays closed until the first sign-in that presents it (P16.10, [Admin bootstrap code](#admin-bootstrap-code)) |
 | Fake provider for development | The development stack (`infra/dev/compose.yaml`) and `towhom-api --fake-provider`; the production compose always runs `--real-providers` |
+
+### Config schema
+
+[`infra/compose/config.schema.json`](../../infra/compose/config.schema.json) (JSON Schema 2020-12) is the
+machine-readable schema of every setting the production compose reads from `infra/compose/.env` (the `TOWHOM_*`
+variables of `compose.yaml`, with the compose defaults), including which sign-in and MCP settings need each other,
+plus the secret files that must exist (`x-towhom-secret-files`). `python3 infra/compose/check-config.py [--env-file
+FILE]` checks the env file overridden by the shell environment (Compose's precedence; an empty value is unset)
+before start: an unknown `TOWHOM_*` name (typo), a malformed value, a partial sign-in/MCP configuration or a missing
+or empty secret file exits 2 with one line per problem, naming the variable or file, never its value. The boot test
+runs it first. Test: `infra/scripts/test_config_schema.py` (schema ↔ compose ↔ `init-secrets.sh` stay in step).
+
+### Admin bootstrap code
+
+Owner decision KR42 (P16.10): a fresh instance is claimed by its operator before anyone else can sign in. On a
+database without users, `towhom-migrate` generates a random 256-bit code, stores only its SHA-256
+(`instance_bootstrap`, [data model](../architecture/data-model.md#instance-bootstrap)) and prints it once, as the only
+stdout line `TOWHOM_BOOTSTRAP_CODE=twb_…` (read it with `docker compose logs migrate`). Until the instance is claimed,
+product sign-in refuses every identity of the identity provider (`error=access_denied`, nothing created) unless the
+sign-in presents the code: the operator enters it in the **Setup code** field of the sign-in screen (self-hosted
+servers only), the client forwards it as `bootstrap_code` to `GET /v1/auth/authorize`, and the first sign-in with it
+becomes the **instance admin** (`admin_user_id`) in the same transaction that creates its user; the hash is erased.
+From then on every user of the identity provider signs in freely, as before (the admin console that uses the role is
+post-MVP). A rerun prints nothing; a lost code is replaced with `towhom-migrate --new-bootstrap-code` (`docker compose
+run --rm migrate towhom-migrate --new-bootstrap-code`) while the instance is unclaimed. A database that already has
+users when this step first runs is adopted as claimed without an admin (no lock-out on upgrade); a database
+`towhom-migrate` never prepared (development, tests) is not gated. Tests: `backend/crates/auth/tests/bootstrap.rs`,
+`backend/bin/api/tests/bootstrap_code.rs`, `backend/crates/server-api/tests/sign_in.rs`.
 
 ### One-shot migration
 
@@ -113,7 +144,7 @@ migration as the database owner (under SQLx's advisory lock; a changed or dirty 
 provisions the process logins from their own URLs, so each password is written once: the role in
 `TOWHOM_APP_DATABASE_URL_FILE` becomes a `LOGIN NOINHERIT` member of `towhom_app` only, the role in
 `TOWHOM_VAULT_DATABASE_URL_FILE` a member of `towhom_vault` only (both `NOSUPERUSER NOBYPASSRLS NOCREATEROLE
-NOCREATEDB`). Rerunning is a no-op; editing a URL's password and rerunning rotates it. It refuses the owner, a
+NOCREATEDB`). Then it installs the [admin bootstrap code](#admin-bootstrap-code). Rerunning is a no-op; editing a URL's password and rerunning rotates it. It refuses the owner, a
 built-in, an existing `NOLOGIN` product role or a superuser as a login, and one role for both. Exit 2 =
 configuration error, 1 = database failure; messages never contain a value. Test: `backend/bin/api/tests/migrate.rs`.
 

@@ -3,6 +3,8 @@
 // the official cloud. After a successful capability handshake the instance identity is shown and sign-in
 // continues in the system browser — the product-account password is never collected here.
 // P12.07: before continuing the user can say this is a public or shared computer ("public computer" mode, ADR-0002).
+// P16.10: on a self-hosted server an optional setup code field takes the one-time admin bootstrap code of a fresh
+// instance (owner decision KR42); it is passed to the server's sign-in only and never stored.
 import { type FormEvent, useRef, useState } from 'react';
 import { useT } from '../../i18n/I18nProvider';
 import type { MessageKey } from '../../i18n';
@@ -31,10 +33,15 @@ export interface SignInViewProps {
   /** "Public computer" choice (P12.07); omitted = the choice is not offered. */
   publicComputer?: boolean;
   onPublicComputerChange?(value: boolean): void;
+  /** Setup code of a fresh self-hosted server (P16.10); omitted = the field is not offered. */
+  setupCode?: string;
+  onSetupCodeChange?(value: string): void;
 }
 
 /** Stateless view (rendered in tests for every state). */
-export function SignInView({ state, address, onAddressChange, onConnect, onContinue, publicComputer, onPublicComputerChange }: SignInViewProps) {
+export function SignInView({
+  state, address, onAddressChange, onConnect, onContinue, publicComputer, onPublicComputerChange, setupCode, onSetupCodeChange,
+}: SignInViewProps) {
   const t = useT();
   const submit = (e: FormEvent) => {
     e.preventDefault();
@@ -91,6 +98,23 @@ export function SignInView({ state, address, onAddressChange, onConnect, onConti
               <span id="signin-public-hint"> {t('signin.public.hint')}</span>
             </p>
           )}
+          {onSetupCodeChange && !state.server.official && (
+            <p>
+              <label htmlFor="signin-setup-code">{t('signin.setup.label')}</label>{' '}
+              <input
+                id="signin-setup-code"
+                data-signin="setup-code"
+                type="text"
+                autoComplete="one-time-code"
+                spellCheck={false}
+                maxLength={128}
+                value={setupCode ?? ''}
+                aria-describedby="signin-setup-hint"
+                onChange={(e) => onSetupCodeChange(e.target.value)}
+              />
+              <span id="signin-setup-hint"> {t('signin.setup.hint')}</span>
+            </p>
+          )}
           <button type="button" onClick={() => onContinue(state.server)}>
             {t('signin.continue')}
           </button>
@@ -104,8 +128,11 @@ export function SignInView({ state, address, onAddressChange, onConnect, onConti
 export interface SignInScreenProps {
   initialAddress: string;
   connect(input: string): Promise<ServerIdentity>;
-  /** Continues in the system browser; `publicComputer` is the user's "public computer" choice (P12.07). */
-  signIn(server: ServerIdentity, opts?: { publicComputer: boolean }): void;
+  /**
+   * Continues in the system browser; `publicComputer` is the user's "public computer" choice (P12.07),
+   * `bootstrapCode` the setup code of a fresh self-hosted server (P16.10).
+   */
+  signIn(server: ServerIdentity, opts?: { publicComputer: boolean; bootstrapCode?: string }): void;
   /** Why the last sign-in failed after the browser returned (shown until the user acts). */
   initialError?: MessageKey | undefined;
 }
@@ -113,6 +140,7 @@ export interface SignInScreenProps {
 export function SignInScreen({ initialAddress, connect, signIn, initialError }: SignInScreenProps) {
   const [address, setAddress] = useState(initialAddress);
   const [publicComputer, setPublicComputer] = useState(false);
+  const [setupCode, setSetupCode] = useState('');
   const [state, setState] = useState<SignInState>(
     initialError ? { step: 'error', message: initialError } : { step: 'idle' },
   );
@@ -141,9 +169,12 @@ export function SignInScreen({ initialAddress, connect, signIn, initialError }: 
         setState({ step: 'idle' });
       }}
       onConnect={run}
-      onContinue={(server) => signIn(server, { publicComputer })}
+      onContinue={(server) =>
+        signIn(server, server.official || !setupCode.trim() ? { publicComputer } : { publicComputer, bootstrapCode: setupCode.trim() })}
       publicComputer={publicComputer}
       onPublicComputerChange={setPublicComputer}
+      setupCode={setupCode}
+      onSetupCodeChange={setSetupCode}
     />
   );
 }

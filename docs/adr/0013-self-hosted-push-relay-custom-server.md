@@ -1,7 +1,7 @@
 # ADR-0013: Custom server address and self-hosted push relay
 
 - **Status:** Accepted (custom server) — G-07 Web Push pass; APNs/FCM pending M07, M08; relay choice pending M17
-- **Date:** 2026-12-03 · evidence updated 2026-12-08 (P2.09)
+- **Date:** 2026-12-03 · evidence updated 2026-12-08 (P2.09) · admin bootstrap 2026-12-17 (P16.10, KR42)
 - **Sources:** blueprint §15.3, §6.6, §3.2, §6.3, §6.4, §5.1, §19.1 (G-07), §20.2, §19.3 (ADR-013); owner decisions D-05, D-08
 - **Invariants:** I-12, I-03
 
@@ -33,6 +33,10 @@ Detail: [deployment → official apps with a custom server address](../self-host
   can also connect when that backend's CORS allowlist includes the official web origin (default on,
   operator-configurable). The web CSP `connect-src` allows the configured backend origin.
 - **[PROPOSED]** Official apps support the current and previous API minor version.
+- **[DECISION]** (owner decision KR42, P16.10) A fresh self-hosted instance refuses every sign-in until the first one
+  that presents the one-time bootstrap code `towhom-migrate` generated (only its hash is stored, shown once); that
+  person becomes the instance admin, and afterwards the identity provider's users sign in freely as before
+  ([admin bootstrap code](../self-hosting/deployment.md#admin-bootstrap-code)).
 - Anyone may build the client with their own bundle ID, push credentials and OAuth clients, within the license
   ([ADR-0014](0014-license-cla-dependency-policy.md)).
 - **Notifications.** Web Push, APNs and FCM carry an opaque event ID and notification type by default; sender

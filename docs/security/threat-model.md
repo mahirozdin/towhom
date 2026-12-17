@@ -1,6 +1,6 @@
 # Threat model and credential security
 
-> Last updated: 2026-12-13 — P14.05, P16.02, P16.07
+> Last updated: 2026-12-17 — P16.10, P14.05, P16.02, P16.07
 > Source: blueprint §14.1–14.3 · Owner of: threats and their controls, the credential vault design, product-account auth and operator access
 
 ToWhom's backend holds full-mailbox credentials for every user, which makes it the highest-value security
@@ -127,6 +127,11 @@ How credentials are collected (TLS only, never logged, explained before submissi
 <sub>Blueprint §14.3</sub>
 
 ### Product login implementation
+
+Fresh self-hosted instance (P16.10, KR42): until claimed, sign-in admits only the identity presenting the one-time
+[admin bootstrap code](../self-hosting/deployment.md#admin-bootstrap-code) (256-bit, SHA-256 stored, shown once), so
+nobody else in the operator's identity provider can take the first account before the operator; no default password
+exists.
 
 Crate [`auth`](../../backend/crates/auth/src/lib.rs) (P5.07), two legs:
 
