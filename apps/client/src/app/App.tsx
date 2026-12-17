@@ -38,6 +38,9 @@
 // `openSessionStore(…, { publicComputer })`.
 // P16.13 (store checklist S-04): the public account-deletion link (ACCOUNT_DELETION_PATH, given in the Play listing)
 // shows what deleting does and its steps above the sign-in while nobody is signed in; deleting is Settings' flow.
+// P14.19: the MCP consent screen (MCP_CONSENT_PATH = the operator's TOWHOM_MCP_CONSENT_URL): the `request` ID is kept in
+// this tab's session storage across the sign-in; once signed in the consent screen replaces the app until the member
+// approves or denies (the browser then goes to the client redirect) or leaves a request that is gone.
 import { type ReactNode, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { I18nProvider } from '../i18n/I18nProvider';
 import { type MessageKey, resolveLocale, translate } from '../i18n';
@@ -66,12 +69,17 @@ import type { ConnectivityEvents } from '../sync/runtime';
 import type { MailRuntimeStore, MailRuntimes } from './mailRuntimes';
 import type { MailAreaSettings } from './mailArea';
 import { AccountDeletionInfo } from '../features/settings/AccountDeletionInfo';
+import { captureConsentRequest, createMcpConsentSource, forgetConsentRequest } from '../features/mcp/mcpConsent';
 import { isAccountDeletionPath } from '../features/settings/accountData';
 import { AppShell } from './AppShell';
 import { type BackendStatus, checkConfiguredBackend } from './backendStatus';
 
 /** The mail area (P10.14): its own chunk, loaded once the session's store is open (entry bundle budget, §16.1). */
 const MailArea = lazy(() => import('./mailArea').then((m) => ({ default: m.MailArea })));
+
+/** The MCP consent screen (P14.19): its own chunk, loaded only for a consent request (entry bundle budget, §16.1). */
+const McpConsent = lazy(() => import('../features/mcp/McpConsent').then((m) => ({ default: m.McpConsent })));
+const McpConsentSignIn = lazy(() => import('../features/mcp/McpConsent').then((m) => ({ default: m.McpConsentSignIn })));
 
 /** The web service worker (src/sw.ts, served at the app root so its scope is the whole app). */
 const SERVICE_WORKER_URL = '/sw.js';
@@ -124,6 +132,8 @@ export interface AppProps {
    * server's worker caches nothing). Surfaces without a service worker ignore it.
    */
   appShell?: boolean;
+  /** Sends the browser to an MCP client's redirect after the consent decision (tests); default `location.assign`. */
+  navigate?: (url: string) => void;
 }
 
 type RuntimesModule = typeof import('./mailRuntimes');
@@ -142,7 +152,9 @@ function defaultLocalStore(surface: PlatformAdapter): MailRuntimeStore | undefin
   return startLocalStoreWorker(surface.keyStore()) as unknown as MailRuntimeStore;
 }
 
-export function App({ adapter, fetch: fetchFn, localStore, connectivity, appShell = import.meta.env.PROD }: AppProps = {}) {
+export function App({
+  adapter, fetch: fetchFn, localStore, connectivity, appShell = import.meta.env.PROD, navigate,
+}: AppProps = {}) {
   const surface = useMemo(() => adapter ?? platform(), [adapter]);
   // P16.12: the app-shell cache lives in the push service worker; registering it is not a push subscription.
   useEffect(() => {
@@ -162,6 +174,8 @@ export function App({ adapter, fetch: fetchFn, localStore, connectivity, appShel
   // Read during render: absent when rendered outside a browser (static markup).
   const pageOrigin = globalThis.location?.origin ?? '';
   const deletionPage = isAccountDeletionPath(globalThis.location?.pathname);
+  // P14.19: the pending MCP consent request of this tab (from the consent URL, or kept across the sign-in).
+  const [consentRequest, setConsentRequest] = useState(() => captureConsentRequest(pending, globalThis.location?.href));
   const connect = useCallback(
     (input: string) => connectToServer(input, { store: addresses, pageOrigin, ...(fetchFn ? { fetch: fetchFn } : {}) }),
     [addresses, pageOrigin, fetchFn],
@@ -383,6 +397,18 @@ export function App({ adapter, fetch: fetchFn, localStore, connectivity, appShel
     () => (api ? { approvals: createApprovalsSource(api) } : undefined),
     [api],
   );
+  const consentSource = useMemo(
+    () => (api && consentRequest ? createMcpConsentSource(api, consentRequest) : null),
+    [api, consentRequest],
+  );
+  const leaveConsent = useCallback(() => {
+    forgetConsentRequest(pending);
+    setConsentRequest(null);
+  }, [pending]);
+  const toClient = useCallback((url: string) => {
+    forgetConsentRequest(pending);
+    (navigate ?? ((u: string) => globalThis.location.assign(u)))(url);
+  }, [pending, navigate]);
   const mail: ReactNode = api && mailStore ? (
     <Suspense fallback={null}>
       <MailArea api={api} organizationId={mailStore.organizationId} store={mailStore.store} refreshKey={mailRefresh}
@@ -421,20 +447,27 @@ export function App({ adapter, fetch: fetchFn, localStore, connectivity, appShel
     <main id="app-root" data-backend={backend}>
       <I18nProvider locale={locale}>
         {deletionPage && !signedIn ? <AccountDeletionInfo /> : null}
-        <AppShell
-          session={null}
-          onboarding={onboarding ? { ...onboarding, callback: mailboxCallback } : undefined}
-          mailboxReturned={mailboxReturned}
-          signedIn={signedIn?.server ?? null}
-          signInError={signInError}
-          initialAddress={addressText(addresses.load())}
-          connect={connect}
-          security={security}
-          approvals={approvals}
-          mail={mail}
-          signIn={startSignIn}
-          signOut={signOut}
-        />
+        {consentRequest && !signedIn ? <Suspense fallback={null}><McpConsentSignIn /></Suspense> : null}
+        {consentSource ? (
+          <Suspense fallback={null}>
+            <McpConsent source={consentSource} navigate={toClient} onClose={leaveConsent} />
+          </Suspense>
+        ) : (
+          <AppShell
+            session={null}
+            onboarding={onboarding ? { ...onboarding, callback: mailboxCallback } : undefined}
+            mailboxReturned={mailboxReturned}
+            signedIn={signedIn?.server ?? null}
+            signInError={signInError}
+            initialAddress={addressText(addresses.load())}
+            connect={connect}
+            security={security}
+            approvals={approvals}
+            mail={mail}
+            signIn={startSignIn}
+            signOut={signOut}
+          />
+        )}
       </I18nProvider>
     </main>
   );

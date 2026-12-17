@@ -27,7 +27,7 @@
 | P11 | DONE | Product UX: inbox, reader, search | — |
 | P12 | IN_PROGRESS | Product UX: compose, settings | P12.25–P12.27 |
 | P13 | IN_PROGRESS | AI | P13.10 (⏸M13) |
-| P14 | IN_PROGRESS | Agents | P14.19–P14.25 |
+| P14 | IN_PROGRESS | Agents | P14.20–P14.25 |
 | P15 | IN_PROGRESS | Commerce | P15.04 (⏸M10), P15.05 (⏸M07) |
 | P16 | IN_PROGRESS | Self-hosting, distribution | P16.04, P16.06 (⏸M17), P16.15–P16.17 |
 | P17 | NOT_STARTED | Hardening, beta | P17.01 |
@@ -508,7 +508,7 @@ P14 reuses the context builder.
 - [x] **P14.16 — Key the approval recipients and payload hashes.** `recipients_hash` and `payload_hash` are unkeyed SHA-256, against the keyed-hash rule in data-model.md; use a per-tenant keyed hash like `keyed_lookup_hash`, with a migration-safe test. Kaynak: P14 faz review (P14-R0-3, `backend/crates/service/src/approvals.rs:176`).
 - [x] **P14.17 — Isolate webhook delivery failures per row.** `deliver_due_webhooks` aborts the claimed batch on the first `deliver_one` error, leaving the rest `delivering` with attempts spent; record the failure on that row and continue, with a corrupt-`url_enc` test. Kaynak: P14 faz review (P14-R0-4, `backend/crates/service/src/webhooks.rs:744`).
 - [x] **P14.18 — REST surface: mail, events.** Folders, messages, threads, events; tenancy → P14.25. Detail: [docs/todo/open-detail.md](docs/todo/open-detail.md#p1418). Kaynak: P14.01. Kritik yol.
-- [ ] **P14.19 — MCP consent screen (EN+TR).** Web route at `TOWHOM_MCP_CONSENT_URL` (`request` kept across sign-in) over `getMcpAuthorization`/`decideMcpAuthorization`: client name (unverified), redirect host, scopes (high-risk marked), mailboxes, expiry, approve/deny → redirect; component tests. Kaynak: P14.12.
+- [x] **P14.19 — MCP consent screen (EN+TR).** Web route at `TOWHOM_MCP_CONSENT_URL` (`request` kept across sign-in) over `getMcpAuthorization`/`decideMcpAuthorization`: client name (unverified), redirect host, scopes (high-risk marked), mailboxes, expiry, approve/deny → redirect; component tests. Kaynak: P14.12.
 - [ ] **P14.20 — Remaining MCP tools.** `mail.messages.list`/`.get`, `mail.threads.get`, `mail.events.list` over P14.18 REST, `mail.attachments.get`, `mail.messages.reply` (threaded reply draft + approval); cross-tenant tests. Kaynak: P14.12. Bağımlılık: P14.18. Kritik yol.
 - [ ] **P14.21 — Revoke a removed member's grants, agent tokens and webhook endpoints.** `DELETE /v1/memberships/{id}` only sets `status='removed'` (`service/src/memberships.rs:407`), so a re-invite of the same row restores old account grants, unrevoked agent grants and webhook endpoints; revoke them at removal (or re-invite), with a test. Kaynak: P14 faz review (P14-R1-1).
 - [ ] **P14.22 — Stop webhook_events growth for tenants without endpoints.** `emit()` always inserts (`storage/src/webhook_outbox.rs:187`) and nothing prunes `webhook_events`/`webhook_deliveries`; skip the insert when no enabled endpoint subscribes and add a retention job, with a test. Kaynak: P14 faz review (P14-R1-2).
