@@ -131,6 +131,8 @@ export function useWorkspaceCommands({ store, config, handlers, accounts, onAcco
   const swiped = useRef(false);
   const gestures = useMemo<GestureHandlers>(() => (!enabled ? {} : {
     onPointerDown: (e) => {
+      // a new gesture starts: touch fires no click after a long drag, so a stale swipe flag must not swallow this tap
+      swiped.current = false;
       const row = (e.target as Element).closest<HTMLElement>('.inbox-row[data-message-id]');
       track.current = row ? { x: e.clientX, y: e.clientY, t: e.timeStamp, pointerType: e.pointerType, id: row.dataset.messageId ?? '', row } : null;
     },
