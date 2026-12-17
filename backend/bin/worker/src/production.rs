@@ -180,7 +180,8 @@ pub fn production_connector(
         PresetServers,
         Arc::new(roots),
         EgressGuard::new(config.egress.clone()),
-    ))
+    )
+    .with_mail_roots(config.mail_roots.clone()))
 }
 
 /// Where an account's servers are.
@@ -354,6 +355,7 @@ pub struct ProductionConnector<K, O, D, R> {
     guard: EgressGuard<R>,
     imap: fn(ImapServer, SmtpServer) -> AdapterConfig,
     jmap: fn(JmapServer) -> (provider_jmap::TlsTrust, provider_jmap::Limits),
+    mail_roots: Vec<provider_imap::CertificateDer<'static>>,
 }
 
 impl<K, O, D, R> std::fmt::Debug for ProductionConnector<K, O, D, R> {
@@ -363,13 +365,20 @@ impl<K, O, D, R> std::fmt::Debug for ProductionConnector<K, O, D, R> {
     }
 }
 
+/// Production IMAP / SMTP settings: Mozilla's public roots (the operator's roots are added in
+/// [`ProductionConnector::imap_config`]).
 fn default_imap(imap: ImapServer, smtp: SmtpServer) -> AdapterConfig {
-    AdapterConfig::new(imap, Some(smtp))
+    AdapterConfig {
+        trust: provider_imap::TlsTrust::public_roots(),
+        ..AdapterConfig::new(imap, Some(smtp))
+    }
 }
 
+/// Production JMAP settings: Mozilla's public roots (the operator's roots are added in
+/// [`ProductionConnector::jmap_settings`]).
 fn default_jmap(_: JmapServer) -> (provider_jmap::TlsTrust, provider_jmap::Limits) {
     (
-        provider_jmap::TlsTrust::default(),
+        provider_jmap::TlsTrust::public_roots(),
         provider_jmap::Limits::default(),
     )
 }
@@ -400,7 +409,42 @@ where
             guard,
             imap: default_imap,
             jmap: default_jmap,
+            mail_roots: Vec::new(),
         }
+    }
+
+    /// The same connector also trusting the operator's private CA roots for mail servers (`TOWHOM_MAIL_CA_FILE`,
+    /// P16.17): added to the trust of every IMAP, SMTP and JMAP connection, never replacing the public roots.
+    pub fn with_mail_roots(mut self, roots: Vec<provider_imap::CertificateDer<'static>>) -> Self {
+        self.mail_roots = roots;
+        self
+    }
+
+    /// The IMAP + SMTP settings an account on `imap` / `smtp` connects with: the configured settings (public roots
+    /// in production) plus the operator's roots.
+    pub fn imap_config(&self, imap: ImapServer, smtp: SmtpServer) -> AdapterConfig {
+        let mut config = (self.imap)(imap, smtp);
+        config.trust = self
+            .mail_roots
+            .iter()
+            .cloned()
+            .fold(config.trust, provider_imap::TlsTrust::with_root);
+        config
+    }
+
+    /// The JMAP trust and bounds an account on `server` connects with: the configured settings (public roots in
+    /// production) plus the operator's roots.
+    pub fn jmap_settings(
+        &self,
+        server: JmapServer,
+    ) -> (provider_jmap::TlsTrust, provider_jmap::Limits) {
+        let (trust, limits) = (self.jmap)(server);
+        let trust = self
+            .mail_roots
+            .iter()
+            .cloned()
+            .fold(trust, provider_jmap::TlsTrust::with_root);
+        (trust, limits)
     }
 
     /// The same connector with other IMAP / JMAP connection settings (trust roots, bounds; tests).
@@ -522,7 +566,7 @@ where
             Servers::Imap { imap, smtp } => {
                 // The credential is checked now (a revoked one stops here); connections open on demand.
                 login.secret().await?;
-                let mut config = (self.imap)(imap, smtp);
+                let mut config = self.imap_config(imap, smtp);
                 if let Some(sent) = preset.preset().sent_copy {
                     config.sent_copy = sent;
                 }
@@ -538,7 +582,7 @@ where
                     Secret::Password(p) => JmapAuth::basic(login.address.clone(), p.as_str()),
                     Secret::Token(t) => JmapAuth::bearer(t.as_str()),
                 };
-                let (trust, limits) = (self.jmap)(server.clone());
+                let (trust, limits) = self.jmap_settings(server.clone());
                 let client = JmapClient::connect(self.guard.clone(), trust, &server, &auth, limits)
                     .await
                     .map_err(|e| ConnectError::Unavailable(e.into()))?;

@@ -10,6 +10,7 @@
 //! | `TOWHOM_WORKER_ID` | this worker's lease owner name, `[a-z0-9_.-]{1,64}`, unique per process |
 //! | `TOWHOM_EGRESS` | `self_hosted` (default) or `official_cloud` (public addresses only); see [`parse_egress`] |
 //! | `TOWHOM_EGRESS_PRIVATE_ALLOW` | self-hosted only: CIDRs (commas or spaces) whose private addresses provider hosts may sit on; unset → no private network is reachable |
+//! | `TOWHOM_MAIL_CA_FILE` | PEM file of the operator's private CA certificates for IMAP / SMTP / JMAP servers ([`parse_ca_file`]); added to the public roots, never replacing them; unset → public roots only |
 //! | `TOWHOM_DB_MAX_CONNECTIONS` | application pool size (default 16) |
 //! | `TOWHOM_MAILBOX_OAUTH_MICROSOFT_*` | ToWhom's OAuth client at Microsoft ([`parse_mailbox_oauth`]); unset → OAuth mailboxes are unavailable |
 //! | `TOWHOM_VAPID_PRIVATE_KEY_FILE`, `TOWHOM_VAPID_SUBJECT` | the instance's Web Push identity, the same as the API process's (P10.13, `service::webpush`); both or neither. Set → the worker pushes through the Web Push gateway; unset → no Web Push |
@@ -20,6 +21,9 @@ use std::sync::Arc;
 
 use auth::mailbox_oauth::MailOAuthClient;
 use egress::{Deployment, EgressPolicy};
+/// The certificate type of the operator CA roots (re-exported so the API process needs no rustls dependency).
+pub use rustls::pki_types::CertificateDer;
+use rustls::pki_types::pem::{PemObject, SectionKind};
 use service::mailbox_oauth::{MailboxOAuthProvider, OAuthProvider};
 use service::signin::HttpsIdentityProvider;
 use zeroize::Zeroizing;
@@ -43,6 +47,8 @@ pub struct ProcessConfig {
     pub worker_id: String,
     /// Egress policy.
     pub egress: EgressPolicy,
+    /// The operator's private CA roots for mail servers (`TOWHOM_MAIL_CA_FILE`, P16.17); empty = public roots only.
+    pub mail_roots: Vec<CertificateDer<'static>>,
     /// Application pool size.
     pub max_connections: u32,
     /// ToWhom's mailbox OAuth client (Microsoft); `None` = not configured.
@@ -56,6 +62,7 @@ impl std::fmt::Debug for ProcessConfig {
         f.debug_struct("ProcessConfig")
             .field("worker_id", &self.worker_id)
             .field("egress", &self.egress)
+            .field("mail_roots", &self.mail_roots.len())
             .field("max_connections", &self.max_connections)
             .field("mailbox_oauth", &self.mailbox_oauth)
             .field("web_push", &self.web_push.is_some())
@@ -110,6 +117,54 @@ pub fn parse_egress(var: impl Fn(&str) -> Option<String>) -> Result<EgressPolicy
             i + 1
         ),
     })
+}
+
+/// Largest CA file read (a bundle of a few hundred certificates).
+const MAX_CA_FILE: u64 = 1 << 20;
+
+/// Reads an operator CA file (P16.17): the PEM file `name` points to, holding one or more `CERTIFICATE` blocks and
+/// nothing else (a private key or any other block is refused). Unset or blank → no extra roots. Every certificate
+/// must be usable as a trust anchor. The roots are added to the public roots by their users, never replacing them;
+/// there is no "accept any certificate" or plaintext mode. Errors name the variable, never the path or content.
+pub fn parse_ca_file(
+    var: impl Fn(&str) -> Option<String>,
+    name: &str,
+) -> Result<Vec<CertificateDer<'static>>, String> {
+    let Some(path) = var(name)
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
+    else {
+        return Ok(Vec::new());
+    };
+    let unreadable = || format!("{name}: cannot read the file it names");
+    let len = std::fs::metadata(&path).map_err(|_| unreadable())?.len();
+    if len > MAX_CA_FILE {
+        return Err(format!("{name}: the file is larger than 1 MiB"));
+    }
+    let bytes = std::fs::read(&path).map_err(|_| unreadable())?;
+    let mut roots = Vec::new();
+    for section in <(SectionKind, Vec<u8>)>::pem_slice_iter(&bytes) {
+        let (kind, der) = section.map_err(|_| format!("{name}: the file is not valid PEM"))?;
+        if kind != SectionKind::Certificate {
+            return Err(format!(
+                "{name}: the file must hold only CERTIFICATE blocks (no private key)"
+            ));
+        }
+        let cert = CertificateDer::from(der);
+        rustls::RootCertStore::empty()
+            .add(cert.clone())
+            .map_err(|_| {
+                format!(
+                    "{name}: certificate {} is not a usable CA certificate",
+                    roots.len() + 1
+                )
+            })?;
+        roots.push(cert);
+    }
+    if roots.is_empty() {
+        return Err(format!("{name}: the file holds no PEM CERTIFICATE block"));
+    }
+    Ok(roots)
 }
 
 /// Parses a root-secret file: one `v<version> = <hex, ≥ 64 digits>` per line, `#` comments and blank lines
@@ -282,6 +337,7 @@ impl ProcessConfig {
             .filter(|v| valid_worker_id(v))
             .ok_or("TOWHOM_WORKER_ID is required: [a-z0-9_.-]{1,64}, unique per worker process")?;
         let egress = parse_egress(var)?;
+        let mail_roots = parse_ca_file(var, "TOWHOM_MAIL_CA_FILE")?;
         let max_connections = match var("TOWHOM_DB_MAX_CONNECTIONS") {
             None => DEFAULT_MAX_CONNECTIONS,
             Some(v) => v
@@ -301,6 +357,7 @@ impl ProcessConfig {
             field_current,
             worker_id,
             egress,
+            mail_roots,
             max_connections,
             mailbox_oauth,
             web_push,

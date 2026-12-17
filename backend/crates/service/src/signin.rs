@@ -533,6 +533,22 @@ impl HttpsIdentityProvider {
         self
     }
 
+    /// Adds the operator's private roots (`TOWHOM_OIDC_CA_FILE`, P16.17) to the public roots, never replacing them.
+    pub fn with_extra_roots(mut self, roots: Vec<CertificateDer<'static>>) -> Self {
+        self.extra_roots.extend(roots);
+        self
+    }
+
+    /// Whether Mozilla's public root store is trusted.
+    pub fn trusts_public_roots(&self) -> bool {
+        self.public_roots
+    }
+
+    /// The roots trusted besides (or, with [`Self::with_only_roots`], instead of) the public store.
+    pub fn extra_roots(&self) -> &[CertificateDer<'static>] {
+        &self.extra_roots
+    }
+
     fn connector(&self) -> Result<TlsConnector, IdpError> {
         let mut roots = RootCertStore::empty();
         if self.public_roots {

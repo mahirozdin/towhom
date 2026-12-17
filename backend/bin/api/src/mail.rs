@@ -21,6 +21,7 @@
 //! | `TOWHOM_KEK_FILE`, `TOWHOM_FIELD_ROOTS_FILE` | the vault key-encryption roots and the field-encryption roots (`v<version> = <hex>`), the worker's files |
 //! | `TOWHOM_STREAM_KEYS_FILE` | stream grant signing keys, one `<id>:<64 hex>` per line, first signs (like the cursor keys) |
 //! | `TOWHOM_EGRESS`, `TOWHOM_EGRESS_PRIVATE_ALLOW` | provider egress, the worker's values (`worker::config::parse_egress`): `self_hosted` (default) or `official_cloud`, and the self-hosted private-network allow list (CIDRs) |
+//! | `TOWHOM_MAIL_CA_FILE` | the worker's value (`worker::config::parse_ca_file`, P16.17): PEM file of the operator's private CA certificates, added to the public roots of every IMAP / SMTP / JMAP connection and of the JMAP autodiscovery probe, never replacing them |
 //! | `TOWHOM_TRUSTED_AUTHSERV_IDS` | authserv-ids whose topmost `Authentication-Results` the unsubscribe DKIM check trusts, space or comma separated (unset: none) |
 //! | `TOWHOM_MAILBOX_OAUTH_MICROSOFT_*` | ToWhom's mailbox OAuth client (`worker::config::parse_mailbox_oauth`) |
 //! | `TOWHOM_MAILBOX_OAUTH_CLIENT_REDIRECT_URIS` | the ToWhom clients' exact return addresses after a mailbox authorization; required with the OAuth client |
@@ -44,7 +45,9 @@ use service::search::{AdapterSearch, SearchConfig, SearchLimits};
 use service::streams::{AdapterStreams, StreamsConfig};
 use sqlx::postgres::{PgPool, PgPoolOptions};
 use storage::vault::{FileKek, VaultWriter};
-use worker::config::{MAILBOX_OAUTH_VARS, parse_egress, parse_mailbox_oauth, parse_roots};
+use worker::config::{
+    MAILBOX_OAUTH_VARS, parse_ca_file, parse_egress, parse_mailbox_oauth, parse_roots,
+};
 use worker::keys::FieldRoots;
 use worker::production::{MailboxTokens, PresetServers, ProductionConnector};
 use worker::routing::ConnectedAccounts;
@@ -59,6 +62,7 @@ const MAIL_VARS: &[&str] = &[
     "TOWHOM_STREAM_KEYS_FILE",
     "TOWHOM_EGRESS",
     "TOWHOM_EGRESS_PRIVATE_ALLOW",
+    "TOWHOM_MAIL_CA_FILE",
     "TOWHOM_TRUSTED_AUTHSERV_IDS",
     "TOWHOM_MAILBOX_OAUTH_CLIENT_REDIRECT_URIS",
 ];
@@ -72,6 +76,8 @@ pub struct MailSettings {
     stream_keys: Vec<(u8, [u8; 32])>,
     /// Egress policy of provider connections.
     pub egress: EgressPolicy,
+    /// The operator's private CA roots for mail servers (P16.17); empty = public roots only.
+    pub mail_roots: Vec<worker::config::CertificateDer<'static>>,
     /// Trusted authserv-ids of the unsubscribe check.
     pub trusted_authserv_ids: Vec<String>,
     /// Mailbox OAuth, when configured.
@@ -83,6 +89,7 @@ impl std::fmt::Debug for MailSettings {
         f.debug_struct("MailSettings")
             .field("field_current", &self.field_current)
             .field("egress", &self.egress)
+            .field("mail_roots", &self.mail_roots.len())
             .field("trusted_authserv_ids", &self.trusted_authserv_ids)
             .field("mailbox_oauth", &self.mailbox_oauth)
             .finish_non_exhaustive()
@@ -150,6 +157,7 @@ pub fn parse_mail(var: impl Fn(&str) -> Option<String>) -> Result<Option<MailSet
         "TOWHOM_STREAM_KEYS_FILE",
     )?;
     let egress = parse_egress(&var)?;
+    let mail_roots = parse_ca_file(&var, "TOWHOM_MAIL_CA_FILE")?;
     let trusted_authserv_ids = var("TOWHOM_TRUSTED_AUTHSERV_IDS")
         .map(|v| list(&v))
         .unwrap_or_default();
@@ -192,6 +200,7 @@ pub fn parse_mail(var: impl Fn(&str) -> Option<String>) -> Result<Option<MailSet
         field_current,
         stream_keys,
         egress,
+        mail_roots,
         trusted_authserv_ids,
         mailbox_oauth,
     }))
@@ -246,7 +255,8 @@ pub async fn with_mail(
         PresetServers,
         Arc::new(roots),
         EgressGuard::new(mail.egress.clone()),
-    );
+    )
+    .with_mail_roots(mail.mail_roots.clone());
     let accounts = Arc::new(ConnectedAccounts::new(connector, pool.clone()));
     let mut service = service
         .with_accounts(AccountsConfig {
@@ -280,8 +290,12 @@ pub async fn with_mail(
         ));
     // P12.12: "Other" autodiscovery — system DNS for SRV / MX, the JMAP well-known probe through the SSRF guard
     // with the provider egress policy (a self-hosted server may sit on an allowed private network).
-    let discovery = DnsDiscovery::system(GuardedFetch::new(EgressGuard::new(mail.egress.clone())))
-        .map_err(|_| RootError::Config("/etc/resolv.conf"))?;
+    // P16.17: the probe reaches a mail server, so it trusts the operator's mail CA on top of the public roots.
+    let discovery = DnsDiscovery::system(
+        GuardedFetch::new(EgressGuard::new(mail.egress.clone()))
+            .with_extra_roots(mail.mail_roots.clone()),
+    )
+    .map_err(|_| RootError::Config("/etc/resolv.conf"))?;
     service = service.with_discovery(DiscoveryConfig::new(Box::new(LookupDiscovery(discovery))));
     if let Some(oauth) = mail.mailbox_oauth.clone() {
         service = service.with_mailbox_oauth(oauth);

@@ -215,10 +215,11 @@ its client is configured. `--fake-provider` refuses the mailbox variables; `--re
 | `TOWHOM_OIDC_AUTHORIZATION_ENDPOINT`, `TOWHOM_OIDC_TOKEN_ENDPOINT`, `TOWHOM_OIDC_JWKS_URI` | The provider's discovery values; token endpoint and JWKS must be HTTPS (certificate verified against the Mozilla roots) |
 | `TOWHOM_OIDC_REDIRECT_URI` | The backend's exact registered callback, `https://<api>/v1/auth/callback` |
 | `TOWHOM_OIDC_ISS_PARAMETER_SUPPORTED` | `true` when the provider sends RFC 9207 `iss` (default `false`) |
+| `TOWHOM_OIDC_CA_FILE` | Optional PEM file of the operator's CA certificates for an identity provider behind a private CA (token endpoint and JWKS URI); added to the public roots — see [private certificate authorities](#private-certificate-authorities) |
 | `TOWHOM_SIGNIN_REDIRECT_URIS` | Exact redirect URIs of the ToWhom clients, space or comma separated: web `https://<app>/auth/callback`, shells `towhom://auth/callback`, desktop loopback `http://127.0.0.1/<path>` (any port) |
 | `TOWHOM_SIGNIN_DATA_REGION` | Data region of a first sign-in's personal organization (required with sign-in) |
 | `TOWHOM_SIGNIN_LOCALE`, `TOWHOM_SIGNIN_ORGANIZATION_NAME` | A first sign-in's locale (default `en`) and personal organization name (default `Personal`) |
-| `TOWHOM_VAULT_DATABASE_URL_FILE`, `TOWHOM_KEK_FILE`, `TOWHOM_FIELD_ROOTS_FILE`, `TOWHOM_EGRESS`, `TOWHOM_EGRESS_PRIVATE_ALLOW` | `--real-providers` only, the worker's values (below): vault login, KEK and field roots, provider egress policy and private-network allow list |
+| `TOWHOM_VAULT_DATABASE_URL_FILE`, `TOWHOM_KEK_FILE`, `TOWHOM_FIELD_ROOTS_FILE`, `TOWHOM_EGRESS`, `TOWHOM_EGRESS_PRIVATE_ALLOW`, `TOWHOM_MAIL_CA_FILE` | `--real-providers` only, the worker's values (below): vault login, KEK and field roots, provider egress policy, private-network allow list and mail-server CA file (also trusted by the JMAP autodiscovery probe) |
 | `TOWHOM_STREAM_KEYS_FILE` | `--real-providers`: secret file of stream grant keys, cursor key format (first signs) |
 | `TOWHOM_TRUSTED_AUTHSERV_IDS` | `--real-providers`: authserv-ids whose topmost `Authentication-Results` the one-click unsubscribe trusts, space or comma separated (unset: none, fail closed) |
 | `TOWHOM_MAILBOX_OAUTH_MICROSOFT_*`, `TOWHOM_MAILBOX_OAUTH_CLIENT_REDIRECT_URIS` | Mailbox OAuth client (the worker's variables below) and the ToWhom clients' exact return addresses after an authorization; unset → the mailbox OAuth endpoints answer `503` |
@@ -245,6 +246,7 @@ account leases and drives each account through the IMAP + SMTP or JMAP adapter o
 | `TOWHOM_WORKER_ID` | Required. Lease owner name `[a-z0-9_.-]{1,64}`, unique per process |
 | `TOWHOM_EGRESS` | `self_hosted` (default) or `official_cloud` (public addresses only). Self-hosted opens no private network by itself: a provider host on a private address is refused by the SSRF guard until its network is listed in `TOWHOM_EGRESS_PRIVATE_ALLOW` |
 | `TOWHOM_EGRESS_PRIVATE_ALLOW` | Self-hosted only (refused with `official_cloud`; P16.16): CIDRs, spaces or commas, whose private addresses provider hosts may sit on — e.g. the compose network or a LAN mail server (`172.16.0.0/12`, `192.168.10.0/24`). Only addresses inside a listed network open; metadata, unspecified and multicast addresses stay refused whatever is listed. The API process reads the same value for its provider connections and autodiscovery |
+| `TOWHOM_MAIL_CA_FILE` | Optional PEM file of the operator's CA certificates for IMAP, SMTP and JMAP servers behind a private CA (P16.17); added to the public roots — see [private certificate authorities](#private-certificate-authorities). The API process reads the same file |
 | `TOWHOM_DB_MAX_CONNECTIONS` | Application pool size, 1–1000 (default 16); the vault pool has 4 more |
 | `TOWHOM_MAILBOX_OAUTH_MICROSOFT_CLIENT_ID` | ToWhom's mailbox OAuth client at Microsoft (the same client as the API process). Unset → OAuth mailboxes are unavailable and every other `TOWHOM_MAILBOX_OAUTH_MICROSOFT_*` must be unset |
 | `TOWHOM_VAPID_PRIVATE_KEY_FILE`, `TOWHOM_VAPID_SUBJECT` | The same Web Push identity as the API process (P10.13), both or neither. Set → the worker delivers wake-ups (due reminders; important new mail once a decision model is bound) through the Web Push sender; unset → nothing is pushed and due reminders wait. See [push on a self-hosted instance](#push-on-a-self-hosted-instance) |
@@ -253,6 +255,21 @@ account leases and drives each account through the IMAP + SMTP or JMAP adapter o
 Servers of per-server presets (Stalwart, Thundermail, Other) are not process configuration: each account stores
 its own, named at connect (P8.25; [sync](../architecture/sync.md#sync-worker-wiring-p814)). A configuration error
 exits 2, an unreachable database 1; messages name the variable, never its value.
+
+### Private certificate authorities
+
+A self-hosted mail server or identity provider often presents a certificate from the operator's own CA. Point
+`TOWHOM_MAIL_CA_FILE` (API process and worker: every IMAP, SMTP and JMAP connection and the JMAP autodiscovery probe)
+and `TOWHOM_OIDC_CA_FILE` (API process: the sign-in token endpoint and JWKS URI) at a PEM file holding one or more
+`CERTIFICATE` blocks (P16.17). The certificates are **added** to Mozilla's public roots, never replacing them: public
+providers keep verifying, the certificate name is still checked, and a server signed by any other CA is still refused.
+There is no plaintext or "accept any certificate" mode. A file that cannot be read, is larger than 1 MiB, is not PEM,
+holds no certificate, holds a private key or any other block, or holds a certificate that is not a usable CA stops the
+process at start with an error naming the variable (never the path or content). Remote content from mail (image proxy,
+one-click unsubscribe) never trusts these roots. The production compose does not mount the files: add them in a
+compose override, for example a read-only volume `./ca/mail-ca.pem:/etc/towhom/mail-ca.pem:ro` on `api` and `worker`
+with `TOWHOM_MAIL_CA_FILE: /etc/towhom/mail-ca.pem` in their environment. A mail server on a private address also needs
+its network in `TOWHOM_EGRESS_PRIVATE_ALLOW`.
 
 ## Official apps with a custom server address
 

@@ -77,6 +77,20 @@ impl<R: Resolve> GuardedFetch<R> {
         self
     }
 
+    /// Trusts Mozilla's root store plus `roots` (DER): the operator's private CA for mail servers
+    /// (`TOWHOM_MAIL_CA_FILE`, P16.17), added to the public roots, never replacing them. Only the provider-egress
+    /// fetch (the JMAP well-known probe) takes it; remote content from mail never does.
+    pub fn with_extra_roots(mut self, roots: Vec<CertificateDer<'static>>) -> Self {
+        let mut store = RootCertStore::empty();
+        store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        for cert in roots {
+            // An unparsable root is skipped (the configuration parser already refused one).
+            let _ = store.add(cert);
+        }
+        self.tls = connector(store);
+        self
+    }
+
     async fn send(
         &self,
         method: hyper::Method,

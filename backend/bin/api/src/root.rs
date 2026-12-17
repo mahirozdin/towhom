@@ -125,6 +125,7 @@ const SIGN_IN_VARS: &[&str] = &[
     "TOWHOM_OIDC_JWKS_URI",
     "TOWHOM_OIDC_REDIRECT_URI",
     "TOWHOM_OIDC_ISS_PARAMETER_SUPPORTED",
+    "TOWHOM_OIDC_CA_FILE",
     "TOWHOM_SIGNIN_REDIRECT_URIS",
     "TOWHOM_SIGNIN_DATA_REGION",
     "TOWHOM_SIGNIN_LOCALE",
@@ -184,7 +185,9 @@ pub fn parse_sign_in(
     .map_err(|e| format!("TOWHOM_OIDC_*: {e}"))?;
     let transport =
         HttpsIdentityProvider::new(&token_endpoint, &jwks_uri, &client_id, client_secret)
-            .map_err(|e| format!("TOWHOM_OIDC_TOKEN_ENDPOINT / TOWHOM_OIDC_JWKS_URI: {e}"))?;
+            .map_err(|e| format!("TOWHOM_OIDC_TOKEN_ENDPOINT / TOWHOM_OIDC_JWKS_URI: {e}"))?
+            // P16.17: a self-hosted identity provider behind a private CA; added to the public roots.
+            .with_extra_roots(worker::config::parse_ca_file(&var, "TOWHOM_OIDC_CA_FILE")?);
     let redirect_uris: Vec<String> = required("TOWHOM_SIGNIN_REDIRECT_URIS")?
         .split(|c: char| c == ',' || c.is_whitespace())
         .filter(|u| !u.is_empty())
