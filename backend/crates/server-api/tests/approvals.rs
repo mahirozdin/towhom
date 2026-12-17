@@ -656,3 +656,141 @@ async fn approval_queue_binds_previews_decides_and_redeems_once() {
         1
     );
 }
+
+/// P14.16 (review P14-R0-3): the stored payload and recipient hashes are keyed per tenant (data-model.md: senders and
+/// recipients appear only as keyed hashes) — HMAC under the organization's field hash key, with its key version stored
+/// — so an unkeyed SHA-256 of a guessed payload or recipient list no longer matches a row. The change is migration
+/// safe: an approval recorded before (no key version, unkeyed SHA-256) still previews, decides and sends, and a key
+/// version the deployment does not hold is refused, never guessed.
+#[tokio::test(flavor = "multi_thread")]
+async fn approval_hashes_are_keyed_per_tenant_and_legacy_rows_still_verify() {
+    use domain::id::{DraftId, MailboxAccountId};
+    use service::approvals::{HashKey, hex, payload_hash, recipients_hash};
+    use service::drafts::DraftContent;
+
+    let f = ApiFixture::start().await.expect("fixture");
+    f.store_email(ORG_A, ACCT_A, FROM).await;
+    let mail = FakeMail::new();
+    let service = f
+        .service
+        .clone()
+        .with_drafts(mail.drafts(f.app_pool().clone()));
+    let app = router(service, InstanceConfig::default());
+    let e = Env {
+        f,
+        mail,
+        app,
+        owner: token(U_OWNER_A),
+    };
+    let owner = e.owner.clone();
+    let (sender, _) = e
+        .agent("g-key", &["mail:draft", "mail:send", "approvals:read"])
+        .await;
+
+    // A new approval stores key version 1 and the keyed hashes of the exact content the preview shows.
+    let a = e.approval(&sender, D1, false).await;
+    let id = a.approval_id.clone();
+    assert_eq!(
+        e.f.texts(&format!(
+            "SELECT coalesce(hash_key_version::text, 'none') FROM approvals WHERE id = '{id}'"
+        ))
+        .await,
+        vec!["1"]
+    );
+    let p = e.preview(&owner, &id).await.ok(wire::get_approval_decode);
+    let exact = DraftContent {
+        to: p.content.to.clone(),
+        cc: p.content.cc.clone(),
+        bcc: p.content.bcc.clone().unwrap_or_default(),
+        subject: p.content.subject.clone(),
+        body_text: p.content.body_text.clone(),
+    };
+    let account: MailboxAccountId = ACCT_A.parse().expect("account");
+    let draft: DraftId = D1.parse().expect("draft");
+    let keys_a = field_keys(ORG_A);
+    let keys_b = field_keys(ORG_B);
+    let bound = |key: &HashKey<'_>| {
+        hex(&payload_hash(key, "send", account, draft, 2, &exact).expect("held version"))
+    };
+    let keyed = bound(&HashKey::Keyed(&keys_a, 1));
+    let unkeyed = bound(&HashKey::Unkeyed);
+    assert_eq!(a.payload_hash, keyed);
+    assert_eq!(p.approval.payload_hash, keyed);
+    assert_ne!(a.payload_hash, unkeyed, "not a plain SHA-256");
+    assert_ne!(
+        a.payload_hash,
+        bound(&HashKey::Keyed(&keys_b, 1)),
+        "tenant-scoped"
+    );
+    let stored = |column: &str| {
+        let sql = format!("SELECT encode({column}, 'hex') FROM approvals WHERE id = '{id}'");
+        let f = &e.f;
+        async move { f.texts(&sql).await.remove(0) }
+    };
+    assert_eq!(stored("exact_payload_hash").await, keyed);
+    let rcpt_keyed = hex(&recipients_hash(&HashKey::Keyed(&keys_a, 1), &exact).expect("held"));
+    let rcpt_unkeyed = hex(&recipients_hash(&HashKey::Unkeyed, &exact).expect("unkeyed"));
+    assert_eq!(stored("recipients_hash").await, rcpt_keyed);
+    assert_ne!(
+        rcpt_keyed, rcpt_unkeyed,
+        "recipients are not a plain SHA-256"
+    );
+    assert_ne!(
+        rcpt_keyed,
+        hex(&recipients_hash(&HashKey::Keyed(&keys_b, 1), &exact).expect("held")),
+        "recipients tenant-scoped"
+    );
+
+    // A key version this deployment does not hold: preview and approval are refused (409), not guessed.
+    let other = e.approval(&sender, D2, false).await;
+    e.f.exec(&format!(
+        "UPDATE approvals SET hash_key_version = 9 WHERE id = '{}'",
+        other.approval_id
+    ))
+    .await;
+    is(&e.preview(&owner, &other.approval_id).await, CONFLICT);
+    is(
+        &e.decide(
+            &owner,
+            &other.approval_id,
+            "d-v9",
+            &decide(wire::ApprovalVerdict::Approve, &other.payload_hash),
+        )
+        .await,
+        CONFLICT,
+    );
+
+    // A row recorded before P14.16 (no key version, unkeyed SHA-256) still previews, is approved and sends once.
+    e.f.exec(&format!(
+        "UPDATE approvals SET hash_key_version = NULL, exact_payload_hash = decode('{unkeyed}', 'hex'),
+                              recipients_hash = decode('{rcpt_unkeyed}', 'hex') WHERE id = '{id}'"
+    ))
+    .await;
+    let legacy = e.preview(&owner, &id).await.ok(wire::get_approval_decode);
+    assert_eq!(legacy.approval.payload_hash, unkeyed);
+    is(
+        &e.decide(
+            &owner,
+            &id,
+            "d-keyed",
+            &decide(wire::ApprovalVerdict::Approve, &keyed),
+        )
+        .await,
+        CONFLICT,
+    );
+    let d = e
+        .decide(
+            &owner,
+            &id,
+            "d-legacy",
+            &decide(wire::ApprovalVerdict::Approve, &unkeyed),
+        )
+        .await
+        .ok(wire::decide_approval_decode);
+    assert_eq!(d.status, wire::ApprovalStatus::Approved);
+    let op = e
+        .send(&sender, D1, "s-legacy", &send(2, Some(&id)))
+        .await
+        .ok(wire::send_draft_decode);
+    assert_eq!(op.status, wire::OperationStatus::Accepted);
+}

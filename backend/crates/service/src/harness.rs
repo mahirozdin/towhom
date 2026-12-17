@@ -618,6 +618,17 @@ pub const FIELD_ROOT: &[u8] = b"fixture-field-root-0123456789abcdef";
 /// Deployment root of the fixture's vault KEK (test-only).
 pub const VAULT_ROOT: &[u8] = b"fixture-vault-root-0123456789abcdef";
 
+/// The field keyring the fixture's service derives for `organization` (version 1 of [`FIELD_ROOT`]): tests that check
+/// a keyed hash recompute it with this (P14.16).
+pub fn field_keys(organization: &str) -> FieldKeyring {
+    FieldKeyring::derive(
+        organization.parse().expect("organization id"),
+        &[(1, FIELD_ROOT)],
+        1,
+    )
+    .expect("keyring")
+}
+
 /// The fixture's stream grant keyring (key ID 1; test-only secret).
 pub fn stream_keyring() -> provider_sync::stream::StreamKeyring {
     use provider_sync::stream::{StreamKey, StreamKeyring};

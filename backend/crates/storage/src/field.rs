@@ -110,6 +110,10 @@ pub enum HashPurpose {
     MessageId,
     /// A normalized subject (`threads.subject_hash`, the low-confidence threading fallback).
     ThreadSubject,
+    /// The exact payload an approval binds (`approvals.exact_payload_hash`, P14.16; [`FieldKeyring::digest`]).
+    ApprovalPayload,
+    /// The recipient set an approval binds (`approvals.recipients_hash`, P14.16; [`FieldKeyring::digest`]).
+    ApprovalRecipients,
 }
 
 impl HashPurpose {
@@ -119,6 +123,8 @@ impl HashPurpose {
             Self::ProviderIdentity => b"provider-identity",
             Self::MessageId => b"message-id",
             Self::ThreadSubject => b"thread-subject",
+            Self::ApprovalPayload => b"approval-payload",
+            Self::ApprovalRecipients => b"approval-recipients",
         }
     }
 }
@@ -306,18 +312,36 @@ impl FieldKeyring {
     }
 
     fn hash_with(&self, version: u32, purpose: HashPurpose, value: &str) -> Option<KeyedHash> {
+        self.digest_with(version, purpose, normalize(value).as_bytes())
+    }
+
+    /// The keyed hash of the exact bytes `data` (not normalized) under key `version`; `None` when this keyring does
+    /// not hold that version. For values whose every byte matters, such as the payload an approval binds (P14.16):
+    /// verify a stored digest with the version stored next to it.
+    pub fn digest_with(
+        &self,
+        version: u32,
+        purpose: HashPurpose,
+        data: &[u8],
+    ) -> Option<KeyedHash> {
         let keys = self.versions.get(&version)?;
         let mut mac = <HmacSha256 as hmac::KeyInit>::new_from_slice(keys.hash.as_slice())
             .expect("HMAC takes any key length");
         mac.update(purpose.label());
         mac.update(&[0]);
-        mac.update(normalize(value).as_bytes());
+        mac.update(data);
         let mut digest = [0u8; HASH_LEN];
         digest.copy_from_slice(&mac.finalize().into_bytes());
         Some(KeyedHash {
             key_version: version,
             digest,
         })
+    }
+
+    /// The keyed hash of the exact bytes `data` under the current version (what a write stores).
+    pub fn digest(&self, purpose: HashPurpose, data: &[u8]) -> KeyedHash {
+        self.digest_with(self.current, purpose, data)
+            .expect("the current version is always held")
     }
 
     /// The keyed hash of the normalized `value` under the current version (what a write stores).
