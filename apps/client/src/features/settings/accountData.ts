@@ -6,7 +6,10 @@
 //     here and the backend never answers it again (the list carries metadata only);
 //   - export: `POST /v1/privacy/export` answers the JSON document this device saves as a download;
 //   - deletion: `DELETE /v1/me` (step-up protected) records the irreversible request and signs the member out on
-//     every device; the erase completes within the ADR-0015 rule (DELETION_DEADLINE_DAYS).
+//     every device; the erase completes within the ADR-0015 rule (DELETION_DEADLINE_DAYS);
+//   - the public deletion link (P16.13, store checklist S-04): the web client answers ACCOUNT_DELETION_PATH without a
+//     session (AccountDeletionInfo.tsx above the sign-in); its URL on the official web origin goes into the Play
+//     listing (apps/shell-capacitor/src/privacy.cjs `accountDeletionUrl`).
 import type { AccountDeletion, AccountExport, ApiClient, ByokKey } from '../../generated/api';
 import type { SettingsApiOptions } from './settings';
 
@@ -15,6 +18,17 @@ export const BYOK_CONSENT_VERSION = 'byok-consent-2026-12';
 
 /** Days within which a requested deletion completes (ADR-0015 [PROPOSED]); the screen states it. */
 export const DELETION_DEADLINE_DAYS = 30;
+
+/**
+ * Path of the public account-deletion page of the web client (Play's account-deletion web link, S-04). The mobile
+ * shell's store answers name the same path (apps/shell-capacitor/src/privacy.cjs, checked by its test).
+ */
+export const ACCOUNT_DELETION_PATH = '/delete-account';
+
+/** Whether a page path is the public account-deletion page (one trailing slash tolerated; case-sensitive). */
+export function isAccountDeletionPath(pathname: string | undefined): boolean {
+  return pathname === ACCOUNT_DELETION_PATH || pathname === `${ACCOUNT_DELETION_PATH}/`;
+}
 
 export type ByokApi = Pick<ApiClient, 'listByokKeys' | 'putByokKey' | 'revokeByokKey'>;
 

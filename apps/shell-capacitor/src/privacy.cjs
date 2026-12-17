@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Store privacy declarations of the official mobile apps (P16.09, store checklist S-05, S-06, S-12): one data inventory
-// from which the iOS privacy manifest (PrivacyInfo.xcprivacy, written into the generated project by scripts/native.cjs)
-// and the Play data safety answers are derived, plus the Android permission allowlist. Source of the inventory: the
+// Store privacy declarations of the official mobile apps (P16.09, store checklist S-05, S-06, S-12; the deletion answer
+// and web link S-04, P16.13): one data inventory from which the iOS privacy manifest (PrivacyInfo.xcprivacy, written
+// into the generated project by scripts/native.cjs) and the Play data safety answers are derived, plus the Android permission allowlist. Source of the inventory: the
 // data ownership matrix (docs/architecture/data-model.md) and I-06 / I-15. These are draft answers checked against the
 // stores' current forms at submission (P18.03, M19); nothing here is a compliance claim.
 'use strict';
@@ -92,14 +92,33 @@ ${types}\t</array>
 `;
 }
 
+/**
+ * Path of the web client's public account-deletion page (P16.13, store checklist S-04: Play's account-deletion web
+ * link). The client answers it (apps/client/src/features/settings/accountData.ts ACCOUNT_DELETION_PATH; the test checks
+ * both name the same path).
+ */
+const ACCOUNT_DELETION_PATH = '/delete-account';
+
+/**
+ * The account-deletion URL for the Play listing on a web origin (`https://host[:port]`, an optional trailing slash).
+ * The official web origin waits for the domain (M03); the URL is entered at submission (P18.03, M19).
+ */
+function accountDeletionUrl(webOrigin) {
+  const m = /^https:\/\/([A-Za-z0-9.-]+(?::\d{1,5})?)\/?$/.exec(typeof webOrigin === 'string' ? webOrigin : '');
+  if (!m) throw new Error(`account deletion link: ${String(webOrigin)} is not an https origin`);
+  return `https://${m[1]}${ACCOUNT_DELETION_PATH}`;
+}
+
 /** The Play data safety answers derived from the same inventory. */
 function dataSafety(inventory = DATA_INVENTORY) {
   return {
     collectsData: inventory.length > 0,
     sharesData: inventory.some((d) => d.shared),
     encryptedInTransit: true,
-    // Answered "yes" only once the in-app deletion and its web link ship (TODO P16.13, after P12.11).
-    deletionRequest: 'P16.13',
+    // P16.13 (S-04): deletion is requested in the app (Settings → Your data, `DELETE /v1/me`) and through the public
+    // web link (accountDeletionUrl); the erase completes within the ADR-0015 rule.
+    deletionRequest: true,
+    accountDeletion: { inApp: true, webPath: ACCOUNT_DELETION_PATH },
     types: inventory.filter((d) => !d.play.note).map((d) => ({
       category: d.play.category, type: d.play.type, collected: true, shared: d.shared,
       ephemeral: false, required: !d.optional, purposes: ['App functionality'],
@@ -134,6 +153,6 @@ function checkPermissions(manifests) {
 }
 
 module.exports = {
-  APP_FUNCTIONALITY, DATA_INVENTORY, NOT_COLLECTED, ALLOWED_PERMISSIONS,
-  privacyManifest, dataSafety, checkPermissions,
+  APP_FUNCTIONALITY, DATA_INVENTORY, NOT_COLLECTED, ALLOWED_PERMISSIONS, ACCOUNT_DELETION_PATH,
+  privacyManifest, dataSafety, checkPermissions, accountDeletionUrl,
 };

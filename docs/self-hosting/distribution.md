@@ -127,8 +127,12 @@ Code: `apps/shell-capacitor` (`scripts/native.cjs`, `src/privacy.cjs`), packaged
 - **Android permissions (S-12):** allowlist INTERNET, POST_NOTIFICATIONS and the Firebase Messaging set
   (ACCESS_NETWORK_STATE, WAKE_LOCK, `c2dm.permission.RECEIVE`, the app-scoped dynamic-receiver permission); checked on
   the app manifest at every generation and on the merged manifest after a Gradle build.
-- **In-app account deletion (S-04):** the deletion endpoint (`DELETE /v1/me`) and the Settings entry exist since
-  P12.11; reaching it in the store builds, its web link for Play and the data safety deletion answer are TODO P16.13.
+- **Account deletion (S-04):** the official iOS and Android apps reach Settings → Your data → Delete my account
+  (`DELETE /v1/me`, step-up protected, P12.11) like every surface; the web client answers the public link
+  `/delete-account` without a session (what deleting does, the ADR-0015 retention rule and the steps, above the
+  sign-in). The Play listing's URL is `accountDeletionUrl(<official web origin>)` from `src/privacy.cjs` (origin waits
+  for M03; entered at submission, M19); the data safety answer to "users can request deletion" is yes. Tests:
+  `apps/client/tests/store-account-deletion.test.tsx`, `tests/privacy.test.cjs` (P16.13).
 - Device checks of the built apps are MV-03; nothing here runs in CI (I-18).
 
 <sub>Blueprint §15.4</sub>

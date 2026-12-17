@@ -35,6 +35,8 @@
 // ID and public computer choice for the push switch, a refresh after Settings changed the store, and the sign-out
 // (store wiped) once an account deletion was requested. The store Settings uses is the one the runtimes opened with
 // `openSessionStore(…, { publicComputer })`.
+// P16.13 (store checklist S-04): the public account-deletion link (ACCOUNT_DELETION_PATH, given in the Play listing)
+// shows what deleting does and its steps above the sign-in while nobody is signed in; deleting is Settings' flow.
 import { type ReactNode, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { I18nProvider } from '../i18n/I18nProvider';
 import { type MessageKey, resolveLocale, translate } from '../i18n';
@@ -61,6 +63,8 @@ import { createBackendClient } from '../sync/network';
 import type { ConnectivityEvents } from '../sync/runtime';
 import type { MailRuntimeStore, MailRuntimes } from './mailRuntimes';
 import type { MailAreaSettings } from './mailArea';
+import { AccountDeletionInfo } from '../features/settings/AccountDeletionInfo';
+import { isAccountDeletionPath } from '../features/settings/accountData';
 import { AppShell } from './AppShell';
 import { type BackendStatus, checkConfiguredBackend } from './backendStatus';
 
@@ -155,6 +159,7 @@ export function App({ adapter, fetch: fetchFn, localStore, connectivity, appShel
   const [mailboxReturned, setMailboxReturned] = useState(false);
   // Read during render: absent when rendered outside a browser (static markup).
   const pageOrigin = globalThis.location?.origin ?? '';
+  const deletionPage = isAccountDeletionPath(globalThis.location?.pathname);
   const connect = useCallback(
     (input: string) => connectToServer(input, { store: addresses, pageOrigin, ...(fetchFn ? { fetch: fetchFn } : {}) }),
     [addresses, pageOrigin, fetchFn],
@@ -411,6 +416,7 @@ export function App({ adapter, fetch: fetchFn, localStore, connectivity, appShel
   return (
     <main id="app-root" data-backend={backend}>
       <I18nProvider locale={locale}>
+        {deletionPage && !signedIn ? <AccountDeletionInfo /> : null}
         <AppShell
           session={null}
           onboarding={onboarding ? { ...onboarding, callback: mailboxCallback } : undefined}

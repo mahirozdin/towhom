@@ -27,7 +27,8 @@
 
 ## P16.13
 
-- [ ] ⛓P12.11 **P16.13 — In-app account deletion in the store builds.** P16.09 remainder (store checklist S-04, [mobile store builds](../self-hosting/distribution.md#mobile-store-builds)): the Settings deletion entry over the P12.11 endpoint reachable on iOS/Android, a public web deletion link for the Play listing, the data safety deletion answer in `apps/shell-capacitor/src/privacy.cjs` set to yes; tests. Kritik yol. Kaynak: P16.09. Bağımlılık: P12.11.
+- [x] ⛓P12.11 **P16.13 — In-app account deletion in the store builds.** P16.09 remainder (store checklist S-04, [mobile store builds](../self-hosting/distribution.md#mobile-store-builds)): the Settings deletion entry over the P12.11 endpoint reachable on iOS/Android, a public web deletion link for the Play listing, the data safety deletion answer in `apps/shell-capacitor/src/privacy.cjs` set to yes; tests. Kritik yol. Kaynak: P16.09. Bağımlılık: P12.11.
+- Done (2026-12-17): the official iOS/Android apps (Capacitor adapter) reach Settings → Your data → Delete my account (`DELETE /v1/me`, sign-out + store wipe); the web client answers the public link `ACCOUNT_DELETION_PATH` = `/delete-account` without a session (`AccountDeletionInfo.tsx` above the sign-in: what is deleted, ADR-0015 retention, steps; EN + TR); `privacy.cjs` `dataSafety().deletionRequest` = yes, `accountDeletion`, `accountDeletionUrl(origin)` for the Play listing (official origin waits for M03, entered at M19); tests `apps/client/tests/store-account-deletion.test.tsx`, `apps/shell-capacitor/tests/privacy.test.cjs`.
 
 ## P12.01
 
