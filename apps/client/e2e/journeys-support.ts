@@ -118,6 +118,10 @@ export class ProductBackend {
     if (method === 'GET' && path === '/v1/entitlements') return reply(200, { managed_ai_credits: false, ai_trial_days: 0 });
     // the signed-in shell polls the approval queue (UX-16, P14.03); a fresh account has none
     if (method === 'GET' && path === '/v1/approvals') return reply(200, { approvals: [] });
+    // The signed-in shell polls reminders, scheduled sends and working hours (P12.10).
+    if (method === 'GET' && path === '/v1/reminders') return reply(200, { reminders: [] });
+    if (method === 'GET' && path === '/v1/sends/scheduled') return reply(200, { sends: [] });
+    if (method === 'GET' && path === '/v1/me/working-hours') return reply(200, { enabled: false, days: [], inside_now: true, revision: 0 });
     this.misses.push(`${method} ${path}`);
     return reply(404, err('not_found'));
   };
