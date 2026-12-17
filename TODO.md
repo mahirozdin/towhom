@@ -23,7 +23,7 @@
 | P7 | IN_PROGRESS | Providers: MIME, IMAP/SMTP | P7.16 |
 | P8 | IN_PROGRESS | Providers: JMAP, sync, send | P8.12 (⏸M05,M06), P8.35 |
 | P9 | IN_PROGRESS | Smart mail: decision engine | P9.08 (⏸M15), P9.10 (⏸M12,M15) |
-| P10 | IN_PROGRESS | Smart mail: boxes, push | P10.09 (⏸M15), P10.18–P10.19 (P10.09, P10.12–P10.14 bilinen sorun) |
+| P10 | IN_PROGRESS | Smart mail: boxes, push | P10.09 (⏸M15) (P10.09, P10.12–P10.14 bilinen sorun) |
 | P11 | DONE | Product UX: inbox, reader, search | — |
 | P12 | IN_PROGRESS | Product UX: compose, settings | P12.14, P12.18–P12.24 |
 | P13 | IN_PROGRESS | AI | P13.10 (⏸M13) |
@@ -356,7 +356,7 @@ Closed tasks keep their title here; full text: [docs/todo/archive.md](docs/todo/
 - [x] **P10.16 — Concurrent first push registrations must recover from the insert race.** `backend/crates/events/src/push.rs:496`: the losing insert violates the pair constraint and aborts the PostgreSQL transaction, so the winning-row lookup fails; use a savepoint or ON CONFLICT (P10-R0-10). Kaynak: P10 faz review.
 - [x] **P10.17 — An exact threshold score must match a Smart Box.** `backend/crates/decision-engine/src/boxes.rs:113`: a score of 0.9000 stored as f32 widens to ~0.899999976 and fails `>= 0.9` (f64); compare on the stored precision (P10-R0-11). Kaynak: P10 faz review.
 - [x] **P10.18 — Classification pass must not outrun the account lease.** `backend/bin/worker/src/decide.rs:500`: `run_classification` (up to 50 messages, 10s wait each, stale `now_ms` fence) can run for minutes and delay sends and actions while the 90s lease expires; bound the pass by time and renew the lease (P10-R0-3). Kaynak: P10 faz review.
-- [ ] **P10.19 — A model mismatch must not requeue `box.rescore` forever.** `backend/bin/worker/src/decide.rs:387`: `PoolBoxScorer` reports the pool's `model_version` but `rescore_smart_box` compares the service's `active_model`; on a mismatch every commit is Discarded, `stale > 0` counts as progress and `yield_job` loops forever; fail the job or end it on no real progress (P10-R0-4). Kaynak: P10 faz review.
+- [x] **P10.19 — A model mismatch must not requeue `box.rescore` forever.** `backend/bin/worker/src/decide.rs:387`: `PoolBoxScorer` reports the pool's `model_version` but `rescore_smart_box` compares the service's `active_model`; on a mismatch every commit is Discarded, `stale > 0` counts as progress and `yield_job` loops forever; fail the job or end it on no real progress (P10-R0-4). Kaynak: P10 faz review.
 
 ### Kabul kriterleri
 - Blueprint P3 exit gate: EN + TR quality/latency review recorded; E09 green (boxes never mutate the provider).

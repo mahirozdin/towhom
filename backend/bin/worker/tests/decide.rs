@@ -952,3 +952,120 @@ async fn classification_pass_keeps_the_lease_and_stops_at_its_time_budget() {
         "read-only (I-07)"
     );
 }
+
+/// P10.19 (review P10-R0-4): when the worker's model pool is not the model the service counts scores of, every
+/// commit of a `box.rescore` pass would be discarded as stale. Expected from the task text: such a pass is no
+/// progress and must never hand the job straight back to the queue (an endless loop); the job ends (dead
+/// letter) at once, before any provider fetch or model run, and the box's coverage stays visibly partial.
+#[tokio::test(flavor = "multi_thread")]
+async fn box_rescore_with_a_mismatched_model_ends_the_job_instead_of_requeuing_it() {
+    let f = ApiFixture::start().await.expect("fixture");
+    let pool = f.app_pool().clone();
+    // The service counts scores of another model than the one the pool serves.
+    let service = f.service.clone().with_smart_boxes(SmartBoxConfig {
+        active_model: "decision-test-v0".to_owned(),
+    });
+    let background = Arc::new(Mutex::new(0u32));
+    let b = background.clone();
+    let model = ModelPool::start(
+        PoolConfig {
+            workers: 1,
+            ..PoolConfig::default()
+        },
+        move |_| {
+            Ok(Box::new(BodyModel {
+                background: b.clone(),
+            }) as Box<dyn DecisionBackend>)
+        },
+    )
+    .expect("model pool");
+    let config = DecisionConfig {
+        wait: Duration::from_secs(20),
+        rescore_jobs: 1,
+        rescore_limit: 1,
+        retry_ms: 5_000,
+        ..DecisionConfig::default()
+    };
+    let decisions = Decisions {
+        service: Arc::new(service.clone()),
+        client: Arc::new(DecisionClient::new(Arc::new(model), calibrator(), config)),
+    };
+    let leases = connection_manager::lease::LeaseManager::new(pool.clone(), OWNER).unwrap();
+    let lease = leases
+        .claim(10, 3_600_000, now_ms())
+        .await
+        .expect("claim")
+        .into_iter()
+        .find(|l| l.account == id::<MailboxAccountId>(ACCT_A))
+        .expect("ACCT_A lease");
+    let keys = FieldKeyring::derive(id(ORG_A), &[(1, FIELD_ROOT)], 1).expect("keyring");
+    let queue = JobQueue::new(pool.clone(), OWNER, Backoff::default()).unwrap();
+    let provider = Provider::new();
+    deliver_m0_m2(&provider);
+    deliver_m1(&provider);
+
+    let def = format!(
+        r#"{{"name":"Invoices","version":1,"semantic":[{{"label":"{LABEL}","min_score":0.8}}],"action":"view_only"}}"#
+    );
+    let created = service
+        .create_smart_box(&caller(U_OWNER_A), "k-box-mismatch", &def)
+        .await
+        .expect("box");
+    let box_id = created.id.to_string();
+    let start = now_ms() + 1;
+    let warm = *background.lock().unwrap();
+
+    let p = run_box_rescore(
+        &pool, OWNER, &lease, &provider, &keys, &queue, &decisions, start,
+    )
+    .await
+    .expect("rescore pass");
+    assert_eq!(
+        p,
+        RescorePass {
+            jobs: 1,
+            scored: 0,
+            completed: 0,
+            requeued: 0
+        },
+        "a pass whose results are all stale is never progress"
+    );
+    let (status, _, _) = job(&f, &box_id).await;
+    assert_eq!(status, "dead", "the job ends instead of looping");
+    assert_eq!(
+        f.count(&format!(
+            "SELECT count(*) FROM job_dead_letters d JOIN jobs j ON j.id = d.job_id
+              WHERE j.ref_id = '{box_id}' AND d.error_code = 'model_mismatch'"
+        ))
+        .await,
+        1,
+        "dead letter names the cause"
+    );
+    assert!(
+        !provider.calls().iter().any(|c| c.starts_with("fetch")),
+        "no provider fetch for results that would be discarded"
+    );
+    assert_eq!(*background.lock().unwrap(), warm, "no model run");
+    assert_eq!(
+        run_box_rescore(
+            &pool,
+            OWNER,
+            &lease,
+            &provider,
+            &keys,
+            &queue,
+            &decisions,
+            start + 600_000
+        )
+        .await
+        .expect("rescore pass")
+        .jobs,
+        0,
+        "nothing left to claim"
+    );
+    assert_eq!(
+        f.count("SELECT count(*) FROM semantic_box_matches").await,
+        0,
+        "coverage stays partial, never guessed"
+    );
+}

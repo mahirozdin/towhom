@@ -25,8 +25,10 @@
 //! * **Box rescoring** ([`run_box_rescore`]): claims the account's low-priority `box.rescore` jobs and runs
 //!   `Service::rescore_smart_box` with the production [`PoolBoxScorer`] (background lane). A pass that leaves
 //!   messages unscored hands the job back to the queue at once (bounded passes, re-queued at low priority until
-//!   coverage is complete); a pass without any progress (model unavailable or overloaded, nothing answered) is a
-//!   retryable failure that waits [`DecisionConfig::retry_ms`]; complete coverage completes the job.
+//!   coverage is complete); a pass without any progress (model unavailable or overloaded, nothing answered, or
+//!   every result discarded as stale) is a retryable failure that waits [`DecisionConfig::retry_ms`]; complete
+//!   coverage completes the job. A worker whose model pool is not the model the service counts ends its jobs at
+//!   once as `model_mismatch` (P10.19): their results could only ever be stale.
 //!
 //! The model runtime is the deployment's [`ModelPool`] (backend from the selected artifact); a worker without a
 //! [`DecisionClient`] runs neither pass, so mail stays unclassified and boxes stay at partial coverage — visible,
@@ -439,6 +441,28 @@ pub async fn run_box_rescore<A: ProviderAdapter + Sync>(
     if jobs.is_empty() {
         return Ok(pass);
     }
+    // A pool serving another model than the one the service counts would score only stale results: every commit
+    // discarded, no pass ever progressing. Such a job ends at once (dead letter `model_mismatch`), before any
+    // provider fetch or model run; a missing model stays the retryable `model_unavailable` (P10.19).
+    let mismatch = decisions
+        .service
+        .smart_box_model()
+        .is_some_and(|active| active != client.model_version());
+    if mismatch {
+        for job in jobs {
+            pass.jobs += 1;
+            fail(
+                queue,
+                &job,
+                Failure::Permanent {
+                    code: "model_mismatch",
+                },
+                now_ms,
+            )
+            .await?;
+        }
+        return Ok(pass);
+    }
     let mut scorer = PoolBoxScorer::new(pool, adapter, lease, keys, client).await?;
     for job in jobs {
         pass.jobs += 1;
@@ -473,13 +497,14 @@ pub async fn run_box_rescore<A: ProviderAdapter + Sync>(
                         .await
                         .map_err(|_| WorkerError::Database)?;
                     pass.completed += 1;
-                } else if out.scored + out.stale > 0 {
-                    // Progress: straight back to the queue in its low-priority lane for the next bounded pass.
+                } else if out.scored > 0 {
+                    // Progress: straight back to the queue in its low-priority lane for the next bounded pass. Only
+                    // a committed score is progress: results discarded as stale never are (P10.19).
                     yield_job(pool, &job, job.cursor_hint_enc.as_deref(), now_ms).await?;
                     pass.requeued += 1;
                 } else {
-                    // Nothing answered: wait, and let the attempt budget end a job that never progresses (its
-                    // coverage stays visibly partial; the next edit enqueues it again).
+                    // Nothing committed (not answered, or only stale): wait, and let the attempt budget end a job
+                    // that never progresses (its coverage stays visibly partial; the next edit enqueues it again).
                     fail(queue, &job, retry("box_rescore_pending"), now_ms).await?;
                 }
             }
