@@ -726,6 +726,71 @@ async fn webhooks_challenge_sign_retry_replay_rotate_and_recheck_scopes() {
     let env = conforms(&to_agent[0].body);
     assert_eq!(env["account_id"], ACCT_A);
     assert!(signed_by(&to_agent[0], &aw.secret));
+    // P14.11: replay, rotate and delete made by the agent are audited as the agent grant, not its member.
+    let agent_audited = |action: &str, webhook: &str| {
+        format!(
+            "SELECT count(*) FROM audit_events WHERE action = '{action}'
+                AND target_ref = 'webhook_endpoint:{webhook}' AND actor_type = 'agent' AND actor_id = '{}'",
+            agent.grant.grant_id
+        )
+    };
+    call(
+        &app,
+        wire::replay_webhook_delivery_request(
+            &aw.webhook.webhook_id,
+            &to_agent[0].delivery_id,
+            "a-rp",
+            None,
+            Some(ORG_A),
+        ),
+        &agent.token,
+    )
+    .await
+    .ok(wire::replay_webhook_delivery_decode);
+    assert_eq!(
+        f.count(&agent_audited("webhook.replay", &aw.webhook.webhook_id))
+            .await,
+        1
+    );
+    let report = service.deliver_due_webhooks(50).await.expect("deliver");
+    assert_eq!(report.delivered, 1, "{report:?}");
+    rx.take();
+    let agent_rotated = call(
+        &app,
+        wire::rotate_webhook_secret_request(&aw.webhook.webhook_id, "a-rot", None, Some(ORG_A)),
+        &agent.token,
+    )
+    .await
+    .ok(wire::rotate_webhook_secret_decode);
+    assert_eq!(
+        f.count(&agent_audited(
+            "webhook.rotate_secret",
+            &aw.webhook.webhook_id
+        ))
+        .await,
+        1
+    );
+    let gone = create(
+        &app,
+        &agent.token,
+        ORG_A,
+        "a-4",
+        &hook(&format!("{base}/agent"), &["approval.decided"], None),
+    )
+    .await
+    .ok(wire::create_webhook_decode);
+    call(
+        &app,
+        wire::delete_webhook_request(&gone.webhook.webhook_id, "a-del", None, Some(ORG_A)),
+        &agent.token,
+    )
+    .await
+    .ok(wire::delete_webhook_decode);
+    assert_eq!(
+        f.count(&agent_audited("webhook.delete", &gone.webhook.webhook_id))
+            .await,
+        1
+    );
     // Revoking the grant: the next event is skipped, nothing is posted.
     revoke(&app, "r-8", &agent.grant.grant_id).await;
     queue(&f, ORG_A, ACCT_A, &aw.webhook.webhook_id, 3).await;
@@ -868,10 +933,10 @@ async fn webhooks_challenge_sign_retry_replay_rotate_and_recheck_scopes() {
         0
     );
     for (action, n) in [
-        ("webhook.create", 5),
-        ("webhook.rotate_secret", 1),
-        ("webhook.replay", 1),
-        ("webhook.delete", 1),
+        ("webhook.create", 6),
+        ("webhook.rotate_secret", 2),
+        ("webhook.replay", 2),
+        ("webhook.delete", 2),
     ] {
         assert_eq!(
             f.count(&format!(
@@ -888,7 +953,9 @@ async fn webhooks_challenge_sign_retry_replay_rotate_and_recheck_scopes() {
             "canary-path-token-77",
             &secret1[6..],
             &secret2[6..],
-            &aw.secret[6..]
+            &aw.secret[6..],
+            &agent_rotated.secret[6..],
+            &gone.secret[6..]
         ])
         .await,
         Vec::<String>::new()
