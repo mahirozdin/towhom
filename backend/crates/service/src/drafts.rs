@@ -771,9 +771,21 @@ impl Service {
             .ok_or_else(hidden)?;
         Self::require_scopes(&mut auth, account, SEND_SCOPES, hidden()).await?;
         self.charge(&auth, Some(account))?;
-        // P15.08: every send (agent sends included) passes the free-tier abuse controls.
-        self.abuse_check(&mut auth, crate::abuse::AbuseAction::Send)
-            .await?;
+        // P15.08: every new send (agent sends included) passes the free-tier abuse controls. P15.09: a key already
+        // recorded for this account is a replay (the port answers with the original operation, or `conflict` for
+        // another payload) and never a new send, so it neither spends nor is refused by the sends/burst windows.
+        let replay: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM operation_dedupe
+                             WHERE mailbox_account_id = $1::uuid AND dedupe_key = $2)",
+        )
+        .bind(account.to_string())
+        .bind(key)
+        .fetch_one(&mut *auth.tx)
+        .await?;
+        if !replay {
+            self.abuse_check(&mut auth, crate::abuse::AbuseAction::Send)
+                .await?;
+        }
         let organization = auth.context.organization;
         let membership = auth.context.membership;
         let mut operation = OperationId::from_uuid(new_id()?);

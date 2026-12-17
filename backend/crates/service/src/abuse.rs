@@ -9,7 +9,7 @@
 //!
 //! * `connect_account` and `begin_mailbox_oauth` count one [`AbuseAction::ConnectMailbox`] (a replayed connect with
 //!   the same idempotency key is not a new attempt); `send_draft` counts one [`AbuseAction::Send`] (agent sends
-//!   included).
+//!   included) for a new send only: a key already in `operation_dedupe` for the account is a replay (P15.09).
 //! * Mapping: an unverified account or a risk hold is `403 scope_required` (waiting does not help); a window is
 //!   `429 rate_limited` with `Retry-After`.
 //! * The default guard is off (amounts [TBD]); a self-hosted instance accepts only that, so it never reads the

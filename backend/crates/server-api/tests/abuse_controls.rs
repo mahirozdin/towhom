@@ -15,7 +15,9 @@
 //!   consume nothing; one user's budget never spends another's;
 //! * the verification and risk-hold signals are backend records the application role can read for the caller
 //!   only and never write, so a user cannot verify itself or lift its own hold;
-//! * without an abuse configuration (the default of every instance) nothing is limited.
+//! * without an abuse configuration (the default of every instance) nothing is limited;
+//! * a replayed send (same Idempotency-Key, same payload) is not a new attempt (P15.09): it returns the original
+//!   operation, consumes no send budget and is never refused by the window.
 //!
 //! Needs PostgreSQL: `TOWHOM_TEST_DATABASE_URL`, else a throwaway `postgres:18.6` container through Docker.
 
@@ -332,6 +334,98 @@ async fn abuse_controls_guard_connect_and_send_on_the_free_tier() {
     )
     .await;
     assert_eq!(r.status, 202, "{}", r.show());
+}
+
+fn operation_id(r: &Reply) -> String {
+    serde_json::from_slice::<wire::Operation>(&r.body)
+        .expect("operation")
+        .operation_id
+}
+
+/// P15.09: a send replayed with the same Idempotency-Key returns the original operation and spends nothing, even
+/// once the window is full.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replayed_send_is_not_a_new_attempt() {
+    let f = ApiFixture::start().await.expect("fixture");
+    f.store_email(ORG_A, ACCT_A, "gönderen@örnek.test").await;
+    let mail = FakeMail::new();
+    let mut limits = config();
+    limits.sends = Some(Limit {
+        requests: 2,
+        window_ms: 3_600_000,
+    });
+    let guard = AbuseGuard::new(Deployment::OfficialCloud, limits).expect("config");
+    let service = f
+        .service
+        .clone()
+        .with_drafts(mail.drafts(f.app_pool().clone()))
+        .with_abuse_guard(guard);
+    let app = router(service, InstanceConfig::default());
+    f.exec(&format!(
+        "INSERT INTO account_standing (user_id, verified_at) VALUES ('{U_OWNER_A}', now())"
+    ))
+    .await;
+    for (key, id) in [("k-d1", D1), ("k-d2", D2), ("k-d3", D3)] {
+        let r = call(
+            &app,
+            wire::create_draft_request(key, None, Some(ORG_A), &draft(id, ACCT_A)),
+            U_OWNER_A,
+        )
+        .await;
+        assert_eq!(r.status, 201, "{}", r.show());
+    }
+
+    let first = call(
+        &app,
+        wire::send_draft_request(D1, "s-1", None, Some(ORG_A), &send_now()),
+        U_OWNER_A,
+    )
+    .await;
+    assert_eq!(first.status, 202, "{}", first.show());
+    let original = operation_id(&first);
+    // Two replays of the same request: the same operation, no budget spent.
+    for _ in 0..2 {
+        let r = call(
+            &app,
+            wire::send_draft_request(D1, "s-1", None, Some(ORG_A), &send_now()),
+            U_OWNER_A,
+        )
+        .await;
+        assert_eq!(r.status, 202, "{}", r.show());
+        assert_eq!(operation_id(&r), original);
+    }
+    assert_eq!(sends(&f).await, 1);
+    // The second real send still fits the window of two...
+    let r = call(
+        &app,
+        wire::send_draft_request(D2, "s-2", None, Some(ORG_A), &send_now()),
+        U_OWNER_A,
+    )
+    .await;
+    assert_eq!(r.status, 202, "{}", r.show());
+    // ...the third new one does not...
+    let r = call(
+        &app,
+        wire::send_draft_request(D3, "s-3", None, Some(ORG_A), &send_now()),
+        U_OWNER_A,
+    )
+    .await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (429, "rate_limited"),
+        "{}",
+        r.show()
+    );
+    // ...while a replay of the first still answers with its original operation.
+    let r = call(
+        &app,
+        wire::send_draft_request(D1, "s-1", None, Some(ORG_A), &send_now()),
+        U_OWNER_A,
+    )
+    .await;
+    assert_eq!(r.status, 202, "{}", r.show());
+    assert_eq!(operation_id(&r), original);
+    assert_eq!(sends(&f).await, 2);
 }
 
 #[tokio::test(flavor = "multi_thread")]

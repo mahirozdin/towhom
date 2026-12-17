@@ -124,7 +124,8 @@ every one unset, and each unset value takes the side that never takes anything a
   [TBD] ([open items](../reference/open-items.md)): nothing ships a number and the default is off.
 - **Wired (P15.08, `service::abuse`).** The guard runs in front of `POST /v1/accounts` (a new attempt, not an
   idempotent replay), `POST /v1/accounts/{id}/oauth/authorize` (connect attempts) and `POST /v1/drafts/{id}/send`
-  (sends, agent sends included), after authorization, account grant and quota. It reads the plan from the
+  (a new send, agent sends included; a replay with an Idempotency-Key already recorded for the account returns the
+  original operation without spending or hitting the send windows, P15.09), after authorization, account grant and quota. It reads the plan from the
   organization's entitlements and, only when the configuration names that plan, the caller's signals from
   `account_standing` (`verified_at`, `risk_hold_at`; no row = unverified, no hold). The application role reads only
   the caller's own row and never writes it, so a user cannot verify itself or lift its own hold; the verification

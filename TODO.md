@@ -28,7 +28,7 @@
 | P12 | IN_PROGRESS | Product UX: compose, settings | P12.14, P12.18–P12.24 |
 | P13 | IN_PROGRESS | AI | P13.10 (⏸M13) |
 | P14 | IN_PROGRESS | Agents | P14.18–P14.24 |
-| P15 | IN_PROGRESS | Commerce | P15.04 (⏸M10), P15.05 (⏸M07), P15.09–P15.10 |
+| P15 | IN_PROGRESS | Commerce | P15.04 (⏸M10), P15.05 (⏸M07), P15.10 |
 | P16 | IN_PROGRESS | Self-hosting, distribution | P16.04, P16.06 (⏸M17), P16.15–P16.17 |
 | P17 | NOT_STARTED | Hardening, beta | P17.01 |
 | P18 | NOT_STARTED | GA | P18.01 |
@@ -547,7 +547,7 @@ Closed tasks keep their title here; full text: [docs/todo/archive.md](docs/todo/
 - [x] **P15.06 — Limits, trial, plan UI (E14, E18).**
 - [x] **P15.07 — Self-host entitlements and abuse controls.**
 - [x] **P15.08 — Wire the free-tier abuse controls.** `billing::abuse::AbuseGuard` in front of mailbox connect and send (official cloud only): account verification and risk-hold signals, the operator's abuse configuration variable, `429`/`403` mapping; amounts stay [TBD]. Kritik yol.
-- [ ] **P15.09 — Idempotent send replay skips the abuse check.** `send_draft` (`backend/crates/service/src/drafts.rs:767`) calls `abuse_check(Send)` before the send port's idempotency lookup, so a replay with the same Idempotency-Key consumes the sends/burst counters and can return `429` instead of the original operation; run the check only for a new attempt, as `connect_account` does, with a test first. Kaynak: P15 faz review.
+- [x] **P15.09 — Idempotent send replay skips the abuse check.** `send_draft` (`backend/crates/service/src/drafts.rs:767`) calls `abuse_check(Send)` before the send port's idempotency lookup, so a replay with the same Idempotency-Key consumes the sends/burst counters and can return `429` instead of the original operation; run the check only for a new attempt, as `connect_account` does, with a test first. Kaynak: P15 faz review.
 - [ ] **P15.10 — Writer for account_standing.** Nothing sets `verified_at` or `risk_hold_at` (`backend/migrations/20261216120000_account_standing.up.sql:9`; only the read in `service/src/abuse.rs`), so `require_verified_account=true` refuses every connect and send with `403 scope_required`; add the verification and risk-hold writer (operator tooling or verification flow) before the control can be enabled. Kaynak: P15 faz review.
 
 ### Kabul kriterleri
