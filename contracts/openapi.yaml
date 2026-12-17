@@ -2282,6 +2282,92 @@ paths:
           $ref: '#/components/responses/RateLimited'
         default:
           $ref: '#/components/responses/Error'
+  /v1/mcp-authorizations/{authorization_id}:
+    get:
+      operationId: getMcpAuthorization
+      summary: A pending MCP client authorization, for the consent screen.
+      description: >-
+        P14.12 (blueprint §13.3, docs/api/mcp.md). The OAuth authorization request an MCP client started at
+        `GET /oauth/authorize`, as ToWhom's consent screen shows it: the client's own (unverified) name, the redirect
+        URI the code goes to, the scopes it asked for, the scopes the member may approve (with none asked for, every
+        non-high-risk grantable scope; a high-risk scope only when asked for by name), the resource and when the
+        request expires (10 minutes). Unknown, used or expired requests are not_found. First-party only: an agent
+        token is refused (`grants:manage` is never grantable).
+      tags: [agents]
+      x-scope: grants:manage
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/McpAuthorizationIdPath'
+      responses:
+        '200':
+          description: The pending authorization.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/McpAuthorization'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/mcp-authorizations/{authorization_id}/decide:
+    post:
+      operationId: decideMcpAuthorization
+      summary: Approve or deny a pending MCP client authorization.
+      description: >-
+        P14.12. `approve` issues an agent grant of the caller's own membership for the `mcp` audience exactly like
+        createAgentGrant (same checks: 1-50 readable accounts, else not_found; scopes among the grantable scopes of
+        the request, else bad_request; optional future expiry; audited `agent_grant.issue`) and a one-time code
+        (60 s) bound to the client, its redirect URI and PKCE challenge; the client redeems it at `POST /oauth/token`
+        for the grant's token. `deny` issues nothing. Either way the request is used up and the answer is the
+        client redirect (`code` or `error=access_denied`, with the client's `state` and `iss`). A used or expired
+        request is not_found. First-party only.
+      tags: [agents]
+      x-scope: grants:manage
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/McpAuthorizationIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/McpAuthorizationDecision'
+      responses:
+        '200':
+          description: Where the browser goes back to the MCP client.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/McpAuthorizationRedirect'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
   /v1/approvals:
     get:
       operationId: listApprovals
@@ -3718,6 +3804,14 @@ components:
       in: path
       required: true
       description: Agent grant ID (UUID) from listAgentGrants.
+      schema:
+        type: string
+        maxLength: 64
+    McpAuthorizationIdPath:
+      name: authorization_id
+      in: path
+      required: true
+      description: The pending MCP authorization's request ID (the consent screen URL's `request` parameter).
       schema:
         type: string
         maxLength: 64
@@ -5374,6 +5468,63 @@ components:
         token:
           type: string
           description: The bearer token (shown once; only its hash is stored).
+    McpAuthorization:
+      type: object
+      description: A pending MCP client authorization as the consent screen shows it (P14.12).
+      required: [client_name, redirect_uri, requested_scopes, grantable_scopes, expires_at]
+      properties:
+        client_name:
+          type: string
+          description: The client's own name, as it registered it (unverified).
+        redirect_uri:
+          type: string
+          description: Where the code goes.
+        requested_scopes:
+          type: array
+          description: The scopes the client asked for (empty when it named none).
+          items:
+            type: string
+        grantable_scopes:
+          type: array
+          description: The scopes the member may approve.
+          items:
+            type: string
+        resource:
+          type: string
+          description: The MCP endpoint the client named (RFC 8707), if any.
+        expires_at:
+          type: string
+          format: date-time
+    McpAuthorizationDecision:
+      type: object
+      description: The member's decision on an MCP client authorization (P14.12).
+      required: [decision]
+      properties:
+        decision:
+          type: string
+          enum: [approve, deny]
+        scopes:
+          type: array
+          description: With approve, 1-64 scopes among the request's grantable scopes.
+          items:
+            type: string
+        account_ids:
+          type: array
+          description: With approve, 1-50 accounts, each once.
+          items:
+            type: string
+            format: uuid
+        expires_at:
+          type: string
+          format: date-time
+          description: Optional expiry of the grant (RFC 3339, in the future).
+    McpAuthorizationRedirect:
+      type: object
+      required: [redirect_to]
+      properties:
+        redirect_to:
+          type: string
+          description: The client redirect URI with `code` or `error`, `state` and `iss`.
     WebhookCreate:
       type: object
       description: A webhook endpoint to register (P14.05).

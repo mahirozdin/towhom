@@ -1627,6 +1627,47 @@ pub struct AgentGrantIssued {
     pub token: String,
 }
 
+/// A pending MCP client authorization as the consent screen shows it (P14.12).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct McpAuthorization {
+    /// The client's own name, as it registered it (unverified).
+    pub client_name: String,
+    /// Where the code goes.
+    pub redirect_uri: String,
+    /// The scopes the client asked for (empty when it named none).
+    pub requested_scopes: Vec<String>,
+    /// The scopes the member may approve.
+    pub grantable_scopes: Vec<String>,
+    /// The MCP endpoint the client named (RFC 8707), if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource: Option<String>,
+    /// `expires_at`
+    pub expires_at: String,
+}
+
+/// The member's decision on an MCP client authorization (P14.12).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct McpAuthorizationDecision {
+    /// `decision`
+    pub decision: McpAuthorizationDecisionDecision,
+    /// With approve, 1-64 scopes among the request's grantable scopes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scopes: Option<Vec<String>>,
+    /// With approve, 1-50 accounts, each once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_ids: Option<Vec<String>>,
+    /// Optional expiry of the grant (RFC 3339, in the future).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<String>,
+}
+
+/// `McpAuthorizationRedirect` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct McpAuthorizationRedirect {
+    /// The client redirect URI with `code` or `error`, `state` and `iss`.
+    pub redirect_to: String,
+}
+
 /// A webhook endpoint to register (P14.05).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WebhookCreate {
@@ -3815,6 +3856,27 @@ impl BackfillStage {
     }
 }
 
+/// `McpAuthorizationDecisionDecision` enumeration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum McpAuthorizationDecisionDecision {
+    /// `approve`
+    #[serde(rename = "approve")]
+    Approve,
+    /// `deny`
+    #[serde(rename = "deny")]
+    Deny,
+}
+
+impl McpAuthorizationDecisionDecision {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            McpAuthorizationDecisionDecision::Approve => "approve",
+            McpAuthorizationDecisionDecision::Deny => "deny",
+        }
+    }
+}
+
 /// The list endpoint answered the one-click POST with a 2xx status.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum UnsubscribeResultStatus {
@@ -4577,6 +4639,20 @@ pub const OPERATIONS: &[OperationSpec] = &[
         id: "revokeAgentGrant",
         method: "DELETE",
         path: "/v1/agent-grants/{grant_id}",
+        scope: "grants:manage",
+        public: false,
+    },
+    OperationSpec {
+        id: "getMcpAuthorization",
+        method: "GET",
+        path: "/v1/mcp-authorizations/{authorization_id}",
+        scope: "grants:manage",
+        public: false,
+    },
+    OperationSpec {
+        id: "decideMcpAuthorization",
+        method: "POST",
+        path: "/v1/mcp-authorizations/{authorization_id}/decide",
         scope: "grants:manage",
         public: false,
     },
@@ -6449,6 +6525,73 @@ pub fn revoke_agent_grant_request(
 
 /// Decodes the response of [`revoke_agent_grant_request`].
 pub fn revoke_agent_grant_decode(response: &Response<'_>) -> Result<AgentGrant, ClientError> {
+    decode(response)
+}
+
+/// A pending MCP client authorization, for the consent screen. `GET /v1/mcp-authorizations/{authorization_id}` · scope `grants:manage`.
+pub fn get_mcp_authorization_request(
+    authorization_id: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "GET",
+        path: format!(
+            "/v1/mcp-authorizations/{}",
+            encode_component(authorization_id)
+        ),
+        headers: hdrs,
+        body: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`get_mcp_authorization_request`].
+pub fn get_mcp_authorization_decode(
+    response: &Response<'_>,
+) -> Result<McpAuthorization, ClientError> {
+    decode(response)
+}
+
+/// Approve or deny a pending MCP client authorization. `POST /v1/mcp-authorizations/{authorization_id}/decide` · scope `grants:manage`.
+pub fn decide_mcp_authorization_request(
+    authorization_id: &str,
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+    body: &McpAuthorizationDecision,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "POST",
+        path: format!(
+            "/v1/mcp-authorizations/{}/decide",
+            encode_component(authorization_id)
+        ),
+        headers: hdrs,
+        body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`decide_mcp_authorization_request`].
+pub fn decide_mcp_authorization_decode(
+    response: &Response<'_>,
+) -> Result<McpAuthorizationRedirect, ClientError> {
     decode(response)
 }
 

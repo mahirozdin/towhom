@@ -1,6 +1,6 @@
 # REST API
 
-> Last updated: 2026-12-17 — P14.01, P12.11, P10.11
+> Last updated: 2026-12-17 — P14.12, P14.01, P12.11, P10.11
 > Source: blueprint §13.1–13.2 · Owner of: agent-access decisions, REST API conventions (headers, status mapping, errors) and the `/v1` endpoint map
 
 Related: [MCP server](mcp.md) · [webhooks](webhooks.md) · [automation and send safety](../architecture/automation.md) · [AI Gateway](../architecture/ai-gateway.md) · [ADR-0011 API contracts, scopes, approvals](../adr/0011-api-contracts-scopes-approvals.md)
@@ -99,6 +99,7 @@ Contract choices (P4.06, [`contracts/openapi.yaml`](../../contracts/openapi.yaml
 | GET, PUT /v1/ai/consent | The caller's own AI processing consent (P13.06; read: `ai:read`, record: `ai:invoke`) | ai:read / ai:invoke |
 | GET /v1/models, GET /v1/credits | Registry (`GET /v1/models`, P13.02: every model of the dynamic registry with capabilities, credit price for managed models, availability and the registry `revision`; empty without AI configured; P13.03: only the models the organization AI policy allows, empty with AI off) and ledger (`GET /v1/credits`, P15.02: the organization's `available` and `reserved` credit units; every member; stale holds released first; zero without credits) | ai:read |
 | GET/POST/DELETE /v1/agent-grants | Issue/revoke scoped, audience-bound agent access (P14.02, [agent grants and scopes](#agent-grants-and-scopes)) | grants:manage |
+| GET /v1/mcp-authorizations/{id}, POST …/decide | MCP client consent: the pending OAuth request; approve (issues an `mcp` agent grant like `POST /v1/agent-grants` + a one-time code) or deny, answered with the client redirect (P14.12, [MCP OAuth](mcp.md#transport-authorization-and-consent)) | grants:manage (first-party only) |
 | GET/POST/DELETE /v1/webhooks, POST /v1/webhooks/{id}/rotate-secret, GET …/deliveries, POST …/deliveries/{id}/replay | Endpoint lifecycle with validation challenge, secret rotation, delivery log and replay (P14.05, [webhooks](webhooks.md#implementation-p1405); agents also need `events:read`) | webhooks:manage |
 | GET /v1/events | Cursor-based replay of safe metadata events | events:read |
 | GET /v1/audit | Audit trail (own events; organization-wide for owners and admins), newest first, opaque page token (P14.01) | audit:read |

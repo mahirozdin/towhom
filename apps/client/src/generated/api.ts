@@ -622,6 +622,37 @@ export interface AgentGrantIssued {
   token: string;
 }
 
+/** A pending MCP client authorization as the consent screen shows it (P14.12). */
+export interface McpAuthorization {
+  /** The client's own name, as it registered it (unverified). */
+  client_name: string;
+  /** Where the code goes. */
+  redirect_uri: string;
+  /** The scopes the client asked for (empty when it named none). */
+  requested_scopes: string[];
+  /** The scopes the member may approve. */
+  grantable_scopes: string[];
+  /** The MCP endpoint the client named (RFC 8707), if any. */
+  resource?: string;
+  expires_at: string;
+}
+
+/** The member's decision on an MCP client authorization (P14.12). */
+export interface McpAuthorizationDecision {
+  decision: 'approve' | 'deny';
+  /** With approve, 1-64 scopes among the request's grantable scopes. */
+  scopes?: string[];
+  /** With approve, 1-50 accounts, each once. */
+  account_ids?: string[];
+  /** Optional expiry of the grant (RFC 3339, in the future). */
+  expires_at?: string;
+}
+
+export interface McpAuthorizationRedirect {
+  /** The client redirect URI with `code` or `error`, `state` and `iss`. */
+  redirect_to: string;
+}
+
 /** A webhook endpoint to register (P14.05). */
 export interface WebhookCreate {
   /** The endpoint URL (https; stored encrypted). It may carry a path token. */
@@ -2429,6 +2460,34 @@ export interface RevokeAgentGrantOptions {
   signal?: AbortSignal;
 }
 
+/** Options of getMcpAuthorization. */
+export interface GetMcpAuthorizationOptions {
+  /** The pending MCP authorization's request ID (the consent screen URL's `request` parameter). */
+  authorizationId: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of decideMcpAuthorization. */
+export interface DecideMcpAuthorizationOptions {
+  /** The pending MCP authorization's request ID (the consent screen URL's `request` parameter). */
+  authorizationId: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: McpAuthorizationDecision;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
 /** Options of listApprovals. */
 export interface ListApprovalsOptions {
   /** Request correlation ID; the server generates one when absent and echoes it on every response. */
@@ -2970,6 +3029,10 @@ export interface ApiClient {
   createAgentGrant(options: CreateAgentGrantOptions): Promise<AgentGrantIssued>;
   /** Revoke one of the caller's agent grants at once. `DELETE /v1/agent-grants/{grant_id}` · scope `grants:manage`. */
   revokeAgentGrant(options: RevokeAgentGrantOptions): Promise<AgentGrant>;
+  /** A pending MCP client authorization, for the consent screen. `GET /v1/mcp-authorizations/{authorization_id}` · scope `grants:manage`. */
+  getMcpAuthorization(options: GetMcpAuthorizationOptions): Promise<McpAuthorization>;
+  /** Approve or deny a pending MCP client authorization. `POST /v1/mcp-authorizations/{authorization_id}/decide` · scope `grants:manage`. */
+  decideMcpAuthorization(options: DecideMcpAuthorizationOptions): Promise<McpAuthorizationRedirect>;
   /** The approval queue (UX-16). `GET /v1/approvals` · scope `approvals:read`. */
   listApprovals(options?: ListApprovalsOptions): Promise<ApprovalList>;
   /** An agent asks a human to approve sending one exact draft. `POST /v1/approvals` · scope `mail:send`. */
@@ -3430,6 +3493,21 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
       if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
       return call<AgentGrant>(options, 'DELETE', `/v1/agent-grants/${encodeURIComponent(opts.grantId)}`, headers, true, opts.signal, undefined);
+    },
+    getMcpAuthorization(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<McpAuthorization>(options, 'GET', `/v1/mcp-authorizations/${encodeURIComponent(opts.authorizationId)}`, headers, true, opts.signal, undefined);
+    },
+    decideMcpAuthorization(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<McpAuthorizationRedirect>(options, 'POST', `/v1/mcp-authorizations/${encodeURIComponent(opts.authorizationId)}/decide`, headers, true, opts.signal, opts.body);
     },
     listApprovals(opts = {}) {
       const headers: Record<string, string> = {

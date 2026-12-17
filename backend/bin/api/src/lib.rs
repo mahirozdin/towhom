@@ -94,6 +94,73 @@ impl Config {
     }
 }
 
+/// `towhom-api mcp-stdio` arguments (P14.12): the provider mode and the endpoint profile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StdioConfig {
+    /// Provider backing the process.
+    pub provider: ProviderMode,
+    /// `--read-only`: the profile without write tools.
+    pub read_only: bool,
+}
+
+impl StdioConfig {
+    /// Parses the arguments after `mcp-stdio`: `--fake-provider` or `--real-providers` (one is required) and an
+    /// optional `--read-only`.
+    pub fn from_args<I, S>(args: I) -> Result<StdioConfig, String>
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        let mut provider = None;
+        let mut read_only = false;
+        for arg in args.into_iter().map(Into::into) {
+            let mode = match arg.as_str() {
+                "--fake-provider" => ProviderMode::Fake,
+                "--real-providers" => ProviderMode::Real,
+                "--read-only" => {
+                    read_only = true;
+                    continue;
+                }
+                other => return Err(format!("unknown argument: {other}")),
+            };
+            if provider.is_some_and(|p| p != mode) {
+                return Err("--fake-provider and --real-providers exclude each other".into());
+            }
+            provider = Some(mode);
+        }
+        let provider =
+            provider.ok_or("no provider configured: --fake-provider or --real-providers")?;
+        Ok(StdioConfig {
+            provider,
+            read_only,
+        })
+    }
+}
+
+/// The agent token of `towhom-api mcp-stdio`: `TOWHOM_MCP_TOKEN_FILE` (a secret file, preferred) or
+/// `TOWHOM_MCP_TOKEN`, exactly one. The token itself is never printed.
+pub fn stdio_token(var: impl Fn(&str) -> Option<String>) -> Result<String, String> {
+    let var = |name: &str| var(name).filter(|v| !v.trim().is_empty());
+    let token =
+        match (var("TOWHOM_MCP_TOKEN"), var("TOWHOM_MCP_TOKEN_FILE")) {
+            (Some(_), Some(_)) => {
+                return Err("set TOWHOM_MCP_TOKEN or TOWHOM_MCP_TOKEN_FILE, not both".into());
+            }
+            (None, None) => return Err(
+                "mcp-stdio needs TOWHOM_MCP_TOKEN_FILE or TOWHOM_MCP_TOKEN (an MCP agent token)"
+                    .into(),
+            ),
+            (Some(t), None) => t,
+            (None, Some(path)) => std::fs::read_to_string(&path)
+                .map_err(|_| "TOWHOM_MCP_TOKEN_FILE cannot be read".to_owned())?,
+        };
+    let token = token.trim().to_owned();
+    if !token.starts_with("twg_") || token.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("the MCP token must be a ToWhom agent token (twg_…)".into());
+    }
+    Ok(token)
+}
+
 /// A contract `RequestId`: `^[A-Za-z0-9._-]+$`, 1..=128 characters.
 fn valid_request_id(v: &str) -> bool {
     (1..=128).contains(&v.len())

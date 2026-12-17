@@ -36,6 +36,10 @@ pub struct ToolContract {
 /// The tool contract sources, by tool name (each file of `contracts/mcp/`, checked by `tests/contracts.rs`).
 pub const SOURCES: &[(&str, &str)] = &[
     (
+        "mail.accounts.list",
+        include_str!("../../../../contracts/mcp/mail.accounts.list.json"),
+    ),
+    (
         "mail.boxes.list",
         include_str!("../../../../contracts/mcp/mail.boxes.list.json"),
     ),
@@ -79,6 +83,10 @@ pub const SOURCES: &[(&str, &str)] = &[
         "mail.snooze.set",
         include_str!("../../../../contracts/mcp/mail.snooze.set.json"),
     ),
+    (
+        "mail.webhooks.create",
+        include_str!("../../../../contracts/mcp/mail.webhooks.create.json"),
+    ),
 ];
 
 /// Every tool contract, parsed once. A malformed contract is a build defect caught by `tests/contracts.rs`; it is
@@ -108,6 +116,7 @@ const fn member(id: &'static str, permission: Permission) -> Declared {
 /// Declared authorization of every MCP tool, by tool name: the permission of the REST operation it calls
 /// (`server_api::routes::ROUTES`), checked again by the service method itself.
 pub const TOOLS: &[Declared] = &[
+    member("mail.accounts.list", Permission::MailboxRead),
     member("mail.boxes.list", Permission::MailboxRead),
     member("mail.boxes.query", Permission::MailboxRead),
     member("mail.context.get", Permission::MailboxRead),
@@ -119,4 +128,5 @@ pub const TOOLS: &[Declared] = &[
     member("mail.messages.set_flags", Permission::MailboxModify),
     member("mail.search", Permission::MailboxRead),
     member("mail.snooze.set", Permission::MailboxRead),
+    member("mail.webhooks.create", Permission::MailboxRead),
 ];

@@ -10,7 +10,9 @@
 //!   an unknown ID (the existence of an ungranted resource is never revealed);
 //! * listing tools never show A's resources to another tenant's agent, and a box preview of the member's own box
 //!   never shows messages of an account the agent grant does not list;
-//! * a tool contract added to `contracts/mcp/` without a case here fails (coverage).
+//! * a tool contract added to `contracts/mcp/` without a case here fails (coverage);
+//! * P14.12: `mail.accounts.list` never lists A's accounts to another tenant's agent, and `mail.webhooks.create`
+//!   limited to A's account is `not_found` like an unknown account (no endpoint is registered).
 //!
 //! Needs PostgreSQL: `TOWHOM_TEST_DATABASE_URL`, else a throwaway `postgres:18.6` container through Docker.
 
@@ -94,7 +96,7 @@ fn content() -> Value {
 fn arguments(name: &str, ids: &Ids<'_>, n: usize) -> Option<Value> {
     let key = format!("e17-{name}-{n}");
     Some(match name {
-        "mail.boxes.list" => return None,
+        "mail.accounts.list" | "mail.boxes.list" => return None,
         "mail.boxes.query" => json!({ "box_id": ids.smart_box }),
         "mail.context.get" => {
             json!({ "account_id": ids.account, "message_id": ids.message, "representation": "metadata" })
@@ -125,6 +127,11 @@ fn arguments(name: &str, ids: &Ids<'_>, n: usize) -> Option<Value> {
             "idempotency_key": key, "account_id": ids.account, "message_id": ids.message,
             "until": "2030-01-07T09:00:00Z"
         }),
+        // P14.12: an endpoint limited to an account the agent cannot read is refused before the challenge.
+        "mail.webhooks.create" => json!({
+            "idempotency_key": key, "url": "http://127.0.0.1:9/e17-hook",
+            "event_types": ["message.received"], "account_ids": [ids.account]
+        }),
         other => panic!("MCP tool {other} has no cross-tenant case here: add one (E17)"),
     })
 }
@@ -150,7 +157,8 @@ async fn every_mcp_tool_is_cross_tenant_safe() {
         .clone()
         .with_drafts(mail.drafts(f.app_pool().clone()))
         .with_search(mail.search(service::search::SearchLimits::default()))
-        .with_streams(mail.streams(Default::default()));
+        .with_streams(mail.streams(Default::default()))
+        .with_webhooks(loopback_webhooks());
     let config = McpConfig {
         public_origin: ORIGIN.to_owned(),
         authorization_servers: vec![],
@@ -182,10 +190,11 @@ async fn every_mcp_tool_is_cross_tenant_safe() {
     assert_eq!(s, 200, "{b}");
     let smart_box = b["id"].as_str().expect("box").to_owned();
 
-    // Every scope a tool names.
+    // Every scope a tool names, and `events:read`, which registering a webhook also needs (P14.05).
     let scopes: Vec<String> = agent_api::tools::contracts()
         .iter()
         .map(|c| c.scope.clone())
+        .chain(["events:read".to_owned()])
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
         .collect();
@@ -274,6 +283,11 @@ async fn every_mcp_tool_is_cross_tenant_safe() {
         ))
         .await,
         1
+    );
+    assert_eq!(
+        f.count("SELECT count(*) FROM webhook_endpoints").await,
+        0,
+        "a refused webhook registration left an endpoint"
     );
 }
 

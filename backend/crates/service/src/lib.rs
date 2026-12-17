@@ -58,6 +58,7 @@ pub mod entitlements;
 #[cfg(feature = "harness")]
 pub mod harness;
 pub mod mailbox_oauth;
+pub mod mcp_oauth;
 pub mod memberships;
 pub mod models;
 pub mod overrides;
@@ -277,6 +278,7 @@ pub struct Service {
     accounts: Option<Arc<accounts::AccountsConfig>>,
     sign_in: Option<Arc<signin::SignInState>>,
     mailbox_oauth: Option<Arc<mailbox_oauth::MailboxOAuthState>>,
+    mcp_oauth: Option<Arc<mcp_oauth::McpOAuthState>>,
     streams: Option<Arc<streams::StreamsConfig>>,
     drafts: Option<Arc<drafts::DraftsConfig>>,
     remote: Option<Arc<remote::RemoteConfig>>,
@@ -339,6 +341,7 @@ impl Service {
             accounts: None,
             sign_in: None,
             mailbox_oauth: None,
+            mcp_oauth: None,
             streams: None,
             drafts: None,
             remote: None,

@@ -1,6 +1,6 @@
 # Self-hosted deployment and custom server address
 
-> Last updated: 2026-12-16 — P16.01, P16.02, P16.08, P10.13
+> Last updated: 2026-12-17 — P14.12, P16.01, P16.02, P16.08, P10.13
 > Source: blueprint §15.2–15.3 · Owner of: the self-host deployment bundle, production compose requirements, official apps with a custom server address, self-hosted mobile push options
 
 Self-hosting is allowed by the [license](licensing.md) without feature or usage limits. A backend account is
@@ -176,6 +176,8 @@ its client is configured. `--fake-provider` refuses the mailbox variables; `--re
 | `TOWHOM_CORS_ORIGINS` | Web origins granted cross-origin REST access (P16.03): comma-separated exact origins (`https://host[:port]`; plain `http` only on `localhost`, `127.0.0.1`, `[::1]`), `none` = off. Unset → the official web origin(s) (default on; the list is empty until the official domain is chosen, manual M03). Granted by name, never `*` or credentials; a preflight from another origin is `403` |
 | `TOWHOM_MCP_PUBLIC_ORIGIN` | `https://<api>` origin without a path; set → the remote MCP server is served at `/mcp` and `/mcp/read-only` with RFC 9728 metadata ([MCP](../api/mcp.md)); unset → no MCP endpoint |
 | `TOWHOM_MCP_AUTHORIZATION_SERVERS`, `TOWHOM_MCP_ALLOWED_ORIGINS` | With `TOWHOM_MCP_PUBLIC_ORIGIN`: `https://` authorization server URLs named in the metadata, and browser origins allowed to call the MCP endpoint (spaces or commas); default none |
+| `TOWHOM_MCP_CONSENT_URL` | With `TOWHOM_MCP_PUBLIC_ORIGIN`: the `https://` consent screen of the web client (no fragment); set → this API is also the OAuth authorization server for MCP clients (`/.well-known/oauth-authorization-server`, `/oauth/register`, `/oauth/authorize`, `/oauth/token`; issuer = the public origin; pending requests and codes live in the API process, so several replicas need sticky routing) (P14.12, [MCP](../api/mcp.md#transport-authorization-and-consent)); unset → MCP clients use tokens issued in Developer settings |
+| `TOWHOM_MCP_TOKEN_FILE`, `TOWHOM_MCP_TOKEN` | `towhom-api mcp-stdio` only (local stdio bridge, P14.12): the `mcp` agent token, as a secret file (preferred) or value, exactly one; the command needs the same database variables as the API process |
 | `TOWHOM_OIDC_ISSUER` | Identity provider of product sign-in (`/v1/auth/*`). Unset → sign-in answers `503` and every other `TOWHOM_OIDC_*` / `TOWHOM_SIGNIN_*` variable must be unset too |
 | `TOWHOM_OIDC_CLIENT_ID`, `TOWHOM_OIDC_CLIENT_SECRET_FILE` | The backend's client at the provider; the secret file is optional (without it a public client relying on PKCE) |
 | `TOWHOM_OIDC_AUTHORIZATION_ENDPOINT`, `TOWHOM_OIDC_TOKEN_ENDPOINT`, `TOWHOM_OIDC_JWKS_URI` | The provider's discovery values; token endpoint and JWKS must be HTTPS (certificate verified against the Mozilla roots) |

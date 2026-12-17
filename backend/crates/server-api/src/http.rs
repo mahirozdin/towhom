@@ -460,6 +460,73 @@ async fn create_agent_grant(
     run.await.map(Json).map_err(|e| fail(&rid, e))
 }
 
+/// `GET /v1/mcp-authorizations/{authorization_id}` (P14.12).
+async fn get_mcp_authorization(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Reply<Json<wire::McpAuthorization>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let v = state.service.mcp_authorization(&c, &id).await?;
+        Ok::<_, ServiceError>(wire::McpAuthorization {
+            client_name: v.client_name,
+            redirect_uri: v.redirect_uri,
+            requested_scopes: v.requested_scopes,
+            grantable_scopes: v.grantable_scopes,
+            resource: v.resource,
+            expires_at: service::streams::rfc3339_ms(v.expires_at_s.saturating_mul(1000)),
+        })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+/// `POST /v1/mcp-authorizations/{authorization_id}/decide` (P14.12).
+async fn decide_mcp_authorization(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    body: Result<Json<wire::McpAuthorizationDecision>, JsonRejection>,
+) -> Reply<Json<wire::McpAuthorizationRedirect>> {
+    use service::mcp_oauth::McpDecision;
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let key = idempotency_key(&headers)?;
+        let Json(body) = body.map_err(|_| ServiceError::BadRequest("malformed JSON body"))?;
+        let bad = ServiceError::BadRequest;
+        let decision = match body.decision {
+            wire::McpAuthorizationDecisionDecision::Deny => {
+                if body.scopes.is_some() || body.account_ids.is_some() || body.expires_at.is_some()
+                {
+                    return Err(bad("deny takes no scopes, account_ids or expires_at"));
+                }
+                McpDecision::Deny
+            }
+            wire::McpAuthorizationDecisionDecision::Approve => McpDecision::Approve {
+                scopes: body.scopes.ok_or(bad("approve needs scopes"))?,
+                accounts: body
+                    .account_ids
+                    .ok_or(bad("approve needs account_ids"))?
+                    .iter()
+                    .map(|a| a.parse().map_err(|_| bad("account_ids must hold IDs")))
+                    .collect::<Result<_, _>>()?,
+                expires_at_ms: body
+                    .expires_at
+                    .map(|e| parse_rfc3339_ms(&e).ok_or(bad("expires_at must be an RFC 3339 time")))
+                    .transpose()?,
+            },
+        };
+        let redirect_to = state
+            .service
+            .decide_mcp_authorization(&c, &key, Some(&rid.0), &id, &decision)
+            .await?;
+        Ok::<_, ServiceError>(wire::McpAuthorizationRedirect { redirect_to })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
 /// `DELETE /v1/agent-grants/{grant_id}` (P14.02).
 async fn revoke_agent_grant(
     State(state): State<AppState>,
@@ -3782,6 +3849,14 @@ pub fn router(service: Service, instance: InstanceConfig) -> Router {
             get(list_agent_grants).post(create_agent_grant),
         )
         .route("/v1/agent-grants/{grant_id}", delete(revoke_agent_grant))
+        .route(
+            "/v1/mcp-authorizations/{authorization_id}",
+            get(get_mcp_authorization),
+        )
+        .route(
+            "/v1/mcp-authorizations/{authorization_id}/decide",
+            post(decide_mcp_authorization),
+        )
         .route("/v1/memberships", get(list_memberships).post(invite_member))
         .route(
             "/v1/memberships/{membership_id}",

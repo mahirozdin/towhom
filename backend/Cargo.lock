@@ -16,6 +16,7 @@ dependencies = [
 name = "agent-api"
 version = "0.0.0"
 dependencies = [
+ "auth",
  "axum",
  "domain",
  "http-body-util",
@@ -26,6 +27,7 @@ dependencies = [
  "tenancy",
  "tokio",
  "tower",
+ "url",
 ]
 
 [[package]]

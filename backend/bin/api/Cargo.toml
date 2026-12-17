@@ -47,7 +47,7 @@ service = { path = "../../crates/service" }
 # stack as provider-imap/provider-jmap (P5 review r1: without a TLS backend `sslmode=require` never connects).
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "postgres", "tls-rustls-ring-webpki"] }
 storage = { path = "../../crates/storage" }
-tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "signal", "sync", "time", "macros"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "signal", "sync", "time", "macros", "io-std", "io-util"] }
 
 [dev-dependencies]
 # P16.05: the VAPID configuration test writes a fresh PKCS#8 PEM key per run (no key material in the repository).

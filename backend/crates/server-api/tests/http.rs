@@ -702,6 +702,20 @@ fn request_for(
             },
         ),
         "revokeAgentGrant" => wire::revoke_agent_grant_request(&grants.agent_grant, key, None, org),
+        // P14.12: a pending MCP authorization lives in the API process; this fixture serves no MCP OAuth.
+        "getMcpAuthorization" => wire::get_mcp_authorization_request("e17-request", None, org),
+        "decideMcpAuthorization" => wire::decide_mcp_authorization_request(
+            "e17-request",
+            key,
+            None,
+            org,
+            &wire::McpAuthorizationDecision {
+                decision: wire::McpAuthorizationDecisionDecision::Deny,
+                scopes: None,
+                account_ids: None,
+                expires_at: None,
+            },
+        ),
         "listApprovals" => wire::list_approvals_request(None, org),
         "requestApproval" => wire::request_approval_request(
             key,
@@ -1217,8 +1231,15 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                 (r.status, r.error_code().as_str()),
                 (401, "step_up_required")
             );
-        } else if matches!(spec.id, "listByokKeys" | "putByokKey" | "revokeByokKey") {
-            // Authorized, then refused: this fixture configures no BYOK.
+        } else if matches!(
+            spec.id,
+            "listByokKeys"
+                | "putByokKey"
+                | "revokeByokKey"
+                | "getMcpAuthorization"
+                | "decideMcpAuthorization"
+        ) {
+            // Authorized, then refused: this fixture configures no BYOK and no MCP OAuth (P14.12).
             assert_eq!(
                 (r.status, r.error_code().as_str()),
                 (503, "provider_unavailable"),
@@ -1267,6 +1288,8 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                     | "getNotificationPreviews"
                     | "setNotificationPreviews"
                     | "listAgentGrants"
+                    | "getMcpAuthorization"
+                    | "decideMcpAuthorization"
                     | "listApprovals"
                     | "listWebhooks"
                     | "listByokKeys"
@@ -1297,6 +1320,8 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                     | "getNotificationPreviews"
                     | "setNotificationPreviews"
                     | "listAgentGrants"
+                    | "getMcpAuthorization"
+                    | "decideMcpAuthorization"
                     | "listApprovals"
                     | "listWebhooks"
                     | "listByokKeys"
@@ -1548,6 +1573,8 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                 | "getNotificationPreviews"
                 | "setNotificationPreviews"
                 | "listAgentGrants"
+                | "getMcpAuthorization"
+                | "decideMcpAuthorization"
                 | "listApprovals"
                 | "listWebhooks"
                 | "listAutomations"

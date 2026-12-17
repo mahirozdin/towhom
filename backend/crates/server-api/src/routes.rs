@@ -260,6 +260,15 @@ pub const ROUTES: &[Declared] = &[
         id: "revokeAgentGrant",
         access: Access::Member(Permission::MailboxRead),
     },
+    // P14.12: the MCP consent screen; the decision issues an `mcp` agent grant exactly like createAgentGrant.
+    Declared {
+        id: "getMcpAuthorization",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "decideMcpAuthorization",
+        access: Access::Member(Permission::MailboxRead),
+    },
     // P14.05: webhook endpoints belong to the member (every role; account limits must be readable by the member);
     // an agent with `webhooks:manage` manages only the endpoints it created.
     Declared {
