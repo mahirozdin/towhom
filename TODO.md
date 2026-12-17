@@ -23,7 +23,7 @@
 | P7 | IN_PROGRESS | Providers: MIME, IMAP/SMTP | P7.16 |
 | P8 | IN_PROGRESS | Providers: JMAP, sync, send | P8.12 (⏸M05,M06), P8.35 |
 | P9 | IN_PROGRESS | Smart mail: decision engine | P9.08 (⏸M15), P9.10 (⏸M12,M15) |
-| P10 | IN_PROGRESS | Smart mail: boxes, push | P10.09 (⏸M15) (P10.09, P10.12–P10.14 bilinen sorun) |
+| P10 | IN_PROGRESS | Smart mail: boxes, push | P10.09 (⏸M15), P10.20 (P10.09, P10.12–P10.14 bilinen sorun) |
 | P11 | DONE | Product UX: inbox, reader, search | — |
 | P12 | IN_PROGRESS | Product UX: compose, settings | P12.14, P12.18–P12.24 |
 | P13 | IN_PROGRESS | AI | P13.10 (⏸M13) |
@@ -196,10 +196,10 @@ Closed tasks keep their title here; full text: [docs/todo/archive.md](docs/todo/
 - [x] **P7.09 — Hide explicit zero values in CSS hiding check.**
 - [x] **P7.10 — De-duplicate LIST mailboxes with a hash set.**
 - [x] **P7.11 — Let a later CSS declaration override an earlier zero.**
-- [x] **P7.12 — Treat type-invalid function values as non-overriding in the CSS hiding check.** `backend/crates/mime/src/css.rs:443`: `<p style="opacity:0;opacity:calc(1px)">` is a valid non-zero last value for `is_value_function` (any calc/min/max/clamp body with a digit, any var()/env()), but browsers drop it (a length is not a number; `var()` without argument is invalid), so the zero stays and the text is hidden yet remains in AI context. Validate the result type or treat unverifiable function values as hiding; regression test. Kaynak: P7 faz review.
+- [x] **P7.12 — Treat type-invalid function values as non-overriding in the CSS hiding check.** Detail: [archive](docs/todo/archive.md#closed-task-detail). Kaynak: P7 faz review.
 - [x] **P7.13 — Tokenise quoted strings and parentheses when splitting style declarations.** `backend/crates/mime/src/css.rs:346`: `lower.split(';')` splits inside strings, so `<p style="opacity:0;font-family:'x;opacity:1;y'">` yields a fake `opacity:1` that overrides the zero while the browser sees one font-family string and hides the element. Split declarations on top-level `;` only (respect quotes, escapes, parentheses); regression test. Kaynak: P7 faz review.
 - [x] **P7.14 — Evaluate zero for mixed-unit math functions in the CSS hiding check.** `backend/crates/mime/src/css.rs:524`: `font-size:calc(0px + 0em)`, `min(0px, 1em)`, `calc(0 * (1px + 1em))`, `max-height:calc(0px + 0%)` render at zero but `combine` drops the amount across units and yields `NonZero`, so hidden text reaches AI context; track zero across units; regression test. Kaynak: P7 faz review.
-- [x] **P7.15 — Do not treat verifiable-by-browser later declarations as invalid in the CSS hiding check.** `backend/crates/mime/src/css.rs:429`: `--o:1;opacity:0;opacity:var(--o)`, `opacity:calc(1/0)`, `abs(1)`, `round()`, `sign(1)`, `-moz-calc` are visible in browsers but counted `Applied::Ignored` (hidden), dropping visible text from AI context; resolve same-element custom properties and support these functions, or record the deliberate direction in an ADR; regression test. Kaynak: P7 faz review.
+- [x] **P7.15 — Do not treat verifiable-by-browser later declarations as invalid in the CSS hiding check.** Detail: [archive](docs/todo/archive.md#closed-task-detail). Kaynak: P7 faz review.
 - [ ] **P7.16 — Treat a negative literal opacity as zero in the CSS hiding check.** `backend/crates/mime/src/css.rs:653`: `opacity:-1` classifies NonZero (`is_zero_number("-1")` false) so the element is not hidden and `opacity:0;opacity:-1` wrongly overrides the zero; browsers clamp to 0 and `calc(-1)` already hides. Kaynak: P7 faz review.
 
 ### Kabul kriterleri
@@ -255,7 +255,7 @@ Closed tasks keep their title here; full text: [docs/todo/archive.md](docs/todo/
 - [x] **P8.23 — Backfill plan endpoint.**
 - [x] **P8.24 — API ports over the adapters.** Production stream/search/draft/remote sources (sync.md). Kaynak: P8.22. Kritik yol.
 - [x] **P8.25 — Per-server presets, worker OAuth.** Stored user-named servers + mailbox OAuth client (sync.md). Kaynak: P8.22. Kritik yol.
-- [x] **P8.26 — A lost JMAP submission response can send the same email twice.** `backend/crates/provider-jmap/src/adapter.rs:711`: the provider accepts `EmailSubmission/set`, the HTTP response times out, the send engine enters `retry_wait`; on retry an existing Sent match yields NoEvidence, which still allows submission, and the adapter ignores the operation ID, so a provider that accepts repeated submissions of that Email ID delivers twice. Make the retry safe (idempotent submission or evidence check), with a test. Severity blocker. Kaynak: P8 faz review.
+- [x] **P8.26 — A lost JMAP submission response can send the same email twice.** Detail: [archive](docs/todo/archive.md#closed-task-detail). Kaynak: P8 faz review.
 - [x] **P8.27 — IMAP submission can delete the only sender-side copy.** `backend/crates/provider-imap/src/adapter.rs:1039`: an account with ClientAppends and a Drafts role but a Sent folder without special-use marker; SMTP accepts and keeps no Sent copy, the adapter skips the append (no mapped Sent) and expunges the draft on UIDPLUS, leaving neither draft nor Sent copy. Never expunge the draft without a confirmed Sent copy, with a test. Kaynak: P8 faz review.
 - [x] **P8.28 — Consecutive IMAP flag actions reconcile the wrong final state.** `backend/crates/provider-imap/src/adapter.rs:867`: Mark read then Mark unread before the next delta; the first writes Seen without updating the cache, the second sees the cached unread value and returns already-satisfied without writing, so the provider stays read (same for flag/unflag). Update the cache on write, with a test. Kaynak: P8 faz review.
 - [x] **P8.29 — New provider folders stay missing during normal sync.** `backend/bin/worker/src/account.rs:342`: a folder created in another client after the account is claimed is not in the map; the worker refreshes the folder map only after a cursor refusal or a new claim, so IMAP never enumerates the new folder and JMAP drops the unmapped location. Refresh the folder map on delta and periodic snapshots, with a test. Kaynak: P8 faz review.
@@ -263,7 +263,7 @@ Closed tasks keep their title here; full text: [docs/todo/archive.md](docs/todo/
 - [x] **P8.31 — Completing a backfill drops its final progress counters.** `backend/bin/worker/src/account.rs:562`: a single-message backfill finishing in one cycle increments the in-memory fetched count but job completion updates only status and lease fields, so GET reports done with fetched=0. Persist the counters on completion, with a test. Kaynak: P8 faz review.
 - [x] **P8.32 — Provider search skips newly synced IMAP folders.** `backend/bin/worker/src/routing.rs:113`: after the API adapter is warm, a newly synced IMAP folder with a match is missing from the old folder map until the five-minute cache expires, yet the search reports complete. Invalidate or refresh the map when folders change, with a test. Kaynak: P8 faz review.
 - [x] **P8.33 — Bilinen sorun: the shipped app still leaves offline sends queued.** `apps/client/src/sync/runtime.ts:198`: the reconnect listener is attached only by `MailRuntime.start()`, which only tests and harnesses construct; the app entry point passes `session={null}` to AppShell, so a local `pending_send` draft makes no draft-create or send request after connectivity returns. Wire the runtime into the shipped app, with a test. Open after 1 fix round (major). Kaynak: P8 faz review.
-- [x] **P8.34 — Bilinen sorun: Gmail provider search drops matches for synced messages.** `backend/bin/worker/src/routing.rs:193`: a synced Gmail message whose stored provider key includes X-GM-MSGID; the API adapter loads only the folder map, its IMAP search takes X-GM-MSGID from the sync cache it never populates, the returned key lacks the Gmail suffix and the service's exact key lookup drops the match. Populate the suffix or resolve keys in the adapter, with a test. Open after 1 fix round (major). Kaynak: P8 faz review.
+- [x] **P8.34 — Bilinen sorun: Gmail provider search drops matches for synced messages.** Detail: [archive](docs/todo/archive.md#closed-task-detail). Kaynak: P8 faz review.
 - [ ] **P8.35 — Sign-out wipe is skipped when the session never learned the organization.** `apps/client/src/app/mailRuntimes.ts:170`: reload offline with a restored session and an earlier persistent store on disk, `GET /v1/me` fails, then Sign out; `stop('signOut')` neither opens nor wipes the store, leaving cached mail and keys. Wipe the profile by its stored key or on next start, with a test. Kaynak: P8 faz review.
 
 ### Kabul kriterleri
@@ -308,7 +308,7 @@ Closed tasks keep their title here; full text: [docs/todo/archive.md](docs/todo/
 - [x] **P9.12 — Per-user priority survives a shared classification.**
 - [x] **P9.13 — Language bucket uses the primary tag.**
 - [x] **P9.14 — Preprocess p95 test is load-proof.**
-- [x] **P9.15 — Close the red K2 docs gate (TODO.md over 60 KB).** `TODO.md:191`: TODO.md is 68 KB > 60 KB, so `docs:check` exits 5 and P9 K2 stays red; rotating only RUNLOG.md (19d2d75) did not help. Vehicle is P4.20 (`doc_budget.py --archive-phases` on closed phases); if the red gate is deliberately accepted until then, record that in an ADR or RUNLOG. Also seen once in P9 smoke attempt 1: `e2e/explorer.spec.ts:9` failed (58 passed), full rerun result not recorded; recheck at the next K2. Kaynak: P9 faz review (P9-K2, P9-R1-1, major).
+- [x] **P9.15 — Close the red K2 docs gate (TODO.md over 60 KB).** Detail: [archive](docs/todo/archive.md#closed-task-detail). Kaynak: P9 faz review (P9-K2, P9-R1-1, major).
 
 ### Kabul kriterleri
 - E06 and E11 green in K2; latency and quality recorded per language with sample sizes.
@@ -357,6 +357,7 @@ Closed tasks keep their title here; full text: [docs/todo/archive.md](docs/todo/
 - [x] **P10.17 — An exact threshold score must match a Smart Box.** `backend/crates/decision-engine/src/boxes.rs:113`: a score of 0.9000 stored as f32 widens to ~0.899999976 and fails `>= 0.9` (f64); compare on the stored precision (P10-R0-11). Kaynak: P10 faz review.
 - [x] **P10.18 — Classification pass must not outrun the account lease.** `backend/bin/worker/src/decide.rs:500`: `run_classification` (up to 50 messages, 10s wait each, stale `now_ms` fence) can run for minutes and delay sends and actions while the 90s lease expires; bound the pass by time and renew the lease (P10-R0-3). Kaynak: P10 faz review.
 - [x] **P10.19 — A model mismatch must not requeue `box.rescore` forever.** `backend/bin/worker/src/decide.rs:387`: `PoolBoxScorer` reports the pool's `model_version` but `rescore_smart_box` compares the service's `active_model`; on a mismatch every commit is Discarded, `stale > 0` counts as progress and `yield_job` loops forever; fail the job or end it on no real progress (P10-R0-4). Kaynak: P10 faz review.
+- [ ] **P10.20 — Do not leave deferred messages queued in the model pool.** `backend/bin/worker/src/decide.rs:675`: all candidates are submitted before answers are awaited, so messages dropped at the time budget still run in the pool for nobody and are resubmitted next cycle; submit lazily or cancel abandoned tickets (P10-R1-1, minor). Kaynak: P10 faz review.
 
 ### Kabul kriterleri
 - Blueprint P3 exit gate: EN + TR quality/latency review recorded; E09 green (boxes never mutate the provider).
