@@ -3802,8 +3802,10 @@ paths:
       description: >-
         P14.01 (KR40, ADR-0026). An owner or admin removes an active, suspended or invited membership: it becomes
         `removed` and is refused from the next request on (the person's sessions stay valid for their other
-        organizations). The owner cannot be removed (scope_required). A repeat, an unknown or another tenant's
-        membership is not_found. Audited `membership.remove`.
+        organizations). In the same transaction the member's account grants and agent grants are revoked (their
+        agent tokens are refused at once), their team memberships end and their webhook endpoints are deleted
+        (P14.21), so a re-invited member starts with nothing. The owner cannot be removed (scope_required). A
+        repeat, an unknown or another tenant's membership is not_found. Audited `membership.remove`.
       tags: [tenancy]
       x-scope: org:manage
       parameters:
