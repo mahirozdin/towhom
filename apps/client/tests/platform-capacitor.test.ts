@@ -213,6 +213,29 @@ describe('MobileKeyStore (Keychain / Keystore, ADR-0002)', () => {
     await ks.drop(PROFILE); // dropping twice is not an error
   });
 
+  it('works with Capacitor plugin proxies, which answer every property (then included) with a native call', async () => {
+    // registerPlugin() returns a Proxy: `then` is a plugin method too, so resolving a promise *with* the proxy calls
+    // "SecureStoragePlugin.then()" natively, which rejects ("not implemented on android") and the await never settles
+    // (P12.14: found by the Android journey on an emulator).
+    const f = fakePlugins();
+    const real = f.plugins.secureStorage;
+    f.plugins.secureStorage = new Proxy(real, {
+      get: (t, prop) =>
+        prop in t
+          ? t[prop as keyof typeof t]
+          : () => Promise.reject(new Error(`"SecureStoragePlugin.${String(prop)}()" is not implemented on android`)),
+    });
+    const { a } = adapter('android', f);
+    const ks = a.keyStore();
+    const settle = <T,>(p: Promise<T>) =>
+      Promise.race([p, new Promise<never>((_, bad) => setTimeout(() => bad(new Error('never settled')), 1_000))]);
+    expect(await settle(ks.load(PROFILE))).toBeNull();
+    await settle(ks.create(PROFILE));
+    expect(await settle(ks.load(PROFILE))).not.toBeNull();
+    await settle(ks.drop(PROFILE));
+    expect(f.items.size).toBe(0);
+  });
+
   it('corrupt or truncated material reads as lost keys; a Keychain failure is an error, not "no keys"', async () => {
     const { a, f } = adapter();
     const ks = a.keyStore();

@@ -1,6 +1,6 @@
 # End-to-end acceptance matrix
 
-> Last updated: 2026-12-16 — P12.09, P10.13
+> Last updated: 2026-12-17 — P12.09, P10.13, P12.14
 > Source: blueprint §17.2 · Owner of: the E01…E20 end-to-end acceptance scenarios and their pass conditions
 
 Early coverage so far: E04's restart-and-reconcile part runs in `verify:smoke` on web and Electron since P6.10
@@ -16,7 +16,7 @@ Passing E01–E20, or explicitly approved exceptions, is the exit gate of the Ha
 
 | ID | Scenario | Pass condition | Guards invariant |
 |---|---|---|---|
-| E01 | Six-surface fresh start | Sign-in, connect, read, compose and send work on web, iOS, Android, macOS, Windows, Linux from the same build of the client codebase. Machine part (P12.09, [ADR-0023](../adr/0023-e01-journeys-machine-surfaces-android-mobile-smoke-later.md)): sign-in + connect in the shipped app and read → compose → send on the mail harness in Chromium, Firefox, WebKit and Electron in `verify:smoke` (`apps/client/e2e/journeys*.spec.ts`); Android P12.14, devices MV-03 | — |
+| E01 | Six-surface fresh start | Sign-in, connect, read, compose and send work on web, iOS, Android, macOS, Windows, Linux from the same build of the client codebase. Machine part (P12.09, [ADR-0023](../adr/0023-e01-journeys-machine-surfaces-android-mobile-smoke-later.md)): sign-in + connect in the shipped app and read → compose → send on the mail harness in Chromium, Firefox, WebKit and Electron in `verify:smoke` (`apps/client/e2e/journeys*.spec.ts`); the same journeys on Android in the app's WebView in the optional `verify:smoke -- mobile` (`journeys-android.spec.ts`, P12.14); mail session P8.33, devices MV-03 | — |
 | E02 | Provider presets | Inbox/read/reply/send/archive/draft on Gmail, Workspace, Outlook.com, Microsoft 365, iCloud, Yahoo, Fastmail (JMAP), Stalwart, generic IMAP; capability-aware errors | — |
 | E03 | Custom server address | Any surface pointed at a self-hosted backend works with no call to official endpoints; address persists; switching creates a separate local profile | I-12 |
 | E04 | Offline + reconnect | Cached body opens, pending action survives restart, reconciles exactly once | — |

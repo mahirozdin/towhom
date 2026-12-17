@@ -1,6 +1,6 @@
 # Capability matrix
 
-> Last updated: 2026-12-13 — P12.09
+> Last updated: 2026-12-17 — P12.09, P12.14
 > Source: blueprint §15.4, §19.2 (P4 exit gate) · Owner of: the published per-surface capability matrix (what each surface's PlatformAdapter offers)
 
 The same feature contract applies to every surface ([distribution](../self-hosting/distribution.md#feature-contract-across-surfaces),
@@ -16,7 +16,8 @@ when it differs from this table. Browsers are the builds pinned by `@playwright/
 pinned runtime on Linux, and `electronCapabilities` does not depend on the desktop OS. The iOS and Android columns
 come from `capacitorCapabilities` with the plugins the shell ships (`apps/shell-capacitor/package.json`) and a WebView
 that offers WebCrypto, IndexedDB and `navigator.storage.persist` (`apps/client/tests/capability-matrix.test.ts`); the
-device confirmation is MV-03.
+Android column is also measured in the app's WebView by the optional `verify:smoke -- mobile` (`journeys-android.spec.ts`,
+P12.14); the iOS and real-device confirmation is MV-03.
 
 | Capability | Chromium | Firefox | WebKit | Electron | iOS | Android |
 |---|---|---|---|---|---|---|

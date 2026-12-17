@@ -9,6 +9,10 @@
 #   app exists but infra/smoke/run.sh is missing                         → FAIL, exit 1
 #     (prevents a permanent fake gate: once there is an app, smoke must be wired)
 #   app exists and smoke is wired                                       → run it, exit with its status
+#
+# Modes: `npm run verify:smoke` runs infra/smoke/run.sh (the phase-end gate). `npm run verify:smoke -- mobile` runs
+# infra/smoke/mobile.sh instead: the optional Android journey on a booted emulator or connected phone (P12.14,
+# ADR-0023); it FAILs with the reason when no device is ready and is never part of the default run or a merge gate.
 set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 cd "$ROOT"
@@ -17,8 +21,14 @@ if [ ! -d backend/bin/api ] && [ ! -f apps/client/package.json ]; then
   echo "SKIP smoke — no runnable app yet (wired in TODO P4)"
   exit 0
 fi
-if [ ! -f infra/smoke/run.sh ]; then
-  echo "FAIL smoke — app exists but smoke is not wired (add infra/smoke/run.sh; TODO P4)"
+MODE=${1:-}
+case "$MODE" in
+  "") FLOW=infra/smoke/run.sh ;;
+  mobile) FLOW=infra/smoke/mobile.sh ;;
+  *) echo "FAIL smoke — unknown mode '$MODE' (usage: verify:smoke [mobile])"; exit 1 ;;
+esac
+if [ ! -f "$FLOW" ]; then
+  echo "FAIL smoke — app exists but smoke is not wired (add $FLOW; TODO P4 / P12.14)"
   exit 1
 fi
 
@@ -86,9 +96,9 @@ stop_all() {
 }
 trap stop_all EXIT
 
-# The flow lives in infra/smoke/run.sh (P4.05); it is sourced so it can use start_server, stop_server,
+# The flow lives in infra/smoke/run.sh (P4.05) or infra/smoke/mobile.sh (P12.14); it is sourced so it can use start_server, stop_server,
 # server_logs and SMOKE_TMP, and must `exit 1` (or return non-zero) on any failure.
 # No paid external call, no real account, no public publish: those are K4 items in TODO.md.
 # shellcheck source=/dev/null
-source infra/smoke/run.sh || { echo "FAIL smoke"; exit 1; }
+source "$FLOW" || { echo "FAIL smoke"; exit 1; }
 echo "PASS smoke"

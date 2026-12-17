@@ -1,6 +1,6 @@
 # Verification
 
-> Last updated: 2026-12-17 — P16.10, P14.12, P12.09, P16.01
+> Last updated: 2026-12-17 — P16.10, P14.12, P12.09, P16.01, P12.14
 > Source: project system ([ADR-0016](../adr/0016-project-system.md), [ADR-0018](../adr/0018-ci-self-hosted-manual-local-merge-gate.md)) · Owner of: verification layers K1–K4, the merge gate, the run test and the status of every machine-enforced gate
 
 A rule that only a document states is a wish; a gate enforces it. Every invariant in [AGENTS.md](../../AGENTS.md)
@@ -68,6 +68,7 @@ script, so the test agent only runs it and reads the result:
 | No runnable app (`backend/bin/api` and `apps/client/package.json` both absent) | `SKIP smoke — no runnable app yet (wired in TODO P4)`, exit 0 |
 | App exists, `infra/smoke/run.sh` missing | `FAIL smoke — app exists but smoke is not wired`, exit 1 (no permanent fake gate) |
 | App exists, smoke wired | Runs the flow; exit status of the flow |
+| `verify:smoke -- mobile` (P12.14) | Runs `infra/smoke/mobile.sh` instead of `run.sh`; FAIL with the reason when no single Android device is ready; unknown mode → FAIL |
 
 Wired in P4.05 ([infra/smoke/run.sh](../../infra/smoke/run.sh), about 25 s): build `towhom-api` → start it with the
 fake-provider stub (`--fake-provider`, `GET /health` only) on a free loopback port → start the Vite client on a
@@ -97,7 +98,11 @@ the [capability matrix](../product/capability-matrix.md) ([ADR-0023](../adr/0023
 (`apps/client/playwright.perf.config.ts`, [client performance benches](../benchmarks/client-perf.md)): 100k-message
 list, open, search and scroll frame on the four surfaces, one worker; a median over the baseline × load factor × 2 + 5 ms (in-page CPU
 calibration) or a missing baseline fails, the p95 against the [TARGET] budget is recorded (enforced only with `PERF_ENFORCE_BUDGET=1`); this step
-takes about 17 minutes (seeding 100k messages per surface). Servers run through the machine's resource manager
+takes about 17 minutes (seeding 100k messages per surface).
+
+**Android mode** (`npm run verify:smoke -- mobile`, P12.14, [ADR-0023](../adr/0023-e01-journeys-machine-surfaces-android-mobile-smoke-later.md); optional, never part of the default run, K2, CI or a merge gate, ADR-0018): [infra/smoke/mobile.sh](../../infra/smoke/mobile.sh) checks for exactly one ready device (`ANDROID_SERIAL` picks one; no adb / no device / unauthorized / several devices → FAIL with the reason), then [e2e/journeys-android.spec.ts](../../apps/client/e2e/journeys-android.spec.ts) (`playwright.mobile.config.ts`) builds the journey test build into the debug-only Capacitor variant ([smokeVariant.cjs](../../apps/shell-capacitor/src/smokeVariant.cjs): WebView debugging on, its own application ID `app.towhom.client.smoke`, cleartext to loopback only; the shipped configuration keeps refusing debugging), installs it fresh, serves the fake backends on the host over `adb reverse`, and runs the P12.09 journeys plus the Android capability column in the app's WebView; the app and the reverse port are removed afterwards. First device run 2026-12-17: API 35 x86_64 emulator, about 4 minutes, PASS (it found the Keystore plugin-proxy hang fixed in P12.14).
+
+Servers run through the machine's resource manager
 (`t3-resource start --kind server`), or as child processes on the CI runner / with `SMOKE_NO_RESOURCE_MANAGER=1`;
 never `nohup`/`setsid`; the exit trap stops them. Chromium: `CHROME_PATH`, else the build pinned by
 `@playwright/test` (1.64.1 → Chromium 1248 in `~/.cache/ms-playwright`).
