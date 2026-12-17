@@ -465,6 +465,7 @@ impl From<Content> for service::drafts::DraftContent {
             bcc: Vec::new(),
             subject: c.subject,
             body_text: c.body_text,
+            rich: None,
         }
     }
 }

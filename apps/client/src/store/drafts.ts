@@ -42,8 +42,15 @@ export interface DraftInput {
    */
   bcc?: string[];
   subject: string;
-  /** Plain text body. */
+  /** Plain text body; with `html` it is the plain-text alternative of the rich body (P12.20). */
   body: string;
+  /**
+   * P12.20 rich text: the composed HTML (the editable document, then the signature and the quoted history in their own
+   * blocks, src/composer/richText.ts); sent as `body_html`. Absent = a plain-text draft.
+   */
+  html?: string;
+  /** P12.20: the inline images `html` shows by `cid:` (Content-ID → data: URL), sent as `inline_parts`. */
+  inline?: Record<string, string>;
   /**
    * P12.18: the canonical message ID of the message this draft replies to or forwards; sent to the backend's draft as
    * `original_message_id` (threading headers). Absent = a new conversation.
@@ -119,6 +126,29 @@ export const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
 export const MAX_ATTACHMENTS = 100;
 /** All attached files of one draft together (bytes): below the backend's composed-draft limit (48 MiB encoded). */
 export const MAX_ATTACHMENTS_TOTAL = 35 * 1024 * 1024;
+/** Most inline images of one rich draft (the backend's limit). */
+export const MAX_INLINE_PARTS = 50;
+/** Longest inline image data: URL (characters; composer/paste.ts MAX_INLINE_IMAGE_BYTES). */
+export const MAX_INLINE_URL_CHARS = 256 * 1024;
+
+// A Content-ID the backend accepts: printable ASCII without spaces, angle brackets, quotes or backslashes.
+const CONTENT_ID = /^[\x21-\x7e]{1,250}$/;
+const INLINE_URL = /^data:image\/(png|jpe?g|gif|webp);base64,[A-Za-z0-9+/]+={0,2}$/i;
+
+/** Checks a rich draft's inline images: bounded count, well-formed Content-IDs, raster data: URLs within the limit. */
+export function checkInline(inline: Readonly<Record<string, string>>): Record<string, string> {
+  const entries = Object.entries(inline);
+  if (entries.length > MAX_INLINE_PARTS) throw new DraftError('too_large', 'too many inline images');
+  const out: Record<string, string> = {};
+  for (const [cid, url] of entries) {
+    if (!CONTENT_ID.test(cid) || /[<>"\\]/.test(cid)) throw new DraftError('bad_attachment', 'inline content id');
+    if (typeof url !== 'string' || url.length > MAX_INLINE_URL_CHARS || !INLINE_URL.test(url)) {
+      throw new DraftError('bad_attachment', 'inline image');
+    }
+    out[cid] = url;
+  }
+  return out;
+}
 
 const PART_ID = /^\d+(\.\d+)*$/;
 const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
@@ -192,7 +222,10 @@ export function checkDraft(d: DraftInput): DraftInput {
   const bad = [...to, ...cc, ...bcc].find((a) => !isAddress(a));
   if (bad !== undefined) throw new DraftError('bad_address', bad);
   const subject = d.subject.replace(/[\r\n]+/g, ' ');
-  if (new TextEncoder().encode(subject + d.body).length > MAX_DRAFT_BYTES) throw new DraftError('too_large');
+  const html = typeof d.html === 'string' ? d.html : undefined;
+  if (new TextEncoder().encode(subject + d.body + (html ?? '')).length > MAX_DRAFT_BYTES) throw new DraftError('too_large');
+  if (html === undefined && d.inline && Object.keys(d.inline).length) throw new DraftError('bad_attachment', 'inline images need html');
+  const inline = html !== undefined && d.inline ? checkInline(d.inline) : {};
   if (d.originalMessageId && !UUID.test(d.originalMessageId)) {
     throw new DraftError('unknown_draft', 'originalMessageId must be a UUID');
   }
@@ -201,6 +234,7 @@ export function checkDraft(d: DraftInput): DraftInput {
   }
   return {
     draftId: d.draftId, accountId: d.accountId, to, cc, ...(bcc.length ? { bcc } : {}), subject, body: d.body,
+    ...(html !== undefined ? { html, ...(Object.keys(inline).length ? { inline } : {}) } : {}),
     ...(d.originalMessageId ? { originalMessageId: d.originalMessageId } : {}),
     ...(d.attachments !== undefined ? { attachments: checkAttachments(d.attachments) } : {}),
   };

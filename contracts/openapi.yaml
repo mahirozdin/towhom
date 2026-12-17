@@ -5970,9 +5970,9 @@ components:
     DraftContent:
       type: object
       description: >-
-        A plain-text draft. Transient: composed into the provider copy and never stored by the backend (I-06).
+        A draft's content. Transient: composed into the provider copy and never stored by the backend (I-06).
         Addresses are bare mailboxes (internationalized parts allowed), distinct across To, Cc and Bcc; at most
-        100 recipients in all; subject plus body at most 1 MiB (UTF-8).
+        100 recipients in all; subject plus bodies (`body_text` and `body_html`) at most 1 MiB (UTF-8).
       required: [to, cc, subject, body_text]
       properties:
         to:
@@ -5997,6 +5997,36 @@ components:
           type: string
         body_text:
           type: string
+          description: The plain-text body; with `body_html` it is the plain-text alternative of the rich body.
+        body_html:
+          type: string
+          description: >-
+            P12.20: the rich text body (the composer's HTML, already cleaned by its paste policy; images only by
+            `cid:`). With it the body of the provider copy is `multipart/alternative` of `body_text` and this HTML
+            (with `inline_parts`, the HTML and its images as `multipart/related`). Omitted = a plain-text draft.
+        inline_parts:
+          type: array
+          description: >-
+            P12.20: the images the HTML shows by `cid:` (at most 50, each at most 256 KiB decoded; PNG, JPEG, GIF or
+            WebP), written as inline parts with their Content-ID. Needs `body_html`. Omitted = none.
+          items:
+            $ref: '#/components/schemas/DraftInlinePart'
+    DraftInlinePart:
+      type: object
+      description: One inline image of a rich draft (P12.20), referenced from `body_html` as `cid:<content_id>`.
+      required: [content_id, content_type, data]
+      properties:
+        content_id:
+          type: string
+          maxLength: 250
+          description: The Content-ID without angle brackets (printable ASCII, no spaces, `<`, `>` or quotes).
+        content_type:
+          type: string
+          maxLength: 32
+          description: '`image/png`, `image/jpeg`, `image/gif` or `image/webp`; anything else is 400.'
+        data:
+          type: string
+          description: The image bytes, standard base64.
     CreateDraftRequest:
       type: object
       required: [draft_id, account_id, content]

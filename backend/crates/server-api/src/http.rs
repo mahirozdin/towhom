@@ -99,7 +99,7 @@ use service::backfill::{BackfillChoice, BackfillControl, BackfillView};
 use service::context::{ContextRequest, Representation};
 use service::discovery::{Discovered, DiscoverySource};
 use service::draft_parts::{AttachmentRef, AttachmentSource, NewAttachment};
-use service::drafts::{DraftContent, DraftView, parse_rfc3339_ms};
+use service::drafts::{DraftContent, DraftView, InlinePart, RichBody, parse_rfc3339_ms};
 use service::mailbox_oauth::{MailboxCallback, OAuthPurpose};
 use service::overrides::OverrideRequest;
 use service::search::SearchRequest;
@@ -1000,7 +1000,7 @@ async fn request_approval(
             .draft_id
             .parse()
             .map_err(|_| ServiceError::BadRequest("draft_id must be an ID"))?;
-        let content = draft_content(body.content);
+        let content = draft_content(body.content)?;
         let a = state
             .service
             .request_approval(
@@ -1038,6 +1038,8 @@ async fn get_approval(
                 bcc: (!p.content.bcc.is_empty()).then_some(p.content.bcc),
                 subject: p.content.subject,
                 body_text: p.content.body_text,
+                body_html: None,
+                inline_parts: None,
             },
         })
     };
@@ -1594,14 +1596,28 @@ fn percent_decode(raw: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-fn draft_content(c: wire::DraftContent) -> DraftContent {
-    DraftContent {
+/// The service's draft content from the wire form: `inline_parts` decoded and checked (P12.20); inline parts without
+/// `body_html` are 400.
+fn draft_content(c: wire::DraftContent) -> Result<DraftContent, ServiceError> {
+    let inline = c
+        .inline_parts
+        .unwrap_or_default()
+        .iter()
+        .map(|p| InlinePart::from_base64(&p.content_id, &p.content_type, &p.data))
+        .collect::<Result<Vec<_>, _>>()?;
+    let rich = match c.body_html {
+        Some(html) => Some(RichBody { html, inline }),
+        None if inline.is_empty() => None,
+        None => return Err(ServiceError::BadRequest("inline_parts need body_html")),
+    };
+    Ok(DraftContent {
         to: c.to,
         cc: c.cc,
         bcc: c.bcc.unwrap_or_default(),
         subject: c.subject,
         body_text: c.body_text,
-    }
+        rich,
+    })
 }
 
 fn draft(d: DraftView) -> wire::Draft {
@@ -1649,7 +1665,7 @@ async fn create_draft(
                 &key,
                 account,
                 id,
-                &draft_content(body.content),
+                &draft_content(body.content)?,
                 original_message(body.original_message_id.as_deref())?,
                 &refs,
             )
@@ -1694,7 +1710,7 @@ async fn update_draft(
                 &key,
                 id,
                 body.base_revision,
-                &draft_content(body.content),
+                &draft_content(body.content)?,
                 original_message(body.original_message_id.as_deref())?,
                 refs.as_deref(),
             )

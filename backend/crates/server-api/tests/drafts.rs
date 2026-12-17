@@ -20,7 +20,11 @@
 //! * attachments (P12.19): an uploaded file becomes an attachment part of the provider copy (next revision, the
 //!   text untouched), an edit keeps exactly the parts it names (none named: all of them), a forward keeps the
 //!   original's parts the user chose; stale revisions, unknown parts, empty and oversized files are refused before
-//!   the provider changes; no file name or byte reaches the database (I-06).
+//!   the provider changes; no file name or byte reaches the database (I-06);
+//! * rich text (P12.20, ADR-0004): `body_html` makes the provider copy `multipart/alternative` of the plain-text
+//!   alternative and the HTML, its `inline_parts` images with their Content-ID inside `multipart/related`; an
+//!   upload keeps that body whole; inline parts without HTML, of another type or not base64 are 400 before the
+//!   provider changes; neither HTML nor image bytes reach the database (I-06).
 //!
 //! Needs PostgreSQL: `TOWHOM_TEST_DATABASE_URL`, else a throwaway `postgres:18.6` container through Docker.
 
@@ -100,6 +104,8 @@ fn content(to: &[&str], subject: &str, body: &str) -> wire::DraftContent {
         bcc: None,
         subject: subject.to_owned(),
         body_text: body.to_owned(),
+        body_html: None,
+        inline_parts: None,
     }
 }
 
@@ -1511,4 +1517,182 @@ Content-Transfer-Encoding: base64\r\n\r\naW1n\r\n--b1--\r\n"
         ])
         .await;
     assert!(hits.is_empty(), "attachment content stored: {hits:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rich_draft_reaches_the_provider_as_multipart_alternative() {
+    use base64::Engine as _;
+    let e = env().await;
+    let app = &e.app;
+    let org = Some(ORG_A);
+    const HTML: &str = "<p dir=\"auto\">Canary-Html-5d1e <strong>kalın</strong></p><p dir=\"auto\"><img src=\"cid:pasted-1@towhom.invalid\"></p>";
+    let image = b"\x89PNG\r\n\x1a\nCanary-Satir-9e0c".to_vec();
+    let inline = |cid: &str, ty: &str, data: &str| wire::DraftInlinePart {
+        content_id: cid.to_owned(),
+        content_type: ty.to_owned(),
+        data: data.to_owned(),
+    };
+    let png = base64::engine::general_purpose::STANDARD.encode(&image);
+    let rich = |html: Option<&str>, parts: Option<Vec<wire::DraftInlinePart>>| wire::DraftContent {
+        body_html: html.map(str::to_owned),
+        inline_parts: parts,
+        ..content(&[RECIPIENT], SUBJECT, BODY)
+    };
+
+    let r = call(
+        app,
+        wire::create_draft_request(
+            "h-1",
+            None,
+            org,
+            &create(
+                D1,
+                ACCT_A,
+                rich(
+                    Some(HTML),
+                    Some(vec![inline("pasted-1@towhom.invalid", "image/png", &png)]),
+                ),
+            ),
+        ),
+        U_OWNER_A,
+    )
+    .await;
+    assert_eq!(r.status, 201, "{}", r.show());
+    assert_eq!(
+        r.json()["attachments"],
+        serde_json::json!([]),
+        "an inline image is not an attachment"
+    );
+    let raw = e.raw(D1).await;
+    assert!(
+        header(&raw, "Content-Type")[0].starts_with("multipart/alternative;"),
+        "{raw}"
+    );
+    let bodies = draft_bodies(raw.as_bytes());
+    assert_eq!(bodies.len(), 2);
+    assert_eq!(bodies[0].0, "plain");
+    assert_eq!(bodies[0].1.replace("\r\n", "\n"), BODY);
+    assert_eq!(bodies[1].0, "html");
+    assert!(
+        bodies[1]
+            .1
+            .contains("Canary-Html-5d1e <strong>kalın</strong>")
+    );
+    assert_eq!(
+        draft_inline_images(raw.as_bytes()),
+        vec![("pasted-1@towhom.invalid".to_owned(), true, image.clone())]
+    );
+
+    // An uploaded file joins as an attachment; the rich body stays whole.
+    let r = call(
+        app,
+        wire::add_draft_attachment_request(
+            D1,
+            1,
+            "h-2",
+            "ek.txt",
+            None,
+            org,
+            Some("text/plain"),
+            b"ek",
+        ),
+        U_OWNER_A,
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.show());
+    assert_eq!(r.json()["attachments"][0]["filename"], "ek.txt");
+    let raw = e.raw(D1).await;
+    let bodies = draft_bodies(raw.as_bytes());
+    assert_eq!(bodies.len(), 2, "{raw}");
+    assert!(bodies[1].1.contains("Canary-Html-5d1e"));
+    assert_eq!(draft_inline_images(raw.as_bytes()).len(), 1);
+
+    // Inline parts are checked before the provider changes.
+    let before = e.raw(D1).await;
+    for (key, c) in [
+        (
+            "h-3",
+            rich(None, Some(vec![inline("a@x", "image/png", &png)])),
+        ),
+        (
+            "h-4",
+            rich(Some(HTML), Some(vec![inline("a@x", "image/svg+xml", &png)])),
+        ),
+        (
+            "h-5",
+            rich(Some(HTML), Some(vec![inline("a@x", "image/png", "%%%")])),
+        ),
+        (
+            "h-6",
+            rich(
+                Some(HTML),
+                Some(vec![inline("a>\r\nBcc: e@x.test", "image/png", &png)]),
+            ),
+        ),
+        (
+            "h-7",
+            rich(
+                Some(HTML),
+                Some(vec![
+                    inline("a@x", "image/png", &png),
+                    inline("a@x", "image/png", &png),
+                ]),
+            ),
+        ),
+    ] {
+        let r = call(
+            app,
+            wire::update_draft_request(
+                D1,
+                key,
+                None,
+                org,
+                &wire::UpdateDraftRequest {
+                    attachments: None,
+                    original_message_id: None,
+                    base_revision: 2,
+                    content: c,
+                },
+            ),
+            U_OWNER_A,
+        )
+        .await;
+        assert_eq!(
+            (r.status, r.code().as_str()),
+            (400, "bad_request"),
+            "{key}: {}",
+            r.show()
+        );
+    }
+    assert_eq!(e.raw(D1).await, before);
+
+    // Back to plain text: the copy is text/plain plus its attachment.
+    let r = call(
+        app,
+        wire::update_draft_request(
+            D1,
+            "h-8",
+            None,
+            org,
+            &wire::UpdateDraftRequest {
+                attachments: None,
+                original_message_id: None,
+                base_revision: 2,
+                content: content(&[RECIPIENT], SUBJECT, BODY),
+            },
+        ),
+        U_OWNER_A,
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.show());
+    let raw = e.raw(D1).await;
+    let bodies = draft_bodies(raw.as_bytes());
+    assert_eq!(bodies.len(), 1);
+    assert_eq!(bodies[0].0, "plain");
+
+    // Neither the HTML nor the image reaches the database (I-06).
+    let hits =
+        e.f.canary_hits(&["Canary-Html-5d1e", "Canary-Satir-9e0c", "pasted-1@towhom"])
+            .await;
+    assert!(hits.is_empty(), "rich content stored: {hits:?}");
 }

@@ -2092,7 +2092,7 @@ pub struct SearchResult {
     pub complete: bool,
 }
 
-/// A plain-text draft. Transient: composed into the provider copy and never stored by the backend (I-06). Addresses are bare mailboxes (internationalized parts allowed), distinct across To, Cc and Bcc; at most 100 recipients in all; subject plus body at most 1 MiB (UTF-8).
+/// A draft's content. Transient: composed into the provider copy and never stored by the backend (I-06). Addresses are bare mailboxes (internationalized parts allowed), distinct across To, Cc and Bcc; at most 100 recipients in all; subject plus bodies (`body_text` and `body_html`) at most 1 MiB (UTF-8).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DraftContent {
     /// `to`
@@ -2104,8 +2104,25 @@ pub struct DraftContent {
     pub bcc: Option<Vec<String>>,
     /// `subject`
     pub subject: String,
-    /// `body_text`
+    /// The plain-text body; with `body_html` it is the plain-text alternative of the rich body.
     pub body_text: String,
+    /// P12.20: the rich text body (the composer's HTML, already cleaned by its paste policy; images only by `cid:`). With it the body of the provider copy is `multipart/alternative` of `body_text` and this HTML (with `inline_parts`, the HTML and its images as `multipart/related`). Omitted = a plain-text draft.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_html: Option<String>,
+    /// P12.20: the images the HTML shows by `cid:` (at most 50, each at most 256 KiB decoded; PNG, JPEG, GIF or WebP), written as inline parts with their Content-ID. Needs `body_html`. Omitted = none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inline_parts: Option<Vec<DraftInlinePart>>,
+}
+
+/// One inline image of a rich draft (P12.20), referenced from `body_html` as `cid:<content_id>`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DraftInlinePart {
+    /// The Content-ID without angle brackets (printable ASCII, no spaces, `<`, `>` or quotes).
+    pub content_id: String,
+    /// `image/png`, `image/jpeg`, `image/gif` or `image/webp`; anything else is 400.
+    pub content_type: String,
+    /// The image bytes, standard base64.
+    pub data: String,
 }
 
 /// `CreateDraftRequest` object.

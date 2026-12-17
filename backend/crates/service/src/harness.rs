@@ -1031,6 +1031,39 @@ pub fn draft_attachments(raw: &[u8]) -> Vec<(String, String, String, Vec<u8>)> {
         .collect()
 }
 
+/// The body parts of a provider draft copy `raw` as (`plain` or `html`, canonical text) (P12.20 test helper).
+pub fn draft_bodies(raw: &[u8]) -> Vec<(&'static str, String)> {
+    let parsed = mime::parse(raw, &mime::Limits::default()).expect("parse");
+    parsed
+        .body
+        .iter()
+        .map(|p| {
+            let kind = if p.kind == mime::TextKind::Html {
+                "html"
+            } else {
+                "plain"
+            };
+            (kind, p.text.clone())
+        })
+        .collect()
+}
+
+/// The inline images of a provider draft copy `raw` as (Content-ID, shown inline, decoded bytes) (P12.20 test
+/// helper).
+pub fn draft_inline_images(raw: &[u8]) -> Vec<(String, bool, Vec<u8>)> {
+    let limits = mime::Limits::default();
+    let parsed = mime::parse(raw, &limits).expect("parse");
+    parsed
+        .attachments
+        .iter()
+        .filter_map(|a| {
+            let cid = a.content_id.clone()?;
+            let c = mime::part_content(raw, &a.part_id, &limits, u64::MAX).expect("part");
+            Some((cid, a.disposition == mime::Disposition::Inline, c.bytes))
+        })
+        .collect()
+}
+
 /// The canonical text of every body part of a provider draft copy `raw`, joined with `|` (P12.19 test helper).
 pub fn draft_text(raw: &[u8]) -> String {
     let parsed = mime::parse(raw, &mime::Limits::default()).expect("parse");

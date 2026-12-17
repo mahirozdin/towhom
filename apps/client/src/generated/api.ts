@@ -815,14 +815,29 @@ export interface SearchResult {
   complete: boolean;
 }
 
-/** A plain-text draft. Transient: composed into the provider copy and never stored by the backend (I-06). Addresses are bare mailboxes (internationalized parts allowed), distinct across To, Cc and Bcc; at most 100 recipients in all; subject plus body at most 1 MiB (UTF-8). */
+/** A draft's content. Transient: composed into the provider copy and never stored by the backend (I-06). Addresses are bare mailboxes (internationalized parts allowed), distinct across To, Cc and Bcc; at most 100 recipients in all; subject plus bodies (`body_text` and `body_html`) at most 1 MiB (UTF-8). */
 export interface DraftContent {
   to: string[];
   cc: string[];
   /** Blind recipients (P12.01). Kept in the provider draft's `Bcc` field; at submission they are envelope recipients only and the field is removed from the message on the wire. Omitted = none. */
   bcc?: string[];
   subject: string;
+  /** The plain-text body; with `body_html` it is the plain-text alternative of the rich body. */
   body_text: string;
+  /** P12.20: the rich text body (the composer's HTML, already cleaned by its paste policy; images only by `cid:`). With it the body of the provider copy is `multipart/alternative` of `body_text` and this HTML (with `inline_parts`, the HTML and its images as `multipart/related`). Omitted = a plain-text draft. */
+  body_html?: string;
+  /** P12.20: the images the HTML shows by `cid:` (at most 50, each at most 256 KiB decoded; PNG, JPEG, GIF or WebP), written as inline parts with their Content-ID. Needs `body_html`. Omitted = none. */
+  inline_parts?: DraftInlinePart[];
+}
+
+/** One inline image of a rich draft (P12.20), referenced from `body_html` as `cid:<content_id>`. */
+export interface DraftInlinePart {
+  /** The Content-ID without angle brackets (printable ASCII, no spaces, `<`, `>` or quotes). */
+  content_id: string;
+  /** `image/png`, `image/jpeg`, `image/gif` or `image/webp`; anything else is 400. */
+  content_type: string;
+  /** The image bytes, standard base64. */
+  data: string;
 }
 
 export interface CreateDraftRequest {

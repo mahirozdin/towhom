@@ -310,6 +310,8 @@ async fn the_scheduled_view_shows_state_and_who_can_cancel() {
                         bcc: None,
                         subject: "s".to_owned(),
                         body_text: "b".to_owned(),
+                        body_html: None,
+                        inline_parts: None,
                     },
                 },
             ),

@@ -33,6 +33,7 @@
 import { ApiError, type ApiClient, type DraftContent, type Operation } from '../generated/api';
 import type { LocalDraft } from '../store/drafts';
 import { type AttachmentApi, attachmentsField, uploadMissing } from '../composer/attachments';
+import { draftContent } from '../composer/content';
 
 export type DraftApi = Pick<ApiClient, 'createDraft' | 'getDraft' | 'updateDraft' | 'sendDraft'> & Partial<AttachmentApi>;
 
@@ -76,8 +77,9 @@ export type DispatchResult =
   | { draftId: string; outcome: 'retry'; code?: string }
   | { draftId: string; outcome: 'failed'; code: string };
 
+/** P12.20: plain or rich content (composer/content.ts). */
 function content(d: LocalDraft): DraftContent {
-  return { to: d.to, cc: d.cc, ...(d.bcc?.length ? { bcc: d.bcc } : {}), subject: d.subject, body_text: d.body };
+  return draftContent(d);
 }
 
 /** P12.18: the original a reply or forward names (omitted for a new conversation). */

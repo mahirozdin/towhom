@@ -16,6 +16,7 @@
 import { ApiError, type ApiClient, type Draft, type DraftContent } from '../generated/api';
 import type { DraftAttachment, DraftInput } from '../store/drafts';
 import { type AttachmentApi, attachmentsField, uploadMissing } from './attachments';
+import { draftContent } from './content';
 
 export type AutosaveApi = Pick<ApiClient, 'createDraft' | 'getDraft' | 'updateDraft'> & Partial<AttachmentApi>;
 
@@ -40,8 +41,9 @@ export interface AutosaveOptions {
   newKey?: () => string;
 }
 
+/** P12.20: plain or rich content (composer/content.ts). */
 function content(d: DraftInput): DraftContent {
-  return { to: d.to, cc: d.cc, ...(d.bcc?.length ? { bcc: d.bcc } : {}), subject: d.subject, body_text: d.body };
+  return draftContent(d);
 }
 
 /** P12.18: the original a reply or forward names (omitted for a new conversation, as older backends expect). */

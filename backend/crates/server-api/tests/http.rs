@@ -251,6 +251,8 @@ fn draft_content() -> wire::DraftContent {
         bcc: None,
         subject: "s".to_owned(),
         body_text: "b".to_owned(),
+        body_html: None,
+        inline_parts: None,
     }
 }
 
@@ -750,6 +752,8 @@ fn request_for(
                     bcc: None,
                     subject: "s".to_owned(),
                     body_text: "b".to_owned(),
+                    body_html: None,
+                    inline_parts: None,
                 },
                 expires_in_s: None,
             },
@@ -894,6 +898,8 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                     bcc: None,
                     subject: "s".to_owned(),
                     body_text: "b".to_owned(),
+                    body_html: None,
+                    inline_parts: None,
                 },
             },
         ),
@@ -938,6 +944,8 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                     bcc: None,
                     subject: "s".to_owned(),
                     body_text: "b".to_owned(),
+                    body_html: None,
+                    inline_parts: None,
                 },
                 expires_in_s: None,
             },

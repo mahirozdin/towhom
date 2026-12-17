@@ -120,6 +120,8 @@ fn draft(id: &str, account: &str) -> wire::CreateDraftRequest {
             bcc: None,
             subject: "Konu".to_owned(),
             body_text: "Merhaba".to_owned(),
+            body_html: None,
+            inline_parts: None,
         },
     }
 }

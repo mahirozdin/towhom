@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-17 — P16.10, P12.13, P12.11, P12.10, P12.01, P12.02, P12.04, P12.06, P12.09, P14.06, P10.07, P10.13, P10.14
+> Last updated: 2026-12-17 — P12.20
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -216,10 +216,12 @@ Bcc when a draft has it); a reply or forward keeps its original's message ID wit
 together), each removable while editing, kept sealed in the local draft (offline drafts and queued sends carry them)
 and streamed to the provider draft through the backend; a Forward lists the original's attachments, all kept at
 first, and the user unticks the ones to leave out (a Reply carries none); attachment sizes count in the size estimate;
-the rich editor is P12.20 (it passes the HTML to these functions); the mailbox's message limit is not in the client API yet
+**rich text** (P12.20, ADR-0004): a Plain text / Rich text switch per draft (plain by default, a reopened rich draft opens rich) shows the Lexical editor (`composer/lexicalEditor.ts`, pinned 0.53.0, its own chunk loaded on first use, `features/mail/RichEditor.tsx`) with bold, italic, underline, lists and quote; paste and drop run through the paste policy first (pasted raster images become `cid:` inline parts the editor shows from the part; remote images removed with a notice); the editable document holds only the user's text — the signature and quoted history are appended in their own blocks when saved and split off again when a rich draft is reopened (`composer/richText.ts`); the saved draft keeps the HTML, its plain-text alternative and only the referenced images, and Send is refused while the document shows an image the draft does not hold; switching back to plain text keeps the text; the mailbox's message limit is not in the client API yet
 (`attachment_size_limit` stays in the backend capabilities), so `messageLimitBytes` is unset in the workspace and only
 the 1 MiB local draft bound applies. Typing ≤ 30 ms stays a `[TARGET]` measured by E19 (P17): the composer does no
-store work while typing (tested), no reference-device measurement in this task.
+store work while typing (tested), the rich editor reports its HTML only after a 150 ms pause, and a jsdom check types
+in the editor with ~860 KB of quoted history outside it (median under 30 ms, `composer-rich.test.tsx`); no
+reference-device measurement in this task.
 
 **UX-10 in code (P10.06):** `apps/client/src/features/mail/Screener.tsx` in the workspace, over
 `apps/client/src/store/screener.ts`. A sidebar switch, **off by default**; switching it on records the moment. While

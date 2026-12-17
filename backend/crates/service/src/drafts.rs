@@ -74,7 +74,98 @@ pub const MAX_ADDRESS_LEN: usize = 320;
 /// Subject plus body limit (UTF-8 bytes; the client's local draft limit).
 pub const MAX_CONTENT_BYTES: usize = 1024 * 1024;
 
-/// A plain-text draft as the API receives it. Transient; `Debug` shows only counts and lengths (I-06).
+/// Most inline images of one rich draft (P12.20).
+pub const MAX_INLINE_PARTS: usize = 50;
+/// Largest inline image (decoded bytes; the composer turns pasted images up to 256 KiB of data URL into parts).
+pub const MAX_INLINE_BYTES: usize = 256 * 1024;
+/// Media types an inline image may have (the composer's paste policy keeps only these raster types).
+pub const INLINE_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+/// Longest Content-ID.
+const MAX_CONTENT_ID: usize = 250;
+
+/// One inline image of a rich draft (P12.20), referenced from the HTML as `cid:<content_id>`. Transient; `Debug`
+/// shows only lengths (I-06).
+#[derive(Clone, PartialEq, Eq)]
+pub struct InlinePart {
+    /// Content-ID without angle brackets.
+    pub content_id: String,
+    /// One of [`INLINE_TYPES`].
+    pub content_type: String,
+    /// The image bytes.
+    pub bytes: Vec<u8>,
+}
+
+impl fmt::Debug for InlinePart {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("InlinePart")
+            .field("content_id_len", &self.content_id.len())
+            .field("content_type", &self.content_type)
+            .field("len", &self.bytes.len())
+            .finish()
+    }
+}
+
+impl InlinePart {
+    /// An inline part from the API's fields: a Content-ID of printable ASCII without spaces, angle brackets,
+    /// quotes or backslashes (so it cannot break out of its header), an allowed image type and standard base64
+    /// of at most [`MAX_INLINE_BYTES`].
+    pub fn from_base64(
+        content_id: &str,
+        content_type: &str,
+        data: &str,
+    ) -> Result<Self, ServiceError> {
+        let id_ok = !content_id.is_empty()
+            && content_id.len() <= MAX_CONTENT_ID
+            && content_id
+                .bytes()
+                .all(|b| (0x21..0x7f).contains(&b) && !b"<>\"\\".contains(&b));
+        if !id_ok {
+            return Err(ServiceError::BadRequest("inline part: bad content_id"));
+        }
+        let content_type = content_type.trim().to_ascii_lowercase();
+        if !INLINE_TYPES.contains(&content_type.as_str()) {
+            return Err(ServiceError::BadRequest(
+                "inline part: only PNG, JPEG, GIF or WebP images",
+            ));
+        }
+        if data.len() > MAX_INLINE_BYTES / 3 * 4 + 4 {
+            return Err(ServiceError::BadRequest("inline part: image too large"));
+        }
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(data)
+            .map_err(|_| ServiceError::BadRequest("inline part: data must be base64"))?;
+        if bytes.is_empty() || bytes.len() > MAX_INLINE_BYTES {
+            return Err(ServiceError::BadRequest("inline part: image too large"));
+        }
+        Ok(Self {
+            content_id: content_id.to_owned(),
+            content_type,
+            bytes,
+        })
+    }
+}
+
+/// The rich text body of a draft (P12.20, ADR-0004): the composer's HTML (cleaned by its paste policy, images only
+/// by `cid:`) and the images it shows. Transient; `Debug` shows only lengths and counts (I-06).
+#[derive(Clone, PartialEq, Eq, Default)]
+pub struct RichBody {
+    /// The HTML body.
+    pub html: String,
+    /// Its inline images.
+    pub inline: Vec<InlinePart>,
+}
+
+impl fmt::Debug for RichBody {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RichBody")
+            .field("html_len", &self.html.len())
+            .field("inline", &self.inline.len())
+            .finish()
+    }
+}
+
+/// A draft as the API receives it: plain text, or (P12.20) rich text with its plain-text alternative. Transient;
+/// `Debug` shows only counts and lengths (I-06).
 #[derive(Clone, PartialEq, Eq)]
 pub struct DraftContent {
     /// To addresses.
@@ -86,8 +177,10 @@ pub struct DraftContent {
     pub bcc: Vec<String>,
     /// Subject.
     pub subject: String,
-    /// Plain-text body.
+    /// Plain-text body (the plain-text alternative of a rich body).
     pub body_text: String,
+    /// P12.20: the rich text body; `None` = a plain-text draft.
+    pub rich: Option<RichBody>,
 }
 
 impl fmt::Debug for DraftContent {
@@ -98,6 +191,7 @@ impl fmt::Debug for DraftContent {
             .field("bcc", &self.bcc.len())
             .field("subject_len", &self.subject.len())
             .field("body_len", &self.body_text.len())
+            .field("rich", &self.rich)
             .finish()
     }
 }
@@ -149,10 +243,24 @@ impl DraftContent {
             }
             seen.push(key);
         }
-        if self.subject.len() + self.body_text.len() > MAX_CONTENT_BYTES {
+        let html = self.rich.as_ref().map_or(0, |r| r.html.len());
+        if self.subject.len() + self.body_text.len() + html > MAX_CONTENT_BYTES {
             return Err(ServiceError::BadRequest(
                 "subject and body must be at most 1 MiB",
             ));
+        }
+        if let Some(rich) = &self.rich {
+            if rich.inline.len() > MAX_INLINE_PARTS {
+                return Err(ServiceError::BadRequest("at most 50 inline images"));
+            }
+            for (i, p) in rich.inline.iter().enumerate() {
+                if rich.inline[..i]
+                    .iter()
+                    .any(|q| q.content_id == p.content_id)
+                {
+                    return Err(ServiceError::BadRequest("inline images must be distinct"));
+                }
+            }
         }
         Ok(())
     }
@@ -312,8 +420,11 @@ pub fn compose_threaded(
 
 /// [`compose_threaded`] with attachment parts (P12.19): without parts the message is exactly the plain-text one;
 /// with parts it is `multipart/mixed` (delimiter `boundary`, which never occurs in base64 text) whose part `1` is
-/// the `text/plain` body and whose parts `2…` are the attachments, each base64-encoded with its sanitized name
-/// ([`part_headers`]).
+/// the body and whose parts `2…` are the attachments, each base64-encoded with its sanitized name
+/// ([`part_headers`]). The body (P12.20) is the `text/plain` part, or for a rich draft a `multipart/alternative` of
+/// that plain-text alternative and the `text/html` part — the HTML and its inline images (`Content-ID`,
+/// `Content-Disposition: inline`) inside a `multipart/related` when it has any; the nested boundaries are
+/// `alt-<boundary>` and `rel-<boundary>`, so no delimiter is a prefix of another.
 pub fn compose_with_parts(
     from: &str,
     content: &DraftContent,
@@ -350,15 +461,12 @@ pub fn compose_with_parts(
         out += &format!("References: {}\r\n", refs.join("\r\n "));
     }
     out += "MIME-Version: 1.0\r\n";
-    let body = content
-        .body_text
-        .replace("\r\n", "\n")
-        .replace('\r', "\n")
-        .replace('\n', "\r\n");
-    let text = format!(
-        "Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n{}",
-        base64_lines(body.as_bytes())
-    );
+    let boundary = if boundary.is_empty() {
+        "towhom-part"
+    } else {
+        boundary
+    };
+    let text = body_entity(content, boundary);
     if parts.is_empty() {
         out += &text;
         return out.into_bytes();
@@ -374,6 +482,49 @@ pub fn compose_with_parts(
     }
     out += &format!("--{boundary}--\r\n");
     out.into_bytes()
+}
+
+/// Text with every line end as CRLF.
+fn crlf(text: &str) -> String {
+    text.replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .replace('\n', "\r\n")
+}
+
+/// The body entity of a draft (its `Content-*` header lines, a blank line and its content): the plain-text part, or
+/// for a rich draft the `multipart/alternative` of it and the HTML (P12.20, see [`compose_with_parts`]).
+fn body_entity(content: &DraftContent, boundary: &str) -> String {
+    let text = format!(
+        "Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n{}",
+        base64_lines(crlf(&content.body_text).as_bytes())
+    );
+    let Some(rich) = &content.rich else {
+        return text;
+    };
+    let mut html = format!(
+        "Content-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n{}",
+        base64_lines(crlf(&rich.html).as_bytes())
+    );
+    if !rich.inline.is_empty() {
+        let rel = format!("rel-{boundary}");
+        let mut related = format!(
+            "Content-Type: multipart/related; boundary=\"{rel}\"; type=\"text/html\"\r\n\r\n--{rel}\r\n{html}"
+        );
+        for p in &rich.inline {
+            related += &format!(
+                "--{rel}\r\nContent-Type: {}\r\nContent-ID: <{}>\r\nContent-Disposition: inline\r\nContent-Transfer-Encoding: base64\r\n\r\n{}",
+                p.content_type,
+                p.content_id,
+                base64_lines(&p.bytes)
+            );
+        }
+        related += &format!("--{rel}--\r\n");
+        html = related;
+    }
+    let alt = format!("alt-{boundary}");
+    format!(
+        "Content-Type: multipart/alternative; boundary=\"{alt}\"\r\n\r\n--{alt}\r\n{text}--{alt}\r\n{html}--{alt}--\r\n"
+    )
 }
 
 /// The provider copy of `content` from `from` (a fresh `Message-ID` in the account's domain) with `threading` and
@@ -456,7 +607,13 @@ fn with_parts(raw: &[u8], parts: &[DraftPart]) -> Result<Vec<u8>, ServiceError> 
     let body = &raw[split + 4..];
     let content_type =
         header_value(head, "Content-Type").unwrap_or_else(|| "text/plain".to_owned());
-    let first: Vec<u8> = match boundary_of(&content_type) {
+    // A `multipart/mixed` copy holds the body as its first part; any other copy (plain text, or a rich body's
+    // `multipart/alternative`, P12.20) is the body as a whole.
+    let mixed = content_type
+        .trim_start()
+        .to_ascii_lowercase()
+        .starts_with("multipart/mixed");
+    let first: Vec<u8> = match boundary_of(&content_type).filter(|_| mixed) {
         Some(b) => {
             let delimiter = format!("--{b}");
             let mut framed = b"\r\n".to_vec();
@@ -1439,6 +1596,7 @@ mod tests {
             bcc: Vec::new(),
             subject: subject.to_owned(),
             body_text: body.to_owned(),
+            rich: None,
         }
     }
 
@@ -1527,6 +1685,7 @@ mod tests {
             bcc: Vec::new(),
             subject: "Toplantı\r\nBcc: evil@x.test".into(),
             body_text: "Merhaba,\nyarın görüşelim.\n".into(),
+            rich: None,
         };
         // 2026-12-12T08:30:15.250Z, a Saturday.
         let raw = compose("a@example.test", &c, 1_797_064_215_250, "m1@example.test");
@@ -1561,6 +1720,7 @@ mod tests {
             bcc: vec!["gizli@örnek.tr".into(), "d@example.test".into()],
             subject: "s".into(),
             body_text: "x".into(),
+            rich: None,
         };
         let raw = compose("a@example.test", &c, 0, "m2@example.test");
         let text = String::from_utf8(raw.clone()).unwrap();
@@ -1792,6 +1952,204 @@ mod tests {
         assert!(
             !raw.contains("In-Reply-To") && !raw.contains("References"),
             "{raw}"
+        );
+    }
+
+    fn rich(html: &str, inline: Vec<InlinePart>) -> DraftContent {
+        let mut c = content(&["b@example.test"], "Zengin", "Merhaba\nşimdi");
+        c.rich = Some(RichBody {
+            html: html.to_owned(),
+            inline,
+        });
+        c
+    }
+
+    fn png() -> InlinePart {
+        InlinePart::from_base64(
+            "pasted-1@towhom.invalid",
+            "image/PNG",
+            &base64::engine::general_purpose::STANDARD.encode(b"\x89PNG\r\n\x1a\nresim"),
+        )
+        .expect("inline part")
+    }
+
+    #[test]
+    fn inline_parts_are_checked() {
+        assert_eq!(png().content_type, "image/png");
+        assert_eq!(png().bytes, b"\x89PNG\r\n\x1a\nresim");
+        let data = base64::engine::general_purpose::STANDARD.encode(b"x");
+        for (cid, ty, d) in [
+            ("", "image/png", data.as_str()),
+            ("a b@x", "image/png", data.as_str()),
+            ("a>\r\nBcc: e@x.test", "image/png", data.as_str()),
+            ("a\"b", "image/png", data.as_str()),
+            ("ok@x", "image/svg+xml", data.as_str()),
+            ("ok@x", "text/html", data.as_str()),
+            ("ok@x", "image/png", "not base64!"),
+            ("ok@x", "image/png", ""),
+        ] {
+            assert!(
+                InlinePart::from_base64(cid, ty, d).is_err(),
+                "{cid:?} {ty} {d}"
+            );
+        }
+        let big = base64::engine::general_purpose::STANDARD.encode(vec![1u8; MAX_INLINE_BYTES + 1]);
+        assert!(InlinePart::from_base64("a@x", "image/png", &big).is_err());
+        let max = base64::engine::general_purpose::STANDARD.encode(vec![1u8; MAX_INLINE_BYTES]);
+        assert!(InlinePart::from_base64("a@x", "image/png", &max).is_ok());
+        assert!(
+            InlinePart::from_base64(&"c".repeat(251), "image/png", &data).is_err(),
+            "content id too long"
+        );
+        // Duplicates and too many inline images are refused; the HTML counts toward the 1 MiB.
+        assert!(rich("<p>x</p>", vec![png(), png()]).validate().is_err());
+        let many: Vec<InlinePart> = (0..=MAX_INLINE_PARTS)
+            .map(|i| InlinePart {
+                content_id: format!("i{i}@x"),
+                ..png()
+            })
+            .collect();
+        assert!(
+            rich("<p>x</p>", many[..MAX_INLINE_PARTS].to_vec())
+                .validate()
+                .is_ok()
+        );
+        assert!(rich("<p>x</p>", many).validate().is_err());
+        let mut c = rich(&"x".repeat(MAX_CONTENT_BYTES), Vec::new());
+        c.body_text = String::new();
+        c.subject = String::new();
+        assert!(c.validate().is_ok());
+        c.body_text = "y".into();
+        assert!(c.validate().is_err(), "text plus HTML over 1 MiB");
+        let dbg = format!("{:?}", rich("<p>Canary-Html</p>", vec![png()]));
+        assert!(
+            !dbg.contains("Canary") && !dbg.contains("pasted-1"),
+            "{dbg}"
+        );
+    }
+
+    #[test]
+    fn a_rich_draft_is_multipart_alternative_with_its_inline_images() {
+        let html = "<p dir=\"auto\">Merhaba <strong>dünya</strong></p><p dir=\"auto\"><img src=\"cid:pasted-1@towhom.invalid\"></p>";
+        let raw = compose_with_parts(
+            "a@example.test",
+            &rich(html, vec![png()]),
+            0,
+            "m@example.test",
+            &Threading::default(),
+            &[],
+            "towhom-part-1",
+        );
+        let text = String::from_utf8(raw.clone()).unwrap();
+        let (head, _) = text.split_once("\r\n\r\n").unwrap();
+        assert!(
+            head.contains("Content-Type: multipart/alternative; boundary=\"alt-towhom-part-1\""),
+            "{head}"
+        );
+        let parsed = mime::parse(&raw, &mime::Limits::default()).expect("parse");
+        let kinds: Vec<(mime::TextKind, String)> = parsed
+            .body
+            .iter()
+            .map(|p| (p.kind, p.text.clone()))
+            .collect();
+        assert_eq!(kinds.len(), 2, "{kinds:?}");
+        assert_eq!(kinds[0].0, mime::TextKind::Plain);
+        assert_eq!(kinds[0].1.replace("\r\n", "\n"), "Merhaba\nşimdi");
+        assert_eq!(kinds[1].0, mime::TextKind::Html);
+        assert!(
+            kinds[1].1.contains("<strong>dünya</strong>"),
+            "{}",
+            kinds[1].1
+        );
+        assert_eq!(parsed.attachments.len(), 1);
+        let img = &parsed.attachments[0];
+        assert_eq!(img.mime_type, "image/png");
+        assert_eq!(img.disposition, mime::Disposition::Inline);
+        assert_eq!(img.content_id.as_deref(), Some("pasted-1@towhom.invalid"));
+        let bytes = mime::part_content(&raw, &img.part_id, &mime::Limits::default(), u64::MAX)
+            .expect("part")
+            .bytes;
+        assert_eq!(bytes, b"\x89PNG\r\n\x1a\nresim");
+        // The approval reader still sees the plain-text alternative only.
+        let (_, read) = crate::approvals::read_draft(&raw).expect("read");
+        assert_eq!(read.body_text.replace("\r\n", "\n"), "Merhaba\nşimdi");
+
+        // Without inline images there is no multipart/related.
+        let raw = compose_with_parts(
+            "a@example.test",
+            &rich("<p>x</p>", Vec::new()),
+            0,
+            "m@example.test",
+            &Threading::default(),
+            &[],
+            "b",
+        );
+        let text = String::from_utf8(raw).unwrap();
+        assert!(!text.contains("multipart/related"));
+        assert!(text.contains("Content-Type: text/html; charset=utf-8"));
+    }
+
+    #[test]
+    fn a_rich_draft_with_attachments_keeps_its_body_whole() {
+        let file = DraftPart {
+            filename: "rapor.pdf".to_owned(),
+            content_type: "application/pdf".to_owned(),
+            bytes: b"%PDF-1".to_vec(),
+        };
+        let html = "<p>Ek <em>burada</em></p><img src=\"cid:pasted-1@towhom.invalid\">";
+        let raw = compose_with_parts(
+            "a@example.test",
+            &rich(html, vec![png()]),
+            0,
+            "m@example.test",
+            &Threading::default(),
+            std::slice::from_ref(&file),
+            "towhom-part-2",
+        );
+        let parsed = mime::parse(&raw, &mime::Limits::default()).expect("parse");
+        assert_eq!(parsed.body.len(), 2);
+        let att: Vec<_> = parsed
+            .attachments
+            .iter()
+            .filter(|a| a.disposition == mime::Disposition::Attachment)
+            .collect();
+        assert_eq!(att.len(), 1);
+        assert_eq!(
+            att[0].part_id, "2",
+            "the attachment follows the body part 1"
+        );
+        // An upload (with_parts) recomposes the copy: the whole alternative body stays, HTML and image included.
+        let again = with_parts(&raw, std::slice::from_ref(&file)).expect("with parts");
+        let parsed = mime::parse(&again, &mime::Limits::default()).expect("parse");
+        assert_eq!(parsed.body.len(), 2);
+        assert!(parsed.body[1].text.contains("<em>burada</em>"));
+        assert!(
+            parsed
+                .attachments
+                .iter()
+                .any(|a| a.content_id.as_deref() == Some("pasted-1@towhom.invalid"))
+        );
+        // A rich copy without attachments, uploaded to: the alternative is part 1 as a whole (not only its text).
+        let plain_rich = compose_with_parts(
+            "a@example.test",
+            &rich(html, vec![png()]),
+            0,
+            "m@example.test",
+            &Threading::default(),
+            &[],
+            "towhom-part-3",
+        );
+        let up = with_parts(&plain_rich, std::slice::from_ref(&file)).expect("with parts");
+        let parsed = mime::parse(&up, &mime::Limits::default()).expect("parse");
+        assert_eq!(parsed.body.len(), 2, "HTML kept after an upload");
+        assert!(parsed.body[1].text.contains("<em>burada</em>"));
+        assert_eq!(
+            parsed
+                .attachments
+                .iter()
+                .filter(|a| a.disposition == mime::Disposition::Attachment)
+                .count(),
+            1
         );
     }
 }

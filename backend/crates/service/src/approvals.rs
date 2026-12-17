@@ -269,6 +269,7 @@ pub fn read_draft(raw: &[u8]) -> Result<(String, DraftContent), ServiceError> {
             bcc: addresses(&parsed.headers.bcc),
             subject: parsed.headers.subject.clone().unwrap_or_default(),
             body_text: body,
+            rich: None,
         },
     ))
 }
@@ -395,6 +396,12 @@ impl Service {
         if !content.bcc.is_empty() {
             return Err(ServiceError::BadRequest(
                 "an agent cannot add blind recipients",
+            ));
+        }
+        // P12.20: an approval binds the plain-text payload it hashes and previews; a rich body is a human's draft.
+        if content.rich.is_some() {
+            return Err(ServiceError::BadRequest(
+                "an approval binds a plain-text draft",
             ));
         }
         if base_revision < 1 {
@@ -911,6 +918,7 @@ mod tests {
             bcc: Vec::new(),
             subject: "Toplantı".to_owned(),
             body_text: "Merhaba,\r\nyarın.".to_owned(),
+            rich: None,
         }
     }
 
