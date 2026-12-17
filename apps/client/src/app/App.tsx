@@ -175,6 +175,8 @@ export function App({ adapter, fetch: fetchFn, localStore, connectivity }: AppPr
         else setMailboxReturned(true);
         return;
       }
+      // P12.16: this sign-in's session, so its sign-out (e.g. a slow revoke settling later) ends only itself.
+      let mine: SignedIn | null = null;
       void finishSignIn(url, {
         connect: () => {
           const saved = addressText(addresses.load());
@@ -189,12 +191,14 @@ export function App({ adapter, fetch: fetchFn, localStore, connectivity }: AppPr
           createTokenEndpoint(createBackendClient(server.endpoint, fetchFn ? { fetch: fetchFn } : {})),
         pending,
         onSignedOut: () => {
+          if (mine === null || session.current !== mine) return;
           session.current = null;
           sessionEnded.current = true;
           setSignedIn(null);
         },
       }).then(
         (s) => {
+          mine = s;
           session.current?.tokens.signOut();
           session.current = s;
           const shared = publicComputerChosen(pending);
