@@ -218,7 +218,7 @@ its client is configured. `--fake-provider` refuses the mailbox variables; `--re
 | `TOWHOM_SIGNIN_REDIRECT_URIS` | Exact redirect URIs of the ToWhom clients, space or comma separated: web `https://<app>/auth/callback`, shells `towhom://auth/callback`, desktop loopback `http://127.0.0.1/<path>` (any port) |
 | `TOWHOM_SIGNIN_DATA_REGION` | Data region of a first sign-in's personal organization (required with sign-in) |
 | `TOWHOM_SIGNIN_LOCALE`, `TOWHOM_SIGNIN_ORGANIZATION_NAME` | A first sign-in's locale (default `en`) and personal organization name (default `Personal`) |
-| `TOWHOM_VAULT_DATABASE_URL_FILE`, `TOWHOM_KEK_FILE`, `TOWHOM_FIELD_ROOTS_FILE`, `TOWHOM_EGRESS` | `--real-providers` only, the worker's values (below): vault login, KEK and field roots, provider egress policy |
+| `TOWHOM_VAULT_DATABASE_URL_FILE`, `TOWHOM_KEK_FILE`, `TOWHOM_FIELD_ROOTS_FILE`, `TOWHOM_EGRESS`, `TOWHOM_EGRESS_PRIVATE_ALLOW` | `--real-providers` only, the worker's values (below): vault login, KEK and field roots, provider egress policy and private-network allow list |
 | `TOWHOM_STREAM_KEYS_FILE` | `--real-providers`: secret file of stream grant keys, cursor key format (first signs) |
 | `TOWHOM_TRUSTED_AUTHSERV_IDS` | `--real-providers`: authserv-ids whose topmost `Authentication-Results` the one-click unsubscribe trusts, space or comma separated (unset: none, fail closed) |
 | `TOWHOM_MAILBOX_OAUTH_MICROSOFT_*`, `TOWHOM_MAILBOX_OAUTH_CLIENT_REDIRECT_URIS` | Mailbox OAuth client (the worker's variables below) and the ToWhom clients' exact return addresses after an authorization; unset → the mailbox OAuth endpoints answer `503` |
@@ -243,7 +243,8 @@ account leases and drives each account through the IMAP + SMTP or JMAP adapter o
 | `TOWHOM_KEK_FILE` | Required. Secret file of the vault key-encryption roots, `v<version> = <hex>` per line, highest version current |
 | `TOWHOM_FIELD_ROOTS_FILE` | Required. Secret file of the field-encryption roots, same format (≥ 32 bytes each) |
 | `TOWHOM_WORKER_ID` | Required. Lease owner name `[a-z0-9_.-]{1,64}`, unique per process |
-| `TOWHOM_EGRESS` | `self_hosted` (default; private provider hosts allowed) or `official_cloud` (public addresses only) |
+| `TOWHOM_EGRESS` | `self_hosted` (default) or `official_cloud` (public addresses only). Self-hosted opens no private network by itself: a provider host on a private address is refused by the SSRF guard until its network is listed in `TOWHOM_EGRESS_PRIVATE_ALLOW` |
+| `TOWHOM_EGRESS_PRIVATE_ALLOW` | Self-hosted only (refused with `official_cloud`; P16.16): CIDRs, spaces or commas, whose private addresses provider hosts may sit on — e.g. the compose network or a LAN mail server (`172.16.0.0/12`, `192.168.10.0/24`). Only addresses inside a listed network open; metadata, unspecified and multicast addresses stay refused whatever is listed. The API process reads the same value for its provider connections and autodiscovery |
 | `TOWHOM_DB_MAX_CONNECTIONS` | Application pool size, 1–1000 (default 16); the vault pool has 4 more |
 | `TOWHOM_MAILBOX_OAUTH_MICROSOFT_CLIENT_ID` | ToWhom's mailbox OAuth client at Microsoft (the same client as the API process). Unset → OAuth mailboxes are unavailable and every other `TOWHOM_MAILBOX_OAUTH_MICROSOFT_*` must be unset |
 | `TOWHOM_VAPID_PRIVATE_KEY_FILE`, `TOWHOM_VAPID_SUBJECT` | The same Web Push identity as the API process (P10.13), both or neither. Set → the worker delivers wake-ups (due reminders; important new mail once a decision model is bound) through the Web Push sender; unset → nothing is pushed and due reminders wait. See [push on a self-hosted instance](#push-on-a-self-hosted-instance) |

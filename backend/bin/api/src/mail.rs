@@ -20,7 +20,7 @@
 //! | `TOWHOM_VAULT_DATABASE_URL_FILE` | secret file: `postgres://…` of a login role that is a member of the vault role; required with `--real-providers`, refused without it |
 //! | `TOWHOM_KEK_FILE`, `TOWHOM_FIELD_ROOTS_FILE` | the vault key-encryption roots and the field-encryption roots (`v<version> = <hex>`), the worker's files |
 //! | `TOWHOM_STREAM_KEYS_FILE` | stream grant signing keys, one `<id>:<64 hex>` per line, first signs (like the cursor keys) |
-//! | `TOWHOM_EGRESS` | provider egress: `self_hosted` (default) or `official_cloud` |
+//! | `TOWHOM_EGRESS`, `TOWHOM_EGRESS_PRIVATE_ALLOW` | provider egress, the worker's values (`worker::config::parse_egress`): `self_hosted` (default) or `official_cloud`, and the self-hosted private-network allow list (CIDRs) |
 //! | `TOWHOM_TRUSTED_AUTHSERV_IDS` | authserv-ids whose topmost `Authentication-Results` the unsubscribe DKIM check trusts, space or comma separated (unset: none) |
 //! | `TOWHOM_MAILBOX_OAUTH_MICROSOFT_*` | ToWhom's mailbox OAuth client (`worker::config::parse_mailbox_oauth`) |
 //! | `TOWHOM_MAILBOX_OAUTH_CLIENT_REDIRECT_URIS` | the ToWhom clients' exact return addresses after a mailbox authorization; required with the OAuth client |
@@ -44,7 +44,7 @@ use service::search::{AdapterSearch, SearchConfig, SearchLimits};
 use service::streams::{AdapterStreams, StreamsConfig};
 use sqlx::postgres::{PgPool, PgPoolOptions};
 use storage::vault::{FileKek, VaultWriter};
-use worker::config::{MAILBOX_OAUTH_VARS, parse_mailbox_oauth, parse_roots};
+use worker::config::{MAILBOX_OAUTH_VARS, parse_egress, parse_mailbox_oauth, parse_roots};
 use worker::keys::FieldRoots;
 use worker::production::{MailboxTokens, PresetServers, ProductionConnector};
 use worker::routing::ConnectedAccounts;
@@ -58,6 +58,7 @@ const MAIL_VARS: &[&str] = &[
     "TOWHOM_FIELD_ROOTS_FILE",
     "TOWHOM_STREAM_KEYS_FILE",
     "TOWHOM_EGRESS",
+    "TOWHOM_EGRESS_PRIVATE_ALLOW",
     "TOWHOM_TRUSTED_AUTHSERV_IDS",
     "TOWHOM_MAILBOX_OAUTH_CLIENT_REDIRECT_URIS",
 ];
@@ -148,11 +149,7 @@ pub fn parse_mail(var: impl Fn(&str) -> Option<String>) -> Result<Option<MailSet
         )?,
         "TOWHOM_STREAM_KEYS_FILE",
     )?;
-    let egress = match var("TOWHOM_EGRESS").as_deref().map(str::trim) {
-        None | Some("self_hosted") => EgressPolicy::self_hosted(),
-        Some("official_cloud") => EgressPolicy::official_cloud(),
-        Some(_) => return Err("TOWHOM_EGRESS must be self_hosted or official_cloud".to_owned()),
-    };
+    let egress = parse_egress(&var)?;
     let trusted_authserv_ids = var("TOWHOM_TRUSTED_AUTHSERV_IDS")
         .map(|v| list(&v))
         .unwrap_or_default();

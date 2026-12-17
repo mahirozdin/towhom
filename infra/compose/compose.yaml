@@ -27,6 +27,9 @@ x-backend-env: &backend-env
   TOWHOM_KEK_FILE: /run/secrets/kek
   TOWHOM_FIELD_ROOTS_FILE: /run/secrets/field_roots
   TOWHOM_EGRESS: self_hosted
+  # P16.16: private networks a provider host may sit on (CIDRs, spaces or commas), e.g. a mail server in this compose
+  # network or on the LAN; empty = public addresses only. Metadata addresses stay refused whatever is listed.
+  TOWHOM_EGRESS_PRIVATE_ALLOW: ${TOWHOM_EGRESS_PRIVATE_ALLOW:-}
   TOWHOM_DB_MAX_CONNECTIONS: ${TOWHOM_DB_MAX_CONNECTIONS:-16}
 
 services:

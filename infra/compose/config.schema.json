@@ -133,6 +133,12 @@
       "default": "",
       "pattern": "^(|[0-9]+/[1-9][0-9]{0,4})$"
     },
+    "TOWHOM_EGRESS_PRIVATE_ALLOW": {
+      "type": "string",
+      "description": "Private networks (CIDRs, spaces or commas) provider hosts may sit on, read by api and worker; empty = public addresses only.",
+      "default": "",
+      "pattern": "^[0-9A-Fa-f:./, ]*$"
+    },
     "TOWHOM_TRUSTED_AUTHSERV_IDS": {
       "type": "string",
       "description": "authserv-ids whose topmost Authentication-Results the one-click unsubscribe trusts (spaces or commas); empty = none.",

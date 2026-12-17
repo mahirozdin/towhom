@@ -8,7 +8,8 @@
 //! | `TOWHOM_KEK_FILE` | secret file of the vault key-encryption roots (`v<version> = <hex>`, highest version current) |
 //! | `TOWHOM_FIELD_ROOTS_FILE` | secret file of the field-encryption roots, same format |
 //! | `TOWHOM_WORKER_ID` | this worker's lease owner name, `[a-z0-9_.-]{1,64}`, unique per process |
-//! | `TOWHOM_EGRESS` | `self_hosted` (default: private provider hosts allowed) or `official_cloud` (public addresses only) |
+//! | `TOWHOM_EGRESS` | `self_hosted` (default) or `official_cloud` (public addresses only); see [`parse_egress`] |
+//! | `TOWHOM_EGRESS_PRIVATE_ALLOW` | self-hosted only: CIDRs (commas or spaces) whose private addresses provider hosts may sit on; unset → no private network is reachable |
 //! | `TOWHOM_DB_MAX_CONNECTIONS` | application pool size (default 16) |
 //! | `TOWHOM_MAILBOX_OAUTH_MICROSOFT_*` | ToWhom's OAuth client at Microsoft ([`parse_mailbox_oauth`]); unset → OAuth mailboxes are unavailable |
 //! | `TOWHOM_VAPID_PRIVATE_KEY_FILE`, `TOWHOM_VAPID_SUBJECT` | the instance's Web Push identity, the same as the API process's (P10.13, `service::webpush`); both or neither. Set → the worker pushes through the Web Push gateway; unset → no Web Push |
@@ -18,7 +19,7 @@
 use std::sync::Arc;
 
 use auth::mailbox_oauth::MailOAuthClient;
-use egress::EgressPolicy;
+use egress::{Deployment, EgressPolicy};
 use service::mailbox_oauth::{MailboxOAuthProvider, OAuthProvider};
 use service::signin::HttpsIdentityProvider;
 use zeroize::Zeroizing;
@@ -75,6 +76,40 @@ fn postgres_url(url: Zeroizing<String>, var: &str) -> Result<Zeroizing<String>, 
     } else {
         Err(format!("{var} must be a postgres:// URL"))
     }
+}
+
+/// Reads the provider egress policy (P16.16), shared by the worker and the API process: `TOWHOM_EGRESS`
+/// (`self_hosted`, the default, or `official_cloud`) and the operator's private-network allow list
+/// `TOWHOM_EGRESS_PRIVATE_ALLOW` (CIDRs separated by commas or whitespace). A self-hosted instance opens no private
+/// network until the operator lists one — a mail server inside the compose network needs its network listed; only
+/// private addresses inside a listed network become reachable, and metadata, unspecified and multicast addresses
+/// stay refused whatever is listed. A list on the official cloud or an entry that is not a CIDR is refused; errors
+/// never echo the value.
+pub fn parse_egress(var: impl Fn(&str) -> Option<String>) -> Result<EgressPolicy, String> {
+    let var = |name: &str| var(name).filter(|v| !v.trim().is_empty());
+    let deployment = match var("TOWHOM_EGRESS").as_deref().map(str::trim) {
+        None | Some("self_hosted") => Deployment::SelfHosted,
+        Some("official_cloud") => Deployment::OfficialCloud,
+        Some(_) => return Err("TOWHOM_EGRESS must be self_hosted or official_cloud".to_owned()),
+    };
+    let networks: Vec<String> = var("TOWHOM_EGRESS_PRIVATE_ALLOW")
+        .map(|v| {
+            v.split(|c: char| c == ',' || c.is_whitespace())
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    EgressPolicy::from_operator_config(deployment, &networks).map_err(|e| match e {
+        egress::ConfigError::PrivateTargetsOnOfficialCloud => {
+            "TOWHOM_EGRESS_PRIVATE_ALLOW is refused with TOWHOM_EGRESS=official_cloud: public addresses only"
+                .to_owned()
+        }
+        egress::ConfigError::InvalidCidr(i) => format!(
+            "TOWHOM_EGRESS_PRIVATE_ALLOW entry {} is not a CIDR (e.g. 172.16.0.0/12)",
+            i + 1
+        ),
+    })
 }
 
 /// Parses a root-secret file: one `v<version> = <hex, ≥ 64 digits>` per line, `#` comments and blank lines
@@ -246,11 +281,7 @@ impl ProcessConfig {
             .map(|v| v.trim().to_owned())
             .filter(|v| valid_worker_id(v))
             .ok_or("TOWHOM_WORKER_ID is required: [a-z0-9_.-]{1,64}, unique per worker process")?;
-        let egress = match var("TOWHOM_EGRESS").as_deref().map(str::trim) {
-            None | Some("self_hosted") => EgressPolicy::self_hosted(),
-            Some("official_cloud") => EgressPolicy::official_cloud(),
-            Some(_) => return Err("TOWHOM_EGRESS must be self_hosted or official_cloud".to_owned()),
-        };
+        let egress = parse_egress(var)?;
         let max_connections = match var("TOWHOM_DB_MAX_CONNECTIONS") {
             None => DEFAULT_MAX_CONNECTIONS,
             Some(v) => v
