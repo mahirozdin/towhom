@@ -1,6 +1,6 @@
 # REST API
 
-> Last updated: 2026-12-17 — P12.20
+> Last updated: 2026-12-17 — P14.18
 > Source: blueprint §13.1–13.2 · Owner of: agent-access decisions, REST API conventions (headers, status mapping, errors) and the `/v1` endpoint map
 
 Related: [MCP server](mcp.md) · [webhooks](webhooks.md) · [automation and send safety](../architecture/automation.md) · [AI Gateway](../architecture/ai-gateway.md) · [ADR-0011 API contracts, scopes, approvals](../adr/0011-api-contracts-scopes-approvals.md)
@@ -61,21 +61,21 @@ Contract choices (P4.06, [`contracts/openapi.yaml`](../../contracts/openapi.yaml
 | GET /v1/capabilities | Instance identity, features, versions, push support (`push.web_push`, `push.mobile`, and the instance's `push.vapid_public_key` when it sends Web Push, P16.05) | public/minimal |
 | GET /v1/me, GET /v1/entitlements | Profile, organizations, plan, credits (`GET /v1/entitlements`, P15.01: the request organization's plan from its live entitlement record and the config-driven plan matrix, default plan without one; no request input grants; `provisional` while the values are proposals; `classification` always true; any active member) | profile:read |
 | GET/POST /v1/memberships, PATCH/DELETE /v1/memberships/{id}, POST …/accept, GET /v1/me/invitations | Members, invitations by product user ID, role change, removal (P14.01, KR40, [memberships](#memberships-and-invitations)) | org:read / org:manage / profile:read / profile:write |
-| GET/POST /v1/organizations, /teams | Creating company organizations, teams (API only in MVP; TODO P14.18) | org:read / org:manage |
-| GET/POST/DELETE /v1/mailbox-grants | Shared/delegated mailbox access | org:manage |
-| GET/PUT /v1/policies | Organization and user policies | policy:manage |
+| GET/POST /v1/organizations, /teams | Creating company organizations, teams (API only in MVP; TODO P14.25) | org:read / org:manage |
+| GET/POST/DELETE /v1/mailbox-grants | Shared/delegated mailbox access (TODO P14.25) | org:manage |
+| GET/PUT /v1/policies | Organization and user policies (TODO P14.25) | policy:manage |
 | POST /v1/accounts/discovery | "Other" autodiscovery: proposed preset or servers for an address (P12.12) | accounts:write |
 | GET/POST /v1/accounts | List / connect mailbox (preset, credentials or OAuth start); `GET` (P8 review r1): the request organization's accounts the caller holds a live grant on (directly or through a team; an agent only its grant's accounts), ordered by ID, summaries only — an ungranted account is never listed; the client seeds its local store from it | accounts:read/write |
 | DELETE /v1/accounts/{id} | Disconnect and revoke | accounts:manage + step-up |
 | GET/POST /v1/accounts/{id}/sender-addresses, DELETE …/{alias_id}, POST …/{alias_id}/verify | From addresses: own address, JMAP identities, declared IMAP/SMTP aliases; declare, remove, verify once (P12.21, [sender addresses](#sender-addresses-from-aliases)) | mail:draft / accounts:manage |
 | POST /v1/accounts/{id}/oauth/authorize, GET /v1/accounts/oauth/callback | Mailbox OAuth connect/reconnect; provider redirect | accounts:write / public |
-| GET /v1/accounts/{id}/folders | Provider folders + virtual mapping | mail:metadata |
-| GET /v1/messages, GET /v1/messages/{id} | Scoped list; representations metadata/clean/relevant/raw | mail:metadata / body / raw |
+| GET /v1/accounts/{id}/folders | Provider folders with their system-box `role` (P14.18, [mail and events](#mail-and-events)) | mail:metadata |
+| GET /v1/messages, GET /v1/messages/{id} | Scoped list, metadata only (P14.18); one message's representations metadata/clean/relevant/raw via `POST /v1/context` | mail:metadata / body / raw |
 | GET /v1/messages/{id}/attachments/{aid} | Stream attachment | mail:attachments |
 | GET /v1/accounts/{id}/messages/{mid}/stream-grant, …/body, …/attachments/{part} | Short-lived stream grant; body and attachment streams (P8.15) | mail:body / mail:attachments |
 | GET /v1/accounts/{id}/messages/{mid}/remote-images/{n} | Image proxy by placeholder index (P8.20) | mail:body |
 | POST /v1/accounts/{id}/messages/{mid}/unsubscribe | RFC 8058 one-click unsubscribe, backend-checked (P8.20) | mail:modify |
-| GET /v1/threads/{id} | Conversation, paged | mail:metadata / body |
+| GET /v1/threads/{id} | Conversation, paged, metadata only (P14.18) | mail:metadata |
 | POST /v1/search | Scoped provider-side search (P8.21) | mail:search |
 | POST /v1/context | Token-budgeted representation (P13.01); an agent also needs the representation's scope (P14.14: `metadata` → `mail:metadata`, `clean_text`/`relevant_text` → `mail:body`, `raw` → `mail:raw`) | mail:context + representation scope |
 | GET /v1/accounts/{id}/snapshot, /changes | Initial/resync metadata, delta after cursor | sync:read |
@@ -102,7 +102,7 @@ Contract choices (P4.06, [`contracts/openapi.yaml`](../../contracts/openapi.yaml
 | GET/POST/DELETE /v1/agent-grants | Issue/revoke scoped, audience-bound agent access (P14.02, [agent grants and scopes](#agent-grants-and-scopes)) | grants:manage |
 | GET /v1/mcp-authorizations/{id}, POST …/decide | MCP client consent: the pending OAuth request; approve (issues an `mcp` agent grant like `POST /v1/agent-grants` + a one-time code) or deny, answered with the client redirect (P14.12, [MCP OAuth](mcp.md#transport-authorization-and-consent)) | grants:manage (first-party only) |
 | GET/POST/DELETE /v1/webhooks, POST /v1/webhooks/{id}/rotate-secret, GET …/deliveries, POST …/deliveries/{id}/replay | Endpoint lifecycle with validation challenge, secret rotation, delivery log and replay (P14.05, [webhooks](webhooks.md#implementation-p1405-p1413); agents also need `events:read`) | webhooks:manage |
-| GET /v1/events | Cursor-based replay of safe metadata events | events:read |
+| GET /v1/events | Cursor-based replay of safe metadata events (P14.18, [mail and events](#mail-and-events)) | events:read |
 | GET /v1/audit | Audit trail (own events; organization-wide for owners and admins), newest first, opaque page token (P14.01) | audit:read |
 | WS /v1/live | Invalidation with reconnect cursor | sync:read |
 | GET /v1/ai/byok-keys, PUT/DELETE /v1/ai/byok-keys/{provider} | The caller's own model keys: metadata list, store with consent, revoke (P12.11) | ai:read / profile:write |
@@ -260,6 +260,30 @@ Implemented in P14.01 (owner decision KR40, [ADR-0026](../adr/0026-membership-in
   `policy_version`, `approval_id`, `request_id`, `at` — metadata only (I-06).
 - Audited: `membership.invite`, `.accept` (actor = invitee), `.role_change`, `.remove`; replays record nothing.
 - Tests: `backend/crates/server-api/tests/memberships.rs`.
+
+### Mail and events
+
+Implemented in P14.18 (`service::mail_read`; operations `listFolders`, `listMessages`, `getThread`, `listEvents`;
+clients regenerated). Same steps as every call: `MailboxRead` (every role), a live grant of any scope on the account
+(an agent: also listed in its grant), the quota. Metadata only (**I-06**): IDs, times, flags, size, folder IDs and the
+caller's own classification — never a body, snippet, subject or address; content comes from `POST /v1/context` with
+the representation's scope. Organizations, teams, mailbox grants and policies are TODO P14.25.
+
+- **Folders** (`GET /v1/accounts/{id}/folders`): live provider folders ordered by ID with `role` (the system-box
+  mapping); virtual boxes are `GET /v1/smart-boxes`, never folders (**I-07**).
+- **Messages** (`GET /v1/messages?account_id=&folder_id=&page_token=&limit=`): one account's live messages, newest
+  first, optionally one of its folders; limit 1–1000 (default 100); opaque keyset `page_token`. A foreign, unknown or
+  ungranted account and another account's folder are `404`; a malformed `account_id`, `folder_id` or token is `400`.
+- **Thread** (`GET /v1/threads/{id}`): a live thread (confidence, status, last activity, revision) and its live
+  messages oldest first, paged the same way (a message-list token is `400` here). A thread of an ungranted or foreign
+  account is `404`.
+- **Events** (`GET /v1/events?cursor=&limit=`): the organization's webhook outbox (`webhook_events`) after an opaque
+  cursor, ascending `sequence` (gaps), each as the webhook envelope: `id`, `type`, `schema_version`, `occurred_at`,
+  `account_id`, `sequence`, `data` (the metadata object as JSON text). Visible like a delivery's scope re-check: an
+  account event only while the caller holds a live grant on it (agent: listed in its grant), a member event only for
+  that member, an organization-wide event for every member. `next_cursor` is always answered (the same cursor when
+  nothing is new), `has_more` until the end; malformed cursor `400`. An agent needs `events:read`.
+- Tests: `backend/crates/server-api/tests/mail_read.rs`, the `tests/http.rs` sweep, unit tests in `service::mail_read`.
 
 ### Agent grants and scopes
 

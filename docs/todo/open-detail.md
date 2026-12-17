@@ -45,3 +45,13 @@
 - Membership adding, owner decision KR40 (2026-12-13): invite by product user ID (the person copies it from `GET /v1/me`); the membership starts `invited`, the invitee accepts with `POST /v1/memberships/{id}/accept`; admins change role or remove; every step audited. Needs an ADR + OpenAPI + tenancy migration.
 - Done (2026-12-17): ADR-0026; migration `20261217000001_membership_invitations` (`invited_by_membership_id`, `towhom_user_invitations()`); `tenancy::authz::authorize_invitee`; `service::memberships`; operations `listMemberships`, `inviteMember`, `changeMembershipRole`, `removeMembership`, `acceptMembership`, `listMyInvitations`, `listAuditEvents` (clients regenerated); tests `server-api/tests/memberships.rs`, the `tests/http.rs` sweep, the migration seed.
 - Split out (the box closes on memberships + audit): organizations (create), teams, mailbox grants, policies, mail (messages, threads, folders) and events → P14.18.
+
+## P14.18
+
+- [x] **P14.18 — REST surface: organizations, teams, mailbox grants, policies, mail, events.** Remaining §13.2 groups of P14.01 in OpenAPI + clients; scope + cross-tenant tests each. Kaynak: P14.01. Kritik yol.
+- Done (2026-12-17): `listFolders` (`GET /v1/accounts/{id}/folders`), `listMessages` (`GET /v1/messages`), `getThread` (`GET /v1/threads/{id}`), `listEvents` (`GET /v1/events`); `service::mail_read`; clients regenerated; tests `server-api/tests/mail_read.rs` and the `tests/http.rs` sweep. Metadata only (I-06); see [REST: mail and events](../api/rest.md#mail-and-events).
+- Split out: organizations (create), teams, mailbox grants and policies → P14.25.
+
+## P14.25
+
+- `GET/POST /v1/organizations` (company organization, creator becomes owner), `GET/POST /v1/teams` (+ team members), `GET/POST/DELETE /v1/mailbox-grants` (member or team grantee, scopes read/draft/send_as/send_on_behalf/manage, needs a `manage` grant or owner/admin), `GET/PUT /v1/policies` (organization/team/user policy documents of the `policies` kinds); first-party only (`org:*`, `policy:manage` never grantable), every change audited; check `towhom_app` privileges and RLS for creating an organization row (tenancy rule: migration + fresh/upgrade tests if needed). Source: blueprint §13.2, ADR-0010, [data model](../architecture/data-model.md#tenancy-model).

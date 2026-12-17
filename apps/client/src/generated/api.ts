@@ -581,6 +581,60 @@ export interface AuditEvent {
   at: string;
 }
 
+export interface FolderList {
+  /** Live provider folders of the account, ordered by ID. */
+  folders: FolderMeta[];
+}
+
+export interface MessageList {
+  account_id: string;
+  /** Live messages, newest first. */
+  messages: MessageMeta[];
+  /** Opaque token of the next (older) page; absent on the last page. */
+  next_page_token?: string;
+}
+
+/** One conversation (metadata only, I-06). */
+export interface ThreadPage {
+  thread_id: string;
+  account_id: string;
+  /** RFC 3339 UTC. */
+  last_activity_at: string;
+  /** How certain the threading is (ADR-0006). */
+  confidence: 'low' | 'medium' | 'high';
+  status: 'open' | 'pending' | 'closed';
+  revision: number;
+  /** Live messages of the thread, oldest first. */
+  messages: MessageMeta[];
+  /** Opaque token of the next (newer) page; absent on the last page. */
+  next_page_token?: string;
+}
+
+/** One event as the webhook envelope carries it (docs/api/webhooks.md): stable ID (the consumer's dedupe key), type, schema version, time, the account it is about, sequence and metadata only (I-06). */
+export interface Event {
+  id: string;
+  /** One of the webhook event types (e.g. message.received, approval.decided). */
+  type: string;
+  schema_version: number;
+  /** RFC 3339 UTC. */
+  occurred_at: string;
+  /** The account the event is about; absent for an account-less event. */
+  account_id?: string;
+  /** Monotonic within the organization; gaps allowed. */
+  sequence: number;
+  /** The type's metadata object as JSON text, exactly the envelope's `data` (IDs, revisions, codes, flags, times; never content). */
+  data: string;
+}
+
+export interface EventPage {
+  /** Events in ascending sequence. */
+  events: Event[];
+  /** Cursor to continue from (the same cursor again when nothing new was found). */
+  next_cursor: string;
+  /** More events exist after next_cursor. */
+  has_more: boolean;
+}
+
 export interface AuditEventList {
   events: AuditEvent[];
   /** Opaque token of the next (older) page; absent on the last page. */
@@ -3087,6 +3141,66 @@ export interface ListAuditEventsOptions {
   signal?: AbortSignal;
 }
 
+/** Options of listFolders. */
+export interface ListFoldersOptions {
+  /** Mailbox account ID (UUID). An ungranted or foreign account is not_found. */
+  accountId: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of listMessages. */
+export interface ListMessagesOptions {
+  /** Mailbox account ID (UUID) to list. An ungranted or foreign account is not_found. */
+  accountId: string;
+  /** Only messages in this folder of the account (UUID); another account's folder is not_found. */
+  folderId?: string;
+  /** Opaque token of the next snapshot page (`next_page_token`); absent = the first page. */
+  pageToken?: string;
+  /** Page size (1–1000; default 100 for a snapshot, 500 for changes). */
+  limit?: number;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of getThread. */
+export interface GetThreadOptions {
+  /** Thread ID (UUID). A thread of an ungranted or foreign account is not_found. */
+  threadId: string;
+  /** Opaque token of the next snapshot page (`next_page_token`); absent = the first page. */
+  pageToken?: string;
+  /** Page size (1–1000; default 100 for a snapshot, 500 for changes). */
+  limit?: number;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of listEvents. */
+export interface ListEventsOptions {
+  /** Opaque event cursor (a previous page's `next_cursor`); absent = from the oldest kept event. */
+  cursor?: string;
+  /** Page size (1–1000; default 100 for a snapshot, 500 for changes). */
+  limit?: number;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
 /** URL of Mail provider's OAuth redirect back to the backend. `GET /v1/accounts/oauth/callback` (opened in the browser, answers 302). */
 export function accountOAuthCallbackUrl(baseUrl: string, opts: AccountOAuthCallbackOptions): string {
   return baseUrl.replace(/\/+$/, '') + `/v1/accounts/oauth/callback` + query([['state', opts.state], ['code', opts.code], ['iss', opts.iss], ['error', opts.error], ['error_description', opts.errorDescription]]);
@@ -3288,6 +3402,14 @@ export interface ApiClient {
   listMyInvitations(options?: ListMyInvitationsOptions): Promise<InvitationList>;
   /** The audit trail. `GET /v1/audit` · scope `audit:read`. */
   listAuditEvents(options?: ListAuditEventsOptions): Promise<AuditEventList>;
+  /** The provider folders of one mailbox account. `GET /v1/accounts/{account_id}/folders` · scope `mail:metadata`. */
+  listFolders(options: ListFoldersOptions): Promise<FolderList>;
+  /** A scoped page of one account's messages. `GET /v1/messages` · scope `mail:metadata`. */
+  listMessages(options: ListMessagesOptions): Promise<MessageList>;
+  /** One conversation and a page of its messages. `GET /v1/threads/{thread_id}` · scope `mail:metadata`. */
+  getThread(options: GetThreadOptions): Promise<ThreadPage>;
+  /** Cursor-based replay of safe metadata events. `GET /v1/events` · scope `events:read`. */
+  listEvents(options?: ListEventsOptions): Promise<EventPage>;
 }
 
 /** Creates a client bound to one ToWhom backend (I-03, I-12). */
@@ -3988,6 +4110,34 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       };
       if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
       return call<AuditEventList>(options, 'GET', `/v1/audit` + query([['page_token', opts.pageToken], ['limit', opts.limit]]), headers, true, opts.signal, undefined);
+    },
+    listFolders(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<FolderList>(options, 'GET', `/v1/accounts/${encodeURIComponent(opts.accountId)}/folders`, headers, true, opts.signal, undefined);
+    },
+    listMessages(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<MessageList>(options, 'GET', `/v1/messages` + query([['account_id', opts.accountId], ['folder_id', opts.folderId], ['page_token', opts.pageToken], ['limit', opts.limit]]), headers, true, opts.signal, undefined);
+    },
+    getThread(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<ThreadPage>(options, 'GET', `/v1/threads/${encodeURIComponent(opts.threadId)}` + query([['page_token', opts.pageToken], ['limit', opts.limit]]), headers, true, opts.signal, undefined);
+    },
+    listEvents(opts = {}) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<EventPage>(options, 'GET', `/v1/events` + query([['cursor', opts.cursor], ['limit', opts.limit]]), headers, true, opts.signal, undefined);
     },
   };
 }

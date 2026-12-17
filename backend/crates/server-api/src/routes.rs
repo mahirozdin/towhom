@@ -261,6 +261,24 @@ pub const ROUTES: &[Declared] = &[
         id: "listMyInvitations",
         access: Access::Member(Permission::OrganizationRead),
     },
+    // P14.18: the agent read surface reads mail metadata like a snapshot: a live grant on the account (any scope) is
+    // checked by the service (`service::mail_read`); the event replay is filtered to the caller's grants and membership.
+    Declared {
+        id: "listFolders",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "listMessages",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "getThread",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "listEvents",
+        access: Access::Member(Permission::MailboxRead),
+    },
     // P14.01: every role reads its own audit events; owners and admins (audit.read_organization) read all of them.
     Declared {
         id: "listAuditEvents",

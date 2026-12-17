@@ -59,6 +59,7 @@ pub mod drafts;
 pub mod entitlements;
 #[cfg(feature = "harness")]
 pub mod harness;
+pub mod mail_read;
 pub mod mailbox_oauth;
 pub mod mcp_oauth;
 pub mod memberships;

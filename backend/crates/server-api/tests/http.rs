@@ -25,6 +25,9 @@
 //!   denied principal and account like the other mailbox endpoints (details in `tests/backfill.rs`).
 //! * P10.04: the smart box endpoints are served to the owner and answer 404 to every denied principal and to a
 //!   member without any grant (details in `tests/smart_boxes.rs`).
+//! * P14.18: folders, the message list and a thread are served to a granted member and answer 404 to every denied
+//!   principal and account like the other mailbox endpoints; the event replay is each member's own (details in
+//!   `tests/mail_read.rs`).
 //! * P14.10: the automation endpoints are served to the owner and answer 404 to every denied principal; a policy
 //!   naming an account outside the caller's grants is 422 like an unknown one (details in `tests/automations.rs`).
 //! * P10.01: the classification override endpoint is served to the owner and answers 404 to every denied principal
@@ -196,6 +199,8 @@ struct Grants {
 const OWNER_A_SECOND_SESSION: &str = "01900000-0000-7000-8000-0000000c2a01";
 /// P14.09: a third account of A (the owner holds `manage`), the only account of the owner's agent in the sweep.
 /// P12.21: an IMAP/SMTP account, the target of the declared-alias operations.
+/// P14.18: the seeded thread of ACCT_A.
+const THREAD_A: &str = "01900000-0000-7000-8000-00000007a001";
 const ACCT_A3: &str = "01900000-0000-7000-8000-00000001a003";
 /// P14.01: an open invitation of A (to a person outside every organization) that the sweep withdraws.
 const SWEEP_INVITATION: &str = "01900000-0000-7000-8000-00000003a0f1";
@@ -218,6 +223,8 @@ const AGENT_OWN: &[&str] = &[
     "listWebhooks",
     // P12.11: its member's own BYOK key list (metadata; this fixture configures no BYOK).
     "listByokKeys",
+    // P14.18: the events its member may receive (in its own organization: B's, or A's organization-wide ones).
+    "listEvents",
 ];
 
 /// P10.04: a minimal custom box definition (contracts/box-schema).
@@ -740,6 +747,11 @@ fn request_for(
         }
         "listMyInvitations" => wire::list_my_invitations_request(None, org),
         "listAuditEvents" => wire::list_audit_events_request(None, None, None, org),
+        // P14.18: the mail read surface and the event replay.
+        "listFolders" => wire::list_folders_request(account, None, org),
+        "listMessages" => wire::list_messages_request(account, None, None, None, None, org),
+        "getThread" => wire::get_thread_request(THREAD_A, None, None, None, org),
+        "listEvents" => wire::list_events_request(None, None, None, org),
         "listAgentGrants" => wire::list_agent_grants_request(None, org),
         "createAgentGrant" => wire::create_agent_grant_request(
             key,
@@ -1402,6 +1414,7 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                     | "listMemberships"
                     | "inviteMember"
                     | "listAuditEvents"
+                    | "listEvents"
             ) && *user == U_PERSONAL
             {
                 continue; // the personal owner's own profile (and the model registry, own consent) is theirs
@@ -1434,6 +1447,7 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                     | "listMemberships"
                     | "inviteMember"
                     | "listAuditEvents"
+                    | "listEvents"
             ) && *user == U_OWNER_B
                 && *org == Some(ORG_B)
             {
@@ -1692,6 +1706,7 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                 | "removeMembership"
                 | "listMyInvitations"
                 | "listAuditEvents"
+                | "listEvents"
         ) {
             let r = send(
                 &app,
@@ -1733,6 +1748,8 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                 | "getBackfill"
                 | "setBackfillPlan"
                 | "controlBackfill"
+                | "listFolders"
+                | "listMessages"
         ) {
             for account in [ACCT_B, ACCT_P, ACCT_UNKNOWN, "not-a-uuid"] {
                 let r = send(
@@ -1759,6 +1776,7 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                             | "getMessageContext"
                             | "createAiRequest"
                             | "aiSearch"
+                            | "listMessages"
                     ) {
                     (400, "bad_request")
                 } else {

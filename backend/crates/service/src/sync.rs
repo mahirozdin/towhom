@@ -221,7 +221,7 @@ pub struct ChangePage {
     pub has_more: bool,
 }
 
-fn page_limit(limit: Option<i64>, default: u32) -> Result<u32, ServiceError> {
+pub(crate) fn page_limit(limit: Option<i64>, default: u32) -> Result<u32, ServiceError> {
     match limit {
         None => Ok(default),
         Some(n) if (1..=i64::from(MAX_LIMIT)).contains(&n) => Ok(n as u32),
@@ -271,7 +271,7 @@ impl PageToken {
 
 /// Suffix of a page token's `received_at` before the common era (P5.20): `to_char(…, 'YYYY')` prints 2 BC as
 /// `0002`, which Postgres reads back as 2 AD, so the token carries the era Postgres' `timestamptz` input understands.
-const BC_SUFFIX: &str = " BC";
+pub(crate) const BC_SUFFIX: &str = " BC";
 
 /// `YYYY-MM-DDTHH:MM:SS[.f{1,6}]Z` naming a real instant (calendar day checked, no leap second): the form the
 /// snapshot emits, and nothing Postgres would refuse as `timestamptz` (P5.17). The year is 0001–9999 in four digits
@@ -279,7 +279,7 @@ const BC_SUFFIX: &str = " BC";
 /// without a leading zero (P5.18). A page token adds ` BC` before the common era (P5.20): the year is then 0001–4714
 /// in four digits (proleptic Gregorian, 1 BC a leap year), no earlier than Postgres' first instant
 /// `4714-11-24T00:00:00Z BC`.
-fn is_utc_timestamp(s: &str) -> bool {
+pub(crate) fn is_utc_timestamp(s: &str) -> bool {
     /// Postgres' largest `timestamptz` year (its last instant is `294276-12-31T23:59:59.999999Z`).
     const MAX_YEAR: u32 = 294_276;
     /// Postgres' earliest `timestamptz` year, BC (its first instant is `4714-11-24T00:00:00Z BC`).
@@ -352,7 +352,7 @@ fn is_utc_timestamp(s: &str) -> bool {
         && second < 60
 }
 
-fn parse_id<T: std::str::FromStr>(s: &str) -> Result<T, ServiceError> {
+pub(crate) fn parse_id<T: std::str::FromStr>(s: &str) -> Result<T, ServiceError> {
     s.parse()
         .map_err(|_| ServiceError::Internal("unreadable_id"))
 }

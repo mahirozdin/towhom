@@ -1564,6 +1564,78 @@ pub struct AuditEvent {
     pub at: String,
 }
 
+/// `FolderList` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FolderList {
+    /// Live provider folders of the account, ordered by ID.
+    pub folders: Vec<FolderMeta>,
+}
+
+/// `MessageList` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MessageList {
+    /// `account_id`
+    pub account_id: String,
+    /// Live messages, newest first.
+    pub messages: Vec<MessageMeta>,
+    /// Opaque token of the next (older) page; absent on the last page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_page_token: Option<String>,
+}
+
+/// One conversation (metadata only, I-06).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ThreadPage {
+    /// `thread_id`
+    pub thread_id: String,
+    /// `account_id`
+    pub account_id: String,
+    /// RFC 3339 UTC.
+    pub last_activity_at: String,
+    /// How certain the threading is (ADR-0006).
+    pub confidence: ThreadPageConfidence,
+    /// `status`
+    pub status: ThreadPageStatus,
+    /// `revision`
+    pub revision: i64,
+    /// Live messages of the thread, oldest first.
+    pub messages: Vec<MessageMeta>,
+    /// Opaque token of the next (newer) page; absent on the last page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_page_token: Option<String>,
+}
+
+/// One event as the webhook envelope carries it (docs/api/webhooks.md): stable ID (the consumer's dedupe key), type, schema version, time, the account it is about, sequence and metadata only (I-06).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Event {
+    /// `id`
+    pub id: String,
+    /// One of the webhook event types (e.g. message.received, approval.decided).
+    pub r#type: String,
+    /// `schema_version`
+    pub schema_version: i64,
+    /// RFC 3339 UTC.
+    pub occurred_at: String,
+    /// The account the event is about; absent for an account-less event.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<String>,
+    /// Monotonic within the organization; gaps allowed.
+    pub sequence: i64,
+    /// The type's metadata object as JSON text, exactly the envelope's `data` (IDs, revisions, codes, flags, times; never content).
+    pub data: String,
+}
+
+/// `EventPage` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EventPage {
+    /// Events in ascending sequence.
+    pub events: Vec<Event>,
+    /// Cursor to continue from (the same cursor again when nothing new was found).
+    pub next_cursor: String,
+    /// More events exist after next_cursor.
+    pub has_more: bool,
+}
+
 /// `AuditEventList` object.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AuditEventList {
@@ -4012,6 +4084,56 @@ impl BackfillStage {
     }
 }
 
+/// How certain the threading is (ADR-0006).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ThreadPageConfidence {
+    /// `low`
+    #[serde(rename = "low")]
+    Low,
+    /// `medium`
+    #[serde(rename = "medium")]
+    Medium,
+    /// `high`
+    #[serde(rename = "high")]
+    High,
+}
+
+impl ThreadPageConfidence {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            ThreadPageConfidence::Low => "low",
+            ThreadPageConfidence::Medium => "medium",
+            ThreadPageConfidence::High => "high",
+        }
+    }
+}
+
+/// `ThreadPageStatus` enumeration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ThreadPageStatus {
+    /// `open`
+    #[serde(rename = "open")]
+    Open,
+    /// `pending`
+    #[serde(rename = "pending")]
+    Pending,
+    /// `closed`
+    #[serde(rename = "closed")]
+    Closed,
+}
+
+impl ThreadPageStatus {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            ThreadPageStatus::Open => "open",
+            ThreadPageStatus::Pending => "pending",
+            ThreadPageStatus::Closed => "closed",
+        }
+    }
+}
+
 /// `McpAuthorizationDecisionDecision` enumeration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum McpAuthorizationDecisionDecision {
@@ -5099,6 +5221,34 @@ pub const OPERATIONS: &[OperationSpec] = &[
         method: "GET",
         path: "/v1/audit",
         scope: "audit:read",
+        public: false,
+    },
+    OperationSpec {
+        id: "listFolders",
+        method: "GET",
+        path: "/v1/accounts/{account_id}/folders",
+        scope: "mail:metadata",
+        public: false,
+    },
+    OperationSpec {
+        id: "listMessages",
+        method: "GET",
+        path: "/v1/messages",
+        scope: "mail:metadata",
+        public: false,
+    },
+    OperationSpec {
+        id: "getThread",
+        method: "GET",
+        path: "/v1/threads/{thread_id}",
+        scope: "mail:metadata",
+        public: false,
+    },
+    OperationSpec {
+        id: "listEvents",
+        method: "GET",
+        path: "/v1/events",
+        scope: "events:read",
         public: false,
     },
 ];
@@ -8009,5 +8159,151 @@ pub fn list_audit_events_request(
 
 /// Decodes the response of [`list_audit_events_request`].
 pub fn list_audit_events_decode(response: &Response<'_>) -> Result<AuditEventList, ClientError> {
+    decode(response)
+}
+
+/// The provider folders of one mailbox account. `GET /v1/accounts/{account_id}/folders` · scope `mail:metadata`.
+pub fn list_folders_request(
+    account_id: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "GET",
+        path: format!("/v1/accounts/{}/folders", encode_component(account_id)),
+        headers: hdrs,
+        body: None,
+        bytes: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`list_folders_request`].
+pub fn list_folders_decode(response: &Response<'_>) -> Result<FolderList, ClientError> {
+    decode(response)
+}
+
+/// A scoped page of one account's messages. `GET /v1/messages` · scope `mail:metadata`.
+pub fn list_messages_request(
+    account_id: &str,
+    folder_id: Option<&str>,
+    page_token: Option<&str>,
+    limit: Option<i64>,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    let mut q: Vec<(&'static str, String)> = vec![("account_id", account_id.to_string())];
+    if let Some(v) = folder_id {
+        q.push(("folder_id", v.to_string()));
+    }
+    if let Some(v) = page_token {
+        q.push(("page_token", v.to_string()));
+    }
+    if let Some(v) = limit {
+        q.push(("limit", v.to_string()));
+    }
+    Request {
+        method: "GET",
+        path: format!("/v1/messages{}", query_string(&q)),
+        headers: hdrs,
+        body: None,
+        bytes: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`list_messages_request`].
+pub fn list_messages_decode(response: &Response<'_>) -> Result<MessageList, ClientError> {
+    decode(response)
+}
+
+/// One conversation and a page of its messages. `GET /v1/threads/{thread_id}` · scope `mail:metadata`.
+pub fn get_thread_request(
+    thread_id: &str,
+    page_token: Option<&str>,
+    limit: Option<i64>,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    let mut q: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = page_token {
+        q.push(("page_token", v.to_string()));
+    }
+    if let Some(v) = limit {
+        q.push(("limit", v.to_string()));
+    }
+    Request {
+        method: "GET",
+        path: format!(
+            "/v1/threads/{}{}",
+            encode_component(thread_id),
+            query_string(&q)
+        ),
+        headers: hdrs,
+        body: None,
+        bytes: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`get_thread_request`].
+pub fn get_thread_decode(response: &Response<'_>) -> Result<ThreadPage, ClientError> {
+    decode(response)
+}
+
+/// Cursor-based replay of safe metadata events. `GET /v1/events` · scope `events:read`.
+pub fn list_events_request(
+    cursor: Option<&str>,
+    limit: Option<i64>,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    let mut q: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = cursor {
+        q.push(("cursor", v.to_string()));
+    }
+    if let Some(v) = limit {
+        q.push(("limit", v.to_string()));
+    }
+    Request {
+        method: "GET",
+        path: format!("/v1/events{}", query_string(&q)),
+        headers: hdrs,
+        body: None,
+        bytes: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`list_events_request`].
+pub fn list_events_decode(response: &Response<'_>) -> Result<EventPage, ClientError> {
     decode(response)
 }

@@ -3904,6 +3904,162 @@ paths:
           $ref: '#/components/responses/RateLimited'
         default:
           $ref: '#/components/responses/Error'
+  /v1/accounts/{account_id}/folders:
+    get:
+      operationId: listFolders
+      summary: The provider folders of one mailbox account.
+      description: >-
+        P14.18 (blueprint §13.2). The account's live provider folders, ordered by ID: name and special-use `role`
+        (the mapping onto the system boxes: inbox, sent, drafts, trash, junk, archive, all, flagged, important;
+        absent for a plain folder). Virtual boxes are never provider folders (I-07): they are listed by
+        listSmartBoxes. An ungranted or foreign account is not_found.
+      tags: [mail]
+      x-scope: mail:metadata
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/AccountId'
+      responses:
+        '200':
+          description: The account's folders.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FolderList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/messages:
+    get:
+      operationId: listMessages
+      summary: A scoped page of one account's messages.
+      description: >-
+        P14.18 (blueprint §13.2). Live messages of one granted account, newest first, optionally only those in one
+        of its folders: metadata only (IDs, time, flags, size, folders and the caller's classification; never a
+        body, snippet, subject or address, I-06 — a message's content is read through POST /v1/context with its
+        representation scope). `page_token` continues after the previous page; a malformed one is bad_request. An
+        ungranted or foreign account, or a folder of another account, is not_found.
+      tags: [mail]
+      x-scope: mail:metadata
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/AccountIdQuery'
+        - $ref: '#/components/parameters/FolderIdQuery'
+        - $ref: '#/components/parameters/PageToken'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: One page of messages.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/threads/{thread_id}:
+    get:
+      operationId: getThread
+      summary: One conversation and a page of its messages.
+      description: >-
+        P14.18 (blueprint §13.2). A live thread of a granted account with its live messages, oldest first, paged
+        (`page_token`); metadata only, like listMessages. A thread of an ungranted or foreign account, an unknown
+        or deleted one is not_found.
+      tags: [mail]
+      x-scope: mail:metadata
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/ThreadIdPath'
+        - $ref: '#/components/parameters/PageToken'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: The thread and one page of its messages.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ThreadPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/events:
+    get:
+      operationId: listEvents
+      summary: Cursor-based replay of safe metadata events.
+      description: >-
+        P14.18 (blueprint §13.2, §13.4). The webhook events of the request organization the caller may receive, in
+        ascending `sequence` after `cursor` (absent = from the oldest kept event): an account event only while the
+        caller holds a live grant on the account (an agent: also listed in its grant), an account-less event only
+        when it is organization-wide or for the caller's own membership. The same IDs and metadata as the webhook
+        envelope (never a body, subject or address, I-06). Sequences have gaps: continue from `next_cursor`. A
+        malformed cursor is bad_request.
+      tags: [webhooks]
+      x-scope: events:read
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/EventCursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: One page of events.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
 components:
   securitySchemes:
     bearer:
@@ -4167,6 +4323,39 @@ components:
         type: string
         minLength: 1
         maxLength: 512
+    AccountIdQuery:
+      name: account_id
+      in: query
+      required: true
+      description: Mailbox account ID (UUID) to list. An ungranted or foreign account is not_found.
+      schema:
+        type: string
+        maxLength: 64
+    FolderIdQuery:
+      name: folder_id
+      in: query
+      required: false
+      description: Only messages in this folder of the account (UUID); another account's folder is not_found.
+      schema:
+        type: string
+        maxLength: 64
+    ThreadIdPath:
+      name: thread_id
+      in: path
+      required: true
+      description: Thread ID (UUID). A thread of an ungranted or foreign account is not_found.
+      schema:
+        type: string
+        maxLength: 64
+    EventCursor:
+      name: cursor
+      in: query
+      required: false
+      description: Opaque event cursor (a previous page's `next_cursor`); absent = from the oldest kept event.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 128
     PageToken:
       name: page_token
       in: query
@@ -5654,6 +5843,112 @@ components:
         at:
           type: string
           format: date-time
+    FolderList:
+      type: object
+      required: [folders]
+      properties:
+        folders:
+          type: array
+          description: Live provider folders of the account, ordered by ID.
+          items:
+            $ref: '#/components/schemas/FolderMeta'
+    MessageList:
+      type: object
+      required: [account_id, messages]
+      properties:
+        account_id:
+          type: string
+          format: uuid
+        messages:
+          type: array
+          description: Live messages, newest first.
+          items:
+            $ref: '#/components/schemas/MessageMeta'
+        next_page_token:
+          type: string
+          description: Opaque token of the next (older) page; absent on the last page.
+    ThreadPage:
+      type: object
+      description: One conversation (metadata only, I-06).
+      required: [thread_id, account_id, last_activity_at, confidence, status, revision, messages]
+      properties:
+        thread_id:
+          type: string
+          format: uuid
+        account_id:
+          type: string
+          format: uuid
+        last_activity_at:
+          type: string
+          format: date-time
+          description: RFC 3339 UTC.
+        confidence:
+          type: string
+          enum: [low, medium, high]
+          description: How certain the threading is (ADR-0006).
+        status:
+          type: string
+          enum: [open, pending, closed]
+        revision:
+          type: integer
+          format: int64
+          minimum: 1
+        messages:
+          type: array
+          description: Live messages of the thread, oldest first.
+          items:
+            $ref: '#/components/schemas/MessageMeta'
+        next_page_token:
+          type: string
+          description: Opaque token of the next (newer) page; absent on the last page.
+    Event:
+      type: object
+      description: >-
+        One event as the webhook envelope carries it (docs/api/webhooks.md): stable ID (the consumer's dedupe key),
+        type, schema version, time, the account it is about, sequence and metadata only (I-06).
+      required: [id, type, schema_version, occurred_at, sequence, data]
+      properties:
+        id:
+          type: string
+          format: uuid
+        type:
+          type: string
+          description: One of the webhook event types (e.g. message.received, approval.decided).
+        schema_version:
+          type: integer
+          minimum: 1
+        occurred_at:
+          type: string
+          format: date-time
+          description: RFC 3339 UTC.
+        account_id:
+          type: string
+          format: uuid
+          description: The account the event is about; absent for an account-less event.
+        sequence:
+          type: integer
+          format: int64
+          description: Monotonic within the organization; gaps allowed.
+        data:
+          type: string
+          description: >-
+            The type's metadata object as JSON text, exactly the envelope's `data` (IDs, revisions, codes, flags,
+            times; never content).
+    EventPage:
+      type: object
+      required: [events, next_cursor, has_more]
+      properties:
+        events:
+          type: array
+          description: Events in ascending sequence.
+          items:
+            $ref: '#/components/schemas/Event'
+        next_cursor:
+          type: string
+          description: Cursor to continue from (the same cursor again when nothing new was found).
+        has_more:
+          type: boolean
+          description: More events exist after next_cursor.
     AuditEventList:
       type: object
       required: [events]

@@ -76,6 +76,8 @@
 //! * **Memberships and audit** (P14.01, KR40) — `GET`/`POST /v1/memberships`, `PATCH`/`DELETE
 //!   /v1/memberships/{id}`, `POST …/accept`, `GET /v1/me/invitations` and `GET /v1/audit`
 //!   (`service::memberships`); members are product IDs only, audit events metadata only.
+//! * **Mail read surface and event replay** (P14.18) — `GET /v1/accounts/{id}/folders`, `GET /v1/messages`,
+//!   `GET /v1/threads/{id}` and `GET /v1/events` (`service::mail_read`); metadata only.
 //! * **Nothing is logged** here: no path, header, query or body (I-06, I-15).
 
 use std::sync::Arc;
@@ -1386,6 +1388,187 @@ fn classification(
     })
 }
 
+fn folder_meta(f: service::sync::FolderMeta) -> Result<wire::FolderMeta, ServiceError> {
+    Ok(wire::FolderMeta {
+        folder_id: f.folder.to_string(),
+        name: f.name,
+        role: f.role.as_deref().map(wire_enum).transpose()?,
+        revision: f.revision,
+    })
+}
+
+fn message_meta(m: service::sync::MessageMeta) -> Result<wire::MessageMeta, ServiceError> {
+    Ok(wire::MessageMeta {
+        message_id: m.message.to_string(),
+        thread_id: m.thread.to_string(),
+        received_at: m.received_at,
+        flags: wire::MessageFlags {
+            seen: m.flags.seen,
+            flagged: m.flags.flagged,
+            answered: m.flags.answered,
+            draft: m.flags.draft,
+        },
+        size: m.size,
+        revision: m.revision,
+        folder_ids: m.folders.iter().map(ToString::to_string).collect(),
+        classification: m.classification.map(classification).transpose()?,
+    })
+}
+
+/// `GET /v1/accounts/{account_id}/folders` (P14.18).
+async fn list_folders(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path(account): Path<String>,
+) -> Reply<Json<wire::FolderList>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let account: MailboxAccountId = path_id(&account)?;
+        let folders = state.service.list_folders(&c, account).await?;
+        Ok::<_, ServiceError>(wire::FolderList {
+            folders: folders
+                .into_iter()
+                .map(folder_meta)
+                .collect::<Result<_, ServiceError>>()?,
+        })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+#[derive(Deserialize)]
+struct MessagesQuery {
+    account_id: Option<String>,
+    folder_id: Option<String>,
+    page_token: Option<String>,
+    limit: Option<String>,
+}
+
+/// `GET /v1/messages` (P14.18).
+async fn list_messages(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    query: Result<Query<MessagesQuery>, QueryRejection>,
+) -> Reply<Json<wire::MessageList>> {
+    let run = async {
+        let Query(q) = query.map_err(|_| ServiceError::BadRequest("malformed query"))?;
+        let c = caller(&state, &headers, None, None).await?;
+        let account: MailboxAccountId = q
+            .account_id
+            .as_deref()
+            .ok_or(ServiceError::BadRequest("account_id is required"))?
+            .parse()
+            .map_err(|_| ServiceError::BadRequest("malformed account_id"))?;
+        let folder = q
+            .folder_id
+            .as_deref()
+            .map(|f| {
+                f.parse()
+                    .map_err(|_| ServiceError::BadRequest("malformed folder_id"))
+            })
+            .transpose()?;
+        let limit = query_limit(q.limit.as_deref())?;
+        let page = state
+            .service
+            .list_messages(&c, account, folder, q.page_token.as_deref(), limit)
+            .await?;
+        Ok::<_, ServiceError>(wire::MessageList {
+            account_id: account.to_string(),
+            messages: page
+                .messages
+                .into_iter()
+                .map(message_meta)
+                .collect::<Result<_, ServiceError>>()?,
+            next_page_token: page.next_page_token,
+        })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+#[derive(Deserialize)]
+struct ThreadQuery {
+    page_token: Option<String>,
+    limit: Option<String>,
+}
+
+/// `GET /v1/threads/{thread_id}` (P14.18).
+async fn get_thread(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path(thread): Path<String>,
+    query: Result<Query<ThreadQuery>, QueryRejection>,
+) -> Reply<Json<wire::ThreadPage>> {
+    let run = async {
+        let Query(q) = query.map_err(|_| ServiceError::BadRequest("malformed query"))?;
+        let c = caller(&state, &headers, None, None).await?;
+        let thread = path_id(&thread)?;
+        let limit = query_limit(q.limit.as_deref())?;
+        let t = state
+            .service
+            .get_thread(&c, thread, q.page_token.as_deref(), limit)
+            .await?;
+        Ok::<_, ServiceError>(wire::ThreadPage {
+            thread_id: t.thread.to_string(),
+            account_id: t.account.to_string(),
+            last_activity_at: t.last_activity_at,
+            confidence: wire_enum(&t.confidence)?,
+            status: wire_enum(&t.status)?,
+            revision: t.revision,
+            messages: t
+                .messages
+                .into_iter()
+                .map(message_meta)
+                .collect::<Result<_, ServiceError>>()?,
+            next_page_token: t.next_page_token,
+        })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+#[derive(Deserialize)]
+struct EventsQuery {
+    cursor: Option<String>,
+    limit: Option<String>,
+}
+
+/// `GET /v1/events` (P14.18).
+async fn list_events(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    query: Result<Query<EventsQuery>, QueryRejection>,
+) -> Reply<Json<wire::EventPage>> {
+    let run = async {
+        let Query(q) = query.map_err(|_| ServiceError::BadRequest("malformed query"))?;
+        let c = caller(&state, &headers, None, None).await?;
+        let limit = query_limit(q.limit.as_deref())?;
+        let page = state
+            .service
+            .list_events(&c, q.cursor.as_deref(), limit)
+            .await?;
+        Ok::<_, ServiceError>(wire::EventPage {
+            events: page
+                .events
+                .into_iter()
+                .map(|e| wire::Event {
+                    id: e.id.to_string(),
+                    r#type: e.event_type,
+                    schema_version: i64::from(e.schema_version),
+                    occurred_at: e.occurred_at,
+                    account_id: e.account.map(|a| a.to_string()),
+                    sequence: e.sequence,
+                    data: e.data,
+                })
+                .collect(),
+            next_cursor: page.next_cursor,
+            has_more: page.has_more,
+        })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
 #[derive(Deserialize)]
 struct SnapshotQuery {
     page_token: Option<String>,
@@ -1413,35 +1596,12 @@ async fn snapshot(
             folders: s
                 .folders
                 .into_iter()
-                .map(|f| {
-                    Ok(wire::FolderMeta {
-                        folder_id: f.folder.to_string(),
-                        name: f.name,
-                        role: f.role.as_deref().map(wire_enum).transpose()?,
-                        revision: f.revision,
-                    })
-                })
+                .map(folder_meta)
                 .collect::<Result<_, ServiceError>>()?,
             messages: s
                 .messages
                 .into_iter()
-                .map(|m| {
-                    Ok(wire::MessageMeta {
-                        message_id: m.message.to_string(),
-                        thread_id: m.thread.to_string(),
-                        received_at: m.received_at,
-                        flags: wire::MessageFlags {
-                            seen: m.flags.seen,
-                            flagged: m.flags.flagged,
-                            answered: m.flags.answered,
-                            draft: m.flags.draft,
-                        },
-                        size: m.size,
-                        revision: m.revision,
-                        folder_ids: m.folders.iter().map(ToString::to_string).collect(),
-                        classification: m.classification.map(classification).transpose()?,
-                    })
-                })
+                .map(message_meta)
                 .collect::<Result<_, ServiceError>>()?,
             cursor: s.cursor,
             next_page_token: s.next_page_token,
@@ -4041,6 +4201,10 @@ pub fn router(service: Service, instance: InstanceConfig) -> Router {
         .route("/v1/accounts/oauth/callback", get(account_oauth_callback))
         .route("/v1/accounts/{account_id}/snapshot", get(snapshot))
         .route("/v1/accounts/{account_id}/changes", get(changes))
+        .route("/v1/accounts/{account_id}/folders", get(list_folders))
+        .route("/v1/messages", get(list_messages))
+        .route("/v1/threads/{thread_id}", get(get_thread))
+        .route("/v1/events", get(list_events))
         .route(
             "/v1/accounts/{account_id}/backfill",
             get(get_backfill)
