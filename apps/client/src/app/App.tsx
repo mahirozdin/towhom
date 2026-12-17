@@ -113,6 +113,11 @@ export interface AppProps {
   localStore?: () => MailRuntimeStore | undefined;
   /** Connectivity hints of the mail runtimes (tests); default the window. */
   connectivity?: ConnectivityEvents;
+  /**
+   * Register the service worker on start so it precaches the app shell (P16.12); default a production build (the dev
+   * server's worker caches nothing). Surfaces without a service worker ignore it.
+   */
+  appShell?: boolean;
 }
 
 type RuntimesModule = typeof import('./mailRuntimes');
@@ -131,8 +136,12 @@ function defaultLocalStore(surface: PlatformAdapter): MailRuntimeStore | undefin
   return startLocalStoreWorker(surface.keyStore()) as unknown as MailRuntimeStore;
 }
 
-export function App({ adapter, fetch: fetchFn, localStore, connectivity }: AppProps = {}) {
+export function App({ adapter, fetch: fetchFn, localStore, connectivity, appShell = import.meta.env.PROD }: AppProps = {}) {
   const surface = useMemo(() => adapter ?? platform(), [adapter]);
+  // P16.12: the app-shell cache lives in the push service worker; registering it is not a push subscription.
+  useEffect(() => {
+    if (appShell) surface.registerServiceWorker(SERVICE_WORKER_URL).catch(() => undefined);
+  }, [appShell, surface]);
   const [backend, setBackend] = useState<BackendStatus>('checking');
   const addresses = useMemo(() => new ServerAddressStore(storage('localStorage')), []);
   const pending = useMemo(() => storage('sessionStorage'), []);

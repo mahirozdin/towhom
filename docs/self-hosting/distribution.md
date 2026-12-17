@@ -29,8 +29,14 @@
   so a new release takes effect on the next load and old tabs keep their own consistent asset set.
 - Staged rollout by feature flag: the instance's feature flags reach the client in `GET /v1/capabilities`
   (`features`); a feature ships dark and is turned on per instance.
-- Service worker: one service worker per scope serves both the app-shell cache and Web Push, so the app-shell
-  precache lands with the Web Push service worker (TODO P16.12).
+- Service worker: one service worker per scope (`/sw.js`) serves both the app-shell cache and Web Push (P16.12,
+  `apps/client/src/sync/appShellWorker.ts`). The build hands the worker its precache manifest (every file the app
+  build wrote except source maps, `index.html` as `/`, versioned by a content hash; `vite.config.ts`). A production
+  web app registers the worker on start; install precaches the build into `towhom-shell-<version>` and activates at
+  once, activate drops earlier versions. Hashed files come from the cache; a page load goes to the network first (a
+  new release still takes effect on the next load) and starts from the cached shell only when the network fails or
+  the server answers 5xx. `/api`, other origins, writes and anything outside the build pass through and are never
+  stored. The dev server's worker has no manifest and caches nothing.
 
 ## Desktop targets
 

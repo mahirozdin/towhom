@@ -295,6 +295,7 @@ anything else ignored), shows one notification — sender and subject only when 
 opaque EN/TR "important mail" text, tagged with the event ID — and posts the wake-up to every open page; the page's
 mail runtimes run one delta pass of every account per new event ID (repeats are ignored). The preview choice is
 `createNotificationPreviewSource` (`GET`/`PUT /v1/me/notification-previews`), the production source for Settings
-(ADR-0020 slice).
+(ADR-0020 slice). The same worker is the web app-shell cache (P16.12): it stores only the hashed build files, never
+mail data or an API response ([distribution](../self-hosting/distribution.md#web)).
 
 <sub>Blueprint §6.6</sub>

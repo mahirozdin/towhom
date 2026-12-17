@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import react from '@vitejs/plugin-react';
 import { resolve } from 'node:path';
-import { build, type Plugin } from 'vite';
+import { build as viteBuild, type InlineConfig, type Plugin } from 'vite';
 import { defineConfig } from 'vitest/config';
+import { type AppShellManifest, type BuiltFile, appShellManifest } from './src/sync/appShellWorker';
 import { contentSecurityPolicy, cspBackendFromOrigin } from './src/sync/csp';
 
 // The client talks only to the ToWhom backend (I-03). In development and in verify:smoke the Vite server
@@ -38,12 +39,16 @@ export function backendCsp(backendOrigin = process.env.TOWHOM_BACKEND_ORIGIN): P
 // P10.13: the web service worker (src/sw.ts) is served at /sw.js so its scope is the whole app: in development the
 // dev server answers /sw.js with the transformed module; a build writes it as a self-contained dist/sw.js in its own
 // pass after the app (so it shares no chunk with the entry bundle, whose §16.1 budget stays the app's alone).
+// P16.12: that pass gets the app build's precache manifest (every hashed file it wrote, index.html as /) as the
+// `__TOWHOM_APP_SHELL__` constant (src/sync/appShellWorker.ts); the dev server's worker has none and caches nothing.
 export const SERVICE_WORKER_PATH = '/sw.js';
-export function serviceWorkerEntry(): Plugin {
+export function serviceWorkerEntry(o: { build?: (config: InlineConfig) => Promise<unknown> } = {}): Plugin {
+  const build = o.build ?? viteBuild;
   let root = process.cwd();
   let outDir = 'dist';
   let sourcemap: boolean | 'inline' | 'hidden' = false;
   let app = false;
+  let manifest: AppShellManifest | null = null;
   return {
     name: 'towhom-service-worker',
     configResolved(config) {
@@ -58,12 +63,19 @@ export function serviceWorkerEntry(): Plugin {
         next();
       });
     },
+    writeBundle(_options, bundle) {
+      if (!app) return;
+      const files: BuiltFile[] = Object.values(bundle).map((f) =>
+        f.type === 'chunk' ? { fileName: f.fileName, content: f.code } : { fileName: f.fileName, content: f.source });
+      manifest = appShellManifest(files);
+    },
     async closeBundle() {
       if (!app) return;
       await build({
         configFile: false,
         root,
         logLevel: 'warn',
+        define: { __TOWHOM_APP_SHELL__: JSON.stringify(manifest) },
         build: {
           outDir,
           emptyOutDir: false,
