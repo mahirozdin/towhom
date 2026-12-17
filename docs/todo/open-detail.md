@@ -39,5 +39,7 @@
 
 ## P14.01
 
-- [ ] **P14.01 — REST surface.** Remaining §13.2 groups (tenancy, grants, policies, mail, events, audit) in OpenAPI + clients; contract tests. Kritik yol.
+- [x] **P14.01 — REST surface.** Remaining §13.2 groups (tenancy, grants, policies, mail, events, audit) in OpenAPI + clients; contract tests. Kritik yol.
 - Membership adding, owner decision KR40 (2026-12-13): invite by product user ID (the person copies it from `GET /v1/me`); the membership starts `invited`, the invitee accepts with `POST /v1/memberships/{id}/accept`; admins change role or remove; every step audited. Needs an ADR + OpenAPI + tenancy migration.
+- Done (2026-12-17): ADR-0026; migration `20261217000001_membership_invitations` (`invited_by_membership_id`, `towhom_user_invitations()`); `tenancy::authz::authorize_invitee`; `service::memberships`; operations `listMemberships`, `inviteMember`, `changeMembershipRole`, `removeMembership`, `acceptMembership`, `listMyInvitations`, `listAuditEvents` (clients regenerated); tests `server-api/tests/memberships.rs`, the `tests/http.rs` sweep, the migration seed.
+- Split out (the box closes on memberships + audit): organizations (create), teams, mailbox grants, policies, mail (messages, threads, folders) and events → P14.18.

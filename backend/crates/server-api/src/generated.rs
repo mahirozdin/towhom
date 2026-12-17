@@ -1357,6 +1357,219 @@ impl AgentAudience {
     }
 }
 
+/// invited (waiting for the invitee to accept; grants nothing), active, suspended, or removed (answered only by removeMembership).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum MembershipStatus {
+    /// `invited`
+    #[serde(rename = "invited")]
+    Invited,
+    /// `active`
+    #[serde(rename = "active")]
+    Active,
+    /// `suspended`
+    #[serde(rename = "suspended")]
+    Suspended,
+    /// `removed`
+    #[serde(rename = "removed")]
+    Removed,
+}
+
+impl MembershipStatus {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            MembershipStatus::Invited => "invited",
+            MembershipStatus::Active => "active",
+            MembershipStatus::Suspended => "suspended",
+            MembershipStatus::Removed => "removed",
+        }
+    }
+}
+
+/// A role an owner or admin can give (the owner role is not assigned through the API).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AssignableRole {
+    /// `admin`
+    #[serde(rename = "admin")]
+    Admin,
+    /// `member`
+    #[serde(rename = "member")]
+    Member,
+}
+
+impl AssignableRole {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            AssignableRole::Admin => "admin",
+            AssignableRole::Member => "member",
+        }
+    }
+}
+
+/// One membership of the organization (P14.01, KR40). Product IDs only, never an address.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Membership {
+    /// `membership_id`
+    pub membership_id: String,
+    /// The member's product user ID.
+    pub user_id: String,
+    /// `role`
+    pub role: OrganizationRole,
+    /// `status`
+    pub status: MembershipStatus,
+    /// The membership that invited this one; absent for owners and earlier memberships.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invited_by_membership_id: Option<String>,
+    /// `created_at`
+    pub created_at: String,
+    /// `revision`
+    pub revision: i64,
+}
+
+/// `MembershipList` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MembershipList {
+    /// `memberships`
+    pub memberships: Vec<Membership>,
+}
+
+/// Whom to invite (P14.01, KR40).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MemberInvite {
+    /// The invitee's product user ID, copied from their getMe.
+    pub user_id: String,
+    /// `role`
+    pub role: AssignableRole,
+}
+
+/// `MembershipRoleChange` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MembershipRoleChange {
+    /// `role`
+    pub role: AssignableRole,
+}
+
+/// One open invitation of the caller (P14.01, KR40).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Invitation {
+    /// `membership_id`
+    pub membership_id: String,
+    /// `organization_id`
+    pub organization_id: String,
+    /// `organization_name`
+    pub organization_name: String,
+    /// `role`
+    pub role: OrganizationRole,
+    /// `invited_at`
+    pub invited_at: String,
+}
+
+/// `InvitationList` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InvitationList {
+    /// `invitations`
+    pub invitations: Vec<Invitation>,
+}
+
+/// `AuditActorType` enumeration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AuditActorType {
+    /// `user`
+    #[serde(rename = "user")]
+    User,
+    /// `agent`
+    #[serde(rename = "agent")]
+    Agent,
+    /// `automation`
+    #[serde(rename = "automation")]
+    Automation,
+    /// `system`
+    #[serde(rename = "system")]
+    System,
+}
+
+impl AuditActorType {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            AuditActorType::User => "user",
+            AuditActorType::Agent => "agent",
+            AuditActorType::Automation => "automation",
+            AuditActorType::System => "system",
+        }
+    }
+}
+
+/// `AuditOutcome` enumeration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AuditOutcome {
+    /// `allowed`
+    #[serde(rename = "allowed")]
+    Allowed,
+    /// `denied`
+    #[serde(rename = "denied")]
+    Denied,
+    /// `succeeded`
+    #[serde(rename = "succeeded")]
+    Succeeded,
+    /// `failed`
+    #[serde(rename = "failed")]
+    Failed,
+}
+
+impl AuditOutcome {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            AuditOutcome::Allowed => "allowed",
+            AuditOutcome::Denied => "denied",
+            AuditOutcome::Succeeded => "succeeded",
+            AuditOutcome::Failed => "failed",
+        }
+    }
+}
+
+/// One immutable audit event (ADR-0010); metadata only, never content (I-06).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AuditEvent {
+    /// `event_id`
+    pub event_id: String,
+    /// `actor_type`
+    pub actor_type: AuditActorType,
+    /// The acting user, agent grant or automation policy; absent for the system.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor_id: Option<String>,
+    /// Dotted action name, e.g. `membership.invite`.
+    pub action: String,
+    /// Target reference `<kind>:<uuid>`, when the event has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    /// `outcome`
+    pub outcome: AuditOutcome,
+    /// `policy_version`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy_version: Option<i64>,
+    /// `approval_id`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_id: Option<String>,
+    /// `request_id`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
+    /// `at`
+    pub at: String,
+}
+
+/// `AuditEventList` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AuditEventList {
+    /// `events`
+    pub events: Vec<AuditEvent>,
+    /// Opaque token of the next (older) page; absent on the last page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_page_token: Option<String>,
+}
+
 /// An agent grant to issue (P14.02).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AgentGrantCreate {
@@ -4549,6 +4762,55 @@ pub const OPERATIONS: &[OperationSpec] = &[
         scope: "operation:read",
         public: false,
     },
+    OperationSpec {
+        id: "listMemberships",
+        method: "GET",
+        path: "/v1/memberships",
+        scope: "org:read",
+        public: false,
+    },
+    OperationSpec {
+        id: "inviteMember",
+        method: "POST",
+        path: "/v1/memberships",
+        scope: "org:manage",
+        public: false,
+    },
+    OperationSpec {
+        id: "changeMembershipRole",
+        method: "PATCH",
+        path: "/v1/memberships/{membership_id}",
+        scope: "org:manage",
+        public: false,
+    },
+    OperationSpec {
+        id: "removeMembership",
+        method: "DELETE",
+        path: "/v1/memberships/{membership_id}",
+        scope: "org:manage",
+        public: false,
+    },
+    OperationSpec {
+        id: "acceptMembership",
+        method: "POST",
+        path: "/v1/memberships/{membership_id}/accept",
+        scope: "profile:write",
+        public: false,
+    },
+    OperationSpec {
+        id: "listMyInvitations",
+        method: "GET",
+        path: "/v1/me/invitations",
+        scope: "profile:read",
+        public: false,
+    },
+    OperationSpec {
+        id: "listAuditEvents",
+        method: "GET",
+        path: "/v1/audit",
+        scope: "audit:read",
+        public: false,
+    },
 ];
 
 /// Process liveness. `GET /health` · scope `public`.
@@ -6906,5 +7168,211 @@ pub fn list_scheduled_sends_request(
 pub fn list_scheduled_sends_decode(
     response: &Response<'_>,
 ) -> Result<ScheduledSendList, ClientError> {
+    decode(response)
+}
+
+/// The members of the request organization. `GET /v1/memberships` · scope `org:read`.
+pub fn list_memberships_request(
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "GET",
+        path: "/v1/memberships".to_string(),
+        headers: hdrs,
+        body: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`list_memberships_request`].
+pub fn list_memberships_decode(response: &Response<'_>) -> Result<MembershipList, ClientError> {
+    decode(response)
+}
+
+/// Invite a person by product user ID. `POST /v1/memberships` · scope `org:manage`.
+pub fn invite_member_request(
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+    body: &MemberInvite,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "POST",
+        path: "/v1/memberships".to_string(),
+        headers: hdrs,
+        body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`invite_member_request`].
+pub fn invite_member_decode(response: &Response<'_>) -> Result<Membership, ClientError> {
+    decode(response)
+}
+
+/// Change a member's role. `PATCH /v1/memberships/{membership_id}` · scope `org:manage`.
+pub fn change_membership_role_request(
+    membership_id: &str,
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+    body: &MembershipRoleChange,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "PATCH",
+        path: format!("/v1/memberships/{}", encode_component(membership_id)),
+        headers: hdrs,
+        body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`change_membership_role_request`].
+pub fn change_membership_role_decode(response: &Response<'_>) -> Result<Membership, ClientError> {
+    decode(response)
+}
+
+/// Remove a member or withdraw an invitation. `DELETE /v1/memberships/{membership_id}` · scope `org:manage`.
+pub fn remove_membership_request(
+    membership_id: &str,
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "DELETE",
+        path: format!("/v1/memberships/{}", encode_component(membership_id)),
+        headers: hdrs,
+        body: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`remove_membership_request`].
+pub fn remove_membership_decode(response: &Response<'_>) -> Result<Membership, ClientError> {
+    decode(response)
+}
+
+/// Accept an invitation. `POST /v1/memberships/{membership_id}/accept` · scope `profile:write`.
+pub fn accept_membership_request(
+    membership_id: &str,
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "POST",
+        path: format!("/v1/memberships/{}/accept", encode_component(membership_id)),
+        headers: hdrs,
+        body: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`accept_membership_request`].
+pub fn accept_membership_decode(
+    response: &Response<'_>,
+) -> Result<OrganizationMembership, ClientError> {
+    decode(response)
+}
+
+/// The caller's open invitations. `GET /v1/me/invitations` · scope `profile:read`.
+pub fn list_my_invitations_request(
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "GET",
+        path: "/v1/me/invitations".to_string(),
+        headers: hdrs,
+        body: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`list_my_invitations_request`].
+pub fn list_my_invitations_decode(response: &Response<'_>) -> Result<InvitationList, ClientError> {
+    decode(response)
+}
+
+/// The audit trail. `GET /v1/audit` · scope `audit:read`.
+pub fn list_audit_events_request(
+    page_token: Option<&str>,
+    limit: Option<i64>,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    let mut q: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = page_token {
+        q.push(("page_token", v.to_string()));
+    }
+    if let Some(v) = limit {
+        q.push(("limit", v.to_string()));
+    }
+    Request {
+        method: "GET",
+        path: format!("/v1/audit{}", query_string(&q)),
+        headers: hdrs,
+        body: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`list_audit_events_request`].
+pub fn list_audit_events_decode(response: &Response<'_>) -> Result<AuditEventList, ClientError> {
     decode(response)
 }

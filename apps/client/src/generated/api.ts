@@ -511,6 +511,80 @@ export interface NotificationPreviewsChange {
 /** The one surface an agent token is valid on (P14.02). */
 export type AgentAudience = 'rest' | 'mcp';
 
+/** invited (waiting for the invitee to accept; grants nothing), active, suspended, or removed (answered only by removeMembership). */
+export type MembershipStatus = 'invited' | 'active' | 'suspended' | 'removed';
+
+/** A role an owner or admin can give (the owner role is not assigned through the API). */
+export type AssignableRole = 'admin' | 'member';
+
+/** One membership of the organization (P14.01, KR40). Product IDs only, never an address. */
+export interface Membership {
+  membership_id: string;
+  /** The member's product user ID. */
+  user_id: string;
+  role: OrganizationRole;
+  status: MembershipStatus;
+  /** The membership that invited this one; absent for owners and earlier memberships. */
+  invited_by_membership_id?: string;
+  created_at: string;
+  revision: number;
+}
+
+export interface MembershipList {
+  memberships: Membership[];
+}
+
+/** Whom to invite (P14.01, KR40). */
+export interface MemberInvite {
+  /** The invitee's product user ID, copied from their getMe. */
+  user_id: string;
+  role: AssignableRole;
+}
+
+export interface MembershipRoleChange {
+  role: AssignableRole;
+}
+
+/** One open invitation of the caller (P14.01, KR40). */
+export interface Invitation {
+  membership_id: string;
+  organization_id: string;
+  organization_name: string;
+  role: OrganizationRole;
+  invited_at: string;
+}
+
+export interface InvitationList {
+  invitations: Invitation[];
+}
+
+export type AuditActorType = 'user' | 'agent' | 'automation' | 'system';
+
+export type AuditOutcome = 'allowed' | 'denied' | 'succeeded' | 'failed';
+
+/** One immutable audit event (ADR-0010); metadata only, never content (I-06). */
+export interface AuditEvent {
+  event_id: string;
+  actor_type: AuditActorType;
+  /** The acting user, agent grant or automation policy; absent for the system. */
+  actor_id?: string;
+  /** Dotted action name, e.g. `membership.invite`. */
+  action: string;
+  /** Target reference `<kind>:<uuid>`, when the event has one. */
+  target?: string;
+  outcome: AuditOutcome;
+  policy_version?: number;
+  approval_id?: string;
+  request_id?: string;
+  at: string;
+}
+
+export interface AuditEventList {
+  events: AuditEvent[];
+  /** Opaque token of the next (older) page; absent on the last page. */
+  next_page_token?: string;
+}
+
 /** An agent grant to issue (P14.02). */
 export interface AgentGrantCreate {
   /** The agent's name, shown to the member. */
@@ -2683,6 +2757,98 @@ export interface ListScheduledSendsOptions {
   signal?: AbortSignal;
 }
 
+/** Options of listMemberships. */
+export interface ListMembershipsOptions {
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of inviteMember. */
+export interface InviteMemberOptions {
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: MemberInvite;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of changeMembershipRole. */
+export interface ChangeMembershipRoleOptions {
+  /** Membership ID (UUID) from listMemberships or listMyInvitations. Another tenant's is not_found. */
+  membershipId: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: MembershipRoleChange;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of removeMembership. */
+export interface RemoveMembershipOptions {
+  /** Membership ID (UUID) from listMemberships or listMyInvitations. Another tenant's is not_found. */
+  membershipId: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of acceptMembership. */
+export interface AcceptMembershipOptions {
+  /** Membership ID (UUID) from listMemberships or listMyInvitations. Another tenant's is not_found. */
+  membershipId: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of listMyInvitations. */
+export interface ListMyInvitationsOptions {
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of listAuditEvents. */
+export interface ListAuditEventsOptions {
+  /** Opaque token of the next snapshot page (`next_page_token`); absent = the first page. */
+  pageToken?: string;
+  /** Page size of listAuditEvents (1–200; default 50). */
+  limit?: number;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
 /** URL of Mail provider's OAuth redirect back to the backend. `GET /v1/accounts/oauth/callback` (opened in the browser, answers 302). */
 export function accountOAuthCallbackUrl(baseUrl: string, opts: AccountOAuthCallbackOptions): string {
   return baseUrl.replace(/\/+$/, '') + `/v1/accounts/oauth/callback` + query([['state', opts.state], ['code', opts.code], ['iss', opts.iss], ['error', opts.error], ['error_description', opts.errorDescription]]);
@@ -2856,6 +3022,20 @@ export interface ApiClient {
   setWorkingHours(options: SetWorkingHoursOptions): Promise<WorkingHours>;
   /** Scheduled sends of the accounts the caller can read. `GET /v1/sends/scheduled` · scope `operation:read`. */
   listScheduledSends(options?: ListScheduledSendsOptions): Promise<ScheduledSendList>;
+  /** The members of the request organization. `GET /v1/memberships` · scope `org:read`. */
+  listMemberships(options?: ListMembershipsOptions): Promise<MembershipList>;
+  /** Invite a person by product user ID. `POST /v1/memberships` · scope `org:manage`. */
+  inviteMember(options: InviteMemberOptions): Promise<Membership>;
+  /** Change a member's role. `PATCH /v1/memberships/{membership_id}` · scope `org:manage`. */
+  changeMembershipRole(options: ChangeMembershipRoleOptions): Promise<Membership>;
+  /** Remove a member or withdraw an invitation. `DELETE /v1/memberships/{membership_id}` · scope `org:manage`. */
+  removeMembership(options: RemoveMembershipOptions): Promise<Membership>;
+  /** Accept an invitation. `POST /v1/memberships/{membership_id}/accept` · scope `profile:write`. */
+  acceptMembership(options: AcceptMembershipOptions): Promise<OrganizationMembership>;
+  /** The caller's open invitations. `GET /v1/me/invitations` · scope `profile:read`. */
+  listMyInvitations(options?: ListMyInvitationsOptions): Promise<InvitationList>;
+  /** The audit trail. `GET /v1/audit` · scope `audit:read`. */
+  listAuditEvents(options?: ListAuditEventsOptions): Promise<AuditEventList>;
 }
 
 /** Creates a client bound to one ToWhom backend (I-03, I-12). */
@@ -3447,6 +3627,59 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       };
       if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
       return call<ScheduledSendList>(options, 'GET', `/v1/sends/scheduled`, headers, true, opts.signal, undefined);
+    },
+    listMemberships(opts = {}) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<MembershipList>(options, 'GET', `/v1/memberships`, headers, true, opts.signal, undefined);
+    },
+    inviteMember(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<Membership>(options, 'POST', `/v1/memberships`, headers, true, opts.signal, opts.body);
+    },
+    changeMembershipRole(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<Membership>(options, 'PATCH', `/v1/memberships/${encodeURIComponent(opts.membershipId)}`, headers, true, opts.signal, opts.body);
+    },
+    removeMembership(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<Membership>(options, 'DELETE', `/v1/memberships/${encodeURIComponent(opts.membershipId)}`, headers, true, opts.signal, undefined);
+    },
+    acceptMembership(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<OrganizationMembership>(options, 'POST', `/v1/memberships/${encodeURIComponent(opts.membershipId)}/accept`, headers, true, opts.signal, undefined);
+    },
+    listMyInvitations(opts = {}) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<InvitationList>(options, 'GET', `/v1/me/invitations`, headers, true, opts.signal, undefined);
+    },
+    listAuditEvents(opts = {}) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<AuditEventList>(options, 'GET', `/v1/audit` + query([['page_token', opts.pageToken], ['limit', opts.limit]]), headers, true, opts.signal, undefined);
     },
   };
 }

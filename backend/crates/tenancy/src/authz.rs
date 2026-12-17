@@ -349,6 +349,137 @@ pub async fn authorize(
     })
 }
 
+/// An invitee's own membership (P14.01, KR40, ADR-0026) and a transaction scoped to its organization (RLS active).
+pub struct Invitee {
+    /// The organization that invited the user.
+    pub organization: OrganizationId,
+    /// Its kind.
+    pub organization_kind: OrgKind,
+    /// The organization's display name.
+    pub organization_name: String,
+    /// The invited user (the caller).
+    pub user: UserId,
+    /// The membership.
+    pub membership: MembershipId,
+    /// The offered role.
+    pub role: OrgRole,
+    /// `true` when the membership is still `invited`; `false` when it is already `active` (a repeat accept).
+    pub pending: bool,
+    /// Tenant-scoped transaction holding the membership row locked; dropping it rolls back.
+    pub tx: Transaction<'static, Postgres>,
+}
+
+impl std::fmt::Debug for Invitee {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Invitee")
+            .field("organization", &self.organization)
+            .field("membership", &self.membership)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The invitee check (P14.01, KR40): `user` may act on `membership` only when it is the user's own membership and
+/// either still `invited` or already `active`, in an undeleted, active organization, as an active user. The
+/// organization comes from the user's own rows (`towhom_user_invitations()` / `towhom_user_organizations()`, both
+/// limited to `towhom.user_id`), never from the request; the membership is then re-read and locked inside the
+/// transaction scoped to that organization, so RLS applies. Anything else — another user's, a removed, suspended or
+/// unknown membership — is [`AuthzError::NotFound`].
+pub async fn authorize_invitee(
+    pool: &PgPool,
+    user: UserId,
+    membership: MembershipId,
+) -> Result<Invitee, AuthzError> {
+    let mut lookup = pool.begin().await?;
+    sqlx::query("SELECT set_config($1, $2, true)")
+        .bind(crate::USER_SETTING)
+        .bind(user.to_string())
+        .execute(&mut *lookup)
+        .await?;
+    let invited: Option<String> = sqlx::query_scalar(
+        "SELECT organization_id::text FROM towhom_user_invitations() WHERE membership_id = $1::uuid",
+    )
+    .bind(membership.to_string())
+    .fetch_optional(&mut *lookup)
+    .await?;
+    lookup.rollback().await?;
+    let Some(organization) = invited else {
+        // A repeat accept: the membership is already active, so it is one of the user's organizations. Every
+        // active membership is found by `authorize` in that organization; only the user's own can match.
+        return authorize_active_invitee(pool, user, membership).await;
+    };
+    let organization: OrganizationId = organization
+        .parse()
+        .map_err(|_| AuthzError::Internal("unreadable organization id".into()))?;
+    lock_own_membership(pool, organization, user, membership).await
+}
+
+async fn authorize_active_invitee(
+    pool: &PgPool,
+    user: UserId,
+    membership: MembershipId,
+) -> Result<Invitee, AuthzError> {
+    let mut lookup = pool.begin().await?;
+    sqlx::query("SELECT set_config($1, $2, true)")
+        .bind(crate::USER_SETTING)
+        .bind(user.to_string())
+        .execute(&mut *lookup)
+        .await?;
+    let organizations: Vec<String> =
+        sqlx::query_scalar("SELECT organization_id::text FROM towhom_user_organizations()")
+            .fetch_all(&mut *lookup)
+            .await?;
+    lookup.rollback().await?;
+    for organization in organizations {
+        let Ok(organization) = organization.parse::<OrganizationId>() else {
+            continue;
+        };
+        match lock_own_membership(pool, organization, user, membership).await {
+            Err(AuthzError::NotFound) => continue,
+            other => return other,
+        }
+    }
+    Err(AuthzError::NotFound)
+}
+
+async fn lock_own_membership(
+    pool: &PgPool,
+    organization: OrganizationId,
+    user: UserId,
+    membership: MembershipId,
+) -> Result<Invitee, AuthzError> {
+    let mut tx = crate::scoped(pool, organization, Some(user)).await?;
+    let row: Option<(String, String, String, String)> = sqlx::query_as(
+        "SELECT m.role, m.status, o.kind, o.name
+           FROM memberships m
+           JOIN organizations o ON o.id = m.organization_id
+           JOIN users u ON u.id = m.user_id
+          WHERE m.id = $1::uuid AND m.organization_id = $2::uuid AND m.user_id = $3::uuid
+            AND m.status IN ('invited', 'active') AND m.deleted_at IS NULL
+            AND o.deleted_at IS NULL AND o.status = 'active'
+            AND u.status = 'active' AND u.deleted_at IS NULL
+          FOR UPDATE OF m",
+    )
+    .bind(membership.to_string())
+    .bind(organization.to_string())
+    .bind(user.to_string())
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((role, status, kind, name)) = row else {
+        return Err(AuthzError::NotFound);
+    };
+    let unreadable = |what: &str| AuthzError::Internal(format!("unreadable stored {what}"));
+    Ok(Invitee {
+        organization,
+        organization_kind: OrgKind::parse(&kind).ok_or_else(|| unreadable("organization kind"))?,
+        organization_name: name,
+        user,
+        membership,
+        role: OrgRole::parse(&role).ok_or_else(|| unreadable("role"))?,
+        pending: status == "invited",
+        tx,
+    })
+}
+
 /// A new user and the personal organization created for them (IDs from the caller's UUIDv7 generator).
 #[derive(Clone, Debug)]
 pub struct NewPersonalAccount<'a> {

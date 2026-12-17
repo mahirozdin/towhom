@@ -1,6 +1,6 @@
 # REST API
 
-> Last updated: 2026-12-17 — P12.11, P10.11, P12.01
+> Last updated: 2026-12-17 — P14.01, P12.11, P10.11
 > Source: blueprint §13.1–13.2 · Owner of: agent-access decisions, REST API conventions (headers, status mapping, errors) and the `/v1` endpoint map
 
 Related: [MCP server](mcp.md) · [webhooks](webhooks.md) · [automation and send safety](../architecture/automation.md) · [AI Gateway](../architecture/ai-gateway.md) · [ADR-0011 API contracts, scopes, approvals](../adr/0011-api-contracts-scopes-approvals.md)
@@ -60,7 +60,8 @@ Contract choices (P4.06, [`contracts/openapi.yaml`](../../contracts/openapi.yaml
 |---|---|---|
 | GET /v1/capabilities | Instance identity, features, versions, push support (`push.web_push`, `push.mobile`, and the instance's `push.vapid_public_key` when it sends Web Push, P16.05) | public/minimal |
 | GET /v1/me, GET /v1/entitlements | Profile, organizations, plan, credits (`GET /v1/entitlements`, P15.01: the request organization's plan from its live entitlement record and the config-driven plan matrix, default plan without one; no request input grants; `provisional` while the values are proposals; `classification` always true; any active member) | profile:read |
-| GET/POST /v1/organizations, /teams, /memberships | Tenancy management (API only in MVP) | org:read / org:manage |
+| GET/POST /v1/memberships, PATCH/DELETE /v1/memberships/{id}, POST …/accept, GET /v1/me/invitations | Members, invitations by product user ID, role change, removal (P14.01, KR40, [memberships](#memberships-and-invitations)) | org:read / org:manage / profile:read / profile:write |
+| GET/POST /v1/organizations, /teams | Creating company organizations, teams (API only in MVP; TODO P14.18) | org:read / org:manage |
 | GET/POST/DELETE /v1/mailbox-grants | Shared/delegated mailbox access | org:manage |
 | GET/PUT /v1/policies | Organization and user policies | policy:manage |
 | POST /v1/accounts/discovery | "Other" autodiscovery: proposed preset or servers for an address (P12.12) | accounts:write |
@@ -100,7 +101,7 @@ Contract choices (P4.06, [`contracts/openapi.yaml`](../../contracts/openapi.yaml
 | GET/POST/DELETE /v1/agent-grants | Issue/revoke scoped, audience-bound agent access (P14.02, [agent grants and scopes](#agent-grants-and-scopes)) | grants:manage |
 | GET/POST/DELETE /v1/webhooks, POST /v1/webhooks/{id}/rotate-secret, GET …/deliveries, POST …/deliveries/{id}/replay | Endpoint lifecycle with validation challenge, secret rotation, delivery log and replay (P14.05, [webhooks](webhooks.md#implementation-p1405); agents also need `events:read`) | webhooks:manage |
 | GET /v1/events | Cursor-based replay of safe metadata events | events:read |
-| GET /v1/audit | Audit trail (own events; organization-wide for admins) | audit:read |
+| GET /v1/audit | Audit trail (own events; organization-wide for owners and admins), newest first, opaque page token (P14.01) | audit:read |
 | WS /v1/live | Invalidation with reconnect cursor | sync:read |
 | GET /v1/ai/byok-keys, PUT/DELETE /v1/ai/byok-keys/{provider} | The caller's own model keys: metadata list, store with consent, revoke (P12.11) | ai:read / profile:write |
 | POST /v1/privacy/export, DELETE /v1/me | Export of what ToWhom stores about the caller; account deletion request (P12.11) | privacy:manage (+ step-up for deletion) |
@@ -225,6 +226,34 @@ Implemented in P8.16 (`service::drafts` over `provider_sync::send`; operations `
 - Privacy export/deletion: [privacy and compliance](../security/privacy-compliance.md).
 - Capabilities (instance identity, push support): [deployment](../self-hosting/deployment.md) for custom server addresses.
 - Product sign-in: [Product sign-in](#product-sign-in) below.
+
+### Memberships and invitations
+
+Implemented in P14.01 (owner decision KR40, [ADR-0026](../adr/0026-membership-invitations-by-product-user-id.md);
+`service::memberships`; operations `listMemberships`, `inviteMember`, `changeMembershipRole`, `removeMembership`,
+`acceptMembership`, `listMyInvitations`, `listAuditEvents`). All first-party only: an agent token is `403`.
+
+- **Members** (`GET /v1/memberships`, any active member): every membership that is not removed — `invited`, `active`,
+  `suspended` — oldest first, at most 500; product user IDs only, never an address or a name.
+- **Invite** (`POST /v1/memberships {user_id, role}`, owner or admin): `role` is `admin` or `member`; the membership
+  starts `invited` with `invited_by_membership_id` and grants nothing until accepted. Same person and role while open
+  → the same invitation; other role, active or suspended member → `409`; unknown user → `404`; personal organization
+  → `400` (schema trigger); a removed member is invited again on the same row.
+- **Accept** (`POST /v1/memberships/{id}/accept`, the invitee; `X-Organization-Id` absent or the inviting one, any other → `404`):
+  `tenancy::authz::authorize_invitee` takes the organization from the caller's own open invitations
+  (`towhom_user_invitations()`) and locks the membership in that organization's scoped transaction; it becomes
+  `active` and the answer is the `OrganizationMembership`. Another person's, withdrawn or unknown → `404`; a repeat
+  answers the active membership. `GET /v1/me/invitations` lists the caller's open invitations (needs only a session:
+  a person without any active organization still sees them).
+- **Role change / removal** (`PATCH` `{role}` / `DELETE /v1/memberships/{id}`, owner or admin): the owner's
+  membership → `403`; removed, unknown or another tenant's → `404`; a role change is a desired state (the same role
+  changes nothing); removal sets `removed` (also withdraws an open invitation) and is refused from the next request.
+- **Audit** (`GET /v1/audit?page_token=&limit=`, limit 1–200, default 50): owners and admins read every event of the
+  organization, members only events they acted as; newest first; `next_page_token` until the last page; malformed
+  token → `400`. Fields: `event_id`, `actor_type`, `actor_id`, `action`, `target` (`<kind>:<uuid>`), `outcome`,
+  `policy_version`, `approval_id`, `request_id`, `at` — metadata only (I-06).
+- Audited: `membership.invite`, `.accept` (actor = invitee), `.role_change`, `.remove`; replays record nothing.
+- Tests: `backend/crates/server-api/tests/memberships.rs`.
 
 ### Agent grants and scopes
 

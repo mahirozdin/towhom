@@ -1,6 +1,6 @@
 # Data model and retention
 
-> Last updated: 2026-12-17 — P12.11, P10.11
+> Last updated: 2026-12-17 — P14.01, P12.11, P10.11
 > Source: blueprint §9.1–§9.5 · Owner of: what data lives where (provider/backend/client), retention defaults, the tenancy model, the PostgreSQL logical schema and the client SQLite schema
 
 Related decisions: [ADR-0005 server-side sync, no body persistence, credential vault](../adr/0005-server-side-sync-and-credential-vault.md) ·
@@ -133,7 +133,7 @@ Migration draft. All tenant-owned tables carry `organization_id` (invariant **I-
 | organizations | id, kind (personal/company), name, plan_ref, data_region, kms_key_ref, status; a personal organization has exactly one membership, role owner (trigger) |
 | users | id, primary identity (OIDC `identity_issuer` + `identity_subject`, unique; never an email address), status, locale; global, not tenant-owned |
 | account_standing | user_id (PK, references users), verified_at, risk_hold_at: the free-tier abuse controls' verification and risk-hold signals (P15.08); global like users; RLS: a user reads only its own row; `towhom_app` has `SELECT` only (no self-verification) |
-| memberships | organization_id, user_id, role, status; unique (org, user) |
+| memberships | organization_id, user_id, role, status (`invited` grants nothing until accepted; `removed` is a status, never a tombstone), invited_by_membership_id (FK in the tenant, P14.01); unique (org, user); the invitee reads only their own open invitations through `towhom_user_invitations()` (SECURITY DEFINER, [ADR-0026](../adr/0026-membership-invitations-by-product-user-id.md)) |
 | teams / team_members | organization_id, name / organization_id, team_id, membership_id, role; unique (team, membership) |
 | idp_configs | organization_id, type (oidc/saml/scim/mail_oauth_client), config_enc (encrypted, client secret included), status |
 | policies | organization_id, scope (organization/team/user + team_id or membership_id), kind (ai_models/byok/agent_access/auto_send/external_sharing/retention/notification_previews), document (JSON object), revision (= policy version), enabled |

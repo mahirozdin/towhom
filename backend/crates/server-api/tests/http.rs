@@ -189,6 +189,10 @@ struct Grants {
 const OWNER_A_SECOND_SESSION: &str = "01900000-0000-7000-8000-0000000c2a01";
 /// P14.09: a third account of A (the owner holds `manage`), the only account of the owner's agent in the sweep.
 const ACCT_A3: &str = "01900000-0000-7000-8000-00000001a003";
+/// P14.01: an open invitation of A (to a person outside every organization) that the sweep withdraws.
+const SWEEP_INVITATION: &str = "01900000-0000-7000-8000-00000003a0f1";
+/// P14.01: the person invited by [`SWEEP_INVITATION`].
+const SWEEP_INVITEE: &str = "01900000-0000-7000-8000-0000000f0f01";
 /// P14.09: operations an agent may run in its own organization on its member's own data (no A resource named).
 const AGENT_OWN: &[&str] = &[
     "getMe",
@@ -655,6 +659,35 @@ fn request_for(
             org,
             &wire::NotificationPreviewsChange { granted: true },
         ),
+        // P14.01 (KR40): members, invitations and the audit trail. The invite targets the outsider; the role change
+        // is a desired state on A's team member (no change); the removal withdraws a seeded open invitation; the
+        // accept repeats the owner's own active membership (answered again); the own invitation list ignores the
+        // organization.
+        "listMemberships" => wire::list_memberships_request(None, org),
+        "inviteMember" => wire::invite_member_request(
+            key,
+            None,
+            org,
+            &wire::MemberInvite {
+                user_id: U_OUTSIDER.to_owned(),
+                role: wire::AssignableRole::Member,
+            },
+        ),
+        "changeMembershipRole" => wire::change_membership_role_request(
+            "01900000-0000-7000-8000-00000003a003",
+            key,
+            None,
+            org,
+            &wire::MembershipRoleChange {
+                role: wire::AssignableRole::Member,
+            },
+        ),
+        "removeMembership" => wire::remove_membership_request(SWEEP_INVITATION, key, None, org),
+        "acceptMembership" => {
+            wire::accept_membership_request("01900000-0000-7000-8000-00000003a001", key, None, org)
+        }
+        "listMyInvitations" => wire::list_my_invitations_request(None, org),
+        "listAuditEvents" => wire::list_audit_events_request(None, None, None, org),
         "listAgentGrants" => wire::list_agent_grants_request(None, org),
         "createAgentGrant" => wire::create_agent_grant_request(
             key,
@@ -1072,7 +1105,12 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
          INSERT INTO mailbox_grants (id, organization_id, mailbox_account_id, grantee_type, grantee_membership_id,
                                      scope, granted_by_membership_id)
          VALUES ('01900000-0000-7000-8000-00000006a0a3', '{ORG_A}', '{ACCT_A3}', 'member',
-                 '01900000-0000-7000-8000-00000003a001', 'manage', '01900000-0000-7000-8000-00000003a001');"
+                 '01900000-0000-7000-8000-00000003a001', 'manage', '01900000-0000-7000-8000-00000003a001');
+         INSERT INTO users (id, identity_issuer, identity_subject)
+         VALUES ('{SWEEP_INVITEE}', 'https://id.example.test', 'sweep-invitee');
+         INSERT INTO memberships (id, organization_id, user_id, role, status, invited_by_membership_id)
+         VALUES ('{SWEEP_INVITATION}', '{ORG_A}', '{SWEEP_INVITEE}', 'member', 'invited',
+                 '01900000-0000-7000-8000-00000003a001');"
     ))
     .await;
     let agent_scopes: Vec<String> = tenancy::scopes::AGENT_SCOPES
@@ -1236,6 +1274,9 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                     | "revokeByokKey"
                     | "exportAccountData"
                     | "requestAccountDeletion"
+                    | "listMemberships"
+                    | "inviteMember"
+                    | "listAuditEvents"
             ) && *user == U_PERSONAL
             {
                 continue; // the personal owner's own profile (and the model registry, own consent) is theirs
@@ -1263,6 +1304,9 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                     | "revokeByokKey"
                     | "exportAccountData"
                     | "requestAccountDeletion"
+                    | "listMemberships"
+                    | "inviteMember"
+                    | "listAuditEvents"
             ) && *user == U_OWNER_B
                 && *org == Some(ORG_B)
             {
@@ -1304,6 +1348,32 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                 || (*user == U_OWNER_B && *org == Some(ORG_B)))
             {
                 continue; // one's own boxes in one's own organization (P10.04; never A's boxes)
+            }
+            if spec.id == "listMyInvitations" {
+                // P14.01: one's own invitations, whatever organization is named (a malformed header stays 404);
+                // never an invitation of A for someone else.
+                let r = send(
+                    &app,
+                    wire::list_my_invitations_request(None, *org),
+                    Some(&token(user)),
+                )
+                .await;
+                if *org == Some("not-a-uuid") {
+                    assert_eq!((r.status, r.error_code().as_str()), (404, "not_found"));
+                } else {
+                    assert_eq!(r.status, 200, "listMyInvitations as {user} in {org:?}");
+                    let listed = r
+                        .decode_as(wire::list_my_invitations_decode)
+                        .expect("invitations");
+                    assert!(
+                        listed
+                            .invitations
+                            .iter()
+                            .all(|i| i.membership_id != SWEEP_INVITATION),
+                        "listMyInvitations as {user} revealed another person's invitation"
+                    );
+                }
+                continue;
             }
             let own_org = (*user == U_PERSONAL && org.is_none())
                 || (*user == U_OWNER_B && *org == Some(ORG_B));
@@ -1390,6 +1460,10 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                     }
                     // AI consent is the member's own decision (P14.02): refused to any agent, whatever it names.
                     Ok(()) if org.is_none() && spec.id == "setAiConsent" => (403, "scope_required"),
+                    // P14.01: one's own invitations are the member's, refused to any agent (profile:read granted).
+                    Ok(()) if org.is_none() && spec.id == "listMyInvitations" => {
+                        (403, "scope_required")
+                    }
                     // A smart box is its member's view state, not account data (P10.04): the member's own agent
                     // sees its member's boxes; their previews still cover only the accounts the grant lists.
                     Ok(())
@@ -1483,6 +1557,12 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                 | "revokeByokKey"
                 | "exportAccountData"
                 | "requestAccountDeletion"
+                | "listMemberships"
+                | "inviteMember"
+                | "changeMembershipRole"
+                | "removeMembership"
+                | "listMyInvitations"
+                | "listAuditEvents"
         ) {
             let r = send(
                 &app,

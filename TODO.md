@@ -27,7 +27,7 @@
 | P11 | DONE | Product UX: inbox, reader, search | — |
 | P12 | IN_PROGRESS | Product UX: compose, settings | P12.14, P12.18–P12.24 |
 | P13 | IN_PROGRESS | AI | P13.10 (⏸M13) |
-| P14 | IN_PROGRESS | Agents | P14.01, P14.11–P14.17 |
+| P14 | IN_PROGRESS | Agents | P14.11–P14.18 |
 | P15 | IN_PROGRESS | Commerce | P15.04 (⏸M10), P15.05 (⏸M07), P15.09–P15.10 |
 | P16 | IN_PROGRESS | Self-hosting, distribution | P16.04, P16.06 (⏸M17), P16.10–P16.14 |
 | P17 | NOT_STARTED | Hardening, beta | P17.01 |
@@ -527,7 +527,7 @@ P14 reuses the context builder.
 - **Blueprint:** P5 AI + agents · docs: [REST](docs/api/rest.md), [MCP](docs/api/mcp.md)
 
 ### Alt işler
-- [ ] **P14.01 — REST surface.** Full text, KR40: [docs/todo/open-detail.md](docs/todo/open-detail.md#p1401). Kritik yol.
+- [x] **P14.01 — REST surface.** Memberships + invitations (KR40, ADR-0026) and audit trail in OpenAPI + clients; rest split to P14.18. Detail: [docs/todo/open-detail.md](docs/todo/open-detail.md#p1401). Kritik yol.
 - [x] **P14.02 — Scopes, grants, limits.**
 - [x] **P14.03 — Approval queue (UX-16).**
 - [x] **P14.04 — MCP server and tools.** HTTP transport, per-call authz, read-only profile, 11 tools; rest split to P14.12. Kritik yol.
@@ -544,6 +544,7 @@ P14 reuses the context builder.
 - [ ] **P14.15 — Gate agent trash/move behind `mail:delete` or approval.** `createAction` trash/move runs on `mail:modify` with no approval (up to 100 messages), against I-08; require the high-risk `mail:delete` scope plus approval, or drop those kinds for agents, with a test. Kaynak: P14 faz review (P14-R0-2, `backend/crates/tenancy/src/scopes.rs:141`). Kritik yol.
 - [ ] **P14.16 — Key the approval recipients and payload hashes.** `recipients_hash` and `payload_hash` are unkeyed SHA-256, against the keyed-hash rule in data-model.md; use a per-tenant keyed hash like `keyed_lookup_hash`, with a migration-safe test. Kaynak: P14 faz review (P14-R0-3, `backend/crates/service/src/approvals.rs:176`).
 - [ ] **P14.17 — Isolate webhook delivery failures per row.** `deliver_due_webhooks` aborts the claimed batch on the first `deliver_one` error, leaving the rest `delivering` with attempts spent; record the failure on that row and continue, with a corrupt-`url_enc` test. Kaynak: P14 faz review (P14-R0-4, `backend/crates/service/src/webhooks.rs:744`).
+- [ ] **P14.18 — REST surface: organizations, teams, mailbox grants, policies, mail, events.** Remaining §13.2 groups of P14.01 in OpenAPI + clients (`POST /v1/organizations`, `/teams`, `/mailbox-grants`, `/policies`, `GET /v1/messages`, `/threads/{id}`, `/accounts/{id}/folders`, `GET /v1/events`); scope + cross-tenant tests each. Kaynak: P14.01. Kritik yol.
 
 ### Kabul kriterleri
 - Blueprint P5 exit gate (agent part): scope/security review done; E15, E16, E17 green in K2.

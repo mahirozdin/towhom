@@ -60,6 +60,10 @@ tags:
     description: The AI gateway's model registry (generative AI runs only on the backend; I-02).
   - name: privacy
     description: Export of what ToWhom stores about the caller and account deletion (ADR-0015).
+  - name: tenancy
+    description: Organization memberships and invitations (API only in MVP, ADR-0010, ADR-0026).
+  - name: audit
+    description: The immutable audit trail (metadata only).
 paths:
   /health:
     get:
@@ -3311,6 +3315,279 @@ paths:
           $ref: '#/components/responses/RateLimited'
         default:
           $ref: '#/components/responses/Error'
+  /v1/memberships:
+    get:
+      operationId: listMemberships
+      summary: The members of the request organization.
+      description: >-
+        P14.01 (KR40, ADR-0026). Every membership of the request organization that is not removed — active,
+        invited and suspended — ordered by creation, at most 500. Any active member may read the list. First-party
+        only: an agent token is refused (`org:read` is never grantable). Never an address or a name: members are
+        product user IDs (the person shares theirs from getMe).
+      tags: [tenancy]
+      x-scope: org:read
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+      responses:
+        '200':
+          description: The memberships.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MembershipList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+    post:
+      operationId: inviteMember
+      summary: Invite a person by product user ID.
+      description: >-
+        P14.01 (KR40, ADR-0026). An owner or admin invites the person whose product user ID they were given
+        (`user_id` from that person's getMe) as `admin` or `member`; the membership starts `invited` and grants
+        nothing until the invitee accepts it (acceptMembership). An unknown, suspended or deleted user is
+        not_found; a personal organization cannot have a second member (bad_request); an active or suspended member
+        is conflict. Idempotent by state: inviting the same person with the same role while the invitation is open
+        answers the same invitation; another role is conflict. A removed member can be invited again. Audited
+        `membership.invite`.
+      tags: [tenancy]
+      x-scope: org:manage
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MemberInvite'
+      responses:
+        '200':
+          description: The invited membership.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Membership'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/memberships/{membership_id}:
+    patch:
+      operationId: changeMembershipRole
+      summary: Change a member's role.
+      description: >-
+        P14.01 (KR40, ADR-0026). An owner or admin sets the role of an active or invited membership to `admin` or
+        `member` (a desired state: the same role again changes nothing). The owner's membership is not changed
+        here (ownership transfer is not part of the MVP API): scope_required. A removed, unknown or other tenant's
+        membership is not_found. Audited `membership.role_change`.
+      tags: [tenancy]
+      x-scope: org:manage
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/MembershipIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MembershipRoleChange'
+      responses:
+        '200':
+          description: The membership with its role.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Membership'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+    delete:
+      operationId: removeMembership
+      summary: Remove a member or withdraw an invitation.
+      description: >-
+        P14.01 (KR40, ADR-0026). An owner or admin removes an active, suspended or invited membership: it becomes
+        `removed` and is refused from the next request on (the person's sessions stay valid for their other
+        organizations). The owner cannot be removed (scope_required). A repeat, an unknown or another tenant's
+        membership is not_found. Audited `membership.remove`.
+      tags: [tenancy]
+      x-scope: org:manage
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/MembershipIdPath'
+      responses:
+        '200':
+          description: The removed membership.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Membership'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/memberships/{membership_id}/accept:
+    post:
+      operationId: acceptMembership
+      summary: Accept an invitation.
+      description: >-
+        P14.01 (KR40, ADR-0026). The invited person accepts one of their own open invitations (listMyInvitations);
+        the membership becomes `active` with the invited role. The membership decides the organization:
+        X-Organization-Id may be absent or name the inviting organization (any other is not_found). Another person's, a withdrawn, unknown or other invitation is
+        not_found; accepting an invitation that is already active answers the membership again. Audited
+        `membership.accept`.
+      tags: [tenancy]
+      x-scope: profile:write
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/MembershipIdPath'
+      responses:
+        '200':
+          description: The organization the caller is now an active member of.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrganizationMembership'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/me/invitations:
+    get:
+      operationId: listMyInvitations
+      summary: The caller's open invitations.
+      description: >-
+        P14.01 (KR40, ADR-0026). Every open (`invited`) membership of the caller across organizations, newest first,
+        with the organization's name and the offered role. Needs only a valid session (a person without any active
+        organization still sees their invitations). First-party only.
+      tags: [tenancy]
+      x-scope: profile:read
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+      responses:
+        '200':
+          description: The caller's open invitations.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvitationList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/audit:
+    get:
+      operationId: listAuditEvents
+      summary: The audit trail.
+      description: >-
+        P14.01 (blueprint §13.2, ADR-0010). Audit events of the request organization, newest first: an owner or
+        admin sees every event of the organization, a member only the events they acted as themselves. Metadata
+        only (actor, action, target reference, outcome, policy version, approval reference, request ID, time; never
+        content, I-06). `page_token` continues after the previous page (`next_page_token`, absent on the last
+        page); a malformed token is bad_request. First-party only (`audit:read` is never grantable).
+      tags: [audit]
+      x-scope: audit:read
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/PageToken'
+        - $ref: '#/components/parameters/AuditLimit'
+      responses:
+        '200':
+          description: One page of audit events.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuditEventList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
 components:
   securitySchemes:
     bearer:
@@ -3419,6 +3696,23 @@ components:
         type: string
         minLength: 1
         maxLength: 128
+    MembershipIdPath:
+      name: membership_id
+      in: path
+      required: true
+      description: Membership ID (UUID) from listMemberships or listMyInvitations. Another tenant's is not_found.
+      schema:
+        type: string
+        maxLength: 64
+    AuditLimit:
+      name: limit
+      in: query
+      required: false
+      description: Page size of listAuditEvents (1–200; default 50).
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 200
     AgentGrantIdPath:
       name: grant_id
       in: path
@@ -4846,6 +5140,157 @@ components:
       type: string
       description: The one surface an agent token is valid on (P14.02).
       enum: [rest, mcp]
+    MembershipStatus:
+      type: string
+      description: >-
+        invited (waiting for the invitee to accept; grants nothing), active, suspended, or removed (answered only
+        by removeMembership).
+      enum:
+        - invited
+        - active
+        - suspended
+        - removed
+    AssignableRole:
+      type: string
+      description: A role an owner or admin can give (the owner role is not assigned through the API).
+      enum:
+        - admin
+        - member
+    Membership:
+      type: object
+      description: One membership of the organization (P14.01, KR40). Product IDs only, never an address.
+      required: [membership_id, user_id, role, status, created_at, revision]
+      properties:
+        membership_id:
+          type: string
+          format: uuid
+        user_id:
+          type: string
+          format: uuid
+          description: The member's product user ID.
+        role:
+          $ref: '#/components/schemas/OrganizationRole'
+        status:
+          $ref: '#/components/schemas/MembershipStatus'
+        invited_by_membership_id:
+          type: string
+          format: uuid
+          description: The membership that invited this one; absent for owners and earlier memberships.
+        created_at:
+          type: string
+          format: date-time
+        revision:
+          type: integer
+          format: int64
+    MembershipList:
+      type: object
+      required: [memberships]
+      properties:
+        memberships:
+          type: array
+          items:
+            $ref: '#/components/schemas/Membership'
+    MemberInvite:
+      type: object
+      description: Whom to invite (P14.01, KR40).
+      required: [user_id, role]
+      properties:
+        user_id:
+          type: string
+          format: uuid
+          description: The invitee's product user ID, copied from their getMe.
+        role:
+          $ref: '#/components/schemas/AssignableRole'
+    MembershipRoleChange:
+      type: object
+      required: [role]
+      properties:
+        role:
+          $ref: '#/components/schemas/AssignableRole'
+    Invitation:
+      type: object
+      description: One open invitation of the caller (P14.01, KR40).
+      required: [membership_id, organization_id, organization_name, role, invited_at]
+      properties:
+        membership_id:
+          type: string
+          format: uuid
+        organization_id:
+          type: string
+          format: uuid
+        organization_name:
+          type: string
+        role:
+          $ref: '#/components/schemas/OrganizationRole'
+        invited_at:
+          type: string
+          format: date-time
+    InvitationList:
+      type: object
+      required: [invitations]
+      properties:
+        invitations:
+          type: array
+          items:
+            $ref: '#/components/schemas/Invitation'
+    AuditActorType:
+      type: string
+      enum:
+        - user
+        - agent
+        - automation
+        - system
+    AuditOutcome:
+      type: string
+      enum:
+        - allowed
+        - denied
+        - succeeded
+        - failed
+    AuditEvent:
+      type: object
+      description: One immutable audit event (ADR-0010); metadata only, never content (I-06).
+      required: [event_id, actor_type, action, outcome, at]
+      properties:
+        event_id:
+          type: string
+          format: uuid
+        actor_type:
+          $ref: '#/components/schemas/AuditActorType'
+        actor_id:
+          type: string
+          format: uuid
+          description: The acting user, agent grant or automation policy; absent for the system.
+        action:
+          type: string
+          description: Dotted action name, e.g. `membership.invite`.
+        target:
+          type: string
+          description: Target reference `<kind>:<uuid>`, when the event has one.
+        outcome:
+          $ref: '#/components/schemas/AuditOutcome'
+        policy_version:
+          type: integer
+          format: int64
+        approval_id:
+          type: string
+          format: uuid
+        request_id:
+          type: string
+        at:
+          type: string
+          format: date-time
+    AuditEventList:
+      type: object
+      required: [events]
+      properties:
+        events:
+          type: array
+          items:
+            $ref: '#/components/schemas/AuditEvent'
+        next_page_token:
+          type: string
+          description: Opaque token of the next (older) page; absent on the last page.
     AgentGrantCreate:
       type: object
       description: An agent grant to issue (P14.02).

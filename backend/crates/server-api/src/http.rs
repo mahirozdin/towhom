@@ -71,6 +71,9 @@
 //!   `DELETE /v1/me` records the step-up account deletion request and signs the caller out everywhere
 //!   (`service::privacy`); `GET /v1/ai/byok-keys`, `PUT`/`DELETE /v1/ai/byok-keys/{provider}` manage the caller's own
 //!   model keys (`service::byok`; the key is never answered).
+//! * **Memberships and audit** (P14.01, KR40) — `GET`/`POST /v1/memberships`, `PATCH`/`DELETE
+//!   /v1/memberships/{id}`, `POST …/accept`, `GET /v1/me/invitations` and `GET /v1/audit`
+//!   (`service::memberships`); members are product IDs only, audit events metadata only.
 //! * **Nothing is logged** here: no path, header, query or body (I-06, I-15).
 
 use std::sync::Arc;
@@ -473,6 +476,211 @@ async fn revoke_agent_grant(
             .revoke_agent_grant(&c, &key, Some(&rid.0), grant)
             .await?;
         Ok::<_, ServiceError>(agent_grant(g))
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+fn org_role(r: tenancy::authz::OrgRole) -> wire::OrganizationRole {
+    match r {
+        tenancy::authz::OrgRole::Owner => wire::OrganizationRole::Owner,
+        tenancy::authz::OrgRole::Admin => wire::OrganizationRole::Admin,
+        tenancy::authz::OrgRole::Member => wire::OrganizationRole::Member,
+    }
+}
+
+fn assignable_role(r: wire::AssignableRole) -> tenancy::authz::OrgRole {
+    match r {
+        wire::AssignableRole::Admin => tenancy::authz::OrgRole::Admin,
+        wire::AssignableRole::Member => tenancy::authz::OrgRole::Member,
+    }
+}
+
+fn membership(m: service::memberships::MembershipView) -> Result<wire::Membership, ServiceError> {
+    Ok(wire::Membership {
+        membership_id: m.id.to_string(),
+        user_id: m.user.to_string(),
+        role: org_role(m.role),
+        status: wire_enum(m.status.as_str())?,
+        invited_by_membership_id: m.invited_by.map(|i| i.to_string()),
+        created_at: service::streams::rfc3339_ms(m.created_at_ms),
+        revision: m.revision,
+    })
+}
+
+/// `GET /v1/memberships` (P14.01).
+async fn list_memberships(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+) -> Reply<Json<wire::MembershipList>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let list = state.service.list_memberships(&c).await?;
+        Ok::<_, ServiceError>(wire::MembershipList {
+            memberships: list.into_iter().map(membership).collect::<Result<_, _>>()?,
+        })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+/// `POST /v1/memberships` (P14.01, KR40).
+async fn invite_member(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    body: Result<Json<wire::MemberInvite>, JsonRejection>,
+) -> Reply<Json<wire::Membership>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let key = idempotency_key(&headers)?;
+        let Json(body) = body.map_err(|_| ServiceError::BadRequest("malformed JSON body"))?;
+        let user = body
+            .user_id
+            .parse()
+            .map_err(|_| ServiceError::BadRequest("user_id must be a user ID"))?;
+        let m = state
+            .service
+            .invite_member(&c, &key, Some(&rid.0), user, assignable_role(body.role))
+            .await?;
+        membership(m)
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+/// `PATCH /v1/memberships/{membership_id}` (P14.01).
+async fn change_membership_role(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    body: Result<Json<wire::MembershipRoleChange>, JsonRejection>,
+) -> Reply<Json<wire::Membership>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let key = idempotency_key(&headers)?;
+        let target = path_id(&id)?;
+        let Json(body) = body.map_err(|_| ServiceError::BadRequest("malformed JSON body"))?;
+        let m = state
+            .service
+            .change_membership_role(&c, &key, Some(&rid.0), target, assignable_role(body.role))
+            .await?;
+        membership(m)
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+/// `DELETE /v1/memberships/{membership_id}` (P14.01).
+async fn remove_membership(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Reply<Json<wire::Membership>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let key = idempotency_key(&headers)?;
+        let target = path_id(&id)?;
+        let m = state
+            .service
+            .remove_membership(&c, &key, Some(&rid.0), target)
+            .await?;
+        membership(m)
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+/// `POST /v1/memberships/{membership_id}/accept` (P14.01, KR40).
+async fn accept_membership(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Reply<Json<wire::OrganizationMembership>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let key = idempotency_key(&headers)?;
+        let target = path_id(&id)?;
+        let m = state
+            .service
+            .accept_membership(&c, &key, Some(&rid.0), target)
+            .await?;
+        Ok::<_, ServiceError>(wire::OrganizationMembership {
+            organization_id: m.organization.to_string(),
+            kind: wire_enum(m.kind.as_str())?,
+            name: m.name,
+            role: org_role(m.role),
+        })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+/// `GET /v1/me/invitations` (P14.01, KR40).
+async fn list_my_invitations(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+) -> Reply<Json<wire::InvitationList>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let list = state.service.list_my_invitations(&c).await?;
+        Ok::<_, ServiceError>(wire::InvitationList {
+            invitations: list
+                .into_iter()
+                .map(|i| wire::Invitation {
+                    membership_id: i.membership.to_string(),
+                    organization_id: i.organization.to_string(),
+                    organization_name: i.organization_name,
+                    role: org_role(i.role),
+                    invited_at: service::streams::rfc3339_ms(i.invited_at_ms),
+                })
+                .collect(),
+        })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+#[derive(Deserialize)]
+struct AuditQuery {
+    page_token: Option<String>,
+    limit: Option<String>,
+}
+
+/// `GET /v1/audit` (P14.01).
+async fn list_audit_events(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    query: Result<Query<AuditQuery>, QueryRejection>,
+) -> Reply<Json<wire::AuditEventList>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let Query(q) = query.map_err(|_| ServiceError::BadRequest("malformed query"))?;
+        let limit = query_limit(q.limit.as_deref())?;
+        let page = state
+            .service
+            .list_audit_events(&c, q.page_token.as_deref(), limit)
+            .await?;
+        Ok::<_, ServiceError>(wire::AuditEventList {
+            events: page
+                .events
+                .into_iter()
+                .map(|e| {
+                    Ok(wire::AuditEvent {
+                        event_id: e.id.to_string(),
+                        actor_type: wire_enum(&e.actor_type)?,
+                        actor_id: e.actor_id.map(|a| a.to_string()),
+                        action: e.action,
+                        target: e.target,
+                        outcome: wire_enum(&e.outcome)?,
+                        policy_version: e.policy_version,
+                        approval_id: e.approval.map(|a| a.to_string()),
+                        request_id: e.request_id,
+                        at: service::streams::rfc3339_ms(e.at_ms),
+                    })
+                })
+                .collect::<Result<_, ServiceError>>()?,
+            next_page_token: page.next_page_token,
+        })
     };
     run.await.map(Json).map_err(|e| fail(&rid, e))
 }
@@ -3574,6 +3782,17 @@ pub fn router(service: Service, instance: InstanceConfig) -> Router {
             get(list_agent_grants).post(create_agent_grant),
         )
         .route("/v1/agent-grants/{grant_id}", delete(revoke_agent_grant))
+        .route("/v1/memberships", get(list_memberships).post(invite_member))
+        .route(
+            "/v1/memberships/{membership_id}",
+            patch(change_membership_role).delete(remove_membership),
+        )
+        .route(
+            "/v1/memberships/{membership_id}/accept",
+            post(accept_membership),
+        )
+        .route("/v1/me/invitations", get(list_my_invitations))
+        .route("/v1/audit", get(list_audit_events))
         .route("/v1/webhooks", get(list_webhooks).post(create_webhook))
         .route("/v1/webhooks/{webhook_id}", delete(delete_webhook))
         .route(

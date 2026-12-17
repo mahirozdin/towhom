@@ -92,11 +92,11 @@ fn public_operations_are_the_handshake_sign_in_and_provider_callback_only() {
 fn an_unchecked_contract_operation_is_red() {
     let mut ops = contract();
     ops.push(ContractOperation {
-        id: "listMemberships",
+        id: "undeclaredOperation",
         public: false,
     });
     assert_eq!(
         authz::coverage(&ops, ROUTES),
-        vec!["unchecked operation listMemberships: no declared authorization".to_owned()]
+        vec!["unchecked operation undeclaredOperation: no declared authorization".to_owned()]
     );
 }

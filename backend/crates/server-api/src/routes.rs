@@ -214,6 +214,40 @@ pub const ROUTES: &[Declared] = &[
     },
     // P14.02: agent grants are issued, listed and revoked by the member for their own membership (every role;
     // the accounts must be readable by the member). First-party only: no agent can hold `grants:manage`.
+    // P14.01 (KR40, ADR-0026): any active member reads the member list; inviting, changing a role and removing
+    // need members.manage (owner, admin). Accepting and listing one's own invitations run for a person who is not an
+    // active member of the inviting organization yet: the service runs the invitee check
+    // (`tenancy::authz::authorize_invitee`, the caller's own `invited` membership, scoped to its organization)
+    // instead of `authorize`; the declared permission is what an active member of that organization holds.
+    Declared {
+        id: "listMemberships",
+        access: Access::Member(Permission::MembersRead),
+    },
+    Declared {
+        id: "inviteMember",
+        access: Access::Member(Permission::MembersManage),
+    },
+    Declared {
+        id: "changeMembershipRole",
+        access: Access::Member(Permission::MembersManage),
+    },
+    Declared {
+        id: "removeMembership",
+        access: Access::Member(Permission::MembersManage),
+    },
+    Declared {
+        id: "acceptMembership",
+        access: Access::Member(Permission::OrganizationRead),
+    },
+    Declared {
+        id: "listMyInvitations",
+        access: Access::Member(Permission::OrganizationRead),
+    },
+    // P14.01: every role reads its own audit events; owners and admins (audit.read_organization) read all of them.
+    Declared {
+        id: "listAuditEvents",
+        access: Access::Member(Permission::AuditReadOwn),
+    },
     Declared {
         id: "listAgentGrants",
         access: Access::Member(Permission::MailboxRead),

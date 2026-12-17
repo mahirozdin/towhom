@@ -58,6 +58,7 @@ pub mod entitlements;
 #[cfg(feature = "harness")]
 pub mod harness;
 pub mod mailbox_oauth;
+pub mod memberships;
 pub mod models;
 pub mod overrides;
 pub mod privacy;
