@@ -84,12 +84,17 @@ function setup({ official = false, artifactBytes } = {}) {
   const pub = publicKey.export({ format: 'der', type: 'spki' }).subarray(12).toString('base64');
   const config = u.parseUpdateConfig({ feedUrl: 'https://releases.example.org/feed.json', official, keys: [{ id: 'k', publicKey: pub }] });
   const good = Buffer.from('AppImage 1.3.0');
-  const feed = release('1.3.0', good, [{ id: 'k', privateKey }]);
+  let feed = release('1.3.0', good, [{ id: 'k', privateKey }]);
+  let artifact = artifactBytes || good;
+  const publish = (version, bytes) => {
+    feed = release(version, bytes, [{ id: 'k', privateKey }]);
+    artifact = bytes;
+  };
   const calls = [];
   const fetch = async (url) => {
     calls.push(url);
     if (url.endsWith('feed.json')) return { ok: true, status: 200, text: async () => JSON.stringify(feed) };
-    const body = artifactBytes || good;
+    const body = artifact;
     return { ok: true, status: 200, arrayBuffer: async () => body.buffer.slice(body.byteOffset, body.byteOffset + body.length) };
   };
   const dir = tmp();
@@ -100,7 +105,7 @@ function setup({ official = false, artifactBytes } = {}) {
     fs, dir, config, version, platform: 'linux', arch: 'x64', env: { APPIMAGE: target }, flatpakInfo: false, fetch,
     randomBytes: crypto.randomBytes,
   });
-  return { start, target, calls, dir };
+  return { start, target, calls, dir, publish };
 }
 
 test('lifecycle: verified install, trial, healthy — no rollback', async () => {
@@ -129,6 +134,44 @@ test('lifecycle: a crashing update rolls back to the kept AppImage and is not of
   const again = await back.check({ serverOfficial: false });
   assert.equal(again.reason, 'rolled-back');
   assert.equal(again.installed, false);
+});
+
+test('lifecycle: a second check after an install never overwrites the kept AppImage (P16.14)', async () => {
+  const { start, target, calls, publish } = setup();
+  const running = start('1.2.0');
+  assert.equal((await running.check({ serverOfficial: false })).installed, true);
+  const downloads = calls.filter((c) => c.endsWith('.AppImage')).length;
+  const again = await running.check({ serverOfficial: false }); // same process, update not yet launched
+  assert.equal(again.installed, false);
+  assert.equal(again.reason, 'update-pending');
+  assert.equal(calls.filter((c) => c.endsWith('.AppImage')).length, downloads, 'no second download');
+  assert.equal(fs.readFileSync(`${target}.previous`, 'utf8'), 'AppImage 1.2.0');
+  // the update on trial does not install a newer release over its own rollback target either
+  publish('1.4.0', Buffer.from('AppImage 1.4.0'));
+  const trial = start('1.3.0');
+  assert.equal(trial.decision, 'trial');
+  const onTrial = await trial.check({ serverOfficial: false });
+  assert.equal(onTrial.update.version, '1.4.0');
+  assert.equal(onTrial.installed, false);
+  assert.equal(onTrial.reason, 'update-pending');
+  assert.equal(fs.readFileSync(target, 'utf8'), 'AppImage 1.3.0');
+  assert.equal(fs.readFileSync(`${target}.previous`, 'utf8'), 'AppImage 1.2.0');
+  // the crash still rolls back to the build that worked
+  assert.equal(start('1.3.0').decision, 'trial');
+  const l = start('1.3.0');
+  assert.equal(l.decision, 'rollback');
+  assert.equal(fs.readFileSync(target, 'utf8'), 'AppImage 1.2.0');
+});
+
+test('lifecycle: once the update is healthy the next release installs and keeps the healthy build (P16.14)', async () => {
+  const { start, target, publish } = setup();
+  await start('1.2.0').check({ serverOfficial: false });
+  const healthy = start('1.3.0');
+  healthy.ready();
+  publish('1.4.0', Buffer.from('AppImage 1.4.0'));
+  assert.equal((await healthy.check({ serverOfficial: false })).installed, true);
+  assert.equal(fs.readFileSync(target, 'utf8'), 'AppImage 1.4.0');
+  assert.equal(fs.readFileSync(`${target}.previous`, 'utf8'), 'AppImage 1.3.0');
 });
 
 test('lifecycle: a download that does not match the signed hash is never installed', async () => {

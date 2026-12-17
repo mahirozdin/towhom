@@ -97,7 +97,8 @@ Code: `apps/shell-electron/src/rollback.cjs`, `src/updateLifecycle.cjs`; tests `
 - The AppImage install keeps the running file as `<AppImage>.previous` and moves the verified download over it
   with one rename. The new version then runs on trial: each launch counts, and the shell marks it healthy when its
   window is ready. After two launches that never got there it restores `.previous`, relaunches it and records the
-  version as rolled back. State: `update-state.json` in the profile directory (atomic write; a corrupt file
+  version as rolled back. While an installed update is still pending (not yet relaunched, or on trial) a further
+  check installs nothing (`update-pending`), so `.previous` always holds the last build that worked. State: `update-state.json` in the profile directory (atomic write; a corrupt file
   never blocks a launch).
 
 <sub>Blueprint §15.4</sub>
