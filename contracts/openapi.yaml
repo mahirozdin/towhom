@@ -5920,6 +5920,15 @@ components:
           format: uuid
         content:
           $ref: '#/components/schemas/DraftContent'
+        original_message_id:
+          type: string
+          format: uuid
+          description: >-
+            The message this draft replies to or forwards (P12.18), by its canonical message ID. The backend reads
+            the original's `Message-ID` and `References` from the provider when composing (transient, never stored)
+            and writes `In-Reply-To` and `References` into the draft, so the reply threads at the recipient. It must
+            be a live message of an account the caller can read (else not_found); an original without a `Message-ID`
+            gives no threading headers. Omitted = a new conversation.
     UpdateDraftRequest:
       type: object
       required: [base_revision, content]
@@ -5931,6 +5940,15 @@ components:
           description: The revision the edit was made from.
         content:
           $ref: '#/components/schemas/DraftContent'
+        original_message_id:
+          type: string
+          format: uuid
+          description: >-
+            The message this draft replies to or forwards (P12.18), by its canonical message ID; an edit names it again (the draft is composed anew). The backend reads
+            the original's `Message-ID` and `References` from the provider when composing (transient, never stored)
+            and writes `In-Reply-To` and `References` into the draft, so the reply threads at the recipient. It must
+            be a live message of an account the caller can read (else not_found); an original without a `Message-ID`
+            gives no threading headers. Omitted = a new conversation.
     Draft:
       type: object
       description: The backend's reference to a provider draft (no content).

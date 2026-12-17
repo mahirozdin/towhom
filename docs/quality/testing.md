@@ -140,6 +140,8 @@ never passes silently. Every test gets its own new database.
   download equal to the upload (and its byte bound), `ifInState` (current applies, stale → `stateMismatch` with
   nothing applied), snapshot on a never-issued and a malformed state for Email/Mailbox/Thread, an EventSource
   `StateChange` after a write whose state is a valid `sinceState`, a wrong password and egress denial (≈ 25 s).
+  `stalwart_jmap_bcc_reaches_only_the_envelope` (P12.18, a second synthetic account) submits a draft with a `Bcc`
+  field through the adapter: delivered to the `To` and the blind recipient, no `Bcc` field on either delivered copy.
   The scripted `tests/scripted.rs` covers what Stalwart cannot show: cross-origin/downgrade/endless redirects,
   `http` and metadata/private discovered URLs, batching by `maxObjectsInGet`/`maxCallsInRequest`, the `limit`
   error, `429` + `Retry-After`, deadlines, `maxConcurrentRequests`, size bounds and split/CRLF EventSource frames.

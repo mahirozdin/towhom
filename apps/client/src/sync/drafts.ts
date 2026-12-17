@@ -76,6 +76,11 @@ function content(d: LocalDraft): DraftContent {
   return { to: d.to, cc: d.cc, ...(d.bcc?.length ? { bcc: d.bcc } : {}), subject: d.subject, body_text: d.body };
 }
 
+/** P12.18: the original a reply or forward names (omitted for a new conversation). */
+function original(d: LocalDraft): { original_message_id?: string } {
+  return d.originalMessageId ? { original_message_id: d.originalMessageId } : {};
+}
+
 function conflict(e: unknown): boolean {
   return e instanceof ApiError && e.status === 409 && e.code === 'conflict';
 }
@@ -87,7 +92,7 @@ async function saveDraft(api: DraftApi, d: LocalDraft, org: { organizationId?: s
     const created = await api.createDraft({
       ...org,
       idempotencyKey: key,
-      body: { draft_id: d.draftId, account_id: d.accountId, content: content(d) },
+      body: { draft_id: d.draftId, account_id: d.accountId, content: content(d), ...original(d) },
     });
     return created.revision;
   } catch (e) {
@@ -99,7 +104,7 @@ async function saveDraft(api: DraftApi, d: LocalDraft, org: { organizationId?: s
     ...org,
     draftId: d.draftId,
     idempotencyKey: `${key}-r${existing.revision}`,
-    body: { base_revision: existing.revision, content: content(d) },
+    body: { base_revision: existing.revision, content: content(d), ...original(d) },
   });
   return updated.revision;
 }

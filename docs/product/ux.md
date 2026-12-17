@@ -211,7 +211,8 @@ only referenced parts sent, outgoing blocks `dir="auto"`); the plain composer dr
 text. Locked by `apps/client/tests/composer-guards.test.ts`, `composer-paste.test.ts` and `composer-safety.test.tsx`.
 Reply / Reply all and the Bcc field are wired (P12.01: "Add Bcc" opens the field, a reopened draft with blind
 recipients shows it; the Bcc list goes to `sendReview` and to the backend draft as `bcc`; the approval preview lists
-Bcc when a draft has it); the rich editor and attachments are P12.20 / P12.19 (they pass the HTML and parts to these
+Bcc when a draft has it); a reply or forward keeps its original's message ID with the draft so the backend writes
+`In-Reply-To` / `References` (P12.18); the rich editor and attachments are P12.20 / P12.19 (they pass the HTML and parts to these
 functions); the mailbox's message limit is not in the client API yet
 (`attachment_size_limit` stays in the backend capabilities), so `messageLimitBytes` is unset in the workspace and only
 the 1 MiB local draft bound applies. Typing ≤ 30 ms stays a `[TARGET]` measured by E19 (P17): the composer does no

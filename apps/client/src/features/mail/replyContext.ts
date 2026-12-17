@@ -33,6 +33,7 @@ export async function loadReplyContext(
       sender: message.envelope?.sender || from[0] || '',
       receivedAt: message.receivedAt,
       text,
+      messageId: message.messageId,
     },
   };
 }

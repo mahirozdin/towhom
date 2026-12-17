@@ -13,6 +13,12 @@
 //!   cannot be injected) and handed to the account's adapter (`save_draft`) — transient, never stored or logged
 //!   (I-06); the backend keeps the provider key and a revision. An edit names its base revision: stale →
 //!   `conflict`, a draft held by a send → `conflict`, both before the provider is touched.
+//! * **Threading** (P12.18): a Reply / Reply all / Forward names its original by canonical message ID. The backend
+//!   keeps no RFC `Message-ID`, so it reads the original's header block from the provider when composing (after the
+//!   transaction, transient, never stored or logged; I-06) and writes `In-Reply-To` and `References`
+//!   ([`Threading::of_original`], RFC 5322 §3.6.4). The original must be a live message of an account the caller can
+//!   read, else `not_found`; an original the provider no longer has, or one without a `Message-ID`, composes without
+//!   threading headers.
 //! * **Send** ([`Service::send_draft`]): a send grant (`send_as`, `send_on_behalf` or `manage`). One
 //!   `operation_dedupe` row per Send, `pending_undo` for the undo window or `scheduled` for `send_at`; the
 //!   Idempotency-Key with the digest of (account, draft, revision, `send_at`) replays or conflicts; a scheduled
@@ -33,9 +39,10 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use base64::Engine as _;
-use domain::id::{DraftId, MailboxAccountId, OperationId};
+use domain::id::{DraftId, MailboxAccountId, MessageId, OperationId};
 use domain::mail::Timestamp;
-use provider_core::{AccountRef, DraftMessage, ProviderAdapter};
+use provider_core::{AccountRef, DraftMessage, ProviderAdapter, ProviderRef};
+use provider_sync::key::parse_key;
 use provider_sync::pg::PgSendStore;
 use provider_sync::send::{
     DraftRecord, SendConfig, SendEngine, SendError, SendRecord, SendRequest,
@@ -45,7 +52,7 @@ use storage::field::FieldContext;
 use tenancy::authz::{Authorized, Permission};
 
 use crate::actions::{Operation, load_operation, validate_key};
-use crate::{Caller, READ_SCOPES, Service, ServiceError, has_grant, new_id, now_ms};
+use crate::{Caller, READ_SCOPES, Service, ServiceError, has_grant, new_id, now_ms, require_read};
 
 /// Grant scopes that allow saving drafts (every scope that can write mail).
 pub(crate) const DRAFT_SCOPES: &[&str] = &["draft", "send_as", "send_on_behalf", "manage"];
@@ -201,10 +208,96 @@ fn subject_value(subject: &str) -> String {
     }
 }
 
+/// Most ids written to `References` (the original's root plus its most recent ones, RFC 5322 §3.6.4).
+pub const MAX_REFERENCES: usize = 20;
+/// Longest id written (a longer one could break the 998-byte line limit; it is dropped, never cut).
+const MAX_THREAD_ID_BYTES: usize = 900;
+
+/// Threading headers of a reply or forward (P12.18): transient, composed into the draft and never stored (I-06).
+/// `Debug` shows only counts.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Threading {
+    /// `In-Reply-To`: the original's `Message-ID`.
+    pub in_reply_to: Option<String>,
+    /// `References`: the original's references (else its `In-Reply-To`) followed by its `Message-ID`.
+    pub references: Vec<String>,
+}
+
+impl fmt::Debug for Threading {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Threading")
+            .field("in_reply_to", &self.in_reply_to.is_some())
+            .field("references", &self.references.len())
+            .finish()
+    }
+}
+
+fn thread_id(id: &str) -> Option<String> {
+    (!id.is_empty()
+        && id.len() <= MAX_THREAD_ID_BYTES
+        && !id
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || c == '<' || c == '>'))
+    .then(|| id.to_owned())
+}
+
+impl Threading {
+    /// The threading headers of a reply to the message whose header block (or whole message) is `raw` (RFC 5322
+    /// §3.6.4): `In-Reply-To` is its `Message-ID`; `References` its `References` (or, without them, its single
+    /// `In-Reply-To`) followed by its `Message-ID`, de-duplicated, at most [`MAX_REFERENCES`] (the root kept). An
+    /// original without a `Message-ID` (or an unparseable one) gives none.
+    pub fn of_original(raw: &[u8]) -> Self {
+        let Ok(parsed) = mime::parse(raw, &mime::Limits::default()) else {
+            return Self::default();
+        };
+        let h = parsed.headers;
+        let Some(own) = h.message_id.as_deref().and_then(thread_id) else {
+            return Self::default();
+        };
+        let parents: Vec<String> = if !h.references.is_empty() {
+            h.references.clone()
+        } else if h.in_reply_to.len() == 1 {
+            h.in_reply_to.clone()
+        } else {
+            Vec::new()
+        };
+        let mut references: Vec<String> = Vec::new();
+        for id in parents
+            .iter()
+            .filter_map(|i| thread_id(i))
+            .chain([own.clone()])
+        {
+            if !references.contains(&id) {
+                references.push(id);
+            }
+        }
+        if references.len() > MAX_REFERENCES {
+            let tail = references.split_off(references.len() - (MAX_REFERENCES - 1));
+            references.truncate(1);
+            references.extend(tail);
+        }
+        Self {
+            in_reply_to: Some(own),
+            references,
+        }
+    }
+}
+
 /// Composes the provider copy of a plain-text draft: `From` (the account's address), `To`, `Cc`, `Bcc` (one address
 /// per folded line; `Bcc` stays in the provider draft and is removed from the submitted message), `Subject`, `Date`, `Message-ID`, and a UTF-8 `text/plain` body in base64 with CRLF line ends.
 /// Addresses are passed through [`DraftContent::validate`] first, so no header value holds CR or LF.
 pub fn compose(from: &str, content: &DraftContent, date_ms: i64, message_id: &str) -> Vec<u8> {
+    compose_threaded(from, content, date_ms, message_id, &Threading::default())
+}
+
+/// [`compose`] of a reply or forward: `In-Reply-To` and `References` (one id per folded line) follow `Message-ID`.
+pub fn compose_threaded(
+    from: &str,
+    content: &DraftContent,
+    date_ms: i64,
+    message_id: &str,
+    threading: &Threading,
+) -> Vec<u8> {
     let mut out = String::new();
     out += &format!("From: {from}\r\n");
     for (name, list) in [
@@ -219,6 +312,18 @@ pub fn compose(from: &str, content: &DraftContent, date_ms: i64, message_id: &st
     out += &format!("Subject: {}\r\n", subject_value(&content.subject));
     out += &format!("Date: {}\r\n", rfc5322_date(date_ms));
     out += &format!("Message-ID: <{message_id}>\r\n");
+    if let Some(parent) = threading.in_reply_to.as_deref().and_then(thread_id) {
+        out += &format!("In-Reply-To: <{parent}>\r\n");
+    }
+    let refs: Vec<String> = threading
+        .references
+        .iter()
+        .filter_map(|i| thread_id(i))
+        .map(|i| format!("<{i}>"))
+        .collect();
+    if !refs.is_empty() {
+        out += &format!("References: {}\r\n", refs.join("\r\n "));
+    }
     out += "MIME-Version: 1.0\r\n";
     out += "Content-Type: text/plain; charset=utf-8\r\n";
     out += "Content-Transfer-Encoding: base64\r\n\r\n";
@@ -233,6 +338,23 @@ pub fn compose(from: &str, content: &DraftContent, date_ms: i64, message_id: &st
         out += "\r\n";
     }
     out.into_bytes()
+}
+
+/// The provider copy of `content` from `from` (a fresh `Message-ID` in the account's domain) with `threading`.
+fn compose_from(
+    from: &str,
+    content: &DraftContent,
+    threading: &Threading,
+) -> Result<DraftMessage, ServiceError> {
+    let domain = from.rsplit_once('@').map_or("towhom.invalid", |(_, d)| d);
+    let message_id = format!("{}@{domain}", new_id()?);
+    Ok(DraftMessage::new(compose_threaded(
+        from,
+        content,
+        now_ms(),
+        &message_id,
+        threading,
+    )))
 }
 
 /// A boxed, sendable future of the draft port.
@@ -288,6 +410,10 @@ pub trait DraftPort: Send + Sync {
         account: &'a AccountRef,
         id: DraftId,
     ) -> DraftFuture<'a, Option<(DraftRecord, Vec<u8>)>>;
+
+    /// The header block of `message` (the original of a reply, P12.18), fetched for transient use (never stored,
+    /// I-06).
+    fn original_headers<'a>(&'a self, message: &'a ProviderRef) -> DraftFuture<'a, Vec<u8>>;
 }
 
 /// The production [`DraftPort`]: the send engine over one adapter (that serves every account it knows) and the
@@ -398,6 +524,17 @@ impl<A: ProviderAdapter + Send + Sync> DraftPort for EngineDrafts<A> {
                 .await
                 .map_err(SendError::Provider)?;
             Ok(Some((record, payload.raw().to_vec())))
+        })
+    }
+
+    fn original_headers<'a>(&'a self, message: &'a ProviderRef) -> DraftFuture<'a, Vec<u8>> {
+        Box::pin(async move {
+            let payload = self
+                .adapter
+                .fetch_message(message, provider_core::FetchFields::Headers)
+                .await
+                .map_err(SendError::Provider)?;
+            Ok(payload.raw().to_vec())
         })
     }
 }
@@ -634,18 +771,56 @@ impl Service {
         content: &DraftContent,
     ) -> Result<DraftMessage, ServiceError> {
         let from = self.account_address(auth, account).await?;
-        let domain = from.rsplit_once('@').map_or("towhom.invalid", |(_, d)| d);
-        let message_id = format!("{}@{domain}", new_id()?);
-        Ok(DraftMessage::new(compose(
-            &from,
-            content,
-            now_ms(),
-            &message_id,
-        )))
+        compose_from(&from, content, &Threading::default())
+    }
+
+    /// The provider reference of `original` (a reply's original, P12.18): a live message of an account the caller can
+    /// read; anything else answers like an unknown message (`not_found`).
+    async fn original_ref(
+        auth: &mut Authorized,
+        original: MessageId,
+    ) -> Result<ProviderRef, ServiceError> {
+        let row: Option<(String, String)> = sqlx::query_as(
+            "SELECT mailbox_account_id::text, provider_key FROM messages
+              WHERE id = $1::uuid AND deleted_at IS NULL",
+        )
+        .bind(original.to_string())
+        .fetch_optional(&mut *auth.tx)
+        .await?;
+        let (account, key) = row.ok_or(ServiceError::NotFound)?;
+        let account: MailboxAccountId = account
+            .parse()
+            .map_err(|_| ServiceError::Internal("unreadable_id"))?;
+        require_read(auth, account).await?;
+        let key = parse_key(account, &key).ok_or(ServiceError::Internal("provider_key"))?;
+        Ok(ProviderRef::new(
+            AccountRef::new(auth.context.organization, account),
+            key,
+        ))
+    }
+
+    /// The threading headers of a reply to `original` (P12.18), read transiently from the provider after the
+    /// transaction. An original the provider no longer has composes without them.
+    async fn threading(
+        config: &DraftsConfig,
+        original: Option<&ProviderRef>,
+    ) -> Result<Threading, ServiceError> {
+        let Some(original) = original else {
+            return Ok(Threading::default());
+        };
+        match config.port.original_headers(original).await {
+            Ok(raw) => Ok(Threading::of_original(&raw)),
+            Err(SendError::Provider(e))
+                if e.kind() == domain::error::ProviderErrorKind::NotFound =>
+            {
+                Ok(Threading::default())
+            }
+            Err(e) => Err(send_error(e)),
+        }
     }
 
     /// `POST /v1/drafts` with `Idempotency-Key: key` (format only: the client's draft ID is the natural key; an
-    /// existing ID is `conflict`).
+    /// existing ID is `conflict`). `original`: the message a reply or forward answers (P12.18, threading headers).
     pub async fn create_draft(
         &self,
         caller: &Caller,
@@ -653,17 +828,24 @@ impl Service {
         account: MailboxAccountId,
         draft: DraftId,
         content: &DraftContent,
+        original: Option<MessageId>,
     ) -> Result<DraftView, ServiceError> {
         validate_key(key)?;
         content.validate()?;
         let config = self.drafts_config()?;
         let mut auth = self.begin(caller, Permission::MailboxModify).await?;
         Self::require_scopes(&mut auth, account, DRAFT_SCOPES, ServiceError::NotFound).await?;
+        let original = match original {
+            Some(m) => Some(Self::original_ref(&mut auth, m).await?),
+            None => None,
+        };
         self.charge(&auth, Some(account))?;
-        let message = self.compose_for(&mut auth, account, content).await?;
+        let from = self.account_address(&mut auth, account).await?;
         let reference = AccountRef::new(auth.context.organization, account);
         let membership = auth.context.membership;
         drop(auth);
+        let threading = Self::threading(&config, original.as_ref()).await?;
+        let message = compose_from(&from, content, &threading)?;
         let record = config
             .port
             .create(&reference, draft, membership, &message)
@@ -696,7 +878,8 @@ impl Service {
         Ok(view(&record, held))
     }
 
-    /// `PATCH /v1/drafts/{draft}`: the edit made from `base_revision`.
+    /// `PATCH /v1/drafts/{draft}`: the edit made from `base_revision` (composed anew: `original` as in
+    /// [`Service::create_draft`]).
     pub async fn update_draft(
         &self,
         caller: &Caller,
@@ -704,6 +887,7 @@ impl Service {
         draft: DraftId,
         base_revision: i64,
         content: &DraftContent,
+        original: Option<MessageId>,
     ) -> Result<DraftView, ServiceError> {
         validate_key(key)?;
         content.validate()?;
@@ -716,10 +900,16 @@ impl Service {
             .await?
             .ok_or(ServiceError::NotFound)?;
         Self::require_scopes(&mut auth, account, DRAFT_SCOPES, ServiceError::NotFound).await?;
+        let original = match original {
+            Some(m) => Some(Self::original_ref(&mut auth, m).await?),
+            None => None,
+        };
         self.charge(&auth, Some(account))?;
-        let message = self.compose_for(&mut auth, account, content).await?;
+        let from = self.account_address(&mut auth, account).await?;
         let reference = AccountRef::new(auth.context.organization, account);
         drop(auth);
+        let threading = Self::threading(&config, original.as_ref()).await?;
+        let message = compose_from(&from, content, &threading)?;
         let record = config
             .port
             .update(&reference, draft, base_revision, &message)
@@ -1157,6 +1347,106 @@ mod tests {
         assert_ne!(
             send_digest(a, d, 1, Some(Timestamp(1))),
             send_digest(a, d, 1, Some(Timestamp(2)))
+        );
+    }
+
+    /// P12.18: RFC 5322 §3.6.4 threading of a reply, from the original's header block.
+    #[test]
+    fn threading_follows_the_original() {
+        // References present: they come first, then the original's own id; duplicates once.
+        let t = Threading::of_original(
+            b"Message-ID: <c@x.test>\r\nIn-Reply-To: <b@x.test>\r\nReferences: <a@x.test> <b@x.test> <a@x.test>\r\n\r\n",
+        );
+        assert_eq!(t.in_reply_to.as_deref(), Some("c@x.test"));
+        assert_eq!(t.references, ["a@x.test", "b@x.test", "c@x.test"]);
+        // No References, one In-Reply-To: that parent, then the id.
+        let t =
+            Threading::of_original(b"Message-ID: <c@x.test>\r\nIn-Reply-To: <b@x.test>\r\n\r\n");
+        assert_eq!(t.references, ["b@x.test", "c@x.test"]);
+        // Several In-Reply-To ids and no References: only the original's id (the parent is ambiguous).
+        let t = Threading::of_original(
+            b"Message-ID: <c@x.test>\r\nIn-Reply-To: <a@x.test> <b@x.test>\r\n\r\n",
+        );
+        assert_eq!(t.references, ["c@x.test"]);
+        // A first message: only its own id.
+        let t = Threading::of_original(
+            b"Message-ID: <\xc3\xbc@\xc3\xb6rnek.test>\r\nSubject: s\r\n\r\nbody\r\n",
+        );
+        assert_eq!(t.in_reply_to.as_deref(), Some("ü@örnek.test"));
+        assert_eq!(t.references, ["ü@örnek.test"]);
+        // No Message-ID (or an empty header block, or garbage): no threading headers at all.
+        for raw in [
+            &b"References: <a@x.test>\r\nIn-Reply-To: <a@x.test>\r\n\r\n"[..],
+            b"",
+            b"\x00\xff\xfe not a message",
+            b"Message-ID: <>\r\n\r\n",
+        ] {
+            assert_eq!(Threading::of_original(raw), Threading::default(), "{raw:?}");
+        }
+        // A long chain keeps the root and the most recent ids.
+        let refs: Vec<String> = (0..40).map(|i| format!("<r{i}@x.test>")).collect();
+        let raw = format!(
+            "Message-ID: <own@x.test>\r\nReferences: {}\r\n\r\n",
+            refs.join(" ")
+        );
+        let t = Threading::of_original(raw.as_bytes());
+        assert_eq!(t.references.len(), MAX_REFERENCES);
+        assert_eq!(t.references[0], "r0@x.test");
+        assert_eq!(t.references[MAX_REFERENCES - 2], "r39@x.test");
+        assert_eq!(t.references[MAX_REFERENCES - 1], "own@x.test");
+        // An id too long for a header line is dropped, never cut.
+        let long = "a".repeat(950);
+        let raw =
+            format!("Message-ID: <own@x.test>\r\nReferences: <{long}@x.test> <b@x.test>\r\n\r\n");
+        assert_eq!(
+            Threading::of_original(raw.as_bytes()).references,
+            ["b@x.test", "own@x.test"]
+        );
+    }
+
+    #[test]
+    fn compose_writes_threading_headers_that_cannot_inject() {
+        let c = content(&["b@example.test"], "Re: s", "x");
+        let t = Threading {
+            in_reply_to: Some("p@x.test".into()),
+            references: vec!["r@x.test".into(), "p@x.test".into()],
+        };
+        let raw = String::from_utf8(compose_threaded(
+            "a@example.test",
+            &c,
+            0,
+            "m@example.test",
+            &t,
+        ))
+        .unwrap();
+        assert!(
+            raw.contains("Message-ID: <m@example.test>\r\nIn-Reply-To: <p@x.test>\r\nReferences: <r@x.test>\r\n <p@x.test>\r\n"),
+            "{raw}"
+        );
+        let parsed = mime::parse(raw.as_bytes(), &mime::Limits::default()).unwrap();
+        assert_eq!(parsed.headers.in_reply_to, ["p@x.test"]);
+        assert_eq!(parsed.headers.references, ["r@x.test", "p@x.test"]);
+        // Values that could start another header are dropped, never written.
+        let evil = Threading {
+            in_reply_to: Some("p@x.test>\r\nBcc: <e@evil.test".into()),
+            references: vec!["r@x.test\r\nX-Evil: 1".into(), "ok@x.test".into()],
+        };
+        let raw = String::from_utf8(compose_threaded(
+            "a@example.test",
+            &c,
+            0,
+            "m@example.test",
+            &evil,
+        ))
+        .unwrap();
+        assert!(!raw.contains("In-Reply-To"), "{raw}");
+        assert!(!raw.contains("Evil") && !raw.contains("evil"), "{raw}");
+        assert!(raw.contains("References: <ok@x.test>\r\n"), "{raw}");
+        // Without an original: no threading headers.
+        let raw = String::from_utf8(compose("a@example.test", &c, 0, "m@example.test")).unwrap();
+        assert!(
+            !raw.contains("In-Reply-To") && !raw.contains("References"),
+            "{raw}"
         );
     }
 }

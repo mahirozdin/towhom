@@ -93,6 +93,7 @@ fn content(to: &[&str]) -> wire::DraftContent {
 
 fn new_draft(account: &str, draft: &str) -> wire::CreateDraftRequest {
     wire::CreateDraftRequest {
+        original_message_id: None,
         draft_id: draft.to_owned(),
         account_id: account.to_owned(),
         content: content(&[]),

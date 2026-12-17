@@ -828,12 +828,16 @@ export interface CreateDraftRequest {
   draft_id: string;
   account_id: string;
   content: DraftContent;
+  /** The message this draft replies to or forwards (P12.18), by its canonical message ID. The backend reads the original's `Message-ID` and `References` from the provider when composing (transient, never stored) and writes `In-Reply-To` and `References` into the draft, so the reply threads at the recipient. It must be a live message of an account the caller can read (else not_found); an original without a `Message-ID` gives no threading headers. Omitted = a new conversation. */
+  original_message_id?: string;
 }
 
 export interface UpdateDraftRequest {
   /** The revision the edit was made from. */
   base_revision: number;
   content: DraftContent;
+  /** The message this draft replies to or forwards (P12.18), by its canonical message ID; an edit names it again (the draft is composed anew). The backend reads the original's `Message-ID` and `References` from the provider when composing (transient, never stored) and writes `In-Reply-To` and `References` into the draft, so the reply threads at the recipient. It must be a live message of an account the caller can read (else not_found); an original without a `Message-ID` gives no threading headers. Omitted = a new conversation. */
+  original_message_id?: string;
 }
 
 /** The backend's reference to a provider draft (no content). */

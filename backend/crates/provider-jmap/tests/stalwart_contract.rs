@@ -22,6 +22,10 @@
 //!   `find_by_message_id`, `EmailSubmission/set` that delivers the draft and moves it to Sent; search; an
 //!   EventSource notice; another account's call is `not_found`.
 //!
+//! * P12.18 (`stalwart_jmap_bcc_reaches_only_the_envelope`): a draft with a `Bcc` field, submitted through the
+//!   adapter's `EmailSubmission/set` (no explicit envelope), reaches the `To` and the blind recipient, and neither
+//!   delivered copy carries the `Bcc` field (the IMAP/SMTP path strips it itself, `provider_imap::smtp`).
+//!
 //! Needs Docker (like the PostgreSQL and IMAP contract tests): without it the test fails, never passes silently.
 
 mod support;
@@ -46,6 +50,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 const IMAGE: &str = "stalwartlabs/stalwart:v1.2.4";
 const HOST: &str = "jmap.towhom.test";
 const USER: &str = "alice@towhom.test";
+/// The blind recipient of the P12.18 check (a second account on the same server).
+const BOB: &str = "bob@towhom.test";
 
 fn random_bytes(n: usize) -> Vec<u8> {
     let mut buf = vec![0u8; n];
@@ -223,6 +229,26 @@ impl Stalwart {
         server
     }
 
+    /// Adds a second user (`name@towhom.test`) with `password` (P12.18).
+    async fn add_user(&self, name: &str, password: &str) {
+        let domains = self
+            .admin(json!([["x:Domain/get", {"accountId": "x"}, "0"]]))
+            .await;
+        let domain_id = domains[0][1]["list"]
+            .as_array()
+            .and_then(|l| l.iter().find(|d| d["name"] == "towhom.test"))
+            .and_then(|d| d["id"].as_str())
+            .expect("domain towhom.test")
+            .to_owned();
+        self.admin(
+            json!([["x:Account/set", {"accountId": "x", "create": {"u2": {
+            "@type": "User", "name": name, "domainId": domain_id,
+            "credentials": {"0": {"@type": "Password", "secret": password}},
+            "roles": {"@type": "User"}}}}, "0"]]),
+        )
+        .await;
+    }
+
     fn guard(&self) -> egress::EgressGuard<Loopback> {
         guard_to(self.ip)
     }
@@ -241,13 +267,18 @@ fn well_known() -> JmapServer {
 
 /// Connects, retrying while the HTTPS listener comes up with the new certificate.
 async fn client(server: &Stalwart, cert: &TestCert) -> JmapClient<Loopback> {
+    client_as(server, cert, &server.auth()).await
+}
+
+/// [`client`] with `auth`.
+async fn client_as(server: &Stalwart, cert: &TestCert, auth: &JmapAuth) -> JmapClient<Loopback> {
     let start = Instant::now();
     loop {
         match JmapClient::connect(
             server.guard(),
             cert.trust(),
             &well_known(),
-            &server.auth(),
+            auth,
             Limits::default(),
         )
         .await
@@ -833,4 +864,134 @@ async fn stalwart_worker_adapter() {
         adapter.bootstrap(&stranger, None).await.unwrap_err().kind(),
         ProviderErrorKind::NotFound
     );
+}
+
+/// The delivered copies of the message `message_id` in `c`'s account: (`bcc` parsed, raw `Bcc` header) per copy.
+async fn copies(c: &JmapClient<Loopback>, message_id: &str) -> Vec<(Value, Value)> {
+    let account = c.session().mail_account().to_owned();
+    let r = c
+        .call(&[
+            Invocation::new("Email/query", json!({"accountId": account})),
+            Invocation::new(
+                "Email/get",
+                json!({
+                    "accountId": account,
+                    "#ids": {"resultOf": "c0", "name": "Email/query", "path": "/ids"},
+                    "properties": ["messageId", "bcc", "header:Bcc", "keywords"],
+                }),
+            ),
+        ])
+        .await
+        .expect("Email/query + get");
+    response_for(&r, 1).unwrap()["list"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|e| e["messageId"][0] == message_id && e["keywords"]["$draft"].is_null())
+        .map(|e| (e["bcc"].clone(), e["header:Bcc"].clone()))
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stalwart_jmap_bcc_reaches_only_the_envelope() {
+    use domain::id::{FolderId, OperationId, OrganizationId};
+    use provider_core::{
+        AccountRef, DraftMessage, ProviderAdapter, ProviderRef, SubmissionOutcome,
+    };
+    use provider_jmap::JmapAdapter;
+
+    let cert = test_cert(&[HOST]);
+    let stalwart = Stalwart::start(&cert).await;
+    let bob_password = format!("contract-{}", random_hex(8));
+    stalwart.add_user("bob", &bob_password).await;
+    let c = client(&stalwart, &cert).await;
+    let bob = client_as(
+        &stalwart,
+        &cert,
+        &JmapAuth::basic(BOB, bob_password.clone()),
+    )
+    .await;
+    let account = c.session().mail_account().to_owned();
+    let identities = c
+        .call(&[Invocation::new(
+            "Identity/get",
+            json!({"accountId": account, "ids": null}),
+        )])
+        .await
+        .expect("Identity/get");
+    if response_for(&identities, 0).unwrap()["list"]
+        .as_array()
+        .is_none_or(|l| l.is_empty())
+    {
+        c.call(&[Invocation::new(
+            "Identity/set",
+            json!({"accountId": account, "create": {"i": {"name": "Alice", "email": USER}}}),
+        )])
+        .await
+        .expect("Identity/set");
+    }
+
+    let org: OrganizationId = "01900000-0000-7000-8000-0000000000b1".parse().unwrap();
+    let acct = AccountRef::new(org, "01900000-0000-7000-8000-0000000000a1".parse().unwrap());
+    let adapter = JmapAdapter::new(acct, client(&stalwart, &cert).await);
+    let listed = adapter.list_folders(&acct).await.expect("list");
+    adapter.use_folder_map(listed.iter().enumerate().map(|(i, m)| {
+        let f: FolderId = format!("01900000-0000-7000-8000-0000000010{i:02x}")
+            .parse()
+            .unwrap();
+        (m.id.as_str(), f)
+    }));
+
+    // The draft as the backend composes it (service::drafts::compose): the blind recipient in its Bcc field.
+    let message_id = format!("p1218-{}@towhom.test", random_hex(4));
+    let raw = format!(
+        "From: {USER}\r\nTo: {USER}\r\nBcc: {BOB}\r\nSubject: P12.18 blind copy\r\n\
+         Date: Thu, 17 Dec 2026 10:00:00 +0000\r\nMessage-ID: <{message_id}>\r\n\
+         In-Reply-To: <p1218-parent@towhom.test>\r\nReferences: <p1218-parent@towhom.test>\r\n\
+         MIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nSynthetic blind copy.\r\n"
+    );
+    let key = adapter
+        .save_draft(&acct, &DraftMessage::new(raw.into_bytes()), None)
+        .await
+        .expect("draft");
+    let op: OperationId = "01900000-0000-7000-8000-0000000012f1".parse().unwrap();
+    assert_eq!(
+        adapter
+            .submit(&ProviderRef::new(acct, key), op)
+            .await
+            .expect("submit"),
+        SubmissionOutcome::Accepted
+    );
+
+    // Delivered to the To (Alice's inbox) and to the envelope-only blind recipient (Bob), Bcc on neither copy.
+    let start = Instant::now();
+    let (to_copies, blind_copies) = loop {
+        let mine: Vec<_> = copies(&c, &message_id).await.into_iter().collect();
+        let theirs = copies(&bob, &message_id).await;
+        // Alice also holds the submitted draft moved to Sent (no $draft keyword): wait for the inbox copy too.
+        if mine.len() >= 2 && !theirs.is_empty() {
+            break (mine, theirs);
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "alice {mine:?} bob {theirs:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    };
+    assert_eq!(
+        blind_copies.len(),
+        1,
+        "delivered once to the blind recipient"
+    );
+    for (bcc, header) in &blind_copies {
+        assert!(
+            bcc.is_null() && header.is_null(),
+            "blind copy carries Bcc: {bcc} {header}"
+        );
+    }
+    // One of Alice's copies is her Sent copy (the draft itself, Bcc kept for her record); the delivered one has none.
+    let delivered: Vec<_> = to_copies.iter().filter(|(bcc, _)| bcc.is_null()).collect();
+    assert_eq!(delivered.len(), 1, "{to_copies:?}");
+    assert!(delivered[0].1.is_null(), "{to_copies:?}");
 }

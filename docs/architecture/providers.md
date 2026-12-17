@@ -420,8 +420,11 @@ request resolves and checks afresh), `Basic` or `Bearer` auth (redacted).
   a retried submission (lost response) first looks for the earlier acceptance and submits nothing when the draft
   already sits in Sent without `$draft` or the provider holds a non-cancelled `EmailSubmission` of that Email
   (`EmailSubmission/query` by `emailIds` + `/get` in the `Identity/get` request; P8.26); `find_by_message_id` compares
-  the parsed `messageId` of every message of the folder (no header filter); notices from EventSource. Tests:
-  `stalwart_worker_adapter`, `a_retried_submission_after_a_lost_response_delivers_once` (scripted).
+  the parsed `messageId` of every message of the folder (no header filter); notices from EventSource. The
+  submission sends no explicit envelope: the server derives it from `To`/`Cc`/`Bcc` (RFC 8621), and Stalwart
+  delivers to the blind recipient without the `Bcc` field on any delivered copy (the Sent copy keeps it; P12.18,
+  `stalwart_jmap_bcc_reaches_only_the_envelope`). Tests: `stalwart_worker_adapter`,
+  `a_retried_submission_after_a_lost_response_delivers_once` (scripted).
 
 <sub>Blueprint §7.6</sub>
 

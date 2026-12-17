@@ -300,6 +300,7 @@ async fn the_scheduled_view_shows_state_and_who_can_cancel() {
                 None,
                 org,
                 &wire::CreateDraftRequest {
+                    original_message_id: None,
                     draft_id: d.to_owned(),
                     account_id: ACCT_A.to_owned(),
                     content: wire::DraftContent {

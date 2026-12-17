@@ -17,8 +17,9 @@
 // backend's draft endpoints and a connection, the provider draft (src/composer/autosave.ts); offline the local draft
 // and the pending send cover it. Bcc (P12.01): an "Add Bcc" control opens the Bcc field (open from the start when
 // the draft already has blind recipients); its addresses go to the backend draft as `bcc` and count in the send
-// review's external check. Threading headers, rich text, attachments and From aliases (owner decision KR39) are
-// P12.18–P12.21 (docs/todo/open-detail.md).
+// review's external check. P12.18: a reply or forward names its original (`originalMessageId`, kept with the draft)
+// so the backend writes `In-Reply-To` / `References`. Rich text, attachments and From aliases (owner decision KR39)
+// are P12.19–P12.21 (docs/todo/open-detail.md).
 // P12.10 schedule send (UX-09, docs/architecture/sync.md "Scheduled send"): with `schedule` the composer offers
 // "Send later": the start of working hours when now is outside them, tomorrow and next week at the start of the
 // working day (src/composer/schedule.ts), or a custom future time. The chosen time goes with the queued draft as
@@ -513,9 +514,11 @@ export function Composer({
   // The saved body: the user's text, then (new messages) the signature, then the quoted history.
   const bodyOf = (f: ComposerFields) => (signatureOn || quote
     ? composeBody({ text: f.body, ...(signatureOn ? { signature } : {}), quote }) : f.body);
+  // P12.18: a reply or forward names its original (a reopened draft keeps the one it was saved with).
+  const originalMessageId = reply?.original.messageId ?? draft?.originalMessageId;
   const inputOf = (f: ComposerFields) => ({
     draftId, accountId, to: parseRecipients(f.to), cc: parseRecipients(f.cc), bcc: parseRecipients(f.bcc ?? ''),
-    subject: f.subject, body: bodyOf(f),
+    subject: f.subject, body: bodyOf(f), ...(originalMessageId ? { originalMessageId } : {}),
   });
   // The signature setting is written on leaving its field, on save and with the autosave, never per keystroke.
   const persistSignature = () => {

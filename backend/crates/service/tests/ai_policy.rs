@@ -177,6 +177,7 @@ async fn mail_works(service: &Service, round: u8) {
                 subject: "Re: Renewal".into(),
                 body_text: "Onaylıyorum, teşekkürler.".into(),
             },
+            None,
         )
         .await
         .expect("draft with AI off");

@@ -23,6 +23,11 @@ export interface ReplyOriginal extends OriginalAddresses {
   readonly receivedAt: string;
   /** Plain text of the original body ('' when it is not available offline). */
   readonly text: string;
+  /**
+   * The original's canonical message ID (P12.18): the draft names it as `original_message_id`, so the backend writes
+   * `In-Reply-To` / `References` from the original's headers. Absent = no threading headers.
+   */
+  readonly messageId?: string;
 }
 
 export interface ReplyContext {

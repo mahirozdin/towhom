@@ -97,6 +97,7 @@ fn content(to: &[&str], subject: &str, body: &str) -> wire::DraftContent {
 
 fn create(draft: &str, account: &str, c: wire::DraftContent) -> wire::CreateDraftRequest {
     wire::CreateDraftRequest {
+        original_message_id: None,
         draft_id: draft.to_owned(),
         account_id: account.to_owned(),
         content: c,
@@ -218,6 +219,7 @@ async fn drafts_send_and_cancel_follow_the_send_chain() {
 
     // Edit from a stale revision: 409 before the provider; from the current one: revision 2, one copy left.
     let edit = |base: i64, body: &str| wire::UpdateDraftRequest {
+        original_message_id: None,
         base_revision: base,
         content: content(&[RECIPIENT], SUBJECT, body),
     };
@@ -561,6 +563,7 @@ async fn scopes_and_cross_tenant_negatives() {
                 None,
                 org,
                 &wire::UpdateDraftRequest {
+                    original_message_id: None,
                     base_revision: 1,
                     content: content(&[], "s", "b"),
                 },
@@ -647,6 +650,7 @@ async fn scopes_and_cross_tenant_negatives() {
                 None,
                 o,
                 &wire::UpdateDraftRequest {
+                    original_message_id: None,
                     base_revision: 1,
                     content: content(&[], "s", "b"),
                 },
@@ -955,4 +959,214 @@ async fn blind_recipients_reach_the_provider_draft_and_are_checked() {
     .await;
     assert_eq!(r.status, 201, "{}", r.show());
     assert!(header(&e.raw(D2).await, "Bcc").is_empty());
+}
+
+/// P12.18: a Reply / Reply all / Forward names its original by canonical message ID; the backend reads the original's
+/// `Message-ID` / `References` from the provider when composing (never stored, I-06) and writes `In-Reply-To` and
+/// `References` (RFC 5322 §3.6.4: the parent's references, else its single `In-Reply-To`, then its own id). The
+/// original must be a live message of an account the caller can read; anything else answers like an unknown message.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reply_carries_the_threading_headers_of_its_original() {
+    let e = env().await;
+    e.f.store_email(ORG_A, ACCT_A2, "ikinci@örnek.test").await;
+    let app = &e.app;
+    let org = Some(ORG_A);
+    // MSG_A[0]: a message deep in a conversation; MSG_A[1]: a first reply that names only its parent in In-Reply-To;
+    // MSG_A[2]: never delivered (the provider no longer has it).
+    e.mail.deliver(
+        ORG_A,
+        ACCT_A,
+        "M0",
+        b"Message-ID: <Orig-77.Canary@mail.example.test>\r\n\
+In-Reply-To: <mid-2@example.test>\r\n\
+References: <root-1@example.test>\r\n <mid-2@example.test>\r\n\
+From: Ay\xc5\x9fe <ayse@example.test>\r\nSubject: =?UTF-8?Q?Toplant=C4=B1?=\r\n\r\nCanary-Orig-body\r\n"
+            .to_vec(),
+    );
+    e.mail.deliver(
+        ORG_A,
+        ACCT_A,
+        "M1",
+        b"Message-ID: <first-reply@example.test>\r\nIn-Reply-To: <parent@example.test>\r\nSubject: Re: x\r\n\r\nb\r\n"
+            .to_vec(),
+    );
+    let reply = |draft: &str, account: &str, original: Option<&str>| wire::CreateDraftRequest {
+        original_message_id: original.map(str::to_owned),
+        ..create(
+            draft,
+            account,
+            content(&["ayse@example.test"], "Re: Toplantı", "Tamam."),
+        )
+    };
+
+    // A reply to a message deep in a conversation: In-Reply-To = its id; References = its chain + its id.
+    let r = call(
+        app,
+        wire::create_draft_request("k-r1", None, org, &reply(D1, ACCT_A, Some(MSG_A[0]))),
+        U_OWNER_A,
+    )
+    .await;
+    assert_eq!(r.status, 201, "{}", r.show());
+    let raw = e.raw(D1).await;
+    assert_eq!(
+        header(&raw, "In-Reply-To"),
+        vec!["<Orig-77.Canary@mail.example.test>"]
+    );
+    assert!(
+        raw.contains(
+            "References: <root-1@example.test>\r\n <mid-2@example.test>\r\n <Orig-77.Canary@mail.example.test>\r\n"
+        ),
+        "{raw}"
+    );
+    assert_ne!(
+        header(&raw, "Message-ID"),
+        vec!["<Orig-77.Canary@mail.example.test>"],
+        "the draft has its own Message-ID"
+    );
+
+    // An edit names the original again and keeps the headers; an edit without it composes a new conversation.
+    let edit = |key: &str, base: i64, original: Option<&str>| {
+        wire::update_draft_request(
+            D1,
+            key,
+            None,
+            org,
+            &wire::UpdateDraftRequest {
+                original_message_id: original.map(str::to_owned),
+                base_revision: base,
+                content: content(&["ayse@example.test"], "Re: Toplantı", "Tamam, yarın."),
+            },
+        )
+    };
+    let r = call(app, edit("k-r2", 1, Some(MSG_A[0])), U_OWNER_A).await;
+    assert_eq!(r.status, 200, "{}", r.show());
+    let raw = e.raw(D1).await;
+    assert_eq!(
+        header(&raw, "In-Reply-To"),
+        vec!["<Orig-77.Canary@mail.example.test>"]
+    );
+    let r = call(app, edit("k-r3", 2, None), U_OWNER_A).await;
+    assert_eq!(r.status, 200, "{}", r.show());
+    let raw = e.raw(D1).await;
+    assert!(header(&raw, "In-Reply-To").is_empty(), "{raw}");
+    assert!(header(&raw, "References").is_empty(), "{raw}");
+
+    // A first reply (no References): References = the parent's single In-Reply-To + its id.
+    let r = call(
+        app,
+        wire::create_draft_request("k-r4", None, org, &reply(D2, ACCT_A, Some(MSG_A[1]))),
+        U_OWNER_A,
+    )
+    .await;
+    assert_eq!(r.status, 201, "{}", r.show());
+    let raw = e.raw(D2).await;
+    assert_eq!(
+        header(&raw, "In-Reply-To"),
+        vec!["<first-reply@example.test>"]
+    );
+    assert!(
+        raw.contains("References: <parent@example.test>\r\n <first-reply@example.test>\r\n"),
+        "{raw}"
+    );
+
+    // Answering from another granted account of the organization: the original is read from its own account.
+    let r = call(
+        app,
+        wire::create_draft_request("k-r5", None, org, &reply(D3, ACCT_A2, Some(MSG_A[0]))),
+        U_OWNER_A,
+    )
+    .await;
+    assert_eq!(r.status, 201, "{}", r.show());
+    let key = e.provider_key(D3).await;
+    let raw =
+        String::from_utf8(e.mail.raw(ORG_A, ACCT_A2, &key).await.expect("copy")).expect("utf-8");
+    assert_eq!(header(&raw, "From"), vec!["ikinci@örnek.test"]);
+    assert_eq!(
+        header(&raw, "In-Reply-To"),
+        vec!["<Orig-77.Canary@mail.example.test>"]
+    );
+
+    // The provider no longer has the original: the draft is saved without threading headers.
+    let d4 = "01900000-0000-7000-8000-0000000de004";
+    let r = call(
+        app,
+        wire::create_draft_request("k-r6", None, org, &reply(d4, ACCT_A, Some(MSG_A[2]))),
+        U_OWNER_A,
+    )
+    .await;
+    assert_eq!(r.status, 201, "{}", r.show());
+    let raw = e.raw(d4).await;
+    assert!(header(&raw, "In-Reply-To").is_empty(), "{raw}");
+    assert!(header(&raw, "References").is_empty(), "{raw}");
+
+    // A provider hiccup reading the original: 503 and no draft.
+    let before = e.mail.draft_count(ORG_A, ACCT_A);
+    e.mail.fail_next_fetch(ORG_A, ACCT_A);
+    let d5 = "01900000-0000-7000-8000-0000000de005";
+    let r = call(
+        app,
+        wire::create_draft_request("k-r7", None, org, &reply(d5, ACCT_A, Some(MSG_A[0]))),
+        U_OWNER_A,
+    )
+    .await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (503, "provider_unavailable"),
+        "{}",
+        r.show()
+    );
+    assert_eq!(e.mail.draft_count(ORG_A, ACCT_A), before);
+
+    // Another tenant's message, a deleted one and an unknown one answer alike (404); a malformed ID is 400.
+    for original in [MSG_B, MSG_A_DELETED, "01900000-0000-7000-8000-00000004a0ee"] {
+        let r = call(
+            app,
+            wire::create_draft_request("k-r8", None, org, &reply(d5, ACCT_A, Some(original))),
+            U_OWNER_A,
+        )
+        .await;
+        assert_eq!(
+            (r.status, r.code().as_str()),
+            (404, "not_found"),
+            "{original}: {}",
+            r.show()
+        );
+    }
+    // ORG_B's owner cannot reach ORG_A's message from its own account either.
+    let r = call(
+        app,
+        wire::create_draft_request(
+            "k-r9",
+            None,
+            Some(ORG_B),
+            &reply(d5, ACCT_B, Some(MSG_A[0])),
+        ),
+        U_OWNER_B,
+    )
+    .await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (404, "not_found"),
+        "{}",
+        r.show()
+    );
+    let r = call(
+        app,
+        wire::create_draft_request("k-r10", None, org, &reply(d5, ACCT_A, Some("not-an-id"))),
+        U_OWNER_A,
+    )
+    .await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (400, "bad_request"),
+        "{}",
+        r.show()
+    );
+    assert_eq!(e.mail.draft_count(ORG_A, ACCT_A), before);
+
+    // The original's ids are not stored anywhere (I-06).
+    let hits =
+        e.f.canary_hits(&["Orig-77.Canary", "first-reply@example", "root-1@example"])
+            .await;
+    assert!(hits.is_empty(), "threading ids stored: {hits:?}");
 }

@@ -252,6 +252,7 @@ fn draft_content() -> wire::DraftContent {
 
 fn create_draft_body(account: &str, draft: &str) -> wire::CreateDraftRequest {
     wire::CreateDraftRequest {
+        original_message_id: None,
         draft_id: draft.to_owned(),
         account_id: account.to_owned(),
         content: draft_content(),
@@ -358,6 +359,7 @@ fn request_for(
             None,
             org,
             &wire::UpdateDraftRequest {
+                original_message_id: None,
                 base_revision: 1,
                 content: draft_content(),
             },
@@ -865,6 +867,7 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
             None,
             Some(ORG_A),
             &wire::CreateDraftRequest {
+                original_message_id: None,
                 draft_id: grants.approval_draft.clone(),
                 account_id: ACCT_A.to_owned(),
                 content: wire::DraftContent {

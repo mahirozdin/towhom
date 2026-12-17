@@ -1541,6 +1541,15 @@ fn send_state(state: domain::command::SendState) -> wire::SendState {
     }
 }
 
+/// The optional `original_message_id` of a draft request (P12.18).
+fn original_message(id: Option<&str>) -> Result<Option<MessageId>, ServiceError> {
+    id.map(|m| {
+        m.parse()
+            .map_err(|_| ServiceError::BadRequest("original_message_id must be an ID"))
+    })
+    .transpose()
+}
+
 fn draft_content(c: wire::DraftContent) -> DraftContent {
     DraftContent {
         to: c.to,
@@ -1580,7 +1589,14 @@ async fn create_draft(
             .map_err(|_| ServiceError::BadRequest("draft_id must be an ID"))?;
         state
             .service
-            .create_draft(&c, &key, account, id, &draft_content(body.content))
+            .create_draft(
+                &c,
+                &key,
+                account,
+                id,
+                &draft_content(body.content),
+                original_message(body.original_message_id.as_deref())?,
+            )
             .await
     };
     run.await
@@ -1622,6 +1638,7 @@ async fn update_draft(
                 id,
                 body.base_revision,
                 &draft_content(body.content),
+                original_message(body.original_message_id.as_deref())?,
             )
             .await
     };

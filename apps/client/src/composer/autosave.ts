@@ -39,6 +39,11 @@ function content(d: DraftInput): DraftContent {
   return { to: d.to, cc: d.cc, ...(d.bcc?.length ? { bcc: d.bcc } : {}), subject: d.subject, body_text: d.body };
 }
 
+/** P12.18: the original a reply or forward names (omitted for a new conversation, as older backends expect). */
+function original(d: DraftInput): { original_message_id?: string } {
+  return d.originalMessageId ? { original_message_id: d.originalMessageId } : {};
+}
+
 function conflict(e: unknown): boolean {
   return e instanceof ApiError && e.status === 409 && e.code === 'conflict';
 }
@@ -63,7 +68,7 @@ export async function autosaveProviderDraft(
   const key = () => `autosave-${draft.draftId}-${(o.newKey ?? (() => crypto.randomUUID()))()}`;
   const update = async (base: number): Promise<AutosaveResult> => {
     const updated = await api.updateDraft({
-      ...org, draftId: draft.draftId, idempotencyKey: key(), body: { base_revision: base, content: content(draft) },
+      ...org, draftId: draft.draftId, idempotencyKey: key(), body: { base_revision: base, content: content(draft), ...original(draft) },
     });
     return { outcome: 'saved', revision: updated.revision };
   };
@@ -71,7 +76,8 @@ export async function autosaveProviderDraft(
     if (revision === null) {
       try {
         const created = await api.createDraft({
-          ...org, idempotencyKey: key(), body: { draft_id: draft.draftId, account_id: draft.accountId, content: content(draft) },
+          ...org, idempotencyKey: key(),
+          body: { draft_id: draft.draftId, account_id: draft.accountId, content: content(draft), ...original(draft) },
         });
         return { outcome: 'saved', revision: created.revision };
       } catch (e) {

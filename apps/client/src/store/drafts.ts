@@ -20,6 +20,11 @@ export interface DraftInput {
   subject: string;
   /** Plain text body. */
   body: string;
+  /**
+   * P12.18: the canonical message ID of the message this draft replies to or forwards; sent to the backend's draft as
+   * `original_message_id` (threading headers). Absent = a new conversation.
+   */
+  originalMessageId?: string;
 }
 
 export interface LocalDraft extends DraftInput {
@@ -118,7 +123,13 @@ export function checkDraft(d: DraftInput): DraftInput {
   if (bad !== undefined) throw new DraftError('bad_address', bad);
   const subject = d.subject.replace(/[\r\n]+/g, ' ');
   if (new TextEncoder().encode(subject + d.body).length > MAX_DRAFT_BYTES) throw new DraftError('too_large');
-  return { draftId: d.draftId, accountId: d.accountId, to, cc, ...(bcc.length ? { bcc } : {}), subject, body: d.body };
+  if (d.originalMessageId && !UUID.test(d.originalMessageId)) {
+    throw new DraftError('unknown_draft', 'originalMessageId must be a UUID');
+  }
+  return {
+    draftId: d.draftId, accountId: d.accountId, to, cc, ...(bcc.length ? { bcc } : {}), subject, body: d.body,
+    ...(d.originalMessageId ? { originalMessageId: d.originalMessageId } : {}),
+  };
 }
 
 /** A draft can be queued only with at least one recipient. */
