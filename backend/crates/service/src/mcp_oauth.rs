@@ -540,7 +540,7 @@ impl Service {
             pending.remove(&key).ok_or(ServiceError::NotFound)?
         };
         let issuer = st.config.issuer.clone();
-        let back = |first: (&str, &str)| {
+        let back = |p: &Pending, first: (&str, &str)| {
             let mut params = vec![first];
             if let Some(s) = &p.state {
                 params.push(("state", s.as_str()));
@@ -550,7 +550,7 @@ impl Service {
         };
         let (scopes, accounts, expires_at_ms) = match decision {
             McpDecision::Deny => {
-                return Ok(back(("error", "access_denied")));
+                return Ok(back(&p, ("error", "access_denied")));
             }
             McpDecision::Approve {
                 scopes,
@@ -558,7 +558,11 @@ impl Service {
                 expires_at_ms,
             } => (scopes, accounts, expires_at_ms),
         };
-        let issued = self
+        // The request is taken out first so two decisions cannot both issue a grant. When the grant is refused
+        // (another tenant's account, an invalid grant, a reused key, a transient failure) nothing was issued: the
+        // request goes back with its original start time, so the member can correct the decision instead of the
+        // client restarting the whole OAuth flow.
+        let issued = match self
             .create_agent_grant(
                 caller,
                 key,
@@ -571,7 +575,16 @@ impl Service {
                     expires_at_ms: *expires_at_ms,
                 },
             )
-            .await?;
+            .await
+        {
+            Ok(issued) => issued,
+            Err(e) => {
+                if let Ok(mut pending) = st.pending.lock() {
+                    pending.insert(request_key(request_id), p);
+                }
+                return Err(e);
+            }
+        };
         let code = Secret::generate("").map_err(|_| ServiceError::Internal("randomness"))?;
         {
             let mut codes = st
@@ -595,7 +608,7 @@ impl Service {
                 },
             );
         }
-        Ok(back(("code", code.expose())))
+        Ok(back(&p, ("code", code.expose())))
     }
 
     /// `POST /oauth/token` with `grant_type=authorization_code`: answers the grant's token once for the exact

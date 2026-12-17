@@ -13,7 +13,7 @@
 //!   scope, foreign resource) goes back to the client with an OAuth error, its `state` and `iss`;
 //! * consent is first-party: the signed-in member sees the client's claimed name, redirect URI and the requested
 //!   scopes; an agent token cannot read or decide it; a high-risk scope is approvable only when the client asked for
-//!   it by name; approving with another tenant's account is `not_found` (I-09);
+//!   it by name; approving with another tenant's account is `not_found` (I-09), the request stays pending;
 //! * the code is redeemed once, only with the exact client, redirect URI and PKCE verifier; the token is an `mcp`
 //!   agent grant limited to the approved scopes and accounts (refused on REST, `mail.accounts.list` shows only the
 //!   approved account), audited as `agent_grant.issue`; denial redirects with `access_denied` and issues nothing.
@@ -407,7 +407,7 @@ async fn mcp_clients_get_a_scoped_token_only_through_member_consent() {
         .await;
         assert_eq!(r.status, 400, "{scopes} → {}", r.body);
     }
-    // Another tenant's account is not_found (I-09); the request is then used up.
+    // Another tenant's account is not_found (I-09); nothing is issued and the request stays pending (P14.24).
     let r = post_json(
         &app,
         &decide_uri,
@@ -420,7 +420,7 @@ async fn mcp_clients_get_a_scoped_token_only_through_member_consent() {
     assert_eq!(r.status, 404, "{}", r.body);
     assert_eq!(
         get(&app, &view_uri, Some(&owner), Some(ORG_A)).await.status,
-        404
+        200
     );
 
     // Approve: a code for the client's redirect URI with its state and iss.
