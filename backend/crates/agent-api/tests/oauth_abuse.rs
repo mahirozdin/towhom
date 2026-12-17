@@ -11,8 +11,9 @@
 //!   `temporarily_unavailable` body, no redirect), and nothing is stored for it;
 //! * other sources are not affected (the attacker does not lock anybody else out);
 //! * a minted client ID does not reset the count (clients are free to register, so the source is not the client);
-//! * `X-Forwarded-For` counts only when the TCP peer is a proxy on a private or loopback address (the production
-//!   compose's Caddy); a public peer cannot pick its own source with the header;
+//! * `X-Forwarded-For` counts only when the TCP peer is a configured reverse proxy (`TOWHOM_TRUSTED_PROXIES`, here
+//!   the compose network and loopback); a public peer, or a LAN peer reaching the listener directly, cannot pick its
+//!   own source with the header (P14 review r1);
 //! * deciding a pending authorization frees its slot.
 //!
 //! Needs PostgreSQL (the consent decision): `TOWHOM_TEST_DATABASE_URL`, else a throwaway `postgres:18.6` container.
@@ -29,7 +30,7 @@ use axum::http::Request;
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use service::harness::*;
-use service::mcp_oauth::{MAX_PENDING_PER_SOURCE, McpOAuthConfig, PENDING_TTL_S};
+use service::mcp_oauth::{IpBlock, MAX_PENDING_PER_SOURCE, McpOAuthConfig, PENDING_TTL_S};
 
 const ORIGIN: &str = "https://api.towhom.test";
 const CONSENT: &str = "https://app.towhom.test/mcp/consent";
@@ -136,6 +137,11 @@ async fn one_source_cannot_fill_the_pending_authorization_store() {
         issuer: ORIGIN.to_owned(),
         consent_url: CONSENT.to_owned(),
         resources: vec![format!("{ORIGIN}/mcp")],
+        trusted_proxies: vec![
+            IpBlock::parse("172.18.0.0/16").unwrap(),
+            IpBlock::LOOPBACK[0],
+            IpBlock::LOOPBACK[1],
+        ],
     });
     let app =
         server_api::http::router(service.clone(), server_api::http::InstanceConfig::default())
@@ -195,7 +201,7 @@ async fn one_source_cannot_fill_the_pending_authorization_store() {
         "another IPv4 source",
     );
 
-    // Behind the compose proxy (private peer), the forwarded client address is the source.
+    // Behind the configured compose proxy, the forwarded client address is the source.
     const PROXY: &str = "172.18.0.5:38000";
     assert_capped(
         &authorize(&app, &client, PROXY, &["203.0.113.7"]).await,
@@ -213,6 +219,21 @@ async fn one_source_cannot_fill_the_pending_authorization_store() {
     assert_capped(
         &authorize(&app, &client, "[::1]:9000", &["192.0.2.52", "203.0.113.7"]).await,
         "repeated X-Forwarded-For header through a loopback proxy",
+    );
+
+    // A LAN client reaching the listener directly is not a configured proxy: it cannot rotate its source with
+    // X-Forwarded-For to get past its own share (P14 review r1, P14-R0-2).
+    const LAN: &str = "192.168.1.20:41000";
+    for i in 0..MAX_PENDING_PER_SOURCE {
+        let spoofed = format!("198.18.0.{}", i + 1);
+        assert_consent(
+            &authorize(&app, &client, LAN, &[spoofed.as_str()]).await,
+            &format!("LAN request {i}"),
+        );
+    }
+    assert_capped(
+        &authorize(&app, &client, LAN, &["198.18.1.1"]).await,
+        "direct LAN peer rotating X-Forwarded-For",
     );
 
     // IPv6: one /64 is one source; the next /64 is another.

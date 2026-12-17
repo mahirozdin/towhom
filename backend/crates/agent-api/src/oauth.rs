@@ -10,7 +10,7 @@
 //! * `GET /oauth/authorize` — `302` to ToWhom's consent screen, or back to the client with an OAuth error; a bad
 //!   client or redirect URI is `400` and never redirects; a source over its pending-authorization cap is `429`
 //!   with `Retry-After` (P14.23). The source is the TCP peer ([`request_source`]); `X-Forwarded-For` counts only
-//!   when that peer is a proxy on a private or loopback address;
+//!   when that peer is a configured reverse proxy (`TOWHOM_TRUSTED_PROXIES`, default loopback only);
 //! * `POST /oauth/token` — `authorization_code` with the PKCE verifier; the answer (`Cache-Control: no-store`)
 //!   carries the agent grant's token once.
 //!
@@ -28,7 +28,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use service::mcp_oauth::{self, AuthorizeRedirect, McpAuthorizeRequest, McpClient};
+use service::mcp_oauth::{self, AuthorizeRedirect, IpBlock, McpAuthorizeRequest, McpClient};
 use service::{Service, ServiceError};
 use tenancy::scopes::{AGENT_SCOPES, HIGH_RISK_SCOPES};
 
@@ -170,20 +170,17 @@ fn single<'a>(params: &'a [(String, String)], name: &str) -> Option<&'a str> {
     found.next().is_none().then_some(first.1.as_str())
 }
 
-/// Whether `ip` is where a reverse proxy in front of the API sits (loopback, private, unique-local or link-local).
-fn is_proxy_address(ip: IpAddr) -> bool {
-    match ip.to_canonical() {
-        IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
-        IpAddr::V6(v6) => v6.is_loopback() || v6.is_unique_local() || v6.is_unicast_link_local(),
-    }
-}
-
-/// The client address of a request for per-source limits: the TCP peer, or, when the peer is a proxy on a private
-/// or loopback address, the right-most `X-Forwarded-For` entry (the address that proxy saw; earlier entries are
-/// whatever the client sent). A public peer never chooses its source with the header. `None` without a peer.
-pub fn request_source(peer: Option<SocketAddr>, headers: &HeaderMap) -> Option<IpAddr> {
+/// The client address of a request for per-source limits: the TCP peer, or, when the peer is one of the configured
+/// reverse proxies (`trusted`, `TOWHOM_TRUSTED_PROXIES`), the right-most `X-Forwarded-For` entry (the address that
+/// proxy saw; earlier entries are whatever the client sent). Any other peer — public or a LAN client reaching the
+/// listener directly — never chooses its source with the header. `None` without a peer.
+pub fn request_source(
+    peer: Option<SocketAddr>,
+    headers: &HeaderMap,
+    trusted: &[IpBlock],
+) -> Option<IpAddr> {
     let peer = peer?.ip();
-    if !is_proxy_address(peer) {
+    if !trusted.iter().any(|b| b.contains(peer)) {
         return Some(peer);
     }
     let forwarded = headers
@@ -202,9 +199,14 @@ async fn authorize(
     headers: HeaderMap,
     RawQuery(query): RawQuery,
 ) -> Response {
-    if service.mcp_oauth_config().is_none() {
+    let Some(config) = service.mcp_oauth_config() else {
         return StatusCode::NOT_FOUND.into_response();
-    }
+    };
+    let source = request_source(
+        peer.map(|Extension(ConnectInfo(a))| a),
+        &headers,
+        &config.trusted_proxies,
+    );
     let params = form(query.unwrap_or_default().as_bytes());
     let get = |n: &str| single(&params, n).map(str::to_owned);
     let request = McpAuthorizeRequest {
@@ -216,7 +218,7 @@ async fn authorize(
         state: get("state"),
         scope: get("scope"),
         resource: get("resource"),
-        source: request_source(peer.map(|Extension(ConnectInfo(a))| a), &headers),
+        source,
     };
     match service.begin_mcp_authorization(&request) {
         Ok(AuthorizeRedirect::Consent(to) | AuthorizeRedirect::Refused(to)) => {

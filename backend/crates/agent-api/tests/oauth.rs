@@ -29,7 +29,7 @@ use axum::http::Request;
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use service::harness::*;
-use service::mcp_oauth::McpOAuthConfig;
+use service::mcp_oauth::{IpBlock, McpOAuthConfig};
 
 const ORIGIN: &str = "https://api.towhom.test";
 const CONSENT: &str = "https://app.towhom.test/mcp/consent";
@@ -165,6 +165,7 @@ async fn mcp_clients_get_a_scoped_token_only_through_member_consent() {
         issuer: ORIGIN.to_owned(),
         consent_url: CONSENT.to_owned(),
         resources: vec![format!("{ORIGIN}/mcp"), format!("{ORIGIN}/mcp/read-only")],
+        trusted_proxies: IpBlock::LOOPBACK.to_vec(),
     });
     let config = McpConfig {
         public_origin: ORIGIN.to_owned(),

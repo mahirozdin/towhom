@@ -76,6 +76,83 @@ pub struct McpOAuthConfig {
     pub consent_url: String,
     /// The MCP resource identifiers a client may name in `resource` (RFC 8707).
     pub resources: Vec<String>,
+    /// The reverse proxies in front of the API whose `X-Forwarded-For` names the request's source for the
+    /// per-source pending cap (`TOWHOM_TRUSTED_PROXIES`). Any other peer is its own source, whatever it sends: a
+    /// LAN client reaching the listener directly cannot rotate its source (P14 review r1).
+    pub trusted_proxies: Vec<IpBlock>,
+}
+
+/// An address block (`address/prefix`, or one address) for [`McpOAuthConfig::trusted_proxies`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IpBlock {
+    network: IpAddr,
+    prefix: u8,
+}
+
+impl IpBlock {
+    /// Loopback (`127.0.0.0/8` and `::1`): a proxy on the same host, the default when nothing is configured.
+    pub const LOOPBACK: [IpBlock; 2] = [
+        IpBlock {
+            network: IpAddr::V4(std::net::Ipv4Addr::new(127, 0, 0, 0)),
+            prefix: 8,
+        },
+        IpBlock {
+            network: IpAddr::V6(std::net::Ipv6Addr::LOCALHOST),
+            prefix: 128,
+        },
+    ];
+
+    /// Parses `address` or `address/prefix` (IPv4 or IPv6); host bits are masked off.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let text = text.trim();
+        let (addr, prefix) = match text.split_once('/') {
+            Some((a, p)) => (a, Some(p)),
+            None => (text, None),
+        };
+        let addr: IpAddr = addr
+            .parse()
+            .map_err(|_| "not an IP address or CIDR block".to_owned())?;
+        let max = if addr.is_ipv4() { 32 } else { 128 };
+        let prefix = match prefix {
+            None => max,
+            Some(p) => p
+                .parse::<u8>()
+                .ok()
+                .filter(|p| *p <= max)
+                .ok_or_else(|| "bad CIDR prefix length".to_owned())?,
+        };
+        Ok(Self {
+            network: mask(addr, prefix),
+            prefix,
+        })
+    }
+
+    /// Whether `ip` (an IPv4-mapped IPv6 address counts as IPv4) is inside the block.
+    pub fn contains(&self, ip: IpAddr) -> bool {
+        let ip = ip.to_canonical();
+        ip.is_ipv4() == self.network.is_ipv4() && mask(ip, self.prefix) == self.network
+    }
+}
+
+fn mask(ip: IpAddr, prefix: u8) -> IpAddr {
+    match ip {
+        IpAddr::V4(v4) => {
+            let bits = if prefix == 0 {
+                0
+            } else {
+                u32::MAX << (32 - u32::from(prefix))
+            };
+            IpAddr::V4((u32::from(v4) & bits).into())
+        }
+        IpAddr::V6(v6) => {
+            let bits = if prefix == 0 {
+                0
+            } else {
+                u128::MAX << (128 - u32::from(prefix))
+            };
+            IpAddr::V6((u128::from(v6) & bits).into())
+        }
+    }
 }
 
 /// A registered (stateless) client.

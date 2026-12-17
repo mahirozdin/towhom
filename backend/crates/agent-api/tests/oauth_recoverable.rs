@@ -22,7 +22,7 @@ use axum::http::Request;
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use service::harness::*;
-use service::mcp_oauth::McpOAuthConfig;
+use service::mcp_oauth::{IpBlock, McpOAuthConfig};
 
 const ORIGIN: &str = "https://api.towhom.test";
 const CONSENT: &str = "https://app.towhom.test/mcp/consent";
@@ -92,6 +92,7 @@ async fn a_recoverable_grant_failure_keeps_the_pending_authorization() {
         issuer: ORIGIN.to_owned(),
         consent_url: CONSENT.to_owned(),
         resources: vec![format!("{ORIGIN}/mcp")],
+        trusted_proxies: IpBlock::LOOPBACK.to_vec(),
     });
     let app =
         server_api::http::router(service.clone(), server_api::http::InstanceConfig::default())
