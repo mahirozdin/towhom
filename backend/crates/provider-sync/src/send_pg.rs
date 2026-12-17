@@ -8,7 +8,8 @@
 //! (`FOR UPDATE`), so they serialize and each sees the other's commit; every state change is one conditional
 //! `UPDATE … WHERE send_state = ANY(from)` (the atomic claim — two workers or a cancel and a submission never
 //! both win); `operation_dedupe_one_live_send_idx` keeps at most one live or possibly delivered send per draft
-//! even if a caller skips the engine. A scheduled send (P8.10) carries `scheduled_for`, the time the user chose.
+//! even if a caller skips the engine. A transition to `accepted`, `permanent` or `unknown_outcome` writes its
+//! webhook event (`message.sent` / `message.submission_failed`, P14.13) in the same transaction. A scheduled send (P8.10) carries `scheduled_for`, the time the user chose.
 
 use std::fmt;
 use std::future::Future;
@@ -20,6 +21,7 @@ use domain::mail::Timestamp;
 use provider_core::{AccountRef, ProviderKey};
 use sqlx::postgres::{PgPool, PgRow};
 use sqlx::{Postgres, Row, Transaction};
+use storage::webhook_outbox::{self, WebhookData};
 
 use crate::key::{key_text, parse_key};
 use crate::pg::SyncLease;
@@ -79,6 +81,64 @@ fn row_to_send(account: &AccountRef, row: &PgRow) -> Result<SendRecord, SendStor
         result_code: row.try_get(9).map_err(u)?,
         scheduled_for: row.try_get::<Option<i64>, _>(10).map_err(u)?.map(Timestamp),
     })
+}
+
+/// The webhook event of a send that just moved from `before` to `record.state` (P14.13, in the transition's
+/// transaction): `message.sent` when the provider accepted the submission (provider submission confirmed, not
+/// recipient delivery) or when a send with an unknown outcome is found in Sent; `message.submission_failed` when
+/// it ended without a submission (`permanent`) or with an unknown outcome (`error_code` = its result code, else
+/// the state). Other changes (retry, pause, cancel, reconciliation of an accepted send) send nothing. Metadata
+/// only (I-06).
+async fn announce_outcome(
+    tx: &mut Transaction<'static, Postgres>,
+    before: Option<SendState>,
+    record: &SendRecord,
+) -> Result<(), SendStoreError> {
+    if before == Some(record.state) {
+        return Ok(());
+    }
+    let reconciled_unknown =
+        record.state == SendState::SentReconciled && before == Some(SendState::UnknownOutcome);
+    let (event_type, data) = match record.state {
+        _ if reconciled_unknown => (
+            "message.sent",
+            WebhookData::new()
+                .id("operation_id", record.operation.uuid())
+                .id("draft_id", record.draft.uuid()),
+        ),
+        SendState::Accepted => (
+            "message.sent",
+            WebhookData::new()
+                .id("operation_id", record.operation.uuid())
+                .id("draft_id", record.draft.uuid()),
+        ),
+        SendState::Permanent | SendState::UnknownOutcome => (
+            "message.submission_failed",
+            WebhookData::new()
+                .id("operation_id", record.operation.uuid())
+                .id("draft_id", record.draft.uuid())
+                .code(
+                    "error_code",
+                    record
+                        .result_code
+                        .as_deref()
+                        .filter(|c| domain::log::is_code(c))
+                        .unwrap_or(send_state_code(record.state)),
+                ),
+        ),
+        _ => return Ok(()),
+    };
+    webhook_outbox::emit_data(
+        tx,
+        record.account.organization(),
+        Some(record.account.account()),
+        None,
+        event_type,
+        &data,
+    )
+    .await
+    .map_err(|_| SendStoreError::Unavailable)?;
+    Ok(())
 }
 
 /// Time source (Unix ms) of the lease fence.
@@ -336,6 +396,17 @@ impl PgSendStore {
             .collect();
         let mut tx = self.scoped(account).await?;
         self.check_fence(&mut tx, account).await?;
+        // The state before the change (locked): `sent_reconciled` is announced only after an unknown outcome.
+        let before: Option<String> = sqlx::query_scalar(
+            "SELECT send_state FROM operation_dedupe
+              WHERE id = $1::uuid AND mailbox_account_id = $2::uuid AND action = 'send' FOR UPDATE",
+        )
+        .bind(operation.to_string())
+        .bind(account.account().to_string())
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db)?;
+        let before = before.as_deref().and_then(parse_send_state);
         let row = sqlx::query(sqlx::AssertSqlSafe(format!(
             "UPDATE operation_dedupe
                 SET send_state = $3, state = $4,
@@ -359,7 +430,11 @@ impl PgSendStore {
         .await
         .map_err(db)?;
         let out = match row {
-            Some(r) => Some(row_to_send(account, &r)?),
+            Some(r) => {
+                let record = row_to_send(account, &r)?;
+                announce_outcome(&mut tx, before, &record).await?;
+                Some(record)
+            }
             None => {
                 if self.read_send(&mut tx, account, operation).await?.is_none() {
                     return Err(SendStoreError::NotFound);

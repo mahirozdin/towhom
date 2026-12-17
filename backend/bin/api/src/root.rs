@@ -5,7 +5,8 @@
 //! router ([`server_api::http::router`]) over the shared service layer ([`service::Service`]), on a PostgreSQL
 //! pool, a change-feed cursor keyring and request quotas read from the environment and secret files
 //! ([`RootConfig::from_env`]); the `LISTEN` task that feeds `WS /v1/live` ([`service::Service::run_live_listener`],
-//! restarted with backoff); and a graceful shutdown on `SIGTERM`/`SIGINT` (stop accepting, drain in-flight requests
+//! restarted with backoff); the webhook delivery loop when configured ([`crate::webhooks::deliver_until`]); and a
+//! graceful shutdown on `SIGTERM`/`SIGINT` (stop accepting, drain in-flight requests
 //! for at most [`SHUTDOWN_GRACE`], stop the listener task, close the pool).
 //!
 //! Configuration (docs/self-hosting/deployment.md#api-process-configuration):
@@ -33,6 +34,7 @@
 //! | `TOWHOM_MCP_PUBLIC_ORIGIN` | `https://<api>` origin of this API; set → the remote MCP server (`/mcp`, `/mcp/read-only`, RFC 9728 metadata) is served (P14.04); unset → no MCP endpoint |
 //! | `TOWHOM_MCP_AUTHORIZATION_SERVERS`, `TOWHOM_MCP_ALLOWED_ORIGINS` | with `TOWHOM_MCP_PUBLIC_ORIGIN`: authorization server URLs named in the metadata, and browser origins allowed to call the MCP endpoint (spaces or commas); default none |
 //! | `TOWHOM_MCP_CONSENT_URL` | with `TOWHOM_MCP_PUBLIC_ORIGIN`: the `https://` consent screen of the web client (e.g. `https://<app>/mcp/consent`); set → the OAuth authorization-code flow for MCP clients is served (`/.well-known/oauth-authorization-server`, `/oauth/register`, `/oauth/authorize`, `/oauth/token`; issuer = the public origin, P14.12); unset → MCP clients use tokens issued in Developer settings |
+//! | `TOWHOM_WEBHOOK_ROOT_KEY_FILE`, `TOWHOM_WEBHOOK_PRIVATE_NETWORKS`, `TOWHOM_WEBHOOK_ALLOW_HTTP` | webhook delivery (P14.13, [`crate::webhooks`]): the root key the endpoint secrets derive from, the self-hosted private-network and `http` opt-ins; needs the mailbox services. Set → `/v1/webhooks` is served and the delivery loop runs until shutdown; unset → registering answers `503` |
 //! | `TOWHOM_VAULT_DATABASE_URL_FILE` and the other mailbox variables | the mailbox services of `--real-providers` ([`crate::mail`]); refused with `--fake-provider` |
 //!
 //! TLS to PostgreSQL follows the URL's `sslmode` (rustls, Mozilla roots; `sslrootcert` names a private CA).
@@ -98,6 +100,8 @@ pub struct RootConfig {
     pub cors_origins: Vec<String>,
     /// The instance's own VAPID identity (P16.05); `None` = no Web Push.
     pub web_push: Option<service::webpush::WebPushSettings>,
+    /// Webhook delivery (P14.13); `None` = not configured (registering answers `503`).
+    pub webhooks: Option<crate::webhooks::WebhookSettings>,
 }
 
 /// Product sign-in as configured: the login and its identity-provider transport. `Debug` never shows the client
@@ -258,6 +262,7 @@ impl std::fmt::Debug for RootConfig {
                 "web_push",
                 &self.web_push.as_ref().map(|w| w.key.public_key()),
             )
+            .field("webhooks", &self.webhooks)
             .finish()
     }
 }
@@ -312,6 +317,7 @@ impl RootConfig {
         let web_root = parse_web_root(var)?;
         let cors_origins = parse_cors(var)?;
         let web_push = parse_web_push(var)?;
+        let webhooks = crate::webhooks::parse_webhooks(var, mail.is_some())?;
         Ok(Some(RootConfig {
             database_url,
             max_connections,
@@ -327,6 +333,7 @@ impl RootConfig {
             web_root,
             cors_origins,
             web_push,
+            webhooks,
         }))
     }
 
@@ -632,6 +639,12 @@ async fn wire(config: &RootConfig, provider: ProviderMode) -> Result<Wired, Root
         Some(oauth) => service.with_mcp_oauth(oauth),
         None => service,
     };
+    // P14.13: webhooks store the endpoint URL with the mailbox services' field roots (`parse_webhooks` admits them
+    // only next to the mailbox services).
+    let service = match &config.webhooks {
+        Some(webhooks) if vault_pool.is_some() => service.with_webhooks(webhooks.config()),
+        _ => service,
+    };
     Ok(Wired {
         pool,
         options,
@@ -707,6 +720,13 @@ pub async fn run(
         listen_pool.clone(),
         stop_rx.clone(),
     ));
+    let webhook_task = (config.webhooks.is_some() && vault_pool.is_some()).then(|| {
+        tokio::spawn(crate::webhooks::deliver_until(
+            service.clone(),
+            stop_rx.clone(),
+            crate::webhooks::POLL,
+        ))
+    });
     let mut drain = stop_rx;
     let mut server = tokio::spawn(server_api::http::serve_until(
         listener,
@@ -743,6 +763,9 @@ pub async fn run(
     };
     let _ = stop_tx.send(true);
     let _ = tokio::time::timeout(SHUTDOWN_GRACE, listener_task).await;
+    if let Some(task) = webhook_task {
+        let _ = tokio::time::timeout(SHUTDOWN_GRACE, task).await;
+    }
     let _ = tokio::time::timeout(SHUTDOWN_GRACE, listen_pool.close()).await;
     let _ = tokio::time::timeout(SHUTDOWN_GRACE, pool.close()).await;
     if let Some(vault) = vault_pool {

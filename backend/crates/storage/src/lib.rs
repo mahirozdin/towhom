@@ -34,6 +34,9 @@
 //!
 //! P16.02: [`backup`] writes and restores encrypted backups (metadata, sealed vault rows, billing) and re-applies
 //! the tombstones, revocations and hard deletes of newer replay sets on restore (ADR-0015).
+//!
+//! P14.13: [`webhook_outbox`] writes webhook events and their deliveries in the caller's tenant transaction
+//! (transactional outbox) for every emitter: sync, send, classification and the service layer.
 
 use sqlx::migrate::{MigrateError, Migrator};
 use sqlx::postgres::{PgPool, PgPoolOptions};
@@ -46,6 +49,7 @@ pub mod field;
 pub mod harness;
 pub mod jobs;
 pub mod vault;
+pub mod webhook_outbox;
 
 /// Database role of the API and workers (group role of their login roles): every metadata table, never
 /// `provider_secrets`.

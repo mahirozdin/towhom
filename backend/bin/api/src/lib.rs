@@ -20,6 +20,7 @@
 pub mod mail;
 pub mod migrate;
 pub mod root;
+pub mod webhooks;
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};

@@ -961,3 +961,111 @@ async fn webhooks_challenge_sign_retry_replay_rotate_and_recheck_scopes() {
         Vec::<String>::new()
     );
 }
+
+// ---------------------------------------------------------------- P14.13: box.updated end to end
+
+/// P14.13: a smart box's create, confirm and delete each reach its owner's `box.updated` endpoint (signed, schema
+/// shape, increasing revision, the box ID only) through the outbox and the guarded transport; another member's
+/// endpoint subscribed to the same type in the same organization gets nothing (a box is its owner's view state).
+#[tokio::test(flavor = "multi_thread")]
+async fn box_changes_reach_only_the_owners_box_updated_endpoint() {
+    let f = ApiFixture::start().await.expect("fixture");
+    let service = f.service.clone().with_webhooks(loopback_webhooks());
+    let app = router(service.clone(), InstanceConfig::default());
+    let (rx, base) = start_receiver().await;
+    let owner = token(U_OWNER_A);
+    let reader = token(U_READER_A);
+    let mine = create(
+        &app,
+        &owner,
+        ORG_A,
+        "b-1",
+        &hook(&format!("{base}/owner"), &["box.updated"], None),
+    )
+    .await
+    .ok(wire::create_webhook_decode);
+    create(
+        &app,
+        &reader,
+        ORG_A,
+        "b-2",
+        &hook(&format!("{base}/reader"), &["box.updated"], None),
+    )
+    .await
+    .ok(wire::create_webhook_decode);
+
+    let def = serde_json::json!({
+        "name": "Invoices — Faturalar",
+        "version": 1,
+        "semantic": [{"label": "a customer asks for payment or sends an invoice", "min_score": 0.8}],
+        "action": "view_only"
+    })
+    .to_string();
+    let made = call(
+        &app,
+        wire::create_smart_box_request(
+            "box-1",
+            None,
+            Some(ORG_A),
+            &wire::SmartBoxCreate { definition: def },
+        ),
+        &owner,
+    )
+    .await
+    .ok(wire::create_smart_box_decode);
+    let confirmed = call(
+        &app,
+        wire::update_smart_box_request(
+            &made.id,
+            "box-2",
+            None,
+            Some(ORG_A),
+            &wire::SmartBoxUpdate {
+                definition: None,
+                confirm: Some(true),
+            },
+        ),
+        &owner,
+    )
+    .await;
+    assert!(
+        (200..300).contains(&confirmed.status),
+        "{}",
+        confirmed.status
+    );
+    let deleted = call(
+        &app,
+        wire::delete_smart_box_request(&made.id, "box-3", None, Some(ORG_A)),
+        &owner,
+    )
+    .await;
+    assert!((200..300).contains(&deleted.status), "{}", deleted.status);
+
+    let report = service.deliver_due_webhooks(50).await.expect("deliver");
+    assert_eq!((report.delivered, report.skipped), (3, 0), "{report:?}");
+    let got = rx.take();
+    assert_eq!(got.len(), 3);
+    let mut last = 0;
+    for r in &got {
+        assert_eq!(r.path, "/owner");
+        assert!(signed_by(r, &mine.secret));
+        let v = conforms(&r.body);
+        assert_eq!(v["type"], "box.updated");
+        assert!(v.get("account_id").is_none(), "{v}");
+        assert_eq!(v["data"]["box_id"], made.id.as_str());
+        let revision = v["data"]["revision"].as_i64().expect("revision");
+        assert!(revision > last, "{v}");
+        last = revision;
+        // The definition never travels (I-06).
+        assert!(!String::from_utf8_lossy(&r.body).contains("Faturalar"));
+    }
+    // Nothing queued for the reader's endpoint.
+    assert_eq!(
+        f.count(
+            "SELECT count(*) FROM webhook_deliveries d JOIN webhook_events e ON e.id = d.event_id
+              WHERE e.event_type = 'box.updated'"
+        )
+        .await,
+        3
+    );
+}

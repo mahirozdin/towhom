@@ -272,37 +272,41 @@ pub(crate) async fn emit_event(
     data: Value,
 ) -> Result<Uuid, ServiceError> {
     debug_assert!(webhooks::is_event_type(event_type));
-    let id = new_id()?;
-    sqlx::query(
-        "INSERT INTO webhook_events (id, organization_id, mailbox_account_id, membership_id, event_type,
-                                     schema_version, data, occurred_at)
-         VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, $6, $7, now())",
+    let data = data.to_string();
+    storage::webhook_outbox::emit(
+        conn,
+        &storage::webhook_outbox::NewWebhookEvent {
+            organization,
+            account,
+            membership,
+            event_type,
+            data: &data,
+        },
     )
-    .bind(id.to_string())
-    .bind(organization.to_string())
-    .bind(account.map(|a| a.to_string()))
-    .bind(membership.map(|m| m.to_string()))
-    .bind(event_type)
-    .bind(webhooks::SCHEMA_VERSION as i32)
-    .bind(&data)
-    .execute(&mut *conn)
-    .await?;
-    sqlx::query(
-        "INSERT INTO webhook_deliveries (id, organization_id, endpoint_id, event_id, next_run_at)
-         SELECT uuidv7(), e.organization_id, e.id, $1::uuid, now()
-           FROM webhook_endpoints e
-          WHERE e.enabled AND e.deleted_at IS NULL AND e.verified_at IS NOT NULL
-            AND jsonb_typeof(e.filters -> 'event_types') = 'array' AND (e.filters -> 'event_types') ? $2
-            AND ($3::text IS NULL OR NOT (e.filters ? 'account_ids') OR (e.filters -> 'account_ids') ? $3::text)
-            AND ($4::uuid IS NULL OR e.membership_id = $4::uuid)",
-    )
-    .bind(id.to_string())
-    .bind(event_type)
-    .bind(account.map(|a| a.to_string()))
-    .bind(membership.map(|m| m.to_string()))
-    .execute(&mut *conn)
-    .await?;
-    Ok(id)
+    .await
+    .map_err(outbox_err)
+}
+
+pub(crate) fn outbox_err(e: storage::webhook_outbox::OutboxError) -> ServiceError {
+    match e {
+        storage::webhook_outbox::OutboxError::Database(e) => ServiceError::from(e),
+        storage::webhook_outbox::OutboxError::Invalid => ServiceError::Internal("webhook_event"),
+    }
+}
+
+/// Writes one webhook event whose `data` is built with [`storage::webhook_outbox::WebhookData`] (content-free) in
+/// the caller's tenant transaction; see [`emit_event`].
+pub(crate) async fn emit_data(
+    conn: &mut sqlx::PgConnection,
+    organization: OrganizationId,
+    account: Option<MailboxAccountId>,
+    membership: Option<MembershipId>,
+    event_type: &'static str,
+    data: &storage::webhook_outbox::WebhookData,
+) -> Result<Uuid, ServiceError> {
+    storage::webhook_outbox::emit_data(conn, organization, account, membership, event_type, data)
+        .await
+        .map_err(outbox_err)
 }
 
 impl Service {

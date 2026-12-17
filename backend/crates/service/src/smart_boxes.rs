@@ -23,6 +23,8 @@
 //!   the labels re-keys the cached scores at once (no model run); a label change leaves them stale and enqueues
 //!   background rescoring of the affected messages only.
 //! * **Delete**: a tombstone; its cached scores are removed.
+//! * **Webhooks** (P14.13): create, edit/confirm, delete and a rescoring run that committed scores queue the owner's
+//!   `box.updated` event in the same transaction.
 //! * **Rescoring** ([`Service::rescore_smart_box`]): the `box.rescore` job's work for one account: in-scope messages
 //!   whose cache key is not current are scored by a [`BoxScorer`] (the decision model in the background lane) and
 //!   committed by `decision_engine::commit_box_score`, which discards stale results.
@@ -329,6 +331,7 @@ impl Service {
         .execute(&mut *auth.tx)
         .await?;
         enqueue_rescore(&mut auth.tx, organization, id, &accounts).await?;
+        box_updated(&mut auth.tx, organization, membership, id).await?;
         let view = mine(&mut auth.tx, membership, id, false).await?.view()?;
         auth.tx.commit().await?;
         Ok(view)
@@ -393,6 +396,7 @@ impl Service {
             .execute(&mut *auth.tx)
             .await?;
         }
+        box_updated(&mut auth.tx, organization, membership, id).await?;
         let view = mine(&mut auth.tx, membership, id, false).await?.view()?;
         auth.tx.commit().await?;
         Ok(view)
@@ -418,6 +422,8 @@ impl Service {
             .bind(id.to_string())
             .execute(&mut *auth.tx)
             .await?;
+        let (organization, membership) = (auth.context.organization, auth.context.membership);
+        box_updated(&mut auth.tx, organization, membership, id).await?;
         auth.tx.commit().await?;
         Ok(())
     }
@@ -601,6 +607,10 @@ impl Service {
                 BoxCommit::Committed => out.scored += 1,
                 BoxCommit::Discarded(_) => out.stale += 1,
             }
+        }
+        if out.scored > 0 {
+            // The box's matches changed.
+            box_updated(&mut tx, organization, membership, box_id).await?;
         }
         tx.commit().await?;
         out.remaining = not_current.saturating_sub(out.scored);
@@ -905,4 +915,31 @@ fn predicate(p: &Predicate, m: &Facts, now_ms: i64) -> bool {
         // The decoder accepts only the pairs above; anything else matches nothing.
         _ => false,
     }
+}
+
+/// `box.updated` for `box_id` at its current revision, to its owner's endpoints only (P14.13, webhook outbox in the
+/// caller's tenant transaction): the definition, status or matches changed, or the box was deleted. IDs and the
+/// revision only, never the definition (I-06).
+async fn box_updated(
+    conn: &mut sqlx::PgConnection,
+    organization: OrganizationId,
+    membership: MembershipId,
+    box_id: Uuid,
+) -> Result<(), ServiceError> {
+    let revision: i64 = sqlx::query_scalar("SELECT revision FROM smart_boxes WHERE id = $1::uuid")
+        .bind(box_id.to_string())
+        .fetch_one(&mut *conn)
+        .await?;
+    crate::webhooks::emit_data(
+        conn,
+        organization,
+        None,
+        Some(membership),
+        "box.updated",
+        &storage::webhook_outbox::WebhookData::new()
+            .id("box_id", box_id)
+            .int("revision", revision.max(1)),
+    )
+    .await?;
+    Ok(())
 }

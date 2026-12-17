@@ -8,10 +8,13 @@
 //! sync service answers it per caller: a change of another member is left out of that member's page, the caller's own
 //! change carries the caller's current priority (decision, reason codes, Screener choice) read when the page is
 //! served. Provider state is never touched (I-07).
+//!
+//! The same write queues the member's `message.classified` webhook event (P14.13) when the row holds a decision.
 
 use domain::id::{MailboxAccountId, MessageId, OrganizationId, UserId};
 use sqlx::postgres::PgConnection;
 use storage::changes::{self, NewChange, SafePayload};
+use storage::webhook_outbox::{self, WebhookData};
 
 /// Change kind of a moved priority row. Not a `message.*` kind: a client that does not know it ignores it.
 pub const PRIORITY_CHANGED: &str = "priority.updated";
@@ -48,5 +51,50 @@ pub async fn announce_priority(
     )
     .await
     .map_err(|e| sqlx::Error::Protocol(format!("change feed: {e}")))?;
+    announce_classified(conn, organization, account, message, user, message_revision).await
+}
+
+/// `message.classified` for `user`'s priority of `message` (P14.13, webhook outbox, same transaction): only to the
+/// endpoints of `user`'s membership (a decision is the member's own), `important` from the stored decision. A
+/// `pending` row (model unavailable) is not a classification and sends nothing. Metadata only (I-06, I-15).
+async fn announce_classified(
+    conn: &mut PgConnection,
+    organization: OrganizationId,
+    account: MailboxAccountId,
+    message: MessageId,
+    user: UserId,
+    message_revision: i64,
+) -> Result<(), sqlx::Error> {
+    let row: Option<(String, String)> = sqlx::query_as(
+        "SELECT p.decision, m.id::text FROM priorities p
+           JOIN memberships m ON m.organization_id = p.organization_id AND m.user_id = p.user_id
+          WHERE p.user_id = $1::uuid AND p.message_id = $2::uuid",
+    )
+    .bind(user.to_string())
+    .bind(message.to_string())
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some((decision, membership)) = row else {
+        return Ok(());
+    };
+    if decision == "pending" {
+        return Ok(());
+    }
+    let membership = membership
+        .parse()
+        .map_err(|_| sqlx::Error::Protocol("membership id is no UUID".into()))?;
+    webhook_outbox::emit_data(
+        conn,
+        organization,
+        Some(account),
+        Some(membership),
+        "message.classified",
+        &WebhookData::new()
+            .id("message_id", message.uuid())
+            .int("revision", message_revision.max(1))
+            .flag("important", decision == "important"),
+    )
+    .await
+    .map_err(|e| sqlx::Error::Protocol(format!("webhook outbox: {e}")))?;
     Ok(())
 }

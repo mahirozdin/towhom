@@ -506,7 +506,7 @@ impl Service {
         let mut tx = tenancy::scoped(&self.pool, organization, None)
             .await
             .map_err(|_| SERVER)?;
-        sqlx::query(
+        let moved = sqlx::query(
             "UPDATE mailbox_accounts SET connection_state = 'pending'
               WHERE id = $1::uuid AND connection_state IN ('auth_required', 'degraded')",
         )
@@ -514,6 +514,19 @@ impl Service {
         .execute(&mut *tx)
         .await
         .map_err(|_| SERVER)?;
+        if moved.rows_affected() == 1 {
+            // P14.13: the account's sync state changed (reconnected, sync resumes).
+            crate::webhooks::emit_data(
+                &mut tx,
+                organization,
+                Some(account),
+                None,
+                "account.sync_state_changed",
+                &storage::webhook_outbox::WebhookData::new().code("state", "pending"),
+            )
+            .await
+            .map_err(|_| SERVER)?;
+        }
         tx.commit().await.map_err(|_| SERVER)?;
         Ok(())
     }

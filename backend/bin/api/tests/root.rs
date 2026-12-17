@@ -10,7 +10,10 @@
 //! * quota limits come from the environment (`TOWHOM_QUOTA_USER=3/60` → the 4th call is `429` with `Retry-After`);
 //! * the `run_live_listener` task runs: a committed change reaches a `WS /v1/live` subscriber as `changed`;
 //! * SIGTERM shuts it down gracefully (exit 0, socket closed) even with a live WebSocket open;
-//! * configuration errors exit 2 and a dead database exits 1, never printing the URL or a secret.
+//! * configuration errors exit 2 and a dead database exits 1, never printing the URL or a secret;
+//! * (P14.13) with the webhook root key file the process registers endpoints (the challenge goes through the SSRF
+//!   guard to the operator-listed network) and its delivery loop posts a signed `box.updated` event without any
+//!   request driving it; the webhook variables are parsed strictly and never echo the key.
 //!
 //! Needs PostgreSQL: `TOWHOM_TEST_DATABASE_URL`, else a throwaway `postgres:18.6` container through Docker.
 
@@ -21,6 +24,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use api::root::{RootConfig, parse_cursor_keys, parse_limit, parse_sign_in};
+use api::webhooks::parse_webhooks;
 use events::cursor::{CursorKey, CursorKeyring};
 use futures_util::{SinkExt, StreamExt};
 use service::harness::*;
@@ -685,6 +689,67 @@ fn send_json(addr: &str, method: &str, path: &str, user: &str, body: &str) -> Re
     }
 }
 
+/// What the local webhook receiver got: `(lowercased head, body)` of every non-challenge POST.
+type Got = std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>;
+
+/// A local HTTP receiver: echoes the validation challenge, records every other POST, answers `200`.
+async fn webhook_receiver() -> (String, Got) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let base = format!("http://{}", listener.local_addr().expect("addr"));
+    let got: Got = Default::default();
+    let seen = got.clone();
+    tokio::spawn(async move {
+        while let Ok((mut c, _)) = listener.accept().await {
+            let seen = seen.clone();
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let (head, body) = loop {
+                    let Ok(n) = c.read(&mut chunk).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        return;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                    let text = String::from_utf8_lossy(&buf).to_string();
+                    if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                        let head = head.to_ascii_lowercase();
+                        let len: usize = head
+                            .lines()
+                            .find_map(|l| l.strip_prefix("content-length:"))
+                            .and_then(|v| v.trim().parse().ok())
+                            .unwrap_or(0);
+                        if body.len() >= len {
+                            break (head, body.to_owned());
+                        }
+                    }
+                };
+                let v: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+                let answer = if v["type"] == "webhook.challenge" {
+                    serde_json::json!({ "challenge": v["challenge"] }).to_string()
+                } else {
+                    seen.lock().expect("lock").push((head, body));
+                    String::new()
+                };
+                let _ = c
+                    .write_all(
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                            answer.len()
+                        )
+                        .as_bytes(),
+                    )
+                    .await;
+            });
+        }
+    });
+    (base, got)
+}
+
 fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
@@ -776,6 +841,18 @@ async fn the_real_provider_process_enables_the_mailbox_services() {
         ("TOWHOM_CURSOR_KEYS_FILE", keys_file.display().to_string()),
     ];
     envs.extend(mail_env(&dir, &vault_url));
+    // P14.13: webhook delivery; the receiver below sits on loopback, the network this self-hosted operator lists.
+    let root_file = dir.join("webhook_root");
+    std::fs::write(&root_file, format!("{}\n", hex_key(0x3c))).expect("write root");
+    envs.extend([
+        (
+            "TOWHOM_WEBHOOK_ROOT_KEY_FILE",
+            root_file.display().to_string(),
+        ),
+        ("TOWHOM_WEBHOOK_PRIVATE_NETWORKS", "127.0.0.0/8".to_owned()),
+        ("TOWHOM_WEBHOOK_ALLOW_HTTP", "true".to_owned()),
+    ]);
+    let (hook_base, hook_got) = webhook_receiver().await;
 
     // The provider mode and the mailbox configuration go together.
     for (mode, extra) in [("--fake-provider", true), ("--real-providers", false)] {
@@ -843,6 +920,34 @@ async fn the_real_provider_process_enables_the_mailbox_services() {
         U_OWNER_A,
         r#"{"redirect_uri":"https://app.towhom.test/accounts/callback","state":"s1"}"#,
     );
+    // P14.13: register an endpoint (challenge through the guard), change a smart box, and let the process's own
+    // delivery loop post the event.
+    let webhook = send_json(
+        &addr,
+        "POST",
+        "/v1/webhooks",
+        U_OWNER_A,
+        &format!(r#"{{"url":"{hook_base}/hook","event_types":["box.updated"]}}"#),
+    );
+    let definition = serde_json::json!({
+        "name": "Invoices",
+        "version": 1,
+        "semantic": [{"label": "a customer asks for payment or sends an invoice", "min_score": 0.8}],
+        "action": "view_only"
+    })
+    .to_string();
+    let smart_box = send_json(
+        &addr,
+        "POST",
+        "/v1/smart-boxes",
+        U_OWNER_A,
+        &serde_json::json!({ "definition": definition }).to_string(),
+    );
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while hook_got.lock().expect("lock").is_empty() && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let delivered = hook_got.lock().expect("lock").clone();
     let _ = child.kill();
     let _ = child.wait();
     let mut stderr = String::new();
@@ -883,6 +988,23 @@ async fn the_real_provider_process_enables_the_mailbox_services() {
         "mailbox OAuth is configured: {:?}",
         oauth.body
     );
+    assert_eq!(
+        webhook.status, 200,
+        "webhooks are configured: {:?}",
+        webhook.body
+    );
+    assert!(
+        smart_box.status == 201 || smart_box.status == 200,
+        "{:?}",
+        smart_box.body
+    );
+    assert_eq!(delivered.len(), 1, "the delivery loop posted the event");
+    let (head, body) = &delivered[0];
+    let event: serde_json::Value = serde_json::from_str(body).expect("event json");
+    assert_eq!(event["type"], "box.updated");
+    assert_eq!(event["data"]["box_id"], smart_box.body["id"]);
+    assert!(head.contains("towhom-signature: t="), "{head}");
+    assert!(!stderr.contains(&hex_key(0x3c)), "{stderr}");
     assert!(
         !stderr.contains(PASSWORD) && !stderr.contains("postgres://"),
         "{stderr}"
@@ -1064,4 +1186,123 @@ fn configuration_parsing() {
     for bad in ["", "600", "600/0", "-1/60", "600/x", "1/86401"] {
         assert!(parse_limit(bad, "Q").is_err(), "{bad:?}");
     }
+}
+
+/// P14.13: the webhook variables. Unset → none; the companions need the root key; the root key needs the mailbox
+/// services; the `http` and private-network opt-ins are self-hosted only; errors name the variable, never the key.
+#[test]
+fn webhook_configuration_parsing() {
+    let dir = temp_dir("webhook-parse");
+    let root = dir.join("root");
+    let key = hex_key(0x4d);
+    std::fs::write(&root, format!("# webhook root\n{key}\n")).expect("write");
+    let bad = dir.join("bad");
+    std::fs::write(&bad, format!("{key}\n{key}\n")).expect("write");
+    let from = |pairs: Vec<(&'static str, String)>| {
+        move |k: &str| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.clone())
+    };
+    let root_var = ("TOWHOM_WEBHOOK_ROOT_KEY_FILE", root.display().to_string());
+
+    assert!(parse_webhooks(from(vec![]), true).expect("ok").is_none());
+    let w = parse_webhooks(from(vec![root_var.clone()]), true)
+        .expect("ok")
+        .expect("configured");
+    assert!(!w.allow_http);
+    assert!(w.policy.private_allow().is_empty());
+    assert!(!format!("{w:?}").contains(&key));
+    let w = parse_webhooks(
+        from(vec![
+            root_var.clone(),
+            (
+                "TOWHOM_WEBHOOK_PRIVATE_NETWORKS",
+                "10.0.0.0/8, 192.168.0.0/16".to_owned(),
+            ),
+            ("TOWHOM_WEBHOOK_ALLOW_HTTP", "true".to_owned()),
+        ]),
+        true,
+    )
+    .expect("ok")
+    .expect("configured");
+    assert!(w.allow_http);
+    assert_eq!(w.policy.private_allow().len(), 2);
+
+    // Environment, mailbox services configured, the variable the error names.
+    type Refusal = (Vec<(&'static str, String)>, bool, &'static str);
+    let cases: Vec<Refusal> = vec![
+        (
+            vec![("TOWHOM_WEBHOOK_ALLOW_HTTP", "true".to_owned())],
+            true,
+            "TOWHOM_WEBHOOK_ROOT_KEY_FILE",
+        ),
+        (
+            vec![root_var.clone()],
+            false,
+            "TOWHOM_VAULT_DATABASE_URL_FILE",
+        ),
+        (
+            vec![("TOWHOM_WEBHOOK_ROOT_KEY_FILE", bad.display().to_string())],
+            true,
+            "TOWHOM_WEBHOOK_ROOT_KEY_FILE",
+        ),
+        (
+            vec![(
+                "TOWHOM_WEBHOOK_ROOT_KEY_FILE",
+                dir.join("missing").display().to_string(),
+            )],
+            true,
+            "TOWHOM_WEBHOOK_ROOT_KEY_FILE",
+        ),
+        (
+            vec![
+                root_var.clone(),
+                ("TOWHOM_WEBHOOK_ALLOW_HTTP", "yes".to_owned()),
+            ],
+            true,
+            "TOWHOM_WEBHOOK_ALLOW_HTTP",
+        ),
+        (
+            vec![
+                root_var.clone(),
+                ("TOWHOM_WEBHOOK_PRIVATE_NETWORKS", "not-a-cidr".to_owned()),
+            ],
+            true,
+            "TOWHOM_WEBHOOK_PRIVATE_NETWORKS",
+        ),
+        (
+            vec![
+                root_var.clone(),
+                ("TOWHOM_BILLING", "official_cloud".to_owned()),
+                ("TOWHOM_WEBHOOK_ALLOW_HTTP", "true".to_owned()),
+            ],
+            true,
+            "TOWHOM_WEBHOOK_ALLOW_HTTP",
+        ),
+        (
+            vec![
+                root_var.clone(),
+                ("TOWHOM_BILLING", "official_cloud".to_owned()),
+                ("TOWHOM_WEBHOOK_PRIVATE_NETWORKS", "10.0.0.0/8".to_owned()),
+            ],
+            true,
+            "TOWHOM_WEBHOOK_PRIVATE_NETWORKS",
+        ),
+    ];
+    for (env, has_mail, names) in cases {
+        let err = parse_webhooks(from(env.clone()), has_mail).expect_err("refused");
+        assert!(err.contains(names), "{env:?}: {err}");
+        assert!(!err.contains(&key), "{err}");
+    }
+    // The official cloud with the root key alone: public https endpoints only.
+    let w = parse_webhooks(
+        from(vec![
+            root_var,
+            ("TOWHOM_BILLING", "official_cloud".to_owned()),
+        ]),
+        true,
+    )
+    .expect("ok")
+    .expect("configured");
+    assert!(!w.allow_http);
+    assert_eq!(w.policy.deployment(), egress::Deployment::OfficialCloud);
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -2473,6 +2473,7 @@ dependencies = [
  "futures-core",
  "getrandom 0.4.4",
  "hmac",
+ "serde_json",
  "sha2",
  "sqlx",
  "storage",
