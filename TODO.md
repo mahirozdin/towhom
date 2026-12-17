@@ -27,7 +27,7 @@
 | P11 | DONE | Product UX: inbox, reader, search | — |
 | P12 | IN_PROGRESS | Product UX: compose, settings | P12.14, P12.18–P12.24 |
 | P13 | IN_PROGRESS | AI | P13.10 (⏸M13) |
-| P14 | IN_PROGRESS | Agents | P14.18–P14.20 |
+| P14 | IN_PROGRESS | Agents | P14.18–P14.24 |
 | P15 | IN_PROGRESS | Commerce | P15.04 (⏸M10), P15.05 (⏸M07), P15.09–P15.10 |
 | P16 | IN_PROGRESS | Self-hosting, distribution | P16.04, P16.06 (⏸M17), P16.10–P16.14 |
 | P17 | NOT_STARTED | Hardening, beta | P17.01 |
@@ -378,50 +378,7 @@ P11 surfaces Important and boxes.
 
 ## P11 — Product UX: inbox, reader, search
 
-- **ID:** P11
-- **Durum:** DONE
-- **Bağımlılık:** P6, P8
-- **Amaç:** Reading and finding mail works on every surface within the performance budget.
-- **Blueprint:** P4 Product UX · docs: [ux](docs/product/ux.md), [ADR-0003](docs/adr/0003-html-reader-sandbox.md)
-
-### Alt işler
-Closed tasks keep their title here; full text: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
-- [x] **P11.01 — Important + Unified Inbox (UX-01).**
-- [x] **P11.02 — Folders and layouts (UX-02).**
-- [x] **P11.03 — Reader (UX-03).**
-- [x] **P11.04 — Remote content, links, unsubscribe.**
-- [x] **P11.05 — Reader corpus gate.**
-- [x] **P11.06 — Optimistic actions.**
-- [x] **P11.07 — Search (UX-05).**
-- [x] **P11.08 — Attachments and contacts (UX-11).**
-- [x] **P11.09 — Offline scope and sync health (UX-13).**
-- [x] **P11.10 — Client perf benches.**
-- [x] **P11.11 — Client budgets at 100k.**
-- [x] **P11.12 — Keep multi-selection on automatic mark-read.**
-- [x] **P11.13 — Report incomplete coverage for has-attachment/unread-only search.**
-- [x] **P11.14 — Open budget in a browser production build.**
-- [x] **P11.15 — Keep retained correspondent names through the v8 re-key.** `store/localStore.ts:233`: the post-upgrade rebuild deletes and recreates correspondent rows from surviving envelopes, so a name kept only by the base (address-only message still linked) is lost and a contact search for it finds nothing. Kaynak: P11 faz review.
-- [x] **P11.16 — Bound the FTS candidate scan for date-filtered searches.** `store/localStore.ts:478`: the second scan drops the upper date bound and materializes every newer hit before the final query discards it; keep the bound so the pass does not scale with the whole hit set. Kaynak: P11 faz review.
-- [x] **P11.17 — Report incomplete coverage when the attachment flag is unknown.** `store/search.ts:204`: a message whose envelope has neither `hasAttachments` nor attachment metadata has `has_attachments` NULL, yet counts as indexed, so attachment search shows a complete empty result and skips the provider fallback. Kaynak: P11 faz review.
-- [x] **P11.18 — Run the UX-01/02/03 scenarios on all four surfaces.** `apps/client/playwright.surfaces.config.ts:11`: the inbox account-filter/explanation, provider-folder/pane-layout and full reader thread/Reply-To specs run only in Chromium; add them to the surfaces config (Firefox, WebKit, Electron). Kaynak: P11 faz review.
-
-### Kabul kriterleri
-- UX-01/02/03/05/11/13 met in e2e on three engines + Electron; reader corpus and escape tests green.
-
-### Doğrulama
-```bash
-pnpm exec playwright test apps/client/e2e/inbox.spec.ts
-npm run verify:batch && npm run verify:smoke
-```
-
-### Artifact'ler
-`apps/client/src/{features,reader}`, `tests/html-corpus/`.
-
-### Riskler
-XSS in the shared client.
-
-### Handoff
-P12 completes compose and settings.
+- **Durum:** DONE · 18 iş · ayrıntı: [docs/todo/archive.md](docs/todo/archive.md#p11)
 
 ## P12 — Product UX: compose, settings, onboarding
 
@@ -547,6 +504,10 @@ P14 reuses the context builder.
 - [ ] **P14.18 — REST surface: organizations, teams, mailbox grants, policies, mail, events.** Remaining §13.2 groups of P14.01 in OpenAPI + clients (`POST /v1/organizations`, `/teams`, `/mailbox-grants`, `/policies`, `GET /v1/messages`, `/threads/{id}`, `/accounts/{id}/folders`, `GET /v1/events`); scope + cross-tenant tests each. Kaynak: P14.01. Kritik yol.
 - [ ] **P14.19 — MCP consent screen (EN+TR).** Web route at `TOWHOM_MCP_CONSENT_URL` (`request` kept across sign-in) over `getMcpAuthorization`/`decideMcpAuthorization`: client name (unverified), redirect host, scopes (high-risk marked), mailboxes, expiry, approve/deny → redirect; component tests. Kaynak: P14.12.
 - [ ] **P14.20 — Remaining MCP tools.** `mail.messages.list`/`.get`, `mail.threads.get`, `mail.events.list` over P14.18 REST, `mail.attachments.get`, `mail.messages.reply` (threaded reply draft + approval); cross-tenant tests. Kaynak: P14.12. Bağımlılık: P14.18. Kritik yol.
+- [ ] **P14.21 — Revoke a removed member's grants, agent tokens and webhook endpoints.** `DELETE /v1/memberships/{id}` only sets `status='removed'` (`service/src/memberships.rs:407`), so a re-invite of the same row restores old account grants, unrevoked agent grants and webhook endpoints; revoke them at removal (or re-invite), with a test. Kaynak: P14 faz review (P14-R1-1).
+- [ ] **P14.22 — Stop webhook_events growth for tenants without endpoints.** `emit()` always inserts (`storage/src/webhook_outbox.rs:187`) and nothing prunes `webhook_events`/`webhook_deliveries`; skip the insert when no enabled endpoint subscribes and add a retention job, with a test. Kaynak: P14 faz review (P14-R1-2).
+- [ ] **P14.23 — Bound unauthenticated /oauth/authorize pending store abuse.** Anyone can fill the 10,000-entry pending store (`service/src/mcp_oauth.rs:390`) and 503 every MCP consent; add per-IP/client rate limiting or per-source caps, with a test. Kaynak: P14 faz review (P14-R1-3).
+- [ ] **P14.24 — Keep the MCP pending request on a recoverable grant failure.** `decide_mcp_authorization` removes the pending request (`service/src/mcp_oauth.rs:492`) before `create_agent_grant` (line 514), so a 404/400/transient error forces a full OAuth restart; validate or restore before consuming, with a test. Kaynak: P14 faz review (P14-R1-4).
 
 ### Kabul kriterleri
 - Blueprint P5 exit gate (agent part): scope/security review done; E15, E16, E17 green in K2.

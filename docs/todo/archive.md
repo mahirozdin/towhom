@@ -403,3 +403,50 @@ Engine-specific Worker/OPFS quirks.
 
 ### Handoff
 P11/P12 build only on these interfaces.
+
+## P11 — Product UX: inbox, reader, search
+
+- **ID:** P11
+- **Durum:** DONE
+- **Bağımlılık:** P6, P8
+- **Amaç:** Reading and finding mail works on every surface within the performance budget.
+- **Blueprint:** P4 Product UX · docs: [ux](docs/product/ux.md), [ADR-0003](docs/adr/0003-html-reader-sandbox.md)
+
+### Alt işler
+Closed tasks keep their title here; full text: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
+- [x] **P11.01 — Important + Unified Inbox (UX-01).**
+- [x] **P11.02 — Folders and layouts (UX-02).**
+- [x] **P11.03 — Reader (UX-03).**
+- [x] **P11.04 — Remote content, links, unsubscribe.**
+- [x] **P11.05 — Reader corpus gate.**
+- [x] **P11.06 — Optimistic actions.**
+- [x] **P11.07 — Search (UX-05).**
+- [x] **P11.08 — Attachments and contacts (UX-11).**
+- [x] **P11.09 — Offline scope and sync health (UX-13).**
+- [x] **P11.10 — Client perf benches.**
+- [x] **P11.11 — Client budgets at 100k.**
+- [x] **P11.12 — Keep multi-selection on automatic mark-read.**
+- [x] **P11.13 — Report incomplete coverage for has-attachment/unread-only search.**
+- [x] **P11.14 — Open budget in a browser production build.**
+- [x] **P11.15 — Keep retained correspondent names through the v8 re-key.** `store/localStore.ts:233`: the post-upgrade rebuild deletes and recreates correspondent rows from surviving envelopes, so a name kept only by the base (address-only message still linked) is lost and a contact search for it finds nothing. Kaynak: P11 faz review.
+- [x] **P11.16 — Bound the FTS candidate scan for date-filtered searches.** `store/localStore.ts:478`: the second scan drops the upper date bound and materializes every newer hit before the final query discards it; keep the bound so the pass does not scale with the whole hit set. Kaynak: P11 faz review.
+- [x] **P11.17 — Report incomplete coverage when the attachment flag is unknown.** `store/search.ts:204`: a message whose envelope has neither `hasAttachments` nor attachment metadata has `has_attachments` NULL, yet counts as indexed, so attachment search shows a complete empty result and skips the provider fallback. Kaynak: P11 faz review.
+- [x] **P11.18 — Run the UX-01/02/03 scenarios on all four surfaces.** `apps/client/playwright.surfaces.config.ts:11`: the inbox account-filter/explanation, provider-folder/pane-layout and full reader thread/Reply-To specs run only in Chromium; add them to the surfaces config (Firefox, WebKit, Electron). Kaynak: P11 faz review.
+
+### Kabul kriterleri
+- UX-01/02/03/05/11/13 met in e2e on three engines + Electron; reader corpus and escape tests green.
+
+### Doğrulama
+```bash
+pnpm exec playwright test apps/client/e2e/inbox.spec.ts
+npm run verify:batch && npm run verify:smoke
+```
+
+### Artifact'ler
+`apps/client/src/{features,reader}`, `tests/html-corpus/`.
+
+### Riskler
+XSS in the shared client.
+
+### Handoff
+P12 completes compose and settings.
