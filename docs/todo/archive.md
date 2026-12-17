@@ -91,6 +91,9 @@ Full text of closed tasks in open phases, moved from TODO.md to keep it within i
 - [x] **P4.15 — towhom-api stub: P4.06 error envelope and X-Request-Id.** `backend/bin/api/src/lib.rs:82` answered flat error bodies without `X-Request-Id`, against `contracts/openapi.yaml`; align stub, contract test. Kaynak: P4 faz review.
 - [x] **P4.16 — Rust client: reject a JSON array as an error envelope.** `infra/scripts/openapi_gen.py:880`: a 429 body `{"error":["quota_exceeded","msg",true,"req_q1"]}` is accepted positionally as `UnknownCode`; it must stay `ClientError::Unexpected`. Test in `generated_client.rs`. Kaynak: P4 faz review (P4-R1-1, minor).
 - [x] **P4.17 — towhom-api stub: echo X-Request-Id past a non-UTF-8 header.** `backend/bin/api/src/lib.rs:150`: the UTF-8 line reader stops at a header with byte 0xE9, so `GET /health` returns a generated ID instead of echoing `req_123`. Read header lines as bytes; test in `contract.rs`. Kaynak: P4 faz review (P4-R1-2, minor).
+- [x] **P4.18 — Rust client: an extra field must not hide a valid error envelope.** `infra/scripts/openapi_gen.py:1002`: a 429 with `Retry-After: 120` and `{"error":{...},"diagnostic":1e400}` returned `ClientError::Api` before the JSON-first decode; now the unrepresentable extra number yields `Unexpected` and drops the retry info. Decode only the `error` object strictly; test in `generated_client.rs`. Kaynak: P4 faz review (P4-R0-2, minor).
+- [x] **P4.19 — Rust client: reject a duplicate `error` key.** `infra/scripts/openapi_gen.py:1002`: a 403 body `{"error":[],"error":{"code":"scope_required",...}}` is accepted as `ClientError::Api` because `serde_json::Value` keeps the last key; the direct parse rejected it as `Unexpected`. Keep duplicate-key rejection; test in `generated_client.rs`. Kaynak: P4 faz review (P4-R0-3, minor).
+- [x] **P4.20 — Bring TODO.md under the 60 KB budget.** `infra/scripts/doc_budget.py:32`: TODO.md is 64 KB > 60 KB, so `docs:check` exits 5 and full K2 is red (pre-existing; archiving P4 alone leaves 61.5 KB). Archive closed phases with `--archive-phases` until under budget. Kaynak: P4 faz review (P4-R0-4, P4-K2, major).
 
 ### P5
 
@@ -240,7 +243,7 @@ Full text of closed tasks in open phases, moved from TODO.md to keep it within i
 - [x] **P12.03 — Palette, shortcuts, gestures (UX-06).** Command palette, remappable Cmd/Ctrl shortcuts with collision check, gestures with non-gesture alternatives.
 - [x] **P12.04 — Snooze, scheduled, follow-up (UX-09).** Virtual `snoozed_until` + push, capability-aware scheduled view with cancel, follow-up states, working hours.
 - [x] **P12.05 — Settings (UX-12), slice 1 ([ADR-0020](docs/adr/0020-settings-ux12-delivered-in-slices.md)).** Every UX-12 section incl. server address, notification preview opt-in, AI/BYOK, agent access, export/delete. Delivered (ADR-0020 slice 1): server address + switch, mailboxes + Disconnect, offline scope, notification preview opt-in UI behind its source, AI consent + managed/BYOK model choice, privacy, plan. Remaining slices: preview consent endpoint + source P10.13, BYOK keys + export/delete P12.11, agent access P14.06, mounting in the app P12.13.
-- [x] **P12.06 — Onboarding (§3.2), without Other autodiscovery ([ADR-0021](docs/adr/0021-onboarding-other-preset-and-journeys-deferred.md)).** Steps 1–6; guided Gmail app password, Microsoft sign-in, Other IMAP/JMAP with autodiscovery, plain-language credential note; e2e. Delivered and remaining: ADR-0021 (Other autodiscovery P12.12; browser/Electron journeys done in P12.09, devices MV-03).
+- [x] **P12.06 — Onboarding (§3.2), without Other autodiscovery ([ADR-0021](docs/adr/0021-onboarding-other-preset-and-journeys-deferred.md)).** Delivered: steps 1–6, preset picker, guided Gmail / Workspace app password, iCloud / Yahoo / Fastmail app passwords, Microsoft sign-in in the system browser, plain-language credential note before every password field, first inbox, intro and optional AI consent; journeys as component tests against a fake API. Not in this item (ADR-0021): "Other (IMAP/JMAP)" autodiscovery and manual server settings are P12.12 (done 2026-12-17); browser/Electron journeys done in P12.09, devices MV-03.
 - [x] **P12.07 — Device security ([ADR-0022](docs/adr/0022-public-computer-store-open-with-app-shell-store.md)).** Session/device list + revoke, optional app lock, "public computer" mode with no persistent cache; tests. Delivered and remaining: ADR-0022 (app-shell store open P12.13).
 - [x] **P12.08 — Accessibility and Turkish.** ARIA, focus order, RTL, high contrast, reduced motion/transparency, type scaling; axe in Playwright; complete TR strings (E12 UI).
 - [x] **P12.09 — Six-surface journeys (E01), machine surfaces ([ADR-0023](docs/adr/0023-e01-journeys-machine-surfaces-android-mobile-smoke-later.md)).** Three engines + Electron in `verify:smoke`, Android via optional `verify:smoke mobile`, rest MV-03; publish capability matrix. Delivered and remaining: ADR-0023 (Android P12.14, mail session P8.33, devices MV-03).
@@ -255,3 +258,195 @@ Full text of closed tasks in open phases, moved from TODO.md to keep it within i
 
 ## Closed task detail
 
+## P4 — Foundation: monorepo, contracts, gates
+
+- **ID:** P4
+- **Durum:** DONE
+- **Bağımlılık:** P1, P2
+- **Amaç:** A pinned monorepo whose K1/K2 entry points run real lint, type, test, build and gates.
+- **Blueprint:** P1 Foundation · docs: [conventions](docs/development/conventions.md), [verification](docs/development/verification.md)
+
+### Alt işler
+Closed tasks keep their title here; full text: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
+- [x] **P4.01 — Toolchains.**
+- [x] **P4.02 — Client workspace.**
+- [x] **P4.03 — Backend workspace.**
+- [x] **P4.04 — Real verify:batch.**
+- [x] **P4.05 — Real verify:smoke.**
+- [x] **P4.06 — OpenAPI skeleton.**
+- [x] ⛓P4.06 **P4.07 — Contract drift gate (I-16).**
+- [x] **P4.08 — i18n scaffolding (I-14).**
+- [x] **P4.09 — Design tokens (§3.1).**
+- [x] **P4.10 — License and supply-chain gates (I-13).**
+- [x] **P4.11 — Architecture gates (I-05, I-11).**
+- [x] **P4.12 — Bootstrap and CI jobs.**
+- [x] **P4.13 — bootstrap.sh `tool()` fails on a missing tool.**
+- [x] **P4.14 — Rust client keeps the error envelope on an unknown ErrorCode.**
+- [x] **P4.15 — towhom-api stub: P4.06 error envelope and X-Request-Id.**
+- [x] **P4.16 — Rust client: reject a JSON array as an error envelope.**
+- [x] **P4.17 — towhom-api stub: echo X-Request-Id past a non-UTF-8 header.**
+- [x] **P4.18 — Rust client: an extra field must not hide a valid error envelope.**
+- [x] **P4.19 — Rust client: reject a duplicate `error` key.**
+- [x] **P4.20 — Bring TODO.md under the 60 KB budget.**
+
+### Kabul kriterleri
+- Fresh checkout → bootstrap → green K2; I-05/I-11/I-13/I-14/I-16 gates each shown red once.
+
+### Doğrulama
+```bash
+cargo test --workspace && pnpm --filter client test
+npm run verify:batch && npm run verify:smoke
+```
+
+### Artifact'ler
+Workspace manifests, `contracts/openapi.yaml`, `tools/*`.
+
+### Riskler
+K2 runtime growth → parallel runners.
+
+### Handoff
+P5/P6 build inside this skeleton.
+
+## P5 — Foundation: backend core
+
+- **ID:** P5
+- **Durum:** DONE
+- **Bağımlılık:** P4
+- **Amaç:** The backend core is proven by security-boundary and cross-tenant tests.
+- **Blueprint:** P1 Foundation · docs: [data model](docs/architecture/data-model.md), [ADR-0010](docs/adr/0010-tenancy-roles-policy-audit.md)
+
+### Alt işler
+Closed tasks keep their title here; full text: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
+- [x] **P5.01 — Domain model.**
+- [x] **P5.02 — Storage and migrations.**
+- [x] **P5.03 — Tenancy schema.**
+- [x] **P5.04 — Authorization + cross-tenant harness (I-09).**
+- [x] **P5.05 — Mailbox and metadata schema.**
+- [x] **P5.06 — Remaining §9.4 schema.**
+- [x] **P5.07 — Auth.**
+- [x] **P5.08 — Credential vault (I-10).**
+- [x] **P5.09 — Log and telemetry allowlist (I-10, I-15).**
+- [x] **P5.10 — Jobs and outbox.**
+- [x] **P5.11 — Change feed and live channel.**
+- [x] **P5.12 — Provider trait and fake provider.**
+- [x] **P5.13 — API core and sync endpoints.**
+- [x] **P5.14 — No-body gates (I-06, E08).**
+- [x] **P5.15 — Audit writer.**
+- [x] **P5.16 — API composition root.**
+- [x] **P5.17 — Reject malformed snapshot `page_token` timestamps with 400.**
+- [x] **P5.18 — Accept the largest page token the server emits.**
+- [x] **P5.19 — Reap the API child on listener-wait timeout.**
+- [x] **P5.20 — Snapshot pagination must not repeat rows when a page ends on a BC timestamp.** `backend/crates/service/src/sync.rs:412`: with live messages dated 2 BC and 3 BC and limit 1, the first page returns the 2 BC row and `to_char(... 'YYYY-MM-DD"T"...')` encodes it without the era; PostgreSQL reads the token year 0002 as AD, both rows still sort below it, so the endpoint returns the same row and token indefinitely (the pinned base uses the same formatter and comparison; pre-existing). Encode and compare the era, or reject BC `received_at` consistently. Kaynak: P5 faz review.
+
+### Kabul kriterleri
+- Cross-tenant negatives pass for every endpoint (blueprint P1 exit gate, security part).
+- I-06/I-09/I-10/I-15 gates in K2, each shown red once.
+
+### Doğrulama
+```bash
+cargo test -p tenancy -p storage -p auth -p events
+npm run verify:batch && npm run verify:smoke
+```
+
+### Artifact'ler
+`backend/crates/*`, `backend/migrations/`.
+
+### Riskler
+RLS gaps; secrets in logs.
+
+### Handoff
+P6 uses sync endpoints; P7 implements `ProviderAdapter`.
+
+## P6 — Foundation: client core and shells
+
+- **ID:** P6
+- **Durum:** DONE
+- **Bağımlılık:** P4, P5
+- **Amaç:** One client core runs in all three shells and passes the offline round-trip.
+- **Blueprint:** P1 Foundation · docs: [client](docs/architecture/client.md), [sync](docs/architecture/sync.md)
+
+### Alt işler
+Closed tasks keep their title here; full text: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
+- [x] **P6.01 — LocalStore.**
+- [x] **P6.02 — PlatformAdapter + web adapter.**
+- [x] **P6.03 — Backend-only network layer (I-03).**
+- [x] **P6.04 — Sync engine.**
+- [x] **P6.05 — Outbox and optimistic projection.**
+- [x] **P6.06 — Sign-in and server address.**
+- [x] **P6.07 — Basic inbox, reader, compose.**
+- [x] **P6.08 — Electron shell.**
+- [x] **P6.09 — Capacitor shell.**
+- [x] ⛓P6.07 **P6.10 — Offline round-trip e2e (E04).**
+- [x] **P6.11 — Backend sign-in endpoints.**
+- [x] **P6.12 — Ignore stale server handshake in SignInScreen.**
+- [x] **P6.13 — Save the server only for the latest handshake.**
+- [x] **P6.14 — Keep an in-flight sign-in valid after the shared server changes.**
+- [x] **P6.15 — Do not revoke the winning session on a superseded retry pair.**
+- [x] **P6.16 — Do not let an older handshake overwrite the server chosen in another tab.** `apps/client/src/session/connect.ts:33` (major, preexisting): the latest-check counter is per store object, so a slow check for A in one tab still saves A over B that another tab connected on the same origin; compare against the stored address or a shared token, regression test with two stores. Kaynak: P6 faz review.
+- [x] **P6.17 — Keep an explicitly entered official URL custom when a legacy callback resumes.** `apps/client/src/session/signIn.ts:147` (minor): on a build storing only instanceId, the callback maps the official REST URL to an empty address, so a session the user selected as custom shows as official when capabilities report official=true; preserve the custom selection, regression test. Kaynak: P6 faz review.
+- [x] **P6.18 — Document the superseded-sibling retry exception in the token contract.** `contracts/openapi.yaml:1174` (minor): the contract calls a second presentation of a superseded sibling's token reuse, but a same-key retry within the window returns 401 again and keeps the session; describe it in the token endpoint, drift check green. Kaynak: P6 faz review.
+
+### Kabul kriterleri
+- Blueprint P1 exit gate: offline round-trip with fake provider in `verify:smoke`; boundary (I-03, CSP) and cross-tenant tests green; I-01/I-02 gates green.
+
+### Doğrulama
+```bash
+pnpm exec playwright test apps/client/e2e/offline.spec.ts
+npm run verify:batch && npm run verify:smoke
+```
+
+### Artifact'ler
+`apps/client/src/{store,platform,sync}`, `apps/shell-*`.
+
+### Riskler
+Engine-specific Worker/OPFS quirks.
+
+### Handoff
+P11/P12 build only on these interfaces.
+
+## P11 — Product UX: inbox, reader, search
+
+- **ID:** P11
+- **Durum:** DONE
+- **Bağımlılık:** P6, P8
+- **Amaç:** Reading and finding mail works on every surface within the performance budget.
+- **Blueprint:** P4 Product UX · docs: [ux](docs/product/ux.md), [ADR-0003](docs/adr/0003-html-reader-sandbox.md)
+
+### Alt işler
+Closed tasks keep their title here; full text: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
+- [x] **P11.01 — Important + Unified Inbox (UX-01).**
+- [x] **P11.02 — Folders and layouts (UX-02).**
+- [x] **P11.03 — Reader (UX-03).**
+- [x] **P11.04 — Remote content, links, unsubscribe.**
+- [x] **P11.05 — Reader corpus gate.**
+- [x] **P11.06 — Optimistic actions.**
+- [x] **P11.07 — Search (UX-05).**
+- [x] **P11.08 — Attachments and contacts (UX-11).**
+- [x] **P11.09 — Offline scope and sync health (UX-13).**
+- [x] **P11.10 — Client perf benches.**
+- [x] **P11.11 — Client budgets at 100k.**
+- [x] **P11.12 — Keep multi-selection on automatic mark-read.**
+- [x] **P11.13 — Report incomplete coverage for has-attachment/unread-only search.**
+- [x] **P11.14 — Open budget in a browser production build.**
+- [x] **P11.15 — Keep retained correspondent names through the v8 re-key.** `store/localStore.ts:233`: the post-upgrade rebuild deletes and recreates correspondent rows from surviving envelopes, so a name kept only by the base (address-only message still linked) is lost and a contact search for it finds nothing. Kaynak: P11 faz review.
+- [x] **P11.16 — Bound the FTS candidate scan for date-filtered searches.** `store/localStore.ts:478`: the second scan drops the upper date bound and materializes every newer hit before the final query discards it; keep the bound so the pass does not scale with the whole hit set. Kaynak: P11 faz review.
+- [x] **P11.17 — Report incomplete coverage when the attachment flag is unknown.** `store/search.ts:204`: a message whose envelope has neither `hasAttachments` nor attachment metadata has `has_attachments` NULL, yet counts as indexed, so attachment search shows a complete empty result and skips the provider fallback. Kaynak: P11 faz review.
+- [x] **P11.18 — Run the UX-01/02/03 scenarios on all four surfaces.** `apps/client/playwright.surfaces.config.ts:11`: the inbox account-filter/explanation, provider-folder/pane-layout and full reader thread/Reply-To specs run only in Chromium; add them to the surfaces config (Firefox, WebKit, Electron). Kaynak: P11 faz review.
+
+### Kabul kriterleri
+- UX-01/02/03/05/11/13 met in e2e on three engines + Electron; reader corpus and escape tests green.
+
+### Doğrulama
+```bash
+pnpm exec playwright test apps/client/e2e/inbox.spec.ts
+npm run verify:batch && npm run verify:smoke
+```
+
+### Artifact'ler
+`apps/client/src/{features,reader}`, `tests/html-corpus/`.
+
+### Riskler
+XSS in the shared client.
+
+### Handoff
+P12 completes compose and settings.

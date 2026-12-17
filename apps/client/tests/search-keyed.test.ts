@@ -221,6 +221,36 @@ describe('newest-first search through time-keyed IDs (P11.11)', { timeout: 60_00
     base.close();
   });
 
+  it('a date-bounded search does not read the hits newer than its range as candidates (P11.16)', async () => {
+    // A date range that ends long before the newest hits: the exact re-sort must stay inside the range, so the candidate
+    // pass scales with the hits in the range (plus the two-day margin below it), not with every newer hit.
+    const base = await memDb();
+    const scans: number[][] = [];
+    const spy: MemDb = {
+      raw: base.raw,
+      exec: (sql, opts) => (opts ? base.exec(sql, opts) : base.exec(sql)),
+      selectValue: (sql, bind) => base.selectValue(sql, bind),
+      selectArrays: (sql, bind) => {
+        const out = base.selectArrays(sql, bind);
+        if (/^SELECT rowid FROM fts_messages WHERE fts_messages MATCH/.test(sql)) scans.push(out.map(([id]) => Number(id)));
+        return out;
+      },
+      close: () => base.close(),
+    };
+    const rows = corpus();
+    const store = await storeWith(rows, spy);
+    const after = '2026-11-21T00:00:00Z';
+    const before = '2026-11-25T00:00:00Z';
+    scans.length = 0;
+    expect(await ids(store, { text: 'notes', after, before, limit: 3 }))
+      .toEqual(expected(rows, (r) => has('notes')(r) && r.at >= after && r.at < before, 3));
+    expect(scans, 'the candidate pass ran').toHaveLength(1);
+    const beforeSecond = Date.parse(before) / 1000;
+    const newer = (scans[0] ?? []).filter((id) => Math.floor(id / 2 ** 20) > beforeSecond);
+    expect(newer, 'candidates newer than the range').toEqual([]);
+    store.close();
+  });
+
   it('no search statement sorts every FTS hit', async () => {
     const base = await memDb();
     const plans: string[][] = [];

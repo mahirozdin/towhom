@@ -6,17 +6,19 @@
 //     cascade (step-up protected), then this device drops the mailbox's local copy; nothing changes at the provider;
 //   - offline cache scope per mailbox (OfflineScopeList.tsx, shared with the sync health details);
 //   - notifications: how notifications reach this device on this server (push, tray, degraded or only while open;
-//     P16.05, notificationMode.ts), and sender and subject on the lock screen only with the member's opt-in (default
-//     off);
+//     P16.05, notificationMode.ts), a switch for background push on this device (P10.13: the permission prompt comes
+//     from that click), and sender and subject on the lock screen only with the member's opt-in (default off);
 //   - AI: the AI processing consent (allow / withdraw, also with AI off) and the models this server offers, managed
-//     or with the member's own key (BYOK);
+//     or with the member's own key (BYOK); with a ByokSource the member's own keys (P12.11, AccountData.tsx: added
+//     with consent, never shown again, removable at once);
 //   - privacy: what stays blocked or out of training by design;
 //   - agent access (P14.06, UX-15): the developer settings — agent tokens and scopes, MCP connection instructions,
 //     webhooks with secret rotation and the delivery log (features/developer/DeveloperSettings.tsx); shown only
 //     with a DeveloperSource, i.e. when the REST façade is available (ADR-0020);
+//   - your data (P12.11, AccountData.tsx): download what ToWhom stores about the member, and delete the account
+//     (ADR-0015 retention rule stated, confirmed, step-up protected; this device signs out afterwards);
 //   - plan: the plan and credit panel (P15.06).
-// Signatures (P12.01), working hours (P12.04), BYOK key management and account export / deletion (P12.11) add their
-// sections here when their backends exist.
+// Signatures (P12.01) and working hours (P12.04) add their sections here when their backends exist.
 import { type FormEvent, type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import { useT } from '../../i18n/I18nProvider';
 import type { MessageKey } from '../../i18n';
@@ -35,6 +37,10 @@ import type { PlanSource } from '../plan/planPanel';
 import { errorMessage } from '../signin/SignInScreen';
 import type { PlatformCapabilities } from '../../platform/adapter';
 import { notificationMode } from './notificationMode';
+import { AccountData, ByokKeys } from './AccountData';
+import type { AccountDataSource, ByokSource } from './accountData';
+import type { AccountDeletion } from '../../generated/api';
+import type { PushEnableOutcome, PushRegistrar } from '../../sync/push';
 import { type AccountDisconnector, type DisconnectOutcome, type NotificationPreviewSource, disconnectOutcome } from './settings';
 
 export interface SettingsProps {
@@ -51,14 +57,24 @@ export interface SettingsProps {
   disconnect?: AccountDisconnector;
   /** This surface's capability flags (`PlatformAdapter.capabilities`); omitted = the delivery mode is not shown. */
   surface?: Pick<PlatformCapabilities, 'webPush' | 'nativePush' | 'tray'>;
-  /** Notification preview consent (P10.13); omitted = the server does not offer it yet. */
+  /** Notification preview consent (`createNotificationPreviewSource`, P10.13); omitted = the server does not offer it. */
   notifications?: NotificationPreviewSource;
+  /** Background push on this device (`createPushRegistrar`, P10.13); omitted or unavailable = no switch. */
+  push?: Pick<PushRegistrar, 'available' | 'enable' | 'disable'>;
   /** AI consent and models (`createAiSource`); omitted = AI is not offered by this server. */
   ai?: Pick<AiSource, 'consent' | 'setConsent' | 'listModels'>;
   /** Agent access (`createDeveloperSource`, UX-15); omitted = no agent access section. */
   developer?: DeveloperSource;
   /** Plan and credits (`createPlanSource`); omitted = no plan section. */
   plan?: PlanSource;
+  /** The member's own model keys (`createByokSource`, P12.11); omitted = no key management. */
+  byok?: ByokSource;
+  /** Export and account deletion (`createAccountDataSource`, P12.11); omitted = no "Your data" section. */
+  accountData?: AccountDataSource;
+  /** Saves the export file (default: a browser download). */
+  saveFile?(fileName: string, text: string): void;
+  /** The account deletion was requested: every session is revoked, so the app signs out. */
+  onAccountDeleted?(result: AccountDeletion): void;
   now?: () => Date;
   /** Called after Settings changed the local store (a mailbox removed, a scope saved). */
   onChanged?(): void;
@@ -108,6 +124,7 @@ export function Settings(props: SettingsProps) {
     { id: 'ai', title: 'settings.ai.title' },
     ...(props.developer ? [{ id: 'developer', title: 'settings.developer.title' as MessageKey }] : []),
     { id: 'privacy', title: 'settings.privacy.title' },
+    ...(props.accountData ? [{ id: 'data', title: 'settings.data.title' as MessageKey }] : []),
   ];
 
   return (
@@ -134,10 +151,11 @@ export function Settings(props: SettingsProps) {
       </Section>
       <Section id="notifications" title={t('settings.notifications.title')}>
         {props.surface ? <NotificationModeNote server={props.server} surface={props.surface} /> : null}
+        {props.push?.available ? <PushOnThisDevice push={props.push} /> : null}
         <NotificationSettings source={props.notifications} />
       </Section>
       <Section id="ai" title={t('settings.ai.title')}>
-        <AiSettings source={props.ai} />
+        <AiSettings source={props.ai} byok={props.byok} />
       </Section>
       {props.developer ? (
         <Section id="developer" title={t('settings.developer.title')}>
@@ -152,6 +170,12 @@ export function Settings(props: SettingsProps) {
         <p>{t('settings.privacy.noTraining')}</p>
         <p>{t('settings.privacy.choices')}</p>
       </Section>
+      {props.accountData ? (
+        <Section id="data" title={t('settings.data.title')}>
+          <AccountData source={props.accountData} {...(props.saveFile ? { save: props.saveFile } : {})}
+            {...(props.onAccountDeleted ? { onDeleted: props.onAccountDeleted } : {})} />
+        </Section>
+      ) : null}
       {props.plan ? <PlanPanel source={props.plan} {...(accounts ? { mailboxCount: accounts.length } : {})} /> : null}
     </div>
   );
@@ -321,6 +345,34 @@ function NotificationModeNote({ server, surface }: { server: ServerIdentity; sur
   return <p data-push-mode={mode}>{t(`settings.notifications.mode.${mode}`)}</p>;
 }
 
+/**
+ * Turning background push on asks the browser for permission at that moment (a user action in context, never on
+ * load); the subscription is registered with the backend. Turning it off removes it there and in the browser.
+ */
+function PushOnThisDevice({ push }: { push: NonNullable<SettingsProps['push']> }) {
+  const t = useT();
+  const [state, setState] = useState<'idle' | 'busy' | PushEnableOutcome | 'off' | 'offFailed'>('idle');
+  const enable = () => {
+    setState('busy');
+    push.enable().then(setState, () => setState('failed'));
+  };
+  const disable = () => {
+    setState('busy');
+    push.disable().then(() => setState('off'), () => setState('offFailed'));
+  };
+  return (
+    <div data-push-device={state}>
+      <button type="button" onClick={enable} disabled={state === 'busy'}>{t('settings.notifications.push.enable')}</button>
+      <button type="button" onClick={disable} disabled={state === 'busy'}>{t('settings.notifications.push.disable')}</button>
+      {state === 'enabled' ? <p role="status">{t('settings.notifications.push.enabled')}</p> : null}
+      {state === 'off' ? <p role="status">{t('settings.notifications.push.off')}</p> : null}
+      {state === 'refused' ? <p role="alert">{t('settings.notifications.push.refused')}</p> : null}
+      {state === 'failed' || state === 'unavailable' || state === 'offFailed'
+        ? <p role="alert">{t('settings.notifications.push.failed')}</p> : null}
+    </div>
+  );
+}
+
 type Loadable<T> = { readonly step: 'loading' } | { readonly step: 'failed' } | { readonly step: 'ready'; readonly value: T };
 
 function NotificationSettings({ source }: { source: NotificationPreviewSource | undefined }) {
@@ -366,7 +418,7 @@ function NotificationSettings({ source }: { source: NotificationPreviewSource | 
   );
 }
 
-function AiSettings({ source }: { source: SettingsProps['ai'] }) {
+function AiSettings({ source, byok }: { source: SettingsProps['ai']; byok: ByokSource | undefined }) {
   const t = useT();
   const [consent, setConsent] = useState<Loadable<AiConsent>>({ step: 'loading' });
   const [models, setModels] = useState<Model[] | null>(null);
@@ -422,6 +474,10 @@ function AiSettings({ source }: { source: SettingsProps['ai'] }) {
         </ul>
       )}
       <p>{t('settings.ai.byokNote')}</p>
+      {byok ? (
+        <ByokKeys source={byok}
+          providers={[...new Set((models ?? []).filter((m) => m.source === 'byok').map((m) => m.provider))]} />
+      ) : null}
     </>
   );
 }

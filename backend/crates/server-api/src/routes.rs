@@ -46,12 +46,22 @@ pub const ROUTES: &[Declared] = &[
         id: "getEntitlements",
         access: Access::Member(Permission::OrganizationRead),
     },
+    // P8 review r1: listing needs what reading an account needs; only accounts with a live grant are returned.
+    Declared {
+        id: "listAccounts",
+        access: Access::Member(Permission::MailboxRead),
+    },
     Declared {
         id: "connectAccount",
         access: Access::Member(Permission::MailboxModify),
     },
     Declared {
         id: "disconnectAccount",
+        access: Access::Member(Permission::MailboxModify),
+    },
+    // P12.12: autodiscovery for the "Other" preset needs what connecting needs; it reads nothing of the tenant.
+    Declared {
+        id: "discoverAccountSettings",
         access: Access::Member(Permission::MailboxModify),
     },
     // P8.13: starting a mailbox OAuth needs what connecting needs, plus a live `manage` grant on the account
@@ -184,8 +194,60 @@ pub const ROUTES: &[Declared] = &[
         id: "revokeSession",
         access: Access::Member(Permission::OwnDevicesManage),
     },
+    // P10.13: push subscriptions of the caller's own devices and the caller's own preview consent (every role holds
+    // OwnDevicesManage). Changing them needs `profile:write`, which no agent grant can hold.
+    Declared {
+        id: "registerPush",
+        access: Access::Member(Permission::OwnDevicesManage),
+    },
+    Declared {
+        id: "unregisterPush",
+        access: Access::Member(Permission::OwnDevicesManage),
+    },
+    Declared {
+        id: "getNotificationPreviews",
+        access: Access::Member(Permission::OwnDevicesManage),
+    },
+    Declared {
+        id: "setNotificationPreviews",
+        access: Access::Member(Permission::OwnDevicesManage),
+    },
     // P14.02: agent grants are issued, listed and revoked by the member for their own membership (every role;
     // the accounts must be readable by the member). First-party only: no agent can hold `grants:manage`.
+    // P14.01 (KR40, ADR-0026): any active member reads the member list; inviting, changing a role and removing
+    // need members.manage (owner, admin). Accepting and listing one's own invitations run for a person who is not an
+    // active member of the inviting organization yet: the service runs the invitee check
+    // (`tenancy::authz::authorize_invitee`, the caller's own `invited` membership, scoped to its organization)
+    // instead of `authorize`; the declared permission is what an active member of that organization holds.
+    Declared {
+        id: "listMemberships",
+        access: Access::Member(Permission::MembersRead),
+    },
+    Declared {
+        id: "inviteMember",
+        access: Access::Member(Permission::MembersManage),
+    },
+    Declared {
+        id: "changeMembershipRole",
+        access: Access::Member(Permission::MembersManage),
+    },
+    Declared {
+        id: "removeMembership",
+        access: Access::Member(Permission::MembersManage),
+    },
+    Declared {
+        id: "acceptMembership",
+        access: Access::Member(Permission::OrganizationRead),
+    },
+    Declared {
+        id: "listMyInvitations",
+        access: Access::Member(Permission::OrganizationRead),
+    },
+    // P14.01: every role reads its own audit events; owners and admins (audit.read_organization) read all of them.
+    Declared {
+        id: "listAuditEvents",
+        access: Access::Member(Permission::AuditReadOwn),
+    },
     Declared {
         id: "listAgentGrants",
         access: Access::Member(Permission::MailboxRead),
@@ -196,6 +258,15 @@ pub const ROUTES: &[Declared] = &[
     },
     Declared {
         id: "revokeAgentGrant",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    // P14.12: the MCP consent screen; the decision issues an `mcp` agent grant exactly like createAgentGrant.
+    Declared {
+        id: "getMcpAuthorization",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "decideMcpAuthorization",
         access: Access::Member(Permission::MailboxRead),
     },
     // P14.05: webhook endpoints belong to the member (every role; account limits must be readable by the member);
@@ -331,6 +402,28 @@ pub const ROUTES: &[Declared] = &[
     Declared {
         id: "setAiConsent",
         access: Access::Member(Permission::MailboxRead),
+    },
+    // P12.11: the caller's own BYOK keys (service::byok authorizes MailboxRead: any member may bring their own key);
+    // export and the step-up deletion request are about the caller themself, readable by every active member.
+    Declared {
+        id: "listByokKeys",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "putByokKey",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "revokeByokKey",
+        access: Access::Member(Permission::MailboxRead),
+    },
+    Declared {
+        id: "exportAccountData",
+        access: Access::Member(Permission::OrganizationRead),
+    },
+    Declared {
+        id: "requestAccountDeletion",
+        access: Access::Member(Permission::OrganizationRead),
     },
     // P15.02: every member sees the organization's managed AI credits (the AI panel's credit indicator).
     Declared {

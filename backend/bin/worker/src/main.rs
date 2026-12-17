@@ -113,12 +113,27 @@ async fn run(config: ProcessConfig) -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    // P10.13: due reminders (and, once a decision model is bound, important new mail) are pushed through the
+    // instance's Web Push gateway when its VAPID identity is configured.
+    let worker = worker.with_push(config.push_gateways());
     let (stop, stopped) = tokio::sync::watch::channel(false);
     tokio::spawn(async move {
         shutdown_signal().await;
         let _ = stop.send(true);
     });
-    eprintln!("towhom-worker: running as {}", config.worker_id);
+    // P10.12: classification and `box.rescore` jobs run once the process holds a decision model
+    // (`Worker::with_decisions` over a `decision_engine::ModelPool`). The runtime binding of the selected artifact
+    // comes with the model selection (P2.08 / G-06, pending M15); until then mail stays visibly unclassified and
+    // custom boxes at partial coverage, never guessed.
+    eprintln!(
+        "towhom-worker: running as {} (no decision model loaded; web push {})",
+        config.worker_id,
+        if config.web_push.is_some() {
+            "on"
+        } else {
+            "off"
+        }
+    );
     match worker.run(stopped).await {
         Ok(()) => {
             eprintln!("towhom-worker: stopped");

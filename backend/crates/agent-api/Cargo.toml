@@ -20,10 +20,15 @@ serde_json = "1.0"
 service = { path = "../service" }
 # The one authorization implementation shared by REST and MCP (I-11).
 tenancy = { path = "../tenancy" }
+# P14.12: `application/x-www-form-urlencoded` parsing of the OAuth authorize query and token request. MIT OR
+# Apache-2.0; already in the graph (service).
+url = "2.5.9"
 # The local stdio transport (newline-delimited JSON-RPC over any async reader/writer).
 tokio = { version = "1.54.1", features = ["io-util"] }
 
 [dev-dependencies]
+# P14.12: the PKCE challenge of the OAuth acceptance test.
+auth = { path = "../auth" }
 # MCP acceptance (P14.04): the seeded API fixture and fake mail provider, and the REST contract's operation table
 # (each tool names a contract operation and its scope).
 http-body-util = "0.1.3"

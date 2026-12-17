@@ -14,14 +14,21 @@
 //! Provider names and notes are not user-facing strings here: the client maps [`PresetId::key`] and
 //! [`Quirk`] to localized text (I-14).
 
+//! * [`servers`]: servers the user names for a per-server preset (P8.25): protocol fit and the stored form the
+//!   backend keeps field-encrypted with the account.
+
 pub mod discovery;
 pub mod preset;
+pub mod servers;
 
 pub use discovery::{
-    Discovered, DiscoveryLookup, DiscoverySource, ManualSettings, PresetError, SrvRecord, discover,
-    email_domain, preset_for_domain, preset_for_mx,
+    Discovered, DiscoveryLookup, DiscoverySource, MAX_SESSION_URL_LEN, ManualSettings, PresetError,
+    SrvRecord, discover, email_domain, preset_for_domain, preset_for_mx,
 };
 pub use preset::{
     ArchiveMap, AuthPolicy, DEFAULT_IMAP_CONNECTIONS, Endpoint, JmapEndpoint, LaunchStatus, Limit,
     LimitSource, OAuthProvider, Preset, PresetId, PresetLimits, Protocol, Quirk, Transport,
 };
+/// The server types of [`ManualSettings`], so callers name servers without depending on the adapters.
+pub use provider_imap::{ImapServer, Security, SmtpServer};
+pub use provider_jmap::JmapServer;

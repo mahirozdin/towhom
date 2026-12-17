@@ -6,24 +6,31 @@
 //   * Outlook.com / Microsoft 365: "Sign in with Microsoft" opens the provider page outside the app; ToWhom never shows
 //     a password field for them; the result is the account's connection state on the server;
 //   * iCloud / Yahoo / Fastmail: where to create the app-specific password, then the field;
-//   * Other: the address decides — a known provider domain moves to that preset; a custom domain offers Google
-//     Workspace / Microsoft 365, and says that this server cannot detect other servers yet (TODO P12.12);
+//   * Other: a known provider domain moves to that preset; otherwise the backend's autodiscovery (P12.12) proposes a
+//     preset (Workspace / Microsoft 365 by MX) or IMAP / JMAP servers, which the user checks — and confirms when a host
+//     is outside the address domain or guessed — in the manual settings form (otherServers.ts) before the password;
 //   * before any password field: the plain-language note on what the backend stores and what it does not (I-10).
 // The secret lives only in the input until the connect request carries it to the backend vault.
 import { type FormEvent, useCallback, useEffect, useRef, useState } from 'react';
+import type { AccountDiscovery, AccountServers, MailProtocol } from '../../generated/api';
 import { useT } from '../../i18n/I18nProvider';
 import type { KeyValueStorage } from '../../session/serverAddress';
 import { type GmailState, answersOf, initialGmail, stepGmail } from './gmailFlow';
 import {
+  type ConnectInput,
   type ConnectProblem,
+  type DiscoveryProblem,
   type MailboxCallback,
   type OAuthError,
   type OnboardingApi,
   connectMailbox,
   connectProblem,
   connectionState,
+  discoverServers,
+  discoveryProblem,
   startMailboxSignIn,
 } from './mailboxConnect';
+import { type FormError, type FormField, type ServerForm, blankForm, formFromDiscovery, serversOf } from './otherServers';
 import { PICKER, type PresetKey, type PresetOption, presetForAddress, presetOption } from './presets';
 
 export interface ConnectedMailbox {
@@ -273,35 +280,181 @@ function MicrosoftGuide({ preset, initialEmail, props }: { preset: PresetOption;
   );
 }
 
-/** Other (IMAP/JMAP): the address picks a known provider, or the custom-domain choices. */
-function OtherGuide({ onPreset }: { onPreset(key: PresetKey, email: string): void }) {
+type OtherResult = 'idle' | 'invalid' | 'discovering' | 'found' | 'manual';
+
+/**
+ * Other (IMAP/JMAP): a known provider domain opens its preset at once; anything else asks the backend's autodiscovery
+ * (P12.12). A preset it finds (Workspace / Microsoft 365 by MX) opens that preset; IMAP or JMAP servers fill the
+ * settings form, which the user checks (and confirms when a host is outside the address domain or guessed) before the
+ * password is sent. When discovery gives nothing, the same form is filled in by hand.
+ */
+function OtherGuide({ api, busy, onPreset, onSubmit }: {
+  api: OnboardingApi;
+  busy: Busy;
+  onPreset(key: PresetKey, email: string): void;
+  onSubmit(email: string, secret: string, protocol: MailProtocol, servers: AccountServers): void;
+}) {
   const t = useT();
   const [email, setEmail] = useState('');
-  const [result, setResult] = useState<'idle' | 'invalid' | 'custom'>('idle');
+  const [result, setResult] = useState<OtherResult>('idle');
+  const [found, setFound] = useState<AccountDiscovery | null>(null);
+  const [problem, setProblem] = useState<DiscoveryProblem | null>(null);
+  const [form, setForm] = useState<ServerForm>(blankForm);
+  const [confirmed, setConfirmed] = useState(false);
+  const [secret, setSecret] = useState('');
+  const [error, setError] = useState<{ field: FormField | 'secret' | 'confirm'; error: FormError | 'secret' | 'confirm' } | null>(null);
+  const settingsHeading = useRef<HTMLHeadingElement>(null);
+  const showSettings = result === 'found' || result === 'manual';
+  useEffect(() => {
+    if (showSettings) settingsHeading.current?.focus();
+  }, [showSettings]);
+
+  const lookUp = async (ev: FormEvent) => {
+    ev.preventDefault();
+    const address = email.trim();
+    // A rough shape check only: the backend decides (it accepts internationalized domains such as şirket.com.tr).
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address)) return setResult('invalid');
+    const known = presetForAddress(address);
+    if (known) return onPreset(known, address);
+    setResult('discovering');
+    setProblem(null);
+    setError(null);
+    setConfirmed(false);
+    try {
+      const d = await discoverServers(api, address);
+      if (d.result === 'preset') {
+        const key = d.provider_preset as PresetKey | undefined;
+        if (key && PICKER.some((p) => p.key === key && p.key !== 'other')) return onPreset(key, address);
+        setFound(null);
+        setForm(blankForm());
+        return setResult('manual');
+      }
+      setFound(d);
+      setForm(formFromDiscovery(d));
+      setResult('found');
+    } catch (e) {
+      const p = discoveryProblem(e);
+      if (p === 'address') return setResult('invalid');
+      setProblem(p);
+      setFound(null);
+      setForm(blankForm());
+      setResult('manual');
+    }
+  };
+
   const submit = (ev: FormEvent) => {
     ev.preventDefault();
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) return setResult('invalid');
-    const known = presetForAddress(email);
-    if (known) return onPreset(known, email.trim());
-    setResult('custom');
+    const r = serversOf(form);
+    if (!r.ok) return setError({ field: r.field, error: r.error });
+    if (found?.confirm && !confirmed) return setError({ field: 'confirm', error: 'confirm' });
+    const s = secret.trim();
+    if (!s) return setError({ field: 'secret', error: 'secret' });
+    setError(null);
+    setSecret('');
+    onSubmit(email.trim(), s, r.protocol, r.servers);
   };
+
+  const set = (k: keyof ServerForm) => (e: { target: { value: string } }) => {
+    setForm((f) => ({ ...f, [k]: e.target.value }));
+    setError(null);
+  };
+  const invalid = (field: FormField) => error?.field === field;
+  const security = (id: string, k: 'imapSecurity' | 'smtpSecurity') => (
+    <>
+      <label htmlFor={id}>{t('onboarding.other.security')}</label>
+      <select id={id} value={form[k]} onChange={set(k)}>
+        <option value="implicit_tls">{t('onboarding.other.security.implicit_tls')}</option>
+        <option value="starttls">{t('onboarding.other.security.starttls')}</option>
+      </select>
+    </>
+  );
+  const errorText = error
+    ? error.error === 'secret'
+      ? t('onboarding.password.error.secret')
+      : t(`onboarding.other.error.${error.error}`)
+    : null;
+
   return (
     <section className="onboarding-guide" data-guide="other" data-result={result} aria-labelledby="other-title">
       <h2 id="other-title">{t('onboarding.other.title')}</h2>
       <p>{t('onboarding.other.body')}</p>
-      <form onSubmit={submit}>
+      <form onSubmit={(e) => void lookUp(e)}>
         <label htmlFor="other-email">{t('onboarding.connect.address')}</label>
         <input id="other-email" type="email" autoComplete="email" value={email} aria-invalid={result === 'invalid'}
-          onChange={(e) => { setEmail(e.target.value); setResult('idle'); }} />
-        <button type="submit">{t('onboarding.continue')}</button>
+          onChange={(e) => { setEmail(e.target.value); setResult('idle'); setFound(null); }} />
+        <button type="submit" disabled={result === 'discovering'}>{t('onboarding.continue')}</button>
       </form>
+      <div role="status" aria-live="polite">
+        {result === 'discovering' && <p>{t('onboarding.other.detecting')}</p>}
+      </div>
       {result === 'invalid' && <p role="alert">{t('onboarding.password.error.address')}</p>}
-      {result === 'custom' && (
-        <div role="status">
-          <p>{t('onboarding.other.custom')}</p>
-          <button type="button" onClick={() => onPreset('google_workspace', email.trim())}>{t('onboarding.preset.google_workspace')}</button>
-          <button type="button" onClick={() => onPreset('microsoft_365', email.trim())}>{t('onboarding.preset.microsoft_365')}</button>
-          <p>{t('onboarding.other.unavailable')}</p>
+      {showSettings && (
+        <div data-settings={found ? found.source : 'manual'}>
+          <h3 id="other-settings-title" ref={settingsHeading} tabIndex={-1}>{t('onboarding.other.settings')}</h3>
+          <p>{found ? t(`onboarding.other.found.${found.source as 'srv'}`) : t(problem === 'signed_out' || problem === 'busy' ? `onboarding.connect.problem.${problem}` : 'onboarding.other.manual')}</p>
+          {(!found || found.source === 'guess') && (
+            <div className="onboarding-answers">
+              <p>{t('onboarding.other.custom')}</p>
+              <button type="button" onClick={() => onPreset('google_workspace', email.trim())}>{t('onboarding.preset.google_workspace')}</button>
+              <button type="button" onClick={() => onPreset('microsoft_365', email.trim())}>{t('onboarding.preset.microsoft_365')}</button>
+            </div>
+          )}
+          <form onSubmit={submit} aria-labelledby="other-settings-title">
+            <label htmlFor="other-protocol">{t('onboarding.other.protocol')}</label>
+            <select id="other-protocol" value={form.protocol} onChange={set('protocol')}>
+              <option value="imap">{t('onboarding.other.protocol.imap')}</option>
+              <option value="jmap">{t('onboarding.other.protocol.jmap')}</option>
+            </select>
+            {form.protocol === 'imap' ? (
+              <>
+                <fieldset>
+                  <legend>{t('onboarding.other.incoming')}</legend>
+                  <label htmlFor="other-imap-host">{t('onboarding.other.host')}</label>
+                  <input id="other-imap-host" type="text" inputMode="url" autoCapitalize="off" spellCheck={false}
+                    value={form.imapHost} aria-invalid={invalid('imapHost')} onChange={set('imapHost')} />
+                  <label htmlFor="other-imap-port">{t('onboarding.other.port')}</label>
+                  <input id="other-imap-port" type="text" inputMode="numeric" value={form.imapPort}
+                    aria-invalid={invalid('imapPort')} onChange={set('imapPort')} />
+                  {security('other-imap-security', 'imapSecurity')}
+                </fieldset>
+                <fieldset>
+                  <legend>{t('onboarding.other.outgoing')}</legend>
+                  <label htmlFor="other-smtp-host">{t('onboarding.other.host')}</label>
+                  <input id="other-smtp-host" type="text" inputMode="url" autoCapitalize="off" spellCheck={false}
+                    value={form.smtpHost} aria-invalid={invalid('smtpHost')} onChange={set('smtpHost')} />
+                  <label htmlFor="other-smtp-port">{t('onboarding.other.port')}</label>
+                  <input id="other-smtp-port" type="text" inputMode="numeric" value={form.smtpPort}
+                    aria-invalid={invalid('smtpPort')} onChange={set('smtpPort')} />
+                  {security('other-smtp-security', 'smtpSecurity')}
+                </fieldset>
+              </>
+            ) : (
+              <fieldset>
+                <legend>{t('onboarding.other.jmapServer')}</legend>
+                <label htmlFor="other-jmap-host">{t('onboarding.other.host')}</label>
+                <input id="other-jmap-host" type="text" inputMode="url" autoCapitalize="off" spellCheck={false}
+                  value={form.jmapHost} aria-invalid={invalid('jmapHost')} onChange={set('jmapHost')} />
+                <label htmlFor="other-jmap-port">{t('onboarding.other.portOptional')}</label>
+                <input id="other-jmap-port" type="text" inputMode="numeric" value={form.jmapPort}
+                  aria-invalid={invalid('jmapPort')} onChange={set('jmapPort')} />
+              </fieldset>
+            )}
+            {found?.confirm && (
+              <div data-confirm="servers">
+                <p>{t('onboarding.other.confirmNote')}</p>
+                <input id="other-confirm" type="checkbox" checked={confirmed} aria-invalid={error?.field === 'confirm'}
+                  onChange={(e) => { setConfirmed(e.target.checked); setError(null); }} />
+                <label htmlFor="other-confirm">{t('onboarding.other.confirm')}</label>
+              </div>
+            )}
+            <StorageNote preset="other" />
+            <label htmlFor="other-secret">{t('onboarding.password.label')}</label>
+            <input id="other-secret" type="password" autoComplete="off" spellCheck={false} value={secret}
+              aria-invalid={error?.field === 'secret'} onChange={(e) => { setSecret(e.target.value); setError(null); }} />
+            <button type="submit" disabled={busy.kind === 'busy'}>{t('onboarding.connect.submit')}</button>
+          </form>
+          {errorText && <p role="alert">{errorText}</p>}
+          <Problem busy={busy} />
         </div>
       )}
     </section>
@@ -314,10 +467,10 @@ export function ConnectMailbox(props: ConnectMailboxProps) {
   const [choice, setChoice] = useState<{ preset: PresetOption; email: string } | null>(null);
   const [busy, setBusy] = useState<Busy>({ kind: 'idle' });
 
-  const submitSecret = async (preset: PresetOption, email: string, secret: string) => {
+  const submitSecret = async (preset: PresetOption, email: string, secret: string, servers?: ConnectInput['servers']) => {
     setBusy({ kind: 'busy' });
     try {
-      const r = await connectMailbox(api, { preset, email, secret });
+      const r = await connectMailbox(api, { preset, email, secret, ...(servers ? { servers } : {}) });
       setBusy({ kind: 'idle' });
       onConnected({ accountId: r.account.account_id, preset: preset.key });
     } catch (e) {
@@ -359,7 +512,10 @@ export function ConnectMailbox(props: ConnectMailboxProps) {
         <PasswordGuide key={key} preset={preset} initialEmail={email} busy={busy} onSubmit={(e, s) => void submitSecret(preset, e, s)} />
       )}
       {preset.guide === 'microsoft' && <MicrosoftGuide key={key} preset={preset} initialEmail={email} props={props} />}
-      {preset.guide === 'other' && <OtherGuide onPreset={(k, e) => setChoice({ preset: presetOption(k), email: e })} />}
+      {preset.guide === 'other' && (
+        <OtherGuide api={api} busy={busy} onPreset={(k, e) => { setBusy({ kind: 'idle' }); setChoice({ preset: presetOption(k), email: e }); }}
+          onSubmit={(e, s, protocol, servers) => void submitSecret(preset, e, s, { protocol, servers })} />
+      )}
     </div>
   );
 }

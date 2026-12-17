@@ -15,8 +15,16 @@
 // signature (a sealed device setting, editable here) follows the "-- " separator; both are appended to the plain-text
 // body only when the draft is saved. After the user stops typing the composer saves the local draft and, with the
 // backend's draft endpoints and a connection, the provider draft (src/composer/autosave.ts); offline the local draft
-// and the pending send cover it. Bcc, threading headers, rich text, attachments and From aliases (owner decision
-// KR39) are the open remainder of P12.01 (docs/todo/open-detail.md#p1201).
+// and the pending send cover it. Bcc (P12.01): an "Add Bcc" control opens the Bcc field (open from the start when
+// the draft already has blind recipients); its addresses go to the backend draft as `bcc` and count in the send
+// review's external check. Threading headers, rich text, attachments and From aliases (owner decision KR39) are
+// P12.18–P12.21 (docs/todo/open-detail.md).
+// P12.10 schedule send (UX-09, docs/architecture/sync.md "Scheduled send"): with `schedule` the composer offers
+// "Send later": the start of working hours when now is outside them, tomorrow and next week at the start of the
+// working day (src/composer/schedule.ts), or a custom future time. The chosen time goes with the queued draft as
+// `send_at`; a scheduled send has no Undo Send hold, it waits for its time and stays cancellable (here until the
+// backend took it, then in the Scheduled view). Until the backend has it the send waits on this device: the
+// composer and the Scheduled view say it is waiting for sync (`waiting_for_sync`).
 import { type ClipboardEvent, type FormEvent, useEffect, useRef, useState } from 'react';
 import { AiPanel } from '../ai/AiPanel';
 import type { AiApply, AiSource } from '../ai/aiPanel';
@@ -26,7 +34,10 @@ import { AUTOSAVE_DELAY_MS, type AutosaveApi, type AutosaveOutcome, autosaveProv
 import {
   type ReplyContext, composeBody, normalizeSignature, quotedHistory, replyFieldsSubject, replyRecipients, signatureSetting,
 } from '../../composer/reply';
+import { type SuggestedSendTime, sendTimeSuggestions } from '../../composer/schedule';
 import { estimateMessageBytes, megabytes, sizeState, type SizeState } from '../../composer/size';
+import { customTime } from '../reminders/reminderTime';
+import type { WorkingHoursView } from '../../sync/reminders';
 import {
   UNDO_SEND_CHOICES, UNDO_SEND_DEFAULT_S, UNDO_SEND_SETTING, secondsLeft, undoSendSeconds,
 } from '../../composer/undoSend';
@@ -38,6 +49,8 @@ import { type MailStoreCaller, cancelSend, draftProblem, queueSend, saveDraft } 
 export interface ComposerFields {
   to: string;
   cc: string;
+  /** P12.01: blind recipients (optional so callers that predate Bcc keep working; absent = none). */
+  bcc?: string;
   subject: string;
   body: string;
 }
@@ -50,6 +63,8 @@ export type ComposerStatus =
   | { readonly step: 'holding'; readonly until: number }
   | { readonly step: 'undone' }
   | { readonly step: 'queued' }
+  /** P12.10: queued with a send time; waits on this device until the backend takes it, then at the backend. */
+  | { readonly step: 'scheduled'; readonly at: number }
   | { readonly step: 'error'; readonly problem: DraftProblem | 'failed' };
 
 export function problemMessage(p: DraftProblem | 'failed'): MessageKey {
@@ -89,6 +104,58 @@ export interface ComposerViewProps {
   signature?: { value: string; onChange(value: string): void; onCommit?(): void };
   /** P12.01: last autosave result. */
   autosave?: AutosaveNote | null;
+  /** P12.10: Send later — the suggested times, the chosen one (null = send now) and its change. */
+  schedule?: ComposerSchedule;
+}
+
+export interface ComposerSchedule {
+  suggestions: readonly SuggestedSendTime[];
+  sendAt: Date | null;
+  now: Date;
+  onChoose(at: Date | null): void;
+}
+
+function useTimeText() {
+  const locale = useLocale();
+  return (at: Date | number) => new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }).format(at);
+}
+
+/** "Send later": suggested times and a custom future time (P12.10). */
+function SendLater({ schedule, disabled }: { schedule: ComposerSchedule; disabled: boolean }) {
+  const t = useT();
+  const time = useTimeText();
+  const [custom, setCustom] = useState('');
+  const at = customTime(custom, schedule.now);
+  if (schedule.sendAt) {
+    return (
+      <div className="composer-schedule" data-part="schedule" data-send-at={schedule.sendAt.toISOString()}>
+        <p role="status">{t('mail.compose.schedule.chosen', { time: time(schedule.sendAt) })}</p>
+        <button type="button" data-action="send-now-instead" disabled={disabled} onClick={() => schedule.onChoose(null)}>
+          {t('mail.compose.schedule.clear')}
+        </button>
+      </div>
+    );
+  }
+  return (
+    <details className="composer-schedule" data-part="schedule">
+      <summary>{t('mail.compose.schedule.open')}</summary>
+      <ul className="composer-schedule-suggestions">
+        {schedule.suggestions.map((s) => (
+          <li key={s.kind}>
+            <button type="button" data-send-time={s.kind} disabled={disabled} onClick={() => schedule.onChoose(s.at)}>
+              {t(`mail.compose.schedule.${s.kind}`)} <span className="composer-schedule-when">{time(s.at)}</span>
+            </button>
+          </li>
+        ))}
+      </ul>
+      <label htmlFor="composer-send-at">{t('mail.compose.schedule.custom')}</label>
+      <input id="composer-send-at" type="datetime-local" value={custom} disabled={disabled} onChange={(e) => setCustom(e.currentTarget.value)} />
+      {custom !== '' && at === null ? <p role="alert">{t('mail.compose.schedule.pastTime')}</p> : null}
+      <button type="button" data-action="send-at-custom" disabled={disabled || at === null} onClick={() => at && schedule.onChoose(at)}>
+        {t('mail.compose.schedule.set')}
+      </button>
+    </details>
+  );
 }
 
 /** What the last autosave did: the local draft only, or the provider draft too, or why not. */
@@ -140,10 +207,13 @@ function Review({ review, onConfirm, onBack }: { review: SendReview; onConfirm: 
 
 export function ComposerView({
   fields, status, onChange, onSave, onSend, onCancelSend, onConfirmSend, onBackToEdit, onUndoSend, now, size = null,
-  undoSeconds, onUndoSecondsChange, mode = 'new', quote, signature, autosave = null,
+  undoSeconds, onUndoSecondsChange, mode = 'new', quote, signature, autosave = null, schedule,
 }: ComposerViewProps) {
   const t = useT();
-  const queued = status.step === 'queued';
+  const time = useTimeText();
+  const [bccOpen, setBccOpen] = useState(() => Boolean(fields.bcc));
+  const scheduled = status.step === 'scheduled';
+  const queued = status.step === 'queued' || scheduled;
   const holding = status.step === 'holding';
   const reviewing = status.step === 'review';
   const locked = queued || holding || reviewing;
@@ -154,7 +224,7 @@ export function ComposerView({
     if (!locked && !busy && !over) onSend();
   };
   const field = (k: keyof ComposerFields) => ({
-    value: fields[k],
+    value: fields[k] ?? '',
     readOnly: locked,
     onChange: (e: { currentTarget: { value: string } }) => onChange({ ...fields, [k]: e.currentTarget.value }),
   });
@@ -177,6 +247,16 @@ export function ComposerView({
       <input id="composer-to" type="email" multiple autoComplete="email" {...field('to')} />
       <label htmlFor="composer-cc">{t('mail.compose.cc')}</label>
       <input id="composer-cc" type="email" multiple autoComplete="email" {...field('cc')} />
+      {bccOpen || fields.bcc ? (
+        <>
+          <label htmlFor="composer-bcc">{t('mail.compose.bcc')}</label>
+          <input id="composer-bcc" type="email" multiple autoComplete="email" {...field('bcc')} />
+        </>
+      ) : (
+        <button type="button" data-action="show-bcc" disabled={locked} onClick={() => setBccOpen(true)}>
+          {t('mail.compose.bcc.show')}
+        </button>
+      )}
       <label htmlFor="composer-subject">{t('mail.compose.subject')}</label>
       <input id="composer-subject" type="text" {...field('subject')} />
       <label htmlFor="composer-body">{t('mail.compose.body')}</label>
@@ -208,8 +288,11 @@ export function ComposerView({
         ) : reviewing ? null : (
           <>
             <button type="button" onClick={onSave} disabled={busy}>{t('mail.compose.save')}</button>
-            <button type="submit" disabled={busy || over}>{t('mail.compose.send')}</button>
-            {undoSeconds !== undefined && onUndoSecondsChange ? (
+            <button type="submit" data-action={schedule?.sendAt ? 'schedule-send' : 'send'} disabled={busy || over}>
+              {schedule?.sendAt ? t('mail.compose.schedule.send') : t('mail.compose.send')}
+            </button>
+            {schedule ? <SendLater schedule={schedule} disabled={busy} /> : null}
+            {undoSeconds !== undefined && onUndoSecondsChange && !schedule?.sendAt ? (
               <>
                 <label htmlFor="composer-undo">{t('mail.compose.undoWindow')}</label>
                 <select id="composer-undo" value={undoSeconds} onChange={(e) => onUndoSecondsChange(Number(e.currentTarget.value))}>
@@ -227,7 +310,10 @@ export function ComposerView({
         {status.step === 'editing' && autosave ? <p role="status" data-autosave={autosave}>{t(`mail.compose.autosave.${autosave}`)}</p> : null}
         {holding && <p role="status">{t('mail.compose.holdingNote')}</p>}
         {status.step === 'undone' && <p role="status">{t('mail.compose.undone')}</p>}
-        {queued && <p role="status">{t('mail.compose.queued')}</p>}
+        {status.step === 'queued' && <p role="status">{t('mail.compose.queued')}</p>}
+        {status.step === 'scheduled' && (
+          <p role="status" data-send-state="waiting_for_sync">{t('mail.compose.scheduled', { time: time(status.at) })}</p>
+        )}
         {size?.state === 'near' && sizeParams && <p role="status" data-size="near">{t('mail.compose.size.near', sizeParams)}</p>}
         {status.step === 'error' && <p role="alert">{t(problemMessage(status.problem))}</p>}
       </div>
@@ -267,10 +353,16 @@ export interface ComposerProps {
   autosave?: { api?: AutosaveApi; organizationId?: string; online?: () => boolean };
   /** P12.01: idle time before autosave (default 2 s). */
   autosaveDelayMs?: number;
+  /**
+   * P12.10: Send later, with the user's working hours for the suggestions (null = not set or not loaded); omitted =
+   * no send-time choice. `now` is the clock (tests).
+   */
+  schedule?: { hours: WorkingHoursView | null; now?: () => Date };
 }
 
 const fieldsOf = (d?: LocalDraft): ComposerFields =>
-  d ? { to: d.to.join(', '), cc: d.cc.join(', '), subject: d.subject, body: d.body } : { to: '', cc: '', subject: '', body: '' };
+  d ? { to: d.to.join(', '), cc: d.cc.join(', '), bcc: (d.bcc ?? []).join(', '), subject: d.subject, body: d.body }
+    : { to: '', cc: '', bcc: '', subject: '', body: '' };
 
 function replyFields(original: OriginalAddresses, own: readonly string[]): Pick<ComposerFields, 'to' | 'cc'> {
   const r = replyAllRecipients(original, own);
@@ -287,13 +379,14 @@ function prefillFields(reply: ReplyContext | undefined, replyAllOf: OriginalAddr
 
 function startStatus(draft?: LocalDraft): ComposerStatus {
   if (draft?.status !== 'pending_send') return { step: 'editing' };
+  if (draft.sendAt) return { step: 'scheduled', at: Date.parse(draft.sendAt) };
   if (draft.sendAfter && holdRunning(draft, new Date().toISOString())) return { step: 'holding', until: Date.parse(draft.sendAfter) };
   return { step: 'queued' };
 }
 
 export function Composer({
   store, accountId, draft, initial, ai, newId = () => crypto.randomUUID(), onQueued, own: ownProp, replyAllOf, messageLimitBytes,
-  undoSendSeconds: undoProp, reply, signature: signatureProp, autosave, autosaveDelayMs = AUTOSAVE_DELAY_MS,
+  undoSendSeconds: undoProp, reply, signature: signatureProp, autosave, autosaveDelayMs = AUTOSAVE_DELAY_MS, schedule,
 }: ComposerProps) {
   const t = useT();
   const locale = useLocale();
@@ -337,6 +430,8 @@ export function Composer({
   const [now, setNow] = useState(() => Date.now());
   const queuedDraft = useRef<LocalDraft | null>(draft?.status === 'pending_send' ? draft : null);
   const [status, setStatus] = useState<ComposerStatus>(() => startStatus(draft));
+  const [sendAt, setSendAt] = useState<Date | null>(null);
+  const clock = schedule?.now ?? (() => new Date());
 
   useEffect(() => {
     if (ownProp) return;
@@ -419,7 +514,8 @@ export function Composer({
   const bodyOf = (f: ComposerFields) => (signatureOn || quote
     ? composeBody({ text: f.body, ...(signatureOn ? { signature } : {}), quote }) : f.body);
   const inputOf = (f: ComposerFields) => ({
-    draftId, accountId, to: parseRecipients(f.to), cc: parseRecipients(f.cc), subject: f.subject, body: bodyOf(f),
+    draftId, accountId, to: parseRecipients(f.to), cc: parseRecipients(f.cc), bcc: parseRecipients(f.bcc ?? ''),
+    subject: f.subject, body: bodyOf(f),
   });
   // The signature setting is written on leaving its field, on save and with the autosave, never per keystroke.
   const persistSignature = () => {
@@ -439,9 +535,18 @@ export function Composer({
     })()
     : null;
   const hold = () => {
+    if (sendAt && sendAt.getTime() <= clock().getTime()) {
+      setStatus({ step: 'error', problem: 'bad_send_time' });
+      return;
+    }
     setStatus({ step: 'saving' });
-    queueSend(store, draftId, undoS * 1000).then((d) => {
+    queueSend(store, draftId, undoS * 1000, sendAt ?? undefined).then((d) => {
       queuedDraft.current = d;
+      if (d.sendAt) {
+        setStatus({ step: 'scheduled', at: Date.parse(d.sendAt) });
+        onQueued?.(d);
+        return;
+      }
       const end = d.sendAfter ? Date.parse(d.sendAfter) : NaN;
       if (Number.isFinite(end) && end > Date.now()) {
         setStatus({ step: 'holding', until: end });
@@ -491,12 +596,24 @@ export function Composer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fields, signature, editing, autosaveOn, autosaveDelayMs, store]);
 
-  const queued = status.step === 'queued' || status.step === 'holding';
+  const queued = status.step === 'queued' || status.step === 'holding' || status.step === 'scheduled';
+  const schedNow = clock();
   return (
     <>
     <ComposerView
       fields={fields}
       status={status}
+      {...(schedule ? {
+        schedule: {
+          suggestions: sendTimeSuggestions(schedNow, schedule.hours),
+          sendAt,
+          now: schedNow,
+          onChoose: (at: Date | null) => {
+            setSendAt(at);
+            setStatus({ step: 'editing' });
+          },
+        },
+      } : {})}
       mode={reply?.mode ?? 'new'}
       quote={quote}
       autosave={autosaveNote}
@@ -532,7 +649,9 @@ export function Composer({
         if (size?.state === 'over') return;
         setStatus({ step: 'saving' });
         save().then(() => {
-          const review = sendReview({ to: parseRecipients(fields.to), cc: parseRecipients(fields.cc) }, {
+          const review = sendReview({
+            to: parseRecipients(fields.to), cc: parseRecipients(fields.cc), bcc: parseRecipients(fields.bcc ?? ''),
+          }, {
             own, ...(replyAllBase ? { replyAllOf: replyAllBase } : {}),
           });
           if (review) setStatus({ step: 'review', review });

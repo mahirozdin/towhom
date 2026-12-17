@@ -36,7 +36,8 @@ function installId(fs, dir, randomBytes) {
  * Runs the launch step and returns the controller. `{ decision }` is the rollback decision of this launch; when it
  * is `rollback` the previous AppImage is already back in place and the caller relaunches it (`relaunchPath`).
  * `ready()` ends a trial; `check({ serverOfficial })` checks the feed and, where the shell installs itself
- * (AppImage), downloads, verifies and installs the update, which then runs on trial at the next launch.
+ * (AppImage), downloads, verifies and installs the update, which then runs on trial at the next launch. While an
+ * installed update is still pending (not yet launched, or on trial) no further update is installed (`update-pending`).
  */
 function startUpdateLifecycle({ fs, dir, config, version, platform, arch, env, flatpakInfo, fetch, randomBytes }) {
   const mode = updater.installMode({ platform, env, flatpakInfo });
@@ -80,6 +81,10 @@ function startUpdateLifecycle({ fs, dir, config, version, platform, arch, env, f
         badVersions: state.badVersions,
       });
       if (!result.update || mode.mode !== 'self') return { ...result, installed: false };
+      // An installed update that has not yet proven healthy (waiting for the restart, or on trial) holds the
+      // rollback target in `.previous`: installing again would copy the unproven build over it, so rollback would
+      // restore a broken build. The next update installs once the trial ends (markHealthy clears `pending`).
+      if (state.pending) return { ...result, installed: false, reason: 'update-pending' };
       const { artifact } = result.update;
       const res = await fetch(artifact.url, { redirect: 'follow', cache: 'no-store' });
       if (!res.ok) throw new updater.UpdateError(`artifact download answered ${res.status}`);

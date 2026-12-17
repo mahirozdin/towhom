@@ -1,6 +1,6 @@
 # Provider integrations (IMAP/SMTP and JMAP)
 
-> Last updated: 2026-12-09 — P8.09
+> Last updated: 2026-12-16 — P8.30
 > Source: blueprint §7.1–§7.6 · Owner of: the canonical `ProviderAdapter` contract, provider presets, provider authentication reality, the Google Workspace path, and the IMAP + SMTP and JMAP adapters, and MIME parse/canonicalization, the server HTML pass and text extraction.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model](data-model.md) · [threat model](../security/threat-model.md)
@@ -132,6 +132,8 @@ Code (P8.02): [`backend/crates/provider-presets`](../../backend/crates/provider-
   guesses need the user's confirmation; every host still passes the `egress` guard at connect.
   `ManualSettings::validate` refuses missing servers, invalid hosts, port 0, SMTP port 25 and a non-`https`
   or credential-bearing session URL. Tests: `tests/presets.rs`, `tests/discovery.rs`.
+  The backend runs it for the client at `POST /v1/accounts/discovery` (P12.12, `service::discovery`: system DNS
+  through `hickory-resolver`, the well-known probe through the SSRF guard without credentials; [REST](../api/rest.md#connect-and-disconnect)).
 
 <sub>Blueprint §7.2</sub>
 
@@ -276,6 +278,8 @@ Crate: `provider-imap` · ADR: [ADR-0006](../adr/0006-canonical-ids-threading-sy
   `permission_denied`) and name the UIDVALIDITY of their UIDs; another epoch is `imap_uidvalidity_mismatch`
   (kind `cursor_invalid`: re-map first) and nothing is sent. Sets are compressed and sent in chunks of 200 ranges.
 - **Flags:** desired state, `UID STORE <set> +FLAGS.SILENT (\Seen)` / `-FLAGS.SILENT`; a replay is harmless.
+  The adapter skips a store whose state its known-message cache already holds and records every accepted
+  store in that cache, so Mark read then Mark unread before the next delta sends both (P8.28, `tests/flag_cache.rs`).
 - **Move:** `UID MOVE` with `MOVE`; else `UID COPY`, then `\Deleted` on exactly the copied UIDs, then
   `UID EXPUNGE` of exactly those UIDs (`UIDPLUS`). Without `UIDPLUS` the source copies are only flagged
   `\Deleted` (`CopyMarkDeleted`) — a plain `EXPUNGE`/`CLOSE` would also remove messages someone else marked, so
@@ -342,10 +346,20 @@ Crate: `provider-imap` · ADR: [ADR-0006](../adr/0006-canonical-ids-threading-sy
   cursor names the adapter instance and its generation, so another process's cursor, an uncommitted page's
   cursor, a UIDVALIDITY change or a vanished folder is `cursor_invalid` (controlled snapshot). Fetches use
   `BODY.PEEK` in `EXAMINE` ([`fetch.rs`](../../backend/crates/provider-imap/src/fetch.rs), 50 MiB response bound);
-  search runs `UID SEARCH TEXT` per folder (INBOX first, no paging); label membership is `unsupported`.
+  search runs `UID SEARCH TEXT` per folder (INBOX first, then folder order, newest UID first; scoped to the
+  query's folder when it names one); a page that fills before every match was returned carries a stateless
+  `next_page` naming the folder, its UIDVALIDITY and the UID it stopped at (older epoch → that folder again from
+  the top; unknown folder or malformed token → `cursor_invalid`), so no match is dropped behind a "last" page
+  (P8.30, `tests/search_paging.rs`). On Gmail every hit carries `X-GM-MSGID` — from the sync state when this
+  instance synced the folder's epoch, else read with `UID FETCH (UID X-GM-MSGID)` — so a hit's key equals the
+  stored one even in the API process, whose adapter has only the folder map (P8.34, `tests/gmail_search.rs`);
+  label membership is `unsupported`.
   Submission fetches the draft, takes the envelope from `From` and `To`/`Cc`/`Bcc`, submits over SMTP, then
-  (best effort) appends the Sent copy exactly once for `ClientAppends` and removes the draft. Test:
-  `stalwart_worker_adapter`.
+  (best effort) appends the Sent copy exactly once for `ClientAppends` and removes the draft only once a Sent copy
+  is confirmed: appended or already there, or for `ProviderSaves` found by Message-ID in the mapped Sent from its
+  pre-submission `UIDNEXT`. No mapped Sent, a refused append or an unseen provider copy keeps the draft as the only
+  sender-side copy (P8.27). Tests: `stalwart_worker_adapter`,
+  [`submit_sent_copy.rs`](../../backend/crates/provider-imap/tests/submit_sent_copy.rs).
 
 <sub>Blueprint §7.5</sub>
 
@@ -402,9 +416,12 @@ request resolves and checks afresh), `Basic` or `Bearer` auth (redacted).
   anchor is `cursor_invalid`); delta = `Email/changes` + `Email/get` (ids gone before the read are tombstones);
   actions = keyword / `mailboxIds` patches under `ifInState` (`stateMismatch` → `conflict`, a replay that changes
   nothing is not applied); drafts via upload + `Email/import`; submission via `EmailSubmission/set` with the
-  sender's identity and `onSuccessUpdateEmail` (draft → Sent, `$draft` cleared); `find_by_message_id` compares
-  the parsed `messageId` of every message of the folder (no header filter); notices from EventSource. Test:
-  `stalwart_worker_adapter`.
+  sender's identity and `onSuccessUpdateEmail` (draft → Sent, `$draft` cleared); JMAP has no idempotency key, so
+  a retried submission (lost response) first looks for the earlier acceptance and submits nothing when the draft
+  already sits in Sent without `$draft` or the provider holds a non-cancelled `EmailSubmission` of that Email
+  (`EmailSubmission/query` by `emailIds` + `/get` in the `Identity/get` request; P8.26); `find_by_message_id` compares
+  the parsed `messageId` of every message of the folder (no header filter); notices from EventSource. Tests:
+  `stalwart_worker_adapter`, `a_retried_submission_after_a_lost_response_delivers_once` (scripted).
 
 <sub>Blueprint §7.6</sub>
 
@@ -449,7 +466,7 @@ Both adapters hand raw RFC 5322 bytes to `mime::parse`, which runs in RAM only a
 - **Sanitizer (`mime::sanitize_html`, ADR-0003 first pass; the client's DOMPurify pass stays mandatory).** Bounds first, as on the client: over 2 MiB, or deeper than 128 open elements on a linear tokenizer pre-scan (void and implied-end elements not counted; raw-text elements read as the tree builder reads them: `noscript` is markup with scripting off, and `style`/`script`/`title` hold markup inside SVG/MathML), the part opens in the simplified text mode (no HTML, text only). Otherwise html5ever 0.40.1 (MIT OR Apache-2.0) builds the tree with scripting off and one iterative walk emits a canonical fragment: an element allowlist (formatting, tables, lists, `img`, `a`, `style`); script, frames, objects, forms controls, media, SVG/MathML, `template`/`noscript`, `meta`/`link`/`base` dropped with their content; unknown elements unwrapped; attributes from an allowlist only (no `on*`, no `data-*`, no namespaced attributes; `body` attributes survive on a wrapping `div`).
 - **URLs.** Links keep only `http(s)://host`, `mailto:` and `#fragment` (normalized like browsers do: tab/newline removed, `\` → `/`) and get `rel="noopener noreferrer" target="_blank"`. Images keep only `cid:` and small raster `data:` (≤ 256 KiB). A remote image loses its `src` and gets `data-towhom-remote="<n>"`, indexing `SanitizedHtml::remote_images`, which only the backend image proxy may load on user action. A remote image with a declared width or height of at most 2 px, or hidden, is a **tracking pixel**: dropped and only counted, never offered. `background`, `srcset`, `poster` and other URL attributes are removed and their remote values counted.
 - **CSS.** `<style>` and `style=""` are scrubbed on decoded CSS (comments and escapes resolved first): every `url()` except a small raster `data:` image, `@import`, `image-set()`/`image()`/`element()`/`cross-fade()`/`src()`/`paint()`/`expression()` and `behavior`/`-moz-binding` are removed in every context; `<` is escaped so a stylesheet cannot close its element. Decoding follows CSS Syntax Level 3 in one pass (`\72`, `\000072 `, `\R`, CRLF, mixed case) and at-rule names get the same checks; a decoded backslash is re-emitted as `\5c ` so the browser's own decoding can never form a new escape (`\\75rl(` → `url(`), on the server and in the client's `policy.ts` alike. A control character in an emitted attribute becomes a space, never nothing, so it cannot join two scrubbed tokens (`ur`⏎`l(`) back into a function. The report counts remote images, other blocked remote references, tracking pixels, removed elements/attributes/CSS, blocked links and hidden elements.
-- **HTML→text.** The same walk writes the visible text: whitespace collapsed outside `pre`, line breaks for blocks and `br`, an empty line after paragraphs and headings, spaces between table cells; scripts, styles and hidden elements (`hidden`, `display:none`, `visibility:hidden`, a `font-size`/`max-height`/`opacity` that is numerically zero in any spelling, such as `0`, `0.0px`, `.0` or `0%`) are left out and counted, so hidden prompt text never reaches AI context. The simplified mode extracts text with the tokenizer alone.
+- **HTML→text.** The same walk writes the visible text: whitespace collapsed outside `pre`, line breaks for blocks and `br`, an empty line after paragraphs and headings, spaces between table cells; scripts, styles and hidden elements (`hidden`, `display:none`, `visibility:hidden`, a `font-size`/`max-height`/`opacity` that is numerically zero in any spelling, such as `0`, `0.0px`, `.0` or `0%`, or a `calc()`/`min()`/`max()`/`clamp()` that evaluates to zero; the last valid declaration wins, and a declaration the browser drops or whose result cannot be checked — a wrong result type such as `opacity:calc(1px)`, `var()`/`env()` — never overrides an earlier zero; declarations split on top-level `;` only, so a `;` inside a quoted string or a `()`/`[]`/`{}` block, as in `font-family:'x;opacity:1'`, never forms a fake declaration) are left out and counted, so hidden prompt text never reaches AI context. The simplified mode extracts text with the tokenizer alone.
 - **Segmentation (`mime::segment_text`, `PartText::omissions`).** Labels byte ranges as body, quoted history, forwarded or signature and never changes the text (segments tile it exactly). Hints from HTML containers (Gmail `gmail_quote`/`gmail_signature`, `blockquote`, Thunderbird `moz-cite-prefix`/`moz-signature`, Yahoo `yahoo_quoted`, Outlook `divRplyFwdMsg`/`appendonsend`/`Signature`) and plain-text markers in English and Turkish: `>` lines with their attribution ("On … wrote:", "… tarihinde … şunu yazdı:", wrapped over two lines), Outlook header blocks (`From:`/`Kimden:` with a date and subject line), `-----Original Message-----`, forward banners (rest of the text is forwarded), the RFC 3676 `-- ` delimiter (at most 20 lines) and mobile "Sent from …"/"…'dan gönderildi" lines. Omissions report characters per kind for `relevant_text` ([ai-gateway](ai-gateway.md#token-optimized-representations)).
 - **Language tag (`mime::detect_language`).** Detected from the body segments with whatlang 0.18.0 (MIT; trigram/script statistics, no model, **I-02**/**I-05** untouched) on a 16 KiB prefix, as a BCP 47 tag (ISO 639-1 where one exists); when detection is not reliable, a well-formed declared `lang` of `<html>`/`<body>` is used; otherwise none.
 - **Tests:** `cargo test -p mime` `tests/sanitize.rs` (34 escape probes, placeholders, pixels, `cid:`/`data:`, links, CSS, text extraction, bounds, 2 MiB pathological inputs under a time bound), `tests/segment.rs` (English/Turkish replies, Outlook, forwards, signatures, HTML containers, omissions, language, redaction) and `tests/sanitize_properties.rs` (hostile HTML noise: output re-parses to policy-conforming markup within 2 s per case; segments always tile the text). Fuzzing: below; the visual golden corpus is P11.03.

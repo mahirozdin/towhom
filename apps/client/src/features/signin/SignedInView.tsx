@@ -2,11 +2,12 @@
 // Signed in (P6 review r1): the product session exists (tokens in memory). The user sees which server they are signed
 // in to and can sign out. P12.06: below that runs onboarding steps 3–6 (connect a mailbox, first inbox, Important /
 // All Inbox, optional AI) when the app hands in the onboarding wiring; after it ends another mailbox can be connected.
-// The mail screen itself opens with a mailbox session (AppShell).
 // P12.07: with `security` the view lists the signed-in devices, offers the app lock (or the public computer note)
 // and sits behind the app lock gate.
 // P14.03: with `approvals` the view shows the approval queue (UX-16), also behind the app lock gate.
-import { useState } from 'react';
+// P10.14: with `mail` (the session's store is open) the view shows the mail area: the workspace with the Screener and
+// the action views, and the custom boxes screen (SignedInMail), also behind the app lock gate.
+import { type ReactNode, useState } from 'react';
 import { ApprovalQueue, type ApprovalQueueProps } from '../approvals/ApprovalQueue';
 import { AppLockGate, DeviceSecurity, type DeviceSecurityProps } from '../security/DeviceSecurity';
 import { useT } from '../../i18n/I18nProvider';
@@ -24,9 +25,11 @@ export interface SignedInViewProps {
   security?: DeviceSecurityProps | undefined;
   /** The approval queue (P14.03): agent send requests waiting for the member's decision. */
   approvals?: ApprovalQueueProps | undefined;
+  /** The mail area (P10.14, `src/app/mailArea.tsx`): present once the session's local store is open. */
+  mail?: ReactNode;
 }
 
-export function SignedInView({ server, onSignOut, onboarding, onMailboxReady, security, approvals }: SignedInViewProps) {
+export function SignedInView({ server, onSignOut, onboarding, onMailboxReady, security, approvals, mail }: SignedInViewProps) {
   const t = useT();
   const [round, setRound] = useState(0);
   const [done, setDone] = useState(false);
@@ -51,6 +54,7 @@ export function SignedInView({ server, onSignOut, onboarding, onMailboxReady, se
       ) : (
         <Onboarding key={round} {...onboarding} onFinish={(m) => { setDone(true); onMailboxReady?.(m.accountId); }} />
       )}
+      {mail}
       {approvals && <ApprovalQueue {...approvals} />}
       {security && (
         <DeviceSecurity

@@ -272,3 +272,28 @@ fn abuse_configuration_is_a_validated_document() {
         "self_hosted_limits"
     );
 }
+
+/// P15.08: the service reads the verification and risk signals only when the guard binds the organization's plan.
+#[test]
+fn the_guard_says_when_it_binds_a_plan() {
+    let off = AbuseGuard::off();
+    assert!(off.is_off());
+    assert!(!off.applies_to("free"));
+    let unverified = Actor {
+        user: user(7),
+        verified: false,
+        risk_hold: true,
+    };
+    for _ in 0..5 {
+        assert_eq!(
+            off.check(&free(), &unverified, AbuseAction::Send, 0),
+            Ok(())
+        );
+    }
+    let g = official();
+    assert!(!g.is_off());
+    assert!(g.applies_to("free"));
+    assert!(!g.applies_to("pro"));
+    assert!(!g.applies_to(""));
+    assert!(!g.applies_to("FREE"));
+}

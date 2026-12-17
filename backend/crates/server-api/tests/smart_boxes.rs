@@ -35,7 +35,7 @@ use serde_json::json;
 use server_api::generated as wire;
 use server_api::http::{InstanceConfig, router};
 use service::harness::*;
-use service::smart_boxes::{BoxScorer, RescoreOutcome, ScoringTask, SmartBoxConfig};
+use service::smart_boxes::{BoxScorer, RescoreOutcome, ScoreFuture, ScoringTask, SmartBoxConfig};
 
 const M1: &str = "box-model-v1";
 const LABEL: &str = "a customer asks for payment or sends an invoice";
@@ -185,12 +185,12 @@ impl BoxScorer for Scorer {
         &self.model
     }
 
-    fn score(
-        &mut self,
-        task: &ScoringTask,
-        messages: &[(MessageId, u64)],
-    ) -> Vec<Option<Vec<f32>>> {
-        messages
+    fn score<'a>(
+        &'a mut self,
+        task: &'a ScoringTask,
+        messages: &'a [(MessageId, u64)],
+    ) -> ScoreFuture<'a> {
+        let out = messages
             .iter()
             .map(|(m, _)| {
                 self.asked.push(m.to_string());
@@ -200,7 +200,8 @@ impl BoxScorer for Scorer {
                     .flatten()
                     .map(|s| vec![s; task.labels().len()])
             })
-            .collect()
+            .collect();
+        Box::pin(async move { out })
     }
 }
 
@@ -334,6 +335,10 @@ async fn smart_boxes_over_http() {
     );
     let out = rescore(&service, &b.id, &mut s).await;
     assert_eq!((out.scored, out.pending, out.stale), (2, 1, 0));
+    assert_eq!(
+        out.remaining, 1,
+        "the unanswered message still needs a pass"
+    );
     let p = preview(&app, U_OWNER_A, &b.id).await.preview();
     assert_eq!(p.model_version.as_deref(), Some(M1));
     assert_eq!(
@@ -350,7 +355,7 @@ async fn smart_boxes_over_http() {
     // The next pass asks only for the message whose score is not current.
     let mut s = Scorer::new(M1, &[(MSG_A[2], Some(0.85))]);
     let out = rescore(&service, &b.id, &mut s).await;
-    assert_eq!((out.scored, out.pending), (1, 0));
+    assert_eq!((out.scored, out.pending, out.remaining), (1, 0, 0));
     assert_eq!(s.asked, vec![MSG_A[2].to_owned()]);
     let p = preview(&app, U_OWNER_A, &b.id).await.preview();
     assert_eq!((p.coverage.scored, p.coverage.complete), (3, true));

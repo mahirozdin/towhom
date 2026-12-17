@@ -131,6 +131,34 @@ pub fn check_agent_scope(granted: &[String], required: &str) -> Result<(), Scope
     Ok(())
 }
 
+/// The scope of agent context itself (`POST /v1/context`, `mail.context.get`); each representation also needs its
+/// own data scope ([`representation_scope`]).
+pub const CONTEXT_SCOPE: &str = "mail:context";
+/// The scope of message body text: every body representation and every AI call that reads mail needs it.
+pub const BODY_SCOPE: &str = "mail:body";
+/// The high-risk scope of destroying or relocating mail (P14.15, I-08): an agent's trash or move needs it plus a
+/// per-action approval, never `mail:modify` alone.
+pub const DELETE_SCOPE: &str = "mail:delete";
+
+/// The data scope a context representation needs on top of [`CONTEXT_SCOPE`] (P14.14): `metadata` →
+/// `mail:metadata`, `clean_text` and `relevant_text` → `mail:body`, `raw` → `mail:raw`. An unknown name has none
+/// (and is refused by the caller). One scope never stands in for another: `mail:raw` does not grant body text.
+pub fn representation_scope(representation: &str) -> Option<&'static str> {
+    match representation {
+        "metadata" => Some("mail:metadata"),
+        "clean_text" | "relevant_text" => Some(BODY_SCOPE),
+        "raw" => Some("mail:raw"),
+        _ => None,
+    }
+}
+
+/// [`check_agent_scope`] for every scope of `required`: the first denial stands.
+pub fn check_agent_scopes(granted: &[String], required: &[&str]) -> Result<(), ScopeDenial> {
+    required
+        .iter()
+        .try_for_each(|r| check_agent_scope(granted, r))
+}
+
 /// Contract operations that check a per-action approval themselves (P14.03): `requestApproval` creates a pending
 /// approval (nothing is sent) and `sendDraft` refuses an agent without an approved, unused approval bound to the
 /// exact draft. Only these may run under a granted high-risk scope.
@@ -248,5 +276,48 @@ mod tests {
         }
         assert_eq!(Audience::parse("REST"), None);
         assert_eq!(Audience::parse(""), None);
+    }
+
+    #[test]
+    fn each_context_representation_needs_context_and_its_own_data_scope() {
+        assert_eq!(representation_scope("metadata"), Some("mail:metadata"));
+        assert_eq!(representation_scope("clean_text"), Some("mail:body"));
+        assert_eq!(representation_scope("relevant_text"), Some("mail:body"));
+        assert_eq!(representation_scope("raw"), Some("mail:raw"));
+        assert_eq!(representation_scope("structured"), None);
+        assert_eq!(representation_scope("RAW"), None);
+        let need = |r: &str| [CONTEXT_SCOPE, representation_scope(r).expect("known")];
+        let all = held(&["mail:context", "mail:metadata", "mail:body", "mail:raw"]);
+        for r in ["metadata", "clean_text", "relevant_text", "raw"] {
+            assert_eq!(check_agent_scopes(&all, &need(r)), Ok(()), "{r}");
+            // The data scope alone, or context alone, is not enough.
+            let data = held(&[representation_scope(r).expect("known")]);
+            assert_eq!(
+                check_agent_scopes(&data, &need(r)),
+                Err(ScopeDenial::NotGranted),
+                "{r}"
+            );
+            assert_eq!(
+                check_agent_scopes(&held(&["mail:context"]), &need(r)),
+                Err(ScopeDenial::NotGranted),
+                "{r}"
+            );
+        }
+        // Raw does not stand in for body text, nor body for raw or metadata.
+        let raw_only = held(&["mail:context", "mail:raw"]);
+        assert_eq!(
+            check_agent_scopes(&raw_only, &need("relevant_text")),
+            Err(ScopeDenial::NotGranted)
+        );
+        let body_only = held(&["mail:context", "mail:body"]);
+        assert_eq!(
+            check_agent_scopes(&body_only, &need("raw")),
+            Err(ScopeDenial::NotGranted)
+        );
+        assert_eq!(
+            check_agent_scopes(&body_only, &need("metadata")),
+            Err(ScopeDenial::NotGranted)
+        );
+        assert_eq!(check_agent_scopes(&body_only, &[]), Ok(()));
     }
 }

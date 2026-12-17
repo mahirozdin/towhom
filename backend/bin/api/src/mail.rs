@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! The mailbox services of the API process (P8 review r1, TODO P8.24; docs/self-hosting/deployment.md
+//! The mailbox services of the API process (P8.24, first wired in P8 review r1; docs/self-hosting/deployment.md
 //! "API process configuration").
 //!
 //! With `--real-providers` the composition root enables, over the shared service layer:
@@ -10,6 +10,9 @@
 //!   connector (account row, preset servers, vault credential or OAuth token);
 //! * **remote content** (image proxy, one-click unsubscribe) through the SSRF guard with the public-only policy,
 //!   whatever the provider egress policy is: the URLs come from mail, never from the operator;
+//! * **"Other" autodiscovery** (`POST /v1/accounts/discovery`, P12.12): SRV / MX through the system DNS configuration
+//!   (`/etc/resolv.conf`; unreadable → refused at start) and the JMAP well-known probe through the SSRF guard with the
+//!   provider egress policy;
 //! * **mailbox OAuth** (`/v1/accounts/{id}/oauth/authorize`, the provider callback) when a client is configured.
 //!
 //! | Variable | Meaning |
@@ -32,6 +35,7 @@ use egress::{EgressGuard, EgressPolicy};
 use provider_sync::stream::{StreamKey, StreamKeyring};
 use service::Service;
 use service::accounts::{AccountsConfig, DEFAULT_STEP_UP_MAX_AGE_S};
+use service::discovery::{DiscoveryConfig, DnsDiscovery, LookupDiscovery};
 use service::drafts::{DraftsConfig, EngineDrafts};
 use service::mailbox_oauth::{MailboxOAuthConfig, MailboxOAuthProvider};
 use service::remote::{RemoteConfig, RemoteLimits};
@@ -277,6 +281,11 @@ pub async fn with_mail(
             RemoteLimits::default(),
             mail.trusted_authserv_ids.clone(),
         ));
+    // P12.12: "Other" autodiscovery — system DNS for SRV / MX, the JMAP well-known probe through the SSRF guard
+    // with the provider egress policy (a self-hosted server may sit on an allowed private network).
+    let discovery = DnsDiscovery::system(GuardedFetch::new(EgressGuard::new(mail.egress.clone())))
+        .map_err(|_| RootError::Config("/etc/resolv.conf"))?;
+    service = service.with_discovery(DiscoveryConfig::new(Box::new(LookupDiscovery(discovery))));
     if let Some(oauth) = mail.mailbox_oauth.clone() {
         service = service.with_mailbox_oauth(oauth);
     }

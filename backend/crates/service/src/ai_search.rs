@@ -31,7 +31,7 @@ use ai_gateway::lifecycle::{AiRequest, task_instructions};
 use ai_gateway::search::{self as gateway, Coverage, ScopeFacts, SearchCandidate, SearchRun};
 use ai_gateway::{ModelId, ModelRegistry, Prompt, Selection, SwitchPermission, TaskType};
 use domain::id::{MailboxAccountId, MessageId, OrganizationId, UserId};
-use storage::audit::{self, AuditActor, AuditEvent, AuditOutcome};
+use storage::audit::{self, AuditEvent, AuditOutcome};
 use tenancy::authz::Permission;
 
 pub use ai_gateway::search::{CoverageGap, MAX_CANDIDATES, Origin};
@@ -189,6 +189,8 @@ impl Service {
         request: &AiSearchRequest,
     ) -> Result<AiSearchOutcome, ServiceError> {
         let model = validate(request)?;
+        // P14.14: a search reads its candidates' text, so an agent needs a body scope besides `ai:invoke`.
+        crate::agents::require_agent_scopes(&[tenancy::scopes::BODY_SCOPE])?;
         let account = request.account;
 
         let mut auth = self.begin(caller, Permission::MailboxRead).await?;
@@ -213,6 +215,7 @@ impl Service {
         self.charge(&auth, Some(account))?;
         let policy = organization_ai_policy(&mut auth.tx, organization).await?;
         drop(auth);
+        let revision = crate::ai_requests::policy_version(policy.refs());
 
         let result = if consented {
             self.run_search(caller, key, request, model, policy, organization, user)
@@ -230,20 +233,10 @@ impl Service {
             ) => AuditOutcome::Denied,
             Err(_) => AuditOutcome::Failed,
         };
-        let revision = result.as_ref().ok().and_then(|o| {
-            o.answer.as_ref().and_then(|a| {
-                a.policy_refs
-                    .iter()
-                    .map(|p| p.revision)
-                    .max()
-                    .and_then(|r| u64::try_from(r).ok())
-                    .filter(|r| *r > 0)
-            })
-        });
         let mut tx = tenancy::scoped(&self.pool, organization, Some(caller.user)).await?;
         let mut event = AuditEvent::new(
             organization,
-            AuditActor::User(caller.user),
+            crate::agents::audit_actor(caller.user),
             AUDIT_ACTION,
             outcome,
             now_ms(),
@@ -332,7 +325,7 @@ impl Service {
                 c.id.parse()
                     .map_err(|_| ServiceError::Internal("message_id"))?;
             match self
-                .message_context(
+                .context_of(
                     caller,
                     account,
                     message,

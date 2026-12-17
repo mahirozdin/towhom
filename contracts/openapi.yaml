@@ -15,6 +15,8 @@
 # caller's AI processing consent (`GET`/`PUT /v1/ai/consent`) for the AI panel. P15.01: the organization's plan
 # entitlements (`GET /v1/entitlements`). P15.02: the organization's managed AI credits (`GET /v1/credits`). P12.04:
 # snoozes and follow-ups (`/v1/reminders`), working hours (`/v1/me/working-hours`) and the scheduled-send list.
+# P8 review r1: the readable mailbox accounts (`GET /v1/accounts`) the client seeds its local store from.
+# P12.12: autodiscovery for the "Other" preset (`POST /v1/accounts/discovery`).
 # Further endpoints of the map in
 # docs/api/rest.md are added here first, additively, by the task that builds them. `WS /v1/live` is not an
 # OpenAPI operation; its frames are specified in docs/architecture/sync.md#live-channel.
@@ -56,6 +58,12 @@ tags:
     description: Product sign-in (system-browser authorization-code flow with PKCE) and the token endpoint.
   - name: ai
     description: The AI gateway's model registry (generative AI runs only on the backend; I-02).
+  - name: privacy
+    description: Export of what ToWhom stores about the caller and account deletion (ADR-0015).
+  - name: tenancy
+    description: Organization memberships and invitations (API only in MVP, ADR-0010, ADR-0026).
+  - name: audit
+    description: The immutable audit trail (metadata only).
 paths:
   /health:
     get:
@@ -140,6 +148,45 @@ paths:
           $ref: '#/components/responses/RateLimited'
         default:
           $ref: '#/components/responses/Error'
+    delete:
+      operationId: requestAccountDeletion
+      summary: Request deletion of the caller's ToWhom account (step-up).
+      description: >-
+        High-risk and first-party only: needs a recent authentication (step-up; otherwise 401 step_up_required,
+        audited denied). Records one irreversible deletion request for the caller (a `deletion_jobs` row in the
+        request organization, target the user) and revokes every session of the caller at once, so every device
+        is signed out. The erase itself completes within the retention rule of ADR-0015 (within 30 days, subject
+        to legal exceptions: the billing ledger keeps its statutory retention, audit events their retention
+        window). A repeat while the request is open answers the same request. Provider mail is never touched: the
+        provider stays the source of truth.
+      tags: [privacy]
+      x-scope: privacy:manage
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+      responses:
+        '202':
+          description: The deletion request is recorded (or replayed); every session of the caller is revoked.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccountDeletion'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
   /v1/entitlements:
     get:
       operationId: getEntitlements
@@ -174,6 +221,39 @@ paths:
         default:
           $ref: '#/components/responses/Error'
   /v1/accounts:
+    get:
+      operationId: listAccounts
+      summary: The mailbox accounts of the request organization the caller can read.
+      description: >-
+        Every mailbox account of the request's organization on which the caller holds a live grant (directly or
+        through a team; an agent only the accounts its grant lists), in a stable order. An account without such a
+        grant is not listed, so its existence is never revealed. Summaries only: no address, credential, server or
+        provider cursor. The client seeds its local store from this list (P8 review r1), so a fresh profile — a
+        first sign-in on a device, or any sign-in after the sign-out wipe — starts syncing the accounts connected
+        elsewhere. Read-only; nothing at the provider changes.
+      tags: [accounts]
+      x-scope: accounts:read
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+      responses:
+        '200':
+          description: The readable accounts (possibly none).
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccountList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
     post:
       operationId: connectAccount
       summary: Connect a mailbox account (credential to the vault, or OAuth start).
@@ -216,6 +296,55 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/accounts/discovery:
+    post:
+      operationId: discoverAccountSettings
+      summary: Find the servers of an address for the "Other (IMAP/JMAP)" preset (autodiscovery, P12.12).
+      description: >-
+        Runs the backend's autodiscovery (docs/architecture/providers.md#provider-presets, blueprint §7.2) for a
+        login address, in order, first hit wins: a preset's own domain (no lookup), an MX record of Google or
+        Exchange Online (Google Workspace / Microsoft 365), a `_jmap._tcp` SRV record, the domain's JMAP
+        well-known URL (probed through the SSRF guard without any credential), `_imaps`/`_imap` and
+        `_submissions`/`_submission` SRV records, else the conventional `imap.<domain>` / `smtp.<domain>` guess.
+        The client never looks anything up itself (I-03). Nothing is stored, logged or connected and no credential
+        is sent; the answer only proposes settings for connectAccount. `confirm` = the user must confirm the hosts
+        before a password is sent to them (an SRV target outside the address domain, or a guess). POST keeps the
+        address out of URLs; it changes nothing, so the Idempotency-Key is only checked for presence. An address
+        without a DNS domain is 400; 503 when discovery is not enabled on this server.
+      tags: [accounts]
+      x-scope: accounts:write
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DiscoverAccountRequest'
+      responses:
+        '200':
+          description: The proposed settings.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccountDiscovery'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
         '429':
           $ref: '#/components/responses/RateLimited'
         '503':
@@ -1710,6 +1839,7 @@ paths:
         - $ref: '#/components/parameters/AuthState'
         - $ref: '#/components/parameters/DeviceId'
         - $ref: '#/components/parameters/Platform'
+        - $ref: '#/components/parameters/BootstrapCode'
       responses:
         '302':
           description: To the identity provider's authorization endpoint.
@@ -1776,9 +1906,11 @@ paths:
         fresh sibling pair in the same session (secrets are never stored, so the first answer itself is not
         replayed); the pair the first answer carried stays valid, and the first refresh with either pair ends the
         others. Once the client has refreshed, a late duplicate is refused with 401 (400 for a code) without
-        revoking the session. The first refresh with a sibling pair another pair's refresh ended is refused with
-        401 without revoking the session as well; a second refresh with it is reuse. The same grant under another
-        key, or after the window, is reuse.
+        revoking the session. The first refresh with a superseded sibling (a sibling pair another pair's refresh
+        ended) is refused with 401 without revoking the session as well, and that refused request retried with the
+        same Idempotency-Key within 300 s is refused with 401 again without revoking the session (a retry, not a
+        second presentation). Another refresh with the superseded pair, under another key or after the window, is
+        reuse. The same grant under another key, or after the window, is reuse.
       tags: [auth]
       security: []
       x-scope: public
@@ -1874,6 +2006,161 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/devices/{device_id}/push:
+    put:
+      operationId: registerPush
+      summary: Register (or replace) the push subscription of one of the caller's devices.
+      description: >-
+        P10.13 (ADR-0013, blueprint §6.6). Stores the Web Push subscription (endpoint + browser keys) or the APNs/FCM
+        device token of the caller's device `device_id` (the installation ID it signs in with). The channel must be
+        the platform's own (web → `web_push`, ios → `apns`, android → `fcm`); desktop shells have no push channel.
+        The subscription is stored only field-encrypted and is never returned or logged. A push is an opaque wake-up
+        hint (an event ID and a kind; sender and subject only after the member opted in with
+        `PUT /v1/me/notification-previews`); the client reconciles through the change feed. A repeat replaces the
+        earlier subscription. Applies to the caller's own devices only.
+      tags: [profile]
+      x-scope: profile:write
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/DeviceIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PushRegistration'
+      responses:
+        '200':
+          description: The subscription is stored.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PushRegistered'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+    delete:
+      operationId: unregisterPush
+      summary: Remove the push subscription of one of the caller's devices.
+      description: >-
+        P10.13. The device gets no further wake-ups (also one already planned but not yet sent). A device without a
+        subscription, another user's device or an unknown one is not_found (a repeat is not_found).
+      tags: [profile]
+      x-scope: profile:write
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/DeviceIdPath'
+      responses:
+        '200':
+          description: The subscription is removed.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PushUnregistered'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/me/notification-previews:
+    get:
+      operationId: getNotificationPreviews
+      summary: The caller's choice for sender and subject in notifications.
+      description: >-
+        P10.13 (consent purpose `notification_previews`; the newest recorded choice counts; default not granted).
+        `allowed_by_policy` is false when an enabled organization policy refuses previews: then every push stays
+        opaque whatever the member chose.
+      tags: [profile]
+      x-scope: profile:read
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+      responses:
+        '200':
+          description: The caller's current choice.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotificationPreviews'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+    put:
+      operationId: setNotificationPreviews
+      summary: Record the caller's choice for sender and subject in notifications.
+      description: >-
+        P10.13. Appends the member's own choice (grant or withdraw) to the append-only consent record. Withdrawing
+        takes effect for every push not yet started. Applies to the caller only, in the caller's organization.
+      tags: [profile]
+      x-scope: profile:write
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NotificationPreviewsChange'
+      responses:
+        '200':
+          description: The recorded choice.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotificationPreviews'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
         '404':
           $ref: '#/components/responses/NotFound'
         '429':
@@ -1992,6 +2279,92 @@ paths:
           $ref: '#/components/responses/ScopeRequired'
         '404':
           $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/mcp-authorizations/{authorization_id}:
+    get:
+      operationId: getMcpAuthorization
+      summary: A pending MCP client authorization, for the consent screen.
+      description: >-
+        P14.12 (blueprint §13.3, docs/api/mcp.md). The OAuth authorization request an MCP client started at
+        `GET /oauth/authorize`, as ToWhom's consent screen shows it: the client's own (unverified) name, the redirect
+        URI the code goes to, the scopes it asked for, the scopes the member may approve (with none asked for, every
+        non-high-risk grantable scope; a high-risk scope only when asked for by name), the resource and when the
+        request expires (10 minutes). Unknown, used or expired requests are not_found. First-party only: an agent
+        token is refused (`grants:manage` is never grantable).
+      tags: [agents]
+      x-scope: grants:manage
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/McpAuthorizationIdPath'
+      responses:
+        '200':
+          description: The pending authorization.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/McpAuthorization'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/mcp-authorizations/{authorization_id}/decide:
+    post:
+      operationId: decideMcpAuthorization
+      summary: Approve or deny a pending MCP client authorization.
+      description: >-
+        P14.12. `approve` issues an agent grant of the caller's own membership for the `mcp` audience exactly like
+        createAgentGrant (same checks: 1-50 readable accounts, else not_found; scopes among the grantable scopes of
+        the request, else bad_request; optional future expiry; audited `agent_grant.issue`) and a one-time code
+        (60 s) bound to the client, its redirect URI and PKCE challenge; the client redeems it at `POST /oauth/token`
+        for the grant's token. `deny` issues nothing. Either way the request is used up and the answer is the
+        client redirect (`code` or `error=access_denied`, with the client's `state` and `iss`). A used or expired
+        request is not_found. First-party only.
+      tags: [agents]
+      x-scope: grants:manage
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/McpAuthorizationIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/McpAuthorizationDecision'
+      responses:
+        '200':
+          description: Where the browser goes back to the MCP client.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/McpAuthorizationRedirect'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '429':
           $ref: '#/components/responses/RateLimited'
         default:
@@ -2653,6 +3026,164 @@ paths:
           $ref: '#/components/responses/RateLimited'
         default:
           $ref: '#/components/responses/Error'
+  /v1/privacy/export:
+    post:
+      operationId: exportAccountData
+      summary: Export what ToWhom stores about the caller.
+      description: >-
+        First-party only. A JSON document (format `towhom.account-export.v1`) of the caller's profile and
+        memberships, the request organization's mailbox accounts the caller holds a grant on (summaries), the
+        caller's consent records there, their live sessions and their BYOK key metadata (never a key). Mail itself
+        stays at the provider (the source of truth); the backend never stores bodies (I-06), so none is exported.
+        Nothing is changed; the export is audited `privacy.export`.
+      tags: [privacy]
+      x-scope: privacy:manage
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+      responses:
+        '200':
+          description: The export document.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccountExport'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/ai/byok-keys:
+    get:
+      operationId: listByokKeys
+      summary: The caller's own model-provider keys (metadata only).
+      description: >-
+        The BYOK keys the caller stored in the request organization: provider, optional custom URL, the consent
+        version and time. The key itself is never answered. 503 provider_unavailable when this server does not
+        offer BYOK.
+      tags: [ai]
+      x-scope: ai:read
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+      responses:
+        '200':
+          description: The caller's keys.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ByokKeyList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/ai/byok-keys/{provider}:
+    put:
+      operationId: putByokKey
+      summary: Store the caller's own key for one model provider.
+      description: >-
+        First-party only. Stores the member's own key (sealed in the vault, never answered, logged or audited;
+        I-10) for the provider, replacing an earlier one. Needs explicit consent bound to the consent text version
+        (`403 consent_required` without it); a malformed provider, key or URL is 400; the organization AI policy
+        may refuse BYOK or the provider (`403 ai_unavailable`, audited denied); a custom `https` URL whose target
+        the SSRF egress guard refuses is 400. Audited `ai.byok_key.store`.
+      tags: [ai]
+      x-scope: profile:write
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/ByokProviderPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ByokKeyPut'
+      responses:
+        '200':
+          description: The stored key's metadata.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ByokKey'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
+    delete:
+      operationId: revokeByokKey
+      summary: Revoke the caller's own key for one model provider.
+      description: >-
+        First-party only. Deletes the caller's key for the provider from the vault at once (also: consent
+        withdrawn); always allowed, also with AI switched off. No key for that provider is 404. Audited
+        `ai.byok_key.revoke`.
+      tags: [ai]
+      x-scope: profile:write
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/ByokProviderPath'
+      responses:
+        '200':
+          description: The key is revoked.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ByokKeyRevoked'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
+        default:
+          $ref: '#/components/responses/Error'
   /v1/reminders:
     get:
       operationId: listReminders
@@ -2871,6 +3402,279 @@ paths:
           $ref: '#/components/responses/RateLimited'
         default:
           $ref: '#/components/responses/Error'
+  /v1/memberships:
+    get:
+      operationId: listMemberships
+      summary: The members of the request organization.
+      description: >-
+        P14.01 (KR40, ADR-0026). Every membership of the request organization that is not removed — active,
+        invited and suspended — ordered by creation, at most 500. Any active member may read the list. First-party
+        only: an agent token is refused (`org:read` is never grantable). Never an address or a name: members are
+        product user IDs (the person shares theirs from getMe).
+      tags: [tenancy]
+      x-scope: org:read
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+      responses:
+        '200':
+          description: The memberships.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MembershipList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+    post:
+      operationId: inviteMember
+      summary: Invite a person by product user ID.
+      description: >-
+        P14.01 (KR40, ADR-0026). An owner or admin invites the person whose product user ID they were given
+        (`user_id` from that person's getMe) as `admin` or `member`; the membership starts `invited` and grants
+        nothing until the invitee accepts it (acceptMembership). An unknown, suspended or deleted user is
+        not_found; a personal organization cannot have a second member (bad_request); an active or suspended member
+        is conflict. Idempotent by state: inviting the same person with the same role while the invitation is open
+        answers the same invitation; another role is conflict. A removed member can be invited again. Audited
+        `membership.invite`.
+      tags: [tenancy]
+      x-scope: org:manage
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MemberInvite'
+      responses:
+        '200':
+          description: The invited membership.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Membership'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/memberships/{membership_id}:
+    patch:
+      operationId: changeMembershipRole
+      summary: Change a member's role.
+      description: >-
+        P14.01 (KR40, ADR-0026). An owner or admin sets the role of an active or invited membership to `admin` or
+        `member` (a desired state: the same role again changes nothing). The owner's membership is not changed
+        here (ownership transfer is not part of the MVP API): scope_required. A removed, unknown or other tenant's
+        membership is not_found. Audited `membership.role_change`.
+      tags: [tenancy]
+      x-scope: org:manage
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/MembershipIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MembershipRoleChange'
+      responses:
+        '200':
+          description: The membership with its role.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Membership'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+    delete:
+      operationId: removeMembership
+      summary: Remove a member or withdraw an invitation.
+      description: >-
+        P14.01 (KR40, ADR-0026). An owner or admin removes an active, suspended or invited membership: it becomes
+        `removed` and is refused from the next request on (the person's sessions stay valid for their other
+        organizations). The owner cannot be removed (scope_required). A repeat, an unknown or another tenant's
+        membership is not_found. Audited `membership.remove`.
+      tags: [tenancy]
+      x-scope: org:manage
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/MembershipIdPath'
+      responses:
+        '200':
+          description: The removed membership.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Membership'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/memberships/{membership_id}/accept:
+    post:
+      operationId: acceptMembership
+      summary: Accept an invitation.
+      description: >-
+        P14.01 (KR40, ADR-0026). The invited person accepts one of their own open invitations (listMyInvitations);
+        the membership becomes `active` with the invited role. The membership decides the organization:
+        X-Organization-Id may be absent or name the inviting organization (any other is not_found). Another person's, a withdrawn, unknown or other invitation is
+        not_found; accepting an invitation that is already active answers the membership again. Audited
+        `membership.accept`.
+      tags: [tenancy]
+      x-scope: profile:write
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/MembershipIdPath'
+      responses:
+        '200':
+          description: The organization the caller is now an active member of.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrganizationMembership'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/me/invitations:
+    get:
+      operationId: listMyInvitations
+      summary: The caller's open invitations.
+      description: >-
+        P14.01 (KR40, ADR-0026). Every open (`invited`) membership of the caller across organizations, newest first,
+        with the organization's name and the offered role. Needs only a valid session (a person without any active
+        organization still sees their invitations). First-party only.
+      tags: [tenancy]
+      x-scope: profile:read
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+      responses:
+        '200':
+          description: The caller's open invitations.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvitationList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/audit:
+    get:
+      operationId: listAuditEvents
+      summary: The audit trail.
+      description: >-
+        P14.01 (blueprint §13.2, ADR-0010). Audit events of the request organization, newest first: an owner or
+        admin sees every event of the organization, a member only the events they acted as themselves. Metadata
+        only (actor, action, target reference, outcome, policy version, approval reference, request ID, time; never
+        content, I-06). `page_token` continues after the previous page (`next_page_token`, absent on the last
+        page); a malformed token is bad_request. First-party only (`audit:read` is never grantable).
+      tags: [audit]
+      x-scope: audit:read
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/PageToken'
+        - $ref: '#/components/parameters/AuditLimit'
+      responses:
+        '200':
+          description: One page of audit events.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuditEventList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
 components:
   securitySchemes:
     bearer:
@@ -2962,11 +3766,53 @@ components:
       schema:
         type: string
         maxLength: 64
+    ByokProviderPath:
+      name: provider
+      in: path
+      required: true
+      description: Model provider ID of the registry (`[a-z0-9][a-z0-9._-]{0,63}`).
+      schema:
+        type: string
+        maxLength: 64
+    DeviceIdPath:
+      name: device_id
+      in: path
+      required: true
+      description: The caller's installation ID (the `device_id` the device signs in with), 1–128 characters.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 128
+    MembershipIdPath:
+      name: membership_id
+      in: path
+      required: true
+      description: Membership ID (UUID) from listMemberships or listMyInvitations. Another tenant's is not_found.
+      schema:
+        type: string
+        maxLength: 64
+    AuditLimit:
+      name: limit
+      in: query
+      required: false
+      description: Page size of listAuditEvents (1–200; default 50).
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 200
     AgentGrantIdPath:
       name: grant_id
       in: path
       required: true
       description: Agent grant ID (UUID) from listAgentGrants.
+      schema:
+        type: string
+        maxLength: 64
+    McpAuthorizationIdPath:
+      name: authorization_id
+      in: path
+      required: true
+      description: The pending MCP authorization's request ID (the consent screen URL's `request` parameter).
       schema:
         type: string
         maxLength: 64
@@ -3135,6 +3981,18 @@ components:
       schema:
         type: string
         maxLength: 16
+    BootstrapCode:
+      name: bootstrap_code
+      in: query
+      required: false
+      description: >-
+        P16.10. The one-time admin bootstrap code of a fresh self-hosted instance (printed once by towhom-migrate).
+        While the instance is unclaimed every sign-in without the right code ends at the client's redirect URI with
+        error=access_denied and creates nothing; the first sign-in that presents it becomes the instance admin.
+        Ignored once the instance is claimed. Never logged or stored; only its SHA-256 is kept until the claim.
+      schema:
+        type: string
+        maxLength: 128
     AuthCode:
       name: code
       in: query
@@ -3681,6 +4539,14 @@ components:
           type: integer
           format: int64
           minimum: 1
+    AccountList:
+      type: object
+      required: [accounts]
+      properties:
+        accounts:
+          type: array
+          items:
+            $ref: '#/components/schemas/AccountSummary'
     FolderRole:
       type: string
       enum:
@@ -3790,6 +4656,18 @@ components:
           enum: [allow, deny, none]
           description: >-
             The caller's current Screener choice for the message's From sender; none = no choice (a cleared one).
+        categories:
+          type: array
+          description: >-
+            Taxonomy v1 categories of the message for the caller (P10.11, Smart box groups): the caller's newest
+            category correction, else the model's categories at the calibration record's category cut-off. Absent
+            while not decided (pending, uncalibrated, or no measured category cut-off); empty = in no category.
+          items:
+            type: string
+            enum: [personal, business, finance, security, incident, receipt, promotion, newsletter, social,
+                   support, legal]
+        category_provenance:
+          $ref: '#/components/schemas/Provenance'
     Snapshot:
       type: object
       required: [account, folders, messages, cursor]
@@ -4025,6 +4903,111 @@ components:
           description: >-
             Password or app password; required for those methods, refused for oauth2. Write-only: stored only in
             the encrypted vault, never returned, logged or echoed.
+        servers:
+          $ref: '#/components/schemas/AccountServers'
+    DiscoverAccountRequest:
+      type: object
+      required: [email]
+      properties:
+        email:
+          type: string
+          minLength: 3
+          maxLength: 254
+          description: The login address whose domain is looked up; never stored or logged.
+    DiscoveryResult:
+      type: string
+      description: >-
+        preset = connect with provider_preset (its own settings); jmap = preset other with servers.jmap; imap =
+        preset other with servers.imap and, when found, servers.smtp.
+      enum:
+        - preset
+        - jmap
+        - imap
+    DiscoverySource:
+      type: string
+      description: >-
+        How the result was found: known_domain (a preset's own domain), mx_record, srv, well_known (the JMAP
+        well-known URL answered) or guess (conventional host names, not looked up).
+      enum:
+        - known_domain
+        - mx_record
+        - srv
+        - well_known
+        - guess
+    AccountDiscovery:
+      type: object
+      required: [result, source, confirm]
+      properties:
+        result:
+          $ref: '#/components/schemas/DiscoveryResult'
+        provider_preset:
+          type: string
+          minLength: 1
+          maxLength: 64
+          description: The preset key to connect with (the found preset, or other for jmap / imap).
+        source:
+          $ref: '#/components/schemas/DiscoverySource'
+        confirm:
+          type: boolean
+          description: The user must confirm the hosts before a password is sent to them.
+        servers:
+          $ref: '#/components/schemas/AccountServers'
+    AccountServers:
+      type: object
+      description: >-
+        Servers the user names (P8.25), accepted only for a per-server preset (stalwart, thundermail, other) and
+        required for other; a fixed-endpoint preset refuses them (400). An imap account names imap and smtp
+        (submission) and no jmap; a jmap account names jmap only. TLS only (no plaintext mode), never SMTP port
+        25, hosts in DNS (A-label) or IP-literal form; every host still passes the server's SSRF guard at connect
+        time. Stored field-encrypted with the account and never returned; part of the compared idempotent payload.
+        A stalwart or thundermail account without servers uses https://<address domain>/.well-known/jmap.
+      properties:
+        imap:
+          $ref: '#/components/schemas/MailServer'
+        smtp:
+          $ref: '#/components/schemas/MailServer'
+        jmap:
+          $ref: '#/components/schemas/JmapServerSetting'
+    MailServer:
+      type: object
+      description: An IMAP or SMTP submission server.
+      required: [host, port, security]
+      properties:
+        host:
+          type: string
+          minLength: 1
+          maxLength: 253
+          description: DNS name (A-label form) or IP literal; also the TLS server name.
+        port:
+          type: integer
+          minimum: 1
+          maximum: 65535
+        security:
+          $ref: '#/components/schemas/TlsMode'
+    TlsMode:
+      type: string
+      description: implicit_tls = TLS from the first byte (993 / 465); starttls = STARTTLS before anything else.
+      enum:
+        - implicit_tls
+        - starttls
+    JmapServerSetting:
+      type: object
+      description: >-
+        A JMAP server: either session_url (an https session URL without credentials) or host (with an optional
+        port, default 443) for https://<host>[:port]/.well-known/jmap; exactly one of session_url and host.
+      properties:
+        session_url:
+          type: string
+          minLength: 1
+          maxLength: 2048
+        host:
+          type: string
+          minLength: 1
+          maxLength: 253
+        port:
+          type: integer
+          minimum: 1
+          maximum: 65535
     ConnectNextStep:
       type: string
       description: What the client does next; none = wait for the connection state, oauth_authorization = run OAuth.
@@ -4190,10 +5173,231 @@ components:
         current:
           type: boolean
           description: The revoked session was the requesting one (this device is now signed out).
+    PushChannel:
+      type: string
+      description: The channel a device's wake-ups go through (web → web_push, ios → apns, android → fcm).
+      enum: [web_push, apns, fcm]
+    PushSubscription:
+      type: object
+      description: >-
+        A device's push address. `web_push`: the browser's `PushSubscription` — an https `endpoint` (at most 2048
+        characters) and the `p256dh` (65-byte uncompressed P-256 key) and `auth` (16 bytes) keys, base64url.
+        `apns` / `fcm`: the device `token`. Fields of another channel are refused.
+      required: [channel]
+      properties:
+        channel:
+          $ref: '#/components/schemas/PushChannel'
+        endpoint:
+          type: string
+          maxLength: 2048
+        p256dh:
+          type: string
+          maxLength: 128
+        auth:
+          type: string
+          maxLength: 64
+        token:
+          type: string
+          maxLength: 4096
+    PushRegistration:
+      type: object
+      required: [platform, subscription]
+      properties:
+        platform:
+          type: string
+          description: The device platform (web, ios or android); it decides the only accepted channel.
+          maxLength: 16
+        subscription:
+          $ref: '#/components/schemas/PushSubscription'
+    PushRegistered:
+      type: object
+      required: [device_id, channel]
+      properties:
+        device_id:
+          type: string
+        channel:
+          $ref: '#/components/schemas/PushChannel'
+    PushUnregistered:
+      type: object
+      required: [device_id]
+      properties:
+        device_id:
+          type: string
+    NotificationPreviews:
+      type: object
+      description: The member's choice for sender and subject on the lock screen (default not granted).
+      required: [granted, allowed_by_policy, version]
+      properties:
+        granted:
+          type: boolean
+        allowed_by_policy:
+          type: boolean
+          description: false when an organization policy keeps every push opaque.
+        version:
+          type: string
+          description: Version of the consent text the choice refers to.
+    NotificationPreviewsChange:
+      type: object
+      required: [granted]
+      properties:
+        granted:
+          type: boolean
+          description: true grants, false withdraws.
     AgentAudience:
       type: string
       description: The one surface an agent token is valid on (P14.02).
       enum: [rest, mcp]
+    MembershipStatus:
+      type: string
+      description: >-
+        invited (waiting for the invitee to accept; grants nothing), active, suspended, or removed (answered only
+        by removeMembership).
+      enum:
+        - invited
+        - active
+        - suspended
+        - removed
+    AssignableRole:
+      type: string
+      description: A role an owner or admin can give (the owner role is not assigned through the API).
+      enum:
+        - admin
+        - member
+    Membership:
+      type: object
+      description: One membership of the organization (P14.01, KR40). Product IDs only, never an address.
+      required: [membership_id, user_id, role, status, created_at, revision]
+      properties:
+        membership_id:
+          type: string
+          format: uuid
+        user_id:
+          type: string
+          format: uuid
+          description: The member's product user ID.
+        role:
+          $ref: '#/components/schemas/OrganizationRole'
+        status:
+          $ref: '#/components/schemas/MembershipStatus'
+        invited_by_membership_id:
+          type: string
+          format: uuid
+          description: The membership that invited this one; absent for owners and earlier memberships.
+        created_at:
+          type: string
+          format: date-time
+        revision:
+          type: integer
+          format: int64
+    MembershipList:
+      type: object
+      required: [memberships]
+      properties:
+        memberships:
+          type: array
+          items:
+            $ref: '#/components/schemas/Membership'
+    MemberInvite:
+      type: object
+      description: Whom to invite (P14.01, KR40).
+      required: [user_id, role]
+      properties:
+        user_id:
+          type: string
+          format: uuid
+          description: The invitee's product user ID, copied from their getMe.
+        role:
+          $ref: '#/components/schemas/AssignableRole'
+    MembershipRoleChange:
+      type: object
+      required: [role]
+      properties:
+        role:
+          $ref: '#/components/schemas/AssignableRole'
+    Invitation:
+      type: object
+      description: One open invitation of the caller (P14.01, KR40).
+      required: [membership_id, organization_id, organization_name, role, invited_at]
+      properties:
+        membership_id:
+          type: string
+          format: uuid
+        organization_id:
+          type: string
+          format: uuid
+        organization_name:
+          type: string
+        role:
+          $ref: '#/components/schemas/OrganizationRole'
+        invited_at:
+          type: string
+          format: date-time
+    InvitationList:
+      type: object
+      required: [invitations]
+      properties:
+        invitations:
+          type: array
+          items:
+            $ref: '#/components/schemas/Invitation'
+    AuditActorType:
+      type: string
+      enum:
+        - user
+        - agent
+        - automation
+        - system
+    AuditOutcome:
+      type: string
+      enum:
+        - allowed
+        - denied
+        - succeeded
+        - failed
+    AuditEvent:
+      type: object
+      description: One immutable audit event (ADR-0010); metadata only, never content (I-06).
+      required: [event_id, actor_type, action, outcome, at]
+      properties:
+        event_id:
+          type: string
+          format: uuid
+        actor_type:
+          $ref: '#/components/schemas/AuditActorType'
+        actor_id:
+          type: string
+          format: uuid
+          description: The acting user, agent grant or automation policy; absent for the system.
+        action:
+          type: string
+          description: Dotted action name, e.g. `membership.invite`.
+        target:
+          type: string
+          description: Target reference `<kind>:<uuid>`, when the event has one.
+        outcome:
+          $ref: '#/components/schemas/AuditOutcome'
+        policy_version:
+          type: integer
+          format: int64
+        approval_id:
+          type: string
+          format: uuid
+        request_id:
+          type: string
+        at:
+          type: string
+          format: date-time
+    AuditEventList:
+      type: object
+      required: [events]
+      properties:
+        events:
+          type: array
+          items:
+            $ref: '#/components/schemas/AuditEvent'
+        next_page_token:
+          type: string
+          description: Opaque token of the next (older) page; absent on the last page.
     AgentGrantCreate:
       type: object
       description: An agent grant to issue (P14.02).
@@ -4277,6 +5481,63 @@ components:
         token:
           type: string
           description: The bearer token (shown once; only its hash is stored).
+    McpAuthorization:
+      type: object
+      description: A pending MCP client authorization as the consent screen shows it (P14.12).
+      required: [client_name, redirect_uri, requested_scopes, grantable_scopes, expires_at]
+      properties:
+        client_name:
+          type: string
+          description: The client's own name, as it registered it (unverified).
+        redirect_uri:
+          type: string
+          description: Where the code goes.
+        requested_scopes:
+          type: array
+          description: The scopes the client asked for (empty when it named none).
+          items:
+            type: string
+        grantable_scopes:
+          type: array
+          description: The scopes the member may approve.
+          items:
+            type: string
+        resource:
+          type: string
+          description: The MCP endpoint the client named (RFC 8707), if any.
+        expires_at:
+          type: string
+          format: date-time
+    McpAuthorizationDecision:
+      type: object
+      description: The member's decision on an MCP client authorization (P14.12).
+      required: [decision]
+      properties:
+        decision:
+          type: string
+          enum: [approve, deny]
+        scopes:
+          type: array
+          description: With approve, 1-64 scopes among the request's grantable scopes.
+          items:
+            type: string
+        account_ids:
+          type: array
+          description: With approve, 1-50 accounts, each once.
+          items:
+            type: string
+            format: uuid
+        expires_at:
+          type: string
+          format: date-time
+          description: Optional expiry of the grant (RFC 3339, in the future).
+    McpAuthorizationRedirect:
+      type: object
+      required: [redirect_to]
+      properties:
+        redirect_to:
+          type: string
+          description: The client redirect URI with `code` or `error`, `state` and `iss`.
     WebhookCreate:
       type: object
       description: A webhook endpoint to register (P14.05).
@@ -4620,8 +5881,8 @@ components:
       type: object
       description: >-
         A plain-text draft. Transient: composed into the provider copy and never stored by the backend (I-06).
-        Addresses are bare mailboxes (internationalized parts allowed); at most 100 recipients in all; subject
-        plus body at most 1 MiB (UTF-8).
+        Addresses are bare mailboxes (internationalized parts allowed), distinct across To, Cc and Bcc; at most
+        100 recipients in all; subject plus body at most 1 MiB (UTF-8).
       required: [to, cc, subject, body_text]
       properties:
         to:
@@ -4631,6 +5892,14 @@ components:
             maxLength: 320
         cc:
           type: array
+          items:
+            type: string
+            maxLength: 320
+        bcc:
+          type: array
+          description: >-
+            Blind recipients (P12.01). Kept in the provider draft's `Bcc` field; at submission they are envelope
+            recipients only and the field is removed from the message on the wire. Omitted = none.
           items:
             type: string
             maxLength: 320
@@ -5361,6 +6630,148 @@ components:
         granted:
           type: boolean
           description: true grants, false withdraws.
+    ByokConsentInput:
+      type: object
+      description: The member's explicit consent to send selected mail context to the provider of their own key.
+      required: [accepted, version]
+      properties:
+        accepted:
+          type: boolean
+          description: The member ticked the consent; false is 403 consent_required.
+        version:
+          type: string
+          minLength: 1
+          maxLength: 64
+          description: Version of the consent text the member was shown.
+    ByokKeyPut:
+      type: object
+      required: [key, consent]
+      properties:
+        key:
+          type: string
+          minLength: 8
+          maxLength: 4096
+          description: The API key; stored sealed in the vault and never answered again.
+        base_url:
+          type: string
+          maxLength: 2048
+          description: Optional custom `https` endpoint (checked by the SSRF egress guard).
+        consent:
+          $ref: '#/components/schemas/ByokConsentInput'
+    ByokKey:
+      type: object
+      description: One stored BYOK key, metadata only (never the key).
+      required: [key_id, provider, consent_version, consented_at]
+      properties:
+        key_id:
+          type: string
+          format: uuid
+          description: Changes when the key is replaced.
+        provider:
+          type: string
+        base_url:
+          type: string
+          description: The normalized custom endpoint, when one was given.
+        consent_version:
+          type: string
+        consented_at:
+          type: string
+          format: date-time
+    ByokKeyList:
+      type: object
+      required: [keys]
+      properties:
+        keys:
+          type: array
+          items:
+            $ref: '#/components/schemas/ByokKey'
+    ByokKeyRevoked:
+      type: object
+      required: [provider]
+      properties:
+        provider:
+          type: string
+    ConsentStatus:
+      type: string
+      enum:
+        - granted
+        - withdrawn
+    ExportedConsent:
+      type: object
+      description: One recorded consent choice of the caller (append-only history).
+      required: [purpose, policy_version, status, recorded_at]
+      properties:
+        purpose:
+          type: string
+        policy_version:
+          type: string
+        status:
+          $ref: '#/components/schemas/ConsentStatus'
+        recorded_at:
+          type: string
+          format: date-time
+    AccountExport:
+      type: object
+      description: >-
+        What ToWhom stores about the caller (P12.11): profile and memberships, granted mailbox accounts of the
+        request organization, consent records, live sessions and BYOK key metadata. Never a body, credential or key.
+      required: [format, generated_at, profile, accounts, consents, sessions, byok_keys]
+      properties:
+        format:
+          type: string
+          description: Document format and version, `towhom.account-export.v1`.
+        generated_at:
+          type: string
+          format: date-time
+        profile:
+          $ref: '#/components/schemas/Me'
+        accounts:
+          type: array
+          items:
+            $ref: '#/components/schemas/AccountSummary'
+        consents:
+          type: array
+          items:
+            $ref: '#/components/schemas/ExportedConsent'
+        sessions:
+          type: array
+          items:
+            $ref: '#/components/schemas/DeviceSession'
+        byok_keys:
+          type: array
+          description: Empty when this server does not offer BYOK.
+          items:
+            $ref: '#/components/schemas/ByokKey'
+    DeletionState:
+      type: string
+      enum:
+        - requested
+        - running
+        - completed
+        - failed
+        - cancelled
+    AccountDeletion:
+      type: object
+      description: The caller's account deletion request (P12.11; ADR-0015 retention rule).
+      required: [deletion_id, state, requested_at, complete_by, sessions_revoked]
+      properties:
+        deletion_id:
+          type: string
+          format: uuid
+        state:
+          $ref: '#/components/schemas/DeletionState'
+        requested_at:
+          type: string
+          format: date-time
+        complete_by:
+          type: string
+          format: date-time
+          description: The latest time the erase completes (requested_at + 30 days, ADR-0015 [PROPOSED]).
+        sessions_revoked:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Sessions of the caller this request revoked (0 on a replay).
     AiTask:
       type: string
       description: The AI feature (MVP; AI search has its own endpoint, `POST /v1/ai/search`).

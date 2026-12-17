@@ -167,6 +167,15 @@ describe('dispatchPendingSends', () => {
     expect(b.sends.size).toBe(1);
   });
 
+  it('P12.01: blind recipients go to the backend draft as bcc', async () => {
+    const b = backend();
+    const q = new Queue([draft(D1, { bcc: ['gizli@örnek.tr'] })]);
+    await dispatchPendingSends(q, b.api);
+    expect(b.calls.at(0)?.body).toMatchObject({
+      content: { to: ['ayşe@örnek.tr'], cc: ['b@example.test'], bcc: ['gizli@örnek.tr'] },
+    });
+  });
+
   it('a lost send response is retried under the same key: one send, then the draft is gone', async () => {
     const b = backend({ loseFirstSendResponse: true });
     const q = new Queue([draft(D1)]);

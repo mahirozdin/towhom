@@ -1,6 +1,6 @@
 # AI Gateway and Context Engine
 
-> Last updated: 2026-12-12 — P13.01, P13.02, P13.03, P13.04, P13.05, P13.06, P13.07, P13.09, P15.02
+> Last updated: 2026-12-17 — P12.11, P13.01, P13.02, P13.03, P13.04, P13.05, P13.06, P13.07, P13.09, P15.02
 > Source: blueprint §11.1–11.5 · Owner of: generative AI through the AI Gateway — managed AI and BYOK, AI feature list, token-optimized context representations, AI request lifecycle and credits, prompt-injection defense
 
 Related: [decision engine](decision-engine.md) (classification, never an LLM) · [automation and send safety](automation.md) · [REST API](../api/rest.md) · [MCP server](../api/mcp.md) · [ADR-0012 billing, credits and entitlements](../adr/0012-billing-credits-entitlements.md) · [ADR-0011 API contracts, scopes, approvals](../adr/0011-api-contracts-scopes-approvals.md)
@@ -88,7 +88,10 @@ BYOK (P13.04, E13; `src/byok.rs`, `service::byok`, `storage::vault::byok`, `conn
 - **Use** — the key is decrypted only by `connection_manager::byok::ByokKeySource` (timeout, zeroizing buffer,
   redacted `Debug`), right before the provider call; the caller re-checks the bound URL with the egress guard on
   every connection. Wiring it into the request lifecycle is P13.05; the composition root does not configure BYOK
-  yet, and no REST route exposes it yet (the settings screen, P12.05, needs one).
+  yet.
+- **REST façade (P12.11)** — `GET /v1/ai/byok-keys`, `PUT`/`DELETE /v1/ai/byok-keys/{provider}`
+  ([REST](../api/rest.md)); the organization is authorized before the not-configured `503`, so a non-member learns
+  nothing. Settings manages the keys (`features/settings/AccountData.tsx`).
 
 <sub>Blueprint §11.1</sub>
 
@@ -163,7 +166,7 @@ P13.07 (`ai_gateway::search`, `service::ai_search`, `POST /v1/ai/search`; client
 - **Client** — while a search is active the workspace shows "Ask AI about these results" (`MailWorkspace ai.search`):
   a question, the mailbox when the results span several, one run per click, the plain-text answer, its sources
   (only returned candidates), scope and coverage with the gaps named; consent as in the panel; auto model only.
-- Audit `ai.search` (actor, account, outcome, policy revision). Tests: `backend/crates/ai-gateway/tests/search.rs`,
+- Audit `ai.search` (actor, account, outcome, evaluated policy revision, also when denied). Tests: `backend/crates/ai-gateway/tests/search.rs`,
   `backend/crates/server-api/tests/ai_search.rs` (incl. no vector extension/type/column/index and no row written but
   the audit record), `apps/client/tests/ai-search.test.tsx`.
 
@@ -272,7 +275,8 @@ Implementation (P13.05): `POST /v1/ai/requests` ([REST](../api/rest.md)) → `se
   `<key>#<n>`.
 - **Step 6** — the candidate (`text` or `output_json`), `finish`, usage, credits and the source IDs. Nothing is stored,
   logged or cached (the no-body canary scan covers an AI request). One `ai.request` audit record per authorized
-  request: actor, account, outcome, highest policy revision. The audit table has no model column, so the model ID is
+  request: actor, account, outcome, highest revision of the evaluated organization policy (also on a request
+  that policy denies, P13.12). The audit table has no model column, so the model ID is
   not recorded yet.
 
 Database ledger (P15.02, `billing::ledger` behind `service::credits::PgCreditLedger`): every reserve and settle is
@@ -320,7 +324,10 @@ every candidate after the schema check (a stream before each chunk is forwarded)
 content-free code: `active_content` (markdown images, loading/linking HTML or SVG, event handlers, CSS `url(` /
 `@import`, `javascript:` / `data:<type>/` URIs), `unknown_url` (a URL not verbatim in the prompt — data appended to a
 link from the mail makes it unknown) or `recipient` (an address in a recipient field of a structured candidate:
-recipients never come from the model). The usage is still settled; the API answers it like an unusable output.
+recipients never come from the model). An active tag name is refused at once; an active attribute is refused when
+its tag closes, however far later (P13.13), so prose like "if x<y then set data = 5" passes while a tag that never
+closes is dropped by an HTML tokenizer and a stream's `>` chunk is never forwarded. The usage is still settled; the
+API answers it like an unusable output.
 The client renders candidates as inert text (P13.06) and applying one changes only the draft body.
 
 Note: CI is self-hosted and manually dispatched and the merge gate is local K2; [ADR-0018](../adr/0018-ci-self-hosted-manual-local-merge-gate.md) records how the blueprint's "CI gate" wording maps to the verification layers.

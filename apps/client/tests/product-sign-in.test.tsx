@@ -17,7 +17,7 @@ import { App } from '../src/app/App';
 import { API_VERSION } from '../src/generated/api';
 import { apiMinor } from '../src/session/handshake';
 import { DEVICE_ID_KEY } from '../src/session/productSession';
-import { ServerAddressStore, parseServerAddress } from '../src/session/serverAddress';
+import { ServerAddressStore, addressText, parseServerAddress } from '../src/session/serverAddress';
 import { PENDING_KEY, pendingServerAddress, pkceChallenge } from '../src/session/signIn';
 import { createWebAdapter, type WebScope } from '../src/platform/web';
 import { desktopPlatform } from '../src/platform/electron';
@@ -153,6 +153,100 @@ describe('product sign-in in the shipped app (P6 review r1)', () => {
     expect(b.el.querySelector('[data-session="signed-in"]')).toBeNull();
   });
 
+  it('sign-out drops this browser\'s push subscription, so a signed-out device gets no wake-ups (P10 review r1)', async () => {
+    const seen: Seen[] = [];
+    const start = surface('/');
+    const a = await mount(<App adapter={start.adapter} fetch={backend(seen)} />);
+    await a.click('Connect');
+    await a.settle();
+    await a.click('Continue in your browser');
+    await a.settle();
+    const state = new URL(start.assigned[0] ?? '').searchParams.get('state') ?? '';
+    await act(async () => root?.unmount());
+    root = undefined;
+
+    const back = surface(`/auth/callback?code=twc_one-time&state=${encodeURIComponent(state)}`);
+    let unsubscribed = 0;
+    Object.assign(back.adapter, { unsubscribePush: async () => { unsubscribed += 1; return true; } });
+    const b = await mount(<App adapter={back.adapter} fetch={backend(seen)} />);
+    await b.settle();
+    expect(b.el.querySelector('[data-session="signed-in"]')).not.toBeNull();
+    expect(unsubscribed).toBe(0);
+
+    await b.click('Sign out');
+    await b.settle();
+    expect(b.el.querySelector('section.signin')).not.toBeNull();
+    expect(unsubscribed).toBe(1);
+  });
+
+  it('a slow revoke settling after a new sign-in leaves the newer session signed in (P12.16)', async () => {
+    // Expected: sign-out ends only the session it was started for. The old session's tokens leave memory when its
+    // revoke settles, and that must not sign out a session the user started in the meantime.
+    const seen: Seen[] = [];
+    const base = backend(seen);
+    let finishRevoke: () => void = () => undefined;
+    let revokes = 0;
+    const fetchFn = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url === `${SERVER}/v1/sessions/current` && init?.method === 'DELETE') {
+        revokes += 1;
+        return new Promise<Response>((res) => {
+          finishRevoke = () => res(new Response(JSON.stringify({ session_id: 's1', current: true }), { status: 200 }));
+        });
+      }
+      return base(input, init);
+    }) as typeof fetch;
+    const page = surface('/');
+    // The redirect back arrives while the app stays open (desktop/mobile deep link): the live listener gets it.
+    const listeners = new Set<(url: string) => void>();
+    Object.assign(page.adapter, {
+      onAuthCallback: (listener: (url: string) => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    });
+    const deliver = (url: string) => act(async () => { for (const l of listeners) l(url); });
+    const a = await mount(<App adapter={page.adapter} fetch={fetchFn} />);
+    const signInOnce = async (code: string) => {
+      if (a.button('Connect')) {
+        await a.click('Connect');
+        await a.settle();
+      }
+      const before = page.assigned.length;
+      await a.click('Continue in your browser');
+      await a.settle();
+      expect(page.assigned).toHaveLength(before + 1);
+      const state = new URL(page.assigned[before] ?? '').searchParams.get('state') ?? '';
+      await deliver(`${PAGE}/auth/callback?code=${code}&state=${encodeURIComponent(state)}`);
+      await a.settle();
+    };
+
+    await signInOnce('twc_first');
+    expect(a.el.querySelector('[data-session="signed-in"]')).not.toBeNull();
+
+    // Sign out: the view leaves at once, the revoke stays on the wire.
+    await a.click('Sign out');
+    await a.settle();
+    expect(revokes).toBe(1);
+    expect(a.el.querySelector('section.signin')).not.toBeNull();
+
+    // Sign in again before the old revoke settles.
+    await signInOnce('twc_second');
+    expect(a.el.querySelector('[data-session="signed-in"]')).not.toBeNull();
+
+    // The old revoke settles: its tokens leave memory, the new session stays.
+    await act(async () => finishRevoke());
+    await a.settle();
+    expect(a.el.querySelector('[data-session="signed-in"]')).not.toBeNull();
+    expect(a.el.querySelector('section.signin')).toBeNull();
+
+    // The newer session still signs out normally.
+    await a.click('Sign out');
+    await a.settle();
+    expect(revokes).toBe(2);
+    expect(a.el.querySelector('section.signin')).not.toBeNull();
+  });
+
   it('a refused login or a refused code comes back to the sign-in screen with a message', async () => {
     const seen: Seen[] = [];
     const start = surface('/');
@@ -278,6 +372,24 @@ describe('product sign-in in the shipped app (P6 review r1)', () => {
     expect(pendingServerAddress(store({ instanceId: '  ' }), OFFICIAL)).toBeUndefined();
     expect(pendingServerAddress(store({ instanceId: 7 }), OFFICIAL)).toBeUndefined();
     expect(pendingServerAddress(store('{not json'), OFFICIAL)).toBeUndefined();
+  });
+
+  it('a legacy pending login for the official URL stays custom when the user entered that URL explicitly (P6.17)', () => {
+    const OFFICIAL = `${PAGE}/api`;
+    sessionStorage.clear();
+    sessionStorage.setItem(PENDING_KEY, JSON.stringify({ instanceId: OFFICIAL }));
+    // The saved address is the explicitly entered official URL: the login was started against a custom selection.
+    const typed = addressText(parseServerAddress(`${PAGE}/api/`));
+    expect(typed).toBe(OFFICIAL);
+    expect(pendingServerAddress(sessionStorage, OFFICIAL, typed)).toBe(OFFICIAL);
+    expect(parseServerAddress(pendingServerAddress(sessionStorage, OFFICIAL, typed) ?? '')).toEqual({ kind: 'custom', address: OFFICIAL });
+    // Official selection (empty saved address) or a saved address naming another server keeps official-only behaviour.
+    expect(pendingServerAddress(sessionStorage, OFFICIAL, '')).toBe('');
+    expect(pendingServerAddress(sessionStorage, OFFICIAL, 'https://other.example.net')).toBe('');
+    expect(pendingServerAddress(sessionStorage, OFFICIAL)).toBe('');
+    // A pending login that records its address is never second-guessed by the saved one.
+    sessionStorage.setItem(PENDING_KEY, JSON.stringify({ instanceId: OFFICIAL, address: '' }));
+    expect(pendingServerAddress(sessionStorage, OFFICIAL, typed)).toBe('');
   });
 
   it('every surface reports a platform the backend accepts', () => {

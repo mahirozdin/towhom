@@ -155,7 +155,7 @@ describe('mailbox tree — virtual views vs provider folders (UX-02)', () => {
   it('marks every item by kind; a provider folder named "Important" stays a provider folder', () => {
     const html = render('en', { kind: 'view', view: 'important' });
     expect(html).toMatch(/<section[^>]*data-section="views"/);
-    expect(html).toContain('Views');
+    expect(html).toContain('Focus');
     expect(html).toContain('never move or change mail at your provider');
     expect(html.match(/data-kind="view"/g)).toHaveLength(3);
     expect(html.match(/data-kind="folder"/g)).toHaveLength(4);
@@ -180,7 +180,7 @@ describe('mailbox tree — virtual views vs provider folders (UX-02)', () => {
 
   it('is fully translated in Turkish', () => {
     const html = render('tr', { kind: 'view', view: 'all' });
-    expect(html).toContain('Görünümler');
+    expect(html).toContain('Odak');
     expect(html).toContain('Tüm Gelen Kutusu');
     expect(html).toContain('Sağlayıcı klasörü');
     expect(html).toContain('Oturum açılması gerekiyor');

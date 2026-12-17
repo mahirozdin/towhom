@@ -6,10 +6,12 @@
 //!
 //! * **Request** ([`Service::request_approval`], agents only, the grant lists the high-risk `mail:send`): the agent
 //!   hands over the exact content; it is saved as the draft's next revision (from the revision the agent names;
-//!   stale → `conflict`) and the approval is bound to the SHA-256 of the exact payload ([`payload_hash`]: action,
-//!   account, draft, that revision, recipients, subject, body — taken from the parse of the very message saved),
-//!   the recipient set ([`recipients_hash`]), the action and an expiry. The member must hold a send grant on the
-//!   account. Nothing is sent.
+//!   stale → `conflict`) and the approval is bound to the keyed hash of the exact payload ([`payload_hash`]:
+//!   action, account, draft, that revision, recipients, subject, body — taken from the parse of the very message
+//!   saved), the recipient set ([`recipients_hash`]), the action and an expiry. The member must hold a send grant on
+//!   the account. Nothing is sent. Both hashes are HMAC-SHA-256 under the organization's field hash key
+//!   ([`HashKey::Keyed`], P14.16), with the key version stored in `hash_key_version`; a row without a version was
+//!   recorded before and holds the unkeyed SHA-256 ([`HashKey::Unkeyed`]), which still verifies.
 //! * **Queue** ([`Service::list_approvals`]): a member sees the approvals of accounts they can send from; an agent
 //!   only its own requests. IDs, hashes and times only.
 //! * **Exact preview** ([`Service::approval_preview`], first-party): the provider draft is fetched and parsed
@@ -30,6 +32,7 @@ use domain::id::{DraftId, MailboxAccountId, OperationId, Uuid};
 use provider_core::AccountRef;
 use sha2::{Digest, Sha256};
 use storage::audit::{self, AuditActor, AuditEvent, AuditOutcome};
+use storage::field::{FieldKeyring, HashPurpose};
 use tenancy::authz::Permission;
 
 use crate::agents::current_agent;
@@ -111,8 +114,10 @@ pub struct ApprovalView {
     pub draft_revision: Option<i64>,
     /// The requesting agent's name.
     pub requester_name: String,
-    /// SHA-256 of the exact payload.
+    /// Hash of the exact payload (keyed per tenant; see [`HashKey`]).
     pub payload_hash: [u8; 32],
+    /// Field hash key version of the hashes; `None` = recorded before P14.16 (unkeyed SHA-256).
+    pub hash_key_version: Option<u32>,
     /// Its state.
     pub status: ApprovalStatus,
     /// Expiry (Unix ms).
@@ -147,16 +152,49 @@ impl std::fmt::Debug for ApprovalPreview {
     }
 }
 
-/// SHA-256 of the exact payload an approval binds: action, account, draft, revision and the content (recipients in
-/// their order, subject, body), unambiguously encoded.
+/// How an approval's hashes are made (P14.16, review P14-R0-3; data-model.md: recipients appear only as keyed
+/// hashes).
+#[derive(Clone, Copy, Debug)]
+pub enum HashKey<'a> {
+    /// The unkeyed SHA-256 of approvals recorded before P14.16 (`hash_key_version` NULL): verify only, never written.
+    Unkeyed,
+    /// HMAC-SHA-256 under the organization's field hash key of this version (what a new approval stores).
+    Keyed(&'a FieldKeyring, u32),
+}
+
+impl HashKey<'_> {
+    /// The hash of `label` followed by `material`; `None` for a key version the keyring does not hold.
+    fn hash(&self, purpose: HashPurpose, label: &[u8], material: &[u8]) -> Option<[u8; 32]> {
+        match self {
+            Self::Unkeyed => {
+                let mut h = Sha256::new();
+                h.update(label);
+                h.update(material);
+                Some(h.finalize().into())
+            }
+            Self::Keyed(keys, version) => {
+                let mut data = Vec::with_capacity(label.len() + material.len());
+                data.extend_from_slice(label);
+                data.extend_from_slice(material);
+                keys.digest_with(*version, purpose, &data).map(|k| k.digest)
+            }
+        }
+    }
+}
+
+/// The hash of the exact payload an approval binds: action, account, draft, revision and the content (recipients in
+/// their order, subject, body), unambiguously encoded. Bcc recipients (P12.01) are bound too: appended only when
+/// there are any, so the hash of a payload without blind recipients is unchanged (approvals recorded before stay
+/// valid). `None` when `key` names a version the keyring does not hold.
 pub fn payload_hash(
+    key: &HashKey<'_>,
     action: &str,
     account: MailboxAccountId,
     draft: DraftId,
     revision: i64,
     content: &DraftContent,
-) -> [u8; 32] {
-    let fields = serde_json::json!([
+) -> Option<[u8; 32]> {
+    let mut fields = serde_json::json!([
         action,
         account.to_string(),
         draft.to_string(),
@@ -166,26 +204,35 @@ pub fn payload_hash(
         content.subject,
         content.body_text,
     ]);
-    let mut h = Sha256::new();
-    h.update(b"towhom.approval.v1\n");
-    h.update(fields.to_string().as_bytes());
-    h.finalize().into()
+    if !content.bcc.is_empty()
+        && let Some(list) = fields.as_array_mut()
+    {
+        list.push(serde_json::json!({ "bcc": content.bcc }));
+    }
+    key.hash(
+        HashPurpose::ApprovalPayload,
+        b"towhom.approval.v1\n",
+        fields.to_string().as_bytes(),
+    )
 }
 
-/// SHA-256 of the recipient set (To and Cc, case-insensitive, order-free).
-pub fn recipients_hash(content: &DraftContent) -> [u8; 32] {
+/// The hash of the recipient set (To, Cc and Bcc, case-insensitive, order-free). `None` when `key` names a version
+/// the keyring does not hold.
+pub fn recipients_hash(key: &HashKey<'_>, content: &DraftContent) -> Option<[u8; 32]> {
     let mut all: Vec<String> = content
         .to
         .iter()
         .chain(&content.cc)
+        .chain(&content.bcc)
         .map(|a| a.to_lowercase())
         .collect();
     all.sort();
     all.dedup();
-    let mut h = Sha256::new();
-    h.update(b"towhom.recipients.v1\n");
-    h.update(all.join("\n").as_bytes());
-    h.finalize().into()
+    key.hash(
+        HashPurpose::ApprovalRecipients,
+        b"towhom.recipients.v1\n",
+        all.join("\n").as_bytes(),
+    )
 }
 
 /// Lowercase hex of a hash.
@@ -193,7 +240,7 @@ pub fn hex(hash: &[u8; 32]) -> String {
     hash.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// The content and `From` of a raw draft as the parser reads it: the top-level plain-text body, the To and Cc
+/// The content and `From` of a raw draft as the parser reads it: the top-level plain-text body, the To, Cc and Bcc
 /// addresses and the decoded subject. Both the request and the preview hash this form, so the preview shows exactly
 /// what the hash covers.
 pub fn read_draft(raw: &[u8]) -> Result<(String, DraftContent), ServiceError> {
@@ -219,6 +266,7 @@ pub fn read_draft(raw: &[u8]) -> Result<(String, DraftContent), ServiceError> {
         DraftContent {
             to: addresses(&parsed.headers.to),
             cc: addresses(&parsed.headers.cc),
+            bcc: addresses(&parsed.headers.bcc),
             subject: parsed.headers.subject.clone().unwrap_or_default(),
             body_text: body,
         },
@@ -249,7 +297,8 @@ macro_rules! select_approvals {
             WHEN a.decision IN ('pending', 'approved') AND a.expires_at <= now() THEN 'expired'
             ELSE a.decision END,
        (extract(epoch FROM a.expires_at) * 1000)::bigint, (extract(epoch FROM a.created_at) * 1000)::bigint,
-       (extract(epoch FROM a.decided_at) * 1000)::bigint, a.operation_id::text, a.revision, a.requester_id::text
+       (extract(epoch FROM a.decided_at) * 1000)::bigint, a.operation_id::text, a.revision, a.requester_id::text,
+       a.hash_key_version
            FROM approvals a
            LEFT JOIN agent_grants r ON r.organization_id = a.organization_id AND r.id = a.requester_id
                                    AND a.requester_type = 'agent'"
@@ -271,6 +320,7 @@ type Row = (
     Option<String>,
     i64,
     String,
+    Option<i32>,
 );
 
 fn view(r: Row) -> Result<(ApprovalView, Uuid), ServiceError> {
@@ -285,6 +335,10 @@ fn view(r: Row) -> Result<(ApprovalView, Uuid), ServiceError> {
             draft_revision: r.4,
             requester_name: r.5,
             payload_hash,
+            hash_key_version: r
+                .14
+                .map(|v| u32::try_from(v).map_err(|_| bad()))
+                .transpose()?,
             status: ApprovalStatus::parse(&r.7)?,
             expires_at_ms: r.8,
             created_at_ms: r.9,
@@ -337,6 +391,12 @@ impl Service {
                 "a send approval needs at least one recipient",
             ));
         }
+        // P12.01: an agent adds no blind recipients (no hidden recipient by default; the MCP tool has no field).
+        if !content.bcc.is_empty() {
+            return Err(ServiceError::BadRequest(
+                "an agent cannot add blind recipients",
+            ));
+        }
         if base_revision < 1 {
             return Err(ServiceError::BadRequest(
                 "draft_revision must be at least 1",
@@ -372,22 +432,29 @@ impl Service {
         let (_, exact) = read_draft(message.raw())?;
         let organization = auth.context.organization;
         drop(auth);
+        // P14.16: keyed per tenant under the current field hash key version (derived before the draft is touched).
+        let keys = self.accounts_config()?.keyring(organization)?;
+        let key_version = i32::try_from(keys.current_version())
+            .map_err(|_| ServiceError::Internal("field_keys"))?;
         let reference = AccountRef::new(organization, account);
         let record = config
             .port
             .update(&reference, draft, base_revision, &message)
             .await
             .map_err(crate::drafts::send_error)?;
-        let hash = payload_hash("send", account, draft, record.revision, &exact);
-        let recipients = recipients_hash(&exact);
+        let hasher = HashKey::Keyed(&keys, keys.current_version());
+        let unheld = || ServiceError::Internal("field_keys");
+        let hash = payload_hash(&hasher, "send", account, draft, record.revision, &exact)
+            .ok_or_else(unheld)?;
+        let recipients = recipients_hash(&hasher, &exact).ok_or_else(unheld)?;
         let mut auth = self.begin(caller, Permission::MailboxModify).await?;
         let id = new_id()?;
         let inserted = sqlx::query(
             "INSERT INTO approvals (id, organization_id, requester_type, requester_id, action, exact_payload_hash,
                                     mailbox_account_id, recipients_hash, expires_at, draft_id, draft_revision,
-                                    idempotency_key)
+                                    idempotency_key, hash_key_version)
              VALUES ($1::uuid, $2::uuid, 'agent', $3::uuid, 'send', $4, $5::uuid, $6,
-                     now() + make_interval(secs => $7::float8), $8::uuid, $9, $10)",
+                     now() + make_interval(secs => $7::float8), $8::uuid, $9, $10, $11)",
         )
         .bind(id.to_string())
         .bind(organization.to_string())
@@ -399,6 +466,7 @@ impl Service {
         .bind(draft.to_string())
         .bind(record.revision)
         .bind(key)
+        .bind(key_version)
         .execute(&mut *auth.tx)
         .await;
         match inserted {
@@ -535,13 +603,24 @@ impl Service {
             return Err(ServiceError::DraftConflict);
         }
         let (from, content) = read_draft(&raw)?;
+        // P14.16: recomputed with the key version stored on the row (none = an unkeyed row recorded before); a
+        // version this deployment no longer holds cannot be verified and is refused like any mismatch.
+        let keys;
+        let hasher = match approval.hash_key_version {
+            None => HashKey::Unkeyed,
+            Some(version) => {
+                keys = self.accounts_config()?.keyring(organization)?;
+                HashKey::Keyed(&keys, version)
+            }
+        };
         if payload_hash(
+            &hasher,
             &approval.action,
             approval.account,
             draft,
             revision,
             &content,
-        ) != approval.payload_hash
+        ) != Some(approval.payload_hash)
         {
             return Err(ServiceError::DraftConflict);
         }
@@ -612,7 +691,7 @@ impl Service {
         }
         let mut event = AuditEvent::new(
             organization,
-            AuditActor::User(caller.user),
+            crate::agents::audit_actor(caller.user),
             match verdict {
                 Verdict::Approve => "approval.approve",
                 Verdict::Deny => "approval.deny",
@@ -752,10 +831,84 @@ mod tests {
 
     type Edit = Box<dyn Fn(&mut DraftContent)>;
 
+    fn ph(
+        action: &str,
+        account: MailboxAccountId,
+        draft: DraftId,
+        revision: i64,
+        c: &DraftContent,
+    ) -> [u8; 32] {
+        payload_hash(&HashKey::Unkeyed, action, account, draft, revision, c).expect("unkeyed")
+    }
+
+    fn rh(c: &DraftContent) -> [u8; 32] {
+        recipients_hash(&HashKey::Unkeyed, c).expect("unkeyed")
+    }
+
+    fn ring(organization: &str, roots: &[(u32, &[u8])], current: u32) -> FieldKeyring {
+        FieldKeyring::derive(organization.parse().expect("org"), roots, current).expect("keyring")
+    }
+
+    const ROOT_1: &[u8] = b"approval-test-root-1-0123456789abcdef";
+    const ROOT_2: &[u8] = b"approval-test-root-2-fedcba9876543210";
+    const ORG_1: &str = "01900000-0000-7000-8000-0000000000a1";
+    const ORG_2: &str = "01900000-0000-7000-8000-0000000000a2";
+
+    #[test]
+    fn keyed_hashes_are_tenant_scoped_versioned_and_never_the_unkeyed_sha() {
+        // P14.16 (P14-R0-3): the stored hashes are keyed per tenant; the unkeyed form remains only to verify rows
+        // recorded before, and a key version that is not held verifies nothing.
+        let (account, draft) = ids();
+        let c = content();
+        let a = ring(ORG_1, &[(1, ROOT_1)], 1);
+        let b = ring(ORG_2, &[(1, ROOT_1)], 1);
+        let rotated = ring(ORG_1, &[(1, ROOT_1), (2, ROOT_2)], 2);
+        let keyed = |k: &HashKey<'_>| payload_hash(k, "send", account, draft, 2, &c);
+        let ka = keyed(&HashKey::Keyed(&a, 1)).expect("held");
+        assert_eq!(keyed(&HashKey::Keyed(&a, 1)), Some(ka), "deterministic");
+        assert_ne!(
+            ka,
+            ph("send", account, draft, 2, &c),
+            "not the plain SHA-256"
+        );
+        assert_ne!(Some(ka), keyed(&HashKey::Keyed(&b, 1)), "tenant-scoped");
+        assert_eq!(
+            keyed(&HashKey::Keyed(&rotated, 1)),
+            Some(ka),
+            "an old version still verifies"
+        );
+        assert_ne!(keyed(&HashKey::Keyed(&rotated, 2)), Some(ka));
+        assert_eq!(
+            keyed(&HashKey::Keyed(&a, 2)),
+            None,
+            "an unheld version is refused"
+        );
+        // The payload and recipient hashes of one tenant never coincide, and any change still changes the hash.
+        let ra = recipients_hash(&HashKey::Keyed(&a, 1), &c).expect("held");
+        assert_ne!(ra, rh(&c));
+        assert_ne!(Some(ra), recipients_hash(&HashKey::Keyed(&b, 1), &c));
+        assert_eq!(recipients_hash(&HashKey::Keyed(&a, 7), &c), None);
+        let mut swapped = c.clone();
+        std::mem::swap(&mut swapped.to, &mut swapped.cc);
+        assert_eq!(
+            recipients_hash(&HashKey::Keyed(&a, 1), &swapped),
+            Some(ra),
+            "still the set"
+        );
+        assert_ne!(
+            payload_hash(&HashKey::Keyed(&a, 1), "send", account, draft, 2, &swapped),
+            Some(ka)
+        );
+        let mut added = c.clone();
+        added.to.push("x@example.test".to_owned());
+        assert_ne!(recipients_hash(&HashKey::Keyed(&a, 1), &added), Some(ra));
+    }
+
     fn content() -> DraftContent {
         DraftContent {
             to: vec!["a@example.test".to_owned()],
             cc: vec!["B@Example.test".to_owned()],
+            bcc: Vec::new(),
             subject: "Toplantı".to_owned(),
             body_text: "Merhaba,\r\nyarın.".to_owned(),
         }
@@ -771,32 +924,27 @@ mod tests {
     #[test]
     fn any_change_of_the_bound_payload_changes_the_hash() {
         let (account, draft) = ids();
-        let base = payload_hash("send", account, draft, 2, &content());
-        assert_eq!(base, payload_hash("send", account, draft, 2, &content()));
+        let base = ph("send", account, draft, 2, &content());
+        assert_eq!(base, ph("send", account, draft, 2, &content()));
         let other_account: MailboxAccountId =
             "01900000-0000-7000-8000-00000001a002".parse().expect("id");
         let other_draft: DraftId = "01900000-0000-7000-8000-0000000de002".parse().expect("id");
-        assert_ne!(base, payload_hash("delete", account, draft, 2, &content()));
-        assert_ne!(
-            base,
-            payload_hash("send", other_account, draft, 2, &content())
-        );
-        assert_ne!(
-            base,
-            payload_hash("send", account, other_draft, 2, &content())
-        );
-        assert_ne!(base, payload_hash("send", account, draft, 3, &content()));
+        assert_ne!(base, ph("delete", account, draft, 2, &content()));
+        assert_ne!(base, ph("send", other_account, draft, 2, &content()));
+        assert_ne!(base, ph("send", account, other_draft, 2, &content()));
+        assert_ne!(base, ph("send", account, draft, 3, &content()));
         let edits: Vec<Edit> = vec![
             Box::new(|c| c.to.push("x@example.test".to_owned())),
             Box::new(|c| c.to[0] = "evil@example.test".to_owned()),
             Box::new(|c| std::mem::swap(&mut c.to, &mut c.cc)),
             Box::new(|c| c.subject.push(' ')),
             Box::new(|c| c.body_text = "Merhaba,\nyarın.".to_owned()),
+            Box::new(|c| c.bcc.push("gizli@example.test".to_owned())),
         ];
         for edit in edits {
             let mut c = content();
             edit(&mut c);
-            assert_ne!(base, payload_hash("send", account, draft, 2, &c));
+            assert_ne!(base, ph("send", account, draft, 2, &c));
         }
         // Field boundaries cannot be shifted: moving text between subject and body is another payload.
         let mut a = content();
@@ -806,8 +954,8 @@ mod tests {
         b.subject = "a".to_owned();
         b.body_text = "bc".to_owned();
         assert_ne!(
-            payload_hash("send", account, draft, 2, &a),
-            payload_hash("send", account, draft, 2, &b)
+            ph("send", account, draft, 2, &a),
+            ph("send", account, draft, 2, &b)
         );
     }
 
@@ -816,16 +964,42 @@ mod tests {
         let mut swapped = content();
         swapped.to = vec!["b@example.test".to_owned()];
         swapped.cc = vec!["A@EXAMPLE.TEST".to_owned()];
-        assert_eq!(recipients_hash(&content()), recipients_hash(&swapped));
+        assert_eq!(rh(&content()), rh(&swapped));
         let mut added = content();
         added.cc.push("c@example.test".to_owned());
-        assert_ne!(recipients_hash(&content()), recipients_hash(&added));
+        assert_ne!(rh(&content()), rh(&added));
+        // P12.01: a hidden recipient added after the decision changes the set.
+        let mut blind = content();
+        blind.bcc.push("gizli@example.test".to_owned());
+        assert_ne!(rh(&content()), rh(&blind));
+    }
+
+    #[test]
+    fn hashes_without_blind_recipients_keep_their_v1_value() {
+        // The v1 encoding before Bcc existed: approvals recorded then must still verify.
+        let (account, draft) = ids();
+        let c = content();
+        let fields = serde_json::json!([
+            "send",
+            account.to_string(),
+            draft.to_string(),
+            2,
+            c.to,
+            c.cc,
+            c.subject,
+            c.body_text,
+        ]);
+        let mut h = Sha256::new();
+        h.update(b"towhom.approval.v1\n");
+        h.update(fields.to_string().as_bytes());
+        let v1: [u8; 32] = h.finalize().into();
+        assert_eq!(ph("send", account, draft, 2, &c), v1);
     }
 
     #[test]
     fn hex_round_trips_and_refuses_bad_input() {
         let (account, draft) = ids();
-        let h = payload_hash("send", account, draft, 1, &content());
+        let h = ph("send", account, draft, 1, &content());
         assert_eq!(parse_hex(&hex(&h)), Some(h));
         assert_eq!(parse_hex(&hex(&h).to_uppercase()), Some(h));
         assert_eq!(parse_hex(""), None);
@@ -846,6 +1020,7 @@ mod tests {
         assert_eq!(from, "gönderen@örnek.test");
         assert_eq!(read.to, vec!["a@example.test"]);
         assert_eq!(read.cc, vec!["B@example.test"]);
+        assert!(read.bcc.is_empty());
         assert_eq!(read.subject, "Toplantı");
         assert!(
             read.body_text.starts_with("Merhaba,"),
@@ -853,5 +1028,11 @@ mod tests {
             read.body_text
         );
         assert!(read.body_text.contains("yarın."));
+        let mut blind = content();
+        blind.bcc = vec!["gizli@örnek.test".to_owned()];
+        let raw = crate::drafts::compose("a@example.test", &blind, 0, "id2@example.test");
+        let read = read_draft(&raw).expect("read").1;
+        assert_eq!(read.bcc, vec!["gizli@örnek.test"]);
+        assert_eq!(read.to, vec!["a@example.test"]);
     }
 }

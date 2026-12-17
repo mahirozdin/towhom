@@ -1,6 +1,6 @@
 # Threat model and credential security
 
-> Last updated: 2026-12-13 — P14.05, P16.02, P16.07
+> Last updated: 2026-12-17 — P16.10, P14.05, P16.02, P16.07
 > Source: blueprint §14.1–14.3 · Owner of: threats and their controls, the credential vault design, product-account auth and operator access
 
 ToWhom's backend holds full-mailbox credentials for every user, which makes it the highest-value security
@@ -19,7 +19,7 @@ control catalogue that answers it.
 | Prompt injection / data exfiltration | [Prompt-injection defense](../architecture/ai-gateway.md): untrusted-content separation, structured outputs, deterministic policy validator, recipient guard, approvals, CI red-team suite | I-08 |
 | OAuth CSRF / token substitution | PKCE S256, state/nonce, exact redirect URIs, issuer/audience validation, short-lived access tokens, refresh rotation | [Provider authentication](../architecture/providers.md) |
 | Replay / duplicate send | Idempotency keys, event dedupe, timestamped signatures, ambiguous-submission reconciliation | — |
-| Free-tier abuse / spam | Verified account, connection quotas, risk checks, per-user send limits, burst controls | [Free-tier abuse controls](../product/commercial-model.md#free-tier-abuse-controls) (`billing::abuse`, P15.07; amounts [TBD]) |
+| Free-tier abuse / spam | Verified account, connection quotas, risk checks, per-user send limits, burst controls | [Free-tier abuse controls](../product/commercial-model.md#free-tier-abuse-controls) (`billing::abuse`, P15.07; wired into connect and send with `account_standing` signals, P15.08; amounts [TBD]) |
 | Supply chain / model artifact tampering | Lockfiles, signed images and releases, SBOM, checksum-pinned model weights (`models/registry`; refused at fetch and at load on any size or SHA-256 difference, P9.02), desktop updates only from an Ed25519-signed manifest with size + SHA-256 checked artifacts, no downgrade, rollback of a failing version ([desktop auto-update](../self-hosting/distribution.md#desktop-auto-update), P16.07), license checks, dependency scanning | I-13; [Licensing](../self-hosting/licensing.md) |
 | Device theft / shared browser | Encrypted local cache, secret storage per surface, session revoke and device list, optional app lock, explicit "public computer" sign-in mode with no persistent cache | ADR [0002](../adr/0002-local-store.md) (gate G-02) |
 | Push path leaks content or metadata; flooding or forged wake-ups (Web Push, APNs/FCM, self-hosted relay) | Opaque wake-up only (version, 128-bit random event ID, kind), encrypted per RFC 8291; client treats a push as a hint and fetches over its authenticated API; relay threats and controls per option | ADR [0013](../adr/0013-self-hosted-push-relay-custom-server.md#relay-options-threat-analysis-p209) (gate G-07) |
@@ -127,6 +127,11 @@ How credentials are collected (TLS only, never logged, explained before submissi
 <sub>Blueprint §14.3</sub>
 
 ### Product login implementation
+
+Fresh self-hosted instance (P16.10, KR42): until claimed, sign-in admits only the identity presenting the one-time
+[admin bootstrap code](../self-hosting/deployment.md#admin-bootstrap-code) (256-bit, SHA-256 stored, shown once), so
+nobody else in the operator's identity provider can take the first account before the operator; no default password
+exists.
 
 Crate [`auth`](../../backend/crates/auth/src/lib.rs) (P5.07), two legs:
 

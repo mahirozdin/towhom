@@ -10,7 +10,8 @@
 //! calls:
 //!
 //! 1. **Candidates.** With a textual term (`text`, else `subject`, `from`, `to`) the account's adapter searches the
-//!    provider ([`SearchSource::search`], at most [`MAX_SCAN`] hits per account, page after page); the hits are
+//!    provider ([`SearchSource::search`], at most [`MAX_SCAN`] hits per account, page after page; with a folder filter
+//!    the provider query is scoped to that folder, so matches elsewhere cannot fill the pages, P8.30); the hits are
 //!    matched to the account's live messages by their stored provider key, so a hit the backend has not synced, a
 //!    duplicate or a key of another account is dropped (the result is then not `complete`). Without a textual term
 //!    (dates, unread, attachment only) the candidates are the account's live messages. Date range (half-open:
@@ -28,8 +29,8 @@
 //! synced yet, a fetch failed or was too large, or the result was cut (scan cap, fetch budget or `limit`). When no
 //! account could be searched and at least one failed at the provider (not merely lacking server search) the call is
 //! `provider_unavailable` (503, retryable). Without a configured
-//! [`SearchConfig`] every call is `provider_unavailable`: the production adapters come with the connection-manager
-//! wiring (TODO P8.24).
+//! [`SearchConfig`] every call is `provider_unavailable`; `towhom-api --real-providers` configures it over
+//! `worker::routing::ConnectedAccounts` (P8.24).
 
 use std::collections::HashSet;
 use std::fmt;
@@ -447,11 +448,14 @@ impl Service {
         Ok(usize::try_from(n).unwrap_or(0))
     }
 
-    /// Up to [`MAX_SCAN`] distinct provider hits of `account` (stored key texts); `Ok((keys, cut))`.
+    /// Up to [`MAX_SCAN`] distinct provider hits of `account` (stored key texts) in `folder` (the whole account
+    /// without one); `Ok((keys, cut))`. Adapter folder IDs are ToWhom folder IDs (the worker's folder map), so
+    /// the request's folder scopes the provider query itself (P8.30).
     async fn provider_hits(
         source: &dyn SearchSource,
         organization: domain::id::OrganizationId,
         account: MailboxAccountId,
+        folder: Option<FolderId>,
         text: &str,
     ) -> Result<(Vec<String>, bool), ProviderError> {
         let reference = AccountRef::new(organization, account);
@@ -461,6 +465,7 @@ impl Service {
         let mut pages = 0;
         loop {
             let mut query = ProviderQuery::new(text, PAGE);
+            query.folder = folder;
             query.page = page.take();
             let result = source.search(&reference, query).await?;
             pages += 1;
@@ -512,7 +517,15 @@ impl Service {
             None => searched.extend(q.accounts.iter().map(|a| (*a, None))),
             Some(text) => {
                 for account in &q.accounts {
-                    match Self::provider_hits(&*config.source, organization, *account, text).await {
+                    match Self::provider_hits(
+                        &*config.source,
+                        organization,
+                        *account,
+                        q.folder,
+                        text,
+                    )
+                    .await
+                    {
                         Ok((keys, cut)) => {
                             complete &= !cut;
                             searched.push((*account, Some(keys)));

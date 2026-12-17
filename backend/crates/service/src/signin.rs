@@ -109,6 +109,8 @@ struct Pending {
     login: PendingLogin,
     client: ClientRequest,
     client_state: String,
+    /// The instance bootstrap code the client forwarded (P16.10), checked only at completion.
+    bootstrap_code: Option<Zeroizing<String>>,
     started_at: i64,
 }
 
@@ -135,7 +137,30 @@ pub struct AuthorizeRequest {
     pub device_id: String,
     /// Platform.
     pub platform: String,
+    /// The one-time admin bootstrap code of a fresh, unclaimed instance (P16.10, owner decision KR42); ignored once
+    /// the instance is claimed. `Debug` shows only whether it is present.
+    pub bootstrap_code: Option<BootstrapCode>,
 }
+
+/// A presented admin bootstrap code (zeroized on drop, redacted in `Debug`).
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct BootstrapCode(pub Zeroizing<String>);
+
+impl BootstrapCode {
+    /// Wraps a presented code.
+    pub fn new(code: String) -> Self {
+        Self(Zeroizing::new(code))
+    }
+}
+
+impl std::fmt::Debug for BootstrapCode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("BootstrapCode(<redacted>)")
+    }
+}
+
+/// Longest bootstrap code accepted (characters); a generated one is 47.
+pub const MAX_BOOTSTRAP_CODE: usize = 128;
 
 /// `GET /v1/auth/callback` as the identity provider sent it.
 #[derive(Clone, Copy, Debug, Default)]
@@ -217,7 +242,8 @@ fn session_error(e: SessionError) -> ServiceError {
         | SessionError::RefreshReused
         | SessionError::StepUpRequired
         | SessionError::IdentityMismatch
-        | SessionError::UserInactive => ServiceError::Unauthorized,
+        | SessionError::UserInactive
+        | SessionError::BootstrapRequired => ServiceError::Unauthorized,
         SessionError::Randomness => ServiceError::Internal("randomness"),
         SessionError::Database(_) => ServiceError::Internal("database"),
     }
@@ -268,6 +294,18 @@ impl Service {
         };
         session::check_client_request(&state.config.client_redirect_uris, &client)
             .map_err(session_error)?;
+        let bootstrap_code = match &request.bootstrap_code {
+            None => None,
+            Some(BootstrapCode(c)) if c.trim().is_empty() => None,
+            Some(BootstrapCode(c))
+                if c.len() > MAX_BOOTSTRAP_CODE || !c.bytes().all(|b| b.is_ascii_graphic()) =>
+            {
+                return Err(ServiceError::BadRequest(
+                    "bootstrap_code must be at most 128 printable ASCII characters",
+                ));
+            }
+            Some(BootstrapCode(c)) => Some(c.clone()),
+        };
         let now = now_s();
         let (url, login) = oidc::begin(&state.config.provider, LoginPurpose::SignIn, now)
             .map_err(|_| ServiceError::Internal("randomness"))?;
@@ -286,6 +324,7 @@ impl Service {
                 login,
                 client,
                 client_state: request.state.clone(),
+                bootstrap_code,
                 started_at: now,
             },
         );
@@ -352,6 +391,7 @@ impl Service {
                 client: &pending.client,
                 defaults: &state.config.defaults,
                 ids,
+                bootstrap_code: pending.bootstrap_code.as_deref().map(String::as_str),
                 now: now_s(),
             },
         )
@@ -361,7 +401,9 @@ impl Service {
                 ("code", s.code.expose()),
                 ("state", &pending.client_state),
             ])),
-            Err(SessionError::UserInactive) => Ok(refused("access_denied")),
+            Err(SessionError::UserInactive | SessionError::BootstrapRequired) => {
+                Ok(refused("access_denied"))
+            }
             Err(_) => Ok(refused("server_error")),
         }
     }

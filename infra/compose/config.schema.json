@@ -1,0 +1,282 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://towhom.invalid/schemas/self-host-config.schema.json",
+  "title": "ToWhom production compose settings",
+  "description": "P16.10 (blueprint §15.2 'config schema'): the operator settings of infra/compose/.env, checked before start by infra/compose/check-config.py. An empty value means unset (the compose default applies). Unknown TOWHOM_* names are refused (typos); other names are ignored. Secrets are never settings: they are files in TOWHOM_SECRETS_DIR (x-towhom-secret-files), written by init-secrets.sh, and must exist and be non-empty.",
+  "type": "object",
+  "propertyNames": {
+    "pattern": "^TOWHOM_"
+  },
+  "additionalProperties": false,
+  "properties": {
+    "TOWHOM_DOMAIN": {
+      "type": "string",
+      "description": "Public host name; Caddy obtains its certificate (localhost: internal CA).",
+      "default": "localhost",
+      "pattern": "^(localhost|[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+)$"
+    },
+    "TOWHOM_BACKEND_IMAGE": {
+      "type": "string",
+      "description": "towhom-backend image reference; a release names it by digest (…@sha256:<64 hex>).",
+      "default": "towhom-backend:local",
+      "pattern": "^[a-z0-9][a-z0-9._/:-]*(@sha256:[0-9a-f]{64})?$"
+    },
+    "TOWHOM_DECISION_MODEL_IMAGE": {
+      "type": "string",
+      "description": "towhom-decision-model image reference (by digest in a release).",
+      "default": "towhom-decision-model:local",
+      "pattern": "^[a-z0-9][a-z0-9._/:-]*(@sha256:[0-9a-f]{64})?$"
+    },
+    "TOWHOM_PROXY_IMAGE": {
+      "type": "string",
+      "description": "towhom-proxy image reference (by digest in a release).",
+      "default": "towhom-proxy:local",
+      "pattern": "^[a-z0-9][a-z0-9._/:-]*(@sha256:[0-9a-f]{64})?$"
+    },
+    "TOWHOM_INSTANCE_NAME": {
+      "type": "string",
+      "description": "Instance name in GET /v1/capabilities.",
+      "default": "ToWhom"
+    },
+    "TOWHOM_BIND_ADDRESS": {
+      "type": "string",
+      "description": "Host address the proxy ports are published on (IPv4 or IPv6 literal).",
+      "default": "0.0.0.0",
+      "pattern": "^[0-9A-Fa-f:.]+$"
+    },
+    "TOWHOM_HTTP_PORT": {
+      "type": "string",
+      "description": "Published HTTP port (redirects to HTTPS).",
+      "default": "80",
+      "pattern": "^([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])$"
+    },
+    "TOWHOM_HTTPS_PORT": {
+      "type": "string",
+      "description": "Published HTTPS port.",
+      "default": "443",
+      "pattern": "^([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])$"
+    },
+    "TOWHOM_SECRETS_DIR": {
+      "type": "string",
+      "description": "Directory of the secret files written by init-secrets.sh.",
+      "default": "./secrets"
+    },
+    "TOWHOM_DB_MAX_CONNECTIONS": {
+      "type": "string",
+      "description": "Pool size per API/worker process, 1-1000.",
+      "default": "16",
+      "pattern": "^([1-9][0-9]{0,2}|1000)$"
+    },
+    "TOWHOM_API_CPUS": {
+      "type": "string",
+      "description": "CPU limit of the api container.",
+      "default": "2",
+      "pattern": "^[0-9]+(\\.[0-9]+)?$"
+    },
+    "TOWHOM_API_MEMORY": {
+      "type": "string",
+      "description": "Memory limit of the api container (b, k, m, g).",
+      "default": "1g",
+      "pattern": "^[0-9]+(\\.[0-9]+)?[bkmgBKMG]?$"
+    },
+    "TOWHOM_WORKER_CPUS": {
+      "type": "string",
+      "description": "CPU limit of the worker container.",
+      "default": "2",
+      "pattern": "^[0-9]+(\\.[0-9]+)?$"
+    },
+    "TOWHOM_WORKER_MEMORY": {
+      "type": "string",
+      "description": "Memory limit of the worker container (b, k, m, g).",
+      "default": "2g",
+      "pattern": "^[0-9]+(\\.[0-9]+)?[bkmgBKMG]?$"
+    },
+    "TOWHOM_POSTGRES_CPUS": {
+      "type": "string",
+      "description": "CPU limit of the postgres container.",
+      "default": "2",
+      "pattern": "^[0-9]+(\\.[0-9]+)?$"
+    },
+    "TOWHOM_POSTGRES_MEMORY": {
+      "type": "string",
+      "description": "Memory limit of the postgres container (b, k, m, g).",
+      "default": "2g",
+      "pattern": "^[0-9]+(\\.[0-9]+)?[bkmgBKMG]?$"
+    },
+    "TOWHOM_WORKER_ID": {
+      "type": "string",
+      "description": "The worker's lease owner name, unique per worker process.",
+      "default": "worker-1",
+      "pattern": "^[a-z0-9_.-]{1,64}$"
+    },
+    "TOWHOM_QUOTA_ORGANIZATION": {
+      "type": "string",
+      "description": "Request quota per organization, <requests>/<seconds> (seconds 1-86400); empty = unlimited.",
+      "default": "",
+      "pattern": "^(|[0-9]+/[1-9][0-9]{0,4})$"
+    },
+    "TOWHOM_QUOTA_USER": {
+      "type": "string",
+      "description": "Request quota per user, <requests>/<seconds> (seconds 1-86400); empty = unlimited.",
+      "default": "",
+      "pattern": "^(|[0-9]+/[1-9][0-9]{0,4})$"
+    },
+    "TOWHOM_QUOTA_AGENT": {
+      "type": "string",
+      "description": "Request quota per agent, <requests>/<seconds> (seconds 1-86400); empty = unlimited.",
+      "default": "",
+      "pattern": "^(|[0-9]+/[1-9][0-9]{0,4})$"
+    },
+    "TOWHOM_QUOTA_MAILBOX": {
+      "type": "string",
+      "description": "Request quota per mailbox, <requests>/<seconds> (seconds 1-86400); empty = unlimited.",
+      "default": "",
+      "pattern": "^(|[0-9]+/[1-9][0-9]{0,4})$"
+    },
+    "TOWHOM_TRUSTED_AUTHSERV_IDS": {
+      "type": "string",
+      "description": "authserv-ids whose topmost Authentication-Results the one-click unsubscribe trusts (spaces or commas); empty = none.",
+      "default": ""
+    },
+    "TOWHOM_OIDC_ISSUER": {
+      "type": "string",
+      "description": "Identity provider of product sign-in (https://). Empty = sign-in not configured (503); then every other TOWHOM_OIDC_* / TOWHOM_SIGNIN_* must be empty too.",
+      "default": "",
+      "pattern": "^(|https://[^\\s#]+)$"
+    },
+    "TOWHOM_OIDC_CLIENT_ID": {
+      "type": "string",
+      "description": "The backend's client ID at the identity provider.",
+      "default": ""
+    },
+    "TOWHOM_OIDC_AUTHORIZATION_ENDPOINT": {
+      "type": "string",
+      "description": "The provider's authorization endpoint (https://).",
+      "default": "",
+      "pattern": "^(|https://[^\\s#]+)$"
+    },
+    "TOWHOM_OIDC_TOKEN_ENDPOINT": {
+      "type": "string",
+      "description": "The provider's token endpoint (https://).",
+      "default": "",
+      "pattern": "^(|https://[^\\s#]+)$"
+    },
+    "TOWHOM_OIDC_JWKS_URI": {
+      "type": "string",
+      "description": "The provider's JWKS URI (https://).",
+      "default": "",
+      "pattern": "^(|https://[^\\s#]+)$"
+    },
+    "TOWHOM_OIDC_REDIRECT_URI": {
+      "type": "string",
+      "description": "The backend's exact registered callback, https://<api>/v1/auth/callback.",
+      "default": "",
+      "pattern": "^(|https://[^\\s#]+)$"
+    },
+    "TOWHOM_OIDC_ISS_PARAMETER_SUPPORTED": {
+      "type": "string",
+      "description": "true when the provider sends RFC 9207 iss.",
+      "default": "",
+      "enum": [
+        "",
+        "true",
+        "false"
+      ]
+    },
+    "TOWHOM_SIGNIN_REDIRECT_URIS": {
+      "type": "string",
+      "description": "Exact redirect URIs of the ToWhom clients, spaces or commas.",
+      "default": ""
+    },
+    "TOWHOM_SIGNIN_DATA_REGION": {
+      "type": "string",
+      "description": "Data region of a first sign-in's personal organization (1-64 characters).",
+      "default": "",
+      "maxLength": 64
+    },
+    "TOWHOM_SIGNIN_LOCALE": {
+      "type": "string",
+      "description": "A first sign-in's locale (empty: en).",
+      "default": ""
+    },
+    "TOWHOM_SIGNIN_ORGANIZATION_NAME": {
+      "type": "string",
+      "description": "A first sign-in's personal organization name (empty: Personal).",
+      "default": ""
+    },
+    "TOWHOM_MCP_PUBLIC_ORIGIN": {
+      "type": "string",
+      "description": "https://<api> origin without a path; set = the remote MCP server is served.",
+      "default": "",
+      "pattern": "^(|https://[^/?#\\s]+/?)$"
+    },
+    "TOWHOM_MCP_AUTHORIZATION_SERVERS": {
+      "type": "string",
+      "description": "https:// authorization server URLs named in the MCP metadata (spaces or commas).",
+      "default": "",
+      "pattern": "^(|https://[^\\s,#]+([ ,]+https://[^\\s,#]+)*)$"
+    },
+    "TOWHOM_MCP_ALLOWED_ORIGINS": {
+      "type": "string",
+      "description": "Browser origins allowed to call the MCP endpoint (spaces or commas).",
+      "default": ""
+    }
+  },
+  "dependentRequired": {
+    "TOWHOM_OIDC_ISSUER": [
+      "TOWHOM_OIDC_CLIENT_ID",
+      "TOWHOM_OIDC_AUTHORIZATION_ENDPOINT",
+      "TOWHOM_OIDC_TOKEN_ENDPOINT",
+      "TOWHOM_OIDC_JWKS_URI",
+      "TOWHOM_OIDC_REDIRECT_URI",
+      "TOWHOM_SIGNIN_REDIRECT_URIS",
+      "TOWHOM_SIGNIN_DATA_REGION"
+    ],
+    "TOWHOM_OIDC_CLIENT_ID": [
+      "TOWHOM_OIDC_ISSUER"
+    ],
+    "TOWHOM_OIDC_AUTHORIZATION_ENDPOINT": [
+      "TOWHOM_OIDC_ISSUER"
+    ],
+    "TOWHOM_OIDC_TOKEN_ENDPOINT": [
+      "TOWHOM_OIDC_ISSUER"
+    ],
+    "TOWHOM_OIDC_JWKS_URI": [
+      "TOWHOM_OIDC_ISSUER"
+    ],
+    "TOWHOM_OIDC_REDIRECT_URI": [
+      "TOWHOM_OIDC_ISSUER"
+    ],
+    "TOWHOM_SIGNIN_REDIRECT_URIS": [
+      "TOWHOM_OIDC_ISSUER"
+    ],
+    "TOWHOM_SIGNIN_DATA_REGION": [
+      "TOWHOM_OIDC_ISSUER"
+    ],
+    "TOWHOM_OIDC_ISS_PARAMETER_SUPPORTED": [
+      "TOWHOM_OIDC_ISSUER"
+    ],
+    "TOWHOM_SIGNIN_LOCALE": [
+      "TOWHOM_OIDC_ISSUER"
+    ],
+    "TOWHOM_SIGNIN_ORGANIZATION_NAME": [
+      "TOWHOM_OIDC_ISSUER"
+    ],
+    "TOWHOM_MCP_AUTHORIZATION_SERVERS": [
+      "TOWHOM_MCP_PUBLIC_ORIGIN"
+    ],
+    "TOWHOM_MCP_ALLOWED_ORIGINS": [
+      "TOWHOM_MCP_PUBLIC_ORIGIN"
+    ]
+  },
+  "x-towhom-secret-files": [
+    "postgres_password",
+    "db_owner_url",
+    "db_app_url",
+    "db_vault_url",
+    "kek",
+    "field_roots",
+    "cursor_keys",
+    "stream_keys"
+  ]
+}

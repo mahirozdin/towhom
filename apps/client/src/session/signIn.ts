@@ -92,14 +92,20 @@ export interface SignInDeps {
   openSystemBrowser(url: string): Promise<void>;
   redirectUri: string;
   device: Device;
+  /**
+   * The one-time admin bootstrap code of a fresh self-hosted instance (P16.10), forwarded to the backend's
+   * authorization endpoint only; never stored. The backend ignores it once the instance is claimed.
+   */
+  bootstrapCode?: string;
   now?: () => number;
 }
 
 /** The authorization URL on the verified backend. */
 export function authorizationUrl(
   server: ServerIdentity,
-  p: { redirectUri: string; challenge: string; state: string; device: Device },
+  p: { redirectUri: string; challenge: string; state: string; device: Device; bootstrapCode?: string | undefined },
 ): string {
+  const bootstrapCode = p.bootstrapCode?.trim();
   // Built by the generated contract client (operation authorizeSignIn, a browser navigation; P6.11).
   return authorizeSignInUrl(server.endpoint.httpBase, {
     responseType: 'code',
@@ -109,6 +115,7 @@ export function authorizationUrl(
     state: p.state,
     deviceId: p.device.id,
     platform: p.device.platform,
+    ...(bootstrapCode ? { bootstrapCode } : {}),
   });
 }
 
@@ -125,7 +132,7 @@ export async function beginSignIn(server: ServerIdentity, deps: SignInDeps): Pro
     createdAt: (deps.now ?? Date.now)(),
   };
   deps.pending.setItem(PENDING_KEY, JSON.stringify(pending));
-  const url = authorizationUrl(server, { redirectUri: deps.redirectUri, challenge: await pkceChallenge(verifier), state, device: deps.device });
+  const url = authorizationUrl(server, { redirectUri: deps.redirectUri, challenge: await pkceChallenge(verifier), state, device: deps.device, bootstrapCode: deps.bootstrapCode });
   await deps.openSystemBrowser(url);
   return url;
 }
@@ -135,16 +142,24 @@ export async function beginSignIn(server: ServerIdentity, deps: SignInDeps): Pro
  * A pending login that predates the `address` field (P6.14) names its server by `instanceId` — the canonical REST
  * base, itself a usable address —, so it still completes against that server rather than the shared address
  * setting another tab may have changed; `officialInstanceId` (the official backend's REST base on this page) maps
- * back to the official address, keeping official-only behaviour. The saved address is the caller's last fallback.
+ * back to the official address, keeping official-only behaviour — unless `savedAddress` (the address setting's
+ * text) is that same URL entered explicitly as a custom address (P6.17): the login was then started against a custom
+ * selection, which stays custom (a custom address never shows as the official cloud). The saved address is the
+ * caller's last fallback.
  */
-export function pendingServerAddress(storage: KeyValueStorage, officialInstanceId?: string): string | undefined {
+export function pendingServerAddress(
+  storage: KeyValueStorage,
+  officialInstanceId?: string,
+  savedAddress?: string,
+): string | undefined {
   try {
     const raw = storage.getItem(PENDING_KEY);
     if (!raw) return undefined;
     const p = JSON.parse(raw) as Partial<PendingSignIn>;
     if (typeof p.address === 'string') return p.address;
     if (typeof p.instanceId === 'string' && p.instanceId.trim() !== '') {
-      return p.instanceId === officialInstanceId ? '' : p.instanceId;
+      if (p.instanceId !== officialInstanceId) return p.instanceId;
+      return savedAddress === p.instanceId ? p.instanceId : '';
     }
     return undefined;
   } catch {

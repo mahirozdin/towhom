@@ -203,9 +203,13 @@ fn active_key(segment: &str) -> bool {
 }
 
 /// HTML markup that loads, links or runs, in lower-cased `lower`. One linear pass with no length cap: a tag lasts
-/// until its closing `>` outside a quoted attribute value (or the end of the text), so neither long attributes nor a
-/// `>` inside a value hide a later attribute. Every `<name` (also inside a tag or a value) is checked against
-/// [`ACTIVE_TAGS`]; every `=` inside a tag (also inside a quoted value: conservative) is checked as an attribute.
+/// until its closing `>` outside a quoted attribute value, so neither long attributes nor a `>` inside a value hide a
+/// later attribute. Every `<name` (also inside a tag or a value) is checked against [`ACTIVE_TAGS`] and refused at
+/// once, closed or not. Every `=` inside a tag (also inside a quoted value: conservative) is checked as an attribute,
+/// and an active attribute refuses the text when its tag closes, however far later: a tag that never closes is
+/// dropped by an HTML tokenizer at the end of input, and a stream is checked as a whole before each chunk, so the
+/// chunk carrying the `>` is never forwarded. That bounds the tag state of prose like "if x<y then set data = 5"
+/// without opening a gap for real markup.
 fn has_active_markup(lower: &str) -> bool {
     #[derive(Clone, Copy, PartialEq)]
     enum State {
@@ -216,6 +220,8 @@ fn has_active_markup(lower: &str) -> bool {
     let b = lower.as_bytes();
     let mut state = State::Text;
     let mut segment = 0;
+    // An active attribute seen in the tag that is open now.
+    let mut pending = false;
     let mut i = 0;
     while i < b.len() {
         let c = b[i];
@@ -234,15 +240,18 @@ fn has_active_markup(lower: &str) -> bool {
         }
         match state {
             State::Text => {}
-            State::Tag if c == b'>' => state = State::Text,
+            State::Tag if c == b'>' => {
+                if pending {
+                    return true;
+                }
+                state = State::Text;
+            }
             State::Quoted(q) if c == q => {
                 state = State::Tag;
                 segment = i + 1;
             }
             State::Tag | State::Quoted(_) if c == b'=' => {
-                if active_key(&lower[segment..i]) {
-                    return true;
-                }
+                pending |= active_key(&lower[segment..i]);
                 segment = i + 1;
                 if state == State::Tag {
                     let mut j = i + 1;

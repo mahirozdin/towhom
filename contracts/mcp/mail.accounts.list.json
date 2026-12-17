@@ -1,0 +1,16 @@
+{
+  "$comment": "SPDX-License-Identifier: AGPL-3.0-only. ToWhom MCP tool contract (docs/api/mcp.md); file stem = tool name.",
+  "name": "mail.accounts.list",
+  "title": "List granted mailboxes",
+  "operation": "listAccounts",
+  "scope": "accounts:read",
+  "write": false,
+  "untrusted_output": false,
+  "description": "Lists the mailboxes this agent may use: the accounts its grant lists on which the user still holds a live grant, ordered by ID, summaries only (account ID, kind, protocol, provider preset, connection state, revision; no address, no credential). An ungranted account is never listed. Side effects: none. Limits: at most the grant's 50 accounts. Failures: `rate_limited`. Approval: not needed.",
+  "inputSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [],
+    "properties": {}
+  }
+}

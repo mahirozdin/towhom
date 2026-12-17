@@ -16,6 +16,8 @@ domain = { path = "../domain" }
 egress = { path = "../egress" }
 provider-imap = { path = "../provider-imap" }
 provider-jmap = { path = "../provider-jmap" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0.157"
 url = "2.5.9"
 
 [dev-dependencies]

@@ -14,6 +14,11 @@
 //!   ([`CredentialVault`]; the application role never reaches the vault table, I-10). If the vault refuses, the
 //!   account is removed again and the call fails: no account is left behind with a lost credential. The secret is
 //!   held in a zeroizing buffer, never logged, echoed or returned.
+//! * **Servers the user names (P8.25)** — only a per-server preset (`Preset::takes_servers`: Stalwart, Thundermail,
+//!   Other) takes `servers`, and `Other` needs them; they must pass `ManualSettings::validate_for` (TLS only, no
+//!   relay port, an `https` session URL, IMAP + submission for IMAP, JMAP only for JMAP). They are stored
+//!   field-encrypted with the account (`servers_enc`) for the worker's connector and are part of the compared
+//!   payload. A Stalwart / Thundermail account without servers uses the address domain's JMAP well-known URL.
 //! * **OAuth start** — an `oauth2` account starts `auth_required` with no credential and `next =
 //!   oauth_authorization`; the authorization flow itself is P8.05.
 //! * **Identity** — the login address is stored only field-encrypted (`email_enc`) with a tenant-scoped keyed hash
@@ -41,8 +46,10 @@ use std::pin::Pin;
 
 use domain::id::{MailboxAccountId, MembershipId, OrganizationId, UserId, Uuid};
 use provider_presets::{AuthPolicy, PresetId, Protocol};
+/// Server settings of a connect request (re-exported for the façades, P8.25).
+pub use provider_presets::{ImapServer, JmapServer, ManualSettings, Security, SmtpServer};
 use sha2::{Digest, Sha256};
-use storage::audit::{self, AuditActor, AuditEvent, AuditOutcome};
+use storage::audit::{self, AuditEvent, AuditOutcome};
 use storage::field::{FieldContext, FieldKeyring, HashPurpose, normalize};
 /// Credential bytes held in a zeroizing buffer, never printed (re-exported for the façades, which have no storage
 /// dependency of their own).
@@ -190,6 +197,10 @@ impl CredentialMethod {
     }
 }
 
+/// The field-encryption context of the stored servers (`mailbox_accounts.servers_enc`; the worker decrypts with
+/// the same context).
+pub const SERVERS_FIELD: &str = "mailbox_accounts.servers_enc";
+
 /// `POST /v1/accounts` body. `Debug` never prints the secret.
 pub struct ConnectRequest {
     /// Preset key (§7.2).
@@ -204,6 +215,8 @@ pub struct ConnectRequest {
     pub method: CredentialMethod,
     /// Password or app password (zeroized on drop).
     pub secret: Option<SecretBytes>,
+    /// Servers the user names (per-server presets only; required for `other`).
+    pub servers: Option<ManualSettings>,
 }
 
 impl std::fmt::Debug for ConnectRequest {
@@ -213,6 +226,7 @@ impl std::fmt::Debug for ConnectRequest {
             .field("protocol", &self.protocol)
             .field("kind", &self.kind)
             .field("method", &self.method)
+            .field("servers", &self.servers.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -257,6 +271,8 @@ struct Plan {
     kind: &'static str,
     email: String,
     method: CredentialMethod,
+    /// `ManualSettings::to_stored` text of the servers the user named.
+    servers: Option<String>,
 }
 
 impl Plan {
@@ -309,6 +325,22 @@ impl Plan {
                 }
             }
         }
+        let servers = match &r.servers {
+            None if row.requires_servers() => {
+                return Err(bad("servers are required for this preset"));
+            }
+            None => None,
+            Some(_) if !row.takes_servers() => {
+                return Err(bad(
+                    "this preset's servers are fixed; servers are not accepted",
+                ));
+            }
+            Some(s) => {
+                s.validate_for(proto)
+                    .map_err(|_| bad("servers are invalid or do not fit the protocol"))?;
+                Some(s.to_stored())
+            }
+        };
         let email = normalize(&r.email);
         if !valid_email(&email) {
             return Err(bad("email must be a login address"));
@@ -319,6 +351,7 @@ impl Plan {
             kind,
             email,
             method: r.method,
+            servers,
         })
     }
 
@@ -334,6 +367,12 @@ impl Plan {
         ] {
             h.update((part.len() as u32).to_be_bytes());
             h.update(part.as_bytes());
+        }
+        // Only with servers, so the digest of a connect without them is unchanged (stored replays stay valid).
+        if let Some(servers) = &self.servers {
+            h.update(b"servers");
+            h.update((servers.len() as u32).to_be_bytes());
+            h.update(servers.as_bytes());
         }
         h.finalize().into()
     }
@@ -404,6 +443,56 @@ impl Service {
         self.accounts.clone().ok_or(ServiceError::Unavailable)
     }
 
+    /// `GET /v1/accounts` (P8 review r1): the request organization's mailbox accounts on which the caller holds a
+    /// live grant of any scope (directly or through a team; an agent only its grant's accounts), ordered by ID.
+    /// An ungranted account is never listed (its existence is not revealed). Read-only.
+    pub async fn list_accounts(
+        &self,
+        caller: &Caller,
+    ) -> Result<Vec<AccountSummary>, ServiceError> {
+        let mut auth = self.begin(caller, Permission::MailboxRead).await?;
+        self.charge(&auth, None)?;
+        let scopes: Vec<String> = READ_SCOPES.iter().map(|s| (*s).to_owned()).collect();
+        use sqlx::Row as _;
+        let rows = sqlx::query(concat!(
+            "SELECT a.id::text, a.kind, a.protocol, a.provider_preset, a.connection_state, a.revision
+               FROM mailbox_accounts a
+              WHERE a.organization_id = $1::uuid
+                AND EXISTS (
+                    SELECT 1 FROM mailbox_grants g
+                     WHERE g.mailbox_account_id = a.id AND g.revoked_at IS NULL
+                       AND (g.expires_at IS NULL OR g.expires_at > now())
+                       AND g.scope = ANY($3)
+                       AND ((g.grantee_type = 'member' AND g.grantee_membership_id = $2::uuid)
+                         OR (g.grantee_type = 'team' AND EXISTS (
+                                 SELECT 1 FROM team_members tm
+                                  WHERE tm.team_id = g.grantee_team_id AND tm.membership_id = $2::uuid)))",
+            crate::agents::agent_account_filter!(),
+            ")
+              ORDER BY a.id"
+        ))
+        .bind(auth.context.organization.to_string())
+        .bind(auth.context.membership.to_string())
+        .bind(scopes)
+        .fetch_all(&mut *auth.tx)
+        .await?;
+        let mut out = Vec::with_capacity(rows.len());
+        for r in rows {
+            out.push(AccountSummary {
+                account: r
+                    .get::<&str, _>(0)
+                    .parse()
+                    .map_err(|_| ServiceError::Internal("unreadable_id"))?,
+                kind: r.get(1),
+                protocol: r.get(2),
+                provider_preset: r.get(3),
+                connection_state: r.get(4),
+                revision: r.get(5),
+            });
+        }
+        Ok(out)
+    }
+
     /// `POST /v1/accounts` with `Idempotency-Key: key`.
     pub async fn connect_account(
         &self,
@@ -436,6 +525,9 @@ impl Service {
                 next: plan.next(),
             });
         }
+        // P15.08: a new connection attempt (not a replay) passes the free-tier abuse controls.
+        self.abuse_check(&mut auth, crate::abuse::AbuseAction::ConnectMailbox)
+            .await?;
 
         let candidates: Vec<Vec<u8>> = keys
             .lookup_candidates(HashPurpose::ProviderIdentity, &plan.email)
@@ -463,6 +555,12 @@ impl Service {
                 plan.email.as_bytes(),
             )
             .map_err(|_| ServiceError::Internal("field_encrypt"))?;
+        let servers_enc = plan
+            .servers
+            .as_ref()
+            .map(|text| keys.encrypt(&FieldContext::new(SERVERS_FIELD, id), text.as_bytes()))
+            .transpose()
+            .map_err(|_| ServiceError::Internal("field_encrypt"))?;
         let state = match plan.method {
             CredentialMethod::OAuth2 => "auth_required",
             _ => "pending",
@@ -470,8 +568,8 @@ impl Service {
         sqlx::query(
             "INSERT INTO mailbox_accounts (id, organization_id, kind, provider_preset, protocol,
                                            external_identity_hash, identity_key_version, email_enc,
-                                           connection_state)
-             VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, $9)",
+                                           connection_state, servers_enc)
+             VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, $9, $10)",
         )
         .bind(id.to_string())
         .bind(organization.to_string())
@@ -482,6 +580,7 @@ impl Service {
         .bind(identity.key_version as i32)
         .bind(email_enc)
         .bind(state)
+        .bind(servers_enc)
         .execute(&mut *auth.tx)
         .await
         .map_err(|e| match e.as_database_error().and_then(|d| d.code()) {
@@ -513,7 +612,7 @@ impl Service {
         .await?;
         let mut event = AuditEvent::new(
             organization,
-            AuditActor::User(caller.user),
+            crate::agents::audit_actor(caller.user),
             "mailbox.connect",
             // With a credential the connect succeeds only once the vault holds it (recorded below).
             match plan.vault_method() {
@@ -594,7 +693,7 @@ impl Service {
         if !fresh {
             let mut event = AuditEvent::new(
                 organization,
-                AuditActor::User(caller.user),
+                crate::agents::audit_actor(caller.user),
                 "mailbox.disconnect",
                 AuditOutcome::Denied,
                 now_ms(),
@@ -700,7 +799,7 @@ impl Service {
             .await?;
         let mut event = AuditEvent::new(
             organization,
-            AuditActor::User(user),
+            crate::agents::audit_actor(user),
             recorded.0,
             recorded.1,
             now_ms(),

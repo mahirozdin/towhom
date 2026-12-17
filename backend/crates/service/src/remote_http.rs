@@ -158,6 +158,23 @@ impl<R: Resolve> GuardedFetch<R> {
         }
     }
 
+    /// The status of one unauthenticated `GET` of `url` (scheme in `schemes`), no redirect followed and no body
+    /// read (P12.12: the JMAP well-known probe of autodiscovery). Only `Host`, the fixed `User-Agent`, `Accept`
+    /// and `Connection: close` are sent: never a credential.
+    pub async fn probe_status(&self, url: &str, schemes: &[&str]) -> Result<u16, FetchError> {
+        let url = self
+            .guard
+            .resolve_url(url, schemes)
+            .await
+            .map_err(egress_error)?;
+        let (res, driver) = self
+            .send(hyper::Method::GET, &url, "application/json", None)
+            .await?;
+        let status = res.status().as_u16();
+        drop((res, driver));
+        Ok(status)
+    }
+
     async fn post(&self, url: &str) -> Result<(), FetchError> {
         let url = self
             .guard

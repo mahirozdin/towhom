@@ -15,7 +15,9 @@
 //! * **Actions:** desired-state keyword and mailbox patches under `ifInState`; a `stateMismatch` is `conflict`
 //!   (nothing applied, the job retries). `Email` ids never change, so no action re-keys.
 //! * **Drafts and submission:** upload + `Email/import` into the Drafts role; `EmailSubmission/set` with the
-//!   identity of the draft's sender and `onSuccessUpdateEmail` moving the draft to Sent without `$draft`.
+//!   identity of the draft's sender and `onSuccessUpdateEmail` moving the draft to Sent without `$draft`. A retry
+//!   after a lost submission response submits nothing when the draft already sits in Sent without `$draft` or the
+//!   provider holds a non-cancelled `EmailSubmission` of it (P8.26): the earlier acceptance stands.
 //! * **Notices:** EventSource (`Email`, `Mailbox`) as wake-up hints.
 //!
 //! Bodies are streamed into memory for the caller only (I-06); errors are taxonomy kinds only.
@@ -662,6 +664,16 @@ impl<R: Resolve> JmapAdapter<R> {
             .ok_or(err(ProviderErrorKind::Unsupported))?;
         let id = self.email_id(draft.key())?.to_owned();
         let (_, e) = self.one(&id).await?;
+        // P8.26: JMAP has no idempotency key for `EmailSubmission/set`, and a submission whose response was lost
+        // (timeout, dropped connection) comes back here on retry. The draft submitted before shows it: its
+        // `onSuccessUpdateEmail` moved it to Sent without `$draft`, and the provider keeps the submission object.
+        // Either is evidence of the earlier acceptance, and the draft is never submitted a second time.
+        let sent = self.role("sent");
+        if !e.keywords.iter().any(|k| k == "$draft")
+            && sent.as_ref().is_some_and(|s| e.mailbox_ids.contains(s))
+        {
+            return Ok(SubmissionOutcome::Accepted);
+        }
         let from = e
             .from
             .first()
@@ -669,11 +681,38 @@ impl<R: Resolve> JmapAdapter<R> {
             .ok_or(err(ProviderErrorKind::Permanent))?;
         let responses = self
             .client
-            .call(&[Invocation::new(
-                "Identity/get",
-                json!({"accountId": submission_account, "ids": null}),
-            )])
+            .call(&[
+                Invocation::new(
+                    "Identity/get",
+                    json!({"accountId": submission_account, "ids": null}),
+                ),
+                Invocation::new(
+                    "EmailSubmission/query",
+                    json!({"accountId": submission_account, "filter": {"emailIds": [id]}}),
+                ),
+                Invocation::new(
+                    "EmailSubmission/get",
+                    json!({
+                        "accountId": submission_account,
+                        "#ids": {"resultOf": "c1", "name": "EmailSubmission/query", "path": "/ids"},
+                        "properties": ["emailId", "undoStatus"],
+                    }),
+                ),
+            ])
             .await?;
+        // A submission of this Email that was not cancelled: the earlier attempt was accepted.
+        let submitted = response_for(&responses, 2)?
+            .get("list")
+            .and_then(Value::as_array)
+            .is_some_and(|list| {
+                list.iter().any(|s| {
+                    s.get("emailId").and_then(Value::as_str) == Some(id.as_str())
+                        && s.get("undoStatus").and_then(Value::as_str) != Some("canceled")
+                })
+            });
+        if submitted {
+            return Ok(SubmissionOutcome::Accepted);
+        }
         let identities = response_for(&responses, 0)?
             .get("list")
             .and_then(Value::as_array)
@@ -695,7 +734,7 @@ impl<R: Resolve> JmapAdapter<R> {
         if let Some(drafts) = self.role("drafts") {
             on_success.insert(format!("mailboxIds/{drafts}"), Value::Null);
         }
-        if let Some(sent) = self.role("sent") {
+        if let Some(sent) = sent {
             on_success.insert(format!("mailboxIds/{sent}"), json!(true));
         }
         let responses = self

@@ -1133,6 +1133,41 @@ async fn postgres_send_store_dedupes_claims_once_and_keeps_no_content() {
         SendState::Accepted
     );
 
+    // P14.13 webhook outbox: provider acceptance is `message.sent` (once, although two workers raced for op 1), an
+    // unknown outcome is `message.submission_failed` with a code; a cancel, a retry wait or a pending send is no
+    // event. Every event names the account and carries IDs and codes only.
+    type Hook = (
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    );
+    let hooks: Vec<Hook> = sqlx::query_as(
+        "SELECT event_type, mailbox_account_id::text, data->>'operation_id', data->>'draft_id', data->>'error_code'
+           FROM webhook_events ORDER BY sequence",
+    )
+    .fetch_all(&db)
+    .await
+    .unwrap();
+    let ids = |o: u64, d: u64| (Some(op(o).to_string()), Some(draft_id(d).to_string()));
+    let shape: Vec<(&str, Option<String>, Option<String>)> = hooks
+        .iter()
+        .map(|(t, _, o, d, _)| (t.as_str(), o.clone(), d.clone()))
+        .collect();
+    assert_eq!(
+        shape,
+        vec![
+            ("message.sent", ids(1, 1).0, ids(1, 1).1),
+            ("message.submission_failed", ids(5, 3).0, ids(5, 3).1),
+            ("message.sent", ids(7, 4).0, ids(7, 4).1),
+        ]
+    );
+    assert!(hooks.iter().all(|h| h.1.as_deref() == Some(ACCT_A)));
+    let code = hooks[1].4.clone().expect("error_code");
+    assert!(domain::log::is_code(&code), "{code}");
+    assert!(hooks[0].4.is_none() && hooks[2].4.is_none());
+
     // Another organization sees nothing (I-09): neither through the store nor through RLS.
     let other = AccountRef::new(org(ORG_B), acct(ACCT_A));
     assert_eq!(store.draft(&other, draft_id(1)).await, Ok(None));

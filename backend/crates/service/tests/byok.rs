@@ -535,3 +535,66 @@ async fn ai_requests_and_search_use_byok_only_for_the_callers_stored_providers()
     assert_eq!(r.err().as_ref(), Some(&none_fits), "after revoke search");
     assert!(ledger.entries().is_empty(), "BYOK never touches the ledger");
 }
+
+/// P13.12 (P13 review r0): a request the organization's AI policy denies is audited with the revision of the
+/// policy that denied it — `ai_models` at revision 3 → `policy_version = 3` on the `denied` row, for both
+/// `POST /v1/ai/requests` and `POST /v1/ai/search`.
+#[tokio::test(flavor = "multi_thread")]
+async fn ai_requests_denied_by_policy_audit_the_policy_version() {
+    let f = ApiFixture::start().await.expect("fixture");
+    let mail = FakeMail::new();
+    mail.deliver(
+        ORG_A,
+        ACCT_A,
+        "M0",
+        b"From: Ayse <ayse@example.test>\r\nTo: a@example.test\r\nSubject: Renewal\r\n\r\nThe renewal is due on Friday.\r\n"
+            .to_vec(),
+    );
+    f.exec(&format!(
+        "INSERT INTO consent_records (id, organization_id, user_id, purpose, policy_version, status)
+         VALUES ('01900000-0000-7000-8000-0000000c0b02', '{ORG_A}', '{U_OWNER_A}', 'ai_processing',
+                 'ai-processing/1', 'granted')"
+    ))
+    .await;
+    f.exec(&format!(
+        "INSERT INTO policies (id, organization_id, scope, kind, document, revision)
+         VALUES ('01900000-0000-7000-8000-0000000f0b02', '{ORG_A}', 'organization', 'ai_models',
+                 '{{\"ai_enabled\": false}}', 3)"
+    ))
+    .await;
+    let service = f
+        .service
+        .clone()
+        .with_streams(mail.streams(StreamLimits::default()))
+        .with_search(mail.search(SearchLimits::default()))
+        .with_models(two_byok())
+        .with_ai(AiConfig {
+            ledger: Arc::new(MemoryLedger::new()),
+            access: Arc::new(FixedAccess(vec![ModelSource::Managed, ModelSource::Byok])),
+            timeout: Duration::from_secs(10),
+        });
+    let a = caller(U_OWNER_A, Some(ORG_A));
+
+    let r = service.ai_request(&a, "pv-r", &summary(None)).await;
+    assert!(
+        matches!(r, Err(ServiceError::AiUnavailable(_))),
+        "AI off denies the request: {r:?}"
+    );
+    let r = service.ai_search(&a, "pv-s", &ask_search(None)).await;
+    assert!(
+        matches!(r, Err(ServiceError::AiUnavailable(_))),
+        "AI off denies the search: {:?}",
+        r.err()
+    );
+    for action in ["ai.request", "ai.search"] {
+        assert_eq!(
+            f.count(&format!(
+                "SELECT count(*) FROM audit_events
+                  WHERE action = '{action}' AND outcome = 'denied' AND policy_version = 3"
+            ))
+            .await,
+            1,
+            "{action}: the denied row names policy revision 3"
+        );
+    }
+}

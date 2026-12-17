@@ -1,0 +1,67 @@
+{
+  "$comment": "SPDX-License-Identifier: AGPL-3.0-only. ToWhom MCP tool contract (docs/api/mcp.md); file stem = tool name.",
+  "name": "mail.webhooks.create",
+  "title": "Register a webhook endpoint",
+  "operation": "createWebhook",
+  "scope": "webhooks:manage",
+  "write": true,
+  "untrusted_output": false,
+  "description": "Registers a webhook endpoint bound to this agent grant after its validation challenge passes; events carry minimal metadata, signed with HMAC-SHA256 under the returned secret. Side effects: an endpoint that receives the chosen event types of the granted accounts; the signing secret is answered once. Limits: an https URL (plain http only where the self-hosted operator allows it), at most 2048 characters, outside private, loopback and link-local networks; 1-15 event types; optional 1-50 granted accounts. Failures: `scope_required` without `webhooks:manage` and `events:read` both, `not_found` for an ungranted or unknown account, `bad_request` for an unknown event type or a refused URL, `conflict` for a repeated idempotency key (nothing is registered and the secret is never shown again), `rate_limited`, `provider_unavailable` when webhooks are not configured. Approval: not needed; the user sees and removes the endpoint in ToWhom.",
+  "inputSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "idempotency_key",
+      "url",
+      "event_types"
+    ],
+    "properties": {
+      "idempotency_key": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 255,
+        "description": "Idempotency key: a repeated key registers nothing and is a conflict."
+      },
+      "url": {
+        "type": "string",
+        "maxLength": 2048
+      },
+      "event_types": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 15,
+        "uniqueItems": true,
+        "items": {
+          "type": "string",
+          "enum": [
+            "message.received",
+            "message.classified",
+            "message.updated",
+            "message.deleted",
+            "message.sent",
+            "message.submission_failed",
+            "thread.updated",
+            "thread.reply_received",
+            "account.sync_state_changed",
+            "grant.revoked",
+            "approval.requested",
+            "approval.decided",
+            "automation.completed",
+            "automation.blocked",
+            "box.updated"
+          ]
+        }
+      },
+      "account_ids": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 50,
+        "uniqueItems": true,
+        "items": {
+          "type": "string",
+          "format": "uuid"
+        }
+      }
+    }
+  }
+}

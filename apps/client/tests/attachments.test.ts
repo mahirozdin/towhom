@@ -146,6 +146,32 @@ describe('attachment explorer (P11.08)', () => {
     expect(names(await again.listAttachments())).toEqual(['rapor.pdf']);
     expect((await again.listContacts()).contacts.map((c) => c.address)).toEqual(['ayse@ornek.com.tr']);
   });
+
+  it('keeps a retained correspondent name through the index rebuild of the v8 re-key (P11.15)', async () => {
+    // The name came only with t1; t1 is gone and t2 (address only) still links the address, so the contact keeps the
+    // name. The rebuild the re-key schedules must not lose it: a contact search for the name still finds it.
+    const db = wrapDb(await memDb(), { close: () => undefined });
+    const keyStore = new MemoryKeyStore();
+    const store = await LocalStore.open({ db, profile: P, keyStore });
+    await store.upsertAccount(account('acc-tr'));
+    await store.upsertMessages('acc-tr', [message('t1', '2026-11-03T09:00:00Z', []), message('t2', '2026-11-10T09:00:00Z', []),
+      message('t3', '2026-11-12T09:00:00Z', [])]);
+    await store.putEnvelope('t1', { sender: 'Ayşe Yılmaz <ayse@ornek.com.tr>', subject: 'x', snippet: '' });
+    await store.putEnvelope('t2', { sender: 'ayse@ornek.com.tr', subject: 'y', snippet: '' });
+    await store.putEnvelope('t3', { sender: 'Gone <gone@example.com>', subject: 'z', snippet: '' });
+    await store.removeMessages(['t1']);
+    expect((await store.listContacts({ text: 'yilmaz' })).contacts.map((c) => c.name)).toEqual(['Ayşe Yılmaz']);
+    // a correspondent left behind without any message link is dropped by the rebuild
+    db.exec("DELETE FROM message_correspondents WHERE correspondent IN (SELECT c.id FROM correspondents c JOIN message_correspondents mc ON mc.correspondent = c.id JOIN messages m ON m.id = mc.message WHERE m.message_id = 't3')");
+    db.exec("DELETE FROM messages WHERE message_id = 't3'");
+    db.exec("INSERT INTO settings (k, v) VALUES ('_fts_reindex', X'01')");
+    await store.close();
+    const again = await LocalStore.open({ db, profile: P, keyStore });
+    const found = (await again.listContacts({ text: 'yilmaz' })).contacts;
+    expect(found.map((c) => [c.address, c.name, c.messages])).toEqual([['ayse@ornek.com.tr', 'Ayşe Yılmaz', 1]]);
+    expect((await again.listContacts()).contacts.map((c) => c.address)).toEqual(['ayse@ornek.com.tr']);
+    expect(Number(db.selectValue('SELECT count(*) FROM correspondents'))).toBe(1);
+  });
 });
 
 describe('attachment kinds, previews and names (P11.08)', () => {

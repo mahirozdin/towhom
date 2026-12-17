@@ -632,6 +632,7 @@ fn result(model: &str, decision: Decision, revision: u64) -> CalibratedResult {
         importance_score: Some(0.5),
         decision,
         reason_codes: vec![],
+        categories: None,
     }
 }
 

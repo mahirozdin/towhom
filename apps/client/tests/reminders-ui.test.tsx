@@ -42,6 +42,7 @@ function storeFixture() {
     listAccounts: (): MailboxAccount[] => [{ accountId: 'acc-a', providerPreset: 'generic', connectionState: 'connected' }],
     listMailboxFolders: (): MailboxFolder[] => [{ accountId: 'acc-a', folderId: 'acc-a-in', name: 'Inbox', role: 'inbox', unread: 0, total: 3 }],
     inboxCounts: () => ({ importantUnread: 0, review: 0 }),
+    boxCounts: () => ({ importantUnread: 0, review: 0, actionRequired: 0, awaitingReply: 0, possiblyMissed: 0, allUnread: 0, categories: null }),
     listInbox: () => MESSAGES,
     listMessages: () => MESSAGES,
     getMessage: (...a: never[]) => MESSAGES.find((m) => m.messageId === (a[0] as unknown as string)) ?? null,

@@ -48,6 +48,7 @@ function fixture(settings: Record<string, unknown> = {}) {
       { accountId: 'acc-b', folderId: 'acc-b-in', name: 'Inbox', role: 'inbox', unread: 0, total: 1 },
     ],
     inboxCounts: () => ({ importantUnread: 0, review: 0 }),
+    boxCounts: () => ({ importantUnread: 0, review: 0, actionRequired: 0, awaitingReply: 0, possiblyMissed: 0, allUnread: 0, categories: null }),
     listInbox: (...a: never[]) => {
       inboxQueries.push(a[0]);
       return MESSAGES;
@@ -359,6 +360,28 @@ describe('gestures with non-gesture alternatives', () => {
     await r.press('Shift', { code: 'ShiftLeft' });
     expect(r.f.enqueued).toHaveLength(1);
     expect(r.openId()).toBe('m1');
+    await r.unmount();
+  });
+
+  it('a touch swipe with no trailing click does not swallow the next tap on another row', async () => {
+    // touch devices fire no click after a long drag, so the swipe flag must not outlive the gesture
+    const r = await mount();
+    const swiped = r.el.querySelector('.inbox-row[data-message-id="m2"]') as Element;
+    await act(async () => {
+      swiped.dispatchEvent(pointer('pointerdown', 300, 'touch'));
+      swiped.dispatchEvent(pointer('pointerup', 100, 'touch'));
+    });
+    await new Promise((res) => setTimeout(res, 60));
+    await r.press('Shift', { code: 'ShiftLeft' });
+    expect(r.f.enqueued).toMatchObject([{ kind: 'archive', messageIds: ['m2'] }]);
+    const next = r.el.querySelector('.inbox-row[data-message-id="m3"]') as Element;
+    await act(async () => {
+      next.dispatchEvent(pointer('pointerdown', 120, 'touch'));
+      next.dispatchEvent(pointer('pointerup', 121, 'touch'));
+      (next as HTMLElement).click();
+    });
+    await new Promise((res) => setTimeout(res, 60));
+    expect(r.openId()).toBe('m3');
     await r.unmount();
   });
 

@@ -204,6 +204,10 @@ pub struct Calibration {
     pub maps: BTreeMap<String, Platt>,
     /// Importance cut-offs.
     pub importance: ImportanceBand,
+    /// Category cut-off (P10.11): a `category.*` probability at or above it puts the message in that category (Smart
+    /// box groups). Absent: the run measured none, so no message gets a category (never a guessed threshold).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category_at: Option<f32>,
 }
 
 /// Why a calibration record or fit was refused.
@@ -342,6 +346,14 @@ impl Calibration {
         if !(0.0 < b.reason_at && b.reason_at < 1.0) {
             return Err(CalibrationError::Band("reason_at out of (0, 1)"));
         }
+        if let Some(at) = self.category_at {
+            if !at.is_finite() {
+                return Err(CalibrationError::NonFinite("category_at".into()));
+            }
+            if !(0.0 < at && at < 1.0) {
+                return Err(CalibrationError::Band("category_at out of (0, 1)"));
+            }
+        }
         Ok(())
     }
 
@@ -446,6 +458,9 @@ pub struct CalibratedResult {
     pub decision: Decision,
     /// Short reason codes derived from task outputs (only at or above `reason_at`).
     pub reason_codes: Vec<&'static str>,
+    /// Taxonomy categories whose calibrated probability reaches the record's `category_at`, in taxonomy order
+    /// (P10.11). `None` when not decided: pending, uncalibrated, or a record without a category cut-off.
+    pub categories: Option<Vec<&'static str>>,
 }
 
 impl CalibratedResult {
@@ -469,10 +484,12 @@ impl CalibratedResult {
             importance_score: None,
             decision: Decision::Pending,
             reason_codes: Vec::new(),
+            categories: None,
         }
     }
 
-    /// `classifications.task_outputs` JSON: `{"calibrated": bool, "tasks": {task: {label: p}}}`.
+    /// `classifications.task_outputs` JSON: `{"calibrated": bool, "tasks": {task: {label: p}}}`, plus
+    /// `"categories": [label]` once the categories are decided (P10.11).
     pub fn task_outputs_json(&self) -> serde_json::Value {
         let tasks: serde_json::Map<String, serde_json::Value> = self
             .tasks
@@ -488,7 +505,11 @@ impl CalibratedResult {
                 (t.clone(), serde_json::Value::Object(m))
             })
             .collect();
-        serde_json::json!({ "calibrated": self.calibrated, "tasks": tasks })
+        let mut out = serde_json::json!({ "calibrated": self.calibrated, "tasks": tasks });
+        if let Some(c) = &self.categories {
+            out["categories"] = serde_json::json!(c);
+        }
+        out
     }
 }
 
@@ -668,6 +689,18 @@ impl Calibrator {
                 (decision, Some(confidence), Some(important), reasons)
             }
         };
+        let categories = record.and_then(|r| r.category_at).map(|at| {
+            self.registry
+                .task("category")
+                .map(|spec| {
+                    spec.labels
+                        .iter()
+                        .filter(|l| p("category", l.name) >= at)
+                        .map(|l| l.name)
+                        .collect()
+                })
+                .unwrap_or_default()
+        });
         CalibratedResult {
             model_version: raw.model_version.clone(),
             taxonomy_version: raw.taxonomy_version,
@@ -681,6 +714,7 @@ impl Calibrator {
             importance_score,
             decision,
             reason_codes,
+            categories,
         }
     }
 }

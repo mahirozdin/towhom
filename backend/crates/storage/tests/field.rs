@@ -218,6 +218,56 @@ fn keyed_hash_is_tenant_scoped_normalized_and_purpose_separated() {
 }
 
 #[test]
+fn keyed_digest_is_exact_tenant_scoped_versioned_and_purpose_separated() {
+    // P14.16: approval payload and recipient hashes are keyed per tenant like lookup hashes, but over the exact
+    // bytes (a body's case and spacing are part of what a human approved, so nothing is normalized).
+    let a = ring(ORG_A);
+    let b = ring(ORG_B);
+    let p = HashPurpose::ApprovalPayload;
+    let h = a.digest(p, b"Merhaba,\r\nyar\xc4\xb1n.");
+    assert_eq!(h.key_version, 1);
+    assert_eq!(
+        h,
+        a.digest(p, b"Merhaba,\r\nyar\xc4\xb1n."),
+        "deterministic"
+    );
+    assert_ne!(
+        h.digest,
+        a.digest(p, b"merhaba,\r\nyar\xc4\xb1n.").digest,
+        "case is kept"
+    );
+    assert_ne!(
+        h.digest,
+        a.digest(p, b" Merhaba,\r\nyar\xc4\xb1n.").digest,
+        "spacing is kept"
+    );
+    assert_ne!(
+        h.digest,
+        b.digest(p, b"Merhaba,\r\nyar\xc4\xb1n.").digest,
+        "tenant-scoped"
+    );
+    assert_ne!(
+        h.digest,
+        a.digest(
+            HashPurpose::ApprovalRecipients,
+            b"Merhaba,\r\nyar\xc4\xb1n."
+        )
+        .digest,
+        "purpose"
+    );
+    // Rotation: a value hashed under version 1 is still reproducible with version 1 after version 2 is current,
+    // and an unknown version yields nothing (the caller refuses rather than guessing).
+    let rotated =
+        FieldKeyring::derive(org(ORG_A), &[(1, ROOT_1), (2, ROOT_2)], 2).expect("keyring");
+    let v2 = rotated.digest(p, b"x");
+    assert_eq!(v2.key_version, 2);
+    assert_ne!(v2.digest, a.digest(p, b"x").digest);
+    assert_eq!(rotated.digest_with(1, p, b"x"), Some(a.digest(p, b"x")));
+    assert_eq!(a.digest_with(2, p, b"x"), None);
+    assert_eq!(format!("{h:?}"), "KeyedHash(v1, …)");
+}
+
+#[test]
 fn invalid_key_configuration_is_refused_and_debug_hides_keys() {
     let o = org(ORG_A);
     for (case, roots, current) in [

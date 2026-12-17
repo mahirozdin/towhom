@@ -245,6 +245,24 @@ impl AbuseGuard {
         })
     }
 
+    /// A guard with no control (the default of every instance; valid on any deployment).
+    pub fn off() -> Self {
+        AbuseGuard {
+            config: AbuseConfig::off(),
+            windows: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Whether no control is enabled (the guard never refuses; callers may skip reading the signals).
+    pub fn is_off(&self) -> bool {
+        self.config.is_off()
+    }
+
+    /// Whether the controls bind an organization on `plan` (P15.08: the signals are read only then).
+    pub fn applies_to(&self, plan: &str) -> bool {
+        !self.config.is_off() && self.config.plans.iter().any(|p| p == plan)
+    }
+
     fn limit(&self, counter: Counter) -> Option<Limit> {
         match counter {
             Counter::Connections => self.config.connection_attempts,
@@ -262,7 +280,7 @@ impl AbuseGuard {
         action: AbuseAction,
         now_ms: u64,
     ) -> Result<(), Refusal> {
-        if self.config.is_off() || !self.config.plans.contains(&entitlements.plan) {
+        if !self.applies_to(&entitlements.plan) {
             return Ok(());
         }
         if self.config.require_verified_account && !actor.verified {

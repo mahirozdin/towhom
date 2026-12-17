@@ -35,27 +35,9 @@ use zeroize::Zeroizing;
 
 type HmacSha256 = Hmac<Sha256>;
 
-/// Version of the envelope and of every event's `data`.
-pub const SCHEMA_VERSION: u32 = 1;
-
-/// Every webhook event type (blueprint §13.4).
-pub const EVENT_TYPES: &[&str] = &[
-    "message.received",
-    "message.classified",
-    "message.updated",
-    "message.deleted",
-    "message.sent",
-    "message.submission_failed",
-    "thread.updated",
-    "thread.reply_received",
-    "account.sync_state_changed",
-    "grant.revoked",
-    "approval.requested",
-    "approval.decided",
-    "automation.completed",
-    "automation.blocked",
-    "box.updated",
-];
+/// Version of the envelope and of every event's `data`; every webhook event type (blueprint §13.4). Owned by the
+/// outbox writer (`storage::webhook_outbox`, P14.13), which every emitter shares.
+pub use storage::webhook_outbox::{EVENT_TYPES, SCHEMA_VERSION};
 
 /// Type of the validation challenge request (not an event: never stored, never retried).
 pub const CHALLENGE_TYPE: &str = "webhook.challenge";

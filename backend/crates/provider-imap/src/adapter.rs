@@ -22,7 +22,9 @@
 //!   trash; label membership is `unsupported` here.
 //! * **Drafts and submission:** `APPEND` to `\Drafts`; a submission fetches the draft, submits it over SMTP
 //!   (587 STARTTLS / 465 TLS through the SSRF guard), appends the sender's copy to Sent exactly once when the
-//!   provider keeps none, and removes the draft. A lost final SMTP reply is `ambiguous_submission`.
+//!   provider keeps none, and removes the draft only once a Sent copy is confirmed (appended, already there, or
+//!   the provider's own copy found by Message-ID); otherwise the draft stays as the sender-side copy. A lost
+//!   final SMTP reply is `ambiguous_submission`.
 //!
 //! Nothing here is persisted: payloads go to the caller (I-06); errors are taxonomy kinds only.
 
@@ -217,6 +219,33 @@ fn parse_cursor(c: &OpaqueCursor) -> Option<(u64, u64)> {
 fn page_text(instance: u64, snapshot: u64, offset: usize) -> OpaqueCursor {
     OpaqueCursor::new(format!("imapsnap1.{instance:016x}.{snapshot}.{offset}"))
         .expect("short ASCII")
+}
+
+/// A search page token: resume in `folder`, below `at`'s UID when the folder still has `at`'s UIDVALIDITY
+/// (from the folder's newest match without `at`). Stateless, so any adapter instance of the account resumes it.
+fn search_page_text(folder: FolderId, at: Option<(NonZeroU32, NonZeroU32)>) -> OpaqueCursor {
+    let (uidvalidity, uid) = at.map_or((0, 0), |(v, u)| (v.get(), u.get()));
+    OpaqueCursor::new(format!("imapsrch1.{folder}.{uidvalidity}.{uid}")).expect("short ASCII")
+}
+
+#[allow(clippy::type_complexity)]
+fn parse_search_page(c: &OpaqueCursor) -> Option<(FolderId, Option<(NonZeroU32, NonZeroU32)>)> {
+    let mut p = c.expose().split('.');
+    if p.next()? != "imapsrch1" {
+        return None;
+    }
+    let folder = p.next()?.parse().ok()?;
+    let uidvalidity: u32 = p.next()?.parse().ok()?;
+    let uid: u32 = p.next()?.parse().ok()?;
+    if p.next().is_some() {
+        return None;
+    }
+    let at = match (NonZeroU32::new(uidvalidity), NonZeroU32::new(uid)) {
+        (Some(v), Some(u)) => Some((v, u)),
+        (None, None) => None,
+        _ => return None,
+    };
+    Some((folder, at))
 }
 
 fn parse_page(c: &OpaqueCursor) -> Option<(u64, u64, usize)> {
@@ -772,8 +801,11 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
         Ok(MessagePayload::new(message.key().clone(), flags, raw))
     }
 
+    /// Server search, INBOX first, then the other folders in folder order, each newest UID first. A page that
+    /// fills before every match was returned carries a `next_page` naming the folder and the UID it stopped
+    /// at, so no match is dropped while the page claims to be the last (P8.30).
     async fn do_search(&self, query: ProviderQuery) -> Result<SearchPage, ProviderError> {
-        let folders: Vec<(FolderId, MailboxName)> = {
+        let mut folders: Vec<(FolderId, MailboxName)> = {
             let st = self.state();
             let mut v: Vec<(FolderId, &Folder)> = st
                 .folders
@@ -788,39 +820,89 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
         if query.folder.is_some() && folders.is_empty() {
             return Err(err(ProviderErrorKind::NotFound));
         }
+        let resume = match &query.page {
+            None => None,
+            Some(token) => {
+                let (folder, at) = parse_search_page(token).ok_or_else(invalid)?;
+                let i = folders
+                    .iter()
+                    .position(|(id, _)| *id == folder)
+                    .ok_or_else(invalid)?;
+                folders.drain(..i);
+                at
+            }
+        };
         let limit = usize::try_from(query.limit.max(1)).unwrap_or(usize::MAX);
         let account = self.account.account();
         let text = SearchQuery::Text(query.text.clone());
         let mut hits = Vec::new();
-        for (id, name) in folders {
+        let mut next_page = None;
+        for (n, (id, name)) in folders.into_iter().enumerate() {
             if hits.len() >= limit {
+                next_page = Some(search_page_text(id, None));
                 break;
             }
+            // The page token's position applies to its own folder only, and only in the same epoch: after a
+            // UIDVALIDITY change the folder is searched again from the top.
+            let at = if n == 0 { resume } else { None };
             let want = limit - hits.len();
-            let found = self
+            // Gmail keys carry `X-GM-MSGID`: taken from this instance's sync state when it knows the message,
+            // else read from the server, so a hit's key equals the one sync stored even in a process that never
+            // synced the account (the API's adapter has only the folder map) — the service looks hits up by
+            // exact key and would drop one without it.
+            let (epoch, cached): (Option<NonZeroU32>, BTreeMap<NonZeroU32, u64>) = self
+                .state()
+                .folders
+                .get(&id)
+                .map(|f| {
+                    let known = f
+                        .known
+                        .iter()
+                        .filter_map(|(uid, k)| k.gm_msgid.map(|g| (*uid, g)))
+                        .collect();
+                    (f.cursor.map(|c| c.uidvalidity), known)
+                })
+                .unwrap_or_default();
+            let (found, gm) = self
                 .with_session(async |s| {
-                    s.examine(&name).await?;
-                    s.search(&text, want).await
+                    let state = s.examine(&name).await?;
+                    let below = at
+                        .filter(|(uidvalidity, _)| *uidvalidity == state.uidvalidity)
+                        .map(|(_, uid)| uid);
+                    let found = s.search_below(&text, want, below).await?;
+                    // The cache belongs to the epoch sync saw; after a UIDVALIDITY change nothing in it holds.
+                    let fresh = epoch == Some(found.uidvalidity);
+                    let mut gm: BTreeMap<NonZeroU32, u64> = BTreeMap::new();
+                    let mut missing = Vec::new();
+                    for uid in &found.uids {
+                        match cached.get(uid).filter(|_| fresh) {
+                            Some(g) => {
+                                gm.insert(*uid, *g);
+                            }
+                            None => missing.push(*uid),
+                        }
+                    }
+                    gm.extend(s.fetch_gm_msgids(&missing).await?);
+                    Ok((found, gm))
                 })
                 .await?;
-            let gm = self.state().folders.get(&id).map(|f| f.known.clone());
             for uid in found.uids.iter().rev() {
                 hits.push(ProviderKey::Imap(ImapKey {
                     account,
                     folder: id,
                     uidvalidity: found.uidvalidity,
                     uid: *uid,
-                    gm_msgid: gm
-                        .as_ref()
-                        .and_then(|k| k.get(uid))
-                        .and_then(|k| k.gm_msgid),
+                    gm_msgid: gm.get(uid).copied(),
                 }));
             }
+            if found.truncated()
+                && let Some(lowest) = found.uids.first()
+            {
+                next_page = Some(search_page_text(id, Some((found.uidvalidity, *lowest))));
+                break;
+            }
         }
-        Ok(SearchPage {
-            hits,
-            next_page: None,
-        })
+        Ok(SearchPage { hits, next_page })
     }
 
     async fn do_apply(&self, command: &ProviderCommand) -> Result<CommandOutcome, ProviderError> {
@@ -871,6 +953,7 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
                     });
                 }
                 set_flag(SystemFlag::Seen, v).await?;
+                self.remember_flags(key, |f| f.seen = v);
                 Ok(CommandOutcome {
                     applied: true,
                     new_key: None,
@@ -884,6 +967,7 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
                     });
                 }
                 set_flag(SystemFlag::Flagged, v).await?;
+                self.remember_flags(key, |f| f.flagged = v);
                 Ok(CommandOutcome {
                     applied: true,
                     new_key: None,
@@ -924,6 +1008,26 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
                 })
             }
             ProviderAction::SetLabel { .. } => Err(err(ProviderErrorKind::Unsupported)),
+        }
+    }
+
+    /// Records a flag write the provider accepted in the known-message cache, so a later action on the same
+    /// message before the next delta compares against the written state (Mark read then Mark unread both
+    /// reach the provider). Only the same epoch's entry is touched; the next delta still reports the
+    /// provider's real flags.
+    fn remember_flags(&self, key: ImapKey, change: impl FnOnce(&mut MessageFlags)) {
+        let mut st = self.state();
+        let Some(folder) = st.folders.get_mut(&key.folder) else {
+            return;
+        };
+        if folder
+            .cursor
+            .is_some_and(|c| c.uidvalidity != key.uidvalidity)
+        {
+            return;
+        }
+        if let Some(known) = folder.known.get_mut(&key.uid) {
+            change(&mut known.flags);
         }
     }
 
@@ -1008,13 +1112,28 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
             .ok_or(err(ProviderErrorKind::Unsupported))?;
         let key = *self.imap_key(draft.key())?;
         let folder = self.folder(key.folder)?;
-        let (_, raw) = self
+        let sent = self.special(SpecialUse::Sent);
+        let client_appends = self.config.sent_copy == SentCopy::ClientAppends;
+        let (fetched, sent_from) = self
             .with_session(async |s| {
-                s.fetch_raw(&folder.name, key.uidvalidity, key.uid, RawSection::Full)
-                    .await
+                let fetched = s
+                    .fetch_raw(&folder.name, key.uidvalidity, key.uid, RawSection::Full)
+                    .await?;
+                // A provider that keeps the copy itself files it at or after Sent's current UIDNEXT; taken
+                // before the submission so the confirmation below reads only the new messages (best effort:
+                // without it the whole of Sent is read).
+                let mut sent_from = None;
+                if !client_appends
+                    && fetched.is_some()
+                    && let Some((_, sent)) = &sent
+                    && let Ok(state) = s.examine(sent).await
+                {
+                    sent_from = state.uidnext.and_then(NonZeroU32::new);
+                }
+                Ok((fetched, sent_from))
             })
-            .await?
-            .ok_or(err(ProviderErrorKind::NotFound))?;
+            .await?;
+        let (_, raw) = fetched.ok_or(err(ProviderErrorKind::NotFound))?;
         let envelope = draft_envelope(&raw)?;
         let message = OutgoingMessage::prepare(&raw).map_err(ProviderError::from)?;
         let mut smtp_session = SmtpSession::connect(
@@ -1031,14 +1150,25 @@ impl<R: Resolve + 'static, L: LoginSource> ImapAdapter<R, L> {
         let submitted = smtp_session.submit(&envelope, &message).await?;
         smtp_session.quit().await;
         // After a definite accept: the sender's copy (exactly once) and the draft's removal, best effort — the
-        // submission itself stands either way.
-        let sent = self.special(SpecialUse::Sent);
-        let client_appends = self.config.sent_copy == SentCopy::ClientAppends;
+        // submission itself stands either way. The draft goes only once a Sent copy is confirmed (appended or
+        // already there; for a provider that keeps it, found by Message-ID): without one — no mapped Sent, a
+        // refused append, a provider copy not (yet) visible — the draft is the only sender-side copy and stays.
         let _ = self
             .with_session(async |s| {
-                if client_appends && let Some((_, sent)) = &sent {
+                let Some((_, sent)) = &sent else {
+                    return Ok(());
+                };
+                let confirmed = if client_appends {
                     s.append_sent_copy(sent, &raw, &submitted.message_id, None)
                         .await?;
+                    true
+                } else {
+                    !s.find_by_message_id(sent, &submitted.message_id, sent_from)
+                        .await?
+                        .is_empty()
+                };
+                if !confirmed {
+                    return Ok(());
                 }
                 let state = s.select(&folder.name).await?;
                 if state.uidvalidity == key.uidvalidity {

@@ -1,6 +1,6 @@
 # Distribution
 
-> Last updated: 2026-12-13 — P16.07, P16.08, P16.09
+> Last updated: 2026-12-17 — P12.11, P16.07, P16.08, P16.09
 > Source: blueprint §15.4 · Owner of: how each ToWhom surface is packaged, signed, updated and released
 
 ## Distribution per surface
@@ -29,8 +29,14 @@
   so a new release takes effect on the next load and old tabs keep their own consistent asset set.
 - Staged rollout by feature flag: the instance's feature flags reach the client in `GET /v1/capabilities`
   (`features`); a feature ships dark and is turned on per instance.
-- Service worker: one service worker per scope serves both the app-shell cache and Web Push, so the app-shell
-  precache lands with the Web Push service worker (TODO P16.12).
+- Service worker: one service worker per scope (`/sw.js`) serves both the app-shell cache and Web Push (P16.12,
+  `apps/client/src/sync/appShellWorker.ts`). The build hands the worker its precache manifest (every file the app
+  build wrote except source maps, `index.html` as `/`, versioned by a content hash; `vite.config.ts`). A production
+  web app registers the worker on start; install precaches the build into `towhom-shell-<version>` and activates at
+  once, activate drops earlier versions. Hashed files come from the cache; a page load goes to the network first (a
+  new release still takes effect on the next load) and starts from the cached shell only when the network fails or
+  the server answers 5xx. `/api`, other origins, writes and anything outside the build pass through and are never
+  stored. The dev server's worker has no manifest and caches nothing.
 
 ## Desktop targets
 
@@ -91,7 +97,8 @@ Code: `apps/shell-electron/src/rollback.cjs`, `src/updateLifecycle.cjs`; tests `
 - The AppImage install keeps the running file as `<AppImage>.previous` and moves the verified download over it
   with one rename. The new version then runs on trial: each launch counts, and the shell marks it healthy when its
   window is ready. After two launches that never got there it restores `.previous`, relaunches it and records the
-  version as rolled back. State: `update-state.json` in the profile directory (atomic write; a corrupt file
+  version as rolled back. While an installed update is still pending (not yet relaunched, or on trial) a further
+  check installs nothing (`update-pending`), so `.previous` always holds the last build that worked. State: `update-state.json` in the profile directory (atomic write; a corrupt file
   never blocks a launch).
 
 <sub>Blueprint §15.4</sub>
@@ -121,8 +128,12 @@ Code: `apps/shell-capacitor` (`scripts/native.cjs`, `src/privacy.cjs`), packaged
 - **Android permissions (S-12):** allowlist INTERNET, POST_NOTIFICATIONS and the Firebase Messaging set
   (ACCESS_NETWORK_STATE, WAKE_LOCK, `c2dm.permission.RECEIVE`, the app-scoped dynamic-receiver permission); checked on
   the app manifest at every generation and on the merged manifest after a Gradle build.
-- **In-app account deletion (S-04):** waits for the deletion endpoint (P12.11); the Settings entry, its web link for
-  Play and the data safety deletion answer are TODO P16.13.
+- **Account deletion (S-04):** the official iOS and Android apps reach Settings → Your data → Delete my account
+  (`DELETE /v1/me`, step-up protected, P12.11) like every surface; the web client answers the public link
+  `/delete-account` without a session (what deleting does, the ADR-0015 retention rule and the steps, above the
+  sign-in). The Play listing's URL is `accountDeletionUrl(<official web origin>)` from `src/privacy.cjs` (origin waits
+  for M03; entered at submission, M19); the data safety answer to "users can request deletion" is yes. Tests:
+  `apps/client/tests/store-account-deletion.test.tsx`, `tests/privacy.test.cjs` (P16.13).
 - Device checks of the built apps are MV-03; nothing here runs in CI (I-18).
 
 <sub>Blueprint §15.4</sub>

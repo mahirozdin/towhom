@@ -51,6 +51,7 @@ function fixture() {
       { accountId: 'acc-a', folderId: 'a-ar', name: 'Archive', role: 'archive', unread: 0, total: 0 },
     ],
     inboxCounts: () => ({ importantUnread: 0, review: 0 }),
+    boxCounts: () => ({ importantUnread: 0, review: 0, actionRequired: 0, awaitingReply: 0, possiblyMissed: 0, allUnread: 0, categories: null }),
     listInbox: () => ROWS,
     listMessages: () => ROWS,
     getSetting: () => 'manual',

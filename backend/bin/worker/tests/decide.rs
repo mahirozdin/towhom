@@ -1,0 +1,695 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! P10.12 acceptance: the worker runs classification and `box.rescore` jobs against PostgreSQL (blueprint §4.4,
+//! §10; ADR-0007, ADR-0008, ADR-0019; E06, E07, E09; `.claude/rules/decision-engine.md`).
+//!
+//! Expected behaviour comes from the P10.12 task text, docs/product/smart-boxes.md ("Editing a box rescores only
+//! affected data at low priority; partial coverage is shown") and docs/architecture/decision-engine.md (pipeline
+//! order; model unavailable → `pending` and visible) — not from the implementation:
+//!
+//! * the production box scorer fetches each message transiently, preprocesses it and scores it in the model's
+//!   background lane: the score follows the message body (EN and TR mail);
+//! * a `box.rescore` job runs in bounded passes and is re-queued at low priority until coverage is complete, then
+//!   completes; a pass without progress (a message the provider cannot return) waits and retries, never completes;
+//!   the preview then shows complete coverage and the body-driven matches;
+//! * classification takes never-classified mail first, commits for every member with a grant, keeps an unreadable
+//!   message visibly `pending` and classifies it on a later pass; after a committed new-mail classification the
+//!   worker dispatches push (an important new message reaches the member's device), history is never pushed;
+//! * the only provider call is the read-only fetch (I-07): no flag, folder or provider command.
+//!
+//! Needs PostgreSQL: `TOWHOM_TEST_DATABASE_URL`, else a throwaway `postgres:18.6` container through Docker.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use decision_engine::{
+    BackendError, CALIBRATION_SCHEMA, Calibration, Calibrator, CustomLabel, DecisionBackend,
+    ImportanceBand, ModelPool, Platt, PoolConfig, TaskRegistry, TaskScores,
+};
+use domain::capability::Capabilities;
+use domain::id::{FolderId, MailboxAccountId, OperationId, OrganizationId, UserId};
+use domain::mail::{MessageFlags, Timestamp};
+use domain::provider::{JmapKey, OpaqueId, ProviderKey};
+use events::push::{MockGateway, PushGateways, Subscription};
+use provider_core::fake::{FakeAccount, FakeProvider};
+use provider_core::{
+    AccountRef, ChangePage, CommandOutcome, DraftMessage, FetchFields, MessagePayload,
+    OpaqueCursor, ProviderAdapter, ProviderCommand, ProviderDraftRef, ProviderQuery, ProviderRef,
+    RemoteMessage, SearchPage, SnapshotPage, SubmissionOutcome, ThreadHeaders,
+};
+use service::Caller;
+use service::harness::*;
+use service::push::PushConfig;
+use service::smart_boxes::SmartBoxConfig;
+use storage::field::FieldKeyring;
+use storage::jobs::{Backoff, JobQueue};
+use worker::decide::{
+    ClassifyPass, DecisionClient, DecisionConfig, Decisions, RescorePass, run_box_rescore,
+    run_classification,
+};
+
+const MODEL: &str = "decision-test-v1";
+const LABEL: &str = "a customer sends an invoice or asks for payment";
+const OWNER: &str = "worker-decide";
+
+fn id<T: std::str::FromStr>(s: &str) -> T
+where
+    T::Err: std::fmt::Debug,
+{
+    s.parse().expect("fixture id")
+}
+
+fn caller(user: &str) -> Caller {
+    Caller {
+        user: id::<UserId>(user),
+        organization: Some(id::<OrganizationId>(ORG_A)),
+        authenticated_at_s: None,
+    }
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// 2026-12-09T09:30:00Z: between the seeded MSG_A[0] (08:00) and MSG_A[1] (09:00).
+const NEW_MAIL_SINCE: i64 = 1_796_808_600_000;
+
+// ---------------------------------------------------------------- the model (test double)
+
+/// A decision model whose answers follow the message text it is given: "invoice"/"fatura" mail is important and
+/// matches every box label, anything else is not important and matches nothing. It never sees anything but the
+/// serialized state, so a body-driven answer proves the worker fetched and preprocessed the message.
+struct BodyModel {
+    background: Arc<Mutex<u32>>,
+}
+
+fn invoice(state: &str) -> bool {
+    let s = state.to_lowercase();
+    s.contains("invoice") || s.contains("fatura")
+}
+
+impl DecisionBackend for BodyModel {
+    fn model_version(&self) -> &str {
+        MODEL
+    }
+
+    fn fixed_pass(
+        &mut self,
+        registry: &TaskRegistry,
+        states: &[&str],
+    ) -> Result<Vec<TaskScores>, BackendError> {
+        Ok(states
+            .iter()
+            .map(|s| {
+                let mut map = BTreeMap::new();
+                for t in registry.tasks() {
+                    let labels = t
+                        .labels
+                        .iter()
+                        .map(|l| {
+                            let p = match (t.name, l.name, invoice(s)) {
+                                ("importance", "important", true) => 0.9,
+                                ("importance", "not_important", false) => 0.85,
+                                ("importance", "important", false) => 0.1,
+                                _ => 0.05,
+                            };
+                            (l.name.to_string(), p)
+                        })
+                        .collect();
+                    map.insert(t.name.to_string(), labels);
+                }
+                TaskScores::new(map)
+            })
+            .collect())
+    }
+
+    fn custom_pass(
+        &mut self,
+        labels: &[CustomLabel],
+        state: &str,
+    ) -> Result<Vec<f32>, BackendError> {
+        *self.background.lock().unwrap() += 1;
+        Ok(labels
+            .iter()
+            .map(|_| if invoice(state) { 0.95 } else { 0.05 })
+            .collect())
+    }
+}
+
+fn calibrator() -> Calibrator {
+    let registry = TaskRegistry::taxonomy_v1();
+    let mut maps = BTreeMap::new();
+    for t in registry.tasks() {
+        for l in t.labels {
+            maps.insert(format!("{}.{}", t.name, l.name), Platt::IDENTITY);
+        }
+    }
+    maps.insert("custom".to_owned(), Platt::IDENTITY);
+    Calibrator::new(
+        registry,
+        Calibration {
+            schema: CALIBRATION_SCHEMA.to_owned(),
+            model_version: MODEL.to_owned(),
+            taxonomy_version: 1,
+            dataset: "synthetic-calibration-fixture@1".to_owned(),
+            sample_size: 1000,
+            maps,
+            importance: ImportanceBand {
+                important_at: 0.7,
+                not_important_below: 0.3,
+                max_user_shift: 0.1,
+                truncation_margin: 0.1,
+                reason_at: 0.8,
+            },
+            category_at: None,
+        },
+    )
+    .expect("calibration record")
+}
+
+// ---------------------------------------------------------------- the provider
+
+/// The seeded account ACCT_A at a fake provider, recording every call the worker makes.
+struct Provider {
+    fake: FakeProvider,
+    calls: Mutex<Vec<&'static str>>,
+}
+
+impl Provider {
+    fn new() -> Self {
+        let fake = FakeProvider::new(50);
+        let folder =
+            |n: u32| -> FolderId { id(&format!("01900000-0000-7000-8000-0000000ff0{n:02}")) };
+        fake.add_account(FakeAccount::new(
+            id(ORG_A),
+            id(ACCT_A),
+            Capabilities::default(),
+            folder(1),
+            folder(2),
+        ));
+        Self {
+            fake,
+            calls: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Delivers `raw` as the seeded message `jmap:<email_id>`.
+    fn deliver(&self, email_id: &str, raw: &str) {
+        let account = AccountRef::new(id(ORG_A), id(ACCT_A));
+        self.fake.deliver(
+            &account,
+            RemoteMessage {
+                key: ProviderKey::Jmap(JmapKey {
+                    account: id::<MailboxAccountId>(ACCT_A),
+                    email_id: OpaqueId::new(email_id).unwrap(),
+                }),
+                thread: None,
+                locations: vec![id(FOLDER_A_INBOX)],
+                flags: MessageFlags::default(),
+                received_at: Timestamp(0),
+                size: raw.len() as u64,
+                headers: ThreadHeaders::default(),
+            },
+            raw.as_bytes().to_vec(),
+        );
+    }
+
+    fn note(&self, op: &'static str) {
+        self.calls.lock().unwrap().push(op);
+    }
+
+    fn calls(&self) -> Vec<&'static str> {
+        self.calls.lock().unwrap().clone()
+    }
+}
+
+impl ProviderAdapter for Provider {
+    fn capabilities(
+        &self,
+        a: &AccountRef,
+    ) -> impl Future<Output = provider_core::Result<Capabilities>> + Send {
+        self.note("capabilities");
+        self.fake.capabilities(a)
+    }
+    fn bootstrap(
+        &self,
+        a: &AccountRef,
+        p: Option<OpaqueCursor>,
+    ) -> impl Future<Output = provider_core::Result<SnapshotPage>> + Send {
+        self.note("bootstrap");
+        self.fake.bootstrap(a, p)
+    }
+    fn changes(
+        &self,
+        a: &AccountRef,
+        c: OpaqueCursor,
+    ) -> impl Future<Output = provider_core::Result<ChangePage>> + Send {
+        self.note("changes");
+        self.fake.changes(a, c)
+    }
+    fn fetch_message(
+        &self,
+        m: &ProviderRef,
+        f: FetchFields,
+    ) -> impl Future<Output = provider_core::Result<MessagePayload>> + Send {
+        self.note(match f {
+            FetchFields::Full => "fetch_full",
+            FetchFields::Headers => "fetch_headers",
+        });
+        self.fake.fetch_message(m, f)
+    }
+    fn search(
+        &self,
+        a: &AccountRef,
+        q: ProviderQuery,
+    ) -> impl Future<Output = provider_core::Result<SearchPage>> + Send {
+        self.note("search");
+        self.fake.search(a, q)
+    }
+    fn apply(
+        &self,
+        c: &ProviderCommand,
+    ) -> impl Future<Output = provider_core::Result<CommandOutcome>> + Send {
+        self.note("apply");
+        self.fake.apply(c)
+    }
+    fn save_draft(
+        &self,
+        a: &AccountRef,
+        d: &DraftMessage,
+        r: Option<&ProviderKey>,
+    ) -> impl Future<Output = provider_core::Result<ProviderKey>> + Send {
+        self.note("save_draft");
+        self.fake.save_draft(a, d, r)
+    }
+    fn submit(
+        &self,
+        d: &ProviderDraftRef,
+        k: OperationId,
+    ) -> impl Future<Output = provider_core::Result<SubmissionOutcome>> + Send {
+        self.note("submit");
+        self.fake.submit(d, k)
+    }
+    fn find_by_message_id(
+        &self,
+        a: &AccountRef,
+        f: FolderId,
+        m: &str,
+    ) -> impl Future<Output = provider_core::Result<Vec<ProviderKey>>> + Send {
+        self.note("find_by_message_id");
+        self.fake.find_by_message_id(a, f, m)
+    }
+}
+
+fn mail(subject: &str, body: &str) -> String {
+    format!(
+        "From: Ayşe Yılmaz <ayse@customer.example>\r\nTo: team@alpha.example\r\nSubject: {subject}\r\n\
+         Date: Wed, 09 Dec 2026 08:00:00 +0000\r\nMessage-ID: <{}@customer.example>\r\n\
+         Content-Type: text/plain; charset=utf-8\r\n\r\n{body}\r\n",
+        subject.len()
+    )
+}
+
+/// MSG_A[0] (08:00, history): a Turkish invoice. MSG_A[1] (09:00, new): an English lunch note. MSG_A[2] (10:00,
+/// new): an English invoice.
+fn deliver_m0_m2(p: &Provider) {
+    p.deliver(
+        "M0",
+        &mail(
+            "Fatura",
+            "Merhaba, ekte bu ayın faturası var. Ödeme tarihi yarın, iyi çalışmalar.",
+        ),
+    );
+    p.deliver(
+        "M2",
+        &mail(
+            "Invoice 42",
+            "Hello, please pay the attached invoice by Friday.",
+        ),
+    );
+}
+
+fn deliver_m1(p: &Provider) {
+    p.deliver(
+        "M1",
+        &mail("Lunch?", "Shall we get lunch tomorrow? İyi günler."),
+    );
+}
+
+fn web_subscription() -> Subscription {
+    use base64::Engine;
+    let b64 = |b: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b);
+    let mut key = vec![4u8];
+    key.extend([9u8; 64]);
+    Subscription::WebPush {
+        endpoint: "https://push.example.test/send/owner".into(),
+        p256dh: b64(&key),
+        auth: b64(&[9u8; 16]),
+    }
+}
+
+async fn job(f: &ApiFixture, box_id: &str) -> (String, i64, i32) {
+    let row: (String, i64, i32) = sqlx::query_as(
+        "SELECT status, (extract(epoch FROM next_run_at) * 1000)::bigint, attempts FROM jobs
+          WHERE type = 'box.rescore' AND ref_id = $1::uuid AND mailbox_account_id = $2::uuid",
+    )
+    .bind(box_id)
+    .bind(ACCT_A)
+    .fetch_one(f.admin_pool())
+    .await
+    .expect("job row");
+    row
+}
+
+async fn decisions_of(f: &ApiFixture, message: &str) -> Vec<(String, String)> {
+    sqlx::query_as(
+        "SELECT user_id::text, decision FROM priorities WHERE message_id = $1::uuid ORDER BY 1",
+    )
+    .bind(message)
+    .fetch_all(f.admin_pool())
+    .await
+    .expect("priorities")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn worker_classifies_new_mail_and_drains_box_rescoring_to_full_coverage() {
+    let f = ApiFixture::start().await.expect("fixture");
+    let pool = f.app_pool().clone();
+    let provider_state_before = (
+        f.count("SELECT coalesce(sum(flags), 0)::bigint FROM messages")
+            .await,
+        f.count("SELECT count(*) FROM message_locations").await,
+    );
+    let web = MockGateway::new();
+    let service = f
+        .service
+        .clone()
+        .with_smart_boxes(SmartBoxConfig {
+            active_model: MODEL.to_owned(),
+        })
+        .with_push(PushConfig {
+            gateways: PushGateways {
+                web_push: Some(web.clone()),
+                ..PushGateways::default()
+            },
+        });
+    f.sign_in_device(U_OWNER_A, "owner-browser").await;
+    service
+        .register_push(
+            &caller(U_OWNER_A),
+            "owner-browser",
+            "web",
+            &web_subscription(),
+        )
+        .await
+        .expect("owner device");
+
+    let background = Arc::new(Mutex::new(0u32));
+    let b = background.clone();
+    let model = ModelPool::start(
+        PoolConfig {
+            workers: 1,
+            ..PoolConfig::default()
+        },
+        move |_| {
+            Ok(Box::new(BodyModel {
+                background: b.clone(),
+            }) as Box<dyn DecisionBackend>)
+        },
+    )
+    .expect("model pool");
+    let start = now_ms();
+    let config = DecisionConfig {
+        wait: Duration::from_secs(20),
+        rescore_jobs: 1,
+        rescore_limit: 1,
+        new_mail_window_ms: start - NEW_MAIL_SINCE,
+        retry_ms: 5_000,
+        ..DecisionConfig::default()
+    };
+    let decisions = Decisions {
+        service: Arc::new(service.clone()),
+        client: Arc::new(DecisionClient::new(Arc::new(model), calibrator(), config)),
+    };
+    let leases = connection_manager::lease::LeaseManager::new(pool.clone(), OWNER).unwrap();
+    let lease = leases
+        .claim(10, 3_600_000, start)
+        .await
+        .expect("claim")
+        .into_iter()
+        .find(|l| l.account == id::<MailboxAccountId>(ACCT_A))
+        .expect("ACCT_A lease");
+    let keys = FieldKeyring::derive(id(ORG_A), &[(1, FIELD_ROOT)], 1).expect("keyring");
+    let queue = JobQueue::new(pool.clone(), OWNER, Backoff::default()).unwrap();
+    let provider = Provider::new();
+    deliver_m0_m2(&provider);
+
+    // ---- a custom box; its low-priority rescoring job of ACCT_A.
+    let def = format!(
+        r#"{{"name":"Invoices","version":1,"semantic":[{{"label":"{LABEL}","min_score":0.8}}],"action":"view_only"}}"#
+    );
+    let created = service
+        .create_smart_box(&caller(U_OWNER_A), "k-box", &def)
+        .await
+        .expect("box");
+    let box_id = created.id.to_string();
+    let preview = || async {
+        service
+            .preview_smart_box(&caller(U_OWNER_A), created.id)
+            .await
+            .expect("preview")
+    };
+    assert_eq!(preview().await.coverage.scored, 0);
+    // The job was enqueued at the service's clock: passes run from then on.
+    let start = now_ms() + 1;
+
+    let rescore = |now: i64| {
+        let (pool, lease, provider, keys, queue, decisions) =
+            (&pool, &lease, &provider, &keys, &queue, &decisions);
+        async move {
+            run_box_rescore(pool, OWNER, lease, provider, keys, queue, decisions, now)
+                .await
+                .expect("rescore pass")
+        }
+    };
+
+    // The pool's warm-up runs one synthetic pass of its own.
+    let warm = *background.lock().unwrap();
+    // Pass 1 (newest first): MSG_A[2] scored from its body; two messages left → re-queued at once.
+    let p = rescore(start).await;
+    assert_eq!(
+        p,
+        RescorePass {
+            jobs: 1,
+            scored: 1,
+            completed: 0,
+            requeued: 1
+        }
+    );
+    let (status, due, _) = job(&f, &box_id).await;
+    assert_eq!(status, "ready");
+    assert!(due <= start + 1_000, "re-queued for the next pass at once");
+    assert_eq!(
+        *background.lock().unwrap() - warm,
+        1,
+        "scored in the model's custom (background) pass"
+    );
+
+    // Pass 2: MSG_A[1] is not at the provider yet → no progress: a retryable wait, never completed.
+    let p = rescore(start).await;
+    assert_eq!((p.jobs, p.scored, p.completed, p.requeued), (1, 0, 0, 0));
+    let (status, due, attempts) = job(&f, &box_id).await;
+    assert_eq!(status, "retry");
+    assert!(due >= start + 5_000, "waits the retry delay");
+    assert_eq!(attempts, 1);
+    assert_eq!(
+        rescore(start).await.jobs,
+        0,
+        "not due before the retry delay"
+    );
+    let pv = preview().await;
+    assert_eq!(
+        (pv.coverage.scored, pv.coverage.complete),
+        (1, false),
+        "partial coverage shown"
+    );
+
+    // The message arrives; the job drains to full coverage in bounded passes, then completes.
+    deliver_m1(&provider);
+    let later = start + 6_000;
+    let p = rescore(later).await;
+    assert_eq!((p.scored, p.requeued, p.completed), (1, 1, 0));
+    let p = rescore(later).await;
+    assert_eq!((p.scored, p.requeued, p.completed), (1, 0, 1));
+    assert_eq!(job(&f, &box_id).await.0, "done");
+    assert_eq!(
+        rescore(later).await,
+        RescorePass::default(),
+        "nothing left to claim"
+    );
+    let pv = preview().await;
+    assert_eq!(
+        (
+            pv.coverage.candidates,
+            pv.coverage.scored,
+            pv.coverage.complete
+        ),
+        (3, 3, true)
+    );
+    let mut matched: Vec<String> = pv.matches.iter().map(|m| m.message.to_string()).collect();
+    matched.sort();
+    assert_eq!(
+        matched,
+        vec![MSG_A[0].to_owned(), MSG_A[2].to_owned()],
+        "EN and TR invoices match"
+    );
+    assert!(pv.clarification.is_none());
+
+    // ---- classification: M1 is not readable at first → visibly pending, then classified on a later pass.
+    let provider2 = Provider::new();
+    deliver_m0_m2(&provider2);
+    let pass = run_classification(&pool, OWNER, &lease, &provider2, &keys, &decisions, later)
+        .await
+        .expect("classification");
+    assert_eq!(
+        pass,
+        ClassifyPass {
+            classified: 2,
+            pending: 1,
+            stale: 0,
+            pushed: 1
+        }
+    );
+    // Every member with a grant on ACCT_A (owner, reader, team member) gets their own row.
+    let users = {
+        let mut u = vec![
+            U_OWNER_A.to_owned(),
+            U_READER_A.to_owned(),
+            U_TEAM_A.to_owned(),
+        ];
+        u.sort();
+        u
+    };
+    let rows = |d: &str| {
+        users
+            .iter()
+            .map(|u| (u.clone(), d.to_owned()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(decisions_of(&f, MSG_A[0]).await, rows("important"));
+    assert_eq!(decisions_of(&f, MSG_A[1]).await, rows("pending"));
+    assert_eq!(decisions_of(&f, MSG_A[2]).await, rows("important"));
+    // Push: the important new message reached the owner's device once; the important history message did not.
+    assert_eq!(web.sent().len(), 1, "one push for MSG_A[2] only");
+
+    deliver_m1(&provider2);
+    let pass = run_classification(&pool, OWNER, &lease, &provider2, &keys, &decisions, later)
+        .await
+        .expect("second classification");
+    assert_eq!(
+        (pass.classified, pass.pending, pass.pushed),
+        (1, 0, 0),
+        "only the pending message is classified again; not important → no push"
+    );
+    assert_eq!(decisions_of(&f, MSG_A[1]).await, rows("not_important"));
+    let pass = run_classification(&pool, OWNER, &lease, &provider2, &keys, &decisions, later)
+        .await
+        .expect("third classification");
+    assert_eq!(
+        pass,
+        ClassifyPass::default(),
+        "everything current: nothing fetched or classified"
+    );
+    assert_eq!(web.sent().len(), 1);
+
+    // ---- Review P10-R0-2 (round 1): a member who gains access after classification (here by joining the team
+    // that holds a grant) gets their own decisions for the existing mail, and push for the new mail that is
+    // important to them; members who already have theirs are not pushed again.
+    let Subscription::WebPush { p256dh, auth, .. } = web_subscription() else {
+        unreachable!("a web push subscription")
+    };
+    let joiner = Subscription::WebPush {
+        endpoint: "https://push.example.test/send/joiner".into(),
+        p256dh,
+        auth,
+    };
+    f.sign_in_device(U_NOGRANT_A, "joiner-browser").await;
+    service
+        .register_push(&caller(U_NOGRANT_A), "joiner-browser", "web", &joiner)
+        .await
+        .expect("joiner device");
+    f.exec(&format!(
+        "INSERT INTO team_members (id, organization_id, team_id, membership_id, role) VALUES
+            ('01900000-0000-7000-8000-00000005a104', '{ORG_A}', '01900000-0000-7000-8000-00000005a001',
+             '01900000-0000-7000-8000-00000003a004', 'member')"
+    ))
+    .await;
+    let pass = run_classification(&pool, OWNER, &lease, &provider2, &keys, &decisions, later)
+        .await
+        .expect("classification after a new grant");
+    assert_eq!(
+        (pass.classified, pass.pending, pass.pushed),
+        (3, 0, 1),
+        "every message is classified for the new member; only new important mail is pushed"
+    );
+    let users = {
+        let mut u = vec![
+            U_OWNER_A.to_owned(),
+            U_READER_A.to_owned(),
+            U_TEAM_A.to_owned(),
+            U_NOGRANT_A.to_owned(),
+        ];
+        u.sort();
+        u
+    };
+    let rows = |d: &str| {
+        users
+            .iter()
+            .map(|u| (u.clone(), d.to_owned()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(decisions_of(&f, MSG_A[0]).await, rows("important"));
+    assert_eq!(decisions_of(&f, MSG_A[1]).await, rows("not_important"));
+    assert_eq!(decisions_of(&f, MSG_A[2]).await, rows("important"));
+    let sent = web.sent();
+    assert_eq!(sent.len(), 2, "one more push: to the new member only");
+    assert!(sent[1].0 == joiner, "the new member's device");
+    assert_eq!(
+        run_classification(&pool, OWNER, &lease, &provider2, &keys, &decisions, later)
+            .await
+            .expect("fourth classification"),
+        ClassifyPass::default(),
+        "everyone current again: nothing classified"
+    );
+
+    // ---- I-07: only read-only full fetches reached the provider; nothing provider-visible changed.
+    for p in [&provider, &provider2] {
+        assert!(
+            p.calls().iter().all(|c| *c == "fetch_full"),
+            "{:?}",
+            p.calls()
+        );
+    }
+    assert_eq!(
+        provider.calls().len(),
+        4,
+        "one fetch per scored message plus the one try of the absent message"
+    );
+    assert_eq!(
+        (
+            f.count("SELECT coalesce(sum(flags), 0)::bigint FROM messages")
+                .await,
+            f.count("SELECT count(*) FROM message_locations").await,
+        ),
+        provider_state_before
+    );
+    assert_eq!(
+        f.count("SELECT count(*) FROM jobs WHERE type <> 'box.rescore'")
+            .await,
+        0,
+        "no provider-bound job"
+    );
+}

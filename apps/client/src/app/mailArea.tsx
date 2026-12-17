@@ -1,0 +1,102 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The signed-in app's mail area with its production sources (P10.14): the session's backend client builds the body
+// source, the Screener decider, the task corrector and the custom box source, all acting in the organization the
+// session's store was opened for; SignedInMail (features/mail) shows them. The app loads this module as its own chunk
+// once the store is open, so the workspace stays out of the entry bundle (budget, blueprint §16.1).
+// P12.10: the reminders source (`createRemindersSource`: snooze, follow-up, scheduled sends, working hours) with
+// `pushAvailable` from the surface's and the server's capabilities (src/sync/push.ts), so the workspace shows the
+// Snoozed / Scheduled / Follow-ups panel and the composer's Send later.
+// P12.13 (ADR-0020, ADR-0022): with `settings` the area offers the Settings screen over the same store with every
+// production source in the same organization — mailbox Disconnect, notification preview consent and background push
+// on this device, AI consent and models, the member's own keys, agent access, the member's data and the plan; the
+// server check / switch and the sign-out after an account deletion come from the session (src/app/App.tsx).
+import { useMemo } from 'react';
+import type { ApiClient } from '../generated/api';
+import { SignedInMail } from '../features/mail/SignedInMail';
+import { createDeveloperSource } from '../features/developer/developerSettings';
+import { createPlanSource } from '../features/plan/planPanel';
+import type { SettingsProps } from '../features/settings/Settings';
+import { createAccountDataSource, createByokSource } from '../features/settings/accountData';
+import { createAccountDisconnector } from '../features/settings/settings';
+import type { MailStoreCaller } from '../store/mailbox';
+import type { PlatformAdapter } from '../platform/adapter';
+import type { ServerIdentity } from '../session/handshake';
+import { createAiSource } from '../sync/ai';
+import { createNotificationPreviewSource, createPushRegistrar, pushAvailable } from '../sync/push';
+import { createRemindersSource } from '../sync/reminders';
+import { createScreenerDecider } from '../sync/screener';
+import { createSmartBoxSource } from '../sync/smartBoxes';
+import { createBodySource } from '../sync/streams';
+import { createTaskCorrector } from '../sync/taskCorrection';
+
+export interface MailAreaProps {
+  /** The session's backend client. */
+  api: ApiClient;
+  /** The organization the session's store was opened for (`GET /v1/me`). */
+  organizationId: string;
+  /** The session's open local store. */
+  store: MailStoreCaller;
+  /** Bumped by the mail runtimes whenever a run changed what the lists show. */
+  refreshKey: number;
+  /** P12.10: what decides whether the server can push to this device; omitted = no push. */
+  push?: {
+    adapter: Pick<PlatformAdapter, 'capabilities'>;
+    server: Pick<ServerIdentity, 'webPush' | 'vapidPublicKey'>;
+    publicComputer: boolean;
+  };
+  /** P12.13: what Settings takes from the session; omitted = no Settings entry. */
+  settings?: MailAreaSettings;
+  /** P12.13: Settings' server switch (sign out here, sign in there); required for the Settings entry. */
+  onSwitchServer?: SettingsProps['onSwitchServer'];
+  /** P12.13: an account deletion was requested (every session revoked): the app signs out. */
+  onAccountDeleted?: SettingsProps['onAccountDeleted'];
+}
+
+/** The session's part of Settings (P12.13); the area builds the backend sources itself. */
+export interface MailAreaSettings extends Pick<SettingsProps, 'server' | 'checkServer' | 'onChanged' | 'saveFile'> {
+  /** This surface (capability flags for the delivery mode, Web Push for the push switch). */
+  adapter: Pick<PlatformAdapter, 'capabilities' | 'subscribePush' | 'unsubscribePush' | 'devicePlatform'>;
+  /** This device's ID (the push registration is per device). */
+  deviceId: string;
+  /** A "public computer" session: never subscribes to push (P12.07). */
+  publicComputer: boolean;
+  /** Prepares the surface before the first subscription (the web registers its service worker). */
+  preparePush?(): Promise<unknown>;
+}
+
+export function MailArea({ api, organizationId, store, refreshKey, push, settings, onSwitchServer, onAccountDeleted }: MailAreaProps) {
+  const canPush = push ? pushAvailable(push.adapter, push.server, push.publicComputer) : false;
+  const sources = useMemo(() => {
+    const o = { organizationId };
+    return {
+      bodySource: createBodySource(api, o),
+      screener: { decide: createScreenerDecider(api, o) },
+      actionViews: { correct: createTaskCorrector(api, o) },
+      smartBoxes: createSmartBoxSource(api, o),
+      reminders: { source: createRemindersSource(api, o), pushAvailable: canPush },
+    };
+  }, [api, organizationId, canPush]);
+  const settingsProps = useMemo<Omit<SettingsProps, 'store'> | undefined>(() => {
+    if (!settings || !onSwitchServer) return undefined;
+    const o = { organizationId };
+    const { adapter, deviceId, publicComputer, preparePush, ...session } = settings;
+    return {
+      ...session,
+      onSwitchServer,
+      ...(onAccountDeleted ? { onAccountDeleted } : {}),
+      surface: adapter.capabilities,
+      disconnect: createAccountDisconnector(api, o),
+      notifications: createNotificationPreviewSource(api, o),
+      push: createPushRegistrar({
+        api, adapter, server: settings.server, deviceId, publicComputer, organizationId,
+        ...(preparePush ? { prepare: preparePush } : {}),
+      }),
+      ai: createAiSource(api, o),
+      byok: createByokSource(api, o),
+      developer: createDeveloperSource(api, o),
+      accountData: createAccountDataSource(api, o),
+      plan: createPlanSource(api, organizationId),
+    };
+  }, [api, organizationId, settings, onSwitchServer, onAccountDeleted]);
+  return <SignedInMail store={store} refreshKey={refreshKey} {...sources} {...(settingsProps ? { settings: settingsProps } : {})} />;
+}

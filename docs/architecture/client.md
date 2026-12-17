@@ -1,6 +1,6 @@
 # Client architecture — one codebase, six surfaces
 
-> Last updated: 2026-12-12 — P10.10
+> Last updated: 2026-12-17 — P10.11
 > Source: blueprint §6.1–§6.6 · Owner of: ToWhom's single TypeScript/React client, its shells, surface matrix, client rules, local storage/offline, HTML mail rendering and notifications.
 
 Related: [system overview](overview.md) · [sync](sync.md) · [data model (client SQLite schema)](data-model.md) · [threat model](../security/threat-model.md) · [performance budget](../benchmarks/performance-budget.md)
@@ -83,7 +83,9 @@ The mobile shell choice (Capacitor) and the local store on mobile web views rema
   credentials, query or fragment) and remembers a custom address in local storage (blocked or tampered storage reads
   as official); `connect.ts` binds the network layer to it and runs `handshake.ts` (`GET /v1/capabilities`: a TLS or
   network failure = unreachable, a non-capabilities answer = not ToWhom, no shared API minor = incompatible; a custom
-  server is never shown as official), and only a verified address is remembered. `signIn.ts` is the client OIDC leg:
+  server is never shown as official), and only a verified address is remembered — by the latest remembering check
+  only: per store object (P6.13) and across tabs on one origin via a shared check token in the same storage
+  (`towhom.serverAddress.check`, freed when its check ends; P6.16). `signIn.ts` is the client OIDC leg:
   PKCE S256 + 256-bit `state`, `PlatformAdapter.openSystemBrowser` to the backend's `/v1/auth/authorize` (web: the
   page navigates, redirect URI `<origin>/auth/callback` from `authRedirectUri()`), a single-use 10-minute pending
   login in per-tab storage, callback checked for exact redirect URI and constant-time `state` before the code is
@@ -97,7 +99,9 @@ The mobile shell choice (Capacitor) and the local store on mobile web views rema
   stable device ID (`src/session/productSession.ts`), `PlatformAdapter.onAuthCallback` delivers the redirect once
   (web: the page loaded on `/auth/callback`, the code removed from the address bar at once), the server the pending
   login was started against is verified again (its stored address; a pending login without one by its `instanceId`,
-  P6.14 — never the address setting another tab may have changed; the saved address only when neither exists) and
+  P6.14 — never the address setting another tab may have changed; that `instanceId` being the official REST base
+  maps to the official address unless the saved address is that same URL entered as a custom one, which stays
+  custom, P6.17; the saved address only when neither exists) and
   the code redeemed; signed in without a mailbox the shell shows `SignedInView` with sign-out.
   The network layer never follows a redirect (`redirect: 'error'`), so a 307/308 cannot carry a token elsewhere.
 - **Basic mail screen (P6.07):** `src/features/mail/` — `InboxList` renders only the visible window
@@ -115,7 +119,8 @@ The mobile shell choice (Capacitor) and the local store on mobile web views rema
   mailboxes only, provider-inbox locations only (optimistic moves included), keyset-paged across mailboxes.
   `applyClassifications` stores the backend model's results (decision + reason codes, validated as codes; an older
   revision never replaces a newer one); sync delivers those results and the user's Screener choices with every
-  snapshot and `priority.updated` change ([classification in sync](sync.md#classification-in-sync-p1010), P10.10).
+  snapshot and `priority.updated` change ([classification in sync](sync.md#classification-in-sync-p1010), P10.10), with the
+  user's categories for the Smart boxes; `boxCounts` gives every tree count from one read ([box groups](../product/smart-boxes.md#as-built-p1011), P10.11).
   No inference on the client (I-02); nothing here writes provider state (I-07).
 - **Folders and layouts (P11.02, UX-02):** `src/features/mail/MailWorkspace.tsx` (sidebar + list + reader in one
   tree; `layout.ts` picks three/two/one panes from the width at 1024/640 px and follows window resizes),
@@ -268,7 +273,8 @@ Web Push, APNs and FCM carry an opaque event ID and notification type by default
 
 **Backend delivery (P10.08, `events::push`, `service::push`).** A device registers its subscription for its
 platform's only channel (web → Web Push, iOS → APNs, Android → FCM; desktop shells use the tray WebSocket); it is
-stored only as a field envelope bound to the device row. After a classification commit the backend sends one wake-up
+stored only as a field envelope bound to the device row (two concurrent first registrations of one device
+converge on one row: the later one reseals for the winner's row ID and replaces the subscription, P10.16). After a classification commit the backend sends one wake-up
 per member whose own decision is `important` and who still holds a grant, to every live device of that member, with
 no client online (E07): `{"v":1,"e":<22-char base64url random ID>,"t":"mail"}` — the same `e` on every device of the
 user, at most once per user and message (`push_events`). With the user's `notification_previews` consent, unless an enabled
@@ -276,7 +282,20 @@ organization policy `notification_previews` is not `{"allowed": true}`, the send
 (display name, else address) and subject, control characters removed and cut to 100 / 200 characters, are added
 (`"p":{"f","s"}`; APNs: `aps.alert` title/body). Envelopes: Web Push = that JSON (encrypted per RFC 8291 by the
 sender); APNs = `{"aps":{"content-available":1},"towhom":{…}}`; FCM = data-only `{"data":{…strings},"android":
-{"priority":"high"}}`. `gone` answers drop the subscription; failures are not retried. Real senders: Web Push port of
-the G-07 sender and the registration REST endpoints + client wake-up handling are P10.13; APNs/FCM wait for M07/M08.
+{"priority":"high"}}`. `gone` answers drop the subscription; failures are not retried. Real senders: Web Push (P16.05
+sender, built by the worker from the instance's VAPID identity, P10.13); APNs/FCM wait for M07/M08.
+
+**Push wake-up on the client (P10.13, `src/sync/push.ts`, `src/sw.ts`).** Turning notifications on is a user action
+in context — the onboarding "Turn on notifications" button or the Settings switch — and only then does the browser
+ask for permission: the app registers the service worker (`/sw.js`), subscribes with the server's
+`push.vapid_public_key` and sends the subscription to `PUT /v1/devices/{device_id}/push` in the session's
+organization (a refused permission registers nothing; a backend refusal also drops the browser subscription; a
+public-computer session never subscribes). The service worker decodes each push (exactly the version-1 shape,
+anything else ignored), shows one notification — sender and subject only when the payload carries `p`, otherwise the
+opaque EN/TR "important mail" text, tagged with the event ID — and posts the wake-up to every open page; the page's
+mail runtimes run one delta pass of every account per new event ID (repeats are ignored). The preview choice is
+`createNotificationPreviewSource` (`GET`/`PUT /v1/me/notification-previews`), the production source for Settings
+(ADR-0020 slice). The same worker is the web app-shell cache (P16.12): it stores only the hashed build files, never
+mail data or an API response ([distribution](../self-hosting/distribution.md#web)).
 
 <sub>Blueprint §6.6</sub>

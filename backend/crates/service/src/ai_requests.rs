@@ -26,7 +26,7 @@ use ai_gateway::{
 };
 use domain::id::{MailboxAccountId, MessageId, OrganizationId, UserId};
 use sqlx::PgConnection;
-use storage::audit::{self, AuditActor, AuditEvent, AuditOutcome};
+use storage::audit::{self, AuditEvent, AuditOutcome};
 use tenancy::authz::Permission;
 
 pub use ai_gateway::lifecycle::{
@@ -149,6 +149,16 @@ pub struct AiConsent {
     pub granted: bool,
     /// [`AI_CONSENT_VERSION`].
     pub version: &'static str,
+}
+
+/// The audit `policy_version` of an evaluated organization AI policy: the highest revision among the policies it
+/// used, none without one. Taken from the evaluation itself, so a request the policy denies names it too.
+pub(crate) fn policy_version(refs: &[ai_gateway::PolicyRef]) -> Option<u64> {
+    refs.iter()
+        .map(|p| p.revision)
+        .max()
+        .and_then(|r| u64::try_from(r).ok())
+        .filter(|r| *r > 0)
 }
 
 /// Records `user`'s AI processing choice (append-only consent record; the newest one counts).
@@ -333,7 +343,7 @@ impl Service {
         record_ai_consent(&mut auth.tx, organization, user, granted).await?;
         let event = AuditEvent::new(
             organization,
-            AuditActor::User(user),
+            crate::agents::audit_actor(user),
             if granted {
                 AUDIT_CONSENT_GRANT
             } else {
@@ -366,6 +376,11 @@ impl Service {
         request: &AiTaskRequest,
     ) -> Result<AiOutcome, ServiceError> {
         let (model, schema) = validate(request)?;
+        // P14.14: an agent's request that reads mail needs a body scope besides `ai:invoke`; its own draft text
+        // reads none.
+        if !request.messages.is_empty() {
+            crate::agents::require_agent_scopes(&[tenancy::scopes::BODY_SCOPE])?;
+        }
         let account = request.account;
 
         let mut auth = self.begin(caller, Permission::MailboxRead).await?;
@@ -390,6 +405,7 @@ impl Service {
         self.charge(&auth, Some(account))?;
         let policy = organization_ai_policy(&mut auth.tx, organization).await?;
         drop(auth);
+        let revision = policy_version(policy.refs());
 
         let result = if consented {
             self.run_ai(
@@ -416,14 +432,6 @@ impl Service {
             ) => AuditOutcome::Denied,
             Err(_) => AuditOutcome::Failed,
         };
-        let revision = result.as_ref().ok().and_then(|o| {
-            o.policy_refs
-                .iter()
-                .map(|p| p.revision)
-                .max()
-                .and_then(|r| u64::try_from(r).ok())
-                .filter(|r| *r > 0)
-        });
         self.audit_ai(organization, caller, account, outcome, revision)
             .await?;
         result
@@ -461,7 +469,7 @@ impl Service {
         let mut languages = Vec::new();
         for m in &request.messages {
             let c = self
-                .message_context(
+                .context_of(
                     caller,
                     request.account,
                     *m,
@@ -563,7 +571,7 @@ impl Service {
         let mut tx = tenancy::scoped(&self.pool, organization, Some(caller.user)).await?;
         let mut event = AuditEvent::new(
             organization,
-            AuditActor::User(caller.user),
+            crate::agents::audit_actor(caller.user),
             AUDIT_ACTION,
             outcome,
             now_ms(),

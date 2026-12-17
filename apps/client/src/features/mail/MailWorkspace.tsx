@@ -28,6 +28,8 @@
 // P12.04 (`reminders`, UX-09): Snooze / Follow up on the open message (buttons, and the palette's snooze on the open
 // message or selection), live snoozes keep their rows out of the lists until their time, and the Snoozed / Scheduled /
 // Follow-ups panel with working hours in the sidebar (features/reminders). View state only (I-07).
+// P12.10: with `reminders` the composer offers Send later (suggestions from the working hours) and a scheduled send
+// shows in the Scheduled tab, first as waiting for sync while it is still on this device.
 // P10.07 (`actionViews`, UX-08): Action Required, Awaiting Reply and Possibly missed in the tree, with a date filter;
 // each action row has its one-action correction ("Doesn't need action" / "No reply needed"): the backend override
 // first (`task_correction`), then the store records the backend's answer and the row leaves only that view
@@ -35,7 +37,7 @@
 import { memo, startTransition, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useT } from '../../i18n/I18nProvider';
 import {
-  ACTION_VIEWS, type ActionView, type InboxCounts, type InboxView, type MailboxAccount, POSSIBLY_MISSED_DAYS, daysAgo, isActionView,
+  ACTION_VIEWS, type ActionView, type BoxCounts, categoryOf, type InboxCounts, type InboxView, type MailboxAccount, POSSIBLY_MISSED_DAYS, daysAgo, isActionView,
 } from '../../store/importance';
 import type { TaskCorrector } from '../../sync/taskCorrection';
 import { ActionWindowFilter, TaskCorrectionButton, type TaskCorrectionNotice, TaskCorrectionNoticeBar } from './ActionViews';
@@ -55,7 +57,7 @@ import {
 } from './mailActions';
 import { WhyImportant, mailboxLabels } from './ImportantInbox';
 import { InboxList } from './InboxList';
-import { MailboxTree, type MailboxSelection, VIEW_TITLE, buildMailboxTree } from './MailboxTree';
+import { type LibraryEntry, MailboxTree, type MailboxSelection, VIEW_TITLE, buildMailboxTree } from './MailboxTree';
 import { SearchCoverageBar, SearchForm } from './MailSearch';
 import { type SearchView, type ServerSearchSource, runSearch, unavailableServerSearch } from './mailSearch';
 import type { SearchQuery } from '../../store/search';
@@ -99,6 +101,13 @@ export interface MailWorkspaceProps {
   actionViews?: WorkspaceActionViews;
   /** P12.01: provider draft autosave for the composer (the backend's draft endpoints); omitted = local drafts only. */
   drafts?: ComposerProps['autosave'];
+  /** P10.11: the Library group's entries the host opens (Custom boxes); omitted = no Library group. */
+  library?: WorkspaceLibrary;
+}
+
+export interface WorkspaceLibrary {
+  entries: readonly LibraryEntry[];
+  open(entry: LibraryEntry): void;
 }
 
 export interface WorkspaceActionViews {
@@ -154,7 +163,7 @@ const MarkRead = memo(MarkReadSetting);
 const Reader = memo(MessageReader);
 const ScreenerSwitch = memo(ScreenerSetting);
 
-const NO_COUNTS: InboxCounts = { importantUnread: 0, review: 0 };
+const NO_COUNTS: InboxCounts | BoxCounts = { importantUnread: 0, review: 0 };
 const IMPORTANT: MailboxSelection = { kind: 'view', view: 'important' };
 
 function useWidth(fixed: number | undefined): number {
@@ -169,14 +178,14 @@ function useWidth(fixed: number | undefined): number {
   return fixed ?? width;
 }
 
-export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width: fixedWidth, actions, search, attachmentFiles, health, screener, ai, commands, reminders, actionViews, drafts }: MailWorkspaceProps) {
+export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width: fixedWidth, actions, search, attachmentFiles, health, screener, ai, commands, reminders, actionViews, drafts, library }: MailWorkspaceProps) {
   const t = useT();
   const layout = paneLayout(useWidth(fixedWidth));
   const [selection, setSelection] = useState<MailboxSelection>(IMPORTANT);
   const [filter, setFilter] = useState<string | null>(null);
   const [accounts, setAccounts] = useState<MailboxAccount[] | null>(null);
   const [folders, setFolders] = useState<MailboxFolder[]>([]);
-  const [counts, setCounts] = useState<InboxCounts>(NO_COUNTS);
+  const [counts, setCounts] = useState<InboxCounts | BoxCounts>(NO_COUNTS);
   const [open, setOpen] = useState<StoredMessage | null>(null);
   const [why, setWhy] = useState<StoredMessage | null>(null);
   const [composing, setComposing] = useState(false);
@@ -212,7 +221,9 @@ export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width:
   const known = (id: string) => accounts === null || accounts.some((a) => a.accountId === id);
   // a Screener view falls back once the Screener is off (the store then counts no screener mail)
   const screenerGone = selection.kind === 'view' && (selection.view === 'screener' || selection.view === 'screened_out') && counts.screener === undefined;
-  const current: MailboxSelection = (selection.kind === 'folder' && !known(selection.accountId)) || screenerGone ? IMPORTANT : selection;
+  // a Smart box falls back while no categories are decided (the Smart group is not shown, P10.11)
+  const smartGone = selection.kind === 'view' && categoryOf(selection.view) !== null && !('categories' in counts && counts.categories !== null);
+  const current: MailboxSelection = (selection.kind === 'folder' && !known(selection.accountId)) || screenerGone || smartGone ? IMPORTANT : selection;
   const active = filter !== null && !known(filter) ? null : filter;
 
   const since = dateWindow.since;
@@ -252,7 +263,8 @@ export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width:
 
   useEffect(() => {
     let live = true;
-    Promise.all([store.call('listAccounts'), store.call('listMailboxFolders'), store.call('inboxCounts')]).then(([a, f, c]) => {
+    // P10.11: every Focus and Smart count from one store read
+    Promise.all([store.call('listAccounts'), store.call('listMailboxFolders'), store.call('boxCounts')]).then(([a, f, c]) => {
       if (!live) return;
       setAccounts(a);
       setFolders(f);
@@ -306,7 +318,9 @@ export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width:
   }, []);
 
   const labels = useMemo(() => mailboxLabels(accounts ?? [], t), [accounts, t]);
-  const tree = useMemo(() => buildMailboxTree(accounts ?? [], folders, counts, labels, actionViews !== undefined), [accounts, folders, counts, labels, actionViews]);
+  const libraryEntries = library?.entries;
+  const tree = useMemo(() => buildMailboxTree(accounts ?? [], folders, counts, labels, actionViews !== undefined, libraryEntries ?? []),
+    [accounts, folders, counts, labels, actionViews, libraryEntries]);
   const panes = visiblePanes(layout, stage, layout === 'three' ? !collapsed : drawer);
   const sendFrom = (current.kind === 'folder' ? current.accountId : active) ?? accounts?.[0]?.accountId ?? null;
 
@@ -567,7 +581,8 @@ export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width:
           : current.view === 'screened_out' ? t('mail.screener.outEmpty')
             : current.view === 'action_required' ? t('mail.action.requiredEmpty')
               : current.view === 'awaiting_reply' ? t('mail.action.awaitingEmpty')
-                : current.view === 'possibly_missed' ? t('mail.action.missedEmpty') : t('mail.workspace.allEmpty');
+                : current.view === 'possibly_missed' ? t('mail.action.missedEmpty')
+                  : categoryOf(current.view) !== null ? t('mail.box.categoryEmpty') : t('mail.workspace.allEmpty');
   const sidebarShown = layout === 'three' ? !collapsed : drawer;
 
   return (
@@ -577,7 +592,7 @@ export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width:
       data-search={searching ? 'active' : 'off'}>
       {panes.sidebar ? (
         <aside className="workspace-pane workspace-sidebar" ref={treePane}>
-          <Tree tree={tree} selected={current} onSelect={select} />
+          <Tree tree={tree} selected={current} onSelect={select} {...(library ? { onLibrary: library.open } : {})} />
           {actions ? <MarkRead value={markRead} onChange={changeMarkRead} /> : null}
           {screener ? <ScreenerSwitch on={screenerOn} onChange={changeScreener} /> : null}
           {rem.panel}
@@ -680,7 +695,11 @@ export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width:
           {composing && (compose.accountId ?? sendFrom) ? (
             <Composer key={compose.key} store={store} accountId={compose.accountId ?? sendFrom ?? ''} {...(compose.initial ? { initial: compose.initial } : {})}
               {...(compose.reply ? { reply: compose.reply } : {})} {...(drafts ? { autosave: drafts } : {})}
-              {...(ai ? { ai } : {})} onQueued={() => actions?.onQueued?.()} />
+              {...(ai ? { ai } : {})} {...(reminders ? { schedule: { hours: rem.hours, ...(reminders.now ? { now: reminders.now } : {}) } } : {})}
+              onQueued={() => {
+                actions?.onQueued?.();
+                if (reminders) rem.refresh();
+              }} />
           ) : open ? (
             <>
               {actions ? <ActionBar targets={[open]} folders={folders} onAction={(r) => act(r, [open])} /> : null}

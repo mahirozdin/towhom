@@ -120,6 +120,18 @@ impl UidSet {
         out
     }
 
+    /// The UIDs strictly below `uid`.
+    pub(crate) fn below(&self, uid: NonZeroU32) -> Self {
+        let u = uid.get();
+        let ranges = self
+            .ranges
+            .iter()
+            .filter(|r| r.0 < u)
+            .map(|&(a, b)| (a, b.min(u - 1)))
+            .collect();
+        Self { ranges }
+    }
+
     /// Number of ranges.
     pub(crate) fn range_count(&self) -> usize {
         self.ranges.len()
@@ -186,5 +198,15 @@ mod tests {
         assert_eq!(s.highest(3), [nz(3), nz(7), nz(9)]);
         assert_eq!(s.highest(10), [1, 2, 3, 7, 9].map(nz));
         assert!(s.highest(0).is_empty());
+    }
+
+    #[test]
+    fn below_keeps_only_smaller_uids() {
+        let s = UidSet::parse("1:3,5,7:9").unwrap();
+        assert_eq!(s.below(nz(8)).chunks(10), ["1:3,5,7"]);
+        assert_eq!(s.below(nz(5)).chunks(10), ["1:3"]);
+        assert_eq!(s.below(nz(6)).len(), 4);
+        assert!(s.below(nz(1)).is_empty());
+        assert_eq!(s.below(nz(4_294_967_295)), s);
     }
 }

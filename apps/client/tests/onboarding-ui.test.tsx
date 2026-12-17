@@ -6,8 +6,9 @@
 //     app password goes once to POST /v1/accounts and is cleared from the field; Microsoft through sign-in in the
 //     system browser — no password field, connect with oauth2, the authorization URL opened outside the app, the
 //     flow continues when the server's connection state leaves auth_required; Microsoft not configured on the server,
-//     a refused consent, an already connected address; Other: known domain → that preset, custom domain → Workspace /
-//     Microsoft 365, and the honest "not available yet" for other servers;
+//     a refused consent, an already connected address; Other (P12.12): known domain → that preset without any lookup;
+//     otherwise the backend's autodiscovery — a preset by MX, IMAP / JMAP servers in the settings form (confirmation
+//     before the password when a host is outside the domain or guessed), or the manual form when it finds nothing;
 //   * step 4: the inbox can be opened at once (nothing waits for history), coverage shown, offline scope and
 //     notifications asked in context and skippable;
 //   * step 5: Important, All Inbox, categories, VIP and visible pending classification;
@@ -38,6 +39,10 @@ function fakeApi(states: ConnectionState[] = ['pending'], over: Partial<{ [K in 
     connectAccount: vi.fn<OnboardingApi['connectAccount']>(async (o) => ({
       account: account({ protocol: o.body.protocol, provider_preset: o.body.provider_preset, connection_state: o.body.auth_method === 'oauth2' ? 'auth_required' : 'pending' }),
       next: o.body.auth_method === 'oauth2' ? 'oauth_authorization' : 'none',
+    })),
+    discoverAccountSettings: vi.fn<OnboardingApi['discoverAccountSettings']>(async () => ({
+      result: 'imap', provider_preset: 'other', source: 'guess', confirm: true,
+      servers: { imap: { host: 'imap.example.org', port: 993, security: 'implicit_tls' }, smtp: { host: 'smtp.example.org', port: 465, security: 'implicit_tls' } },
     })),
     authorizeAccountOAuth: vi.fn<OnboardingApi['authorizeAccountOAuth']>(async () => ({ authorization_url: 'https://login.microsoftonline.com/common/oauth2/v2.0/authorize?client_id=x', purpose: 'connect', expires_in: 600 })),
     getAccountSnapshot: vi.fn<OnboardingApi['getAccountSnapshot']>(async () => {
@@ -108,6 +113,15 @@ async function type(selector: string, value: string) {
     input.dispatchEvent(new Event('input', { bubbles: true }));
   });
 }
+async function choose(selector: string, value: string) {
+  const select = el().querySelector<HTMLSelectElement>(selector);
+  if (!select) throw new Error(`no select ${selector}`);
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')?.set?.call(select, value);
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+}
+const value = (selector: string) => el().querySelector<HTMLInputElement | HTMLSelectElement>(selector)?.value;
 async function submit(selector: string) {
   const form = el().querySelector<HTMLInputElement>(selector)?.form;
   if (!form) throw new Error(`no form for ${selector}`);
@@ -271,23 +285,141 @@ describe('onboarding journey — Microsoft', () => {
 });
 
 describe('onboarding journey — Other (IMAP/JMAP)', () => {
-  it('a known domain opens its preset; a custom domain offers Workspace / Microsoft 365 and says other servers wait', async () => {
+  it('a known provider domain opens its preset without asking the backend', async () => {
     const api = fakeApi();
     await render(baseProps(api));
-    await click('Other (IMAP/JMAP)');
-    await type('#other-email', 'ceo@firma.com.tr');
-    await submit('#other-email');
-    expect(el().querySelector('[data-guide="other"]')?.getAttribute('data-result')).toBe('custom');
-    expect(text()).toContain('not available on your server yet');
-    await click('Microsoft 365 (work or school)');
-    expect(el().querySelector<HTMLInputElement>('#ms-email')?.value).toBe('ceo@firma.com.tr');
-    await click('Choose another provider');
     await click('Other (IMAP/JMAP)');
     await type('#other-email', 'zeynep@me.com');
     await submit('#other-email');
     expect(el().querySelector('[data-guide="password"]')?.getAttribute('data-preset')).toBe('icloud');
-    expect(el().querySelector<HTMLInputElement>('#password-email')?.value).toBe('zeynep@me.com');
+    expect(value('#password-email')).toBe('zeynep@me.com');
+    expect(api.discoverAccountSettings).not.toHaveBeenCalled();
     expect(api.connectAccount).not.toHaveBeenCalled();
+  });
+
+  it('a custom domain whose MX is Exchange Online opens Microsoft 365 with the address', async () => {
+    const api = fakeApi(['pending'], {
+      discoverAccountSettings: async () => ({ result: 'preset', provider_preset: 'microsoft_365', source: 'mx_record', confirm: false }),
+    });
+    await render(baseProps(api));
+    await click('Other (IMAP/JMAP)');
+    await type('#other-email', '  ceo@firma.com.tr ');
+    await submit('#other-email');
+    expect(api.discoverAccountSettings).toHaveBeenCalledTimes(1);
+    const call = api.discoverAccountSettings.mock.calls[0]?.[0];
+    expect(call?.body).toEqual({ email: 'ceo@firma.com.tr' });
+    expect(call?.idempotencyKey).toBeTruthy();
+    expect(el().querySelector('[data-guide="microsoft"]')?.getAttribute('data-preset')).toBe('microsoft_365');
+    expect(value('#ms-email')).toBe('ceo@firma.com.tr');
+  });
+
+  it('servers at a hoster outside the domain are shown, must be confirmed, and go with the password to connect', async () => {
+    const api = fakeApi(['pending'], {
+      discoverAccountSettings: async () => ({
+        result: 'imap', provider_preset: 'other', source: 'srv', confirm: true,
+        servers: {
+          imap: { host: 'imap.hoster.example', port: 993, security: 'implicit_tls' },
+          smtp: { host: 'smtp.hoster.example', port: 587, security: 'starttls' },
+        },
+      }),
+    });
+    await render(baseProps(api));
+    await click('Other (IMAP/JMAP)');
+    await type('#other-email', 'ayse@kucuk.example');
+    await submit('#other-email');
+    expect(el().querySelector('[data-guide="other"]')?.getAttribute('data-result')).toBe('found');
+    expect(text()).toContain('Your domain publishes these server settings');
+    expect(text()).not.toContain('not available on your server yet');
+    expect([value('#other-imap-host'), value('#other-imap-port'), value('#other-imap-security')]).toEqual(['imap.hoster.example', '993', 'implicit_tls']);
+    expect([value('#other-smtp-host'), value('#other-smtp-port'), value('#other-smtp-security')]).toEqual(['smtp.hoster.example', '587', 'starttls']);
+    // The credential note comes before the password field.
+    const note = el().querySelector('[data-note="credential"]');
+    const field = el().querySelector('#other-secret');
+    expect(note && field && note.compareDocumentPosition(field) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    await type('#other-secret', 'gizli-parola');
+    await submit('#other-secret');
+    expect(text()).toContain('Confirm the servers first.');
+    expect(api.connectAccount).not.toHaveBeenCalled();
+
+    await act(async () => el().querySelector<HTMLInputElement>('#other-confirm')?.click());
+    await submit('#other-secret');
+    expect(api.connectAccount).toHaveBeenCalledTimes(1);
+    expect(api.connectAccount.mock.calls[0]?.[0].body).toEqual({
+      provider_preset: 'other',
+      protocol: 'imap',
+      email: 'ayse@kucuk.example',
+      auth_method: 'password',
+      secret: 'gizli-parola',
+      servers: {
+        imap: { host: 'imap.hoster.example', port: 993, security: 'implicit_tls' },
+        smtp: { host: 'smtp.hoster.example', port: 587, security: 'starttls' },
+      },
+    });
+    expect(text()).toContain('Step 4 of 6');
+  });
+
+  it('when discovery is unavailable the settings are entered by hand (JMAP, relay port refused)', async () => {
+    const api = fakeApi(['pending'], { discoverAccountSettings: async () => { throw apiError(503); } });
+    await render(baseProps(api));
+    await click('Other (IMAP/JMAP)');
+    await type('#other-email', 'ev@ev.example');
+    await submit('#other-email');
+    expect(el().querySelector('[data-guide="other"]')?.getAttribute('data-result')).toBe('manual');
+    expect(text()).toContain('could not be looked up automatically');
+    expect(el().querySelector('#other-confirm')).toBeNull();
+    expect([value('#other-imap-host'), value('#other-imap-port'), value('#other-smtp-port')]).toEqual(['', '993', '465']);
+
+    await type('#other-imap-host', 'mail.ev.example');
+    await type('#other-smtp-host', 'mail.ev.example');
+    await type('#other-smtp-port', '25');
+    await type('#other-secret', 'parola');
+    await submit('#other-secret');
+    expect(text()).toContain('Port 25 is for servers passing mail to each other');
+    expect(api.connectAccount).not.toHaveBeenCalled();
+
+    await choose('#other-protocol', 'jmap');
+    await type('#other-jmap-host', 'JMAP.ev.example.');
+    await type('#other-secret', 'parola');
+    await submit('#other-secret');
+    expect(api.connectAccount.mock.calls[0]?.[0].body).toEqual({
+      provider_preset: 'other',
+      protocol: 'jmap',
+      email: 'ev@ev.example',
+      auth_method: 'password',
+      secret: 'parola',
+      servers: { jmap: { host: 'jmap.ev.example' } },
+    });
+  });
+
+  it('an address the backend refuses asks for a full address; a failed connect keeps the form', async () => {
+    const api = fakeApi(['pending'], { discoverAccountSettings: async () => { throw apiError(400); } });
+    await render(baseProps(api));
+    await click('Other (IMAP/JMAP)');
+    await type('#other-email', 'user@localhost');
+    await submit('#other-email');
+    expect(text()).toContain('Enter a full email address');
+    expect(api.discoverAccountSettings).not.toHaveBeenCalled();
+    // Anything beyond the rough shape is the backend's to judge (an IP literal domain is refused there).
+    await type('#other-email', 'ali@192.0.2.1');
+    await submit('#other-email');
+    expect(api.discoverAccountSettings.mock.calls[0]?.[0].body).toEqual({ email: 'ali@192.0.2.1' });
+    expect(text()).toContain('Enter a full email address');
+
+    const guessed = fakeApi(['pending'], { connectAccount: async () => { throw apiError(400); } });
+    act(() => root?.unmount());
+    host?.remove();
+    await render(baseProps(guessed));
+    await click('Other (IMAP/JMAP)');
+    await type('#other-email', 'can@example.org');
+    await submit('#other-email');
+    expect(text()).toContain('These are the usual server names');
+    await act(async () => el().querySelector<HTMLInputElement>('#other-confirm')?.click());
+    await type('#other-secret', 'yanlis');
+    await submit('#other-secret');
+    expect(text()).toContain('Your server did not accept these details');
+    expect(value('#other-imap-host')).toBe('imap.example.org');
+    expect(value('#other-secret')).toBe('');
   });
 });
 

@@ -35,11 +35,12 @@
 //! rotatable signing secrets, the event outbox, scope-re-checked signed delivery with retries, dead letter, log and
 //! replay, P14.05; transport through the SSRF guard in [`webhook_http`]), [`automations`] (draft-only automation
 //! policies: strict definition with the §12.3 guardrails, revision, expiry, pause, kill switch and a dry run of the
-//! deterministic validator, P14.10).
+//! deterministic validator, P14.10), [`privacy`] (account export and the step-up account deletion request, P12.11).
 //! Responses carry IDs, codes, flags, times and counts — never a body, subject or address (I-06, I-15) — except the
 //! transient content a granted reader asks for (stream bodies, search hits' sender and subject). Errors are
 //! [`ServiceError`]: codes of the contract's `ErrorCode`, never an internal message.
 
+pub mod abuse;
 pub mod accounts;
 pub mod actions;
 pub mod agents;
@@ -51,13 +52,17 @@ pub mod backfill;
 pub mod byok;
 pub mod context;
 pub mod credits;
+pub mod discovery;
 pub mod drafts;
 pub mod entitlements;
 #[cfg(feature = "harness")]
 pub mod harness;
 pub mod mailbox_oauth;
+pub mod mcp_oauth;
+pub mod memberships;
 pub mod models;
 pub mod overrides;
+pub mod privacy;
 pub mod push;
 pub mod reminders;
 pub mod remote;
@@ -140,6 +145,9 @@ pub enum ServiceError {
     InsufficientCredits,
     /// Continuing needs the user's permission to switch provider or model (409 `needs_permission`).
     NeedsPermission,
+    /// The free-tier abuse controls refuse the account: unverified or under a risk hold (403 `scope_required`,
+    /// P15.08); the detail is a static message.
+    AccountRestricted(&'static str),
 }
 
 impl ServiceError {
@@ -167,6 +175,7 @@ impl ServiceError {
             Self::ConsentRequired => ApiErrorCode::ConsentRequired,
             Self::InsufficientCredits => ApiErrorCode::InsufficientCredits,
             Self::NeedsPermission => ApiErrorCode::NeedsPermission,
+            Self::AccountRestricted(_) => ApiErrorCode::ScopeRequired,
         }
     }
 
@@ -208,6 +217,7 @@ impl ServiceError {
             Self::NeedsPermission => {
                 "Continuing needs permission to send the context to another provider or model"
             }
+            Self::AccountRestricted(detail) => detail,
         }
     }
 }
@@ -268,9 +278,11 @@ pub struct Service {
     accounts: Option<Arc<accounts::AccountsConfig>>,
     sign_in: Option<Arc<signin::SignInState>>,
     mailbox_oauth: Option<Arc<mailbox_oauth::MailboxOAuthState>>,
+    mcp_oauth: Option<Arc<mcp_oauth::McpOAuthState>>,
     streams: Option<Arc<streams::StreamsConfig>>,
     drafts: Option<Arc<drafts::DraftsConfig>>,
     remote: Option<Arc<remote::RemoteConfig>>,
+    discovery: Option<Arc<discovery::DiscoveryConfig>>,
     search: Option<Arc<search::SearchConfig>>,
     smart_boxes: Option<Arc<smart_boxes::SmartBoxConfig>>,
     push: Option<Arc<push::PushConfig>>,
@@ -279,6 +291,7 @@ pub struct Service {
     ai: Option<Arc<ai_requests::AiConfig>>,
     webhooks: Option<Arc<webhooks::WebhookConfig>>,
     entitlements: Arc<billing::entitlements::EntitlementMatrix>,
+    abuse: Arc<billing::abuse::AbuseGuard>,
 }
 
 impl std::fmt::Debug for Service {
@@ -328,9 +341,11 @@ impl Service {
             accounts: None,
             sign_in: None,
             mailbox_oauth: None,
+            mcp_oauth: None,
             streams: None,
             drafts: None,
             remote: None,
+            discovery: None,
             search: None,
             smart_boxes: None,
             push: None,
@@ -339,6 +354,7 @@ impl Service {
             ai: None,
             webhooks: None,
             entitlements: Arc::new(billing::entitlements::EntitlementMatrix::proposed()),
+            abuse: Arc::new(billing::abuse::AbuseGuard::off()),
         }
     }
 

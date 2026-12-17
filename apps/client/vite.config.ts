@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import react from '@vitejs/plugin-react';
-import type { Plugin } from 'vite';
+import { resolve } from 'node:path';
+import { build as viteBuild, type InlineConfig, type Plugin } from 'vite';
 import { defineConfig } from 'vitest/config';
+import { type AppShellManifest, type BuiltFile, appShellManifest } from './src/sync/appShellWorker';
 import { contentSecurityPolicy, cspBackendFromOrigin } from './src/sync/csp';
 
 // The client talks only to the ToWhom backend (I-03). In development and in verify:smoke the Vite server
@@ -34,8 +36,60 @@ export function backendCsp(backendOrigin = process.env.TOWHOM_BACKEND_ORIGIN): P
   };
 }
 
+// P10.13: the web service worker (src/sw.ts) is served at /sw.js so its scope is the whole app: in development the
+// dev server answers /sw.js with the transformed module; a build writes it as a self-contained dist/sw.js in its own
+// pass after the app (so it shares no chunk with the entry bundle, whose §16.1 budget stays the app's alone).
+// P16.12: that pass gets the app build's precache manifest (every hashed file it wrote, index.html as /) as the
+// `__TOWHOM_APP_SHELL__` constant (src/sync/appShellWorker.ts); the dev server's worker has none and caches nothing.
+export const SERVICE_WORKER_PATH = '/sw.js';
+export function serviceWorkerEntry(o: { build?: (config: InlineConfig) => Promise<unknown> } = {}): Plugin {
+  const build = o.build ?? viteBuild;
+  let root = process.cwd();
+  let outDir = 'dist';
+  let sourcemap: boolean | 'inline' | 'hidden' = false;
+  let app = false;
+  let manifest: AppShellManifest | null = null;
+  return {
+    name: 'towhom-service-worker',
+    configResolved(config) {
+      root = config.root;
+      outDir = resolve(config.root, config.build.outDir);
+      sourcemap = config.build.sourcemap;
+      app = config.command === 'build' && !config.build.ssr && !config.build.lib;
+    },
+    configureServer(server) {
+      server.middlewares.use((req, _res, next) => {
+        if (req.url === SERVICE_WORKER_PATH) req.url = '/src/sw.ts';
+        next();
+      });
+    },
+    writeBundle(_options, bundle) {
+      if (!app) return;
+      const files: BuiltFile[] = Object.values(bundle).map((f) =>
+        f.type === 'chunk' ? { fileName: f.fileName, content: f.code } : { fileName: f.fileName, content: f.source });
+      manifest = appShellManifest(files);
+    },
+    async closeBundle() {
+      if (!app) return;
+      await build({
+        configFile: false,
+        root,
+        logLevel: 'warn',
+        define: { __TOWHOM_APP_SHELL__: JSON.stringify(manifest) },
+        build: {
+          outDir,
+          emptyOutDir: false,
+          copyPublicDir: false,
+          sourcemap,
+          lib: { entry: resolve(root, 'src/sw.ts'), formats: ['es'], fileName: () => 'sw.js' },
+        },
+      });
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [backendCsp(), react()],
+  plugins: [backendCsp(), serviceWorkerEntry(), react()],
   server: { proxy: apiProxy },
   preview: { proxy: apiProxy },
   build: { outDir: 'dist', sourcemap: true },

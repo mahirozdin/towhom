@@ -32,9 +32,10 @@
 - **Remaining slices (open TODO items):**
   - **P10.13** — the preview consent endpoint and the production `NotificationPreviewSource` passed to
     Settings;
-  - **P12.11** — BYOK key REST façade + Settings section; account export and deletion endpoints + sections;
+  - **P12.11** (done 2026-12-17) — BYOK key REST façade + Settings section; account export and deletion endpoints +
+    sections;
   - **P14.06** — agent access (developer settings, UX-15) and its link from Settings;
-  - **P12.13** — mount Settings in the signed-in app shell with the production sources.
+  - **P12.13** (done 2026-12-17) — mount Settings in the signed-in app shell with the production sources.
 - **Fallback until a slice lands:** the section's source prop is absent, and Settings either omits the section
   or says in EN + TR that this server does not offer it yet (notifications, AI, Disconnect). Nothing is
   hidden behind a fake toggle.
@@ -51,7 +52,8 @@
 
 ## Consequences
 
-- Until P12.13, Settings is reachable only in tests and component previews; users cannot open it in the app.
+- Until P12.13 (done 2026-12-17), Settings was reachable only in tests and component previews; now the signed-in
+  app's "Mail sections" switch opens it (`apps/client/tests/app-settings.test.tsx`).
 - Until P10.13, the notification section says previews are not offered; until P12.11 there is no BYOK key
   entry, export or deletion in the client; until P14.06 no agent access section.
 - Each remaining task adds its section and its component tests to `apps/client/tests/settings.test.tsx`.

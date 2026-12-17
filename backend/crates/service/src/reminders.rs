@@ -937,18 +937,12 @@ async fn wake(
 ) -> Result<Vec<AttemptOutcome>, ServiceError> {
     let organization = keys.organization();
     let push_err = |_| ServiceError::Internal("push");
-    let devices: Vec<(String, String, Vec<u8>)> = {
+    // Only devices the user is still signed in on (a signed-out or revoked device gets nothing).
+    let devices = {
         let mut tx = tenancy::scoped(pool, organization, None).await?;
-        let rows = sqlx::query_as(
-            "SELECT id::text, push_channel, push_token_enc FROM devices
-              WHERE organization_id = $1::uuid AND user_id = $2::uuid AND revoked_at IS NULL
-                AND push_channel IS NOT NULL
-              ORDER BY id",
-        )
-        .bind(organization.to_string())
-        .bind(user.to_string())
-        .fetch_all(&mut *tx)
-        .await?;
+        let rows = events::push::live_devices(&mut tx, organization, user)
+            .await
+            .map_err(push_err)?;
         tx.commit().await?;
         rows
     };
@@ -959,9 +953,7 @@ async fn wake(
     };
     let mut out = Vec::with_capacity(devices.len());
     let mut gone = Vec::new();
-    for (id, channel, enc) in devices {
-        let device: Uuid = parse(&id)?;
-        let channel = PushChannel::parse(&channel).ok_or_else(unreadable)?;
+    for (device, channel, enc) in devices {
         let gateway = match channel {
             PushChannel::WebPush => gateways.web_push.as_ref(),
             PushChannel::Apns => gateways.apns.as_ref(),
@@ -972,16 +964,12 @@ async fn wake(
             (Some(_), Err(_)) => AttemptOutcome::Undecryptable,
             (Some(_), Ok(sub)) if sub.channel() != channel => AttemptOutcome::Undecryptable,
             (Some(g), Ok(sub)) => {
-                // Unregistered or replaced meanwhile: nothing is sent.
+                // Unregistered, replaced or signed out meanwhile: nothing is sent.
                 let mut tx = tenancy::scoped(pool, organization, None).await?;
-                let live: bool = sqlx::query_scalar(
-                    "SELECT EXISTS (SELECT 1 FROM devices WHERE id = $1::uuid AND revoked_at IS NULL
-                                       AND push_token_enc = $2)",
-                )
-                .bind(device.to_string())
-                .bind(&enc)
-                .fetch_one(&mut *tx)
-                .await?;
+                let live =
+                    events::push::still_deliverable(&mut tx, organization, user, device, &enc)
+                        .await
+                        .map_err(push_err)?;
                 tx.commit().await?;
                 if live {
                     let d = g.deliver(&sub, &wake.encode(channel)).await;

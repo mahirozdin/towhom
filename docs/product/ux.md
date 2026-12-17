@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-13 — P12.02, P12.04, P12.06, P12.09, P14.06, P10.07
+> Last updated: 2026-12-17 — P16.10, P12.13, P12.11, P12.10, P12.01, P12.02, P12.04, P12.06, P12.09, P14.06, P10.07, P10.13, P10.14
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -33,15 +33,15 @@ checks Tab order (sidebar → list → reader, RTL too) with a visible focus rin
 reduced transparency applied without an app setting, and no sideways scroll at text scale 2.
 `apps/client/tests/accessibility.test.tsx` runs axe in jsdom (structure rules; contrast stays in the browser) on
 sign-in, onboarding, the workspace with the command palette open and the composer (EN/TR), and fails on any Turkish
-text left equal to English outside a reviewed list of names and formats. Appearance follows the OS and browser
-(contrast, motion, transparency, text size); there is no in-app appearance setting. Settings is audited when it is
-mounted in the app (P12.13).
+text left equal to English outside a reviewed list of names and formats, and (P12.13) on Settings with every
+delivered section (EN/TR). Appearance follows the OS and browser (contrast, motion, transparency, text size); there
+is no in-app appearance setting.
 
 <sub>Blueprint §3.1</sub>
 
 ## Onboarding flow
 
-1. **Sign-in screen with server address (top right).** Empty = official cloud. If the user enters an address: HTTPS required, certificate validated, capability/version handshake (`GET /v1/capabilities`), instance identity shown. The address is cached locally and reused until changed. ([custom server address](../self-hosting/deployment.md); [REST](../api/rest.md)) Implemented in P6.06 (no password field; refusals: not HTTPS, invalid, credentials/query in the address, unreachable or bad certificate, not a ToWhom server, incompatible API version) — [client → sign-in](../architecture/client.md#client-rules).
+1. **Sign-in screen with server address (top right).** Empty = official cloud. If the user enters an address: HTTPS required, certificate validated, capability/version handshake (`GET /v1/capabilities`), instance identity shown. The address is cached locally and reused until changed. ([custom server address](../self-hosting/deployment.md); [REST](../api/rest.md)) Implemented in P6.06 (no password field; refusals: not HTTPS, invalid, credentials/query in the address, unreachable or bad certificate, not a ToWhom server, incompatible API version) — [client → sign-in](../architecture/client.md#client-rules). P16.10: on a self-hosted server an optional **Setup code** field takes the one-time [admin bootstrap code](../self-hosting/deployment.md#admin-bootstrap-code) of a fresh instance (never on the official cloud, never stored).
 2. **Create account / sign in** on that backend (OIDC or the backend's built-in auth; passkeys evaluated). There is no accountless or serverless mode. (I-12)
 3. **Connect a mailbox:** pick a provider preset or "Other (IMAP/JMAP)". Guided credential flow per preset ([provider authentication](../architecture/providers.md)), plain-language explanation of what the backend stores and what it does not. (I-06, I-10)
 4. **First usable inbox:** newest page loads without blocking; metadata and classification results stream in; progress of history coverage visible; offline cache scope and notification permission asked in context.
@@ -59,9 +59,11 @@ have no password field: connect with `oauth2`, `POST …/oauth/authorize` with t
 authorization URL opens outside the app, and the step continues when the account's connection state (snapshot) leaves
 `auth_required`; callback error codes (admin consent, denied, mismatch, transient) and `503` (not configured on this
 server, M05) are explained. A redirect naming an `account_id` is a mailbox sign-in, never a product sign-in; a web tab
-without a session that receives one says it can be closed. Other: a provider's own domain opens that preset; a custom
-domain offers Workspace / Microsoft 365 and says other servers cannot be connected yet — autodiscovery and manual
-settings need a backend endpoint (P12.12, [ADR-0021](../adr/0021-onboarding-other-preset-and-journeys-deferred.md)). **Step 4** (`Onboarding.tsx`): the inbox can be opened at once; connection
+without a session that receives one says it can be closed. Other: a provider's own domain opens that preset; otherwise
+the backend's autodiscovery (P12.12, `POST /v1/accounts/discovery`) proposes a preset (Workspace / Microsoft 365 by MX)
+or IMAP / JMAP servers that fill the manual settings form (host, port, SSL/TLS or STARTTLS; never port 25); hosts
+outside the address domain or guessed must be confirmed before the password field's value is sent; when nothing is
+found the form is filled in by hand ([ADR-0021](../adr/0021-onboarding-other-preset-and-journeys-deferred.md)). **Step 4** (`Onboarding.tsx`): the inbox can be opened at once; connection
 state and history coverage (`GET …/backfill`, never 100 % while running); the offline scope (surface default) saved as
 the backfill plan; notifications asked in context (only where the surface can show them); all skippable. **Step 5**:
 Important, All Inbox, categories, VIP, visible pending classification. **Step 6**: BYOK pointer, the plan's AI trial
@@ -132,8 +134,13 @@ state, the pause / cancel reason and Cancel only for a member who may send; a re
 and **Follow-ups** (waiting, overdue, replied, or "maybe replied" for an uncertain thread match; Stop). The working
 hours editor (UX-12 setting) stores days, a daily window and a time zone. Nothing here changes provider state
 (**I-07**). Backend: [snooze, follow-up and working hours](../architecture/sync.md#snooze-follow-up-and-working-hours).
-Locked by `apps/client/tests/reminders.test.ts` and `apps/client/tests/reminders-ui.test.tsx`. Not yet wired:
-choosing a send time in the composer (TODO follow-up of P12.04) and mounting the prop in the app shell.
+Locked by `apps/client/tests/reminders.test.ts` and `apps/client/tests/reminders-ui.test.tsx`. P12.10: the
+signed-in app mounts the panel with the production source (`createRemindersSource`, `pushAvailable` from the surface's
+and server's Web Push capability); the composer's **Send later** offers the start of working hours (when now is outside
+them), Tomorrow and Next week at the start of the working day (one entry per distinct time) or a custom future time;
+a scheduled send has no Undo Send hold, and until the backend holds it the composer and the Scheduled tab show it as
+waiting for sync, cancellable on this device ([scheduled send](../architecture/sync.md#scheduled-send)). Locked by
+`apps/client/tests/composer-schedule.test.tsx` and `apps/client/tests/app-signed-in-mail.test.tsx`.
 
 **UX-12 in code (P12.05):** `apps/client/src/features/settings/Settings.tsx` (sources in `settings.ts`), one section per
 area under its own heading, linked from a section list. **Server:** the server in use (official, or custom by name and
@@ -145,14 +152,27 @@ once the backend no longer holds the mailbox (also `not_found` on a repeat), its
 step-up, missing permission and other errors keep it and say why. **Offline mail:** the per-mailbox scope list
 (`features/mail/OfflineScopeList.tsx`, shared with the sync health details). **Notifications:** sender and subject
 only with the member's `notification_previews` opt-in (default off), read and written only through a
-`NotificationPreviewSource`; until P10.13 supplies its REST façade the section says the server does not offer it.
+`NotificationPreviewSource` (production: `createNotificationPreviewSource` over `/v1/me/notification-previews`,
+P10.13; without one the section says the server does not offer it); where background push is available a switch turns
+it on or off on this device, the permission prompt coming from that click (P10.13).
 **AI:** AI processing consent (allow / withdraw) and the server's available models, each managed or BYOK, with the
 note that BYOK is free on every plan. **Privacy:** remote images blocked until loaded per message, no training on
 user mail, previews and AI off until turned on. **Plan:** the P15.06 plan panel with the mailbox count. Locked by
 `apps/client/tests/settings.test.tsx`. **Agent access** (P14.06): the UX-15 developer settings below, as a section
-after AI, shown only when a `DeveloperSource` is passed. Not yet here, each with its owner: signatures (P12.01),
-working hours (P12.04), BYOK key management and account export / deletion (P12.11: no
-REST façade exists yet). The app does not mount Settings yet (P12.13). These slices and the no-placeholder fallback
+after AI, shown only when a `DeveloperSource` is passed. **BYOK keys and your data** (P12.11,
+`features/settings/AccountData.tsx` over `accountData.ts`): inside AI, the member's own keys by provider, custom URL
+and consent date, each removable; a key is sent only with the consent tick (bound to `BYOK_CONSENT_VERSION`), the key
+field is a password field cleared once stored, and the key is never shown again. "Your data" downloads the export as
+`towhom-export-<date>.json` and deletes the account: the 30-day rule and its legal exceptions (billing records,
+security log) are stated first, the deletion needs an explicit tick, a stale sign-in asks for a fresh one, and after
+the request the app signs out (`onAccountDeleted`). Locked by `apps/client/tests/settings-account-data.test.tsx`.
+Not yet here, each with its owner: signatures (P12.01), working hours (P12.04). **Mounted (P12.13):** once the
+session's store is open (`openSessionStore(…, { publicComputer })`, ADR-0022), the signed-in app's "Mail sections"
+switch has a Settings entry (`features/mail/SignedInMail.tsx`); `src/app/mailArea.tsx` passes every production source
+in the store's organization (Disconnect, preview consent and the push switch, AI, BYOK, agent access, your data,
+plan) and `src/app/App.tsx` the session's parts: the server check (verified, not remembered), the switch (address
+remembered, sign-out here, sign-in there), a refresh after a store change and the sign-out after an account
+deletion. Locked by `apps/client/tests/app-settings.test.tsx`. These slices and the no-placeholder fallback
 are [ADR-0020](../adr/0020-settings-ux12-delivered-in-slices.md).
 
 **UX-15 in code (P14.06):** `apps/client/src/features/developer/DeveloperSettings.tsx` (source and rules in
@@ -170,7 +190,8 @@ delivery says so); its secret and a rotated secret are shown once, a rotation sa
 still signs; Rotate and Delete are confirmed first. **Delivery log:** event, state, attempts, HTTP status, error code
 and next try or time — never a payload — with "Send again" only for delivered, dead or skipped deliveries (a conflict
 says so). Tokens and secrets stay only in component state. Locked by `apps/client/tests/developer-settings.test.tsx`
-and `apps/client/tests/settings.test.tsx`; no browser e2e (the app does not mount Settings until P12.13).
+and `apps/client/tests/settings.test.tsx`; issuing and revoking a token through the mounted app is
+`apps/client/tests/app-settings.test.tsx` (P12.13, jsdom app journey; no Playwright spec yet).
 
 **Compose safety and Undo Send in code (P12.02):** library-agnostic pieces in `apps/client/src/composer/` used by the
 composer (`apps/client/src/features/mail/Composer.tsx`). On Send the guards run once, never per keystroke
@@ -188,8 +209,10 @@ and blocks Send over it. **Paste** (`paste.ts`): the ADR-0004 paste policy for t
 elements, active content and remote images dropped, pasted raster images turned into `cid:` inline parts ≤ 256 KB,
 only referenced parts sent, outgoing blocks `dir="auto"`); the plain composer drops control characters from pasted
 text. Locked by `apps/client/tests/composer-guards.test.ts`, `composer-paste.test.ts` and `composer-safety.test.tsx`.
-Not yet wired: Reply / Reply all buttons, Bcc field, rich editor and attachments are P12.01 (they pass `replyAllOf`,
-the Bcc list, the HTML and parts to these functions); the mailbox's message limit is not in the client API yet
+Reply / Reply all and the Bcc field are wired (P12.01: "Add Bcc" opens the field, a reopened draft with blind
+recipients shows it; the Bcc list goes to `sendReview` and to the backend draft as `bcc`; the approval preview lists
+Bcc when a draft has it); the rich editor and attachments are P12.20 / P12.19 (they pass the HTML and parts to these
+functions); the mailbox's message limit is not in the client API yet
 (`attachment_size_limit` stays in the backend capabilities), so `messageLimitBytes` is unset in the workspace and only
 the 1 MiB local draft bound applies. Typing ≤ 30 ms stays a `[TARGET]` measured by E19 (P17): the composer does no
 store work while typing (tested), no reference-device measurement in this task.
@@ -213,6 +236,12 @@ on another device reach this one with the classification sync (P10.10), also whe
 action" / "No reply needed" (a `task_correction` override, [ADR-0024](../adr/0024-task-correction-override.md)); the
 message leaves only that view and stays in Important. Semantics: [smart boxes — action views](smart-boxes.md#action-views-and-safety-net-p1007-ux-08).
 
+**Entry point in the shipped app (P10.14):** once the session's local store is open, the signed-in view shows a
+"Mail sections" switch (`apps/client/src/features/mail/SignedInMail.tsx`; its production sources in
+`apps/client/src/app/mailArea.tsx`, loaded as its own chunk): **Mail** is the workspace with the Screener (UX-10) and
+the action views (UX-08), **Custom boxes** the smart boxes screen (UX-07); the sources act in the store's
+organization. Before the store opens and after sign-out the area is not shown.
+
 **UX-02 and the layouts in code (P11.02):** `apps/client/src/features/mail/MailWorkspace.tsx` with the sidebar
 `MailboxTree.tsx` ([client](../architecture/client.md#client-rules)). The tree keeps **Views** (Important, Needs review,
 All Inbox: computed by ToWhom, each marked "View", with the note that they never change mail at the provider) apart
@@ -224,7 +253,9 @@ folder unread/total counts follow pending (optimistic) actions. The list header 
 its mailbox. Layout by width: ≥ 1024 px three panes with a collapsible sidebar, 640–1023 px two adaptive panes (sidebar +
 list while choosing, list + reader otherwise), < 640 px a one-pane stack with Back buttons and focus moved to the
 incoming pane. Styles (`src/design/layout.ts`) use only tokens and logical properties, so dark, compact and RTL need no
-extra rules; Chromium visual baselines cover light, dark, compact, RTL, two and one pane (`apps/client/e2e/workspace.spec.ts`).
+extra rules; Chromium visual baselines cover light, dark, compact, RTL, two and one pane (`apps/client/e2e/workspace-visual.spec.ts`).
+Since P11.18 the UX-01, UX-02 and UX-03 e2e scenarios (`apps/client/e2e/{inbox,workspace,reader}-support.ts`) run in Chromium,
+Firefox, WebKit and the Electron shell (`playwright.surfaces.config.ts`, `verify:smoke`).
 Pane resizing by drag is not built yet.
 
 **UX-03 in code (P11.03):** `apps/client/src/features/mail/MessageReader.tsx`. **Thread view:** the messages of the
@@ -370,4 +401,4 @@ Invariants behind specific rows: UX-10 never mutates the provider (I-07, [ADR-00
 
 ## Known gaps (P11 phase review)
 
-None open: the P11.12 and P11.13 gaps are fixed.
+None open: the P11.12, P11.13 and P11.17 gaps are fixed.

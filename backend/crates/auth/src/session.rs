@@ -120,6 +120,9 @@ pub enum SessionError {
     IdentityMismatch,
     /// The identity belongs to a suspended or deleted user. 401.
     UserInactive,
+    /// The instance is not claimed yet and the sign-in did not present its one-time bootstrap code (missing or
+    /// wrong, P16.10). 401; nothing is created.
+    BootstrapRequired,
     /// Randomness unavailable. 500.
     Randomness,
     /// Database failure. 500; fails closed.
@@ -137,7 +140,8 @@ impl SessionError {
             | Self::RefreshReused
             | Self::StepUpRequired
             | Self::IdentityMismatch
-            | Self::UserInactive => (ApiErrorCode::Unauthorized, false),
+            | Self::UserInactive
+            | Self::BootstrapRequired => (ApiErrorCode::Unauthorized, false),
             Self::Randomness | Self::Database(_) => (ApiErrorCode::Internal, true),
         };
         ApiError { code, retryable }
@@ -216,8 +220,101 @@ pub struct SignInRequest<'a> {
     pub defaults: &'a NewAccountDefaults,
     /// Fresh IDs.
     pub ids: SignInIds,
+    /// The instance's one-time bootstrap code the client presented (P16.10); only read while the instance is
+    /// unclaimed ([`bootstrap_state`]).
+    pub bootstrap_code: Option<&'a str>,
     /// Now (Unix seconds).
     pub now: i64,
+}
+
+/// The instance's admin bootstrap state (P16.10, owner decision KR42; migration `20261217180000_instance_bootstrap`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BootstrapState {
+    /// No bootstrap row: a database `towhom-migrate` never prepared (development, tests); sign-in is not gated.
+    Open,
+    /// A fresh instance: every sign-in is refused unless it presents the one-time bootstrap code; the first that
+    /// does becomes the instance admin.
+    Unclaimed,
+    /// Claimed (or adopted with existing users): sign-in is open to every identity of the provider.
+    Claimed,
+}
+
+/// Prefix of a bootstrap code (`towhom-migrate` generates it, [`Secret::generate`]).
+pub const BOOTSTRAP_PREFIX: &str = "twb_";
+
+/// Reads the instance's bootstrap state.
+pub async fn bootstrap_state(pool: &PgPool) -> Result<BootstrapState, SessionError> {
+    let state: String = sqlx::query_scalar("SELECT towhom_instance_bootstrap_state()")
+        .fetch_one(pool)
+        .await?;
+    Ok(match state.as_str() {
+        "open" => BootstrapState::Open,
+        "unclaimed" => BootstrapState::Unclaimed,
+        _ => BootstrapState::Claimed,
+    })
+}
+
+/// What [`install_bootstrap`] did.
+#[derive(Debug)]
+pub enum BootstrapInstall {
+    /// A fresh instance (no user yet): a new unclaimed row; the code is shown once to the operator, never stored.
+    Created(Secret),
+    /// Still unclaimed and a new code was asked for: the old code no longer works.
+    Reissued(Secret),
+    /// The instance already had users: adopted as claimed without an admin (sign-in stays open).
+    Adopted,
+    /// Already installed and waiting for its code; nothing changed (the code is not shown again).
+    Unclaimed,
+    /// Already claimed; nothing changed.
+    Claimed,
+}
+
+/// Installs the instance's bootstrap row (`towhom-migrate`, as the database owner, after the migrations). Only the
+/// SHA-256 of a generated code is written; `reissue` replaces the code of a still unclaimed instance.
+pub async fn install_bootstrap(
+    pool: &PgPool,
+    reissue: bool,
+    now: i64,
+) -> Result<BootstrapInstall, SessionError> {
+    let code = Secret::generate(BOOTSTRAP_PREFIX)?;
+    let outcome: String = sqlx::query_scalar(
+        "SELECT towhom_instance_bootstrap_install(gen_random_uuid(), $1, $2, to_timestamp($3))",
+    )
+    .bind(code.hash().to_vec())
+    .bind(reissue)
+    .bind(now as f64)
+    .fetch_one(pool)
+    .await?;
+    Ok(match outcome.as_str() {
+        "created" => BootstrapInstall::Created(code),
+        "reissued" => BootstrapInstall::Reissued(code),
+        "adopted" => BootstrapInstall::Adopted,
+        "unclaimed" => BootstrapInstall::Unclaimed,
+        _ => BootstrapInstall::Claimed,
+    })
+}
+
+/// Claims the unclaimed instance for `user` with the presented code inside `tx` (which also creates or finds the
+/// user): a wrong code or a lost race is [`SessionError::BootstrapRequired`] and the caller's transaction rolls back.
+async fn claim_bootstrap(
+    tx: &mut Transaction<'static, Postgres>,
+    code_hash: &[u8; 32],
+    user: UserId,
+    now: i64,
+) -> Result<(), SessionError> {
+    let claimed: bool = sqlx::query_scalar(
+        "SELECT towhom_instance_bootstrap_claim($1, $2::uuid, to_timestamp($3))",
+    )
+    .bind(code_hash.to_vec())
+    .bind(user.to_string())
+    .bind(now as f64)
+    .fetch_one(&mut **tx)
+    .await?;
+    if claimed {
+        Ok(())
+    } else {
+        Err(SessionError::BootstrapRequired)
+    }
 }
 
 /// How long after the first answer a token request retried with the same `Idempotency-Key` is still a retry
@@ -375,9 +472,21 @@ pub async fn sign_in(
         client,
         defaults,
         ids,
+        bootstrap_code,
         now,
     } = *request;
     check_client_request(redirect_uris, client)?;
+    // P16.10: on an unclaimed instance only the sign-in presenting the bootstrap code gets through; it claims the
+    // instance in the same transaction that creates (or finds) its user.
+    let claim = match bootstrap_state(pool).await? {
+        BootstrapState::Unclaimed => {
+            match bootstrap_code.map(str::trim).filter(|c| !c.is_empty()) {
+                Some(code) => Some(Secret::from_presented(code).hash()),
+                None => return Err(SessionError::BootstrapRequired),
+            }
+        }
+        BootstrapState::Open | BootstrapState::Claimed => None,
+    };
     let found: Option<(String, String, bool)> = sqlx::query_as(
         "SELECT user_id::text, status, deleted FROM towhom_auth_user_by_identity($1, $2)",
     )
@@ -391,8 +500,9 @@ pub async fn sign_in(
         }
         Some((id, _, _)) => (UserId::from_uuid(parse_uuid(&id)?), false),
         None => {
-            tenancy::authz::create_personal_organization(
-                pool,
+            let mut tx = tenancy::scoped(pool, ids.organization, Some(ids.user)).await?;
+            tenancy::authz::create_personal_organization_in(
+                &mut tx,
                 &tenancy::authz::NewPersonalAccount {
                     user: ids.user,
                     organization: ids.organization,
@@ -405,11 +515,18 @@ pub async fn sign_in(
                 },
             )
             .await?;
+            if let Some(hash) = &claim {
+                claim_bootstrap(&mut tx, hash, ids.user, now).await?;
+            }
+            tx.commit().await?;
             (ids.user, true)
         }
     };
     let code = Secret::generate(CODE_PREFIX)?;
     let mut tx = user_scoped(pool, user).await?;
+    if !created && let Some(hash) = &claim {
+        claim_bootstrap(&mut tx, hash, user, now).await?;
+    }
     sqlx::query(
         "INSERT INTO auth_codes (id, code_hash, user_id, device_id, platform, redirect_uri, code_challenge,
                                  authenticated_at, expires_at, created_at)

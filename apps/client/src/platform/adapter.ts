@@ -99,4 +99,10 @@ export interface PlatformAdapter {
   onAuthCallback(listener: (url: string) => void): () => void;
   /** The platform this device's sessions are recorded with. */
   devicePlatform(): DevicePlatform;
+  /**
+   * Push wake-ups this surface received (P10.13): on the web the service worker forwards each push to open pages;
+   * surfaces without Web Push never call the listener. Each wake-up is undecoded JSON (src/sync/push.ts decodes and
+   * dedupes it). Returns unsubscribe.
+   */
+  onPushWakeUp(listener: (payload: unknown) => void): () => void;
 }

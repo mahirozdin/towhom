@@ -12,6 +12,11 @@ export interface DraftInput {
   accountId: string;
   to: string[];
   cc: string[];
+  /**
+   * Blind recipients (P12.01): sent to the backend's draft as `bcc`, never shown to the other recipients. Absent in
+   * drafts saved before P12.01 = none.
+   */
+  bcc?: string[];
   subject: string;
   /** Plain text body. */
   body: string;
@@ -35,6 +40,11 @@ export interface LocalDraft extends DraftInput {
    * no dispatcher claims it before, so the user's cancel always succeeds within the hold. Absent = no hold.
    */
   sendAfter?: string | null;
+  /**
+   * Schedule send (P12.10, docs/architecture/sync.md "Scheduled send"): the time the user chose (ISO 8601 UTC), sent to
+   * the backend as `send_at`; the backend holds the send until then. Absent = send after the Undo Send hold.
+   */
+  sendAt?: string | null;
 }
 
 /** Longest Undo Send hold the store accepts (the configurable window is 5–30 s). */
@@ -57,7 +67,7 @@ export function claimLive(d: LocalDraft, now: string): boolean {
   return Number.isFinite(age) && age < SEND_CLAIM_MS;
 }
 
-export type DraftProblem = 'no_recipient' | 'bad_address' | 'too_many_recipients' | 'too_large' | 'not_editable' | 'unknown_draft';
+export type DraftProblem = 'no_recipient' | 'bad_address' | 'too_many_recipients' | 'too_large' | 'not_editable' | 'unknown_draft' | 'bad_send_time';
 
 export class DraftError extends Error {
   constructor(readonly problem: DraftProblem, readonly detail?: string) {
@@ -67,7 +77,7 @@ export class DraftError extends Error {
 }
 
 export const MAX_RECIPIENTS = 100;
-/** Plain-text body limit for a local draft (UTF-8 bytes); attachments are P12.01. */
+/** Plain-text body limit for a local draft (UTF-8 bytes); attachments are P12.19. */
 export const MAX_DRAFT_BYTES = 1024 * 1024;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -100,15 +110,18 @@ export function checkDraft(d: DraftInput): DraftInput {
   if (!UUID.test(d.draftId)) throw new DraftError('unknown_draft', 'draftId must be a UUID');
   const to = parseRecipients(d.to.join(','));
   const cc = parseRecipients(d.cc.join(',')).filter((a) => !to.some((t) => t.toLowerCase() === a.toLowerCase()));
-  if (to.length + cc.length > MAX_RECIPIENTS) throw new DraftError('too_many_recipients');
-  const bad = [...to, ...cc].find((a) => !isAddress(a));
+  // An address already visible in To or Cc is not also a blind recipient (the backend wants distinct addresses).
+  const visible = new Set([...to, ...cc].map((a) => a.toLowerCase()));
+  const bcc = parseRecipients((d.bcc ?? []).join(',')).filter((a) => !visible.has(a.toLowerCase()));
+  if (to.length + cc.length + bcc.length > MAX_RECIPIENTS) throw new DraftError('too_many_recipients');
+  const bad = [...to, ...cc, ...bcc].find((a) => !isAddress(a));
   if (bad !== undefined) throw new DraftError('bad_address', bad);
   const subject = d.subject.replace(/[\r\n]+/g, ' ');
   if (new TextEncoder().encode(subject + d.body).length > MAX_DRAFT_BYTES) throw new DraftError('too_large');
-  return { draftId: d.draftId, accountId: d.accountId, to, cc, subject, body: d.body };
+  return { draftId: d.draftId, accountId: d.accountId, to, cc, ...(bcc.length ? { bcc } : {}), subject, body: d.body };
 }
 
 /** A draft can be queued only with at least one recipient. */
 export function checkSendable(d: DraftInput): void {
-  if (d.to.length + d.cc.length === 0) throw new DraftError('no_recipient');
+  if (d.to.length + d.cc.length + (d.bcc?.length ?? 0) === 0) throw new DraftError('no_recipient');
 }

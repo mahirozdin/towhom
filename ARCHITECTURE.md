@@ -119,6 +119,8 @@ Detail: [client architecture](docs/architecture/client.md), [conventions](docs/d
 | [0022](docs/adr/0022-public-computer-store-open-with-app-shell-store.md) | "Public computer" store open as a seam; app shell mounts it in P12.13 | Accepted |
 | [0023](docs/adr/0023-e01-journeys-machine-surfaces-android-mobile-smoke-later.md) | E01 journeys on the four machine surfaces; Android `verify:smoke mobile` and the shipped mail session later | Accepted |
 | [0024](docs/adr/0024-task-correction-override.md) | Task correction override for Action Required / Awaiting Reply | Accepted |
+| [0025](docs/adr/0025-smart-group-follows-taxonomy-v1.md) | The Smart box group follows the decision model's taxonomy v1 | Accepted |
+| [0026](docs/adr/0026-membership-invitations-by-product-user-id.md) | Membership invitations by product user ID | Accepted |
 
 ## Deferred decisions
 

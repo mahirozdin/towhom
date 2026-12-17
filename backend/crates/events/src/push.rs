@@ -23,7 +23,10 @@
 //! * **Who gets a push** ([`dispatch`]): every active member whose decision for the message is `important` (their
 //!   own priority row, after overrides) and who still holds a live grant on the account. One `push_events` row per
 //!   user, message and kind (unique) makes it at-most-once even when classification runs again; the same event ID
-//!   goes to all of that user's live devices, so a client can dedupe. Organization scope and RLS on every read
+//!   goes to all of that user's live devices, so a client can dedupe. A device is live only while the user holds a
+//!   live sign-in session on it (same installation ID, not revoked, not expired: [`live_devices`]); a device the user
+//!   signed out, revoked from the Sessions list or let expire keeps its stored row but gets nothing (sign-out wipe,
+//!   ADR-0002; device theft). Organization scope and RLS on every read
 //!   (I-09): a device of another tenant can never be reached.
 //! * **Gateways** ([`PushGateway`]): one per channel; a channel without a configured gateway is skipped
 //!   (`unavailable`). `gone` (unregistered endpoint/token) clears the device's subscription; `failed` is not retried
@@ -471,7 +474,8 @@ pub async fn register(
         None => new_row_id()?,
     };
     // Two attempts: a concurrent first registration may win the insert with another row ID, and the envelope is
-    // bound to the row, so seal again for the winner's ID.
+    // bound to the row, so seal again for the winner's ID. On that conflict the statement leaves the winner's
+    // subscription untouched (no error that would abort the transaction) and returns the winner's ID.
     for _ in 0..2 {
         let sealed = subscription.seal(keys, row)?;
         let stored: String = sqlx::query_scalar(
@@ -479,8 +483,11 @@ pub async fn register(
                                   last_seen_at)
              VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7, now())
              ON CONFLICT ON CONSTRAINT devices_org_user_device_key DO UPDATE
-                SET platform = EXCLUDED.platform, push_channel = EXCLUDED.push_channel,
-                    push_token_enc = CASE WHEN devices.id = EXCLUDED.id THEN EXCLUDED.push_token_enc ELSE NULL END,
+                SET platform = CASE WHEN devices.id = EXCLUDED.id THEN EXCLUDED.platform ELSE devices.platform END,
+                    push_channel = CASE WHEN devices.id = EXCLUDED.id THEN EXCLUDED.push_channel
+                                        ELSE devices.push_channel END,
+                    push_token_enc = CASE WHEN devices.id = EXCLUDED.id THEN EXCLUDED.push_token_enc
+                                          ELSE devices.push_token_enc END,
                     last_seen_at = now(), revoked_at = NULL
              RETURNING id::text",
         )
@@ -492,26 +499,11 @@ pub async fn register(
         .bind(subscription.channel().as_str())
         .bind(sealed.as_slice())
         .fetch_one(&mut *conn)
-        .await
-        .or_else(|e| match &e {
-            // The pair check fails when the row ID differs (token NULL, channel set): retry with the winner's ID.
-            sqlx::Error::Database(d) if d.constraint() == Some("devices_push_pair_check") => {
-                Ok(String::new())
-            }
-            _ => Err(e),
-        })?;
+        .await?;
         if stored == row.to_string() {
             return Ok(row);
         }
-        let winner: String = sqlx::query_scalar(
-            "SELECT id::text FROM devices WHERE organization_id = $1::uuid AND user_id = $2::uuid AND device_id = $3",
-        )
-        .bind(organization.to_string())
-        .bind(user.to_string())
-        .bind(device_id)
-        .fetch_one(&mut *conn)
-        .await?;
-        row = winner.parse().map_err(|_| PushError::Database)?;
+        row = stored.parse().map_err(|_| PushError::Database)?;
     }
     Err(PushError::Database)
 }
@@ -806,7 +798,95 @@ async fn load_preview(
     Ok(Some(Preview::new(&sender, &subject)))
 }
 
-/// Whether `device` still holds the subscription `enc` (not revoked, not removed, not replaced) and, when
+/// Session filter on a `devices` row: the row's user holds a live sign-in session on that installation ID. RLS on
+/// `auth_sessions` needs `towhom.user_id` = that user in the transaction ([`enter_user`]).
+macro_rules! signed_in {
+    () => {
+        "EXISTS (SELECT 1 FROM auth_sessions s
+                  WHERE s.user_id = devices.user_id AND s.device_id = devices.device_id
+                    AND s.revoked_at IS NULL AND s.expires_at > now())"
+    };
+}
+
+/// Sets the transaction's `towhom.user_id` to `user` (auth sessions are user-owned rows) and returns the previous
+/// value for [`set_user`] to put back; the organization scope is unchanged. A failing statement in between aborts the
+/// whole transaction, so the setting never outlives an error.
+async fn enter_user(conn: &mut PgConnection, user: UserId) -> Result<String, PushError> {
+    let previous: String =
+        sqlx::query_scalar("SELECT coalesce(current_setting('towhom.user_id', true), '')")
+            .fetch_one(&mut *conn)
+            .await?;
+    set_user(conn, user.to_string()).await?;
+    Ok(previous)
+}
+
+/// Sets the transaction's `towhom.user_id` to `value` (the previous value from [`enter_user`]).
+async fn set_user(conn: &mut PgConnection, value: String) -> Result<(), PushError> {
+    sqlx::query("SELECT set_config('towhom.user_id', $1, true)")
+        .bind(value)
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}
+
+/// The push targets of `user` in `organization`: device rows (`devices.id`, channel, sealed subscription) that hold
+/// a subscription, are not revoked, and on which the user is still signed in (a live, unexpired session with that
+/// installation ID). Runs in the caller's organization-scoped transaction.
+pub async fn live_devices(
+    conn: &mut PgConnection,
+    organization: OrganizationId,
+    user: UserId,
+) -> Result<Vec<(Uuid, PushChannel, Vec<u8>)>, PushError> {
+    let previous = enter_user(conn, user).await?;
+    let rows: Vec<(String, String, Vec<u8>)> = sqlx::query_as(concat!(
+        "SELECT id::text, push_channel, push_token_enc FROM devices
+          WHERE organization_id = $1::uuid AND user_id = $2::uuid AND revoked_at IS NULL
+            AND push_channel IS NOT NULL AND ",
+        signed_in!(),
+        " ORDER BY id"
+    ))
+    .bind(organization.to_string())
+    .bind(user.to_string())
+    .fetch_all(&mut *conn)
+    .await?;
+    set_user(conn, previous).await?;
+    rows.into_iter()
+        .map(|(id, channel, enc)| {
+            let channel = PushChannel::parse(&channel).ok_or(PushError::Database)?;
+            Ok((parse(&id)?, channel, enc))
+        })
+        .collect()
+}
+
+/// Whether `user`'s device row `device` still holds the subscription `enc` (not revoked, not removed, not
+/// replaced) and the user is still signed in on it — checked right before each delivery.
+pub async fn still_deliverable(
+    conn: &mut PgConnection,
+    organization: OrganizationId,
+    user: UserId,
+    device: Uuid,
+    enc: &[u8],
+) -> Result<bool, PushError> {
+    let previous = enter_user(conn, user).await?;
+    let live: bool = sqlx::query_scalar(concat!(
+        "SELECT EXISTS (SELECT 1 FROM devices
+                         WHERE id = $1::uuid AND organization_id = $2::uuid AND user_id = $3::uuid
+                           AND revoked_at IS NULL AND push_token_enc = $4 AND ",
+        signed_in!(),
+        ")"
+    ))
+    .bind(device.to_string())
+    .bind(organization.to_string())
+    .bind(user.to_string())
+    .bind(enc)
+    .fetch_one(&mut *conn)
+    .await?;
+    set_user(conn, previous).await?;
+    Ok(live)
+}
+
+/// Whether `device` still holds the subscription `enc` (not revoked, not removed, not replaced, user still signed in
+/// on it) and, when
 /// `preview` is asked, whether `user` still allows previews (own consent and organization policy).
 async fn still_current(
     pool: &PgPool,
@@ -817,17 +897,7 @@ async fn still_current(
     preview: bool,
 ) -> Result<(bool, bool), PushError> {
     let mut tx = tenancy::scoped(pool, organization, None).await?;
-    let live: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM devices
-                         WHERE id = $1::uuid AND organization_id = $2::uuid AND user_id = $3::uuid
-                           AND revoked_at IS NULL AND push_token_enc = $4)",
-    )
-    .bind(device.to_string())
-    .bind(organization.to_string())
-    .bind(user.to_string())
-    .bind(enc)
-    .fetch_one(&mut *tx)
-    .await?;
+    let live = still_deliverable(&mut tx, organization, user, device, enc).await?;
     let previews = preview
         && previews_allowed_by_policy(&mut tx, organization).await?
         && previews_granted(&mut tx, organization, user).await?;
@@ -897,21 +967,7 @@ pub async fn dispatch(
             } else {
                 None
             };
-            let rows: Vec<(String, String, Vec<u8>)> = sqlx::query_as(
-                "SELECT id::text, push_channel, push_token_enc FROM devices
-                  WHERE organization_id = $1::uuid AND user_id = $2::uuid AND revoked_at IS NULL
-                    AND push_channel IS NOT NULL
-                  ORDER BY id",
-            )
-            .bind(organization.to_string())
-            .bind(user.to_string())
-            .fetch_all(&mut *tx)
-            .await?;
-            let mut devices = Vec::with_capacity(rows.len());
-            for (id, channel, enc) in rows {
-                let channel = PushChannel::parse(&channel).ok_or(PushError::Database)?;
-                devices.push((parse(&id)?, channel, enc));
-            }
+            let devices = live_devices(&mut tx, organization, user).await?;
             report.events.push((user, event));
             planned.push(Planned {
                 event_row: row,

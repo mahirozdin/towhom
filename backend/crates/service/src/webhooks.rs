@@ -25,7 +25,9 @@
 //! retried. The POST carries the envelope, `ToWhom-Signature` (current and, during an overlap, previous secret),
 //! `ToWhom-Event-Id` and `ToWhom-Delivery-Id`; no transaction is held during it. `2xx` → `delivered`; anything else
 //! → `failed` with a jittered retry, `dead` after [`MAX_ATTEMPTS`]. A lease that expires (worker died) is claimed
-//! again: at-least-once, consumers dedupe by event ID.
+//! again: at-least-once, consumers dedupe by event ID. One delivery's error (a corrupt endpoint row, a database
+//! error in its transaction) is recorded on that row and the batch goes on (P14.17): an unreadable row is `dead`
+//! (`unreadable_webhook`), any other error `failed` (`internal_error`) with the same retry schedule.
 
 use std::sync::Arc;
 
@@ -202,8 +204,11 @@ fn audit_err(_: audit::AuditError) -> ServiceError {
     ServiceError::Internal("audit")
 }
 
+/// Error code of an endpoint or event row that cannot be read (a corrupt field, an unparsable ID).
+const UNREADABLE: &str = "unreadable_webhook";
+
 fn bad_row() -> ServiceError {
-    ServiceError::Internal("unreadable_webhook")
+    ServiceError::Internal(UNREADABLE)
 }
 
 fn strings(v: Option<&Value>) -> Option<Vec<String>> {
@@ -248,10 +253,7 @@ fn validate(new: &NewWebhook, allow_http: bool) -> Result<(), ServiceError> {
 }
 
 fn actor(caller: &Caller) -> AuditActor {
-    match current_agent() {
-        Some(a) => AuditActor::Agent(a.grant),
-        None => AuditActor::User(caller.user),
-    }
+    crate::agents::audit_actor(caller.user)
 }
 
 /// SQL condition on a `webhook_endpoints` row (`$2` = membership, `$3` = agent grant or NULL): the caller's own
@@ -275,37 +277,41 @@ pub(crate) async fn emit_event(
     data: Value,
 ) -> Result<Uuid, ServiceError> {
     debug_assert!(webhooks::is_event_type(event_type));
-    let id = new_id()?;
-    sqlx::query(
-        "INSERT INTO webhook_events (id, organization_id, mailbox_account_id, membership_id, event_type,
-                                     schema_version, data, occurred_at)
-         VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, $6, $7, now())",
+    let data = data.to_string();
+    storage::webhook_outbox::emit(
+        conn,
+        &storage::webhook_outbox::NewWebhookEvent {
+            organization,
+            account,
+            membership,
+            event_type,
+            data: &data,
+        },
     )
-    .bind(id.to_string())
-    .bind(organization.to_string())
-    .bind(account.map(|a| a.to_string()))
-    .bind(membership.map(|m| m.to_string()))
-    .bind(event_type)
-    .bind(webhooks::SCHEMA_VERSION as i32)
-    .bind(&data)
-    .execute(&mut *conn)
-    .await?;
-    sqlx::query(
-        "INSERT INTO webhook_deliveries (id, organization_id, endpoint_id, event_id, next_run_at)
-         SELECT uuidv7(), e.organization_id, e.id, $1::uuid, now()
-           FROM webhook_endpoints e
-          WHERE e.enabled AND e.deleted_at IS NULL AND e.verified_at IS NOT NULL
-            AND jsonb_typeof(e.filters -> 'event_types') = 'array' AND (e.filters -> 'event_types') ? $2
-            AND ($3::text IS NULL OR NOT (e.filters ? 'account_ids') OR (e.filters -> 'account_ids') ? $3::text)
-            AND ($4::uuid IS NULL OR e.membership_id = $4::uuid)",
-    )
-    .bind(id.to_string())
-    .bind(event_type)
-    .bind(account.map(|a| a.to_string()))
-    .bind(membership.map(|m| m.to_string()))
-    .execute(&mut *conn)
-    .await?;
-    Ok(id)
+    .await
+    .map_err(outbox_err)
+}
+
+pub(crate) fn outbox_err(e: storage::webhook_outbox::OutboxError) -> ServiceError {
+    match e {
+        storage::webhook_outbox::OutboxError::Database(e) => ServiceError::from(e),
+        storage::webhook_outbox::OutboxError::Invalid => ServiceError::Internal("webhook_event"),
+    }
+}
+
+/// Writes one webhook event whose `data` is built with [`storage::webhook_outbox::WebhookData`] (content-free) in
+/// the caller's tenant transaction; see [`emit_event`].
+pub(crate) async fn emit_data(
+    conn: &mut sqlx::PgConnection,
+    organization: OrganizationId,
+    account: Option<MailboxAccountId>,
+    membership: Option<MembershipId>,
+    event_type: &'static str,
+    data: &storage::webhook_outbox::WebhookData,
+) -> Result<Uuid, ServiceError> {
+    storage::webhook_outbox::emit_data(conn, organization, account, membership, event_type, data)
+        .await
+        .map_err(outbox_err)
 }
 
 impl Service {
@@ -738,13 +744,22 @@ impl Service {
         .await?;
         let mut report = DeliveryReport::default();
         for (delivery, organization, attempt) in claimed {
+            // An unreadable claim cannot be fenced; its lease expires and it is claimed again.
             let (Ok(delivery), Ok(organization)) = (delivery.parse(), organization.parse()) else {
-                return Err(ServiceError::Internal("unreadable_claim"));
+                continue;
             };
-            match self
+            let outcome = match self
                 .deliver_one(&config, organization, delivery, attempt)
-                .await?
+                .await
             {
+                Ok(outcome) => outcome,
+                // One row's failure never aborts the batch: it is recorded on that row and the next goes on.
+                Err(e) => {
+                    self.record_error(organization, delivery, attempt, &e)
+                        .await?
+                }
+            };
+            match outcome {
                 Outcome::Delivered => report.delivered += 1,
                 Outcome::Failed => report.failed += 1,
                 Outcome::Dead => report.dead += 1,
@@ -753,6 +768,38 @@ impl Service {
             }
         }
         Ok(report)
+    }
+
+    /// Records a `deliver_one` error on its row (fenced by the claimed attempt): an unreadable endpoint or event
+    /// row is `dead` at once (`unreadable_webhook`, retrying cannot help); any other error is `failed`
+    /// (`internal_error`) with the usual jittered retry, `dead` after [`MAX_ATTEMPTS`]. Only an error recording it
+    /// (database unavailable) ends the run.
+    async fn record_error(
+        &self,
+        organization: OrganizationId,
+        delivery: Uuid,
+        attempt: i32,
+        error: &ServiceError,
+    ) -> Result<Outcome, ServiceError> {
+        let unreadable = matches!(error, ServiceError::Internal(c) if *c == UNREADABLE);
+        let how = if unreadable {
+            Finish::Dead(UNREADABLE, None)
+        } else {
+            let mut j = [0u8; 4];
+            getrandom::fill(&mut j).map_err(|_| ServiceError::Internal("randomness"))?;
+            match webhooks::retry_delay_s(attempt, u32::from_be_bytes(j)) {
+                Some(delay) => Finish::Failed("internal_error", None, delay),
+                None => Finish::Dead("internal_error", None),
+            }
+        };
+        let outcome = match how {
+            Finish::Failed(..) => Outcome::Failed,
+            _ => Outcome::Dead,
+        };
+        let mut tx = tenancy::scoped(&self.pool, organization, None).await?;
+        let recorded = finish(&mut tx, delivery, attempt, how).await?;
+        tx.commit().await?;
+        Ok(if recorded { outcome } else { Outcome::Stale })
     }
 
     async fn deliver_one(
@@ -1021,14 +1068,14 @@ async fn finish(
     delivery: Uuid,
     attempt: i32,
     how: Finish,
-) -> Result<(), ServiceError> {
+) -> Result<bool, ServiceError> {
     let (status, code, http, delay): (&str, Option<&str>, Option<u16>, Option<i64>) = match how {
         Finish::Delivered(s) => ("delivered", None, Some(s), None),
         Finish::Failed(c, s, d) => ("failed", Some(c), s, Some(d)),
         Finish::Dead(c, s) => ("dead", Some(c), s, None),
         Finish::Skipped(c) => ("skipped", Some(c), None, None),
     };
-    sqlx::query(
+    let done = sqlx::query(
         "UPDATE webhook_deliveries
             SET status = $3, redacted_error = $4,
                 last_status_code = coalesce($5, last_status_code),
@@ -1045,7 +1092,7 @@ async fn finish(
     .bind(delay.map(|d| d as f64))
     .execute(&mut *tx)
     .await?;
-    Ok(())
+    Ok(done.rows_affected() == 1)
 }
 
 fn delivery_view(row: DeliveryRow) -> Result<DeliveryView, ServiceError> {

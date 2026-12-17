@@ -186,6 +186,11 @@ export function createElectronAdapter(
       return desktopPlatform(scope);
     },
 
+    onPushWakeUp() {
+      // No Web Push on this shell (desktop: the tray keeps the live connection; mobile: APNs/FCM wait for M07/M08).
+      return () => undefined;
+    },
+
     onAuthCallback(listener) {
       let live = true;
       const unsubscribe = bridge.onAuthCallback((u) => {

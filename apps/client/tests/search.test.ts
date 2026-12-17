@@ -35,6 +35,7 @@ const seen = { seen: true, flagged: false, answered: false, draft: false };
  *   e2 2026-11-30 Alice → bob@example.com "Lunch"        (seen)
  *   e3 2026-12-04 Newsletter → list@example.com "Weekly invoice digest"
  *   x1 (disabled mailbox) "IŞIK faturası"
+ * Attachment flag: acc-en every message states it; acc-tr t3, t4, t5 envelopes do not (has_attachments unknown).
  */
 async function fixture(db?: MemDb, keyStore = new MemoryKeyStore()) {
   const store = await LocalStore.open({ db: db ?? (await memDb()), profile: P, keyStore });
@@ -67,8 +68,8 @@ async function fixture(db?: MemDb, keyStore = new MemoryKeyStore()) {
     [{ role: 'to', address: 'ayse@ornek.com.tr' }, { role: 'cc', address: 'bob@example.com' }]);
   await store.putEnvelope('e1', { sender: 'Bob <bob@example.com>', subject: 'Invoice for October', snippet: '', hasAttachments: true },
     [{ role: 'from', address: 'bob@example.com' }, { role: 'to', address: 'ayse@ornek.com.tr' }]);
-  await store.putEnvelope('e2', { sender: 'Alice', subject: 'Lunch', snippet: '' }, [{ role: 'to', address: 'bob@example.com' }]);
-  await store.putEnvelope('e3', { sender: 'Newsletter', subject: 'Weekly invoice digest', snippet: '' }, [{ role: 'to', address: 'list@example.com' }]);
+  await store.putEnvelope('e2', { sender: 'Alice', subject: 'Lunch', snippet: '', hasAttachments: false }, [{ role: 'to', address: 'bob@example.com' }]);
+  await store.putEnvelope('e3', { sender: 'Newsletter', subject: 'Weekly invoice digest', snippet: '', hasAttachments: false }, [{ role: 'to', address: 'list@example.com' }]);
   await store.putEnvelope('x1', { sender: 'Ayşe Yılmaz', subject: 'IŞIK faturası', snippet: '' });
   await store.putBody('t1', 'Çağrı merkezi İSTANBUL şubesi', '2026-11-03T10:00:00Z');
   await store.putBody('t3', 'istanbul deposundan', '2026-11-20T10:00:00Z');
@@ -192,8 +193,8 @@ describe('coverage and server completion (local first)', () => {
     expect(r.coverage.needsBodies).toBe(true);
     expect(r.coverage.complete).toBe(false);
     expect(r.coverage.mailboxes).toEqual([
-      { accountId: 'acc-en', sync: 'syncing', messages: 3, indexed: 3, bodies: 1, oldest: '2026-11-15T09:00:00Z' },
-      { accountId: 'acc-tr', sync: 'live', messages: 6, indexed: 6, bodies: 2, oldest: '2026-11-03T09:00:00Z' },
+      { accountId: 'acc-en', sync: 'syncing', messages: 3, indexed: 3, attachmentsKnown: 3, bodies: 1, oldest: '2026-11-15T09:00:00Z' },
+      { accountId: 'acc-tr', sync: 'live', messages: 6, indexed: 6, attachmentsKnown: 3, bodies: 2, oldest: '2026-11-03T09:00:00Z' },
     ]);
     // metadata-only filters need neither envelopes nor bodies: a live mailbox is complete
     const meta = await store.searchMail({ unread: true, accountId: 'acc-tr' });
@@ -219,6 +220,36 @@ describe('coverage and server completion (local first)', () => {
     const out = await runSearch(caller(store), server, { hasAttachment: true }, () => undefined);
     expect(out.serverPhase).toBe('done');
     expect(server.mock.calls[0]?.[0].account_ids).toEqual(['acc-tr']);
+  });
+
+  it('an attachment search is incomplete while an indexed envelope does not state its attachment flag (P11.17)', async () => {
+    const store = await fixture();
+    // acc-tr: every envelope arrived (indexed = messages), but t3, t4, t5 said nothing about attachments
+    const attach = await store.searchMail({ hasAttachment: true, accountId: 'acc-tr' });
+    expect(ids(attach.messages)).toEqual(['t1']);
+    expect(attach.coverage.mailboxes).toEqual([
+      { accountId: 'acc-tr', sync: 'live', messages: 6, indexed: 6, attachmentsKnown: 3, bodies: 2, oldest: '2026-11-03T09:00:00Z' },
+    ]);
+    expect(attach.coverage.complete).toBe(false);
+    // the flag is not read by other filters: a subject search over the same mailbox stays complete
+    expect((await store.searchMail({ subject: 'toplantı', accountId: 'acc-tr' })).coverage.complete).toBe(true);
+    // over every mailbox the server is asked for acc-tr only (acc-en states every flag)
+    const server = vi.fn<ServerSearchSource>(() => Promise.resolve({ complete: true, hits: [] }));
+    const out = await runSearch(caller(store), server, { hasAttachment: true }, () => undefined);
+    expect(out.serverPhase).toBe('done');
+    expect(server.mock.calls[0]?.[0].account_ids).toEqual(['acc-tr']);
+    // attachment metadata without the flag decides it (no non-inline part = no attachment); an explicit flag too
+    await store.putEnvelope('t3', { sender: 'Şükrü Güneş', subject: 'Gözlük siparişi', snippet: '', attachments: [] },
+      [{ role: 'to', address: 'ekip@ornek.com.tr' }]);
+    await store.putEnvelope('t4', { sender: '山田太郎', subject: '東京会議の議事録', snippet: '확인 부탁드립니다', hasAttachments: false },
+      [{ role: 'to', address: 'tanaka@example.jp' }]);
+    const partial = await store.searchMail({ hasAttachment: true, accountId: 'acc-tr' });
+    expect(partial.coverage.mailboxes[0]?.attachmentsKnown).toBe(5);
+    expect(partial.coverage.complete).toBe(false);
+    await store.putEnvelope('t5', { sender: 'カタログ <cat@example.jp>', subject: 'ガイド', snippet: '', hasAttachments: true });
+    const full = await store.searchMail({ hasAttachment: true, accountId: 'acc-tr' });
+    expect(ids(full.messages)).toEqual(['t5', 't1']);
+    expect(full.coverage).toMatchObject({ needsBodies: false, complete: true });
   });
 
   it('shows local results first, then asks the server only for the mailboxes the device cannot answer', async () => {

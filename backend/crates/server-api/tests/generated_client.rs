@@ -176,6 +176,85 @@ fn json_array_is_never_an_error_envelope() {
     }
 }
 
+// P4.18: only the `error` object is the contract; an extra top-level field the JSON number model cannot hold
+// (`1e400`) must not turn a valid envelope into `Unexpected` and drop `Retry-After`.
+
+#[test]
+fn unrepresentable_extra_field_keeps_the_error_envelope() {
+    let hdrs = [("Retry-After".to_string(), "120".to_string())];
+    let known = br#"{"error":{"code":"rate_limited","message":"Slow down","retryable":true,"request_id":"req_r1"},"diagnostic":1e400}"#;
+    match api::get_health_decode(&response(429, &hdrs, known)) {
+        Err(ClientError::Api {
+            status,
+            error,
+            retry_after,
+        }) => {
+            assert_eq!(status, 429);
+            assert_eq!(error.code, ErrorCode::RateLimited);
+            assert_eq!(error.request_id, "req_r1");
+            assert_eq!(retry_after, Some(120));
+        }
+        other => panic!("expected an API error, got {other:?}"),
+    }
+    let unknown = br#"{"diagnostic":-1e400,"error":{"code":"quota_exceeded","message":"m","retryable":true,"request_id":"req_q2"},"extra":[1e999]}"#;
+    match api::get_health_decode(&response(429, &hdrs, unknown)) {
+        Err(ClientError::UnknownCode {
+            code, retry_after, ..
+        }) => {
+            assert_eq!(code, "quota_exceeded");
+            assert_eq!(retry_after, Some(120));
+        }
+        other => panic!("expected UnknownCode, got {other:?}"),
+    }
+    // The `error` object itself is still decoded strictly: an unrepresentable field inside it, or a
+    // missing `error`, is not the typed JSON error.
+    for body in [
+        &br#"{"error":{"code":"rate_limited","message":"m","retryable":true,"request_id":"req_1","n":1e400}}"#[..],
+        &br#"{"diagnostic":1e400}"#[..],
+        &br#"{"error":null,"diagnostic":1}"#[..],
+    ] {
+        match api::get_health_decode(&response(429, &hdrs, body)) {
+            Err(ClientError::Unexpected { status, .. }) => assert_eq!(status, 429),
+            other => panic!(
+                "expected Unexpected for {}, got {other:?}",
+                String::from_utf8_lossy(body)
+            ),
+        }
+    }
+}
+
+// P4.19: JSON with a repeated key is not the typed error. `serde_json::Value` keeps the last key, so a
+// decode through it would accept `{"error":[],"error":{...}}`; the direct parse rejected it, and so must the
+// client, at the top level and inside the `error` object.
+
+#[test]
+fn duplicate_key_is_never_an_error_envelope() {
+    for body in [
+        &br#"{"error":[],"error":{"code":"scope_required","message":"m","retryable":false,"request_id":"req_d1"}}"#[..],
+        &br#"{"error":{"code":"scope_required","message":"m","retryable":false,"request_id":"req_d1"},"error":{"code":"scope_required","message":"m","retryable":false,"request_id":"req_d1"}}"#[..],
+        &br#"{"error":{"code":"internal","code":"scope_required","message":"m","retryable":false,"request_id":"req_d2"}}"#[..],
+        &br#"{"error":{"code":"scope_required","message":"m","retryable":false,"retryable":true,"request_id":"req_d3"}}"#[..],
+        &br#"{"error":{"code":"brand_new_code","message":"m","message":"n","retryable":false,"request_id":"req_d4"}}"#[..],
+    ] {
+        match api::get_health_decode(&response(403, &[], body)) {
+            Err(ClientError::Unexpected { status, .. }) => assert_eq!(status, 403),
+            other => panic!(
+                "expected Unexpected for {}, got {other:?}",
+                String::from_utf8_lossy(body)
+            ),
+        }
+    }
+    // The same envelope without the repeated key is the typed error.
+    let ok = br#"{"error":{"code":"scope_required","message":"m","retryable":false,"request_id":"req_d1"}}"#;
+    match api::get_health_decode(&response(403, &[], ok)) {
+        Err(ClientError::Api { status, error, .. }) => {
+            assert_eq!(status, 403);
+            assert_eq!(error.code, ErrorCode::ScopeRequired);
+        }
+        other => panic!("expected an API error, got {other:?}"),
+    }
+}
+
 #[test]
 fn error_envelope_serializes_to_the_contract_shape() {
     let envelope = api::Error {

@@ -35,7 +35,8 @@ import type { MailActionRequest } from '../generated/api';
 import { checkDraft, checkSendable, claimLive, DraftError, holdRunning, MAX_SEND_HOLD_MS, type DraftInput, type LocalDraft } from './drafts';
 import {
   checkClassification, importanceOf, inboxWhere, type ClassificationInput, type Importance, type ImportanceDecision, type InboxCounts, type InboxQuery,
-  type MailboxAccount,
+  type MailboxAccount, type BoxCounts, type SmartCategory, HAS_REASON, IN_CATEGORY, IS_POSSIBLY_MISSED, IS_REVIEW, POSSIBLY_MISSED_DAYS,
+  SMART_CATEGORIES, daysAgo,
 } from './importance';
 import { IN_FOLDER, type MailboxFolder, sortFolders } from './mailboxes';
 import {
@@ -235,9 +236,13 @@ export class LocalStore {
       }
       transaction(this.db, () => {
         run(this.db, "INSERT INTO fts_messages (fts_messages) VALUES ('delete-all')");
-        for (const t of ['attachments', 'message_correspondents', 'correspondents']) run(this.db, `DELETE FROM ${t}`);
+        // Correspondent rows stay: a name kept from mail that is gone (the address still linked by an address-only
+        // message) is not in any surviving envelope, and writeDerived keeps a stored name when it sees none (P11.15).
+        // Rows no message links any more go after the links are rebuilt.
+        for (const t of ['attachments', 'message_correspondents']) run(this.db, `DELETE FROM ${t}`);
         for (const [id, c] of cols) this.writeFts(id, c);
         for (const [id, d] of derived) this.writeDerived(id, d);
+        pruneCorrespondents(this.db);
         run(this.db, 'DELETE FROM settings WHERE k = ?', [FTS_REINDEX_KEY]);
       });
     });
@@ -468,8 +473,8 @@ export class LocalStore {
   /**
    * P11.11: the IDs that can hold the newest `limit + 1` matches, without sorting every hit. The FTS index is read in
    * descending rowid (= time key) order with the filters until `limit + 1` keyed rows match; then every hit from two
-   * days below the oldest of them (KEY_ORDER_MARGIN_SECONDS) plus every stale-keyed hit is a candidate, and the caller
-   * sorts the candidates exactly. Null when too many rows are stale-keyed (a store from before P11.11): sort every hit.
+   * days below the oldest of them (KEY_ORDER_MARGIN_SECONDS) up to the date range's upper key bound (P11.16), plus
+   * every stale-keyed hit, is a candidate, and the caller sorts the candidates exactly. Null when too many rows are stale-keyed (a store from before P11.11): sort every hit.
    */
   private keyedCandidates(match: string, q: SearchQuery, where: string[], bind: SqlValue[], limit: number): number[] | null {
     const stale = Number(this.db.selectValue('SELECT count(*) FROM (SELECT 1 FROM messages WHERE key_stale = 1 LIMIT ?)', [MAX_STALE_KEYS + 1]));
@@ -482,7 +487,9 @@ export class LocalStore {
       ORDER BY f.rowid DESC LIMIT ?`, [match, low, high, ...bind, limit + 1]).map(([id]) => Number(id));
     const boundary = keyed.length > limit ? keyed[keyed.length - 1] : undefined;
     const out = boundary === undefined ? keyed
-      : this.db.selectArrays('SELECT rowid FROM fts_messages WHERE fts_messages MATCH ? AND rowid >= ?', [match, windowLow(boundary)])
+      // the range's key bounds stay: keyed hits outside them fail the date filter, so they are never candidates
+      : this.db.selectArrays('SELECT rowid FROM fts_messages WHERE fts_messages MATCH ? AND rowid >= ? AND rowid < ?',
+        [match, Math.max(low, windowLow(boundary)), high])
         .map(([id]) => Number(id));
     if (stale > 0) {
       for (const [id] of this.db.selectArrays(`SELECT m.id FROM messages m WHERE m.key_stale = 1
@@ -492,20 +499,23 @@ export class LocalStore {
   }
 
   private mailboxCoverage(accountId: string | undefined): MailboxCoverage[] {
-    // body_cache drives its count (CROSS JOIN): far fewer bodies than messages; the unindexed rows have a partial index
+    // body_cache drives its count (CROSS JOIN): far fewer bodies than messages; the unindexed rows and the rows with an
+    // unknown attachment flag have partial indexes
     const rows = this.db.selectArrays(`SELECT a.account_id, s.phase,
         (SELECT count(*) FROM messages m WHERE m.account_id = a.account_id),
         (SELECT count(*) FROM messages m INDEXED BY messages_unindexed_idx WHERE m.account_id = a.account_id AND m.envelope IS NULL),
+        (SELECT count(*) FROM messages m INDEXED BY messages_attachment_unknown_idx WHERE m.account_id = a.account_id AND m.has_attachments IS NULL),
         (SELECT count(*) FROM body_cache b CROSS JOIN messages m ON m.id = b.message WHERE m.account_id = a.account_id),
         (SELECT min(m.received_at) FROM messages m WHERE m.account_id = a.account_id)
       FROM accounts a LEFT JOIN sync_cursors s ON s.account_id = a.account_id
       WHERE a.connection_state <> 'disabled' ${accountId === undefined ? '' : 'AND a.account_id = ?'} ORDER BY a.account_id`,
     accountId === undefined ? [] : [accountId]);
-    return rows.map(([id, phase, messages, unindexed, bodies, oldest]) => ({
+    return rows.map(([id, phase, messages, unindexed, unknownAttachments, bodies, oldest]) => ({
       accountId: String(id),
       sync: phase === null || phase === undefined ? 'not_synced' : phase === 'live' ? 'live' : 'syncing',
       messages: Number(messages),
       indexed: Number(messages) - Number(unindexed),
+      attachmentsKnown: Number(messages) - Number(unknownAttachments),
       bodies: Number(bodies),
       oldest: oldest === null || oldest === undefined ? null : String(oldest),
     }));
@@ -698,6 +708,48 @@ export class LocalStore {
           coalesce(sum(CASE WHEN c.decision IS NULL OR c.decision IN ('needs_review', 'pending') THEN 1 ELSE 0 END), 0)
         FROM ${MSG_FROM} WHERE ${where}`, bind);
       return { importantUnread: Number(r?.[0] ?? 0), review: Number(r?.[1] ?? 0) };
+    });
+  }
+
+  /**
+   * Every count of the box groups (P10.11, docs/product/smart-boxes.md "Box groups") from one statement, so the
+   * Focus views and the Smart boxes count the same rows at one moment: Important unread, the review surface, Action
+   * Required, Awaiting Reply, Possibly missed (its default window), All Inbox unread, the Screener while on, and unread
+   * mail per Smart box (null while no message in scope has decided categories). Same scope as the views: provider
+   * inbox of the active mailboxes; while the Screener is on, waiting and screened-out mail is counted only there.
+   */
+  boxCounts(accountId?: string, now: Date = new Date()): Promise<BoxCounts> {
+    return this.serial(async () => {
+      const { where, bind } = inboxWhere(accountId === undefined ? {} : { accountId }, null);
+      const { since } = await this.readScreener();
+      const on = since !== null;
+      const hidden = on ? '(w + d) > 0' : '0';
+      const cats = SMART_CATEGORIES.map((c) => `coalesce(sum(CASE WHEN NOT ${hidden} AND seen = 0 AND ${IN_CATEGORY(c)} THEN 1 ELSE 0 END), 0)`);
+      const missedSince = new Date(Math.floor(Date.parse(daysAgo(POSSIBLY_MISSED_DAYS, now)) / 1000) * 1000).toISOString().replace('.000Z', 'Z');
+      const [r] = this.db.selectArrays(`SELECT
+          coalesce(sum(CASE WHEN NOT ${hidden} AND c.decision = 'important' AND seen = 0 THEN 1 ELSE 0 END), 0),
+          coalesce(sum(CASE WHEN NOT ${hidden} AND ${IS_REVIEW} THEN 1 ELSE 0 END), 0),
+          coalesce(sum(CASE WHEN NOT ${hidden} AND ${HAS_REASON('action_required')} THEN 1 ELSE 0 END), 0),
+          coalesce(sum(CASE WHEN NOT ${hidden} AND ${HAS_REASON('reply_expected')} THEN 1 ELSE 0 END), 0),
+          coalesce(sum(CASE WHEN NOT ${hidden} AND ${IS_POSSIBLY_MISSED} AND received_at >= ? THEN 1 ELSE 0 END), 0),
+          coalesce(sum(CASE WHEN NOT ${hidden} AND seen = 0 THEN 1 ELSE 0 END), 0),
+          coalesce(sum(w), 0),
+          coalesce(sum(CASE WHEN c.categories IS NOT NULL THEN 1 ELSE 0 END), 0),
+          ${cats.join(',\n          ')}
+        FROM (SELECT c.decision AS decision, c.reasons AS reasons, c.score AS score, c.categories AS categories,
+            m.received_at AS received_at, coalesce(o.seen, m.seen) AS seen,
+            ${on ? SCREENER_WAITING : '0'} AS w, ${on ? SCREENER_DENIED : '0'} AS d
+          FROM ${MSG_FROM} WHERE ${where}) c`, [missedSince, ...(on ? screenerWaitingBind(since) : []), ...bind]);
+      const n = (i: number) => Number(r?.[i] ?? 0);
+      const categorized = n(7) > 0;
+      return {
+        importantUnread: n(0), review: n(1),
+        ...(on ? { screener: n(6) } : {}),
+        actionRequired: n(2), awaitingReply: n(3), possiblyMissed: n(4), allUnread: n(5),
+        categories: categorized
+          ? Object.fromEntries(SMART_CATEGORIES.map((c, i) => [c, n(8 + i)])) as Record<SmartCategory, number>
+          : null,
+      };
     });
   }
 
@@ -919,17 +971,23 @@ export class LocalStore {
    * returns the same queued draft and key, so a double press or a retry after a crash never makes a second send.
    * `holdMs` is the Undo Send window (P12.02, at most MAX_SEND_HOLD_MS): no dispatcher claims the send before
    * `sendAfter`, so a cancel within the window always takes it back. The hold is stored, so it survives closing the
-   * composer, going offline and restarts.
+   * composer, going offline and restarts. `sendAt` (P12.10) schedules the send: the chosen time is stored with the
+   * queued draft and sent as `send_at`; a scheduled send has no Undo Send hold (it waits for its time, cancellable).
+   * A `sendAt` that is not a date is refused (`bad_send_time`), never turned into an immediate send.
    */
-  queueSend(draftId: string, now: string = new Date().toISOString(), holdMs = 0): Promise<LocalDraft> {
+  queueSend(draftId: string, now: string = new Date().toISOString(), holdMs = 0, sendAt: string | null = null): Promise<LocalDraft> {
     return this.serial(async () => {
       const prev = await this.readDraft(draftId);
       if (!prev) throw new DraftError('unknown_draft');
       if (prev.status === 'pending_send') return prev;
       checkSendable(prev);
-      const hold = Number.isFinite(holdMs) ? Math.min(Math.max(Math.round(holdMs), 0), MAX_SEND_HOLD_MS) : 0;
+      if (sendAt !== null && !Number.isFinite(Date.parse(sendAt))) throw new DraftError('bad_send_time');
+      const at = sendAt === null ? null : new Date(Date.parse(sendAt)).toISOString();
+      const hold = at === null && Number.isFinite(holdMs) ? Math.min(Math.max(Math.round(holdMs), 0), MAX_SEND_HOLD_MS) : 0;
       const sendAfter = hold > 0 ? new Date(Date.parse(now) + hold).toISOString() : null;
-      const queued: LocalDraft = { ...prev, status: 'pending_send', sendKey: crypto.randomUUID(), queuedAt: now, updatedAt: now, sendAfter };
+      const queued: LocalDraft = {
+        ...prev, status: 'pending_send', sendKey: crypto.randomUUID(), queuedAt: now, updatedAt: now, sendAfter, sendAt: at,
+      };
       await this.writeDraft(queued);
       return queued;
     });
@@ -951,6 +1009,7 @@ export class LocalStore {
       }
       const draft: LocalDraft = {
         ...prev, status: 'draft', sendKey: null, queuedAt: null, updatedAt: now, claimedAt: null, sendRevision: null, sendAfter: null,
+        sendAt: null,
       };
       await this.writeDraft(draft);
       return draft;

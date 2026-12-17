@@ -1,6 +1,6 @@
 # Decision Model Engine (classification)
 
-> Last updated: 2026-12-13 — P9.11, P9.12, P9.13, P10.01, P10.07
+> Last updated: 2026-12-17 — P10.11
 > Source: blueprint §10.1–§10.6 · Owner of: how messages are classified — decisions and constraints, candidate models, the pipeline, personalization, user overrides, and the training/evaluation plan
 
 Related decisions: [ADR-0008 decision model](../adr/0008-decision-model.md) (constraints accepted; model choice pending gate G-06).
@@ -141,7 +141,9 @@ No `DecisionBackend` binding to a real model ships yet: the interim GLiNER2 sche
 - *Record:* a `towhom.calibration/1` JSON record per `model_version` + `taxonomy_version` names its held-out set
   and sample size, one Platt map (`p = sigmoid(a·logit(s) + b)`, `a > 0`) for every fixed label plus `custom`, and
   the importance band (`important_at`, `not_important_below`, `max_user_shift` ≤ 0.25, `truncation_margin` ≤ 0.5,
-  `reason_at`). `Platt::fit` (Newton with backtracking) and ECE/Brier helpers produce and check it. **No record
+  `reason_at`), and optionally `category_at` (P10.11): a `category.*` probability at or above it puts the message in
+  that category (`CalibratedResult.categories`, stored as `task_outputs.categories`; no `category_at` → no categories
+  decided, the Smart box group stays hidden — [ADR-0025](../adr/0025-smart-group-follows-taxonomy-v1.md)). `Platt::fit` (Newton with backtracking) and ECE/Brier helpers produce and check it. **No record
   ships yet**: band values come from calibrating the selected model on its held-out set (G-06, M15), never guessed.
 - *Decision* on the calibrated `important` probability: at or above the user's cut-off → `important`; below
   `not_important_below` **and** the model's own top answer is `not_important` → `not_important`; else
@@ -173,7 +175,9 @@ becomes a `BoxTask`: its labels as `CustomLabel`s (cleaned like every custom lab
 is refused at save) and their `min_score`s. `custom_labels` lays the user's boxes out as one request's custom
 labels, box after box; `box_scores` reads the calibrated answers back per box (`pending` → nothing cached). A message
 matches when **any** label reaches its own `min_score` (the labels are alternative descriptions); the box score is
-the highest label score; scores are kept to four places and the match is decided on the kept value. Malformed output
+the highest label score; scores are kept to four places and the match is decided on the kept value at the stored
+f32/`real` precision (the threshold is narrowed the same way, so a score equal to its `min_score` matches, P10.17;
+the re-key SQL compares the same way). Malformed output
 (count, range, NaN) is refused, never read as zero. The cache (`semantic_box_matches`) holds one row per box and
 message, valid only for `box_id + box_version + model_version + message_revision` (`cached_score` answers only the
 whole key). `commit_box_score` writes inside the tenant transaction only while the message is live at the scored
@@ -182,6 +186,24 @@ otherwise `BoxStale` and nothing is written; an equal or older key never replace
 labels (`same_labels`) runs `rekey_box_scores`: the rows move to the new version and `matched` is re-decided from the
 stored label scores, without a model run. Rescoring runs in the background lane ([smart boxes](../product/smart-boxes.md#scoring-and-api-p1004)).
 Acceptance: [`tests/boxes.rs`](../../backend/crates/decision-engine/tests/boxes.rs).
+
+### Worker client
+
+**As built (P10.12, [`decide.rs`](../../backend/bin/worker/src/decide.rs)):** the worker is the decision engine's
+client, given a `DecisionClient` (model pool, calibration record, pass bounds) and the service. Every account cycle
+first runs a bounded **classification pass** (default 50): live messages without a current classification (no row,
+an older revision, another model or task set, or `pending`) or without a settled decision of some member who holds a
+grant (access gained after classification, P10 review r1), never-classified first, newest first. Each is fetched
+transiently from the provider (RAM only), preprocessed (account address from the vault-encrypted account row; trusted
+authentication facts unknown until the adapters expose them; per-user facts default) and submitted — mail received
+within the new-mail window (default 24 h) in the `NewMail` lane, older mail in `CatchUp`. Each outcome is settled
+(calibrated or `pending`; an unreadable message is `pending`) and committed for every member holding a live grant on
+the account, with that user's corrections, behind the account lease fence. After a committed classified **new-mail**
+result the worker calls `Service::dispatch_push` (E07); history is never pushed and a failed or unconfigured push
+never undoes the commit. Last in the cycle it runs the account's `box.rescore` jobs ([smart boxes](../product/smart-boxes.md#scoring-and-api-p1004)).
+The only provider call is the read-only full fetch (I-07). The production process loads no model yet: the runtime
+binding of the selected artifact comes with P2.08 (pending M15), so mail stays visibly unclassified until then.
+Acceptance: [`tests/decide.rs`](../../backend/bin/worker/tests/decide.rs).
 
 ### Availability and overload
 
@@ -268,7 +290,8 @@ The `sender_context` table is defined in [data-model.md](data-model.md#postgresq
   Action Required / Awaiting Reply and keeps its place in Important; a new one adds to the message's earlier one, and
   it is not an input of the per-user threshold shift (owner decision KR38, ADR-0024).
 - *Survives upgrades.* Nothing reads a model version: every commit (any model) re-applies the user's overrides;
-  clearing one shows the newest model decision.
+  clearing one shows the newest model decision. Setting a sender kind replaces its family's older choice; clearing
+  one removes that kind only, never its opposite (clearing `screener_allow` keeps a `screener_deny`, P10.15).
 - *Immediate, per user.* `change_override` writes the choice and re-applies it to every priority row of that user it
   touches (a sender kind: all the sender's messages); the named message gets a visible `pending` row when the model
   has not decided it yet. Other members and tenants are untouched; no provider state is written (I-07).

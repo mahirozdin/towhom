@@ -14,8 +14,8 @@
 #      success, mark-read preference), mail search (Turkish/CJK, local first, coverage, server completion, filters),
 #      the attachment explorer and contacts (sandboxed preview, sniff check, executables never opened, correspondent
 #      history) and the connection / sync health with the offline scope (offline, server outage, retry, provider
-#      outage, pending changes, scope narrowing purges this device only) in Chromium, Firefox, WebKit and the Electron
-#      shell; P12.09 adds the E01 journeys — sign-in, connect a mailbox and sign-out in the shipped app, read → compose → send
+#      outage, pending changes, scope narrowing purges this device only) and (P11.18) the UX-01/02/03 inbox, provider-folder /
+#      pane-layout and reader scenarios in Chromium, Firefox, WebKit and the Electron shell; P12.09 adds the E01 journeys — sign-in, connect a mailbox and sign-out in the shipped app, read → compose → send
 #      on the mail harness — and each surface's capabilities against docs/product/capability-matrix.md
 #      (playwright.surfaces.config.ts)
 #   4c. client performance benches (P11.10): 100k-message list, open (cached text and realistic HTML), simple and complex

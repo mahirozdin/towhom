@@ -6,7 +6,8 @@
 //!   validated, must match the device platform's channel (web → Web Push, iOS → APNs, Android → FCM) and is stored
 //!   only field-encrypted (`events::push::Subscription::seal`).
 //! * [`Service::set_push_previews`]: the caller's opt-in (or withdrawal) for sender and subject on the lock screen,
-//!   an append-only consent record; default off.
+//!   an append-only consent record; default off. [`Service::push_previews`] reads it back with whether an
+//!   organization policy keeps every push opaque (P10.13, `GET`/`PUT /v1/me/notification-previews`).
 //! * [`Service::dispatch_push`]: the system call the classification worker makes after a commit (wired with the
 //!   worker, P10.12): an opaque wake-up to every live device of each member whose decision for the message is
 //!   `important` (`events::push::dispatch`). It needs no client online: E07.
@@ -16,6 +17,29 @@ use events::push::{self, DispatchReport, PushError, PushGateways, Subscription};
 use tenancy::authz::Permission;
 
 use crate::{Caller, Service, ServiceError};
+
+/// The caller's previews choice as the REST façade reports it (P10.13).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PushPreviews {
+    /// The member's newest choice (default `false`).
+    pub granted: bool,
+    /// `false` when an enabled organization policy refuses previews (every push stays opaque).
+    pub allowed_by_policy: bool,
+    /// Version of the consent text the choice refers to.
+    pub version: &'static str,
+}
+
+async fn read_previews(
+    conn: &mut sqlx::PgConnection,
+    organization: OrganizationId,
+    user: domain::id::UserId,
+) -> Result<PushPreviews, PushError> {
+    Ok(PushPreviews {
+        granted: push::previews_granted(conn, organization, user).await?,
+        allowed_by_policy: push::previews_allowed_by_policy(conn, organization).await?,
+        version: push::PREVIEWS_CONSENT_VERSION,
+    })
+}
 
 /// The push gateways of this process.
 #[derive(Clone, Debug, Default)]
@@ -92,12 +116,13 @@ impl Service {
         Ok(())
     }
 
-    /// Records the caller's choice for sender and subject in notifications (default: not granted).
+    /// Records the caller's choice for sender and subject in notifications (default: not granted); returns what
+    /// is now recorded.
     pub async fn set_push_previews(
         &self,
         caller: &Caller,
         granted: bool,
-    ) -> Result<(), ServiceError> {
+    ) -> Result<PushPreviews, ServiceError> {
         let mut auth = self.begin(caller, Permission::OwnDevicesManage).await?;
         self.charge(&auth, None)?;
         push::record_previews_consent(
@@ -108,8 +133,22 @@ impl Service {
         )
         .await
         .map_err(push_error)?;
+        let view = read_previews(&mut auth.tx, auth.context.organization, auth.context.user)
+            .await
+            .map_err(push_error)?;
         auth.tx.commit().await?;
-        Ok(())
+        Ok(view)
+    }
+
+    /// The caller's choice for sender and subject in notifications, and whether the organization allows them.
+    pub async fn push_previews(&self, caller: &Caller) -> Result<PushPreviews, ServiceError> {
+        let mut auth = self.begin(caller, Permission::OwnDevicesManage).await?;
+        self.charge(&auth, None)?;
+        let view = read_previews(&mut auth.tx, auth.context.organization, auth.context.user)
+            .await
+            .map_err(push_error)?;
+        auth.tx.commit().await?;
+        Ok(view)
     }
 
     /// Pushes `message` of `account` in `organization` after its classification commit (system call; no client

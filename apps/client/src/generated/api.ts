@@ -165,6 +165,10 @@ export interface AccountSummary {
   revision: number;
 }
 
+export interface AccountList {
+  accounts: AccountSummary[];
+}
+
 export type FolderRole = 'inbox' | 'sent' | 'drafts' | 'trash' | 'junk' | 'archive' | 'all' | 'flagged' | 'important';
 
 export interface FolderMeta {
@@ -209,6 +213,9 @@ export interface MessageClassification {
   message_revision: number;
   /** The caller's current Screener choice for the message's From sender; none = no choice (a cleared one). */
   screener?: 'allow' | 'deny' | 'none';
+  /** Taxonomy v1 categories of the message for the caller (P10.11, Smart box groups): the caller's newest category correction, else the model's categories at the calibration record's category cut-off. Absent while not decided (pending, uncalibrated, or no measured category cut-off); empty = in no category. */
+  categories?: ('personal' | 'business' | 'finance' | 'security' | 'incident' | 'receipt' | 'promotion' | 'newsletter' | 'social' | 'support' | 'legal')[];
+  category_provenance?: Provenance;
 }
 
 export interface Snapshot {
@@ -320,6 +327,53 @@ export interface ConnectAccountRequest {
   auth_method: CredentialMethod;
   /** Password or app password; required for those methods, refused for oauth2. Write-only: stored only in the encrypted vault, never returned, logged or echoed. */
   secret?: string;
+  servers?: AccountServers;
+}
+
+export interface DiscoverAccountRequest {
+  /** The login address whose domain is looked up; never stored or logged. */
+  email: string;
+}
+
+/** preset = connect with provider_preset (its own settings); jmap = preset other with servers.jmap; imap = preset other with servers.imap and, when found, servers.smtp. */
+export type DiscoveryResult = 'preset' | 'jmap' | 'imap';
+
+/** How the result was found: known_domain (a preset's own domain), mx_record, srv, well_known (the JMAP well-known URL answered) or guess (conventional host names, not looked up). */
+export type DiscoverySource = 'known_domain' | 'mx_record' | 'srv' | 'well_known' | 'guess';
+
+export interface AccountDiscovery {
+  result: DiscoveryResult;
+  /** The preset key to connect with (the found preset, or other for jmap / imap). */
+  provider_preset?: string;
+  source: DiscoverySource;
+  /** The user must confirm the hosts before a password is sent to them. */
+  confirm: boolean;
+  servers?: AccountServers;
+}
+
+/** Servers the user names (P8.25), accepted only for a per-server preset (stalwart, thundermail, other) and required for other; a fixed-endpoint preset refuses them (400). An imap account names imap and smtp (submission) and no jmap; a jmap account names jmap only. TLS only (no plaintext mode), never SMTP port 25, hosts in DNS (A-label) or IP-literal form; every host still passes the server's SSRF guard at connect time. Stored field-encrypted with the account and never returned; part of the compared idempotent payload. A stalwart or thundermail account without servers uses https://<address domain>/.well-known/jmap. */
+export interface AccountServers {
+  imap?: MailServer;
+  smtp?: MailServer;
+  jmap?: JmapServerSetting;
+}
+
+/** An IMAP or SMTP submission server. */
+export interface MailServer {
+  /** DNS name (A-label form) or IP literal; also the TLS server name. */
+  host: string;
+  port: number;
+  security: TlsMode;
+}
+
+/** implicit_tls = TLS from the first byte (993 / 465); starttls = STARTTLS before anything else. */
+export type TlsMode = 'implicit_tls' | 'starttls';
+
+/** A JMAP server: either session_url (an https session URL without credentials) or host (with an optional port, default 443) for https://<host>[:port]/.well-known/jmap; exactly one of session_url and host. */
+export interface JmapServerSetting {
+  session_url?: string;
+  host?: string;
+  port?: number;
 }
 
 /** What the client does next; none = wait for the connection state, oauth_authorization = run OAuth. */
@@ -413,8 +467,123 @@ export interface SessionRevoked {
   current: boolean;
 }
 
+/** The channel a device's wake-ups go through (web → web_push, ios → apns, android → fcm). */
+export type PushChannel = 'web_push' | 'apns' | 'fcm';
+
+/** A device's push address. `web_push`: the browser's `PushSubscription` — an https `endpoint` (at most 2048 characters) and the `p256dh` (65-byte uncompressed P-256 key) and `auth` (16 bytes) keys, base64url. `apns` / `fcm`: the device `token`. Fields of another channel are refused. */
+export interface PushSubscription {
+  channel: PushChannel;
+  endpoint?: string;
+  p256dh?: string;
+  auth?: string;
+  token?: string;
+}
+
+export interface PushRegistration {
+  /** The device platform (web, ios or android); it decides the only accepted channel. */
+  platform: string;
+  subscription: PushSubscription;
+}
+
+export interface PushRegistered {
+  device_id: string;
+  channel: PushChannel;
+}
+
+export interface PushUnregistered {
+  device_id: string;
+}
+
+/** The member's choice for sender and subject on the lock screen (default not granted). */
+export interface NotificationPreviews {
+  granted: boolean;
+  /** false when an organization policy keeps every push opaque. */
+  allowed_by_policy: boolean;
+  /** Version of the consent text the choice refers to. */
+  version: string;
+}
+
+export interface NotificationPreviewsChange {
+  /** true grants, false withdraws. */
+  granted: boolean;
+}
+
 /** The one surface an agent token is valid on (P14.02). */
 export type AgentAudience = 'rest' | 'mcp';
+
+/** invited (waiting for the invitee to accept; grants nothing), active, suspended, or removed (answered only by removeMembership). */
+export type MembershipStatus = 'invited' | 'active' | 'suspended' | 'removed';
+
+/** A role an owner or admin can give (the owner role is not assigned through the API). */
+export type AssignableRole = 'admin' | 'member';
+
+/** One membership of the organization (P14.01, KR40). Product IDs only, never an address. */
+export interface Membership {
+  membership_id: string;
+  /** The member's product user ID. */
+  user_id: string;
+  role: OrganizationRole;
+  status: MembershipStatus;
+  /** The membership that invited this one; absent for owners and earlier memberships. */
+  invited_by_membership_id?: string;
+  created_at: string;
+  revision: number;
+}
+
+export interface MembershipList {
+  memberships: Membership[];
+}
+
+/** Whom to invite (P14.01, KR40). */
+export interface MemberInvite {
+  /** The invitee's product user ID, copied from their getMe. */
+  user_id: string;
+  role: AssignableRole;
+}
+
+export interface MembershipRoleChange {
+  role: AssignableRole;
+}
+
+/** One open invitation of the caller (P14.01, KR40). */
+export interface Invitation {
+  membership_id: string;
+  organization_id: string;
+  organization_name: string;
+  role: OrganizationRole;
+  invited_at: string;
+}
+
+export interface InvitationList {
+  invitations: Invitation[];
+}
+
+export type AuditActorType = 'user' | 'agent' | 'automation' | 'system';
+
+export type AuditOutcome = 'allowed' | 'denied' | 'succeeded' | 'failed';
+
+/** One immutable audit event (ADR-0010); metadata only, never content (I-06). */
+export interface AuditEvent {
+  event_id: string;
+  actor_type: AuditActorType;
+  /** The acting user, agent grant or automation policy; absent for the system. */
+  actor_id?: string;
+  /** Dotted action name, e.g. `membership.invite`. */
+  action: string;
+  /** Target reference `<kind>:<uuid>`, when the event has one. */
+  target?: string;
+  outcome: AuditOutcome;
+  policy_version?: number;
+  approval_id?: string;
+  request_id?: string;
+  at: string;
+}
+
+export interface AuditEventList {
+  events: AuditEvent[];
+  /** Opaque token of the next (older) page; absent on the last page. */
+  next_page_token?: string;
+}
 
 /** An agent grant to issue (P14.02). */
 export interface AgentGrantCreate {
@@ -451,6 +620,37 @@ export interface AgentGrantIssued {
   grant: AgentGrant;
   /** The bearer token (shown once; only its hash is stored). */
   token: string;
+}
+
+/** A pending MCP client authorization as the consent screen shows it (P14.12). */
+export interface McpAuthorization {
+  /** The client's own name, as it registered it (unverified). */
+  client_name: string;
+  /** Where the code goes. */
+  redirect_uri: string;
+  /** The scopes the client asked for (empty when it named none). */
+  requested_scopes: string[];
+  /** The scopes the member may approve. */
+  grantable_scopes: string[];
+  /** The MCP endpoint the client named (RFC 8707), if any. */
+  resource?: string;
+  expires_at: string;
+}
+
+/** The member's decision on an MCP client authorization (P14.12). */
+export interface McpAuthorizationDecision {
+  decision: 'approve' | 'deny';
+  /** With approve, 1-64 scopes among the request's grantable scopes. */
+  scopes?: string[];
+  /** With approve, 1-50 accounts, each once. */
+  account_ids?: string[];
+  /** Optional expiry of the grant (RFC 3339, in the future). */
+  expires_at?: string;
+}
+
+export interface McpAuthorizationRedirect {
+  /** The client redirect URI with `code` or `error`, `state` and `iss`. */
+  redirect_to: string;
 }
 
 /** A webhook endpoint to register (P14.05). */
@@ -613,10 +813,12 @@ export interface SearchResult {
   complete: boolean;
 }
 
-/** A plain-text draft. Transient: composed into the provider copy and never stored by the backend (I-06). Addresses are bare mailboxes (internationalized parts allowed); at most 100 recipients in all; subject plus body at most 1 MiB (UTF-8). */
+/** A plain-text draft. Transient: composed into the provider copy and never stored by the backend (I-06). Addresses are bare mailboxes (internationalized parts allowed), distinct across To, Cc and Bcc; at most 100 recipients in all; subject plus body at most 1 MiB (UTF-8). */
 export interface DraftContent {
   to: string[];
   cc: string[];
+  /** Blind recipients (P12.01). Kept in the provider draft's `Bcc` field; at submission they are envelope recipients only and the field is removed from the message on the wire. Omitted = none. */
+  bcc?: string[];
   subject: string;
   body_text: string;
 }
@@ -997,6 +1199,77 @@ export interface AiConsent {
 export interface AiConsentChange {
   /** true grants, false withdraws. */
   granted: boolean;
+}
+
+/** The member's explicit consent to send selected mail context to the provider of their own key. */
+export interface ByokConsentInput {
+  /** The member ticked the consent; false is 403 consent_required. */
+  accepted: boolean;
+  /** Version of the consent text the member was shown. */
+  version: string;
+}
+
+export interface ByokKeyPut {
+  /** The API key; stored sealed in the vault and never answered again. */
+  key: string;
+  /** Optional custom `https` endpoint (checked by the SSRF egress guard). */
+  base_url?: string;
+  consent: ByokConsentInput;
+}
+
+/** One stored BYOK key, metadata only (never the key). */
+export interface ByokKey {
+  /** Changes when the key is replaced. */
+  key_id: string;
+  provider: string;
+  /** The normalized custom endpoint, when one was given. */
+  base_url?: string;
+  consent_version: string;
+  consented_at: string;
+}
+
+export interface ByokKeyList {
+  keys: ByokKey[];
+}
+
+export interface ByokKeyRevoked {
+  provider: string;
+}
+
+export type ConsentStatus = 'granted' | 'withdrawn';
+
+/** One recorded consent choice of the caller (append-only history). */
+export interface ExportedConsent {
+  purpose: string;
+  policy_version: string;
+  status: ConsentStatus;
+  recorded_at: string;
+}
+
+/** What ToWhom stores about the caller (P12.11): profile and memberships, granted mailbox accounts of the request organization, consent records, live sessions and BYOK key metadata. Never a body, credential or key. */
+export interface AccountExport {
+  /** Document format and version, `towhom.account-export.v1`. */
+  format: string;
+  generated_at: string;
+  profile: Me;
+  accounts: AccountSummary[];
+  consents: ExportedConsent[];
+  sessions: DeviceSession[];
+  /** Empty when this server does not offer BYOK. */
+  byok_keys: ByokKey[];
+}
+
+export type DeletionState = 'requested' | 'running' | 'completed' | 'failed' | 'cancelled';
+
+/** The caller's account deletion request (P12.11; ADR-0015 retention rule). */
+export interface AccountDeletion {
+  deletion_id: string;
+  state: DeletionState;
+  requested_at: string;
+  /** The latest time the erase completes (requested_at + 30 days, ADR-0015 [PROPOSED]). */
+  complete_by: string;
+  /** Sessions of the caller this request revoked (0 on a replay). */
+  sessions_revoked: number;
 }
 
 /** The AI feature (MVP; AI search has its own endpoint, `POST /v1/ai/search`). */
@@ -1467,8 +1740,30 @@ export interface GetMeOptions {
   signal?: AbortSignal;
 }
 
+/** Options of requestAccountDeletion. */
+export interface RequestAccountDeletionOptions {
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
 /** Options of getEntitlements. */
 export interface GetEntitlementsOptions {
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of listAccounts. */
+export interface ListAccountsOptions {
   /** Request correlation ID; the server generates one when absent and echoes it on every response. */
   requestId?: string;
   /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
@@ -1487,6 +1782,20 @@ export interface ConnectAccountOptions {
   organizationId?: string;
   /** JSON request body. */
   body: ConnectAccountRequest;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of discoverAccountSettings. */
+export interface DiscoverAccountSettingsOptions {
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: DiscoverAccountRequest;
   /** Aborts the request. */
   signal?: AbortSignal;
 }
@@ -2009,6 +2318,8 @@ export interface AuthorizeSignInOptions {
   deviceId: string;
   /** web, windows, macos, linux, ios or android. */
   platform: string;
+  /** P16.10. The one-time admin bootstrap code of a fresh self-hosted instance (printed once by towhom-migrate). While the instance is unclaimed every sign-in without the right code ends at the client's redirect URI with error=access_denied and creates nothing; the first sign-in that presents it becomes the instance admin. Ignored once the instance is claimed. Never logged or stored; only its SHA-256 is kept until the claim. */
+  bootstrapCode?: string;
 }
 
 /** Options of signInCallback. */
@@ -2059,6 +2370,60 @@ export interface RevokeSessionOptions {
   signal?: AbortSignal;
 }
 
+/** Options of registerPush. */
+export interface RegisterPushOptions {
+  /** The caller's installation ID (the `device_id` the device signs in with), 1–128 characters. */
+  deviceId: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: PushRegistration;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of unregisterPush. */
+export interface UnregisterPushOptions {
+  /** The caller's installation ID (the `device_id` the device signs in with), 1–128 characters. */
+  deviceId: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of getNotificationPreviews. */
+export interface GetNotificationPreviewsOptions {
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of setNotificationPreviews. */
+export interface SetNotificationPreviewsOptions {
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: NotificationPreviewsChange;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
 /** Options of listAgentGrants. */
 export interface ListAgentGrantsOptions {
   /** Request correlation ID; the server generates one when absent and echoes it on every response. */
@@ -2093,6 +2458,34 @@ export interface RevokeAgentGrantOptions {
   requestId?: string;
   /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
   organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of getMcpAuthorization. */
+export interface GetMcpAuthorizationOptions {
+  /** The pending MCP authorization's request ID (the consent screen URL's `request` parameter). */
+  authorizationId: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of decideMcpAuthorization. */
+export interface DecideMcpAuthorizationOptions {
+  /** The pending MCP authorization's request ID (the consent screen URL's `request` parameter). */
+  authorizationId: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: McpAuthorizationDecision;
   /** Aborts the request. */
   signal?: AbortSignal;
 }
@@ -2301,6 +2694,58 @@ export interface SetAiConsentOptions {
   signal?: AbortSignal;
 }
 
+/** Options of exportAccountData. */
+export interface ExportAccountDataOptions {
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of listByokKeys. */
+export interface ListByokKeysOptions {
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of putByokKey. */
+export interface PutByokKeyOptions {
+  /** Model provider ID of the registry (`[a-z0-9][a-z0-9._-]{0,63}`). */
+  provider: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: ByokKeyPut;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of revokeByokKey. */
+export interface RevokeByokKeyOptions {
+  /** Model provider ID of the registry (`[a-z0-9][a-z0-9._-]{0,63}`). */
+  provider: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
 /** Options of listReminders. */
 export interface ListRemindersOptions {
   /** Request correlation ID; the server generates one when absent and echoes it on every response. */
@@ -2373,6 +2818,98 @@ export interface ListScheduledSendsOptions {
   signal?: AbortSignal;
 }
 
+/** Options of listMemberships. */
+export interface ListMembershipsOptions {
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of inviteMember. */
+export interface InviteMemberOptions {
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: MemberInvite;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of changeMembershipRole. */
+export interface ChangeMembershipRoleOptions {
+  /** Membership ID (UUID) from listMemberships or listMyInvitations. Another tenant's is not_found. */
+  membershipId: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** JSON request body. */
+  body: MembershipRoleChange;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of removeMembership. */
+export interface RemoveMembershipOptions {
+  /** Membership ID (UUID) from listMemberships or listMyInvitations. Another tenant's is not_found. */
+  membershipId: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of acceptMembership. */
+export interface AcceptMembershipOptions {
+  /** Membership ID (UUID) from listMemberships or listMyInvitations. Another tenant's is not_found. */
+  membershipId: string;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of listMyInvitations. */
+export interface ListMyInvitationsOptions {
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of listAuditEvents. */
+export interface ListAuditEventsOptions {
+  /** Opaque token of the next snapshot page (`next_page_token`); absent = the first page. */
+  pageToken?: string;
+  /** Page size of listAuditEvents (1–200; default 50). */
+  limit?: number;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
 /** URL of Mail provider's OAuth redirect back to the backend. `GET /v1/accounts/oauth/callback` (opened in the browser, answers 302). */
 export function accountOAuthCallbackUrl(baseUrl: string, opts: AccountOAuthCallbackOptions): string {
   return baseUrl.replace(/\/+$/, '') + `/v1/accounts/oauth/callback` + query([['state', opts.state], ['code', opts.code], ['iss', opts.iss], ['error', opts.error], ['error_description', opts.errorDescription]]);
@@ -2380,7 +2917,7 @@ export function accountOAuthCallbackUrl(baseUrl: string, opts: AccountOAuthCallb
 
 /** URL of Start a product sign-in (opened in the system browser). `GET /v1/auth/authorize` (opened in the browser, answers 302). */
 export function authorizeSignInUrl(baseUrl: string, opts: AuthorizeSignInOptions): string {
-  return baseUrl.replace(/\/+$/, '') + `/v1/auth/authorize` + query([['response_type', opts.responseType], ['redirect_uri', opts.redirectUri], ['code_challenge', opts.codeChallenge], ['code_challenge_method', opts.codeChallengeMethod], ['state', opts.state], ['device_id', opts.deviceId], ['platform', opts.platform]]);
+  return baseUrl.replace(/\/+$/, '') + `/v1/auth/authorize` + query([['response_type', opts.responseType], ['redirect_uri', opts.redirectUri], ['code_challenge', opts.codeChallenge], ['code_challenge_method', opts.codeChallengeMethod], ['state', opts.state], ['device_id', opts.deviceId], ['platform', opts.platform], ['bootstrap_code', opts.bootstrapCode]]);
 }
 
 /** URL of Identity-provider redirect back to the backend. `GET /v1/auth/callback` (opened in the browser, answers 302). */
@@ -2396,10 +2933,16 @@ export interface ApiClient {
   getCapabilities(options?: GetCapabilitiesOptions): Promise<Capabilities>;
   /** The signed-in user and their organizations. `GET /v1/me` · scope `profile:read`. */
   getMe(options?: GetMeOptions): Promise<Me>;
+  /** Request deletion of the caller's ToWhom account (step-up). `DELETE /v1/me` · scope `privacy:manage`. */
+  requestAccountDeletion(options: RequestAccountDeletionOptions): Promise<AccountDeletion>;
   /** The request organization's plan and what it includes. `GET /v1/entitlements` · scope `profile:read`. */
   getEntitlements(options?: GetEntitlementsOptions): Promise<Entitlements>;
+  /** The mailbox accounts of the request organization the caller can read. `GET /v1/accounts` · scope `accounts:read`. */
+  listAccounts(options?: ListAccountsOptions): Promise<AccountList>;
   /** Connect a mailbox account (credential to the vault, or OAuth start). `POST /v1/accounts` · scope `accounts:write`. */
   connectAccount(options: ConnectAccountOptions): Promise<ConnectedAccount>;
+  /** Find the servers of an address for the "Other (IMAP/JMAP)" preset (autodiscovery, P12.12). `POST /v1/accounts/discovery` · scope `accounts:write`. */
+  discoverAccountSettings(options: DiscoverAccountSettingsOptions): Promise<AccountDiscovery>;
   /** Disconnect a mailbox account and revoke everything tied to it (step-up). `DELETE /v1/accounts/{account_id}` · scope `accounts:manage`. */
   disconnectAccount(options: DisconnectAccountOptions): Promise<AccountDisconnected>;
   /** Initial or resync metadata of one mailbox account. `GET /v1/accounts/{account_id}/snapshot` · scope `sync:read`. */
@@ -2474,12 +3017,24 @@ export interface ApiClient {
   listSessions(options?: ListSessionsOptions): Promise<SessionList>;
   /** Revoke one of the caller's sessions (sign a device out). `DELETE /v1/sessions/{session_id}` · scope `profile:write`. */
   revokeSession(options: RevokeSessionOptions): Promise<SessionRevoked>;
+  /** Register (or replace) the push subscription of one of the caller's devices. `PUT /v1/devices/{device_id}/push` · scope `profile:write`. */
+  registerPush(options: RegisterPushOptions): Promise<PushRegistered>;
+  /** Remove the push subscription of one of the caller's devices. `DELETE /v1/devices/{device_id}/push` · scope `profile:write`. */
+  unregisterPush(options: UnregisterPushOptions): Promise<PushUnregistered>;
+  /** The caller's choice for sender and subject in notifications. `GET /v1/me/notification-previews` · scope `profile:read`. */
+  getNotificationPreviews(options?: GetNotificationPreviewsOptions): Promise<NotificationPreviews>;
+  /** Record the caller's choice for sender and subject in notifications. `PUT /v1/me/notification-previews` · scope `profile:write`. */
+  setNotificationPreviews(options: SetNotificationPreviewsOptions): Promise<NotificationPreviews>;
   /** The caller's agent grants. `GET /v1/agent-grants` · scope `grants:manage`. */
   listAgentGrants(options?: ListAgentGrantsOptions): Promise<AgentGrantList>;
   /** Issue scoped, audience-bound agent access. `POST /v1/agent-grants` · scope `grants:manage`. */
   createAgentGrant(options: CreateAgentGrantOptions): Promise<AgentGrantIssued>;
   /** Revoke one of the caller's agent grants at once. `DELETE /v1/agent-grants/{grant_id}` · scope `grants:manage`. */
   revokeAgentGrant(options: RevokeAgentGrantOptions): Promise<AgentGrant>;
+  /** A pending MCP client authorization, for the consent screen. `GET /v1/mcp-authorizations/{authorization_id}` · scope `grants:manage`. */
+  getMcpAuthorization(options: GetMcpAuthorizationOptions): Promise<McpAuthorization>;
+  /** Approve or deny a pending MCP client authorization. `POST /v1/mcp-authorizations/{authorization_id}/decide` · scope `grants:manage`. */
+  decideMcpAuthorization(options: DecideMcpAuthorizationOptions): Promise<McpAuthorizationRedirect>;
   /** The approval queue (UX-16). `GET /v1/approvals` · scope `approvals:read`. */
   listApprovals(options?: ListApprovalsOptions): Promise<ApprovalList>;
   /** An agent asks a human to approve sending one exact draft. `POST /v1/approvals` · scope `mail:send`. */
@@ -2512,6 +3067,14 @@ export interface ApiClient {
   getAiConsent(options?: GetAiConsentOptions): Promise<AiConsent>;
   /** Record the caller's AI processing choice. `PUT /v1/ai/consent` · scope `ai:invoke`. */
   setAiConsent(options: SetAiConsentOptions): Promise<AiConsent>;
+  /** Export what ToWhom stores about the caller. `POST /v1/privacy/export` · scope `privacy:manage`. */
+  exportAccountData(options: ExportAccountDataOptions): Promise<AccountExport>;
+  /** The caller's own model-provider keys (metadata only). `GET /v1/ai/byok-keys` · scope `ai:read`. */
+  listByokKeys(options?: ListByokKeysOptions): Promise<ByokKeyList>;
+  /** Store the caller's own key for one model provider. `PUT /v1/ai/byok-keys/{provider}` · scope `profile:write`. */
+  putByokKey(options: PutByokKeyOptions): Promise<ByokKey>;
+  /** Revoke the caller's own key for one model provider. `DELETE /v1/ai/byok-keys/{provider}` · scope `profile:write`. */
+  revokeByokKey(options: RevokeByokKeyOptions): Promise<ByokKeyRevoked>;
   /** The caller's live snoozes and follow-ups. `GET /v1/reminders` · scope `sync:read`. */
   listReminders(options?: ListRemindersOptions): Promise<ReminderList>;
   /** Snooze a message or thread, or set a follow-up on a message (virtual, I-07). `POST /v1/reminders` · scope `mail:modify`. */
@@ -2524,6 +3087,20 @@ export interface ApiClient {
   setWorkingHours(options: SetWorkingHoursOptions): Promise<WorkingHours>;
   /** Scheduled sends of the accounts the caller can read. `GET /v1/sends/scheduled` · scope `operation:read`. */
   listScheduledSends(options?: ListScheduledSendsOptions): Promise<ScheduledSendList>;
+  /** The members of the request organization. `GET /v1/memberships` · scope `org:read`. */
+  listMemberships(options?: ListMembershipsOptions): Promise<MembershipList>;
+  /** Invite a person by product user ID. `POST /v1/memberships` · scope `org:manage`. */
+  inviteMember(options: InviteMemberOptions): Promise<Membership>;
+  /** Change a member's role. `PATCH /v1/memberships/{membership_id}` · scope `org:manage`. */
+  changeMembershipRole(options: ChangeMembershipRoleOptions): Promise<Membership>;
+  /** Remove a member or withdraw an invitation. `DELETE /v1/memberships/{membership_id}` · scope `org:manage`. */
+  removeMembership(options: RemoveMembershipOptions): Promise<Membership>;
+  /** Accept an invitation. `POST /v1/memberships/{membership_id}/accept` · scope `profile:write`. */
+  acceptMembership(options: AcceptMembershipOptions): Promise<OrganizationMembership>;
+  /** The caller's open invitations. `GET /v1/me/invitations` · scope `profile:read`. */
+  listMyInvitations(options?: ListMyInvitationsOptions): Promise<InvitationList>;
+  /** The audit trail. `GET /v1/audit` · scope `audit:read`. */
+  listAuditEvents(options?: ListAuditEventsOptions): Promise<AuditEventList>;
 }
 
 /** Creates a client bound to one ToWhom backend (I-03, I-12). */
@@ -2548,12 +3125,27 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
       return call<Me>(options, 'GET', `/v1/me`, headers, true, opts.signal, undefined);
     },
+    requestAccountDeletion(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<AccountDeletion>(options, 'DELETE', `/v1/me`, headers, true, opts.signal, undefined);
+    },
     getEntitlements(opts = {}) {
       const headers: Record<string, string> = {
         [HEADERS.requestId]: opts.requestId ?? newRequestId(),
       };
       if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
       return call<Entitlements>(options, 'GET', `/v1/entitlements`, headers, true, opts.signal, undefined);
+    },
+    listAccounts(opts = {}) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<AccountList>(options, 'GET', `/v1/accounts`, headers, true, opts.signal, undefined);
     },
     connectAccount(opts) {
       const headers: Record<string, string> = {
@@ -2562,6 +3154,14 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
       if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
       return call<ConnectedAccount>(options, 'POST', `/v1/accounts`, headers, true, opts.signal, opts.body);
+    },
+    discoverAccountSettings(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<AccountDiscovery>(options, 'POST', `/v1/accounts/discovery`, headers, true, opts.signal, opts.body);
     },
     disconnectAccount(opts) {
       const headers: Record<string, string> = {
@@ -2842,6 +3442,37 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
       return call<SessionRevoked>(options, 'DELETE', `/v1/sessions/${encodeURIComponent(opts.sessionId)}`, headers, true, opts.signal, undefined);
     },
+    registerPush(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<PushRegistered>(options, 'PUT', `/v1/devices/${encodeURIComponent(opts.deviceId)}/push`, headers, true, opts.signal, opts.body);
+    },
+    unregisterPush(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<PushUnregistered>(options, 'DELETE', `/v1/devices/${encodeURIComponent(opts.deviceId)}/push`, headers, true, opts.signal, undefined);
+    },
+    getNotificationPreviews(opts = {}) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<NotificationPreviews>(options, 'GET', `/v1/me/notification-previews`, headers, true, opts.signal, undefined);
+    },
+    setNotificationPreviews(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<NotificationPreviews>(options, 'PUT', `/v1/me/notification-previews`, headers, true, opts.signal, opts.body);
+    },
     listAgentGrants(opts = {}) {
       const headers: Record<string, string> = {
         [HEADERS.requestId]: opts.requestId ?? newRequestId(),
@@ -2864,6 +3495,21 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
       if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
       return call<AgentGrant>(options, 'DELETE', `/v1/agent-grants/${encodeURIComponent(opts.grantId)}`, headers, true, opts.signal, undefined);
+    },
+    getMcpAuthorization(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<McpAuthorization>(options, 'GET', `/v1/mcp-authorizations/${encodeURIComponent(opts.authorizationId)}`, headers, true, opts.signal, undefined);
+    },
+    decideMcpAuthorization(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<McpAuthorizationRedirect>(options, 'POST', `/v1/mcp-authorizations/${encodeURIComponent(opts.authorizationId)}/decide`, headers, true, opts.signal, opts.body);
     },
     listApprovals(opts = {}) {
       const headers: Record<string, string> = {
@@ -2986,6 +3632,37 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
       return call<AiConsent>(options, 'PUT', `/v1/ai/consent`, headers, true, opts.signal, opts.body);
     },
+    exportAccountData(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<AccountExport>(options, 'POST', `/v1/privacy/export`, headers, true, opts.signal, undefined);
+    },
+    listByokKeys(opts = {}) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<ByokKeyList>(options, 'GET', `/v1/ai/byok-keys`, headers, true, opts.signal, undefined);
+    },
+    putByokKey(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<ByokKey>(options, 'PUT', `/v1/ai/byok-keys/${encodeURIComponent(opts.provider)}`, headers, true, opts.signal, opts.body);
+    },
+    revokeByokKey(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<ByokKeyRevoked>(options, 'DELETE', `/v1/ai/byok-keys/${encodeURIComponent(opts.provider)}`, headers, true, opts.signal, undefined);
+    },
     listReminders(opts = {}) {
       const headers: Record<string, string> = {
         [HEADERS.requestId]: opts.requestId ?? newRequestId(),
@@ -3030,6 +3707,59 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       };
       if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
       return call<ScheduledSendList>(options, 'GET', `/v1/sends/scheduled`, headers, true, opts.signal, undefined);
+    },
+    listMemberships(opts = {}) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<MembershipList>(options, 'GET', `/v1/memberships`, headers, true, opts.signal, undefined);
+    },
+    inviteMember(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<Membership>(options, 'POST', `/v1/memberships`, headers, true, opts.signal, opts.body);
+    },
+    changeMembershipRole(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<Membership>(options, 'PATCH', `/v1/memberships/${encodeURIComponent(opts.membershipId)}`, headers, true, opts.signal, opts.body);
+    },
+    removeMembership(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<Membership>(options, 'DELETE', `/v1/memberships/${encodeURIComponent(opts.membershipId)}`, headers, true, opts.signal, undefined);
+    },
+    acceptMembership(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<OrganizationMembership>(options, 'POST', `/v1/memberships/${encodeURIComponent(opts.membershipId)}/accept`, headers, true, opts.signal, undefined);
+    },
+    listMyInvitations(opts = {}) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<InvitationList>(options, 'GET', `/v1/me/invitations`, headers, true, opts.signal, undefined);
+    },
+    listAuditEvents(opts = {}) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      return call<AuditEventList>(options, 'GET', `/v1/audit` + query([['page_token', opts.pageToken], ['limit', opts.limit]]), headers, true, opts.signal, undefined);
     },
   };
 }

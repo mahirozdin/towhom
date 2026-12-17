@@ -25,7 +25,7 @@
 //! A draft or send of an ungranted account answers exactly like an unknown one (`not_found`, or for a scheduled
 //! send `waiting_for_sync`), so nothing reveals another account's drafts. Without a configured [`DraftsConfig`]
 //! (and the accounts configuration for the `From` address) every draft or send call is `provider_unavailable`:
-//! the production account adapters come with the connection manager wiring (TODO P8.24).
+//! `towhom-api --real-providers` configures it over `worker::routing::ConnectedAccounts` (P8.24).
 
 use std::fmt;
 use std::future::Future;
@@ -51,7 +51,7 @@ use crate::{Caller, READ_SCOPES, Service, ServiceError, has_grant, new_id, now_m
 pub(crate) const DRAFT_SCOPES: &[&str] = &["draft", "send_as", "send_on_behalf", "manage"];
 /// Grant scopes that allow sending.
 pub(crate) const SEND_SCOPES: &[&str] = &["send_as", "send_on_behalf", "manage"];
-/// Most recipients of one draft (To and Cc together).
+/// Most recipients of one draft (To, Cc and Bcc together).
 pub const MAX_RECIPIENTS: usize = 100;
 /// Longest address.
 pub const MAX_ADDRESS_LEN: usize = 320;
@@ -65,6 +65,9 @@ pub struct DraftContent {
     pub to: Vec<String>,
     /// Cc addresses.
     pub cc: Vec<String>,
+    /// Bcc addresses (P12.01): kept in the provider draft's `Bcc` field; at submission they are envelope recipients
+    /// only (the SMTP path removes the field from the message on the wire).
+    pub bcc: Vec<String>,
     /// Subject.
     pub subject: String,
     /// Plain-text body.
@@ -76,6 +79,7 @@ impl fmt::Debug for DraftContent {
         f.debug_struct("DraftContent")
             .field("to", &self.to.len())
             .field("cc", &self.cc.len())
+            .field("bcc", &self.bcc.len())
             .field("subject_len", &self.subject.len())
             .field("body_len", &self.body_text.len())
             .finish()
@@ -113,11 +117,11 @@ impl DraftContent {
     /// Checks the content: well-formed, distinct addresses (case-insensitive), at most [`MAX_RECIPIENTS`], at most
     /// [`MAX_CONTENT_BYTES`]. Recipients may be empty (a draft); sending needs at least one, checked at submission.
     pub fn validate(&self) -> Result<(), ServiceError> {
-        if self.to.len() + self.cc.len() > MAX_RECIPIENTS {
+        if self.to.len() + self.cc.len() + self.bcc.len() > MAX_RECIPIENTS {
             return Err(ServiceError::BadRequest("at most 100 recipients"));
         }
         let mut seen: Vec<String> = Vec::new();
-        for a in self.to.iter().chain(&self.cc) {
+        for a in self.to.iter().chain(&self.cc).chain(&self.bcc) {
             if !is_address(a) {
                 return Err(ServiceError::BadRequest(
                     "recipients must be bare addresses (local@domain)",
@@ -197,13 +201,17 @@ fn subject_value(subject: &str) -> String {
     }
 }
 
-/// Composes the provider copy of a plain-text draft: `From` (the account's address), `To`, `Cc` (one address per
-/// folded line), `Subject`, `Date`, `Message-ID`, and a UTF-8 `text/plain` body in base64 with CRLF line ends.
+/// Composes the provider copy of a plain-text draft: `From` (the account's address), `To`, `Cc`, `Bcc` (one address
+/// per folded line; `Bcc` stays in the provider draft and is removed from the submitted message), `Subject`, `Date`, `Message-ID`, and a UTF-8 `text/plain` body in base64 with CRLF line ends.
 /// Addresses are passed through [`DraftContent::validate`] first, so no header value holds CR or LF.
 pub fn compose(from: &str, content: &DraftContent, date_ms: i64, message_id: &str) -> Vec<u8> {
     let mut out = String::new();
     out += &format!("From: {from}\r\n");
-    for (name, list) in [("To", &content.to), ("Cc", &content.cc)] {
+    for (name, list) in [
+        ("To", &content.to),
+        ("Cc", &content.cc),
+        ("Bcc", &content.bcc),
+    ] {
         if !list.is_empty() {
             out += &format!("{name}: {}\r\n", list.join(",\r\n "));
         }
@@ -763,6 +771,9 @@ impl Service {
             .ok_or_else(hidden)?;
         Self::require_scopes(&mut auth, account, SEND_SCOPES, hidden()).await?;
         self.charge(&auth, Some(account))?;
+        // P15.08: every send (agent sends included) passes the free-tier abuse controls.
+        self.abuse_check(&mut auth, crate::abuse::AbuseAction::Send)
+            .await?;
         let organization = auth.context.organization;
         let membership = auth.context.membership;
         let mut operation = OperationId::from_uuid(new_id()?);
@@ -878,6 +889,7 @@ mod tests {
         DraftContent {
             to: to.iter().map(|s| (*s).to_owned()).collect(),
             cc: Vec::new(),
+            bcc: Vec::new(),
             subject: subject.to_owned(),
             body_text: body.to_owned(),
         }
@@ -935,6 +947,19 @@ mod tests {
         let mut c = content(&["a@x.test"], "s", "");
         c.cc = vec!["a@x.test".to_owned()];
         assert!(c.validate().is_err(), "to and cc overlap");
+        // P12.01: Bcc addresses are checked like the others and count toward the limit.
+        let mut c = content(&["a@x.test"], "s", "");
+        c.bcc = vec!["b@x.test".to_owned()];
+        assert!(c.validate().is_ok(), "a blind recipient");
+        c.bcc = vec!["A@x.TEST".to_owned()];
+        assert!(c.validate().is_err(), "to and bcc overlap");
+        c.bcc = vec!["b@x.test\r\nX-Evil: 1".to_owned()];
+        assert!(c.validate().is_err(), "bcc must be a bare address");
+        let mut c = content(&refs[..99], "", "");
+        c.bcc = vec!["z@x.test".to_owned()];
+        assert!(c.validate().is_ok(), "99 + 1 bcc");
+        c.bcc.push("y@x.test".to_owned());
+        assert!(c.validate().is_err(), "99 + 2 bcc = 101 recipients");
         assert!(
             content(&[], "", &"x".repeat(MAX_CONTENT_BYTES))
                 .validate()
@@ -952,6 +977,7 @@ mod tests {
         let c = DraftContent {
             to: vec!["b@example.test".into(), "ç@örnek.tr".into()],
             cc: vec!["c@example.test".into()],
+            bcc: Vec::new(),
             subject: "Toplantı\r\nBcc: evil@x.test".into(),
             body_text: "Merhaba,\nyarın görüşelim.\n".into(),
         };
@@ -978,6 +1004,42 @@ mod tests {
             .unwrap();
         assert_eq!(decoded, "Merhaba,\r\nyarın görüşelim.\r\n".as_bytes());
         assert!(text.lines().all(|l| l.len() <= 998));
+    }
+
+    #[test]
+    fn compose_keeps_blind_recipients_in_the_draft_and_the_envelope_reads_them() {
+        let c = DraftContent {
+            to: vec!["b@example.test".into()],
+            cc: Vec::new(),
+            bcc: vec!["gizli@örnek.tr".into(), "d@example.test".into()],
+            subject: "s".into(),
+            body_text: "x".into(),
+        };
+        let raw = compose("a@example.test", &c, 0, "m2@example.test");
+        let text = String::from_utf8(raw.clone()).unwrap();
+        let head = text.split_once("\r\n\r\n").unwrap().0;
+        assert!(head.contains("Bcc: gizli@örnek.tr,\r\n d@example.test\r\n"));
+        assert!(!head.contains("Cc: "), "no empty Cc field");
+        let parsed = mime::parse(&raw, &mime::Limits::default()).unwrap();
+        let bcc: Vec<String> = parsed
+            .headers
+            .bcc
+            .iter()
+            .filter_map(|m| m.address.clone())
+            .collect();
+        assert_eq!(bcc, ["gizli@örnek.tr", "d@example.test"]);
+        assert!(
+            content(&["b@example.test"], "s", "x").bcc.is_empty()
+                && !String::from_utf8(compose(
+                    "a@example.test",
+                    &content(&["b@example.test"], "s", "x"),
+                    0,
+                    "m3@example.test"
+                ))
+                .unwrap()
+                .contains("Bcc:"),
+            "no Bcc field without blind recipients"
+        );
     }
 
     fn mime_subject(raw: &[u8]) -> String {

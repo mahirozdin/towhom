@@ -23,6 +23,8 @@
 //!   the labels re-keys the cached scores at once (no model run); a label change leaves them stale and enqueues
 //!   background rescoring of the affected messages only.
 //! * **Delete**: a tombstone; its cached scores are removed.
+//! * **Webhooks** (P14.13): create, edit/confirm, delete and a rescoring run that committed scores queue the owner's
+//!   `box.updated` event in the same transaction.
 //! * **Rescoring** ([`Service::rescore_smart_box`]): the `box.rescore` job's work for one account: in-scope messages
 //!   whose cache key is not current are scored by a [`BoxScorer`] (the decision model in the background lane) and
 //!   committed by `decision_engine::commit_box_score`, which discards stale results.
@@ -181,13 +183,23 @@ pub struct BoxUpdate {
     pub confirm: Option<bool>,
 }
 
+/// What [`BoxScorer::score`] answers: one entry per message, in order.
+pub type ScoreFuture<'a> =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Vec<Option<Vec<f32>>>> + Send + 'a>>;
+
 /// The decision model in the background lane, as the rescoring job sees it: calibrated label scores per message
 /// (definition order), or `None` when the model could not answer now (the message stays unscored, never hidden).
+/// Scoring may fetch the message transiently from the provider (P10.12), so it is asynchronous; it runs outside
+/// any database transaction.
 pub trait BoxScorer: Send {
     /// The model that scores (must be the active one for the scores to be kept).
     fn model_version(&self) -> &str;
-    /// Scores `task`'s labels for each message.
-    fn score(&mut self, task: &BoxTask, messages: &[(MessageId, u64)]) -> Vec<Option<Vec<f32>>>;
+    /// Scores `task`'s labels for each message (`(message, revision)`).
+    fn score<'a>(
+        &'a mut self,
+        task: &'a BoxTask,
+        messages: &'a [(MessageId, u64)],
+    ) -> ScoreFuture<'a>;
 }
 
 /// What one rescoring pass did.
@@ -199,6 +211,9 @@ pub struct RescoreOutcome {
     pub pending: u64,
     /// Results discarded as stale (message, box or model changed meanwhile).
     pub stale: u64,
+    /// In-scope messages of the account still not scored for the current key after this pass (beyond the pass
+    /// limit, not answered, or stale): `0` means the account's coverage of the box is complete (P10.12).
+    pub remaining: u64,
 }
 
 impl Service {
@@ -316,6 +331,7 @@ impl Service {
         .execute(&mut *auth.tx)
         .await?;
         enqueue_rescore(&mut auth.tx, organization, id, &accounts).await?;
+        box_updated(&mut auth.tx, organization, membership, id).await?;
         let view = mine(&mut auth.tx, membership, id, false).await?.view()?;
         auth.tx.commit().await?;
         Ok(view)
@@ -380,6 +396,7 @@ impl Service {
             .execute(&mut *auth.tx)
             .await?;
         }
+        box_updated(&mut auth.tx, organization, membership, id).await?;
         let view = mine(&mut auth.tx, membership, id, false).await?.view()?;
         auth.tx.commit().await?;
         Ok(view)
@@ -405,6 +422,8 @@ impl Service {
             .bind(id.to_string())
             .execute(&mut *auth.tx)
             .await?;
+        let (organization, membership) = (auth.context.organization, auth.context.membership);
+        box_updated(&mut auth.tx, organization, membership, id).await?;
         auth.tx.commit().await?;
         Ok(())
     }
@@ -547,17 +566,19 @@ impl Service {
         .bind(&ids)
         .fetch_all(&mut *tx)
         .await?;
-        let todo: Vec<(MessageId, u64)> = candidates
+        let all: Vec<(MessageId, u64)> = candidates
             .iter()
             .filter(|c| !current.contains(&c.message.to_string()))
-            .take(limit)
             .map(|c| (c.message, c.revision))
             .collect();
+        let not_current = all.len() as u64;
+        let todo: Vec<(MessageId, u64)> = all.into_iter().take(limit).collect();
         tx.commit().await?;
+        out.remaining = not_current;
         if todo.is_empty() {
             return Ok(out);
         }
-        let answers = scorer.score(&task, &todo);
+        let answers = scorer.score(&task, &todo).await;
         let active = ActiveModel {
             model_version: model,
             taxonomy_version: TAXONOMY_VERSION,
@@ -587,7 +608,12 @@ impl Service {
                 BoxCommit::Discarded(_) => out.stale += 1,
             }
         }
+        if out.scored > 0 {
+            // The box's matches changed.
+            box_updated(&mut tx, organization, membership, box_id).await?;
+        }
         tx.commit().await?;
+        out.remaining = not_current.saturating_sub(out.scored);
         Ok(out)
     }
 
@@ -889,4 +915,31 @@ fn predicate(p: &Predicate, m: &Facts, now_ms: i64) -> bool {
         // The decoder accepts only the pairs above; anything else matches nothing.
         _ => false,
     }
+}
+
+/// `box.updated` for `box_id` at its current revision, to its owner's endpoints only (P14.13, webhook outbox in the
+/// caller's tenant transaction): the definition, status or matches changed, or the box was deleted. IDs and the
+/// revision only, never the definition (I-06).
+async fn box_updated(
+    conn: &mut sqlx::PgConnection,
+    organization: OrganizationId,
+    membership: MembershipId,
+    box_id: Uuid,
+) -> Result<(), ServiceError> {
+    let revision: i64 = sqlx::query_scalar("SELECT revision FROM smart_boxes WHERE id = $1::uuid")
+        .bind(box_id.to_string())
+        .fetch_one(&mut *conn)
+        .await?;
+    crate::webhooks::emit_data(
+        conn,
+        organization,
+        None,
+        Some(membership),
+        "box.updated",
+        &storage::webhook_outbox::WebhookData::new()
+            .id("box_id", box_id)
+            .int("revision", revision.max(1)),
+    )
+    .await?;
+    Ok(())
 }

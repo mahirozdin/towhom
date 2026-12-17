@@ -612,3 +612,97 @@ async fn quota_counts_only_authorized_requests() {
     // Organization B has its own budget.
     assert!(f.service.me(&caller(U_OWNER_B, Some(ORG_B))).await.is_ok());
 }
+
+/// P5.20: a snapshot page that ends on a BC `received_at` continues below it. The page token used to carry the
+/// instant without its era, so Postgres read `0002-…` (2 BC) as 2 AD, every BC row sorted below it again and the
+/// same row and token came back forever. Paging one row at a time must return every live row exactly once, newest
+/// first across the era boundary (2 AD, 1 AD, 2 BC, 3 BC), and then stop.
+#[tokio::test(flavor = "multi_thread")]
+async fn snapshot_pages_through_bc_timestamps() {
+    let f = ApiFixture::start().await.expect("fixture");
+    let thread = "01900000-0000-7000-8000-00000007a201";
+    let msgs = [
+        (
+            "01900000-0000-7000-8000-0000000a2001",
+            "0002-06-01 00:00:00+00",
+        ),
+        (
+            "01900000-0000-7000-8000-0000000a2002",
+            "0001-01-01 00:00:00+00",
+        ),
+        (
+            "01900000-0000-7000-8000-0000000a2003",
+            "0002-06-01 00:00:00+00 BC",
+        ),
+        (
+            "01900000-0000-7000-8000-0000000a2004",
+            "0003-06-01 00:00:00+00 BC",
+        ),
+    ];
+    let mut sql = format!(
+        "INSERT INTO threads (id, organization_id, mailbox_account_id, last_activity_at, confidence)
+         VALUES ('{thread}', '{ORG_A}', '{ACCT_A2}', '2026-12-09T10:00:00Z', 'high');"
+    );
+    for (i, (m, at)) in msgs.iter().enumerate() {
+        sql += &format!(
+            "INSERT INTO messages (id, organization_id, mailbox_account_id, provider_key, thread_id, received_at, size)
+             VALUES ('{m}', '{ORG_A}', '{ACCT_A2}', 'jmap:E{i}', '{thread}', '{at}', 100);"
+        );
+    }
+    f.exec(&sql).await;
+    let owner = caller(U_OWNER_A, Some(ORG_A));
+    let mut seen = Vec::new();
+    let mut token: Option<String> = None;
+    for _ in 0..=msgs.len() {
+        let page = f
+            .service
+            .snapshot(&owner, acct(ACCT_A2), token.as_deref(), Some(1))
+            .await
+            .expect("page");
+        seen.extend(page.messages.iter().map(|m| m.message));
+        token = page.next_page_token;
+        if token.is_none() {
+            break;
+        }
+    }
+    assert_eq!(token, None, "paging stops");
+    assert_eq!(
+        seen,
+        msgs.iter()
+            .map(|(m, _)| id::<MessageId>(m))
+            .collect::<Vec<_>>(),
+        "every row once, newest first across the era"
+    );
+    // Every BC position the token accepts is one Postgres takes: never a 500.
+    let cursor = f
+        .service
+        .snapshot(&owner, acct(ACCT_A2), None, Some(1))
+        .await
+        .expect("snapshot")
+        .cursor;
+    let after = |at: &str| {
+        use base64::Engine;
+        let last = msgs[0].0;
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(format!("s1|{cursor}|{at}|{last}"))
+    };
+    for (at, want) in [
+        ("0001-02-29T00:00:00Z BC", &msgs[2..]),
+        ("0003-06-01T00:00:00.000001Z BC", &msgs[3..]),
+        ("0005-02-29T00:00:00Z BC", &msgs[4..]),
+        ("4714-11-24T00:00:00.000000Z BC", &msgs[4..]),
+        ("4714-12-31T23:59:59.999999Z BC", &msgs[4..]),
+    ] {
+        let page = f
+            .service
+            .snapshot(&owner, acct(ACCT_A2), Some(&after(at)), None)
+            .await
+            .unwrap_or_else(|e| panic!("{at}: {e:?}"));
+        assert_eq!(
+            page.messages.iter().map(|m| m.message).collect::<Vec<_>>(),
+            want.iter()
+                .map(|(m, _)| id::<MessageId>(m))
+                .collect::<Vec<_>>(),
+            "{at}"
+        );
+    }
+}

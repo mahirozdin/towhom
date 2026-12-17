@@ -662,6 +662,16 @@ async fn webhooks_challenge_sign_retry_replay_rotate_and_recheck_scopes() {
         aw.webhook.agent_grant_id.as_deref(),
         Some(agent.grant.grant_id.as_str())
     );
+    // P14.11: the agent's endpoint is audited as created by the agent grant, not by its member.
+    assert_eq!(
+        f.count(&format!(
+            "SELECT count(*) FROM audit_events WHERE action = 'webhook.create'
+                AND target_ref = 'webhook_endpoint:{}' AND actor_type = 'agent' AND actor_id = '{}'",
+            aw.webhook.webhook_id, agent.grant.grant_id
+        ))
+        .await,
+        1
+    );
     // The agent's endpoint may not name an account its grant does not list.
     is(
         &create(
@@ -716,6 +726,71 @@ async fn webhooks_challenge_sign_retry_replay_rotate_and_recheck_scopes() {
     let env = conforms(&to_agent[0].body);
     assert_eq!(env["account_id"], ACCT_A);
     assert!(signed_by(&to_agent[0], &aw.secret));
+    // P14.11: replay, rotate and delete made by the agent are audited as the agent grant, not its member.
+    let agent_audited = |action: &str, webhook: &str| {
+        format!(
+            "SELECT count(*) FROM audit_events WHERE action = '{action}'
+                AND target_ref = 'webhook_endpoint:{webhook}' AND actor_type = 'agent' AND actor_id = '{}'",
+            agent.grant.grant_id
+        )
+    };
+    call(
+        &app,
+        wire::replay_webhook_delivery_request(
+            &aw.webhook.webhook_id,
+            &to_agent[0].delivery_id,
+            "a-rp",
+            None,
+            Some(ORG_A),
+        ),
+        &agent.token,
+    )
+    .await
+    .ok(wire::replay_webhook_delivery_decode);
+    assert_eq!(
+        f.count(&agent_audited("webhook.replay", &aw.webhook.webhook_id))
+            .await,
+        1
+    );
+    let report = service.deliver_due_webhooks(50).await.expect("deliver");
+    assert_eq!(report.delivered, 1, "{report:?}");
+    rx.take();
+    let agent_rotated = call(
+        &app,
+        wire::rotate_webhook_secret_request(&aw.webhook.webhook_id, "a-rot", None, Some(ORG_A)),
+        &agent.token,
+    )
+    .await
+    .ok(wire::rotate_webhook_secret_decode);
+    assert_eq!(
+        f.count(&agent_audited(
+            "webhook.rotate_secret",
+            &aw.webhook.webhook_id
+        ))
+        .await,
+        1
+    );
+    let gone = create(
+        &app,
+        &agent.token,
+        ORG_A,
+        "a-4",
+        &hook(&format!("{base}/agent"), &["approval.decided"], None),
+    )
+    .await
+    .ok(wire::create_webhook_decode);
+    call(
+        &app,
+        wire::delete_webhook_request(&gone.webhook.webhook_id, "a-del", None, Some(ORG_A)),
+        &agent.token,
+    )
+    .await
+    .ok(wire::delete_webhook_decode);
+    assert_eq!(
+        f.count(&agent_audited("webhook.delete", &gone.webhook.webhook_id))
+            .await,
+        1
+    );
     // Revoking the grant: the next event is skipped, nothing is posted.
     revoke(&app, "r-8", &agent.grant.grant_id).await;
     queue(&f, ORG_A, ACCT_A, &aw.webhook.webhook_id, 3).await;
@@ -858,10 +933,10 @@ async fn webhooks_challenge_sign_retry_replay_rotate_and_recheck_scopes() {
         0
     );
     for (action, n) in [
-        ("webhook.create", 5),
-        ("webhook.rotate_secret", 1),
-        ("webhook.replay", 1),
-        ("webhook.delete", 1),
+        ("webhook.create", 6),
+        ("webhook.rotate_secret", 2),
+        ("webhook.replay", 2),
+        ("webhook.delete", 2),
     ] {
         assert_eq!(
             f.count(&format!(
@@ -878,9 +953,225 @@ async fn webhooks_challenge_sign_retry_replay_rotate_and_recheck_scopes() {
             "canary-path-token-77",
             &secret1[6..],
             &secret2[6..],
-            &aw.secret[6..]
+            &aw.secret[6..],
+            &agent_rotated.secret[6..],
+            &gone.secret[6..]
         ])
         .await,
         Vec::<String>::new()
     );
+}
+
+// ---------------------------------------------------------------- P14.13: box.updated end to end
+
+/// P14.13: a smart box's create, confirm and delete each reach its owner's `box.updated` endpoint (signed, schema
+/// shape, increasing revision, the box ID only) through the outbox and the guarded transport; another member's
+/// endpoint subscribed to the same type in the same organization gets nothing (a box is its owner's view state).
+#[tokio::test(flavor = "multi_thread")]
+async fn box_changes_reach_only_the_owners_box_updated_endpoint() {
+    let f = ApiFixture::start().await.expect("fixture");
+    let service = f.service.clone().with_webhooks(loopback_webhooks());
+    let app = router(service.clone(), InstanceConfig::default());
+    let (rx, base) = start_receiver().await;
+    let owner = token(U_OWNER_A);
+    let reader = token(U_READER_A);
+    let mine = create(
+        &app,
+        &owner,
+        ORG_A,
+        "b-1",
+        &hook(&format!("{base}/owner"), &["box.updated"], None),
+    )
+    .await
+    .ok(wire::create_webhook_decode);
+    create(
+        &app,
+        &reader,
+        ORG_A,
+        "b-2",
+        &hook(&format!("{base}/reader"), &["box.updated"], None),
+    )
+    .await
+    .ok(wire::create_webhook_decode);
+
+    let def = serde_json::json!({
+        "name": "Invoices — Faturalar",
+        "version": 1,
+        "semantic": [{"label": "a customer asks for payment or sends an invoice", "min_score": 0.8}],
+        "action": "view_only"
+    })
+    .to_string();
+    let made = call(
+        &app,
+        wire::create_smart_box_request(
+            "box-1",
+            None,
+            Some(ORG_A),
+            &wire::SmartBoxCreate { definition: def },
+        ),
+        &owner,
+    )
+    .await
+    .ok(wire::create_smart_box_decode);
+    let confirmed = call(
+        &app,
+        wire::update_smart_box_request(
+            &made.id,
+            "box-2",
+            None,
+            Some(ORG_A),
+            &wire::SmartBoxUpdate {
+                definition: None,
+                confirm: Some(true),
+            },
+        ),
+        &owner,
+    )
+    .await;
+    assert!(
+        (200..300).contains(&confirmed.status),
+        "{}",
+        confirmed.status
+    );
+    let deleted = call(
+        &app,
+        wire::delete_smart_box_request(&made.id, "box-3", None, Some(ORG_A)),
+        &owner,
+    )
+    .await;
+    assert!((200..300).contains(&deleted.status), "{}", deleted.status);
+
+    let report = service.deliver_due_webhooks(50).await.expect("deliver");
+    assert_eq!((report.delivered, report.skipped), (3, 0), "{report:?}");
+    let got = rx.take();
+    assert_eq!(got.len(), 3);
+    let mut last = 0;
+    for r in &got {
+        assert_eq!(r.path, "/owner");
+        assert!(signed_by(r, &mine.secret));
+        let v = conforms(&r.body);
+        assert_eq!(v["type"], "box.updated");
+        assert!(v.get("account_id").is_none(), "{v}");
+        assert_eq!(v["data"]["box_id"], made.id.as_str());
+        let revision = v["data"]["revision"].as_i64().expect("revision");
+        assert!(revision > last, "{v}");
+        last = revision;
+        // The definition never travels (I-06).
+        assert!(!String::from_utf8_lossy(&r.body).contains("Faturalar"));
+    }
+    // Nothing queued for the reader's endpoint.
+    assert_eq!(
+        f.count(
+            "SELECT count(*) FROM webhook_deliveries d JOIN webhook_events e ON e.id = d.event_id
+              WHERE e.event_type = 'box.updated'"
+        )
+        .await,
+        3
+    );
+}
+
+// ---------------------------------------------------------------- P14.17: one row's failure stays on that row
+
+/// P14.17: a delivery whose endpoint row cannot be read (corrupt `url_enc`) does not abort the claimed batch. It is
+/// recorded on its own row (`dead`, `unreadable_webhook`: retrying a corrupt row cannot help), every other claimed
+/// delivery still goes out, nothing is left `delivering` with its attempt spent, and the next run claims nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_corrupt_endpoint_row_fails_alone_and_the_batch_goes_on() {
+    let f = ApiFixture::start().await.expect("fixture");
+    let service = f.service.clone().with_webhooks(loopback_webhooks());
+    let app = router(service.clone(), InstanceConfig::default());
+    let (rx, base) = start_receiver().await;
+    let owner = token(U_OWNER_A);
+    // The broken endpoint is registered first, so its deliveries are queued (and claimed) ahead of the good ones.
+    let broken = create(
+        &app,
+        &owner,
+        ORG_A,
+        "k-1",
+        &hook(&format!("{base}/broken"), &["box.updated"], None),
+    )
+    .await
+    .ok(wire::create_webhook_decode);
+    let good = create(
+        &app,
+        &owner,
+        ORG_A,
+        "k-2",
+        &hook(&format!("{base}/good"), &["box.updated"], None),
+    )
+    .await
+    .ok(wire::create_webhook_decode);
+    f.exec(&format!(
+        // Still well-formed field ciphertext (the column check holds), but the last tag byte is flipped.
+        "UPDATE webhook_endpoints
+            SET url_enc = set_byte(url_enc, length(url_enc) - 1, get_byte(url_enc, length(url_enc) - 1) # 255)
+          WHERE id = '{}'",
+        broken.webhook.webhook_id
+    ))
+    .await;
+
+    let def = serde_json::json!({
+        "name": "Receipts — Makbuzlar",
+        "version": 1,
+        "semantic": [{"label": "a shop sends a receipt for a purchase", "min_score": 0.8}],
+        "action": "view_only"
+    })
+    .to_string();
+    let made = call(
+        &app,
+        wire::create_smart_box_request(
+            "kb-1",
+            None,
+            Some(ORG_A),
+            &wire::SmartBoxCreate { definition: def },
+        ),
+        &owner,
+    )
+    .await
+    .ok(wire::create_smart_box_decode);
+    let deleted = call(
+        &app,
+        wire::delete_smart_box_request(&made.id, "kb-2", None, Some(ORG_A)),
+        &owner,
+    )
+    .await;
+    assert!((200..300).contains(&deleted.status), "{}", deleted.status);
+    assert_eq!(
+        f.count("SELECT count(*) FROM webhook_deliveries WHERE status = 'pending'")
+            .await,
+        4
+    );
+
+    let report = service.deliver_due_webhooks(50).await.expect("deliver");
+    assert_eq!(
+        (report.delivered, report.failed, report.dead, report.skipped),
+        (2, 0, 2, 0),
+        "{report:?}"
+    );
+    let got = rx.take();
+    assert_eq!(got.len(), 2);
+    assert!(
+        got.iter()
+            .all(|r| r.path == "/good" && signed_by(r, &good.secret))
+    );
+    for entry in log(&app, &owner, ORG_A, &broken.webhook.webhook_id).await {
+        assert_eq!(entry.status, wire::WebhookDeliveryStatus::Dead);
+        assert_eq!(entry.error_code.as_deref(), Some("unreadable_webhook"));
+        assert_eq!(entry.attempt, 1);
+        assert!(entry.next_attempt_at.is_none());
+    }
+    for entry in log(&app, &owner, ORG_A, &good.webhook.webhook_id).await {
+        assert_eq!(entry.status, wire::WebhookDeliveryStatus::Delivered);
+    }
+    assert_eq!(
+        f.count("SELECT count(*) FROM webhook_deliveries WHERE status = 'delivering'")
+            .await,
+        0
+    );
+    // Dead is final: the next run claims nothing and posts nothing.
+    assert_eq!(
+        service.deliver_due_webhooks(50).await.expect("deliver"),
+        Default::default()
+    );
+    assert!(rx.take().is_empty());
 }

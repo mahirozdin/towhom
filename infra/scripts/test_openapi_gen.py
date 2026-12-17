@@ -209,11 +209,26 @@ class ContractLint(unittest.TestCase):
             self.assertEqual((ops[op_id]['method'], ops[op_id]['path'], ops[op_id]['redirect']),
                              (method, path, redirect), op_id)
             self.assertTrue(ops[op_id]['public'], op_id)
+        # P16.10 adds the optional `bootstrap_code` (the admin bootstrap code of a fresh instance, KR42).
         self.assertEqual([p['name'] for p in ops['authorizeSignIn']['query']],
                          ['response_type', 'redirect_uri', 'code_challenge', 'code_challenge_method', 'state',
-                          'device_id', 'platform'])
+                          'device_id', 'platform', 'bootstrap_code'])
+        self.assertFalse(ops['authorizeSignIn']['query'][-1].get('required', False))
         self.assertEqual(ops['requestToken']['body'], 'TokenRequest')
         self.assertEqual(ops['requestToken']['result'], 'TokenResponse')
+
+    # P6.18 (P6 review): the superseded-sibling exception the backend implements (migration
+    # 20261209000014_token_retry, auth tests a_superseded_sibling_is_refused_once_without_revocation): the
+    # refused refresh retried with the same Idempotency-Key within the window is refused with 401 again and the
+    # session lives; only a refresh under another key, or after the window, is reuse.
+    def test_token_contract_documents_the_superseded_sibling_retry(self):
+        text = ' '.join(SPEC['paths']['/v1/auth/token']['post']['description'].split())
+        self.assertIn('superseded sibling', text)
+        self.assertIn('retried with the same Idempotency-Key within 300 s is refused with 401 again without '
+                      'revoking the session', text)
+        self.assertIn('Another refresh with the superseded pair, under another key or after the window, is reuse',
+                      text)
+        self.assertNotIn('a second refresh with it is reuse', text)
 
     def test_redirect_rules_are_red(self):
         op = lambda s: s['paths']['/v1/auth/authorize']['get']  # noqa: E731

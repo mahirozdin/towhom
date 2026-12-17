@@ -14,7 +14,11 @@
 //! * the same Idempotency-Key is never billed twice (409 `conflict`);
 //! * another tenant, an ungranted member, an unknown message or a message of another account → 404 (one account
 //!   per request, never cross-account context); malformed input → 400;
-//! * every request leaves one `ai.request` audit record and nothing of the mail or the prompt in the database.
+//! * every request leaves one `ai.request` audit record and nothing of the mail or the prompt in the database; a
+//!   request an agent makes (allowed or refused) is audited as the agent (its grant), never as its member (P14.11);
+//! * an agent's request that reads mail needs a body scope (`mail:body`) besides `ai:invoke` (P14.14): without it
+//!   403 `scope_required` before anything is fetched, reserved or called; a request on its own draft text reads no
+//!   mail and needs none.
 //!
 //! Needs PostgreSQL: `TOWHOM_TEST_DATABASE_URL`, else a throwaway `postgres:18.6` container through Docker.
 
@@ -59,11 +63,15 @@ impl Reply {
 }
 
 async fn call(app: &Router, req: wire::Request, user: &str) -> Reply {
+    call_bearer(app, req, &token(user)).await
+}
+
+async fn call_bearer(app: &Router, req: wire::Request, bearer: &str) -> Reply {
     let mut b = Request::builder().method(req.method).uri(&req.path);
     for (k, v) in &req.headers {
         b = b.header(*k, v);
     }
-    b = b.header("authorization", format!("Bearer {}", token(user)));
+    b = b.header("authorization", format!("Bearer {bearer}"));
     let body = match req.body {
         Some(json) => {
             b = b.header("content-type", "application/json");
@@ -569,4 +577,238 @@ async fn the_panel_records_the_members_own_ai_consent() {
         f.canary_hits(&[BODY_CANARY, PROMPT_CANARY]).await,
         Vec::<String>::new()
     );
+}
+
+/// P13.11: the HTTP body limit of `POST /v1/ai/requests` fits every contract-valid request — a draft of
+/// `MAX_DRAFT_CHARS` characters each 4 UTF-8 bytes long, or each escaped to 6 JSON bytes, next to the longest
+/// instruction — so the length rule in the service decides, not a 400 from the body extractor.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_longest_contract_valid_draft_fits_the_body_limit() {
+    use service::ai_requests::{MAX_DRAFT_CHARS, MAX_INSTRUCTION_CHARS};
+    let f = ApiFixture::start().await.expect("fixture");
+    let mail_box = FakeMail::new();
+    consent(
+        &f,
+        "01900000-0000-7000-8000-0000000c0d01",
+        U_OWNER_A,
+        "granted",
+    )
+    .await;
+    let ledger = Arc::new(MemoryLedger::new());
+    let app = app(&f, &mail_box, &ledger, vec![ModelSource::Byok]);
+    let compose = |draft: String| {
+        let mut b = summary(ACCT_A, &[]);
+        b.task = wire::AiTask::Compose;
+        b.message_ids = None;
+        b.instruction = Some("\u{1}".repeat(MAX_INSTRUCTION_CHARS));
+        b.draft_text = Some(draft);
+        b
+    };
+    // Turkish multi-byte text (2 bytes per character), a 4-byte emoji draft and a draft whose every character JSON
+    // escapes to `\u0001` (6 bytes): all within the contract, all served.
+    for (i, unit) in ["ş", "\u{1F600}", "\u{1}"].iter().enumerate() {
+        let body = compose(format!("a{}", unit.repeat(MAX_DRAFT_CHARS - 1)));
+        let out = ask(&app, U_OWNER_A, ORG_A, &format!("k-big{i}"), &body)
+            .await
+            .result();
+        assert_eq!(out.sources, vec!["draft".to_owned()], "case {i}");
+    }
+    // One character over the contract is refused by the length rule (400 bad_request, not a transport error).
+    let r = ask(
+        &app,
+        U_OWNER_A,
+        ORG_A,
+        "k-over",
+        &compose("ş".repeat(MAX_DRAFT_CHARS + 1)),
+    )
+    .await;
+    assert_eq!((r.status, r.code().as_str()), (400, "bad_request"));
+    assert!(
+        String::from_utf8_lossy(&r.body).contains("draft_text is too long"),
+        "{}",
+        String::from_utf8_lossy(&r.body)
+    );
+}
+
+/// P14.11: an agent's AI requests — refused and answered alike — are audited as the agent grant, the member's own as
+/// the member.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agents_ai_requests_are_audited_as_the_agent() {
+    let f = ApiFixture::start().await.expect("fixture");
+    let mail_box = FakeMail::new();
+    mail_box.deliver(ORG_A, ACCT_A, "M0", mail());
+    let ledger = Arc::new(MemoryLedger::new());
+    ledger.grant(ORG_A, 1000);
+    let app = app(&f, &mail_box, &ledger, vec![ModelSource::Managed]);
+    let r = call(
+        &app,
+        wire::create_agent_grant_request(
+            "g-1",
+            None,
+            Some(ORG_A),
+            &wire::AgentGrantCreate {
+                principal_id: "Summary agent — Özet".to_owned(),
+                audience: wire::AgentAudience::Rest,
+                scopes: vec!["ai:invoke".to_owned(), "mail:body".to_owned()],
+                account_ids: vec![ACCT_A.to_owned()],
+                expires_at: None,
+            },
+        ),
+        U_OWNER_A,
+    )
+    .await;
+    assert!(
+        (200..300).contains(&r.status),
+        "{}",
+        String::from_utf8_lossy(&r.body)
+    );
+    let issued = wire::create_agent_grant_decode(&wire::Response {
+        status: r.status,
+        headers: &[],
+        body: &r.body,
+    })
+    .expect("grant");
+    let as_agent = |key: &'static str| {
+        call_bearer(
+            &app,
+            wire::create_ai_request_request(key, None, Some(ORG_A), &summary(ACCT_A, &[MSG_A[0]])),
+            &issued.token,
+        )
+    };
+
+    // Refused (no consent yet): audited as denied, by the agent.
+    let r = as_agent("k-1").await;
+    assert_eq!((r.status, r.code().as_str()), (403, "consent_required"));
+    consent(
+        &f,
+        "01900000-0000-7000-8000-0000000c0a01",
+        U_OWNER_A,
+        "granted",
+    )
+    .await;
+    as_agent("k-2").await.result();
+    ask(&app, U_OWNER_A, ORG_A, "k-3", &summary(ACCT_A, &[MSG_A[0]]))
+        .await
+        .result();
+
+    let audited = |outcome: &str, actor_type: &str, actor_id: &str| {
+        format!(
+            "SELECT count(*) FROM audit_events WHERE action = 'ai.request' AND outcome = '{outcome}'
+                AND actor_type = '{actor_type}' AND actor_id = '{actor_id}'"
+        )
+    };
+    let grant = issued.grant.grant_id.as_str();
+    assert_eq!(f.count(&audited("denied", "agent", grant)).await, 1);
+    assert_eq!(f.count(&audited("succeeded", "agent", grant)).await, 1);
+    assert_eq!(f.count(&audited("succeeded", "user", U_OWNER_A)).await, 1);
+    assert_eq!(
+        f.count("SELECT count(*) FROM audit_events WHERE action = 'ai.request'")
+            .await,
+        3
+    );
+}
+
+/// Issues a REST agent grant of U_OWNER_A on ACCT_A with `scopes`; returns its token.
+async fn agent_token(app: &Router, key: &str, scopes: &[&str]) -> String {
+    let r = call(
+        app,
+        wire::create_agent_grant_request(
+            key,
+            None,
+            Some(ORG_A),
+            &wire::AgentGrantCreate {
+                principal_id: format!("AI agent — Yapay zekâ {key}"),
+                audience: wire::AgentAudience::Rest,
+                scopes: scopes.iter().map(|s| (*s).to_owned()).collect(),
+                account_ids: vec![ACCT_A.to_owned()],
+                expires_at: None,
+            },
+        ),
+        U_OWNER_A,
+    )
+    .await;
+    assert!(
+        (200..300).contains(&r.status),
+        "{}",
+        String::from_utf8_lossy(&r.body)
+    );
+    wire::create_agent_grant_decode(&wire::Response {
+        status: r.status,
+        headers: &[],
+        body: &r.body,
+    })
+    .expect("grant")
+    .token
+}
+
+/// P14.14: an agent's AI request over mail needs `mail:body` besides `ai:invoke`; nothing is fetched, reserved or
+/// called without it. Its own draft text needs no body scope.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_needs_a_body_scope_for_ai_over_mail() {
+    let f = ApiFixture::start().await.expect("fixture");
+    let mail_box = FakeMail::new();
+    mail_box.deliver(ORG_A, ACCT_A, "M0", mail());
+    let ledger = Arc::new(MemoryLedger::new());
+    ledger.grant(ORG_A, 1000);
+    let app = app(&f, &mail_box, &ledger, vec![ModelSource::Managed]);
+    consent(
+        &f,
+        "01900000-0000-7000-8000-0000000c0a01",
+        U_OWNER_A,
+        "granted",
+    )
+    .await;
+    let send = |token: String, key: &'static str, body: wire::AiRequest| {
+        let app = app.clone();
+        async move {
+            call_bearer(
+                &app,
+                wire::create_ai_request_request(key, None, Some(ORG_A), &body),
+                &token,
+            )
+            .await
+        }
+    };
+
+    // ai:invoke alone, or with metadata, raw or context scopes: refused before any fetch or reservation.
+    mail_box.fail_next_fetch(ORG_A, ACCT_A);
+    for (i, scopes) in [
+        vec!["ai:invoke"],
+        vec!["ai:invoke", "mail:metadata", "mail:raw", "mail:context"],
+    ]
+    .iter()
+    .enumerate()
+    {
+        let token = agent_token(&app, &format!("g-no-body-{i}"), scopes).await;
+        let r = send(token, "k-refused", summary(ACCT_A, &[MSG_A[0]])).await;
+        assert_eq!(
+            (r.status, r.code().as_str()),
+            (403, "scope_required"),
+            "{scopes:?}"
+        );
+        assert!(!String::from_utf8_lossy(&r.body).contains(BODY_CANARY));
+    }
+    assert!(
+        ledger.entries().iter().all(|e| e.kind == "grant"),
+        "{:?}",
+        ledger.entries()
+    );
+
+    // Its own draft text reads no mail: ai:invoke is enough.
+    let invoke_only = agent_token(&app, "g-invoke", &["ai:invoke"]).await;
+    let mut draft = summary(ACCT_A, &[]);
+    draft.message_ids = None;
+    draft.draft_text = Some("Lütfen yenilemeyi cumaya kadar onaylayın.".to_owned());
+    let out = send(invoke_only, "k-draft", draft).await.result();
+    assert_eq!(out.sources, vec!["draft".to_owned()]);
+
+    // With mail:body the request reads the message (the pending provider failure proves the earlier refusals
+    // fetched nothing), then succeeds on retry.
+    let body = agent_token(&app, "g-body", &["ai:invoke", "mail:body"]).await;
+    let r = send(body.clone(), "k-fail", summary(ACCT_A, &[MSG_A[0]])).await;
+    assert_eq!((r.status, r.code().as_str()), (503, "provider_unavailable"));
+    let out = send(body, "k-ok", summary(ACCT_A, &[MSG_A[0]]))
+        .await
+        .result();
+    assert_eq!(out.sources, vec![MSG_A[0].to_owned()]);
 }

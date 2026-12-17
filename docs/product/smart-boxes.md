@@ -1,6 +1,6 @@
 # Smart boxes and views
 
-> Last updated: 2026-12-13 — P10.05, P15.01, P10.07
+> Last updated: 2026-12-17 — P10.11
 > Source: blueprint §4.1–§4.4 · Owner of: virtual boxes vs provider folders, box groups, classification taxonomy as the user sees it, importance policy and natural-language custom boxes
 
 The model that answers every question on this page: [decision engine](../architecture/decision-engine.md) (I-05). Storage of model outputs, overrides and box definitions: [data model](../architecture/data-model.md).
@@ -18,11 +18,33 @@ This is invariant **I-07** ([ADR-0019](../adr/0019-virtual-boxes-never-mutate-pr
 | Group | Boxes |
 |---|---|
 | Focus | **Important (default)**, Action Required, Awaiting Reply, All Inbox, Unread / Starred (optional), Screener (when enabled) |
-| Smart | Personal, Business, Finance & Invoices, Orders & Deliveries, Security & Accounts, Travel & Reservations, Automated Notifications, Newsletters, Promotions, Social |
+| Smart | Personal, Business, Finance & Invoices, Security & Accounts, Incidents & Outages, Orders & Deliveries, Promotions, Newsletters, Social, Support, Legal — one per taxonomy v1 category ([ADR-0025](../adr/0025-smart-group-follows-taxonomy-v1.md)) |
 | Library | Attachments, Contacts / Company history, Custom Boxes |
 | System | Sent, Drafts, Scheduled, Snoozed, Archive, Spam/Junk, Trash, provider-specific folders |
 
 Users can hide, reorder and rename boxes. Spam and Trash are excluded from Important by default. Boxes filter; they never delete.
+
+Owner decision KR41: the Smart group has one box for each of the decision model's eleven taxonomy v1 categories (incident, support and legal included; Travel & Reservations and Automated Notifications have no model label and no box), recorded as a deviation from the blueprint list in [ADR-0025](../adr/0025-smart-group-follows-taxonomy-v1.md).
+
+### As built (P10.11)
+
+- **Categories on the client:** sync delivers `MessageClassification.categories` — the user's newest
+  `category_correction` (`category_provenance: user_override`, empty = in no category), else the model's categories at
+  the calibration record's `category_at` cut-off ([decision engine](../architecture/decision-engine.md#calibration-and-commit));
+  absent while not decided (pending, uncalibrated, or a record without `category_at`). The store keeps them per
+  result (`classifications.categories`, store v12; unknown labels dropped, taxonomy order).
+- **Counts from one read:** `LocalStore.boxCounts` counts every Focus view and Smart box in one statement over the
+  views' scope (provider inbox of the active mailboxes; while the Screener is on, waiting and screened-out mail counts
+  only in the Screener): Important unread, Needs review, Action Required, Awaiting Reply, Possibly missed (default
+  window), All Inbox unread, and unread mail per Smart box. A Smart box lists `listInbox({view: 'category_<label>'})`,
+  so each count equals what its list shows. Provider folder counts (System) come from the folder list.
+- **Tree:** `apps/client/src/features/mail/MailboxTree.tsx` shows Focus (the views), Smart (only once some message in
+  scope has decided categories: never a guessed threshold, never an empty group), Library (Custom boxes, opening the
+  custom boxes section of the signed-in mail area) and System (each mailbox's provider folders). Hide / rename /
+  reorder of the built-in boxes, Attachments and Contacts in Library (their explorers have no app entry yet) and the
+  Scheduled / Snoozed system views are not built yet.
+- **Tests:** `apps/client/tests/box-groups.test.tsx`, `apps/client/e2e/boxes.spec.ts` (box groups),
+  `backend/crates/decision-engine/tests/calibration.rs`, `backend/crates/service/tests/classification_sync.rs`.
 
 <sub>Blueprint §4.1</sub>
 
@@ -77,8 +99,9 @@ Thresholds and launch languages are decided by gate G-06 ([implementation plan](
 - **Code:** views in `apps/client/src/store/importance.ts` (`inboxWhere`), screen parts in
   `apps/client/src/features/mail/ActionViews.tsx` inside `MailWorkspace` (prop `actionViews`, shown when a corrector
   is wired), the request in `apps/client/src/sync/taskCorrection.ts`, the store side `LocalStore.recordPriority`.
-  Counts per action view in the tree and wiring into the shipped app shell come with box groups (P10.11) and the
-  shell wiring (P10.14).
+  Counts per action view in the tree come from `boxCounts` (P10.11, [box groups](#as-built-p1011)). In the shipped app (P10.14) the signed-in view's
+  mail area (`apps/client/src/features/mail/SignedInMail.tsx`) mounts the workspace with the corrector and the
+  Screener decider once the session's store is open (test `apps/client/tests/app-signed-in-mail.test.tsx`).
 - **Tests:** `apps/client/tests/action-views.test.ts`, `apps/client/tests/action-views-ui.test.tsx`,
   `apps/client/e2e/action-views.spec.ts`; backend `decision-engine/tests/overrides.rs`, `server-api/tests/overrides.rs`.
 
@@ -112,8 +135,8 @@ Example (the contract's own, checked by the tests): [`contracts/box-schema/examp
 - **Preview and partial coverage:** in-scope mail = the newest 2,000 live messages of the caller's granted accounts that pass the query filters (`window_complete: false` when the caller has more). `coverage.scored` counts those whose cached key is current (box version, active model, message revision); pending ones are counted, never guessed. Matches come best first (at most 50), IDs and scores only.
 - **Clarification step:** once coverage is complete, a description matching **none** (`no_matches`) or **all** (`matches_everything`, at least two messages) of the scored mail does not tell mail apart, and the client asks the user to rephrase with localized examples (P10.05). A label the model cannot take after cleaning (e.g. invisible characters only) is refused at save as `label_unusable`. No other heuristic decides ambiguity: the model's scores on the user's own mail are the signal.
 - **Rescoring only affected data:** the job (`Service::rescore_smart_box`) asks the model only for in-scope messages whose key is not current and commits through the versioned commit (stale results discarded). A threshold, filter, sort or name edit re-keys the cached label scores without a model run; a label change leaves them stale. Query filters run on metadata (account, receive time, unread, attachment, sender address/domain — the From address is decrypted transiently for the comparison).
-- **Not built yet:** the worker does not run `box.rescore` jobs: the production `BoxScorer` (transient body fetch → state → model pool background lane → calibration) is wired together with the classification worker (P10.12); until then coverage stays partial and preview shows pending. The plan's custom box count per member is enforced at create from the entitlement matrix (P15.01; Free 3, [PROPOSED] until M11): one more is `422 invalid_policy` `plan_limit_reached`; the engineering bound of 200 boxes per member still applies. Team/organization-shared boxes are not exposed.
-- **Tests:** `backend/crates/decision-engine/tests/boxes.rs` (task, score, versioned cache, stale discards, re-key, tenant isolation), `backend/crates/server-api/tests/smart_boxes.rs` (HTTP lifecycle, coverage, clarification, filters, isolation, I-07).
+- **Worker (P10.12, [`decide.rs`](../../backend/bin/worker/src/decide.rs)):** the account worker claims the account's `box.rescore` jobs after its other work each cycle and runs `Service::rescore_smart_box` with the production `PoolBoxScorer` (each message fetched transiently from the provider, preprocessed, scored in the model pool's background lane with the box's labels, calibrated with the record's `custom` map). Passes are bounded (default 50 messages); a pass that leaves messages unscored hands the job straight back to its low-priority lane, complete coverage completes it, and a pass without progress (model unavailable or overloaded, message not returned by the provider) is a retryable failure that waits (default 60 s) — after the job's attempt budget the coverage stays visibly partial until the next edit enqueues it again. A worker process without a loaded decision model runs no jobs: the model runtime binding comes with the model selection (P2.08, pending M15), so production previews stay pending until then. The plan's custom box count per member is enforced at create from the entitlement matrix (P15.01; Free 3, [PROPOSED] until M11): one more is `422 invalid_policy` `plan_limit_reached`; the engineering bound of 200 boxes per member still applies. Team/organization-shared boxes are not exposed.
+- **Tests:** `backend/crates/decision-engine/tests/boxes.rs` (task, score, versioned cache, stale discards, re-key, tenant isolation), `backend/crates/server-api/tests/smart_boxes.rs` (HTTP lifecycle, coverage, clarification, filters, isolation, I-07), `backend/bin/worker/tests/decide.rs` (worker drains a box to full coverage in bounded passes, waits on no progress, body-driven EN/TR matches, only read-only fetches).
 
 ### Smart boxes UI (P10.05, UX-07, E10)
 
@@ -123,7 +146,9 @@ Example (the contract's own, checked by the tests): [`contracts/box-schema/examp
 - **Clarification:** `no_matches` / `matches_everything` show a localized request to rephrase with three example descriptions and a "Rephrase" button into the correction form; `label_unusable` at save says so with an example.
 - **Correction:** "Change description" edits name and first label as version + 1 (other labels, filters, sort kept) and previews again; a stale edit (`409`) reloads the box, a deleted one leaves the screen. Per-message corrections of box membership are not in the P10.04 contract; a box is corrected through its description (assumption recorded in P10.05).
 - **Drag reorder:** boxes reorder by drag and drop and by Move up / Move down (keyboard). The order is the device-local setting `smart_boxes.order` (box IDs; unknown boxes follow in server order). Delete removes the box only.
-- **Not built yet:** filter controls (mailbox, date range, sender/domain, attachment, unread) — the contract accepts them, the UI sends none; the box's place in the Library group of the mail tree and opening a box as a mail list come with box groups (P10.11); the app shell wiring with the other workspace options.
+- **Not built yet:** filter controls (mailbox, date range, sender/domain, attachment, unread) — the contract accepts them, the UI sends none; opening a custom box as a mail list. The Library group of the mail tree opens this screen (P10.11). Entry point (P10.14): the signed-in view's mail area has a "Custom boxes" section
+  beside "Mail" (`apps/client/src/features/mail/SignedInMail.tsx`), acting in the organization the session's store was
+  opened for.
 - **Tests:** `apps/client/tests/smart-boxes.test.tsx` (contract shape, limits, correction, refusal kinds, order, EN/TR preview texts), `apps/client/e2e/boxes.spec.ts` (E10 in a browser: create → partial → complete preview, explanation, confirm, correction, both clarifications, drag + keyboard reorder, delete; the inbox unchanged and no provider action queued, I-07).
 
 <sub>Blueprint §4.4</sub>

@@ -440,6 +440,7 @@ async fn connect_oauth_account(app: &Router, key: &str, email: &str) -> String {
                 email: email.to_owned(),
                 auth_method: wire::CredentialMethod::Oauth2,
                 secret: None,
+                servers: None,
             },
         ),
         Some(&token(U_PERSONAL)),
@@ -488,6 +489,15 @@ async fn state_is(f: &ApiFixture, account: &str, state: &str) -> bool {
     ))
     .await
         == 1
+}
+
+/// The account's `account.sync_state_changed` webhook events (P14.13 outbox), as `data` JSON text.
+async fn state_events(f: &ApiFixture, account: &str) -> Vec<String> {
+    f.texts(&format!(
+        "SELECT data::text FROM webhook_events
+          WHERE event_type = 'account.sync_state_changed' AND mailbox_account_id = '{account}' ORDER BY sequence"
+    ))
+    .await
 }
 
 async fn audits(f: &ApiFixture, outcome: &str, account: &str) -> i64 {
@@ -612,6 +622,8 @@ async fn mailbox_oauth_connect_and_reconnect_end_to_end() {
     assert_eq!(back["error"], "oauth_mailbox_mismatch");
     assert_eq!(vault_row(&f, &account).await, "none");
     assert!(state_is(&f, &account, "auth_required").await);
+    // P14.13: no state change, no webhook event.
+    assert_eq!(state_events(&f, &account).await, Vec::<String>::new());
 
     // The right mailbox (any case): token set sealed into the vault, account pending.
     let (url, _) = start(&app, &account).await;
@@ -625,6 +637,11 @@ async fn mailbox_oauth_connect_and_reconnect_end_to_end() {
     assert_eq!(vault_row(&f, &account).await, "oauth2/ok");
     assert!(state_is(&f, &account, "pending").await);
     assert_eq!(audits(&f, "succeeded", &account).await, 1);
+    // P14.13: the move to pending is the account's `account.sync_state_changed` event (metadata only).
+    assert_eq!(
+        state_events(&f, &account).await,
+        vec![r#"{"state": "pending"}"#]
+    );
     // The code was redeemed with client authentication, the exact callback and the PKCE verifier; JWKS fetched.
     let seen = provider.requests();
     let token_call = seen[before..]
@@ -691,6 +708,7 @@ async fn mailbox_oauth_connect_and_reconnect_end_to_end() {
         1
     );
     assert_eq!(audits(&f, "succeeded", &account).await, 2);
+    assert_eq!(state_events(&f, &account).await.len(), 2);
 
     // ── an instance without mailbox OAuth configured: 503, nothing started ──
     let bare = router(f.service.clone(), InstanceConfig::default());

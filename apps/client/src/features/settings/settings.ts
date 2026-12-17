@@ -2,8 +2,9 @@
 // Settings sources and outcomes (P12.05, UX-12; docs/product/ux.md). Everything here goes through the backend
 // (I-03): disconnecting a mailbox is `DELETE /v1/accounts/{account_id}` (the §9.2 cascade, step-up protected), the AI
 // choice is `GET`/`PUT /v1/ai/consent`, the model list `GET /v1/models`. The notification preview choice is a backend
-// consent (`notification_previews`, P10.08: newest record wins, default not granted); its REST façade comes with P10.13,
-// which supplies a NotificationPreviewSource — until then the setting says the server does not offer it.
+// consent (`notification_previews`, P10.08: newest record wins, default not granted) behind `GET`/`PUT
+// /v1/me/notification-previews` (P10.13): `createNotificationPreviewSource` in src/sync/push.ts is the production
+// NotificationPreviewSource; without one the setting says the server does not offer it.
 import type { AccountDisconnected, ApiClient } from '../../generated/api';
 
 export type DisconnectApi = Pick<ApiClient, 'disconnectAccount'>;

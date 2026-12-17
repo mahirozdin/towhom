@@ -34,6 +34,9 @@
 //!   principal and to a member without any grant; working hours are each member's own (details in
 //!   `tests/reminders.rs`).
 //!
+//! * P12.11: the BYOK key, export and account deletion endpoints are the caller's own (like getMe): served in one's
+//!   own organization, 404 to every denied principal naming A (details in `tests/privacy.rs`).
+//!
 //! * P8.16: the draft, send and cancel endpoints are served to the owner and answer 404 to every denied principal
 //!   and account like the other mailbox endpoints (details in `tests/drafts.rs`).
 //!
@@ -151,6 +154,7 @@ fn connect_body(email: &str) -> wire::ConnectAccountRequest {
         email: email.to_owned(),
         auth_method: wire::CredentialMethod::AppPassword,
         secret: Some(APP_SECRET.to_owned()),
+        servers: None,
     }
 }
 
@@ -185,9 +189,14 @@ struct Grants {
 const OWNER_A_SECOND_SESSION: &str = "01900000-0000-7000-8000-0000000c2a01";
 /// P14.09: a third account of A (the owner holds `manage`), the only account of the owner's agent in the sweep.
 const ACCT_A3: &str = "01900000-0000-7000-8000-00000001a003";
+/// P14.01: an open invitation of A (to a person outside every organization) that the sweep withdraws.
+const SWEEP_INVITATION: &str = "01900000-0000-7000-8000-00000003a0f1";
+/// P14.01: the person invited by [`SWEEP_INVITATION`].
+const SWEEP_INVITEE: &str = "01900000-0000-7000-8000-0000000f0f01";
 /// P14.09: operations an agent may run in its own organization on its member's own data (no A resource named).
 const AGENT_OWN: &[&str] = &[
     "getMe",
+    "getNotificationPreviews",
     "getEntitlements",
     "listModels",
     "getCredits",
@@ -199,6 +208,8 @@ const AGENT_OWN: &[&str] = &[
     "listScheduledSends",
     "listApprovals",
     "listWebhooks",
+    // P12.11: its member's own BYOK key list (metadata; this fixture configures no BYOK).
+    "listByokKeys",
 ];
 
 /// P10.04: a minimal custom box definition (contracts/box-schema).
@@ -233,6 +244,7 @@ fn draft_content() -> wire::DraftContent {
     wire::DraftContent {
         to: vec!["b@example.test".to_owned()],
         cc: Vec::new(),
+        bcc: None,
         subject: "s".to_owned(),
         body_text: "b".to_owned(),
     }
@@ -297,6 +309,8 @@ fn request_for(
         "getMe" => wire::get_me_request(None, org),
         // P15.01: the request organization's plan.
         "getEntitlements" => wire::get_entitlements_request(None, org),
+        // P8 review r1: the organization's readable mailbox accounts.
+        "listAccounts" => wire::list_accounts_request(None, org),
         "listModels" => wire::list_models_request(None, org),
         // P13.06: the caller's own AI consent in the organization.
         "getAiConsent" => wire::get_ai_consent_request(None, org),
@@ -458,6 +472,15 @@ fn request_for(
             org,
             &connect_body(&format!("{key}@icloud.com")),
         ),
+        // P12.12: this fixture has no discovery (tests/account_discovery.rs has one): the owner gets 503.
+        "discoverAccountSettings" => wire::discover_account_settings_request(
+            key,
+            None,
+            org,
+            &wire::DiscoverAccountRequest {
+                email: "me@posta.example.org".to_owned(),
+            },
+        ),
         // ACCT_A stays for the other operations: disconnect the owner's second account.
         "disconnectAccount" => wire::disconnect_account_request(
             if account == ACCT_A { ACCT_A2 } else { account },
@@ -493,6 +516,7 @@ fn request_for(
             "client-state",
             "device-1",
             "web",
+            None,
             None,
         ),
         "signInCallback" => {
@@ -587,10 +611,84 @@ fn request_for(
             },
         ),
         "listScheduledSends" => wire::list_scheduled_sends_request(None, org),
+        // P12.11: the caller's own BYOK keys (this fixture configures no BYOK: 503 after authorization), the export
+        // and the step-up deletion request (tests/privacy.rs covers them end to end).
+        "listByokKeys" => wire::list_byok_keys_request(None, org),
+        "putByokKey" => wire::put_byok_key_request(
+            "own",
+            key,
+            None,
+            org,
+            &wire::ByokKeyPut {
+                key: "canary-BYOK-sweep-123".to_owned(),
+                base_url: None,
+                consent: wire::ByokConsentInput {
+                    accepted: true,
+                    version: "byok-consent-2026-12".to_owned(),
+                },
+            },
+        ),
+        "revokeByokKey" => wire::revoke_byok_key_request("own", key, None, org),
+        "exportAccountData" => wire::export_account_data_request(key, None, org),
+        "requestAccountDeletion" => wire::request_account_deletion_request(key, None, org),
         // P12.07: the caller's own sessions; the revoke targets a second session of the owner of A (never the
         // requesting one, so the owner's token keeps working for the operations after it).
         "listSessions" => wire::list_sessions_request(None, org),
         "revokeSession" => wire::revoke_session_request(OWNER_A_SECOND_SESSION, key, None, org),
+        // P10.13: the owner's own device; the delete removes what the register stored (operation order).
+        "registerPush" => wire::register_push_request(
+            "push-device",
+            key,
+            None,
+            org,
+            &wire::PushRegistration {
+                platform: "web".to_owned(),
+                subscription: wire::PushSubscription {
+                    channel: wire::PushChannel::WebPush,
+                    endpoint: Some("https://push.example.test/send/e".to_owned()),
+                    p256dh: Some(format!("BA{}", "A".repeat(85))),
+                    auth: Some("A".repeat(22)),
+                    token: None,
+                },
+            },
+        ),
+        "unregisterPush" => wire::unregister_push_request("push-device", key, None, org),
+        "getNotificationPreviews" => wire::get_notification_previews_request(None, org),
+        "setNotificationPreviews" => wire::set_notification_previews_request(
+            key,
+            None,
+            org,
+            &wire::NotificationPreviewsChange { granted: true },
+        ),
+        // P14.01 (KR40): members, invitations and the audit trail. The invite targets the outsider; the role change
+        // is a desired state on A's team member (no change); the removal withdraws a seeded open invitation; the
+        // accept repeats the owner's own active membership (answered again); the own invitation list ignores the
+        // organization.
+        "listMemberships" => wire::list_memberships_request(None, org),
+        "inviteMember" => wire::invite_member_request(
+            key,
+            None,
+            org,
+            &wire::MemberInvite {
+                user_id: U_OUTSIDER.to_owned(),
+                role: wire::AssignableRole::Member,
+            },
+        ),
+        "changeMembershipRole" => wire::change_membership_role_request(
+            "01900000-0000-7000-8000-00000003a003",
+            key,
+            None,
+            org,
+            &wire::MembershipRoleChange {
+                role: wire::AssignableRole::Member,
+            },
+        ),
+        "removeMembership" => wire::remove_membership_request(SWEEP_INVITATION, key, None, org),
+        "acceptMembership" => {
+            wire::accept_membership_request("01900000-0000-7000-8000-00000003a001", key, None, org)
+        }
+        "listMyInvitations" => wire::list_my_invitations_request(None, org),
+        "listAuditEvents" => wire::list_audit_events_request(None, None, None, org),
         "listAgentGrants" => wire::list_agent_grants_request(None, org),
         "createAgentGrant" => wire::create_agent_grant_request(
             key,
@@ -605,6 +703,20 @@ fn request_for(
             },
         ),
         "revokeAgentGrant" => wire::revoke_agent_grant_request(&grants.agent_grant, key, None, org),
+        // P14.12: a pending MCP authorization lives in the API process; this fixture serves no MCP OAuth.
+        "getMcpAuthorization" => wire::get_mcp_authorization_request("e17-request", None, org),
+        "decideMcpAuthorization" => wire::decide_mcp_authorization_request(
+            "e17-request",
+            key,
+            None,
+            org,
+            &wire::McpAuthorizationDecision {
+                decision: wire::McpAuthorizationDecisionDecision::Deny,
+                scopes: None,
+                account_ids: None,
+                expires_at: None,
+            },
+        ),
         "listApprovals" => wire::list_approvals_request(None, org),
         "requestApproval" => wire::request_approval_request(
             key,
@@ -616,6 +728,7 @@ fn request_for(
                 content: wire::DraftContent {
                     to: vec!["to@example.test".to_owned()],
                     cc: Vec::new(),
+                    bcc: None,
                     subject: "s".to_owned(),
                     body_text: "b".to_owned(),
                 },
@@ -757,6 +870,7 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                 content: wire::DraftContent {
                     to: Vec::new(),
                     cc: Vec::new(),
+                    bcc: None,
                     subject: "s".to_owned(),
                     body_text: "b".to_owned(),
                 },
@@ -800,6 +914,7 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                 content: wire::DraftContent {
                     to: vec!["to@example.test".to_owned()],
                     cc: Vec::new(),
+                    bcc: None,
                     subject: "s".to_owned(),
                     body_text: "b".to_owned(),
                 },
@@ -1005,7 +1120,12 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
          INSERT INTO mailbox_grants (id, organization_id, mailbox_account_id, grantee_type, grantee_membership_id,
                                      scope, granted_by_membership_id)
          VALUES ('01900000-0000-7000-8000-00000006a0a3', '{ORG_A}', '{ACCT_A3}', 'member',
-                 '01900000-0000-7000-8000-00000003a001', 'manage', '01900000-0000-7000-8000-00000003a001');"
+                 '01900000-0000-7000-8000-00000003a001', 'manage', '01900000-0000-7000-8000-00000003a001');
+         INSERT INTO users (id, identity_issuer, identity_subject)
+         VALUES ('{SWEEP_INVITEE}', 'https://id.example.test', 'sweep-invitee');
+         INSERT INTO memberships (id, organization_id, user_id, role, status, invited_by_membership_id)
+         VALUES ('{SWEEP_INVITATION}', '{ORG_A}', '{SWEEP_INVITEE}', 'member', 'invited',
+                 '01900000-0000-7000-8000-00000003a001');"
     ))
     .await;
     let agent_scopes: Vec<String> = tenancy::scopes::AGENT_SCOPES
@@ -1100,9 +1220,35 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
             );
         }
         // The owner of A is allowed.
+        if spec.id == "requestAccountDeletion" {
+            // P12.11: with a stale authentication the request is refused (typed step-up) and changes nothing, so the
+            // owner's sessions survive for the operations after it; the accepted path is in tests/privacy.rs.
+            f.set_authenticated_ago(U_OWNER_A, 3600).await;
+        }
         let r = send(&app, allowed, Some(&owner)).await;
-        if spec.id == "authorizeAccountOAuth" {
-            // Authorized, then refused: no mail OAuth provider in this fixture.
+        if spec.id == "requestAccountDeletion" {
+            f.set_authenticated_ago(U_OWNER_A, 0).await;
+            assert_eq!(
+                (r.status, r.error_code().as_str()),
+                (401, "step_up_required")
+            );
+        } else if matches!(
+            spec.id,
+            "listByokKeys"
+                | "putByokKey"
+                | "revokeByokKey"
+                | "getMcpAuthorization"
+                | "decideMcpAuthorization"
+        ) {
+            // Authorized, then refused: this fixture configures no BYOK and no MCP OAuth (P14.12).
+            assert_eq!(
+                (r.status, r.error_code().as_str()),
+                (503, "provider_unavailable"),
+                "{}",
+                spec.id
+            );
+        } else if spec.id == "authorizeAccountOAuth" || spec.id == "discoverAccountSettings" {
+            // Authorized, then refused: no mail OAuth provider (P12.12: no discovery) in this fixture.
             assert_eq!(
                 (r.status, r.error_code().as_str()),
                 (503, "provider_unavailable")
@@ -1138,9 +1284,23 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                     | "getWorkingHours"
                     | "setWorkingHours"
                     | "listSessions"
+                    | "registerPush"
+                    | "unregisterPush"
+                    | "getNotificationPreviews"
+                    | "setNotificationPreviews"
                     | "listAgentGrants"
+                    | "getMcpAuthorization"
+                    | "decideMcpAuthorization"
                     | "listApprovals"
                     | "listWebhooks"
+                    | "listByokKeys"
+                    | "putByokKey"
+                    | "revokeByokKey"
+                    | "exportAccountData"
+                    | "requestAccountDeletion"
+                    | "listMemberships"
+                    | "inviteMember"
+                    | "listAuditEvents"
             ) && *user == U_PERSONAL
             {
                 continue; // the personal owner's own profile (and the model registry, own consent) is theirs
@@ -1156,19 +1316,52 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                     | "getWorkingHours"
                     | "setWorkingHours"
                     | "listSessions"
+                    | "registerPush"
+                    | "unregisterPush"
+                    | "getNotificationPreviews"
+                    | "setNotificationPreviews"
                     | "listAgentGrants"
+                    | "getMcpAuthorization"
+                    | "decideMcpAuthorization"
                     | "listApprovals"
                     | "listWebhooks"
+                    | "listByokKeys"
+                    | "putByokKey"
+                    | "revokeByokKey"
+                    | "exportAccountData"
+                    | "requestAccountDeletion"
+                    | "listMemberships"
+                    | "inviteMember"
+                    | "listAuditEvents"
             ) && *user == U_OWNER_B
                 && *org == Some(ORG_B)
             {
                 continue; // own organization, own profile
             }
-            if spec.id == "connectAccount"
+            if spec.id == "listAccounts"
                 && ((*user == U_PERSONAL && org.is_none())
                     || (*user == U_OWNER_B && *org == Some(ORG_B)))
             {
-                continue; // connecting into one's own organization is allowed
+                // P8 review r1: one's own organization lists only one's own accounts, never A's.
+                let r = send(
+                    &app,
+                    wire::list_accounts_request(None, *org),
+                    Some(&token(user)),
+                )
+                .await;
+                assert_eq!(r.status, 200, "listAccounts as {user} in {org:?}");
+                let listed = r.decode_as(wire::list_accounts_decode).expect("accounts");
+                assert!(
+                    listed.accounts.iter().all(|a| a.account_id != ACCT_A),
+                    "listAccounts as {user} in {org:?} revealed A's account"
+                );
+                continue;
+            }
+            if matches!(spec.id, "connectAccount" | "discoverAccountSettings")
+                && ((*user == U_PERSONAL && org.is_none())
+                    || (*user == U_OWNER_B && *org == Some(ORG_B)))
+            {
+                continue; // connecting (and discovering for it) in one's own organization is allowed
             }
             if matches!(
                 spec.id,
@@ -1181,6 +1374,32 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                 || (*user == U_OWNER_B && *org == Some(ORG_B)))
             {
                 continue; // one's own boxes in one's own organization (P10.04; never A's boxes)
+            }
+            if spec.id == "listMyInvitations" {
+                // P14.01: one's own invitations, whatever organization is named (a malformed header stays 404);
+                // never an invitation of A for someone else.
+                let r = send(
+                    &app,
+                    wire::list_my_invitations_request(None, *org),
+                    Some(&token(user)),
+                )
+                .await;
+                if *org == Some("not-a-uuid") {
+                    assert_eq!((r.status, r.error_code().as_str()), (404, "not_found"));
+                } else {
+                    assert_eq!(r.status, 200, "listMyInvitations as {user} in {org:?}");
+                    let listed = r
+                        .decode_as(wire::list_my_invitations_decode)
+                        .expect("invitations");
+                    assert!(
+                        listed
+                            .invitations
+                            .iter()
+                            .all(|i| i.membership_id != SWEEP_INVITATION),
+                        "listMyInvitations as {user} revealed another person's invitation"
+                    );
+                }
+                continue;
             }
             let own_org = (*user == U_PERSONAL && org.is_none())
                 || (*user == U_OWNER_B && *org == Some(ORG_B));
@@ -1245,8 +1464,32 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                     // Device sessions are listed with a session token only (P12.07): an agent token is no session.
                     Ok(()) if spec.path.starts_with("/v1/sessions") => (401, "unauthorized"),
                     Ok(()) if org.is_none() && AGENT_OWN.contains(&spec.id) => continue,
+                    // P8 review r1: in its own organization an agent lists only the accounts its grant names.
+                    Ok(()) if org.is_none() && spec.id == "listAccounts" => {
+                        let r =
+                            send(&app, wire::list_accounts_request(None, None), Some(agent)).await;
+                        assert_eq!(r.status, 200, "listAccounts as {label}");
+                        let ids: Vec<String> = r
+                            .decode_as(wire::list_accounts_decode)
+                            .expect("accounts")
+                            .accounts
+                            .into_iter()
+                            .map(|a| a.account_id)
+                            .collect();
+                        let own = if label.contains("unlisted") {
+                            ACCT_A3
+                        } else {
+                            ACCT_B
+                        };
+                        assert_eq!(ids, vec![own.to_owned()], "listAccounts as {label}");
+                        continue;
+                    }
                     // AI consent is the member's own decision (P14.02): refused to any agent, whatever it names.
                     Ok(()) if org.is_none() && spec.id == "setAiConsent" => (403, "scope_required"),
+                    // P14.01: one's own invitations are the member's, refused to any agent (profile:read granted).
+                    Ok(()) if org.is_none() && spec.id == "listMyInvitations" => {
+                        (403, "scope_required")
+                    }
                     // A smart box is its member's view state, not account data (P10.04): the member's own agent
                     // sees its member's boxes; their previews still cover only the accounts the grant lists.
                     Ok(())
@@ -1310,12 +1553,15 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
             }
         }
         // An ungranted member of A, and an ungranted account for the owner, are 404 on account endpoints.
-        // (A member may connect a mailbox of their own into the organization: covered by `accounts_over_http`.)
+        // (A member may connect a mailbox of their own into the organization: covered by `accounts_over_http`; an
+        // ungranted member lists an empty account list: `list_accounts_lists_only_granted_accounts`.)
         if !matches!(
             spec.id,
             "getMe"
                 | "getEntitlements"
+                | "listAccounts"
                 | "connectAccount"
+                | "discoverAccountSettings"
                 | "listModels"
                 | "getAiConsent"
                 | "setAiConsent"
@@ -1323,11 +1569,28 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
                 | "getWorkingHours"
                 | "setWorkingHours"
                 | "listSessions"
+                | "registerPush"
+                | "unregisterPush"
+                | "getNotificationPreviews"
+                | "setNotificationPreviews"
                 | "listAgentGrants"
+                | "getMcpAuthorization"
+                | "decideMcpAuthorization"
                 | "listApprovals"
                 | "listWebhooks"
                 | "listAutomations"
                 | "createAutomation"
+                | "listByokKeys"
+                | "putByokKey"
+                | "revokeByokKey"
+                | "exportAccountData"
+                | "requestAccountDeletion"
+                | "listMemberships"
+                | "inviteMember"
+                | "changeMembershipRole"
+                | "removeMembership"
+                | "listMyInvitations"
+                | "listAuditEvents"
         ) {
             let r = send(
                 &app,
@@ -1740,6 +2003,81 @@ async fn recv(ws: &mut Ws) -> serde_json::Value {
     }
 }
 
+/// P8 review r1: `GET /v1/accounts` lists exactly the request organization's accounts the caller holds a live grant
+/// on (directly or through a team), ordered by ID, as summaries; an ungranted, revoked or other-tenant account is
+/// never listed. The client seeds its local store from this list on a fresh profile.
+#[tokio::test(flavor = "multi_thread")]
+async fn list_accounts_lists_only_granted_accounts() {
+    let f = ApiFixture::start().await.expect("fixture");
+    let app = router(f.service.clone(), InstanceConfig::default());
+    let list = |user: &'static str, org: Option<&'static str>| {
+        let app = app.clone();
+        async move {
+            let r = send(
+                &app,
+                wire::list_accounts_request(None, org),
+                Some(&token(user)),
+            )
+            .await;
+            assert_eq!(
+                r.status,
+                200,
+                "{user} {org:?}: {}",
+                String::from_utf8_lossy(&r.body)
+            );
+            let raw = String::from_utf8_lossy(&r.body).into_owned();
+            assert!(!raw.contains("email") && !raw.contains("servers"), "{raw}");
+            r.decode_as(wire::list_accounts_decode)
+                .expect("accounts")
+                .accounts
+        }
+    };
+    let ids =
+        |v: &[wire::AccountSummary]| v.iter().map(|a| a.account_id.clone()).collect::<Vec<_>>();
+
+    let owner = list(U_OWNER_A, Some(ORG_A)).await;
+    assert_eq!(ids(&owner), vec![ACCT_A.to_owned(), ACCT_A2.to_owned()]);
+    assert_eq!(owner[0].kind, wire::AccountKind::Shared);
+    assert_eq!(owner[0].protocol, wire::MailProtocol::Jmap);
+    assert_eq!(owner[0].provider_preset, "fastmail");
+    assert_eq!(owner[0].connection_state, wire::ConnectionState::Connected);
+    assert!(owner[0].revision >= 1);
+    // A read grant, a team grant: only that account; no grant: nothing (A2's existence is not revealed).
+    assert_eq!(
+        ids(&list(U_READER_A, Some(ORG_A)).await),
+        vec![ACCT_A.to_owned()]
+    );
+    assert_eq!(
+        ids(&list(U_TEAM_A, Some(ORG_A)).await),
+        vec![ACCT_A.to_owned()]
+    );
+    assert!(list(U_NOGRANT_A, Some(ORG_A)).await.is_empty());
+    // An admin of B without a grant there lists nothing of B, and never A's accounts.
+    assert!(list(U_READER_A, Some(ORG_B)).await.is_empty());
+    assert_eq!(
+        ids(&list(U_OWNER_B, Some(ORG_B)).await),
+        vec![ACCT_B.to_owned()]
+    );
+    assert_eq!(ids(&list(U_PERSONAL, None).await), vec![ACCT_P.to_owned()]);
+    // A revoked or expired grant no longer lists the account.
+    f.exec(
+        "UPDATE mailbox_grants SET revoked_at = now() WHERE id = '01900000-0000-7000-8000-00000006a003';
+         UPDATE mailbox_grants SET expires_at = now() - interval '1 minute'
+          WHERE id = '01900000-0000-7000-8000-00000006a004';",
+    )
+    .await;
+    assert!(list(U_READER_A, Some(ORG_A)).await.is_empty());
+    assert!(list(U_TEAM_A, Some(ORG_A)).await.is_empty());
+    // Not a member: the same 404 as every member endpoint.
+    let r = send(
+        &app,
+        wire::list_accounts_request(None, Some(ORG_A)),
+        Some(&token(U_OUTSIDER)),
+    )
+    .await;
+    assert_eq!((r.status, r.error_code().as_str()), (404, "not_found"));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn accounts_over_http() {
     let f = ApiFixture::start().await.expect("fixture");
@@ -1829,6 +2167,64 @@ async fn accounts_over_http() {
     )
     .await;
     assert_eq!((r.status, r.error_code().as_str()), (401, "unauthorized"));
+
+    // P8.25: Other with the servers the user names → 201, the hosts are not echoed; a JMAP setting with both a
+    // session URL and a host, port 0, or servers for a fixed preset → 400.
+    let mut other = connect_body("me@posta.example.org");
+    other.provider_preset = "other".to_owned();
+    other.auth_method = wire::CredentialMethod::Password;
+    let mail = |host: &str, port: i64, security| wire::MailServer {
+        host: host.to_owned(),
+        port,
+        security,
+    };
+    other.servers = Some(wire::AccountServers {
+        imap: Some(mail(
+            "imap.posta.example.org",
+            993,
+            wire::TlsMode::ImplicitTls,
+        )),
+        smtp: Some(mail("smtp.posta.example.org", 587, wire::TlsMode::Starttls)),
+        jmap: None,
+    });
+    let r = send(
+        &app,
+        wire::connect_account_request("c-7", None, Some(ORG_A), &other),
+        Some(&owner),
+    )
+    .await;
+    assert_eq!(r.status, 201, "{}", String::from_utf8_lossy(&r.body));
+    assert!(!String::from_utf8_lossy(&r.body).contains("posta.example.org"));
+    let mut both = other.clone();
+    both.email = "you@posta.example.org".to_owned();
+    both.protocol = wire::MailProtocol::Jmap;
+    both.servers = Some(wire::AccountServers {
+        imap: None,
+        smtp: None,
+        jmap: Some(wire::JmapServerSetting {
+            session_url: Some("https://jmap.posta.example.org/session".to_owned()),
+            host: Some("jmap.posta.example.org".to_owned()),
+            port: None,
+        }),
+    });
+    let mut zero = other.clone();
+    zero.email = "zero@posta.example.org".to_owned();
+    zero.servers.as_mut().unwrap().imap.as_mut().unwrap().port = 0;
+    let mut fixed = connect_body("fixed@icloud.com");
+    fixed.servers = other.servers.clone();
+    for (n, body) in [both, zero, fixed].iter().enumerate() {
+        let r = send(
+            &app,
+            wire::connect_account_request(&format!("c-8-{n}"), None, Some(ORG_A), body),
+            Some(&owner),
+        )
+        .await;
+        assert_eq!(
+            (r.status, r.error_code().as_str()),
+            (400, "bad_request"),
+            "case {n}"
+        );
+    }
 
     // Disconnect: read-only grantee 403; stale authentication 401 step_up_required (typed); then 200 and 404.
     let r = send(

@@ -49,6 +49,8 @@
 
 ## Enforcement
 
-- `apps/client/tests/onboarding-ui.test.tsx` ("onboarding journey — Other (IMAP/JMAP)"): known domain → preset,
-  custom domain → Workspace / Microsoft 365 and the "not available yet" note.
+- `apps/client/tests/onboarding-ui.test.tsx` ("onboarding journey — Other (IMAP/JMAP)"): known domain → preset;
+  since P12.12 (2026-12-17) the fallback note is gone: the backend's `POST /v1/accounts/discovery` proposes a preset
+  or servers, the settings form (confirmation for outside or guessed hosts) connects with `servers`, and a failed
+  discovery leaves the manual form; backend proof `backend/crates/server-api/tests/account_discovery.rs`.
 - `TODO.md` P12.12 and P12.09 carry the remainder; the P12.06 text names them.

@@ -106,6 +106,7 @@ impl Ctx {
                 client: &c.request,
                 defaults: &defaults(),
                 ids,
+                bootstrap_code: None,
                 now,
             },
         )
@@ -262,6 +263,7 @@ async fn sign_in_provisions_once_and_validates_the_client(ctx: &mut Ctx) {
             client: &c.request,
             defaults: &defaults(),
             ids,
+            bootstrap_code: None,
             now: NOW,
         },
     )
@@ -290,6 +292,7 @@ async fn sign_in_provisions_once_and_validates_the_client(ctx: &mut Ctx) {
             client: &c.request,
             defaults: &defaults(),
             ids: again,
+            bootstrap_code: None,
             now: NOW,
         },
     )
@@ -338,6 +341,7 @@ async fn sign_in_provisions_once_and_validates_the_client(ctx: &mut Ctx) {
                 client: &request,
                 defaults: &defaults(),
                 ids,
+                bootstrap_code: None,
                 now: NOW,
             },
         )
@@ -1096,6 +1100,7 @@ async fn inactive_users_lose_access(ctx: &mut Ctx) {
             client: &c.request,
             defaults: &defaults(),
             ids,
+            bootstrap_code: None,
             now: NOW,
         },
     )

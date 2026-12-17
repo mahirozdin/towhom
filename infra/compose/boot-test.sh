@@ -5,11 +5,13 @@
 #   bash infra/compose/boot-test.sh            # build the three images, boot, check, tear down
 #   BOOT_SKIP_BUILD=1 bash infra/compose/boot-test.sh   # reuse already built images
 #
-# Flow: fresh secrets (init-secrets.sh) in a scratch directory → `docker compose build` (images
+# Flow: fresh secrets (init-secrets.sh) in a scratch directory → settings checked against config.schema.json
+# (check-config.py, P16.10) → `docker compose build` (images
 # towhom-backend:local, towhom-proxy:local, towhom-decision-model:local, the compose defaults, unless TOWHOM_*_IMAGE
 # name others) →
 # `up --wait` with TOWHOM_DOMAIN=localhost on free loopback ports → checks:
-#   * migrate and decision-model exited 0; api, postgres and proxy are healthy;
+#   * migrate and decision-model exited 0; api, postgres and proxy are healthy; migrate printed the one-time admin
+#     bootstrap code of the fresh instance once;
 #   * HTTPS through the proxy: `/` and a client route answer the web client's index.html, `/api/health` and
 #     `/api/v1/capabilities` answer the API (real providers, self-hosted instance), an unknown `/api/v1/…` is the
 #     typed JSON 404; plain HTTP redirects to HTTPS;
@@ -54,6 +56,7 @@ fail() {
 step() { echo "boot-test: $1"; }
 
 bash "$HERE/init-secrets.sh" "$TOWHOM_SECRETS_DIR" >/dev/null
+python3 "$HERE/check-config.py" >/dev/null || fail "the settings fail config.schema.json (check-config.py)"
 dc config -q || fail "compose config is invalid"
 if [ "${BOOT_SKIP_BUILD:-0}" != 1 ]; then
   step "building images (first build is slow: Rust release build, client bundle, model download)"
@@ -70,6 +73,8 @@ done
 for s in postgres api proxy; do
   [ "$(state '{{.State.Health.Status}}' "$s")" = healthy ] || fail "$s is not healthy"
 done
+# P16.10: a fresh instance gets its one-time admin bootstrap code, printed once by migrate (only its hash is stored).
+[ "$(dc logs --no-color migrate | grep -c 'TOWHOM_BOOTSTRAP_CODE=twb_')" = 1 ] || fail "migrate printed no admin bootstrap code"
 
 base="https://localhost:$TOWHOM_HTTPS_PORT"
 fetch() { curl -sk --max-time 10 -o "$scratch/body" -w '%{http_code} %{content_type}' "$@"; }

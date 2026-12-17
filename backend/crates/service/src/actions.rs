@@ -13,8 +13,9 @@
 //!   reconciles it. The recorded action holds IDs only (I-06).
 //! * **Access** — a live `manage` grant on the account; a read-only grantee gets `403 scope_required`, anyone
 //!   without a grant `404`. Every message and the destination folder must be live rows of that account (else
-//!   `404`, so another account's IDs are never confirmed). Human callers only: agent mutations (move/trash need
-//!   per-action approval, I-08) arrive with the agent API (P14).
+//!   `404`, so another account's IDs are never confirmed). An agent (P14.15, I-08) runs read, star and archive
+//!   under `mail:modify`; its trash or move needs the high-risk `mail:delete` plus a per-action approval, and as
+//!   actions have no approval path it is `403 scope_required` before any lookup, whatever the grant holds.
 //! * **Never** touches classification, virtual boxes or snooze (I-07): those are not provider actions.
 //!
 //! `GET /v1/operations/{id}` reads an operation of an account the caller can read (else `404`). A send (P8.16,
@@ -28,6 +29,9 @@ use sha2::{Digest, Sha256};
 use sqlx::Row;
 use storage::jobs::{self, Lane, NewJob};
 use tenancy::authz::{Authorized, Permission};
+use tenancy::scopes;
+
+use crate::agents::require_agent_scopes;
 
 use crate::{
     Caller, MODIFY_SCOPES, READ_SCOPES, Service, ServiceError, has_grant, new_id, now_ms,
@@ -65,6 +69,15 @@ impl ActionKind {
             Self::Archive => "archive",
             Self::Move => "move",
             Self::Trash => "trash",
+        }
+    }
+
+    /// The scope an agent needs on top of the operation's `mail:modify` (P14.15, I-08): trash and move need the
+    /// high-risk [`scopes::DELETE_SCOPE`] (hence a per-action approval); read, star and archive need nothing more.
+    pub fn agent_scope(self) -> Option<&'static str> {
+        match self {
+            Self::Move | Self::Trash => Some(scopes::DELETE_SCOPE),
+            Self::SetRead | Self::SetFlagged | Self::Archive => None,
         }
     }
 }
@@ -295,6 +308,11 @@ impl Service {
     ) -> Result<Operation, ServiceError> {
         validate_key(key)?;
         request.validate()?;
+        // An agent's trash or move needs `mail:delete` plus a per-action approval; actions have no approval path,
+        // so it is refused before any lookup or record (P14.15, I-08).
+        if let Some(scope) = request.kind.agent_scope() {
+            require_agent_scopes(&[scope])?;
+        }
         let account = request.account;
         let mut auth = self.begin(caller, Permission::MailboxModify).await?;
         let membership = auth.context.membership;

@@ -35,7 +35,10 @@ use storage::jobs::{Backoff, FailOutcome, Failure, JobQueue, Lane, LeasedJob};
 use crate::WorkerError;
 use crate::actions::{ActionResult, run_action};
 use crate::connector::MailboxAdapter;
-use crate::jobs::{BACKFILL_JOB, fence, open_backfill, seal_backfill, tenant_tx, yield_job};
+use crate::decide::{ClassifyPass, Decisions, RescorePass};
+use crate::jobs::{
+    BACKFILL_JOB, complete_job, fence, open_backfill, seal_backfill, tenant_tx, yield_job,
+};
 use connection_manager::lease::{AccountLease, LeaseManager};
 
 /// Job type of a recorded action (`service::actions::ACTION_JOB`).
@@ -107,6 +110,10 @@ pub struct CycleReport {
     pub confirmed: Vec<SendRecord>,
     /// P12.04: the account's snoozes and follow-ups that fell due or were closed by their reply.
     pub reminders: service::reminders::ReminderPass,
+    /// P10.12: the classification pass (new mail first), when the worker has a decision client.
+    pub classified: crate::decide::ClassifyPass,
+    /// P10.12: the account's `box.rescore` jobs, when the worker has a decision client.
+    pub rescored: crate::decide::RescorePass,
 }
 
 /// The sync store, recording the provider keys that vanished in committed change pages (the draft keys a
@@ -171,6 +178,8 @@ pub struct AccountWorker<A, B> {
     reconnected: bool,
     clock: Clock,
     renewal: Option<(Arc<LeaseManager>, u64)>,
+    decisions: Option<Decisions>,
+    push: service::reminders::PushGateways,
 }
 
 impl<A, B> std::fmt::Debug for AccountWorker<A, B> {
@@ -237,6 +246,8 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
             reconnected: true,
             clock,
             renewal: None,
+            decisions: None,
+            push: service::reminders::PushGateways::default(),
         })
     }
 
@@ -244,6 +255,19 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
     /// only checked there.
     pub fn with_lease_renewal(mut self, leases: Arc<LeaseManager>, lease_ms: u64) -> Self {
         self.renewal = Some((leases, lease_ms));
+        self
+    }
+
+    /// P10.12: classifies the account's mail and runs its `box.rescore` jobs every cycle with `decisions`.
+    pub fn with_decisions(mut self, decisions: Decisions) -> Self {
+        self.decisions = Some(decisions);
+        self
+    }
+
+    /// P10.13: the push gateways of this process (`service::webpush::production_gateways`); due reminders are
+    /// pushed through them. Without them (the default) due reminders wait unclaimed.
+    pub fn with_push(mut self, gateways: service::reminders::PushGateways) -> Self {
+        self.push = gateways;
         self
     }
 
@@ -319,10 +343,16 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
         self.gate.hint()
     }
 
-    /// One delta run (with a reconciliation snapshot when due); paused sends of vanished drafts are returned.
+    /// One delta run (with a reconciliation snapshot when due) after a fresh mailbox enumeration; paused sends of
+    /// vanished drafts are returned.
     async fn delta(&mut self, report: &mut CycleReport) -> Result<(), WorkerError> {
         let account = self.account();
         let now = self.now();
+        // P8.29: enumerate the mailboxes before every delta run (and so before every periodic snapshot), so a
+        // mailbox created in another client after the account was taken is mapped: IMAP enumerates it and JMAP
+        // keeps its locations instead of dropping them as unmapped. An unchanged map leaves the adapter as it is.
+        self.keep_lease().await?;
+        self.sync_folders().await?;
         let recording = Recording {
             inner: &self.store,
             vanished: Mutex::new(Vec::new()),
@@ -378,7 +408,8 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
     }
 
     /// One cycle: the delta run while hints are pending (each hint during a run is one follow-up), then the
-    /// account's `mail.action` jobs, a few backfill steps and the due sends.
+    /// classification pass, the account's `mail.action` jobs, a few backfill steps, the due sends, the reminder due
+    /// pass and the `box.rescore` jobs.
     pub async fn cycle(&mut self) -> Result<CycleReport, WorkerError> {
         let mut report = CycleReport::default();
         self.keep_lease().await?;
@@ -396,23 +427,66 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
             }
         }
         self.keep_lease().await?;
+        // New mail is classified first (then pushed); custom-box rescoring is the lowest-priority work of a cycle.
+        report.classified = self.run_classification().await?;
         report.confirmed = self.reconcile_sent().await?;
         report.actions = self.run_actions().await?;
         report.backfilled = self.run_backfill().await?;
         report.submitted = self.run_sends().await?;
         report.reminders = self.run_reminders().await?;
+        report.rescored = self.run_box_rescore().await?;
         Ok(report)
     }
 
-    /// P12.04: the reminder due pass of this account (`service::reminders::fire_due`). This process holds no push
-    /// gateway, so due reminders wait unclaimed for a process that can push (`notified_at` stays empty); falling due
-    /// and closing answered follow-ups happen here. Virtual state only: no provider call (I-07).
+    /// P10.12: one bounded classification pass of the account (`crate::decide::run_classification`); nothing
+    /// without a decision client.
+    pub async fn run_classification(&self) -> Result<ClassifyPass, WorkerError> {
+        let Some(decisions) = &self.decisions else {
+            return Ok(ClassifyPass::default());
+        };
+        self.keep_lease().await?;
+        crate::decide::run_classification(
+            &self.pool,
+            &self.owner,
+            &self.lease,
+            &self.adapter,
+            &self.keys,
+            decisions,
+            self.now(),
+        )
+        .await
+    }
+
+    /// P10.12: the account's due `box.rescore` jobs (`crate::decide::run_box_rescore`); nothing without a
+    /// decision client.
+    pub async fn run_box_rescore(&self) -> Result<RescorePass, WorkerError> {
+        let Some(decisions) = &self.decisions else {
+            return Ok(RescorePass::default());
+        };
+        self.keep_lease().await?;
+        crate::decide::run_box_rescore(
+            &self.pool,
+            &self.owner,
+            &self.lease,
+            &self.adapter,
+            &self.keys,
+            &self.queue,
+            decisions,
+            self.now(),
+        )
+        .await
+    }
+
+    /// P12.04: the reminder due pass of this account (`service::reminders::fire_due`) with this process's push
+    /// gateways ([`Self::with_push`], P10.13). Without a gateway due reminders wait unclaimed for a process that can
+    /// push (`notified_at` stays empty); falling due and closing answered follow-ups happen here either way. Virtual
+    /// state only: no provider call (I-07).
     pub async fn run_reminders(&self) -> Result<service::reminders::ReminderPass, WorkerError> {
         self.keep_lease().await?;
         service::reminders::fire_due(
             &self.pool,
             &self.keys,
-            &service::reminders::PushGateways::default(),
+            &self.push,
             self.lease.account,
             self.now(),
         )
@@ -577,10 +651,9 @@ impl<A: MailboxAdapter, B: BodySink + Sync> AccountWorker<A, B> {
         let fetched = state.fetched - before;
         match state.status {
             BackfillStatus::Done | BackfillStatus::Cancelled => {
-                self.queue
-                    .complete(&job, self.now())
-                    .await
-                    .map_err(|_| WorkerError::Database)?;
+                // The final counters go into the record with the completion: the view reads them from there.
+                let sealed = seal_backfill(&self.keys, self.lease.account, &plan, &state)?;
+                complete_job(&self.pool, &job, &sealed, self.now()).await?;
             }
             BackfillStatus::Running | BackfillStatus::Paused => {
                 let sealed = seal_backfill(&self.keys, self.lease.account, &plan, &state)?;

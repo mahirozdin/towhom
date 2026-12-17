@@ -11,6 +11,7 @@
 //! | `TOWHOM_EGRESS` | `self_hosted` (default: private provider hosts allowed) or `official_cloud` (public addresses only) |
 //! | `TOWHOM_DB_MAX_CONNECTIONS` | application pool size (default 16) |
 //! | `TOWHOM_MAILBOX_OAUTH_MICROSOFT_*` | ToWhom's OAuth client at Microsoft ([`parse_mailbox_oauth`]); unset → OAuth mailboxes are unavailable |
+//! | `TOWHOM_VAPID_PRIVATE_KEY_FILE`, `TOWHOM_VAPID_SUBJECT` | the instance's Web Push identity, the same as the API process's (P10.13, `service::webpush`); both or neither. Set → the worker pushes through the Web Push gateway; unset → no Web Push |
 //!
 //! An empty variable counts as unset. Errors name the variable, never its value.
 
@@ -45,6 +46,8 @@ pub struct ProcessConfig {
     pub max_connections: u32,
     /// ToWhom's mailbox OAuth client (Microsoft); `None` = not configured.
     pub mailbox_oauth: Option<MailboxOAuthProvider>,
+    /// The instance's VAPID identity (P10.13); `None` = no Web Push.
+    pub web_push: Option<service::webpush::WebPushSettings>,
 }
 
 impl std::fmt::Debug for ProcessConfig {
@@ -54,6 +57,7 @@ impl std::fmt::Debug for ProcessConfig {
             .field("egress", &self.egress)
             .field("max_connections", &self.max_connections)
             .field("mailbox_oauth", &self.mailbox_oauth)
+            .field("web_push", &self.web_push.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -206,6 +210,11 @@ pub fn valid_worker_id(id: &str) -> bool {
 }
 
 impl ProcessConfig {
+    /// The push gateways this process delivers through (P10.13): Web Push when the VAPID identity is configured.
+    pub fn push_gateways(&self) -> service::reminders::PushGateways {
+        service::webpush::production_gateways(self.web_push.clone())
+    }
+
     /// Reads the configuration through `var` (the process environment in production).
     pub fn from_env(var: impl Fn(&str) -> Option<String>) -> Result<Self, String> {
         let var = |name: &str| var(name).filter(|v| !v.trim().is_empty());
@@ -252,6 +261,7 @@ impl ProcessConfig {
                 .ok_or("TOWHOM_DB_MAX_CONNECTIONS must be an integer from 1 to 1000")?,
         };
         let mailbox_oauth = parse_mailbox_oauth(var)?;
+        let web_push = service::webpush::WebPushSettings::from_env(var)?;
         Ok(Self {
             database_url,
             vault_database_url,
@@ -262,6 +272,7 @@ impl ProcessConfig {
             egress,
             max_connections,
             mailbox_oauth,
+            web_push,
         })
     }
 }
@@ -393,6 +404,20 @@ mod tests {
                 .unwrap()
                 .egress,
             EgressPolicy::official_cloud()
+        );
+        // P10.13: no VAPID identity → no Web Push gateway; half of it is refused naming the missing variable.
+        assert!(c.web_push.is_none() && c.push_gateways().web_push.is_none());
+        let e = ProcessConfig::from_env(env(&[("TOWHOM_VAPID_SUBJECT", "mailto:ops@example.org")]))
+            .unwrap_err();
+        assert!(e.contains("TOWHOM_VAPID_PRIVATE_KEY_FILE"), "{e}");
+        let e = ProcessConfig::from_env(env(&[
+            ("TOWHOM_VAPID_PRIVATE_KEY_FILE", "/nonexistent/secret-path"),
+            ("TOWHOM_VAPID_SUBJECT", "mailto:ops@example.org"),
+        ]))
+        .unwrap_err();
+        assert!(
+            e.contains("TOWHOM_VAPID_PRIVATE_KEY_FILE") && !e.contains("secret-path"),
+            "{e}"
         );
         std::fs::remove_dir_all(&dir).ok();
     }

@@ -31,6 +31,8 @@ tokio = { version = "1.54.1", features = ["time"], optional = true }
 
 [dev-dependencies]
 storage = { path = ".", features = ["harness"] }
+# P14.13: checks that `webhook_outbox::WebhookData` writes valid JSON.
+serde_json = "1.0.157"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "time"] }
 
 [lints]

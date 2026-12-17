@@ -5,8 +5,8 @@
 // session itself needs a connected mailbox account (P8). P12.06: the signed-in view runs onboarding (steps 3–6) when
 // `onboarding` is given; a tab that only received a mailbox sign-in redirect (web: the provider page opened in a new
 // tab) says it can be closed. P12.07: the signed-in view gets the device security wiring (`security`). P14.03: and the
-// approval queue (`approvals`).
-import { MailScreen } from '../features/mail/MailScreen';
+// approval queue (`approvals`). P10.14: and the mail area once the session's store is open (`mail`).
+import { type ReactNode, Suspense, lazy } from 'react';
 import { SignInScreen } from '../features/signin/SignInScreen';
 import { SignedInView } from '../features/signin/SignedInView';
 import type { OnboardingProps } from '../features/onboarding/Onboarding';
@@ -16,6 +16,9 @@ import { useT } from '../i18n/I18nProvider';
 import type { MessageKey } from '../i18n';
 import type { ServerIdentity } from '../session/handshake';
 import type { BodySource, MailStoreCaller } from '../store/mailbox';
+
+// The basic mail screen of a mailbox session: its own chunk (shares its parts with the mail area; entry budget, §16.1).
+const MailScreen = lazy(() => import('../features/mail/MailScreen').then((m) => ({ default: m.MailScreen })));
 
 export interface MailSession {
   store: MailStoreCaller;
@@ -37,6 +40,8 @@ export interface AppShellProps {
   security?: DeviceSecurityProps | undefined;
   /** The approval queue for the signed-in view (P14.03). */
   approvals?: ApprovalQueueProps | undefined;
+  /** The mail area for the signed-in view (P10.14): workspace with Screener and action views, custom boxes. */
+  mail?: ReactNode;
   /** Onboarding wiring for the signed-in view (P12.06). */
   onboarding?: Omit<OnboardingProps, 'onFinish'> | undefined;
   /** This tab only received a mailbox sign-in redirect and has no session of its own. */
@@ -53,9 +58,15 @@ function MailboxReturned() {
   );
 }
 
-export function AppShell({ session, signedIn, signInError, initialAddress, connect, signIn, signOut, onboarding, mailboxReturned, security, approvals }: AppShellProps) {
-  if (session) return <MailScreen store={session.store} accountId={session.accountId} bodySource={session.bodySource} />;
-  if (signedIn) return <SignedInView server={signedIn} onSignOut={() => signOut?.()} onboarding={onboarding} security={security} approvals={approvals} />;
+export function AppShell({ session, signedIn, signInError, initialAddress, connect, signIn, signOut, onboarding, mailboxReturned, security, approvals, mail }: AppShellProps) {
+  if (session) {
+    return (
+      <Suspense fallback={null}>
+        <MailScreen store={session.store} accountId={session.accountId} bodySource={session.bodySource} />
+      </Suspense>
+    );
+  }
+  if (signedIn) return <SignedInView server={signedIn} onSignOut={() => signOut?.()} onboarding={onboarding} security={security} approvals={approvals} mail={mail} />;
   if (mailboxReturned) return <MailboxReturned />;
   return (
     <SignInScreen

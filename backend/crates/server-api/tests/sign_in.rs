@@ -355,6 +355,7 @@ fn authorize(redirect: &str, challenge: &str, method: &str) -> wire::Request {
         "device-1",
         "web",
         None,
+        None,
     )
 }
 
@@ -853,6 +854,7 @@ async fn bad_requests_and_refused_logins_create_nothing() {
                 "d",
                 "web",
                 None,
+                None,
             ),
             "implicit flow",
         ),
@@ -865,6 +867,7 @@ async fn bad_requests_and_refused_logins_create_nothing() {
                 CLIENT_STATE,
                 "d",
                 "amiga",
+                None,
                 None,
             ),
             "unknown platform",
@@ -1056,4 +1059,119 @@ async fn the_identity_provider_is_reached_only_over_verified_https() {
         "no request completed over an untrusted connection"
     );
     assert_eq!(f.count("SELECT count(*) FROM users").await, users_before);
+}
+
+/// P16.10 (owner decision KR42): on a fresh, unclaimed instance `GET /v1/auth/authorize` forwards the one-time admin
+/// bootstrap code; a login without it or with a wrong one returns to the client with `error=access_denied` and
+/// creates nothing; the first login with it signs in and claims the instance; afterwards logins need no code.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unclaimed_instance_admits_only_the_bootstrap_code() {
+    const CODE: &str = "twb_bootstrap-code-for-the-http-test-0123456789";
+    let f = ApiFixture::start().await.expect("fixture");
+    // The fixture database has seed users; install an unclaimed row directly (as a fresh instance would hold).
+    f.texts(&format!(
+        "INSERT INTO instance_bootstrap (id, code_hash, issued_at)
+         VALUES (gen_random_uuid(), sha256(convert_to('{CODE}', 'UTF8')), now()) RETURNING id::text"
+    ))
+    .await;
+    let idp = MockIdp::start().await;
+    let service = f
+        .service
+        .clone()
+        .with_sign_in(idp.config(true), Arc::new(idp.transport()));
+    let app = router(service, InstanceConfig::default());
+    let users_before = f.count("SELECT count(*) FROM users").await;
+
+    let login = |code: Option<&'static str>| {
+        let app = app.clone();
+        async move {
+            let req = wire::authorize_sign_in_request(
+                "code",
+                CLIENT_REDIRECT,
+                &challenge(),
+                "S256",
+                CLIENT_STATE,
+                "device-1",
+                "web",
+                code,
+                None,
+            );
+            let r = send(&app, req, None).await;
+            assert_eq!(r.status, 302, "{}", String::from_utf8_lossy(&r.body));
+            r.location.expect("Location")
+        }
+    };
+    let finish = |idp_url: String, idp_code: &'static str, subject: &'static str| {
+        let app = app.clone();
+        let idp = &idp;
+        async move {
+            let q = query(&idp_url);
+            idp.approve(&idp_url, idp_code, idp.id_token(&q["nonce"], subject, &[]));
+            let cb = callback(&app, &idp_url, Some(idp_code), Some(&idp.issuer), None).await;
+            assert_eq!(cb.status, 302, "{}", String::from_utf8_lossy(&cb.body));
+            query(&cb.location.expect("Location"))
+        }
+    };
+
+    for (i, code) in [None, Some("twb_wrong")].into_iter().enumerate() {
+        let idp_code = ["idp-b-1", "idp-b-2"][i];
+        let back = finish(login(code).await, idp_code, "intruder").await;
+        assert_eq!(
+            back.get("error").map(String::as_str),
+            Some("access_denied"),
+            "{code:?}"
+        );
+        assert_eq!(back["state"], CLIENT_STATE);
+        assert!(!back.contains_key("code"));
+    }
+    assert_eq!(
+        f.count("SELECT count(*) FROM users").await,
+        users_before,
+        "nothing created"
+    );
+
+    // A malformed code is the typed 400 at authorize (no redirect).
+    let long = Box::leak("x".repeat(129).into_boxed_str());
+    let r = send(
+        &app,
+        wire::authorize_sign_in_request(
+            "code",
+            CLIENT_REDIRECT,
+            &challenge(),
+            "S256",
+            CLIENT_STATE,
+            "device-1",
+            "web",
+            Some(long),
+            None,
+        ),
+        None,
+    )
+    .await;
+    assert_eq!((r.status, r.error_code().as_str()), (400, "bad_request"));
+    assert!(r.location.is_none());
+
+    let back = finish(login(Some(CODE)).await, "idp-b-3", "operator").await;
+    assert!(back["code"].starts_with("twc_"), "{back:?}");
+    assert_eq!(
+        f.count("SELECT count(*) FROM users").await,
+        users_before + 1
+    );
+    assert_eq!(
+        f.count(
+            "SELECT count(*) FROM instance_bootstrap b JOIN users u ON u.id = b.admin_user_id
+              WHERE u.identity_subject = 'operator' AND b.code_hash IS NULL AND b.claimed_at IS NOT NULL"
+        )
+        .await,
+        1,
+        "the operator is the instance admin"
+    );
+
+    // Claimed: the provider's users sign in without a code.
+    let back = finish(login(None).await, "idp-b-4", "colleague").await;
+    assert!(back["code"].starts_with("twc_"), "{back:?}");
+    assert_eq!(
+        f.count("SELECT count(*) FROM users").await,
+        users_before + 2
+    );
 }

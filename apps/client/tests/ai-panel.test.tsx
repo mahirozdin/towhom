@@ -324,6 +324,7 @@ function store(messages: StoredMessage[] = []): MailStoreCaller {
     listMailboxFolders: () => [],
     listFolders: () => [],
     inboxCounts: () => ({ importantUnread: 0, review: 0 }),
+    boxCounts: () => ({ importantUnread: 0, review: 0, actionRequired: 0, awaitingReply: 0, possiblyMissed: 0, allUnread: 0, categories: null }),
     listInbox: () => messages,
     listThread: () => messages,
     getSetting: () => null,

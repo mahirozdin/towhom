@@ -11,6 +11,11 @@
 //! 3. upserts `messages` / `message_locations` / `threads` keyed by provider key, appends one
 //!    `change_log` event per real change (`storage::changes::append`, content-free payload) and
 //!    tombstones vanished rows (and, on a generation's last page, the rows the snapshot no longer saw);
+//!    Each change also writes its webhook events (P14.13, `storage::webhook_outbox`, same transaction):
+//!    `message.received` (+ `thread.reply_received` when the conversation already held mail) for a message that
+//!    arrived through the delta — snapshot pages are existing mail and are not announced as received —,
+//!    `message.updated`, `message.deleted` and `thread.updated` whenever a conversation gained, lost or swapped a
+//!    message;
 //! 4. writes the next checkpoint, field-encrypted (`sync_states.cursor_enc`, bound to the account) with
 //!    the lease epoch, which never goes backwards.
 //!
@@ -31,6 +36,7 @@ use sqlx::postgres::{PgConnection, PgPool};
 use sqlx::{Postgres, Row, Transaction};
 use storage::changes::{self, NewChange, SafePayload};
 use storage::field::{FieldContext, FieldKeyring};
+use storage::webhook_outbox::{self, WebhookData};
 
 use crate::backfill::{BackfillItem, BackfillSource, Position, StageFilter};
 use crate::folders::{FolderChanges, FolderMap, FolderRole, RemoteFolder};
@@ -385,6 +391,92 @@ impl PgSyncStore {
         Ok(())
     }
 
+    /// Writes one webhook event about the lease's account in the commit's transaction (P14.13, transactional
+    /// outbox; metadata only, I-06).
+    async fn hook(
+        &self,
+        conn: &mut PgConnection,
+        event_type: &'static str,
+        data: WebhookData,
+    ) -> Result<(), StoreError> {
+        webhook_outbox::emit_data(
+            conn,
+            self.lease.organization,
+            Some(self.lease.account),
+            None,
+            event_type,
+            &data,
+        )
+        .await
+        .map_err(|_| StoreError::Unavailable)?;
+        Ok(())
+    }
+
+    /// `thread.updated` for `thread` at its current revision.
+    async fn thread_updated(
+        &self,
+        conn: &mut PgConnection,
+        thread: Uuid,
+    ) -> Result<(), StoreError> {
+        let revision: Option<i64> =
+            sqlx::query_scalar("SELECT revision FROM threads WHERE id = $1::uuid")
+                .bind(thread.to_string())
+                .fetch_optional(&mut *conn)
+                .await
+                .map_err(unavailable)?;
+        let Some(revision) = revision else {
+            return Ok(());
+        };
+        self.hook(
+            conn,
+            "thread.updated",
+            WebhookData::new()
+                .id("thread_id", thread)
+                .int("revision", revision.max(1)),
+        )
+        .await
+    }
+
+    /// A message that arrived through the provider's delta: `message.received`, `thread.reply_received` when the
+    /// conversation already held another live message, and `thread.updated`.
+    async fn announce_new(
+        &self,
+        conn: &mut PgConnection,
+        message: Uuid,
+        thread: Uuid,
+        revision: i64,
+    ) -> Result<(), StoreError> {
+        self.hook(
+            conn,
+            "message.received",
+            WebhookData::new()
+                .id("message_id", message)
+                .id("thread_id", thread)
+                .int("revision", revision.max(1)),
+        )
+        .await?;
+        let others: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM messages
+                             WHERE thread_id = $1::uuid AND id <> $2::uuid AND deleted_at IS NULL)",
+        )
+        .bind(thread.to_string())
+        .bind(message.to_string())
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(unavailable)?;
+        if others {
+            self.hook(
+                conn,
+                "thread.reply_received",
+                WebhookData::new()
+                    .id("thread_id", thread)
+                    .id("message_id", message),
+            )
+            .await?;
+        }
+        self.thread_updated(conn, thread).await
+    }
+
     async fn live_folders(&self, conn: &mut PgConnection) -> Result<BTreeSet<Uuid>, StoreError> {
         let rows: Vec<String> = sqlx::query_scalar(
             "SELECT id::text FROM folders WHERE mailbox_account_id = $1::uuid AND deleted_at IS NULL",
@@ -625,6 +717,14 @@ impl PgSyncStore {
             );
             self.event(conn, &event, "message.updated", id, revision, payload)
                 .await?;
+            self.hook(
+                conn,
+                "message.updated",
+                WebhookData::new()
+                    .id("message_id", id)
+                    .int("revision", revision.max(1)),
+            )
+            .await?;
             applied.updated += 1;
         }
         sqlx::query(
@@ -638,6 +738,7 @@ impl PgSyncStore {
         .map_err(unavailable)?;
         if latest > i64::MIN {
             self.touch_thread(conn, winner, Timestamp(latest)).await?;
+            self.thread_updated(conn, winner).await?;
         }
         Ok(())
     }
@@ -772,6 +873,7 @@ impl PgSyncStore {
         known_folders: &BTreeSet<Uuid>,
         meta: &RemoteMessage,
         generation: i64,
+        live: bool,
         applied: &mut Applied,
     ) -> Result<(), StoreError> {
         if meta.key.account() != self.lease.account {
@@ -850,6 +952,18 @@ impl PgSyncStore {
                     Self::message_payload(meta, thread, &folders),
                 )
                 .await?;
+                self.hook(
+                    conn,
+                    "message.updated",
+                    WebhookData::new()
+                        .id("message_id", row.id)
+                        .int("revision", revision.max(1)),
+                )
+                .await?;
+                if thread != row.thread {
+                    self.thread_updated(conn, row.thread).await?;
+                    self.thread_updated(conn, thread).await?;
+                }
                 applied.updated += 1;
             }
             None => {
@@ -887,6 +1001,9 @@ impl PgSyncStore {
                     Self::message_payload(meta, thread, &folders),
                 )
                 .await?;
+                if live {
+                    self.announce_new(conn, id, thread, revision).await?;
+                }
                 applied.created += 1;
             }
         }
@@ -912,6 +1029,15 @@ impl PgSyncStore {
                 SafePayload::new(),
             )
             .await?;
+            self.hook(
+                conn,
+                "message.deleted",
+                WebhookData::new().id("message_id", id),
+            )
+            .await?;
+            if let Some(thread) = r.get::<Option<&str>, _>(3) {
+                self.thread_updated(conn, parse_uuid(thread)?).await?;
+            }
             applied.removed += 1;
         }
         Ok(())
@@ -926,7 +1052,7 @@ impl PgSyncStore {
         let rows = sqlx::query(
             "UPDATE messages SET deleted_at = now()
               WHERE mailbox_account_id = $1::uuid AND provider_key = $2 AND deleted_at IS NULL
-             RETURNING id::text, revision, uuidv7()::text",
+             RETURNING id::text, revision, uuidv7()::text, thread_id::text",
         )
         .bind(self.lease.account.to_string())
         .bind(key_text(key))
@@ -1110,14 +1236,16 @@ impl SyncStore for PgSyncStore {
         let folders = self.live_folders(&mut tx).await?;
         let mut applied = Applied::default();
         for m in messages {
-            self.upsert(&mut tx, &folders, m, generation, &mut applied)
+            // A snapshot page holds the account's existing mail, not mail that just arrived: it is not announced
+            // as `message.received` (a newly connected account would otherwise replay its whole history).
+            self.upsert(&mut tx, &folders, m, generation, false, &mut applied)
                 .await?;
         }
         if sweep {
             let rows = sqlx::query(
                 "UPDATE messages SET deleted_at = now()
                   WHERE mailbox_account_id = $1::uuid AND deleted_at IS NULL AND sync_generation < $2
-                 RETURNING id::text, revision, uuidv7()::text",
+                 RETURNING id::text, revision, uuidv7()::text, thread_id::text",
             )
             .bind(self.lease.account.to_string())
             .bind(generation)
@@ -1145,7 +1273,7 @@ impl SyncStore for PgSyncStore {
         for change in changes {
             match change {
                 RemoteChange::Upsert(m) => {
-                    self.upsert(&mut tx, &folders, m, generation, &mut applied)
+                    self.upsert(&mut tx, &folders, m, generation, true, &mut applied)
                         .await?
                 }
                 RemoteChange::Vanished(key) => self.remove(&mut tx, key, &mut applied).await?,

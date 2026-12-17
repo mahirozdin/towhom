@@ -95,6 +95,22 @@ fn a_box_matches_when_any_label_reaches_its_min_score() {
     );
     // Exactly at the threshold matches.
     assert!(t.score(&[0.8, 0.0]).expect("score").matched);
+    // A threshold whose f32 score sits just below it in f64 (0.9 as f32 is 0.899999976...) still matches: the match
+    // is decided on the stored precision (P10.17).
+    for min in [0.9, 0.7, 0.3, 0.1] {
+        let exact = task(1, &[("a customer asks for payment", min)]);
+        assert!(
+            exact.score(&[min as f32]).expect("score").matched,
+            "score {min} must reach min_score {min}"
+        );
+        assert!(
+            !exact
+                .score(&[(min - 0.0001) as f32])
+                .expect("score")
+                .matched,
+            "score below {min} must not reach it"
+        );
+    }
     // Scores are kept to four places and the match is decided on the kept value.
     assert_eq!(
         t.score(&[0.799_96, 0.1]).expect("score"),
@@ -428,6 +444,23 @@ async fn the_score_cache_is_versioned_and_never_takes_a_stale_score() {
         Some(score(&[0.7], 0.7, true))
     );
     assert_eq!(cached(&app, 'a', "60", &key(1, M1, 1)).await, None);
+    // A threshold exactly at the stored score matches after a re-key too (0.7 as real is 0.699999988...; P10.17).
+    let v3 = task(3, &[("a customer asks for payment", 0.7)]);
+    {
+        let mut tx = tenancy::scoped(&app, org('a'), None).await.expect("scope");
+        assert_eq!(rekey_box_scores(&mut tx, 2, &v3).await.expect("rekey"), 2);
+        tx.commit().await.expect("tx commit");
+    }
+    assert_eq!(
+        cached(&app, 'a', "60", &key(3, M1, 1)).await,
+        Some(score(&[0.7], 0.7, true))
+    );
+    // And back to version 2 for the rest of the scenario.
+    {
+        let mut tx = tenancy::scoped(&app, org('a'), None).await.expect("scope");
+        assert_eq!(rekey_box_scores(&mut tx, 3, &v2).await.expect("rekey"), 2);
+        tx.commit().await.expect("tx commit");
+    }
     // The new version scores message 62.
     assert_eq!(
         commit(

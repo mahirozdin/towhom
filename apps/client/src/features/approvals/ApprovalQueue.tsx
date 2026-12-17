@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Approval queue panel (P14.03, UX-16): the agent requests waiting for the member, each with "Review", which opens
-// the exact preview (from, to, cc, subject and the plain-text body exactly as they would be sent, shown as text —
+// the exact preview (from, to, cc, bcc when the draft has blind recipients (P12.01), subject and the plain-text body exactly as they would be sent, shown as text —
 // never rendered as HTML, never with links or images loaded) and "Approve" / "Deny". A draft that changed after the
 // request cannot be approved (the backend refuses; the panel says so and offers Deny). Decided, expired and used
 // approvals stay listed with their state. Logic: approvalQueue.ts.
@@ -34,6 +34,12 @@ function Preview({ p }: { p: ApprovalPreview }) {
       <dd data-field="to">{list(p.content.to)}</dd>
       <dt>{t('approvals.preview.cc')}</dt>
       <dd data-field="cc">{list(p.content.cc)}</dd>
+      {p.content.bcc?.length ? (
+        <>
+          <dt>{t('approvals.preview.bcc')}</dt>
+          <dd data-field="bcc">{list(p.content.bcc)}</dd>
+        </>
+      ) : null}
       <dt>{t('approvals.preview.subject')}</dt>
       <dd data-field="subject">{p.content.subject}</dd>
       <dt>{t('approvals.preview.body')}</dt>

@@ -42,6 +42,10 @@
 ## Consequences
 
 - Until P12.13 the app keeps no local cache at all, so no session (public or not) persists mail on the device.
+- Done (2026-12-17): the app shell's mail runtimes (P8.33) open the session's store with
+  `openSessionStore(…, { publicComputer })`, and Settings and the mail views use that store (P12.13);
+  `apps/client/tests/app-settings.test.tsx` signs in as a public computer and sees the store opened with
+  `persistent: false` (a normal sign-in: `persistent: true`).
 
 ## Enforcement
 

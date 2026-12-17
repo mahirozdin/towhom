@@ -5,7 +5,8 @@
 //! router ([`server_api::http::router`]) over the shared service layer ([`service::Service`]), on a PostgreSQL
 //! pool, a change-feed cursor keyring and request quotas read from the environment and secret files
 //! ([`RootConfig::from_env`]); the `LISTEN` task that feeds `WS /v1/live` ([`service::Service::run_live_listener`],
-//! restarted with backoff); and a graceful shutdown on `SIGTERM`/`SIGINT` (stop accepting, drain in-flight requests
+//! restarted with backoff); the webhook delivery loop when configured ([`crate::webhooks::deliver_until`]); and a
+//! graceful shutdown on `SIGTERM`/`SIGINT` (stop accepting, drain in-flight requests
 //! for at most [`SHUTDOWN_GRACE`], stop the listener task, close the pool).
 //!
 //! Configuration (docs/self-hosting/deployment.md#api-process-configuration):
@@ -18,6 +19,7 @@
 //! | `TOWHOM_QUOTA_ORGANIZATION`, `_USER`, `_AGENT`, `_MAILBOX` | `<requests>/<seconds>` per subject; unset = unlimited (plan limits are an open item) |
 //! | `TOWHOM_BILLING` | `self_hosted` (default: the local entitlement provider, everything unlocked, no billing) or `official_cloud` (plan matrix, P15.07) |
 //! | `TOWHOM_ENTITLEMENT_MATRIX_FILE` | `official_cloud` only: the plan matrix JSON (default: the §2.1 proposal); refused on a self-hosted instance |
+//! | `TOWHOM_ABUSE_CONFIG_FILE` | `official_cloud` only: the free-tier abuse controls JSON (`billing::abuse::AbuseConfig::from_json`) in front of mailbox connect and send (P15.08); unset = no controls (amounts [TBD]); refused on a self-hosted instance |
 //! | `TOWHOM_INSTANCE_NAME` | name shown by `GET /v1/capabilities` (default `ToWhom`) |
 //! | `TOWHOM_VAPID_PRIVATE_KEY_FILE`, `TOWHOM_VAPID_SUBJECT` | the instance's own Web Push identity (P16.05, `service::webpush`): a PKCS#8 PEM P-256 secret file and the operator's `mailto:`/`https:` contact; both or neither. Set → `GET /v1/capabilities` reports `push.web_push: true` with `push.vapid_public_key`; unset → no Web Push |
 //! | `TOWHOM_WEB_ROOT` | directory of the built web client (`apps/client/dist`, holds `index.html`); set → served at `/` for every path no route answers (P16.01, `server_api::web`); unset → API only |
@@ -31,6 +33,8 @@
 //! | `TOWHOM_SIGNIN_LOCALE`, `TOWHOM_SIGNIN_ORGANIZATION_NAME` | a first sign-in's locale (default `en`) and personal organization name (default `Personal`) |
 //! | `TOWHOM_MCP_PUBLIC_ORIGIN` | `https://<api>` origin of this API; set → the remote MCP server (`/mcp`, `/mcp/read-only`, RFC 9728 metadata) is served (P14.04); unset → no MCP endpoint |
 //! | `TOWHOM_MCP_AUTHORIZATION_SERVERS`, `TOWHOM_MCP_ALLOWED_ORIGINS` | with `TOWHOM_MCP_PUBLIC_ORIGIN`: authorization server URLs named in the metadata, and browser origins allowed to call the MCP endpoint (spaces or commas); default none |
+//! | `TOWHOM_MCP_CONSENT_URL` | with `TOWHOM_MCP_PUBLIC_ORIGIN`: the `https://` consent screen of the web client (e.g. `https://<app>/mcp/consent`); set → the OAuth authorization-code flow for MCP clients is served (`/.well-known/oauth-authorization-server`, `/oauth/register`, `/oauth/authorize`, `/oauth/token`; issuer = the public origin, P14.12); unset → MCP clients use tokens issued in Developer settings |
+//! | `TOWHOM_WEBHOOK_ROOT_KEY_FILE`, `TOWHOM_WEBHOOK_PRIVATE_NETWORKS`, `TOWHOM_WEBHOOK_ALLOW_HTTP` | webhook delivery (P14.13, [`crate::webhooks`]): the root key the endpoint secrets derive from, the self-hosted private-network and `http` opt-ins; needs the mailbox services. Set → `/v1/webhooks` is served and the delivery loop runs until shutdown; unset → registering answers `503` |
 //! | `TOWHOM_VAULT_DATABASE_URL_FILE` and the other mailbox variables | the mailbox services of `--real-providers` ([`crate::mail`]); refused with `--fake-provider` |
 //!
 //! TLS to PostgreSQL follows the URL's `sslmode` (rustls, Mozilla roots; `sslrootcert` names a private CA).
@@ -46,6 +50,7 @@ use std::sync::Arc;
 use auth::oidc::OidcProvider;
 use auth::session::{NewAccountDefaults, RedirectUris, SessionPolicy};
 use server_api::http::{InstanceConfig, router};
+use service::abuse::{AbuseConfig, AbuseConfigError, AbuseGuard};
 use service::entitlements::{Deployment, DeploymentError, EntitlementMatrix};
 use service::signin::{ClientSecret, HttpsIdentityProvider, SignInConfig};
 use service::{Limit, QuotaConfig, Service, ServiceConfig};
@@ -78,6 +83,8 @@ pub struct RootConfig {
     pub instance_name: String,
     /// The entitlement provider (P15.07): local all-unlocked on a self-hosted instance.
     pub entitlements: EntitlementMatrix,
+    /// The free-tier abuse controls (P15.08): off unless the official cloud's operator configures them.
+    pub abuse: AbuseConfig,
     /// Product sign-in (P6.11); `None` = not configured (the sign-in endpoints answer `503`).
     pub sign_in: Option<SignInSettings>,
     /// The mailbox services (accounts, streams, search, drafts, remote content, mailbox OAuth) of
@@ -85,12 +92,16 @@ pub struct RootConfig {
     pub mail: Option<MailSettings>,
     /// The remote MCP server (P14.04); `None` = not served.
     pub mcp: Option<agent_api::mcp::McpConfig>,
+    /// The MCP OAuth flow (P14.12); `None` = not served.
+    pub mcp_oauth: Option<service::mcp_oauth::McpOAuthConfig>,
     /// The built web client served at `/` (P16.01); `None` = API only.
     pub web_root: Option<std::path::PathBuf>,
     /// Web origins granted cross-origin REST access (P16.03, `TOWHOM_CORS_ORIGINS`); empty = none.
     pub cors_origins: Vec<String>,
     /// The instance's own VAPID identity (P16.05); `None` = no Web Push.
     pub web_push: Option<service::webpush::WebPushSettings>,
+    /// Webhook delivery (P14.13); `None` = not configured (registering answers `503`).
+    pub webhooks: Option<crate::webhooks::WebhookSettings>,
 }
 
 /// Product sign-in as configured: the login and its identity-provider transport. `Debug` never shows the client
@@ -242,6 +253,7 @@ impl std::fmt::Debug for RootConfig {
             .field("quota", &self.quota)
             .field("instance_name", &self.instance_name)
             .field("entitlements_local", &self.entitlements.is_local())
+            .field("abuse_off", &self.abuse.is_off())
             .field("sign_in", &self.sign_in)
             .field("mail", &self.mail)
             .field("web_root", &self.web_root)
@@ -250,6 +262,7 @@ impl std::fmt::Debug for RootConfig {
                 "web_push",
                 &self.web_push.as_ref().map(|w| w.key.public_key()),
             )
+            .field("webhooks", &self.webhooks)
             .finish()
     }
 }
@@ -296,12 +309,15 @@ impl RootConfig {
             .filter(|n| !n.is_empty())
             .unwrap_or_else(|| InstanceConfig::default().name);
         let entitlements = parse_billing(var)?;
+        let abuse = parse_abuse(var)?;
         let sign_in = parse_sign_in(var)?;
         let mail = parse_mail(var)?;
         let mcp = parse_mcp(var)?;
+        let mcp_oauth = parse_mcp_oauth(var, mcp.as_ref())?;
         let web_root = parse_web_root(var)?;
         let cors_origins = parse_cors(var)?;
         let web_push = parse_web_push(var)?;
+        let webhooks = crate::webhooks::parse_webhooks(var, mail.is_some())?;
         Ok(Some(RootConfig {
             database_url,
             max_connections,
@@ -309,12 +325,15 @@ impl RootConfig {
             quota,
             instance_name,
             entitlements,
+            abuse,
             sign_in,
             mail,
             mcp,
+            mcp_oauth,
             web_root,
             cors_origins,
             web_push,
+            webhooks,
         }))
     }
 
@@ -390,6 +409,31 @@ pub fn parse_mcp(
     }))
 }
 
+/// The MCP OAuth flow (`TOWHOM_MCP_CONSENT_URL`, P14.12): served only next to the MCP server; the consent URL is an
+/// `https://` URL without a fragment. The issuer is the MCP public origin; the resources are both MCP profiles.
+pub fn parse_mcp_oauth(
+    var: impl Fn(&str) -> Option<String>,
+    mcp: Option<&agent_api::mcp::McpConfig>,
+) -> Result<Option<service::mcp_oauth::McpOAuthConfig>, String> {
+    use agent_api::mcp::Profile;
+    let Some(url) = var("TOWHOM_MCP_CONSENT_URL") else {
+        return Ok(None);
+    };
+    let Some(mcp) = mcp else {
+        return Err("TOWHOM_MCP_CONSENT_URL needs TOWHOM_MCP_PUBLIC_ORIGIN".to_owned());
+    };
+    let url = url.trim().to_owned();
+    let host = url.strip_prefix("https://").unwrap_or("");
+    if host.is_empty() || host.starts_with('/') || url.contains(['#', ' ']) {
+        return Err("TOWHOM_MCP_CONSENT_URL must be an https:// URL without a fragment".to_owned());
+    }
+    Ok(Some(service::mcp_oauth::McpOAuthConfig {
+        issuer: mcp.public_origin.clone(),
+        consent_url: url,
+        resources: vec![mcp.resource(Profile::Full), mcp.resource(Profile::ReadOnly)],
+    }))
+}
+
 /// The CORS allowlist (P16.03, ADR-0013): `TOWHOM_CORS_ORIGINS` unset or blank → the official web origin(s)
 /// (default on); `none` → off; otherwise comma-separated exact origins. An error names the variable, never the value.
 pub fn parse_cors(var: impl Fn(&str) -> Option<String>) -> Result<Vec<String>, String> {
@@ -408,27 +452,7 @@ pub fn parse_cors(var: impl Fn(&str) -> Option<String>) -> Result<Vec<String>, S
 pub fn parse_web_push(
     var: impl Fn(&str) -> Option<String>,
 ) -> Result<Option<service::webpush::WebPushSettings>, String> {
-    let var = |name: &str| var(name).filter(|v| !v.trim().is_empty());
-    let pem = var("TOWHOM_VAPID_PRIVATE_KEY_FILE")
-        .map(|path| {
-            read_secret(path.trim(), "TOWHOM_VAPID_PRIVATE_KEY_FILE").map(zeroize::Zeroizing::new)
-        })
-        .transpose()?;
-    let subject = var("TOWHOM_VAPID_SUBJECT");
-    service::webpush::WebPushSettings::from_values(
-        pem.as_deref().map(String::as_str),
-        subject.as_deref(),
-    )
-    .map_err(|e| {
-        let name = match e {
-            service::webpush::WebPushError::InvalidSubject => "TOWHOM_VAPID_SUBJECT",
-            service::webpush::WebPushError::Incomplete => {
-                "TOWHOM_VAPID_PRIVATE_KEY_FILE / TOWHOM_VAPID_SUBJECT"
-            }
-            _ => "TOWHOM_VAPID_PRIVATE_KEY_FILE",
-        };
-        format!("{name}: {e}")
-    })
+    service::webpush::WebPushSettings::from_env(var)
 }
 
 /// The entitlement provider from `TOWHOM_BILLING` and `TOWHOM_ENTITLEMENT_MATRIX_FILE` (P15.07): unset → a
@@ -455,6 +479,29 @@ pub fn parse_billing(var: impl Fn(&str) -> Option<String>) -> Result<Entitlement
             "TOWHOM_BILLING must be self_hosted or official_cloud".to_owned()
         }
     })
+}
+
+/// The free-tier abuse controls from `TOWHOM_ABUSE_CONFIG_FILE` (P15.08): unset → off on every instance; set on the
+/// official cloud (`TOWHOM_BILLING=official_cloud`) → the file's controls; set on a self-hosted instance → refused
+/// rather than enforced. Errors name the variable, never the file's content. Blank values count as unset.
+pub fn parse_abuse(var: impl Fn(&str) -> Option<String>) -> Result<AbuseConfig, String> {
+    let var = |name: &str| var(name).filter(|v| !v.trim().is_empty());
+    let deployment = Deployment::parse(var("TOWHOM_BILLING").as_deref())
+        .map_err(|_| "TOWHOM_BILLING must be self_hosted or official_cloud".to_owned())?;
+    let Some(path) = var("TOWHOM_ABUSE_CONFIG_FILE") else {
+        return Ok(AbuseConfig::off());
+    };
+    let text = std::fs::read_to_string(path.trim())
+        .map_err(|_| "TOWHOM_ABUSE_CONFIG_FILE: cannot read the file it names".to_owned())?;
+    let config =
+        AbuseConfig::from_json(&text).map_err(|e| format!("TOWHOM_ABUSE_CONFIG_FILE: {e}"))?;
+    AbuseGuard::new(deployment, config.clone()).map_err(|e| match e {
+        AbuseConfigError::SelfHostedLimits => {
+            "TOWHOM_ABUSE_CONFIG_FILE is set but TOWHOM_BILLING is self_hosted: a self-hosted instance has no usage limits".to_owned()
+        }
+        AbuseConfigError::InvalidDocument => format!("TOWHOM_ABUSE_CONFIG_FILE: {e}"),
+    })?;
+    Ok(config)
 }
 
 pub(crate) fn read_secret(path: &str, var: &str) -> Result<String, String> {
@@ -523,50 +570,42 @@ pub enum RootError {
     Database,
     /// The listening socket failed (exit 1).
     Serve,
+    /// A configuration the service refused at start (exit 1); names the variable only.
+    Config(&'static str),
 }
 
 impl std::fmt::Display for RootError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            RootError::Database => "cannot connect to the database (check DATABASE_URL)",
-            RootError::Serve => "the listening socket failed",
-        })
+        match self {
+            RootError::Database => {
+                f.write_str("cannot connect to the database (check DATABASE_URL)")
+            }
+            RootError::Serve => f.write_str("the listening socket failed"),
+            RootError::Config(var) => write!(f, "invalid configuration: {var}"),
+        }
     }
 }
 
-/// Runs the API process on `listener` until `shutdown` resolves, then shuts down gracefully.
-pub async fn run(
-    config: RootConfig,
-    provider: ProviderMode,
-    listener: tokio::net::TcpListener,
-    shutdown: impl Future<Output = ()> + Send + 'static,
-) -> Result<(), RootError> {
+/// The request pool, the listener's pool options and the shared service layer of one process.
+struct Wired {
+    pool: sqlx::PgPool,
+    options: sqlx::postgres::PgConnectOptions,
+    service: Service,
+    vault_pool: Option<sqlx::PgPool>,
+}
+
+/// Connects the request pool and builds the shared service layer from `config` (everything but the listener).
+async fn wire(config: &RootConfig, provider: ProviderMode) -> Result<Wired, RootError> {
     let options: sqlx::postgres::PgConnectOptions = config
         .database_url
         .parse()
         .map_err(|_| RootError::Database)?;
     // The login role is a NOINHERIT member of towhom_app: every connection acts as that role (no superuser, no
     // BYPASSRLS), so row-level security and the explicit check are both live (I-09).
-    let pool_options = |max_connections: u32| {
-        PgPoolOptions::new()
-            .max_connections(max_connections)
-            .acquire_timeout(CONNECT_TIMEOUT)
-            .after_connect(|conn, _| {
-                Box::pin(async move {
-                    conn.execute(AssertSqlSafe(format!("SET ROLE {}", storage::APP_ROLE)))
-                        .await
-                        .map(|_| ())
-                })
-            })
-    };
-    let pool = pool_options(config.max_connections)
+    let pool = app_pool_options(config.max_connections)
         .connect_with(options.clone())
         .await
         .map_err(|_| RootError::Database)?;
-    // The `LISTEN` session holds its connection for its whole life: it gets its own one-connection pool, so request
-    // handlers never wait for it (with `TOWHOM_DB_MAX_CONNECTIONS=1` it would otherwise take the only connection).
-    let listen_pool = pool_options(1).connect_lazy_with(options);
-
     let mut service = Service::new(
         pool.clone(),
         config.keyring(),
@@ -575,6 +614,17 @@ pub async fn run(
         },
     );
     service = service.with_entitlements(config.entitlements.clone());
+    if !config.abuse.is_off() {
+        // `parse_abuse` admits controls only on the official cloud; the local provider means self-hosted.
+        let deployment = if config.entitlements.is_local() {
+            Deployment::SelfHosted
+        } else {
+            Deployment::OfficialCloud
+        };
+        let guard = AbuseGuard::new(deployment, config.abuse.clone())
+            .map_err(|_| RootError::Config("TOWHOM_ABUSE_CONFIG_FILE"))?;
+        service = service.with_abuse_guard(guard);
+    }
     if let Some(sign_in) = config.sign_in.clone() {
         service = service.with_sign_in(sign_in.config, Arc::new(sign_in.transport));
     }
@@ -585,6 +635,75 @@ pub async fn run(
         }
         _ => (service, None),
     };
+    let service = match config.mcp_oauth.clone() {
+        Some(oauth) => service.with_mcp_oauth(oauth),
+        None => service,
+    };
+    // P14.13: webhooks store the endpoint URL with the mailbox services' field roots (`parse_webhooks` admits them
+    // only next to the mailbox services).
+    let service = match &config.webhooks {
+        Some(webhooks) if vault_pool.is_some() => service.with_webhooks(webhooks.config()),
+        _ => service,
+    };
+    Ok(Wired {
+        pool,
+        options,
+        service,
+        vault_pool,
+    })
+}
+
+/// Pool options of the login role: every connection acts as `towhom_app`.
+fn app_pool_options(max_connections: u32) -> PgPoolOptions {
+    PgPoolOptions::new()
+        .max_connections(max_connections)
+        .acquire_timeout(CONNECT_TIMEOUT)
+        .after_connect(|conn, _| {
+            Box::pin(async move {
+                conn.execute(AssertSqlSafe(format!("SET ROLE {}", storage::APP_ROLE)))
+                    .await
+                    .map(|_| ())
+            })
+        })
+}
+
+/// The local MCP stdio bridge (`towhom-api mcp-stdio`, P14.12): the same service layer as the API process, with
+/// `token` presented on every newline-delimited JSON-RPC message from stdin; answers go to stdout, nothing else does.
+/// Ends at end of input.
+pub async fn run_stdio(
+    config: RootConfig,
+    provider: ProviderMode,
+    profile: agent_api::mcp::Profile,
+    token: &str,
+) -> Result<(), RootError> {
+    let wired = wire(&config, provider).await?;
+    let input = tokio::io::BufReader::new(tokio::io::stdin());
+    let served =
+        agent_api::mcp::serve_stdio(&wired.service, profile, token, input, tokio::io::stdout())
+            .await;
+    let _ = tokio::time::timeout(SHUTDOWN_GRACE, wired.pool.close()).await;
+    if let Some(vault) = wired.vault_pool {
+        let _ = tokio::time::timeout(SHUTDOWN_GRACE, vault.close()).await;
+    }
+    served.map_err(|_| RootError::Serve)
+}
+
+/// Runs the API process on `listener` until `shutdown` resolves, then shuts down gracefully.
+pub async fn run(
+    config: RootConfig,
+    provider: ProviderMode,
+    listener: tokio::net::TcpListener,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) -> Result<(), RootError> {
+    let Wired {
+        pool,
+        options,
+        service,
+        vault_pool,
+    } = wire(&config, provider).await?;
+    // The `LISTEN` session holds its connection for its whole life: it gets its own one-connection pool, so request
+    // handlers never wait for it (with `TOWHOM_DB_MAX_CONNECTIONS=1` it would otherwise take the only connection).
+    let listen_pool = app_pool_options(1).connect_lazy_with(options);
     let instance = InstanceConfig {
         name: config.instance_name.clone(),
         provider_mode: provider.name().to_owned(),
@@ -601,6 +720,13 @@ pub async fn run(
         listen_pool.clone(),
         stop_rx.clone(),
     ));
+    let webhook_task = (config.webhooks.is_some() && vault_pool.is_some()).then(|| {
+        tokio::spawn(crate::webhooks::deliver_until(
+            service.clone(),
+            stop_rx.clone(),
+            crate::webhooks::POLL,
+        ))
+    });
     let mut drain = stop_rx;
     let mut server = tokio::spawn(server_api::http::serve_until(
         listener,
@@ -637,6 +763,9 @@ pub async fn run(
     };
     let _ = stop_tx.send(true);
     let _ = tokio::time::timeout(SHUTDOWN_GRACE, listener_task).await;
+    if let Some(task) = webhook_task {
+        let _ = tokio::time::timeout(SHUTDOWN_GRACE, task).await;
+    }
     let _ = tokio::time::timeout(SHUTDOWN_GRACE, listen_pool.close()).await;
     let _ = tokio::time::timeout(SHUTDOWN_GRACE, pool.close()).await;
     if let Some(vault) = vault_pool {

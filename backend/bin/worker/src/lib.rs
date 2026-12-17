@@ -24,6 +24,9 @@
 //!
 //! P8 review r1: [`routing`] — the same connector as the API process's provider port (one adapter that opens
 //! every account on demand) for the streams, search, drafts and remote-content services.
+//!
+//! P10.12: [`decide`] — the decision engine client: classification of new mail (then push dispatch) and the
+//! low-priority `box.rescore` jobs, run by each account worker given a [`decide::Decisions`].
 
 use std::fmt;
 
@@ -32,6 +35,7 @@ pub mod actions;
 pub mod adapters;
 pub mod config;
 pub mod connector;
+pub mod decide;
 pub mod jobs;
 pub mod keys;
 mod offline;

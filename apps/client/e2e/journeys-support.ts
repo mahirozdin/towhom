@@ -25,6 +25,7 @@ import { E2EBackend } from './fake-backend';
 export const MAIL_HARNESS = '/e2e/harness/journey.html';
 export const JOURNEY_ACCOUNT = 'acc-journey';
 const CONNECTED = 'acc-icloud';
+const ORG_JOURNEY = '01900000-0000-7000-8000-0000000c0a01';
 const CODE = 'twc_journey-one-time';
 const ACCESS = 'twa_journey-access';
 
@@ -97,6 +98,13 @@ export class ProductBackend {
       return reply(200, { session_id: id === 'current' ? session.session_id : id, current: id === 'current' });
     }
     const account = { account_id: CONNECTED, kind: 'personal', protocol: 'imap', provider_preset: 'icloud', connection_state: 'connected', revision: 1 };
+    // P8.33 / P8 review r1: the signed-in app runs the mail runtimes — `GET /v1/me` names the organization, the
+    // account list seeds the local store (the connected mailbox once onboarding connected it), and its change feed.
+    if (method === 'GET' && path === '/v1/me') {
+      return reply(200, { user_id: 'usr-journey', locale: 'en', organization_id: ORG_JOURNEY, organizations: [] });
+    }
+    if (method === 'GET' && path === '/v1/accounts') return reply(200, { accounts: this.connects.length ? [account] : [] });
+    if (method === 'GET' && path === `/v1/accounts/${CONNECTED}/changes`) return reply(200, { changes: [], next_cursor: 'c1', has_more: false });
     if (method === 'POST' && path === '/v1/accounts') {
       this.connects.push({ body: req.postDataJSON() as Record<string, unknown>, bearer });
       return reply(201, { account: { ...account, connection_state: 'pending' }, next: 'none' });
@@ -110,6 +118,10 @@ export class ProductBackend {
     if (method === 'GET' && path === '/v1/entitlements') return reply(200, { managed_ai_credits: false, ai_trial_days: 0 });
     // the signed-in shell polls the approval queue (UX-16, P14.03); a fresh account has none
     if (method === 'GET' && path === '/v1/approvals') return reply(200, { approvals: [] });
+    // The signed-in shell polls reminders, scheduled sends and working hours (P12.10).
+    if (method === 'GET' && path === '/v1/reminders') return reply(200, { reminders: [] });
+    if (method === 'GET' && path === '/v1/sends/scheduled') return reply(200, { sends: [] });
+    if (method === 'GET' && path === '/v1/me/working-hours') return reply(200, { enabled: false, days: [], inside_now: true, revision: 0 });
     this.misses.push(`${method} ${path}`);
     return reply(404, err('not_found'));
   };
@@ -174,6 +186,8 @@ export async function signInAndConnect(page: Page, appUrl: string, fake: Product
   await page.getByRole('button', { name: 'Skip for now', exact: true }).click();
   await expect(page.locator('[data-onboarding="done"]')).toBeVisible();
   expect(fake.connects).toHaveLength(1);
+  // P8 review r1: the mail runtimes learn the connected mailbox from the account list and start syncing it.
+  await expect.poll(() => fake.hits.includes(`GET /v1/accounts/${CONNECTED}/snapshot`), { timeout: 45_000 }).toBe(true);
 
   // sign-out revokes the session at the backend and returns to the sign-in screen
   await page.getByRole('button', { name: 'Sign out', exact: true }).click();

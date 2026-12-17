@@ -44,6 +44,7 @@ use provider_sync::BodySink;
 use provider_sync::backfill::{BackfillPlan, BackfillState, BackfillStatus, Position};
 use provider_sync::folders::{FolderMap, FolderRole, RemoteFolder};
 use provider_sync::pg::PgSendStore;
+use provider_sync::pipeline::ReconcilePolicy;
 use provider_sync::send::{SendConfig, SendEngine, SendRequest, SendStore};
 use sqlx::postgres::{PgPool, PgPoolOptions};
 use sqlx::{AssertSqlSafe, Executor, Row};
@@ -90,6 +91,14 @@ fn key(n: u32) -> ProviderKey {
     })
 }
 
+/// A mailbox without a special-use role (a user folder).
+fn user_folder(id: &str, name: &str) -> RemoteFolder {
+    RemoteFolder {
+        role: None,
+        ..remote(id, name, FolderRole::Inbox)
+    }
+}
+
 fn remote(id: &str, name: &str, role: FolderRole) -> RemoteFolder {
     RemoteFolder {
         provider_id: OpaqueId::new(id).unwrap(),
@@ -106,6 +115,7 @@ fn remote(id: &str, name: &str, role: FolderRole) -> RemoteFolder {
 struct TestAdapter {
     fake: Arc<FakeProvider>,
     folders: Vec<RemoteFolder>,
+    created: Arc<Mutex<Vec<RemoteFolder>>>,
     map: Arc<Mutex<Option<FolderMap>>>,
     notice: Arc<Notify>,
     on_submit: Arc<Mutex<Option<SubmitHook>>>,
@@ -199,7 +209,8 @@ impl ProviderAdapter for TestAdapter {
 
 impl MailboxAdapter for TestAdapter {
     async fn list_folders(&self, _: &AccountRef) -> Result<Vec<RemoteFolder>, ProviderError> {
-        Ok(self.folders.clone())
+        let created = self.created.lock().unwrap().clone();
+        Ok(self.folders.iter().cloned().chain(created).collect())
     }
 
     fn use_folder_map(&self, map: &FolderMap) {
@@ -238,6 +249,8 @@ struct Env {
     on_submit: Arc<Mutex<Option<SubmitHook>>>,
     on_fetch: Arc<Mutex<Option<SubmitHook>>>,
     extra: Vec<RemoteFolder>,
+    /// Mailboxes created at the provider after the adapters were made (another client), shared by all of them.
+    created: Arc<Mutex<Vec<RemoteFolder>>>,
 }
 
 impl Env {
@@ -249,6 +262,7 @@ impl Env {
             on_submit: Arc::new(Mutex::new(None)),
             on_fetch: Arc::new(Mutex::new(None)),
             extra: Vec::new(),
+            created: Arc::new(Mutex::new(Vec::new())),
         }
     }
     /// The account also has a Sent mailbox.
@@ -267,6 +281,7 @@ impl Env {
             .into_iter()
             .chain(self.extra.iter().cloned())
             .collect(),
+            created: self.created.clone(),
             map: self.map.clone(),
             notice: self.notice.clone(),
             on_submit: self.on_submit.clone(),
@@ -941,6 +956,86 @@ async fn backfill_job_steps_with_sealed_state_and_completes() {
     assert_eq!(bodies.0.load(Ordering::SeqCst) - before, 2);
 }
 
+/// P8.31: a backfill that finishes in the cycle that fetched its only message keeps the final counters in the job
+/// record, so `GET /v1/accounts/{id}/backfill` reports `done` with what was fetched (not `fetched = 0`).
+#[tokio::test]
+async fn backfill_finishing_in_one_cycle_persists_its_final_counters() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new();
+    let lease = claim(&pool, "worker-a", T0).await;
+    let bodies = CountingBodies::default();
+    let r = roots();
+    let mut w = AccountWorker::new(
+        pool.clone(),
+        "worker-a",
+        lease,
+        env.adapter(),
+        bodies.clone(),
+        r.keyring(org()).unwrap(),
+        r.keyring(org()).unwrap(),
+        AccountConfig {
+            backfill_steps: 8,
+            ..config()
+        },
+        clock(&now),
+    )
+    .expect("worker");
+    w.start().await.unwrap();
+    env.deliver(1);
+    w.hint();
+    w.cycle().await.unwrap();
+
+    let keys = roots().keyring(org()).unwrap();
+    let plan = BackfillPlan::new(Timestamp(T0 - 2 * 3_600_000 - 1));
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SELECT set_config('towhom.organization_id', $1, true)")
+        .bind(ORG_A)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let job = enqueue_backfill(&mut tx, &keys, acct(), &plan, T0)
+        .await
+        .unwrap()
+        .id;
+    tx.commit().await.unwrap();
+
+    // One cycle fetches the single recent message and runs every stage to the end.
+    assert_eq!(w.cycle().await.unwrap().backfilled, 1);
+    assert_eq!(job_row(&db, job).await.0, "done");
+
+    let sealed: Vec<u8> =
+        sqlx::query_scalar("SELECT cursor_hint_enc FROM jobs WHERE id = $1::uuid")
+            .bind(job.to_string())
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    let (_, state) = provider_sync::backfill_job::open(&keys, acct(), &sealed).unwrap();
+    assert_eq!(state.status, BackfillStatus::Done);
+    assert_eq!(
+        state.fetched, 1,
+        "the stored state carries the final fetched count"
+    );
+
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SELECT set_config('towhom.organization_id', $1, true)")
+        .bind(ORG_A)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let view = provider_sync::backfill_job::view(&mut tx, &keys, acct())
+        .await
+        .unwrap()
+        .expect("a backfill");
+    tx.rollback().await.unwrap();
+    assert_eq!(view.status, provider_sync::backfill_job::ViewStatus::Done);
+    assert_eq!(view.fetched, 1);
+    assert_eq!(view.skipped, 0);
+}
+
 #[tokio::test]
 async fn process_claims_syncs_and_releases_on_shutdown() {
     let server = TestServer::start().await.expect("test database");
@@ -1032,6 +1127,124 @@ async fn synced(
     w.hint();
     w.cycle().await.unwrap();
     w
+}
+
+/// Live folders of the account and the stored locations of message e`n`.
+async fn folder_count(db: &PgPool) -> i64 {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM folders WHERE mailbox_account_id = $1::uuid AND deleted_at IS NULL",
+    )
+    .bind(ACCT_A)
+    .fetch_one(db)
+    .await
+    .unwrap()
+}
+
+async fn locations(db: &PgPool, n: u32) -> Vec<String> {
+    sqlx::query_scalar(
+        "SELECT l.folder_id::text FROM message_locations l JOIN messages m ON m.id = l.message_id
+          WHERE m.provider_key = $1 ORDER BY 1",
+    )
+    .bind(format!("jmap:e{n}"))
+    .fetch_all(db)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_folder_created_after_the_claim_is_mapped_on_the_next_delta_and_periodic_snapshot() {
+    // P8.29 (P8 review): a mailbox created in another client after the account was taken must reach the folder map
+    // on a normal delta run (no refused cursor, no new claim), so its messages keep their location; the same holds
+    // for a periodic reconciliation snapshot. Without a hint nothing runs (no delta, no enumeration).
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new();
+    // Reconciliation every minute, well inside the 10-minute lease.
+    let lease = claim(&pool, "worker-a", T0).await;
+    let r = roots();
+    let mut w = AccountWorker::new(
+        pool.clone(),
+        "worker-a",
+        lease,
+        env.adapter(),
+        CountingBodies::default(),
+        r.keyring(org()).unwrap(),
+        r.keyring(org()).unwrap(),
+        AccountConfig {
+            reconcile: ReconcilePolicy::every(60_000),
+            ..config()
+        },
+        clock(&now),
+    )
+    .expect("worker");
+    w.start().await.unwrap();
+    env.deliver(1);
+    env.deliver(2);
+    w.hint();
+    w.cycle().await.unwrap();
+    assert_eq!(live_keys(&db).await.len(), 2);
+    assert_eq!(folder_count(&db).await, 3);
+    let created_before = events(&db, "folder.created").await;
+
+    // Another client creates "Projekte İş 日本" at the provider.
+    env.created
+        .lock()
+        .unwrap()
+        .push(user_folder("projects", "Projekte İş 日本"));
+    assert_eq!(w.cycle().await.unwrap().delta, None);
+    assert!(
+        env.map
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .get("projects")
+            .is_none()
+    );
+
+    // A notice: a normal delta run (the cursor is accepted) maps the new mailbox first.
+    w.hint();
+    let r = w.cycle().await.unwrap();
+    let delta = r.delta.expect("delta ran");
+    assert!(!delta.restarted && !r.reconciled, "{delta:?}");
+    assert_eq!(folder_count(&db).await, 4);
+    assert_eq!(events(&db, "folder.created").await, created_before + 1);
+    let projects = env.folder("projects");
+
+    // A message filed there by the other client comes in with that location.
+    let mut m3 = env.msg(3);
+    m3.locations = vec![projects];
+    env.fake
+        .deliver(&account(), m3, b"Subject: s3\r\n\r\nx\r\n".to_vec());
+    w.hint();
+    w.cycle().await.unwrap();
+    assert_eq!(locations(&db, 3).await, vec![projects.to_string()]);
+
+    // A second mailbox created before the periodic reconciliation is mapped by that snapshot run.
+    env.created
+        .lock()
+        .unwrap()
+        .push(user_folder("receipts", "Receipts"));
+    now.store(T0 + 120_000, Ordering::SeqCst);
+    w.hint();
+    let r = w.cycle().await.unwrap();
+    assert!(r.reconciled);
+    assert_eq!(folder_count(&db).await, 5);
+    assert!(
+        env.map
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .get("receipts")
+            .is_some()
+    );
+    // The snapshot kept every message and its location.
+    assert_eq!(live_keys(&db).await.len(), 3);
+    assert_eq!(locations(&db, 3).await, vec![projects.to_string()]);
 }
 
 #[tokio::test]
@@ -1739,7 +1952,7 @@ impl Connector for CountingConnector {
     }
 }
 
-/// P8 review r1 (TODO P8.24): the API process's provider port opens an account through the connector, hands it the
+/// P8.24 (first wired in P8 review r1): the API process's provider port opens an account through the connector, hands it the
 /// folder map the worker stored (live folders only), so a draft lands in the stored Drafts folder; an open account
 /// is reused, a failed call drops it (the next call connects again), and a revoked credential is `unauthorized`.
 #[tokio::test(flavor = "multi_thread")]
@@ -1789,6 +2002,13 @@ async fn the_api_provider_port_opens_accounts_with_the_stored_folder_map() {
         "a deleted folder is not in the map"
     );
     assert_eq!(env.fake.draft_count(&account()), 1);
+    // P8.24: the stream source path (body, attachments, remote images) reads the message through the same port.
+    env.deliver(1);
+    let body = port
+        .fetch_message(&ProviderRef::new(account(), key(1)), FetchFields::Full)
+        .await
+        .expect("message fetched through the open account");
+    assert!(String::from_utf8_lossy(body.raw()).contains(CANARY));
     port.capabilities(&account()).await.expect("capabilities");
     assert_eq!(
         connects.load(Ordering::SeqCst),
@@ -1820,4 +2040,192 @@ async fn the_api_provider_port_opens_accounts_with_the_stored_folder_map() {
     let e = revoked.capabilities(&account()).await.unwrap_err();
     assert_eq!(e.kind(), ProviderErrorKind::Unauthorized);
     assert_eq!(revoked.open_count(), 0);
+}
+
+/// P8.32 (P8 review): an account the API port already holds open must see a folder the worker synced afterwards
+/// (and lose one the worker deleted) on its next call, without waiting for the open account to expire or
+/// connecting again, so provider search covers the new folder.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_api_provider_port_refreshes_the_folder_map_of_an_open_account() {
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let insert = |provider_id: &'static str, id: &'static str| {
+        let db = db.clone();
+        async move {
+            db.execute(AssertSqlSafe(format!(
+                "INSERT INTO folders (id, organization_id, mailbox_account_id, provider_id, name)
+                 VALUES ('{id}', '{ORG_A}', '{ACCT_A}', '{provider_id}', '{provider_id}')"
+            )))
+            .await
+            .expect("folder");
+        }
+    };
+    insert("inbox", "01900000-0000-7000-8000-0000000000f1").await;
+    insert("trash", "01900000-0000-7000-8000-0000000000f2").await;
+    insert("drafts", "01900000-0000-7000-8000-0000000000f3").await;
+    let pool = app_pool(&db).await;
+    let env = Env::new();
+    let connects = Arc::new(AtomicU64::new(0));
+    let port = worker::routing::ConnectedAccounts::new(
+        CountingConnector {
+            env: env.clone(),
+            connects: connects.clone(),
+            revoked: AtomicBool::new(false),
+        },
+        pool,
+    );
+    // The fake provider has no search; every call of the port goes through the same open-account path.
+    port.capabilities(&account()).await.expect("opened");
+    assert_eq!(connects.load(Ordering::SeqCst), 1);
+    assert!(
+        env.map
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .get("projects")
+            .is_none()
+    );
+
+    // Another client creates "Projekte İş 日本"; the worker syncs it into the folder table.
+    env.created
+        .lock()
+        .unwrap()
+        .push(user_folder("projects", "Projekte İş 日本"));
+    insert("projects", "01900000-0000-7000-8000-0000000000f5").await;
+    port.capabilities(&account()).await.expect("reused");
+    let projects = FolderId::from_uuid(
+        "01900000-0000-7000-8000-0000000000f5"
+            .parse::<Uuid>()
+            .unwrap(),
+    );
+    assert_eq!(
+        env.map.lock().unwrap().as_ref().unwrap().get("projects"),
+        Some(projects),
+        "the open account sees the newly synced folder"
+    );
+    assert_eq!(connects.load(Ordering::SeqCst), 1, "no reconnect needed");
+
+    // The worker deletes it again: the next call drops it from the map.
+    db.execute(AssertSqlSafe(format!(
+        "UPDATE folders SET deleted_at = now() WHERE provider_id = 'projects' AND mailbox_account_id = '{ACCT_A}'"
+    )))
+    .await
+    .expect("delete");
+    port.capabilities(&account()).await.expect("capabilities");
+    assert!(
+        env.map
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .get("projects")
+            .is_none()
+    );
+    assert_eq!(env.map.lock().unwrap().as_ref().unwrap().len(), 3);
+    assert_eq!(connects.load(Ordering::SeqCst), 1);
+}
+
+/// P10.13: the process's push gateways reach the reminder due pass. Expected (docs/architecture/sync.md "Snooze,
+/// follow-up and working hours"): without a gateway a due snooze waits unclaimed; with the gateway it is claimed
+/// once and its member's registered browser gets one opaque wake-up (kind `mail`, no preview).
+#[tokio::test]
+async fn due_reminders_are_pushed_through_the_process_gateways() {
+    use base64::Engine;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use events::push::{MockGateway, PushGateways, Subscription};
+    let server = TestServer::start().await.expect("test database");
+    let db = server.fresh_db().await.expect("db");
+    setup(&db).await;
+    let pool = app_pool(&db).await;
+    let now = Arc::new(AtomicI64::new(T0));
+    let env = Env::new();
+    let user = "01900000-0000-7000-8000-000000000001";
+    // The member reads the account and has one browser registered for Web Push.
+    let device = uuid(0xd0);
+    let mut key = vec![4u8];
+    key.extend([7u8; 64]);
+    let sub = Subscription::WebPush {
+        endpoint: "https://push.example.test/send/worker".to_owned(),
+        p256dh: URL_SAFE_NO_PAD.encode(&key),
+        auth: URL_SAFE_NO_PAD.encode([7u8; 16]),
+    };
+    let sealed = sub.seal(&roots().keyring(org()).unwrap(), device).unwrap();
+    db.execute(AssertSqlSafe(format!(
+        "INSERT INTO mailbox_grants (id, organization_id, mailbox_account_id, grantee_type, grantee_membership_id,
+                                     grantee_team_id, scope, granted_by_membership_id)
+         VALUES ('{grant}', '{ORG_A}', '{ACCT_A}', 'member', '{MEMBER_A}', NULL, 'manage', '{MEMBER_A}')",
+        grant = uuid(0x9a)
+    )))
+    .await
+    .expect("grant");
+    sqlx::query(
+        "INSERT INTO devices (id, organization_id, user_id, device_id, platform, push_channel, push_token_enc)
+         VALUES ($1::uuid, $2::uuid, $3::uuid, 'browser-1', 'web', 'web_push', $4)",
+    )
+    .bind(device.to_string())
+    .bind(ORG_A)
+    .bind(user)
+    .bind(&sealed)
+    .execute(&db)
+    .await
+    .expect("device");
+    // The user is signed in on that browser: push reaches only devices with a live session.
+    sqlx::query(
+        "INSERT INTO auth_sessions (id, user_id, device_id, platform, authenticated_at, expires_at)
+         VALUES (uuidv7(), $1::uuid, 'browser-1', 'web', now(), now() + interval '1 day')",
+    )
+    .bind(user)
+    .execute(&db)
+    .await
+    .expect("session");
+
+    let lease = claim(&pool, "worker-r", T0).await;
+    let mut w = account_worker(
+        &pool,
+        "worker-r",
+        lease,
+        &env,
+        CountingBodies::default(),
+        clock(&now),
+    );
+    w.start().await.expect("start");
+    env.deliver(1);
+    w.hint();
+    w.cycle().await.expect("cycle");
+    let message = message_id(&db, 1).await;
+    db.execute(AssertSqlSafe(format!(
+        "INSERT INTO snoozes (id, organization_id, user_id, mailbox_account_id, message_id, due_at)
+         VALUES ('{id}', '{ORG_A}', '{user}', '{ACCT_A}', '{message}', to_timestamp({at}))",
+        id = uuid(0x5001),
+        at = (T0 - 60_000) / 1000
+    )))
+    .await
+    .expect("snooze");
+
+    // No gateway: due, but waiting unclaimed.
+    let pass = w.run_reminders().await.expect("pass");
+    assert_eq!((pass.notified, pass.deferred), (0, 1), "{pass:?}");
+
+    // The process's gateway: claimed once, one opaque wake-up to the browser.
+    let gw = MockGateway::new();
+    let w = w.with_push(PushGateways {
+        web_push: Some(gw.clone()),
+        apns: None,
+        fcm: None,
+    });
+    let pass = w.run_reminders().await.expect("pass");
+    assert_eq!((pass.notified, pass.deferred), (1, 0), "{pass:?}");
+    let sent = gw.sent();
+    assert_eq!(sent.len(), 1, "one wake-up to the registered browser");
+    assert_eq!(sent[0].0, sub);
+    let payload = String::from_utf8(sent[0].1.clone()).unwrap();
+    assert!(
+        payload.contains("\"t\":\"mail\"") && !payload.contains("\"p\""),
+        "{payload}"
+    );
+    // At most once: the next pass sends nothing.
+    let pass = w.run_reminders().await.expect("pass");
+    assert_eq!((pass.notified, gw.sent().len()), (0, 1));
 }

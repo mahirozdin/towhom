@@ -461,6 +461,8 @@ impl From<Content> for service::drafts::DraftContent {
         Self {
             to: c.to,
             cc: c.cc,
+            // Agents add no blind recipients (I-08: no new hidden recipients by default).
+            bcc: Vec::new(),
             subject: c.subject,
             body_text: c.body_text,
         }
@@ -565,6 +567,15 @@ struct SnoozeArgs {
     message_id: Option<String>,
     thread_id: Option<String>,
     until: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WebhookArgs {
+    idempotency_key: String,
+    url: String,
+    event_types: Vec<String>,
+    account_ids: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -834,6 +845,49 @@ async fn run(
                 .await?;
             Ok(reminder_json(&r))
         }
+        "mail.accounts.list" => {
+            let _: NoArgs = args(arguments)?;
+            let accounts: Vec<Value> = service
+                .list_accounts(caller)
+                .await?
+                .into_iter()
+                .map(|a| {
+                    json!({
+                        "account_id": a.account.to_string(),
+                        "kind": a.kind,
+                        "protocol": a.protocol,
+                        "provider_preset": a.provider_preset,
+                        "connection_state": a.connection_state,
+                        "revision": a.revision,
+                    })
+                })
+                .collect();
+            Ok(json!({ "accounts": accounts }))
+        }
+        "mail.webhooks.create" => {
+            let a: WebhookArgs = args(arguments)?;
+            let new = service::webhooks::NewWebhook {
+                url: a.url,
+                event_types: a.event_types,
+                accounts: a
+                    .account_ids
+                    .as_deref()
+                    .map(|v| ids(v, "account_ids"))
+                    .transpose()?,
+            };
+            let w = service
+                .create_webhook(caller, &a.idempotency_key, None, &new)
+                .await?;
+            Ok(json!({
+                "webhook_id": w.webhook.id.to_string(),
+                "event_types": w.webhook.event_types,
+                "account_ids": w.webhook.accounts.map(|v| v.iter().map(ToString::to_string).collect::<Vec<_>>()),
+                "enabled": w.webhook.enabled,
+                "verified_at": w.webhook.verified_at_ms.map(rfc3339),
+                "created_at": rfc3339(w.webhook.created_at_ms),
+                "secret": w.secret.as_str(),
+            }))
+        }
         // A contract without an implementation is caught by `tests/contracts.rs`; refuse rather than guess.
         _ => Err(Failure::Service(ServiceError::Internal(
             "unimplemented_tool",
@@ -960,8 +1014,10 @@ struct McpState {
     config: Arc<McpConfig>,
 }
 
-/// The MCP router (both profiles and their RFC 9728 metadata) over `service`.
+/// The MCP router (both profiles, their RFC 9728 metadata and the OAuth endpoints of [`crate::oauth`]) over
+/// `service`.
 pub fn router(service: Service, config: McpConfig) -> Router {
+    let oauth = crate::oauth::router(service.clone());
     let state = McpState {
         service,
         config: Arc::new(config),
@@ -986,6 +1042,7 @@ pub fn router(service: Service, config: McpConfig) -> Router {
         )
         .layer(DefaultBodyLimit::max(MAX_MESSAGE_BYTES))
         .with_state(state)
+        .merge(oauth)
 }
 
 async fn not_allowed() -> Response {
@@ -996,12 +1053,27 @@ async fn not_allowed() -> Response {
         .into_response()
 }
 
+/// The served metadata: the configured document plus this API as authorization server when the MCP OAuth flow is
+/// enabled (P14.12).
+fn served_metadata(s: &McpState, profile: Profile) -> Value {
+    let mut doc = s.config.metadata(profile);
+    if let Some(oauth) = s.service.mcp_oauth_config() {
+        let issuer = oauth.issuer.trim_end_matches('/').to_owned();
+        let mut servers = s.config.authorization_servers.clone();
+        if !servers.contains(&issuer) {
+            servers.insert(0, issuer);
+        }
+        doc["authorization_servers"] = json!(servers);
+    }
+    doc
+}
+
 async fn metadata_full(State(s): State<McpState>) -> Response {
-    axum::Json(s.config.metadata(Profile::Full)).into_response()
+    axum::Json(served_metadata(&s, Profile::Full)).into_response()
 }
 
 async fn metadata_read_only(State(s): State<McpState>) -> Response {
-    axum::Json(s.config.metadata(Profile::ReadOnly)).into_response()
+    axum::Json(served_metadata(&s, Profile::ReadOnly)).into_response()
 }
 
 async fn post_full(State(s): State<McpState>, headers: HeaderMap, body: Bytes) -> Response {

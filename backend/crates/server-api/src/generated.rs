@@ -544,6 +544,13 @@ pub struct AccountSummary {
     pub revision: i64,
 }
 
+/// `AccountList` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AccountList {
+    /// `accounts`
+    pub accounts: Vec<AccountSummary>,
+}
+
 /// `FolderRole` enumeration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum FolderRole {
@@ -662,6 +669,12 @@ pub struct MessageClassification {
     /// The caller's current Screener choice for the message's From sender; none = no choice (a cleared one).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub screener: Option<MessageClassificationScreener>,
+    /// Taxonomy v1 categories of the message for the caller (P10.11, Smart box groups): the caller's newest category correction, else the model's categories at the calibration record's category cut-off. Absent while not decided (pending, uncalibrated, or no measured category cut-off); empty = in no category.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub categories: Option<Vec<MessageClassificationCategoriesItem>>,
+    /// `category_provenance`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category_provenance: Option<Provenance>,
 }
 
 /// `Snapshot` object.
@@ -895,6 +908,151 @@ pub struct ConnectAccountRequest {
     /// Password or app password; required for those methods, refused for oauth2. Write-only: stored only in the encrypted vault, never returned, logged or echoed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secret: Option<String>,
+    /// `servers`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub servers: Option<AccountServers>,
+}
+
+/// `DiscoverAccountRequest` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DiscoverAccountRequest {
+    /// The login address whose domain is looked up; never stored or logged.
+    pub email: String,
+}
+
+/// preset = connect with provider_preset (its own settings); jmap = preset other with servers.jmap; imap = preset other with servers.imap and, when found, servers.smtp.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum DiscoveryResult {
+    /// `preset`
+    #[serde(rename = "preset")]
+    Preset,
+    /// `jmap`
+    #[serde(rename = "jmap")]
+    Jmap,
+    /// `imap`
+    #[serde(rename = "imap")]
+    Imap,
+}
+
+impl DiscoveryResult {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            DiscoveryResult::Preset => "preset",
+            DiscoveryResult::Jmap => "jmap",
+            DiscoveryResult::Imap => "imap",
+        }
+    }
+}
+
+/// How the result was found: known_domain (a preset's own domain), mx_record, srv, well_known (the JMAP well-known URL answered) or guess (conventional host names, not looked up).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum DiscoverySource {
+    /// `known_domain`
+    #[serde(rename = "known_domain")]
+    KnownDomain,
+    /// `mx_record`
+    #[serde(rename = "mx_record")]
+    MxRecord,
+    /// `srv`
+    #[serde(rename = "srv")]
+    Srv,
+    /// `well_known`
+    #[serde(rename = "well_known")]
+    WellKnown,
+    /// `guess`
+    #[serde(rename = "guess")]
+    Guess,
+}
+
+impl DiscoverySource {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            DiscoverySource::KnownDomain => "known_domain",
+            DiscoverySource::MxRecord => "mx_record",
+            DiscoverySource::Srv => "srv",
+            DiscoverySource::WellKnown => "well_known",
+            DiscoverySource::Guess => "guess",
+        }
+    }
+}
+
+/// `AccountDiscovery` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AccountDiscovery {
+    /// `result`
+    pub result: DiscoveryResult,
+    /// The preset key to connect with (the found preset, or other for jmap / imap).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_preset: Option<String>,
+    /// `source`
+    pub source: DiscoverySource,
+    /// The user must confirm the hosts before a password is sent to them.
+    pub confirm: bool,
+    /// `servers`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub servers: Option<AccountServers>,
+}
+
+/// Servers the user names (P8.25), accepted only for a per-server preset (stalwart, thundermail, other) and required for other; a fixed-endpoint preset refuses them (400). An imap account names imap and smtp (submission) and no jmap; a jmap account names jmap only. TLS only (no plaintext mode), never SMTP port 25, hosts in DNS (A-label) or IP-literal form; every host still passes the server's SSRF guard at connect time. Stored field-encrypted with the account and never returned; part of the compared idempotent payload. A stalwart or thundermail account without servers uses https://<address domain>/.well-known/jmap.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AccountServers {
+    /// `imap`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub imap: Option<MailServer>,
+    /// `smtp`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smtp: Option<MailServer>,
+    /// `jmap`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jmap: Option<JmapServerSetting>,
+}
+
+/// An IMAP or SMTP submission server.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MailServer {
+    /// DNS name (A-label form) or IP literal; also the TLS server name.
+    pub host: String,
+    /// `port`
+    pub port: i64,
+    /// `security`
+    pub security: TlsMode,
+}
+
+/// implicit_tls = TLS from the first byte (993 / 465); starttls = STARTTLS before anything else.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum TlsMode {
+    /// `implicit_tls`
+    #[serde(rename = "implicit_tls")]
+    ImplicitTls,
+    /// `starttls`
+    #[serde(rename = "starttls")]
+    Starttls,
+}
+
+impl TlsMode {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            TlsMode::ImplicitTls => "implicit_tls",
+            TlsMode::Starttls => "starttls",
+        }
+    }
+}
+
+/// A JMAP server: either session_url (an https session URL without credentials) or host (with an optional port, default 443) for https://<host>[:port]/.well-known/jmap; exactly one of session_url and host.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct JmapServerSetting {
+    /// `session_url`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_url: Option<String>,
+    /// `host`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    /// `port`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<i64>,
 }
 
 /// What the client does next; none = wait for the connection state, oauth_authorization = run OAuth.
@@ -1091,6 +1249,93 @@ pub struct SessionRevoked {
     pub current: bool,
 }
 
+/// The channel a device's wake-ups go through (web → web_push, ios → apns, android → fcm).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PushChannel {
+    /// `web_push`
+    #[serde(rename = "web_push")]
+    WebPush,
+    /// `apns`
+    #[serde(rename = "apns")]
+    Apns,
+    /// `fcm`
+    #[serde(rename = "fcm")]
+    Fcm,
+}
+
+impl PushChannel {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            PushChannel::WebPush => "web_push",
+            PushChannel::Apns => "apns",
+            PushChannel::Fcm => "fcm",
+        }
+    }
+}
+
+/// A device's push address. `web_push`: the browser's `PushSubscription` — an https `endpoint` (at most 2048 characters) and the `p256dh` (65-byte uncompressed P-256 key) and `auth` (16 bytes) keys, base64url. `apns` / `fcm`: the device `token`. Fields of another channel are refused.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PushSubscription {
+    /// `channel`
+    pub channel: PushChannel,
+    /// `endpoint`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<String>,
+    /// `p256dh`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p256dh: Option<String>,
+    /// `auth`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth: Option<String>,
+    /// `token`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
+}
+
+/// `PushRegistration` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PushRegistration {
+    /// The device platform (web, ios or android); it decides the only accepted channel.
+    pub platform: String,
+    /// `subscription`
+    pub subscription: PushSubscription,
+}
+
+/// `PushRegistered` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PushRegistered {
+    /// `device_id`
+    pub device_id: String,
+    /// `channel`
+    pub channel: PushChannel,
+}
+
+/// `PushUnregistered` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PushUnregistered {
+    /// `device_id`
+    pub device_id: String,
+}
+
+/// The member's choice for sender and subject on the lock screen (default not granted).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NotificationPreviews {
+    /// `granted`
+    pub granted: bool,
+    /// false when an organization policy keeps every push opaque.
+    pub allowed_by_policy: bool,
+    /// Version of the consent text the choice refers to.
+    pub version: String,
+}
+
+/// `NotificationPreviewsChange` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NotificationPreviewsChange {
+    /// true grants, false withdraws.
+    pub granted: bool,
+}
+
 /// The one surface an agent token is valid on (P14.02).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum AgentAudience {
@@ -1110,6 +1355,219 @@ impl AgentAudience {
             AgentAudience::Mcp => "mcp",
         }
     }
+}
+
+/// invited (waiting for the invitee to accept; grants nothing), active, suspended, or removed (answered only by removeMembership).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum MembershipStatus {
+    /// `invited`
+    #[serde(rename = "invited")]
+    Invited,
+    /// `active`
+    #[serde(rename = "active")]
+    Active,
+    /// `suspended`
+    #[serde(rename = "suspended")]
+    Suspended,
+    /// `removed`
+    #[serde(rename = "removed")]
+    Removed,
+}
+
+impl MembershipStatus {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            MembershipStatus::Invited => "invited",
+            MembershipStatus::Active => "active",
+            MembershipStatus::Suspended => "suspended",
+            MembershipStatus::Removed => "removed",
+        }
+    }
+}
+
+/// A role an owner or admin can give (the owner role is not assigned through the API).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AssignableRole {
+    /// `admin`
+    #[serde(rename = "admin")]
+    Admin,
+    /// `member`
+    #[serde(rename = "member")]
+    Member,
+}
+
+impl AssignableRole {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            AssignableRole::Admin => "admin",
+            AssignableRole::Member => "member",
+        }
+    }
+}
+
+/// One membership of the organization (P14.01, KR40). Product IDs only, never an address.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Membership {
+    /// `membership_id`
+    pub membership_id: String,
+    /// The member's product user ID.
+    pub user_id: String,
+    /// `role`
+    pub role: OrganizationRole,
+    /// `status`
+    pub status: MembershipStatus,
+    /// The membership that invited this one; absent for owners and earlier memberships.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invited_by_membership_id: Option<String>,
+    /// `created_at`
+    pub created_at: String,
+    /// `revision`
+    pub revision: i64,
+}
+
+/// `MembershipList` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MembershipList {
+    /// `memberships`
+    pub memberships: Vec<Membership>,
+}
+
+/// Whom to invite (P14.01, KR40).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MemberInvite {
+    /// The invitee's product user ID, copied from their getMe.
+    pub user_id: String,
+    /// `role`
+    pub role: AssignableRole,
+}
+
+/// `MembershipRoleChange` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MembershipRoleChange {
+    /// `role`
+    pub role: AssignableRole,
+}
+
+/// One open invitation of the caller (P14.01, KR40).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Invitation {
+    /// `membership_id`
+    pub membership_id: String,
+    /// `organization_id`
+    pub organization_id: String,
+    /// `organization_name`
+    pub organization_name: String,
+    /// `role`
+    pub role: OrganizationRole,
+    /// `invited_at`
+    pub invited_at: String,
+}
+
+/// `InvitationList` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InvitationList {
+    /// `invitations`
+    pub invitations: Vec<Invitation>,
+}
+
+/// `AuditActorType` enumeration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AuditActorType {
+    /// `user`
+    #[serde(rename = "user")]
+    User,
+    /// `agent`
+    #[serde(rename = "agent")]
+    Agent,
+    /// `automation`
+    #[serde(rename = "automation")]
+    Automation,
+    /// `system`
+    #[serde(rename = "system")]
+    System,
+}
+
+impl AuditActorType {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            AuditActorType::User => "user",
+            AuditActorType::Agent => "agent",
+            AuditActorType::Automation => "automation",
+            AuditActorType::System => "system",
+        }
+    }
+}
+
+/// `AuditOutcome` enumeration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AuditOutcome {
+    /// `allowed`
+    #[serde(rename = "allowed")]
+    Allowed,
+    /// `denied`
+    #[serde(rename = "denied")]
+    Denied,
+    /// `succeeded`
+    #[serde(rename = "succeeded")]
+    Succeeded,
+    /// `failed`
+    #[serde(rename = "failed")]
+    Failed,
+}
+
+impl AuditOutcome {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            AuditOutcome::Allowed => "allowed",
+            AuditOutcome::Denied => "denied",
+            AuditOutcome::Succeeded => "succeeded",
+            AuditOutcome::Failed => "failed",
+        }
+    }
+}
+
+/// One immutable audit event (ADR-0010); metadata only, never content (I-06).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AuditEvent {
+    /// `event_id`
+    pub event_id: String,
+    /// `actor_type`
+    pub actor_type: AuditActorType,
+    /// The acting user, agent grant or automation policy; absent for the system.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor_id: Option<String>,
+    /// Dotted action name, e.g. `membership.invite`.
+    pub action: String,
+    /// Target reference `<kind>:<uuid>`, when the event has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    /// `outcome`
+    pub outcome: AuditOutcome,
+    /// `policy_version`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy_version: Option<i64>,
+    /// `approval_id`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_id: Option<String>,
+    /// `request_id`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
+    /// `at`
+    pub at: String,
+}
+
+/// `AuditEventList` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AuditEventList {
+    /// `events`
+    pub events: Vec<AuditEvent>,
+    /// Opaque token of the next (older) page; absent on the last page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_page_token: Option<String>,
 }
 
 /// An agent grant to issue (P14.02).
@@ -1167,6 +1625,47 @@ pub struct AgentGrantIssued {
     pub grant: AgentGrant,
     /// The bearer token (shown once; only its hash is stored).
     pub token: String,
+}
+
+/// A pending MCP client authorization as the consent screen shows it (P14.12).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct McpAuthorization {
+    /// The client's own name, as it registered it (unverified).
+    pub client_name: String,
+    /// Where the code goes.
+    pub redirect_uri: String,
+    /// The scopes the client asked for (empty when it named none).
+    pub requested_scopes: Vec<String>,
+    /// The scopes the member may approve.
+    pub grantable_scopes: Vec<String>,
+    /// The MCP endpoint the client named (RFC 8707), if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource: Option<String>,
+    /// `expires_at`
+    pub expires_at: String,
+}
+
+/// The member's decision on an MCP client authorization (P14.12).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct McpAuthorizationDecision {
+    /// `decision`
+    pub decision: McpAuthorizationDecisionDecision,
+    /// With approve, 1-64 scopes among the request's grantable scopes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scopes: Option<Vec<String>>,
+    /// With approve, 1-50 accounts, each once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_ids: Option<Vec<String>>,
+    /// Optional expiry of the grant (RFC 3339, in the future).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<String>,
+}
+
+/// `McpAuthorizationRedirect` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct McpAuthorizationRedirect {
+    /// The client redirect URI with `code` or `error`, `state` and `iss`.
+    pub redirect_to: String,
 }
 
 /// A webhook endpoint to register (P14.05).
@@ -1589,13 +2088,16 @@ pub struct SearchResult {
     pub complete: bool,
 }
 
-/// A plain-text draft. Transient: composed into the provider copy and never stored by the backend (I-06). Addresses are bare mailboxes (internationalized parts allowed); at most 100 recipients in all; subject plus body at most 1 MiB (UTF-8).
+/// A plain-text draft. Transient: composed into the provider copy and never stored by the backend (I-06). Addresses are bare mailboxes (internationalized parts allowed), distinct across To, Cc and Bcc; at most 100 recipients in all; subject plus body at most 1 MiB (UTF-8).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DraftContent {
     /// `to`
     pub to: Vec<String>,
     /// `cc`
     pub cc: Vec<String>,
+    /// Blind recipients (P12.01). Kept in the provider draft's `Bcc` field; at submission they are envelope recipients only and the field is removed from the message on the wire. Omitted = none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bcc: Option<Vec<String>>,
     /// `subject`
     pub subject: String,
     /// `body_text`
@@ -2492,6 +2994,158 @@ pub struct AiConsentChange {
     pub granted: bool,
 }
 
+/// The member's explicit consent to send selected mail context to the provider of their own key.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ByokConsentInput {
+    /// The member ticked the consent; false is 403 consent_required.
+    pub accepted: bool,
+    /// Version of the consent text the member was shown.
+    pub version: String,
+}
+
+/// `ByokKeyPut` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ByokKeyPut {
+    /// The API key; stored sealed in the vault and never answered again.
+    pub key: String,
+    /// Optional custom `https` endpoint (checked by the SSRF egress guard).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
+    /// `consent`
+    pub consent: ByokConsentInput,
+}
+
+/// One stored BYOK key, metadata only (never the key).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ByokKey {
+    /// Changes when the key is replaced.
+    pub key_id: String,
+    /// `provider`
+    pub provider: String,
+    /// The normalized custom endpoint, when one was given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
+    /// `consent_version`
+    pub consent_version: String,
+    /// `consented_at`
+    pub consented_at: String,
+}
+
+/// `ByokKeyList` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ByokKeyList {
+    /// `keys`
+    pub keys: Vec<ByokKey>,
+}
+
+/// `ByokKeyRevoked` object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ByokKeyRevoked {
+    /// `provider`
+    pub provider: String,
+}
+
+/// `ConsentStatus` enumeration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ConsentStatus {
+    /// `granted`
+    #[serde(rename = "granted")]
+    Granted,
+    /// `withdrawn`
+    #[serde(rename = "withdrawn")]
+    Withdrawn,
+}
+
+impl ConsentStatus {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            ConsentStatus::Granted => "granted",
+            ConsentStatus::Withdrawn => "withdrawn",
+        }
+    }
+}
+
+/// One recorded consent choice of the caller (append-only history).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExportedConsent {
+    /// `purpose`
+    pub purpose: String,
+    /// `policy_version`
+    pub policy_version: String,
+    /// `status`
+    pub status: ConsentStatus,
+    /// `recorded_at`
+    pub recorded_at: String,
+}
+
+/// What ToWhom stores about the caller (P12.11): profile and memberships, granted mailbox accounts of the request organization, consent records, live sessions and BYOK key metadata. Never a body, credential or key.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AccountExport {
+    /// Document format and version, `towhom.account-export.v1`.
+    pub format: String,
+    /// `generated_at`
+    pub generated_at: String,
+    /// `profile`
+    pub profile: Me,
+    /// `accounts`
+    pub accounts: Vec<AccountSummary>,
+    /// `consents`
+    pub consents: Vec<ExportedConsent>,
+    /// `sessions`
+    pub sessions: Vec<DeviceSession>,
+    /// Empty when this server does not offer BYOK.
+    pub byok_keys: Vec<ByokKey>,
+}
+
+/// `DeletionState` enumeration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum DeletionState {
+    /// `requested`
+    #[serde(rename = "requested")]
+    Requested,
+    /// `running`
+    #[serde(rename = "running")]
+    Running,
+    /// `completed`
+    #[serde(rename = "completed")]
+    Completed,
+    /// `failed`
+    #[serde(rename = "failed")]
+    Failed,
+    /// `cancelled`
+    #[serde(rename = "cancelled")]
+    Cancelled,
+}
+
+impl DeletionState {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            DeletionState::Requested => "requested",
+            DeletionState::Running => "running",
+            DeletionState::Completed => "completed",
+            DeletionState::Failed => "failed",
+            DeletionState::Cancelled => "cancelled",
+        }
+    }
+}
+
+/// The caller's account deletion request (P12.11; ADR-0015 retention rule).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AccountDeletion {
+    /// `deletion_id`
+    pub deletion_id: String,
+    /// `state`
+    pub state: DeletionState,
+    /// `requested_at`
+    pub requested_at: String,
+    /// The latest time the erase completes (requested_at + 30 days, ADR-0015 [PROPOSED]).
+    pub complete_by: String,
+    /// Sessions of the caller this request revoked (0 on a replay).
+    pub sessions_revoked: i64,
+}
+
 /// The AI feature (MVP; AI search has its own endpoint, `POST /v1/ai/search`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum AiTask {
@@ -3054,6 +3708,63 @@ impl MessageClassificationScreener {
     }
 }
 
+/// `MessageClassificationCategoriesItem` enumeration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum MessageClassificationCategoriesItem {
+    /// `personal`
+    #[serde(rename = "personal")]
+    Personal,
+    /// `business`
+    #[serde(rename = "business")]
+    Business,
+    /// `finance`
+    #[serde(rename = "finance")]
+    Finance,
+    /// `security`
+    #[serde(rename = "security")]
+    Security,
+    /// `incident`
+    #[serde(rename = "incident")]
+    Incident,
+    /// `receipt`
+    #[serde(rename = "receipt")]
+    Receipt,
+    /// `promotion`
+    #[serde(rename = "promotion")]
+    Promotion,
+    /// `newsletter`
+    #[serde(rename = "newsletter")]
+    Newsletter,
+    /// `social`
+    #[serde(rename = "social")]
+    Social,
+    /// `support`
+    #[serde(rename = "support")]
+    Support,
+    /// `legal`
+    #[serde(rename = "legal")]
+    Legal,
+}
+
+impl MessageClassificationCategoriesItem {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            MessageClassificationCategoriesItem::Personal => "personal",
+            MessageClassificationCategoriesItem::Business => "business",
+            MessageClassificationCategoriesItem::Finance => "finance",
+            MessageClassificationCategoriesItem::Security => "security",
+            MessageClassificationCategoriesItem::Incident => "incident",
+            MessageClassificationCategoriesItem::Receipt => "receipt",
+            MessageClassificationCategoriesItem::Promotion => "promotion",
+            MessageClassificationCategoriesItem::Newsletter => "newsletter",
+            MessageClassificationCategoriesItem::Social => "social",
+            MessageClassificationCategoriesItem::Support => "support",
+            MessageClassificationCategoriesItem::Legal => "legal",
+        }
+    }
+}
+
 /// The desired run state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum BackfillControlRequestStatus {
@@ -3141,6 +3852,27 @@ impl BackfillStage {
             BackfillStage::Flagged => "flagged",
             BackfillStage::History => "history",
             BackfillStage::Full => "full",
+        }
+    }
+}
+
+/// `McpAuthorizationDecisionDecision` enumeration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum McpAuthorizationDecisionDecision {
+    /// `approve`
+    #[serde(rename = "approve")]
+    Approve,
+    /// `deny`
+    #[serde(rename = "deny")]
+    Deny,
+}
+
+impl McpAuthorizationDecisionDecision {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            McpAuthorizationDecisionDecision::Approve => "approve",
+            McpAuthorizationDecisionDecision::Deny => "deny",
         }
     }
 }
@@ -3434,23 +4166,28 @@ fn decode<T: DeserializeOwned>(response: &Response<'_>) -> Result<T, ClientError
         .and_then(|v| v.trim().parse().ok());
     // The typed JSON error is an object whose `error` is an object: serde would otherwise read a JSON array
     // positionally into the struct fields (`{"error":["code","msg",true,"req"]}`), which is not the contract.
-    let Some(envelope) = serde_json::from_slice::<serde_json::Value>(response.body)
-        .ok()
-        .filter(|v| v.get("error").is_some_and(serde_json::Value::is_object))
-    else {
+    // Only the `error` object is decoded; other top-level fields are skipped unparsed, so an extra field the
+    // number model cannot hold (`"diagnostic":1e400`) does not hide a valid envelope or its `Retry-After`.
+    // A derived struct also accepts a JSON array positionally, so the body must open as an object.
+    // The typed structs are then read from the bytes, never through `serde_json::Value`: a `Value` keeps the
+    // last of two equal keys, while a derived struct rejects a repeated field (`{"error":[],"error":{...}}`).
+    let body = response.body;
+    let is_envelope = body.trim_ascii_start().starts_with(b"{")
+        && serde_json::from_slice::<ErrorEnvelope>(body).is_ok_and(|e| e.error.is_object());
+    if !is_envelope {
         return Err(ClientError::Unexpected {
             status,
             reason: "error response is not the typed JSON error".to_string(),
         });
-    };
-    if let Ok(typed) = serde_json::from_value::<Error>(envelope.clone()) {
+    }
+    if let Ok(typed) = serde_json::from_slice::<Error>(body) {
         return Err(ClientError::Api {
             status,
             error: typed.error,
             retry_after,
         });
     }
-    match serde_json::from_value::<OpenError>(envelope) {
+    match serde_json::from_slice::<OpenError>(body) {
         Ok(OpenError { error: e }) if !e.code.is_empty() => Err(ClientError::UnknownCode {
             status,
             code: e.code,
@@ -3497,6 +4234,12 @@ fn decode_binary(response: &Response<'_>) -> Result<Vec<u8>, ClientError> {
     decode::<serde::de::IgnoredAny>(response).map(|_| Vec::new())
 }
 
+/// The top-level error object: only `error` is read, every other field is skipped without being parsed.
+#[derive(Deserialize)]
+struct ErrorEnvelope {
+    error: serde_json::Value,
+}
+
 /// The typed JSON error with an open `code`, read when the closed [`ErrorCode`] does not know the code.
 #[derive(Deserialize)]
 struct OpenError {
@@ -3536,6 +4279,13 @@ pub const OPERATIONS: &[OperationSpec] = &[
         public: false,
     },
     OperationSpec {
+        id: "requestAccountDeletion",
+        method: "DELETE",
+        path: "/v1/me",
+        scope: "privacy:manage",
+        public: false,
+    },
+    OperationSpec {
         id: "getEntitlements",
         method: "GET",
         path: "/v1/entitlements",
@@ -3543,9 +4293,23 @@ pub const OPERATIONS: &[OperationSpec] = &[
         public: false,
     },
     OperationSpec {
+        id: "listAccounts",
+        method: "GET",
+        path: "/v1/accounts",
+        scope: "accounts:read",
+        public: false,
+    },
+    OperationSpec {
         id: "connectAccount",
         method: "POST",
         path: "/v1/accounts",
+        scope: "accounts:write",
+        public: false,
+    },
+    OperationSpec {
+        id: "discoverAccountSettings",
+        method: "POST",
+        path: "/v1/accounts/discovery",
         scope: "accounts:write",
         public: false,
     },
@@ -3830,6 +4594,34 @@ pub const OPERATIONS: &[OperationSpec] = &[
         public: false,
     },
     OperationSpec {
+        id: "registerPush",
+        method: "PUT",
+        path: "/v1/devices/{device_id}/push",
+        scope: "profile:write",
+        public: false,
+    },
+    OperationSpec {
+        id: "unregisterPush",
+        method: "DELETE",
+        path: "/v1/devices/{device_id}/push",
+        scope: "profile:write",
+        public: false,
+    },
+    OperationSpec {
+        id: "getNotificationPreviews",
+        method: "GET",
+        path: "/v1/me/notification-previews",
+        scope: "profile:read",
+        public: false,
+    },
+    OperationSpec {
+        id: "setNotificationPreviews",
+        method: "PUT",
+        path: "/v1/me/notification-previews",
+        scope: "profile:write",
+        public: false,
+    },
+    OperationSpec {
         id: "listAgentGrants",
         method: "GET",
         path: "/v1/agent-grants",
@@ -3847,6 +4639,20 @@ pub const OPERATIONS: &[OperationSpec] = &[
         id: "revokeAgentGrant",
         method: "DELETE",
         path: "/v1/agent-grants/{grant_id}",
+        scope: "grants:manage",
+        public: false,
+    },
+    OperationSpec {
+        id: "getMcpAuthorization",
+        method: "GET",
+        path: "/v1/mcp-authorizations/{authorization_id}",
+        scope: "grants:manage",
+        public: false,
+    },
+    OperationSpec {
+        id: "decideMcpAuthorization",
+        method: "POST",
+        path: "/v1/mcp-authorizations/{authorization_id}/decide",
         scope: "grants:manage",
         public: false,
     },
@@ -3963,6 +4769,34 @@ pub const OPERATIONS: &[OperationSpec] = &[
         public: false,
     },
     OperationSpec {
+        id: "exportAccountData",
+        method: "POST",
+        path: "/v1/privacy/export",
+        scope: "privacy:manage",
+        public: false,
+    },
+    OperationSpec {
+        id: "listByokKeys",
+        method: "GET",
+        path: "/v1/ai/byok-keys",
+        scope: "ai:read",
+        public: false,
+    },
+    OperationSpec {
+        id: "putByokKey",
+        method: "PUT",
+        path: "/v1/ai/byok-keys/{provider}",
+        scope: "profile:write",
+        public: false,
+    },
+    OperationSpec {
+        id: "revokeByokKey",
+        method: "DELETE",
+        path: "/v1/ai/byok-keys/{provider}",
+        scope: "profile:write",
+        public: false,
+    },
+    OperationSpec {
         id: "listReminders",
         method: "GET",
         path: "/v1/reminders",
@@ -4002,6 +4836,55 @@ pub const OPERATIONS: &[OperationSpec] = &[
         method: "GET",
         path: "/v1/sends/scheduled",
         scope: "operation:read",
+        public: false,
+    },
+    OperationSpec {
+        id: "listMemberships",
+        method: "GET",
+        path: "/v1/memberships",
+        scope: "org:read",
+        public: false,
+    },
+    OperationSpec {
+        id: "inviteMember",
+        method: "POST",
+        path: "/v1/memberships",
+        scope: "org:manage",
+        public: false,
+    },
+    OperationSpec {
+        id: "changeMembershipRole",
+        method: "PATCH",
+        path: "/v1/memberships/{membership_id}",
+        scope: "org:manage",
+        public: false,
+    },
+    OperationSpec {
+        id: "removeMembership",
+        method: "DELETE",
+        path: "/v1/memberships/{membership_id}",
+        scope: "org:manage",
+        public: false,
+    },
+    OperationSpec {
+        id: "acceptMembership",
+        method: "POST",
+        path: "/v1/memberships/{membership_id}/accept",
+        scope: "profile:write",
+        public: false,
+    },
+    OperationSpec {
+        id: "listMyInvitations",
+        method: "GET",
+        path: "/v1/me/invitations",
+        scope: "profile:read",
+        public: false,
+    },
+    OperationSpec {
+        id: "listAuditEvents",
+        method: "GET",
+        path: "/v1/audit",
+        scope: "audit:read",
         public: false,
     },
 ];
@@ -4069,6 +4952,36 @@ pub fn get_me_decode(response: &Response<'_>) -> Result<Me, ClientError> {
     decode(response)
 }
 
+/// Request deletion of the caller's ToWhom account (step-up). `DELETE /v1/me` · scope `privacy:manage`.
+pub fn request_account_deletion_request(
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "DELETE",
+        path: "/v1/me".to_string(),
+        headers: hdrs,
+        body: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`request_account_deletion_request`].
+pub fn request_account_deletion_decode(
+    response: &Response<'_>,
+) -> Result<AccountDeletion, ClientError> {
+    decode(response)
+}
+
 /// The request organization's plan and what it includes. `GET /v1/entitlements` · scope `profile:read`.
 pub fn get_entitlements_request(
     request_id: Option<&str>,
@@ -4092,6 +5005,29 @@ pub fn get_entitlements_request(
 
 /// Decodes the response of [`get_entitlements_request`].
 pub fn get_entitlements_decode(response: &Response<'_>) -> Result<Entitlements, ClientError> {
+    decode(response)
+}
+
+/// The mailbox accounts of the request organization the caller can read. `GET /v1/accounts` · scope `accounts:read`.
+pub fn list_accounts_request(request_id: Option<&str>, organization_id: Option<&str>) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "GET",
+        path: "/v1/accounts".to_string(),
+        headers: hdrs,
+        body: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`list_accounts_request`].
+pub fn list_accounts_decode(response: &Response<'_>) -> Result<AccountList, ClientError> {
     decode(response)
 }
 
@@ -4121,6 +5057,37 @@ pub fn connect_account_request(
 
 /// Decodes the response of [`connect_account_request`].
 pub fn connect_account_decode(response: &Response<'_>) -> Result<ConnectedAccount, ClientError> {
+    decode(response)
+}
+
+/// Find the servers of an address for the "Other (IMAP/JMAP)" preset (autodiscovery, P12.12). `POST /v1/accounts/discovery` · scope `accounts:write`.
+pub fn discover_account_settings_request(
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+    body: &DiscoverAccountRequest,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "POST",
+        path: "/v1/accounts/discovery".to_string(),
+        headers: hdrs,
+        body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`discover_account_settings_request`].
+pub fn discover_account_settings_decode(
+    response: &Response<'_>,
+) -> Result<AccountDiscovery, ClientError> {
     decode(response)
 }
 
@@ -5217,13 +6184,14 @@ pub fn authorize_sign_in_request(
     state: &str,
     device_id: &str,
     platform: &str,
+    bootstrap_code: Option<&str>,
     request_id: Option<&str>,
 ) -> Request {
     let mut hdrs: Vec<(&'static str, String)> = Vec::new();
     if let Some(v) = request_id {
         hdrs.push((headers::REQUEST_ID, v.to_string()));
     }
-    let q: Vec<(&'static str, String)> = vec![
+    let mut q: Vec<(&'static str, String)> = vec![
         ("response_type", response_type.to_string()),
         ("redirect_uri", redirect_uri.to_string()),
         ("code_challenge", code_challenge.to_string()),
@@ -5232,6 +6200,9 @@ pub fn authorize_sign_in_request(
         ("device_id", device_id.to_string()),
         ("platform", platform.to_string()),
     ];
+    if let Some(v) = bootstrap_code {
+        q.push(("bootstrap_code", v.to_string()));
+    }
     Request {
         method: "GET",
         path: format!("/v1/auth/authorize{}", query_string(&q)),
@@ -5359,6 +6330,124 @@ pub fn revoke_session_decode(response: &Response<'_>) -> Result<SessionRevoked, 
     decode(response)
 }
 
+/// Register (or replace) the push subscription of one of the caller's devices. `PUT /v1/devices/{device_id}/push` · scope `profile:write`.
+pub fn register_push_request(
+    device_id: &str,
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+    body: &PushRegistration,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "PUT",
+        path: format!("/v1/devices/{}/push", encode_component(device_id)),
+        headers: hdrs,
+        body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`register_push_request`].
+pub fn register_push_decode(response: &Response<'_>) -> Result<PushRegistered, ClientError> {
+    decode(response)
+}
+
+/// Remove the push subscription of one of the caller's devices. `DELETE /v1/devices/{device_id}/push` · scope `profile:write`.
+pub fn unregister_push_request(
+    device_id: &str,
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "DELETE",
+        path: format!("/v1/devices/{}/push", encode_component(device_id)),
+        headers: hdrs,
+        body: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`unregister_push_request`].
+pub fn unregister_push_decode(response: &Response<'_>) -> Result<PushUnregistered, ClientError> {
+    decode(response)
+}
+
+/// The caller's choice for sender and subject in notifications. `GET /v1/me/notification-previews` · scope `profile:read`.
+pub fn get_notification_previews_request(
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "GET",
+        path: "/v1/me/notification-previews".to_string(),
+        headers: hdrs,
+        body: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`get_notification_previews_request`].
+pub fn get_notification_previews_decode(
+    response: &Response<'_>,
+) -> Result<NotificationPreviews, ClientError> {
+    decode(response)
+}
+
+/// Record the caller's choice for sender and subject in notifications. `PUT /v1/me/notification-previews` · scope `profile:write`.
+pub fn set_notification_previews_request(
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+    body: &NotificationPreviewsChange,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "PUT",
+        path: "/v1/me/notification-previews".to_string(),
+        headers: hdrs,
+        body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`set_notification_previews_request`].
+pub fn set_notification_previews_decode(
+    response: &Response<'_>,
+) -> Result<NotificationPreviews, ClientError> {
+    decode(response)
+}
+
 /// The caller's agent grants. `GET /v1/agent-grants` · scope `grants:manage`.
 pub fn list_agent_grants_request(
     request_id: Option<&str>,
@@ -5440,6 +6529,73 @@ pub fn revoke_agent_grant_request(
 
 /// Decodes the response of [`revoke_agent_grant_request`].
 pub fn revoke_agent_grant_decode(response: &Response<'_>) -> Result<AgentGrant, ClientError> {
+    decode(response)
+}
+
+/// A pending MCP client authorization, for the consent screen. `GET /v1/mcp-authorizations/{authorization_id}` · scope `grants:manage`.
+pub fn get_mcp_authorization_request(
+    authorization_id: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "GET",
+        path: format!(
+            "/v1/mcp-authorizations/{}",
+            encode_component(authorization_id)
+        ),
+        headers: hdrs,
+        body: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`get_mcp_authorization_request`].
+pub fn get_mcp_authorization_decode(
+    response: &Response<'_>,
+) -> Result<McpAuthorization, ClientError> {
+    decode(response)
+}
+
+/// Approve or deny a pending MCP client authorization. `POST /v1/mcp-authorizations/{authorization_id}/decide` · scope `grants:manage`.
+pub fn decide_mcp_authorization_request(
+    authorization_id: &str,
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+    body: &McpAuthorizationDecision,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "POST",
+        path: format!(
+            "/v1/mcp-authorizations/{}/decide",
+            encode_component(authorization_id)
+        ),
+        headers: hdrs,
+        body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`decide_mcp_authorization_request`].
+pub fn decide_mcp_authorization_decode(
+    response: &Response<'_>,
+) -> Result<McpAuthorizationRedirect, ClientError> {
     decode(response)
 }
 
@@ -5888,6 +7044,116 @@ pub fn set_ai_consent_decode(response: &Response<'_>) -> Result<AiConsent, Clien
     decode(response)
 }
 
+/// Export what ToWhom stores about the caller. `POST /v1/privacy/export` · scope `privacy:manage`.
+pub fn export_account_data_request(
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "POST",
+        path: "/v1/privacy/export".to_string(),
+        headers: hdrs,
+        body: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`export_account_data_request`].
+pub fn export_account_data_decode(response: &Response<'_>) -> Result<AccountExport, ClientError> {
+    decode(response)
+}
+
+/// The caller's own model-provider keys (metadata only). `GET /v1/ai/byok-keys` · scope `ai:read`.
+pub fn list_byok_keys_request(request_id: Option<&str>, organization_id: Option<&str>) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "GET",
+        path: "/v1/ai/byok-keys".to_string(),
+        headers: hdrs,
+        body: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`list_byok_keys_request`].
+pub fn list_byok_keys_decode(response: &Response<'_>) -> Result<ByokKeyList, ClientError> {
+    decode(response)
+}
+
+/// Store the caller's own key for one model provider. `PUT /v1/ai/byok-keys/{provider}` · scope `profile:write`.
+pub fn put_byok_key_request(
+    provider: &str,
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+    body: &ByokKeyPut,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "PUT",
+        path: format!("/v1/ai/byok-keys/{}", encode_component(provider)),
+        headers: hdrs,
+        body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`put_byok_key_request`].
+pub fn put_byok_key_decode(response: &Response<'_>) -> Result<ByokKey, ClientError> {
+    decode(response)
+}
+
+/// Revoke the caller's own key for one model provider. `DELETE /v1/ai/byok-keys/{provider}` · scope `profile:write`.
+pub fn revoke_byok_key_request(
+    provider: &str,
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "DELETE",
+        path: format!("/v1/ai/byok-keys/{}", encode_component(provider)),
+        headers: hdrs,
+        body: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`revoke_byok_key_request`].
+pub fn revoke_byok_key_decode(response: &Response<'_>) -> Result<ByokKeyRevoked, ClientError> {
+    decode(response)
+}
+
 /// The caller's live snoozes and follow-ups. `GET /v1/reminders` · scope `sync:read`.
 pub fn list_reminders_request(request_id: Option<&str>, organization_id: Option<&str>) -> Request {
     let mut hdrs: Vec<(&'static str, String)> = Vec::new();
@@ -6049,5 +7315,211 @@ pub fn list_scheduled_sends_request(
 pub fn list_scheduled_sends_decode(
     response: &Response<'_>,
 ) -> Result<ScheduledSendList, ClientError> {
+    decode(response)
+}
+
+/// The members of the request organization. `GET /v1/memberships` · scope `org:read`.
+pub fn list_memberships_request(
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "GET",
+        path: "/v1/memberships".to_string(),
+        headers: hdrs,
+        body: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`list_memberships_request`].
+pub fn list_memberships_decode(response: &Response<'_>) -> Result<MembershipList, ClientError> {
+    decode(response)
+}
+
+/// Invite a person by product user ID. `POST /v1/memberships` · scope `org:manage`.
+pub fn invite_member_request(
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+    body: &MemberInvite,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "POST",
+        path: "/v1/memberships".to_string(),
+        headers: hdrs,
+        body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`invite_member_request`].
+pub fn invite_member_decode(response: &Response<'_>) -> Result<Membership, ClientError> {
+    decode(response)
+}
+
+/// Change a member's role. `PATCH /v1/memberships/{membership_id}` · scope `org:manage`.
+pub fn change_membership_role_request(
+    membership_id: &str,
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+    body: &MembershipRoleChange,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "PATCH",
+        path: format!("/v1/memberships/{}", encode_component(membership_id)),
+        headers: hdrs,
+        body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`change_membership_role_request`].
+pub fn change_membership_role_decode(response: &Response<'_>) -> Result<Membership, ClientError> {
+    decode(response)
+}
+
+/// Remove a member or withdraw an invitation. `DELETE /v1/memberships/{membership_id}` · scope `org:manage`.
+pub fn remove_membership_request(
+    membership_id: &str,
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "DELETE",
+        path: format!("/v1/memberships/{}", encode_component(membership_id)),
+        headers: hdrs,
+        body: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`remove_membership_request`].
+pub fn remove_membership_decode(response: &Response<'_>) -> Result<Membership, ClientError> {
+    decode(response)
+}
+
+/// Accept an invitation. `POST /v1/memberships/{membership_id}/accept` · scope `profile:write`.
+pub fn accept_membership_request(
+    membership_id: &str,
+    idempotency_key: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> =
+        vec![(headers::IDEMPOTENCY_KEY, idempotency_key.to_string())];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "POST",
+        path: format!("/v1/memberships/{}/accept", encode_component(membership_id)),
+        headers: hdrs,
+        body: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`accept_membership_request`].
+pub fn accept_membership_decode(
+    response: &Response<'_>,
+) -> Result<OrganizationMembership, ClientError> {
+    decode(response)
+}
+
+/// The caller's open invitations. `GET /v1/me/invitations` · scope `profile:read`.
+pub fn list_my_invitations_request(
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    Request {
+        method: "GET",
+        path: "/v1/me/invitations".to_string(),
+        headers: hdrs,
+        body: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`list_my_invitations_request`].
+pub fn list_my_invitations_decode(response: &Response<'_>) -> Result<InvitationList, ClientError> {
+    decode(response)
+}
+
+/// The audit trail. `GET /v1/audit` · scope `audit:read`.
+pub fn list_audit_events_request(
+    page_token: Option<&str>,
+    limit: Option<i64>,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    let mut q: Vec<(&'static str, String)> = Vec::new();
+    if let Some(v) = page_token {
+        q.push(("page_token", v.to_string()));
+    }
+    if let Some(v) = limit {
+        q.push(("limit", v.to_string()));
+    }
+    Request {
+        method: "GET",
+        path: format!("/v1/audit{}", query_string(&q)),
+        headers: hdrs,
+        body: None,
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`list_audit_events_request`].
+pub fn list_audit_events_decode(response: &Response<'_>) -> Result<AuditEventList, ClientError> {
     decode(response)
 }

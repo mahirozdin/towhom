@@ -11,6 +11,11 @@
 //!
 //! One message, one account per request: no cross-account context. Without configured streams every call is
 //! `provider_unavailable`, like the body stream.
+//!
+//! An agent needs more than the operation's `mail:context` (P14.14, ADR-0011): each representation also needs its
+//! own data scope ([`tenancy::scopes::representation_scope`]: `mail:metadata`, `mail:body` or `mail:raw`), checked
+//! first, before any lookup or fetch. AI over mail ([`crate::ai_requests`], [`crate::ai_search`]) checks its body
+//! scope itself and reads through [`Service::context_of`], which has no agent check.
 
 use ai_gateway::context::{self, ContextError, Flags, MessageFacts};
 use domain::id::{MailboxAccountId, MessageId};
@@ -18,11 +23,13 @@ use provider_core::{AccountRef, ProviderRef};
 use provider_sync::key::parse_key;
 use provider_sync::stream::admit_size;
 use tenancy::authz::Permission;
+use tenancy::scopes;
 
 pub use ai_gateway::context::{
     ContextLimits, ContextRequest, MessageContext, Participant, Representation,
 };
 
+use crate::agents::require_agent_scopes;
 use crate::streams::stream_error;
 use crate::sync::classifications_of;
 use crate::{Caller, Service, ServiceError, require_read};
@@ -37,8 +44,24 @@ fn context_error(e: ContextError) -> ServiceError {
 }
 
 impl Service {
-    /// `POST /v1/context`: `request`'s representation of one live message of a granted account.
+    /// `POST /v1/context` / `mail.context.get`: `request`'s representation of one live message of a granted
+    /// account. An agent needs `mail:context` and the representation's data scope (module docs).
     pub async fn message_context(
+        &self,
+        caller: &Caller,
+        account: MailboxAccountId,
+        message: MessageId,
+        request: &ContextRequest,
+    ) -> Result<MessageContext, ServiceError> {
+        let data = scopes::representation_scope(request.representation.as_str())
+            .ok_or(ServiceError::Internal("representation_scope"))?;
+        require_agent_scopes(&[scopes::CONTEXT_SCOPE, data])?;
+        self.context_of(caller, account, message, request).await
+    }
+
+    /// The context of one message without the agent scope check: for callers that checked their own scopes (AI over
+    /// mail needs `mail:body`, module docs).
+    pub(crate) async fn context_of(
         &self,
         caller: &Caller,
         account: MailboxAccountId,

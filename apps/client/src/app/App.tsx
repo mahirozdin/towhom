@@ -17,13 +17,34 @@
 // are dropped; the signed-in view lists the devices and offers the app lock; a "public computer" sign-in (chosen on
 // the sign-in screen, carried in the pending-login storage) uses a one-off device ID and offers no app lock.
 // P12.08: <html lang> and dir follow the resolved UI language.
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+// P8.33: a signed-in session starts the mail runtimes (src/app/mailRuntimes.ts) over the session's backend client and
+// local store, with the window's `online` event as reconnect hint, so queued sends and actions leave once the
+// connection returns; sign-out and unmount stop them.
+// P8 review r1: a session that ended (sign-out, a device sign-out, a refused refresh) wipes its local store (ADR-0002
+// sign-out default); unmount or a session change only closes it. The runtimes module (sync engine, outbox, drafts)
+// is a separate chunk loaded once the app starts, so it stays out of the entry bundle budget (blueprint §16.1); a
+// failed load (no connection) is retried on the next `online` hint.
+// P10.13: the onboarding "Turn on notifications" button subscribes this device to Web Push (the browser asks for
+// permission then) and registers the subscription in the session's organization when the server offers it; the
+// runtimes reconcile on every push wake-up the service worker forwards (`wakeUps`). A public computer never subscribes.
+// P10.14: once the runtimes opened the session's store, the signed-in view gets the mail area (`mail`): the workspace
+// with the Screener and the action views, and the custom boxes screen, acting in the store's organization; a runtime
+// run that changed what the user sees bumps its refresh key. The area goes away when the session's runtimes stop.
+// P12.13 (ADR-0020, ADR-0022): the mail area offers Settings with the session's parts: the server check (verified,
+// never remembered) and the switch (remembers the new address, signs out here, starts sign-in there), this device's
+// ID and public computer choice for the push switch, a refresh after Settings changed the store, and the sign-out
+// (store wiped) once an account deletion was requested. The store Settings uses is the one the runtimes opened with
+// `openSessionStore(…, { publicComputer })`.
+// P16.13 (store checklist S-04): the public account-deletion link (ACCOUNT_DELETION_PATH, given in the Play listing)
+// shows what deleting does and its steps above the sign-in while nobody is signed in; deleting is Settings' flow.
+import { type ReactNode, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { I18nProvider } from '../i18n/I18nProvider';
 import { type MessageKey, resolveLocale, translate } from '../i18n';
 import { applyDocumentLanguage } from '../i18n/document';
 import type { OnboardingProps } from '../features/onboarding/Onboarding';
 import type { DeviceSecurityProps } from '../features/security/DeviceSecurity';
 import type { ApprovalQueueProps } from '../features/approvals/ApprovalQueue';
+import type { MailStoreCaller } from '../store/mailbox';
 import { createApprovalsSource } from '../features/approvals/approvalQueue';
 import {
   AppLockStore, createSessionsSource, publicComputerChosen, publicDeviceIdentity, rememberPublicComputer,
@@ -37,9 +58,21 @@ import { type SignedIn, deviceIdentity, finishSignIn, signInProblem } from '../s
 import { type KeyValueStorage, ServerAddressStore, addressText, endpointFor } from '../session/serverAddress';
 import { beginSignIn, pendingServerAddress } from '../session/signIn';
 import { createTokenEndpoint } from '../session/tokenEndpoint';
+import { startLocalStoreWorker } from '../store/client';
 import { createBackendClient } from '../sync/network';
+import type { ConnectivityEvents } from '../sync/runtime';
+import type { MailRuntimeStore, MailRuntimes } from './mailRuntimes';
+import type { MailAreaSettings } from './mailArea';
+import { AccountDeletionInfo } from '../features/settings/AccountDeletionInfo';
+import { isAccountDeletionPath } from '../features/settings/accountData';
 import { AppShell } from './AppShell';
 import { type BackendStatus, checkConfiguredBackend } from './backendStatus';
+
+/** The mail area (P10.14): its own chunk, loaded once the session's store is open (entry bundle budget, §16.1). */
+const MailArea = lazy(() => import('./mailArea').then((m) => ({ default: m.MailArea })));
+
+/** The web service worker (src/sw.ts, served at the app root so its scope is the whole app). */
+const SERVICE_WORKER_URL = '/sw.js';
 
 function storage(kind: 'localStorage' | 'sessionStorage'): KeyValueStorage | undefined {
   try {
@@ -77,10 +110,42 @@ export interface AppProps {
   adapter?: PlatformAdapter;
   /** Fetch for the backend calls (tests); default the global one. */
   fetch?: typeof fetch;
+  /**
+   * The local store the mail runtimes use (tests); default the store Worker, started once per app when the surface
+   * has Workers. Without a store no runtime starts.
+   */
+  localStore?: () => MailRuntimeStore | undefined;
+  /** Connectivity hints of the mail runtimes (tests); default the window. */
+  connectivity?: ConnectivityEvents;
+  /**
+   * Register the service worker on start so it precaches the app shell (P16.12); default a production build (the dev
+   * server's worker caches nothing). Surfaces without a service worker ignore it.
+   */
+  appShell?: boolean;
 }
 
-export function App({ adapter, fetch: fetchFn }: AppProps = {}) {
+type RuntimesModule = typeof import('./mailRuntimes');
+let runtimesModule: Promise<RuntimesModule> | null = null;
+/** The mail runtimes chunk, loaded once; a failed load is forgotten so the next call tries again. */
+function loadRuntimes(): Promise<RuntimesModule> {
+  runtimesModule ??= import('./mailRuntimes').catch((e: unknown) => {
+    runtimesModule = null;
+    throw e;
+  });
+  return runtimesModule;
+}
+
+function defaultLocalStore(surface: PlatformAdapter): MailRuntimeStore | undefined {
+  if (typeof Worker === 'undefined') return undefined;
+  return startLocalStoreWorker(surface.keyStore()) as unknown as MailRuntimeStore;
+}
+
+export function App({ adapter, fetch: fetchFn, localStore, connectivity, appShell = import.meta.env.PROD }: AppProps = {}) {
   const surface = useMemo(() => adapter ?? platform(), [adapter]);
+  // P16.12: the app-shell cache lives in the push service worker; registering it is not a push subscription.
+  useEffect(() => {
+    if (appShell) surface.registerServiceWorker(SERVICE_WORKER_URL).catch(() => undefined);
+  }, [appShell, surface]);
   const [backend, setBackend] = useState<BackendStatus>('checking');
   const addresses = useMemo(() => new ServerAddressStore(storage('localStorage')), []);
   const pending = useMemo(() => storage('sessionStorage'), []);
@@ -88,10 +153,13 @@ export function App({ adapter, fetch: fetchFn }: AppProps = {}) {
   const [publicComputer, setPublicComputer] = useState(false);
   const [signInError, setSignInError] = useState<MessageKey | null>(null);
   const session = useRef<SignedIn | null>(null);
+  // Set when the session ended (not on unmount or a session change): its store is wiped, not just closed.
+  const sessionEnded = useRef(false);
   const [mailboxCallback, setMailboxCallback] = useState<MailboxCallback | null>(null);
   const [mailboxReturned, setMailboxReturned] = useState(false);
   // Read during render: absent when rendered outside a browser (static markup).
   const pageOrigin = globalThis.location?.origin ?? '';
+  const deletionPage = isAccountDeletionPath(globalThis.location?.pathname);
   const connect = useCallback(
     (input: string) => connectToServer(input, { store: addresses, pageOrigin, ...(fetchFn ? { fetch: fetchFn } : {}) }),
     [addresses, pageOrigin, fetchFn],
@@ -121,23 +189,30 @@ export function App({ adapter, fetch: fetchFn }: AppProps = {}) {
         else setMailboxReturned(true);
         return;
       }
+      // P12.16: this sign-in's session, so its sign-out (e.g. a slow revoke settling later) ends only itself.
+      let mine: SignedIn | null = null;
       void finishSignIn(url, {
-        connect: () =>
-          connectToServer(pendingServerAddress(pending, officialInstanceId(pageOrigin)) ?? addressText(addresses.load()), {
+        connect: () => {
+          const saved = addressText(addresses.load());
+          return connectToServer(pendingServerAddress(pending, officialInstanceId(pageOrigin), saved) ?? saved, {
             store: addresses,
             pageOrigin,
             remember: false,
             ...(fetchFn ? { fetch: fetchFn } : {}),
-          }),
+          });
+        },
         tokenEndpoint: (server: ServerIdentity) =>
           createTokenEndpoint(createBackendClient(server.endpoint, fetchFn ? { fetch: fetchFn } : {})),
         pending,
         onSignedOut: () => {
+          if (mine === null || session.current !== mine) return;
           session.current = null;
+          sessionEnded.current = true;
           setSignedIn(null);
         },
       }).then(
         (s) => {
+          mine = s;
           session.current?.tokens.signOut();
           session.current = s;
           const shared = publicComputerChosen(pending);
@@ -173,12 +248,124 @@ export function App({ adapter, fetch: fetchFn }: AppProps = {}) {
       ...(fetchFn ? { fetch: fetchFn } : {}),
     })
     : null), [signedIn, fetchFn]);
+  // P8.33: one store client per app (a Worker per sign-in would outlive its session), opened per session.
+  const store = useRef<MailRuntimeStore | null | undefined>(undefined);
+  const storeClosed = useRef<Promise<void>>(Promise.resolve());
+  // P10.14: the session's open store and its organization, set once the runtimes opened it.
+  const [mailStore, setMailStore] = useState<{ store: MailStoreCaller; organizationId: string } | null>(null);
+  const [mailRefresh, setMailRefresh] = useState(0);
+  useEffect(() => {
+    void loadRuntimes().catch(() => undefined); // fetch the chunk while the user signs in
+  }, []);
+  useEffect(() => {
+    if (!signedIn || !api) return undefined;
+    if (store.current === undefined) store.current = (localStore ? localStore() : defaultLocalStore(surface)) ?? null;
+    const sessionStore = store.current;
+    if (!sessionStore) return undefined;
+    const events = connectivity ?? (globalThis as unknown as Partial<ConnectivityEvents>);
+    const hints = typeof events.addEventListener === 'function' ? events as ConnectivityEvents : undefined;
+    sessionEnded.current = false;
+    // This session's close: the next session opens the store only after it (and after the session before this one).
+    const after = storeClosed.current;
+    let markClosed: () => void = () => undefined;
+    storeClosed.current = new Promise<void>((res) => { markClosed = res; });
+    let running: MailRuntimes | null = null;
+    let ended = false;
+    const attempt = (): void => {
+      void loadRuntimes().then(({ startMailRuntimes }) => {
+        if (ended || running) return;
+        hints?.removeEventListener('online', attempt);
+        running = startMailRuntimes({
+          api,
+          store: sessionStore,
+          server: signedIn.server,
+          publicComputer,
+          after,
+          wakeUps: surface,
+          onChange: () => setMailRefresh((k) => k + 1),
+          ...(hints ? { connectivity: hints } : {}),
+        });
+        const started = running;
+        void started.ready.then(() => {
+          const organizationId = started.organizationId;
+          if (ended || organizationId === null) return;
+          setMailStore({ store: sessionStore as unknown as MailStoreCaller, organizationId });
+        });
+        void running.closed.then(markClosed);
+      }, () => undefined);
+    };
+    hints?.addEventListener('online', attempt);
+    attempt();
+    return () => {
+      ended = true;
+      setMailStore(null);
+      hints?.removeEventListener('online', attempt);
+      if (running) running.stop(sessionEnded.current ? 'signOut' : 'close');
+      else void after.then(markClosed);
+    };
+  }, [signedIn, api, publicComputer, localStore, connectivity, surface]);
   const dropSession = useCallback(() => {
+    // Sign-out wipe (ADR-0002): this browser's push subscription goes with the session. The backend no longer pushes
+    // to a device without a live session either (P10 review r1); a dropped endpoint also answers `gone` there.
+    void surface.unsubscribePush().catch(() => false);
     session.current?.tokens.signOut();
     session.current = null;
+    sessionEnded.current = true;
     setSignedIn(null);
     setPublicComputer(false);
-  }, []);
+  }, [surface]);
+  const startSignIn = useCallback((server: ServerIdentity, opts?: { publicComputer: boolean; bootstrapCode?: string }) => {
+    if (!pending) return;
+    setSignInError(null);
+    const shared = opts?.publicComputer ?? false;
+    rememberPublicComputer(pending, shared);
+    void beginSignIn(server, {
+      pending,
+      openSystemBrowser: (url) => surface.openSystemBrowser(url),
+      redirectUri: surface.authRedirectUri(),
+      device: shared
+        ? publicDeviceIdentity(surface.devicePlatform())
+        : deviceIdentity(storage('localStorage'), surface.devicePlatform()),
+      ...(opts?.bootstrapCode ? { bootstrapCode: opts.bootstrapCode } : {}),
+    });
+  }, [pending, surface]);
+  const signOut = useCallback(() => {
+    // The backend revokes this session first (a copied token dies with it); the tokens leave memory either way.
+    // The view signs out at once, but the tokens stay until the revoke settled: the revoke may first refresh an
+    // expired access token (P12 review r1), and dropping them earlier would send it unauthenticated.
+    const ending = session.current;
+    // Sign-out wipe (ADR-0002): this browser's push subscription goes with the session (P10 review r1).
+    void surface.unsubscribePush().catch(() => false);
+    const revoke = api?.revokeSession({ sessionId: 'current', idempotencyKey: crypto.randomUUID() });
+    session.current = null;
+    sessionEnded.current = true;
+    setSignedIn(null);
+    setPublicComputer(false);
+    void (revoke ?? Promise.resolve()).catch(() => undefined).finally(() => ending?.tokens.signOut());
+  }, [surface, api]);
+  // P12.13: Settings' server switch remembers the verified address, signs out here and starts sign-in there.
+  const switchServer = useCallback((server: ServerIdentity) => {
+    addresses.save(server.address);
+    signOut();
+    startSignIn(server, { publicComputer });
+  }, [addresses, signOut, startSignIn, publicComputer]);
+  // P12.13: the session's part of Settings.
+  const settings = useMemo<MailAreaSettings | undefined>(() => {
+    if (!signedIn) return undefined;
+    return {
+      server: signedIn.server,
+      // Only verifies: the address is remembered when the member switches.
+      checkServer: (input) => connectToServer(input, { store: addresses, pageOrigin, remember: false, ...(fetchFn ? { fetch: fetchFn } : {}) }),
+      onChanged: () => setMailRefresh((k) => k + 1),
+      adapter: surface,
+      // A public computer keeps no device ID in storage (P12.07); it never registers push either.
+      deviceId: (publicComputer
+        ? publicDeviceIdentity(surface.devicePlatform())
+        : deviceIdentity(storage('localStorage'), surface.devicePlatform())).id,
+      publicComputer,
+      preparePush: () => surface.registerServiceWorker(SERVICE_WORKER_URL),
+    };
+  }, [signedIn, addresses, pageOrigin, fetchFn, publicComputer, surface]);
   const security = useMemo<DeviceSecurityProps | undefined>(() => {
     if (!signedIn || !api) return undefined;
     return {
@@ -193,6 +380,13 @@ export function App({ adapter, fetch: fetchFn }: AppProps = {}) {
     () => (api ? { approvals: createApprovalsSource(api) } : undefined),
     [api],
   );
+  const mail: ReactNode = api && mailStore ? (
+    <Suspense fallback={null}>
+      <MailArea api={api} organizationId={mailStore.organizationId} store={mailStore.store} refreshKey={mailRefresh}
+        {...(signedIn ? { push: { adapter: surface, server: signedIn.server, publicComputer } } : {})}
+        {...(settings ? { settings } : {})} onSwitchServer={switchServer} onAccountDeleted={dropSession} />
+    </Suspense>
+  ) : undefined;
   const onboarding = useMemo<Omit<OnboardingProps, 'onFinish'> | undefined>(() => {
     if (!signedIn || !api) return undefined;
     return {
@@ -202,12 +396,28 @@ export function App({ adapter, fetch: fetchFn }: AppProps = {}) {
       pending,
       defaultScope: defaultOfflineScope(surface.capabilities),
       notificationsAvailable: surface.capabilities.notifications,
-      enableNotifications: () => surface.notify({ title: translate(locale, 'onboarding.first.notifyShown') }),
+      enableNotifications: async () => {
+        // Background push when this server and surface offer it (registered in the session's organization); else a
+        // local test notification, shown only while the app is open. Loaded on the click (entry budget, §16.1).
+        const { createPushRegistrar } = await import('../sync/push');
+        const push = createPushRegistrar({
+          api,
+          adapter: surface,
+          server: signedIn.server,
+          deviceId: deviceIdentity(storage('localStorage'), surface.devicePlatform()).id,
+          publicComputer,
+          organizationId: async () => (await api.getMe()).organization_id,
+          prepare: () => surface.registerServiceWorker(SERVICE_WORKER_URL),
+        });
+        if (push.available) return (await push.enable()) === 'enabled';
+        return surface.notify({ title: translate(locale, 'onboarding.first.notifyShown') });
+      },
     };
-  }, [signedIn, api, surface, pending, locale]);
+  }, [signedIn, api, surface, pending, locale, publicComputer]);
   return (
     <main id="app-root" data-backend={backend}>
       <I18nProvider locale={locale}>
+        {deletionPage && !signedIn ? <AccountDeletionInfo /> : null}
         <AppShell
           session={null}
           onboarding={onboarding ? { ...onboarding, callback: mailboxCallback } : undefined}
@@ -218,31 +428,9 @@ export function App({ adapter, fetch: fetchFn }: AppProps = {}) {
           connect={connect}
           security={security}
           approvals={approvals}
-          signIn={(server, opts) => {
-            if (!pending) return;
-            setSignInError(null);
-            const shared = opts?.publicComputer ?? false;
-            rememberPublicComputer(pending, shared);
-            void beginSignIn(server, {
-              pending,
-              openSystemBrowser: (url) => surface.openSystemBrowser(url),
-              redirectUri: surface.authRedirectUri(),
-              device: shared
-                ? publicDeviceIdentity(surface.devicePlatform())
-                : deviceIdentity(storage('localStorage'), surface.devicePlatform()),
-            });
-          }}
-          signOut={() => {
-            // The backend revokes this session first (a copied token dies with it); the tokens leave memory either way.
-            // The view signs out at once, but the tokens stay until the revoke settled: the revoke may first refresh an
-            // expired access token (P12 review r1), and dropping them earlier would send it unauthenticated.
-            const ending = session.current;
-            const revoke = api?.revokeSession({ sessionId: 'current', idempotencyKey: crypto.randomUUID() });
-            session.current = null;
-            setSignedIn(null);
-            setPublicComputer(false);
-            void (revoke ?? Promise.resolve()).catch(() => undefined).finally(() => ending?.tokens.signOut());
-          }}
+          mail={mail}
+          signIn={startSignIn}
+          signOut={signOut}
         />
       </I18nProvider>
     </main>

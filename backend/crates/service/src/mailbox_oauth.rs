@@ -48,7 +48,7 @@ use domain::id::{MailboxAccountId, MembershipId, OrganizationId, UserId};
 /// The preset table's OAuth providers (re-exported for the composition root and the façades' tests).
 pub use provider_presets::OAuthProvider;
 use provider_presets::PresetId;
-use storage::audit::{self, AuditActor, AuditEvent, AuditOutcome};
+use storage::audit::{self, AuditEvent, AuditOutcome};
 use storage::field::{FieldContext, normalize};
 use storage::vault::{AuthMethod, RefreshStatus};
 use tenancy::authz::Permission;
@@ -278,6 +278,9 @@ impl Service {
             ));
         }
         self.charge(&auth, Some(account))?;
+        // P15.08: a (re)connect attempt passes the free-tier abuse controls.
+        self.abuse_check(&mut auth, crate::abuse::AbuseAction::ConnectMailbox)
+            .await?;
         let organization = auth.context.organization;
         let (preset, email_enc): (String, Vec<u8>) = sqlx::query_as(
             "SELECT provider_preset, email_enc FROM mailbox_accounts WHERE id = $1::uuid",
@@ -503,7 +506,7 @@ impl Service {
         let mut tx = tenancy::scoped(&self.pool, organization, None)
             .await
             .map_err(|_| SERVER)?;
-        sqlx::query(
+        let moved = sqlx::query(
             "UPDATE mailbox_accounts SET connection_state = 'pending'
               WHERE id = $1::uuid AND connection_state IN ('auth_required', 'degraded')",
         )
@@ -511,6 +514,19 @@ impl Service {
         .execute(&mut *tx)
         .await
         .map_err(|_| SERVER)?;
+        if moved.rows_affected() == 1 {
+            // P14.13: the account's sync state changed (reconnected, sync resumes).
+            crate::webhooks::emit_data(
+                &mut tx,
+                organization,
+                Some(account),
+                None,
+                "account.sync_state_changed",
+                &storage::webhook_outbox::WebhookData::new().code("state", "pending"),
+            )
+            .await
+            .map_err(|_| SERVER)?;
+        }
         tx.commit().await.map_err(|_| SERVER)?;
         Ok(())
     }
@@ -526,7 +542,7 @@ impl Service {
         let mut tx = tenancy::scoped(&self.pool, organization, Some(user)).await?;
         let mut event = AuditEvent::new(
             organization,
-            AuditActor::User(user),
+            crate::agents::audit_actor(user),
             AUDIT_ACTION,
             outcome,
             now_ms(),

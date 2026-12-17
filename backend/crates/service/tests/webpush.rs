@@ -535,3 +535,62 @@ async fn the_guarded_transport_sends_exactly_one_content_type() {
         "webhooks keep JSON"
     );
 }
+
+/// P10.13: the API and worker processes read the same VAPID identity (`WebPushSettings::from_env`), and a process
+/// with one builds the production Web Push gateway (APNs/FCM stay unset until their credentials exist, M07/M08).
+#[test]
+fn processes_share_the_vapid_settings_and_build_the_web_push_gateway() {
+    let (pem, public) = operator_key();
+    let dir = std::env::temp_dir().join(format!("towhom-webpush-env-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("vapid.pem");
+    std::fs::write(&path, &pem).unwrap();
+    let path = path.to_string_lossy().into_owned();
+    let vars = |pairs: Vec<(&'static str, String)>| {
+        move |k: &str| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.clone())
+    };
+
+    let none = WebPushSettings::from_env(vars(vec![("TOWHOM_VAPID_SUBJECT", " ".into())])).unwrap();
+    assert!(none.is_none());
+    let off = service::webpush::production_gateways(none);
+    assert!(off.web_push.is_none() && off.apns.is_none() && off.fcm.is_none());
+
+    let s = WebPushSettings::from_env(vars(vec![
+        ("TOWHOM_VAPID_PRIVATE_KEY_FILE", path.clone()),
+        ("TOWHOM_VAPID_SUBJECT", "mailto:ops@mail.example.org".into()),
+    ]))
+    .unwrap()
+    .expect("configured");
+    assert_eq!(unb64(&s.key.public_key()), public);
+    let on = service::webpush::production_gateways(Some(s));
+    assert!(on.web_push.is_some() && on.apns.is_none() && on.fcm.is_none());
+
+    for (pairs, name) in [
+        (
+            vec![("TOWHOM_VAPID_PRIVATE_KEY_FILE", path.clone())],
+            "TOWHOM_VAPID_SUBJECT",
+        ),
+        (
+            vec![
+                ("TOWHOM_VAPID_PRIVATE_KEY_FILE", path.clone()),
+                ("TOWHOM_VAPID_SUBJECT", "ftp://ops.example.org".into()),
+            ],
+            "TOWHOM_VAPID_SUBJECT",
+        ),
+        (
+            vec![
+                (
+                    "TOWHOM_VAPID_PRIVATE_KEY_FILE",
+                    "/nonexistent/vapid.pem".into(),
+                ),
+                ("TOWHOM_VAPID_SUBJECT", "mailto:ops@mail.example.org".into()),
+            ],
+            "TOWHOM_VAPID_PRIVATE_KEY_FILE",
+        ),
+    ] {
+        let e = WebPushSettings::from_env(vars(pairs)).unwrap_err();
+        assert!(e.contains(name), "{e}");
+        assert!(!e.contains("PRIVATE KEY-----"), "{e}");
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}

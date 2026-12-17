@@ -756,16 +756,23 @@ pub async fn change_override(
         let Some((hash, key_version)) = &sender else {
             return Err(OverrideError::NoSender);
         };
+        // Set replaces the family's older choice; Clear removes that kind only, never its opposite (P10-R0-9).
         let family_importance = kind.family() == OverrideFamily::SenderImportance;
+        let clear_only: Option<&str> = match change {
+            OverrideChange::Clear(k) => Some(k.as_str()),
+            OverrideChange::Set(..) => None,
+        };
         sqlx::query(
             "DELETE FROM user_overrides
               WHERE user_id = $1::uuid AND sender_hash = $2 AND sender_key_version = $3
-                AND (kind IN ('vip', 'never_important')) = $4",
+                AND (kind IN ('vip', 'never_important')) = $4
+                AND ($5::text IS NULL OR kind = $5)",
         )
         .bind(&user)
         .bind(hash)
         .bind(key_version)
         .bind(family_importance)
+        .bind(clear_only)
         .execute(&mut *conn)
         .await?;
         if let OverrideChange::Set(k, v) = change {

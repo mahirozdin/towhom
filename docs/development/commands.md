@@ -1,6 +1,6 @@
 # Commands
 
-> Last updated: 2026-12-13 — P14.04
+> Last updated: 2026-12-16 — P9.15
 > Source: project system ([ADR-0016](../adr/0016-project-system.md)) · Owner of: every `npm run` entry point, its verification layer and its flags
 
 The root [`package.json`](../../package.json) holds the entry points; the scripts live in `infra/scripts/`
@@ -55,7 +55,7 @@ Exit codes: `0` work available · `3` only manual/blocked work left · `4` nothi
 
 | Command | Use |
 |---|---|
-| `python3 infra/scripts/doc_budget.py --archive-phases` | Moves fully closed phases from `TODO.md` to `docs/todo/archive.md`, leaving a one-line link. Run when `docs:check` reports the `TODO.md` budget. |
+| `python3 infra/scripts/doc_budget.py --archive-phases` | Moves fully closed phases (every task `[x]`/`[~]` and `**Durum:** DONE`; a phase still waiting for its K2/review stays) from `TODO.md` to `docs/todo/archive.md`, leaving a one-line link. Run when `docs:check` reports the `TODO.md` budget. |
 | `python3 infra/scripts/doc_budget.py --rotate-runlog` | Keeps the newest ~30 KB of `RUNLOG.md`, moving older rows to `docs/run-log/<YYYY-MM>.md`. |
 | `bash infra/scripts/bootstrap.sh [--check] [--no-services]` | Sets up a fresh checkout and says where it stands (P4.12): puts the pinned toolchains first on `PATH` (`toolchain.py env`), checks that `python3`, `node`, `npm`, `git`, `cargo`, `pnpm` run and match the pins (judged by `command -v` and the tool's own exit status, P4.13; ✗ with `npm run toolchain:install` as the hint) → installs dependencies from the frozen lockfiles (`pnpm install --frozen-lockfile`, `cargo fetch --locked`) → renders the git-ignored `.env` from `.env.example` once (`infra/scripts/dev_env.py`: `<generate>` → random secret, `${VAR}` expanded, existing lines never changed, mode 0600) → starts the development stack (`docker compose -f infra/dev/compose.yaml --env-file .env up -d --wait`: PostgreSQL + Stalwart; no Docker → `!`, not blocking) → runs the gates. `--no-services` skips Docker (CI); `--check` installs, writes and starts nothing and reports instead (missing deps/`.env`, which services run). ✓/!/✗ lines with a hint each; any ✗ → exit 1. Idempotent: a second run changes nothing. Never deletes anything and never installs a toolchain. Stop the stack: `docker compose -f infra/dev/compose.yaml --env-file .env down` (`-v` also wipes its data). Proof: `test_bootstrap.py`, `test_dev_env.py`. |
 | `pnpm --filter client <dev\|build\|typecheck\|lint\|test>` | Client workspace ([`apps/client`](../../apps/client/README.md), P4.02): Vite dev server, strict `tsc` + Vite build, ESLint (`--max-warnings 0`), Vitest. `verify:task -- apps/client/<test file>` runs one test file; `verify:batch` runs `lint`, `typecheck`, `test`, `build` in every workspace package. Install with `pnpm install` (frozen by `pnpm-lock.yaml`). |

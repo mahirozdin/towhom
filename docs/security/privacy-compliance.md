@@ -1,6 +1,6 @@
 # Privacy and compliance
 
-> Last updated: 2026-12-12 — P10.08
+> Last updated: 2026-12-17 — P12.11, P10.08
 > Source: blueprint §14.4–14.5 · Owner of: provider/platform compliance stance, privacy policy content, consent, encryption claims, no-training and telemetry rules
 
 ## Provider and platform compliance
@@ -46,6 +46,13 @@
 - Telemetry is aggregate and opt-in, without body, subject or sender (invariant **I-15**).
 - Managed-AI vendors are used only under no-training terms verified per model and region; for BYOK the UI
   states that the user's own vendor terms apply ([AI Gateway](../architecture/ai-gateway.md)).
+
+### Export and deletion (P12.11)
+
+- Settings offers "Download my data" (`POST /v1/privacy/export`: what ToWhom stores about the member, never a body,
+  credential or key) and "Delete my account" (`DELETE /v1/me`, step-up): the screen states the rule first — erased
+  within 30 days, billing records kept for their legal period and the security log for its retention period, mail
+  untouched at the provider — and the request signs the member out on every device.
 
 Retention numbers and deletion behaviour are owned by the [data model](../architecture/data-model.md).
 

@@ -162,14 +162,19 @@ export async function openBody(store: MailStoreCaller, source: BodySource, msg: 
 // ── Drafts (plain compose, offline pending send) ─────────────────────────────────────────────────────────────
 
 export const saveDraft = (store: MailStoreCaller, d: DraftInput) => store.call('saveDraft', d);
-/** Queues a draft for sending; `holdMs` is the Undo Send window (P12.02), during which a cancel takes it back. */
-export const queueSend = (store: MailStoreCaller, draftId: string, holdMs = 0) =>
-  holdMs > 0 ? store.call('queueSend', draftId, new Date().toISOString(), holdMs) : store.call('queueSend', draftId);
+/**
+ * Queues a draft for sending; `holdMs` is the Undo Send window (P12.02), during which a cancel takes it back.
+ * `sendAt` (P12.10) schedules it instead: the backend holds the send until that time (no Undo Send hold).
+ */
+export const queueSend = (store: MailStoreCaller, draftId: string, holdMs = 0, sendAt?: Date) => {
+  if (sendAt) return store.call('queueSend', draftId, new Date().toISOString(), 0, sendAt.toISOString());
+  return holdMs > 0 ? store.call('queueSend', draftId, new Date().toISOString(), holdMs) : store.call('queueSend', draftId);
+};
 export const cancelSend = (store: MailStoreCaller, draftId: string) => store.call('cancelSend', draftId);
 export const listPendingSends = async (store: MailStoreCaller, accountId: string): Promise<LocalDraft[]> =>
   (await store.call('listDrafts', accountId)).filter((d) => d.status === 'pending_send');
 
-const PROBLEMS: readonly DraftProblem[] = ['no_recipient', 'bad_address', 'too_many_recipients', 'too_large', 'not_editable', 'unknown_draft'];
+const PROBLEMS: readonly DraftProblem[] = ['no_recipient', 'bad_address', 'too_many_recipients', 'too_large', 'not_editable', 'unknown_draft', 'bad_send_time'];
 
 /** The draft problem behind an error from the store (also across the Worker boundary), or null. */
 export function draftProblem(e: unknown): DraftProblem | null {

@@ -203,6 +203,17 @@ impl ImapSession {
     /// Runs `UID SEARCH` for `query` in the selected (examined or selected) mailbox and returns the newest
     /// `limit` UIDs. A Gmail raw query on a server without `X-GM-EXT-1` is [`ImapError::Unsupported`].
     pub async fn search(&mut self, query: &SearchQuery, limit: usize) -> Result<SearchResult> {
+        self.search_below(query, limit, None).await
+    }
+
+    /// [`ImapSession::search`] restricted to UIDs strictly below `below` (all UIDs without one): the next page
+    /// of a search whose previous page ended at `below`. `total` counts the matches below `below`.
+    pub async fn search_below(
+        &mut self,
+        query: &SearchQuery,
+        limit: usize,
+        below: Option<NonZeroU32>,
+    ) -> Result<SearchResult> {
         self.require_auth()?;
         let (_, state) = self.selected.clone().ok_or(ImapError::NotSelected)?;
         let mut enc = Encoder {
@@ -248,7 +259,14 @@ impl ImapSession {
                 _ => {}
             }
         }
-        let total = found.len().max(count.unwrap_or(0));
+        let total = match below {
+            // ESEARCH `COUNT` covers every match; below a bound only the set can be counted.
+            Some(b) => {
+                found = found.below(b);
+                found.len()
+            }
+            None => found.len().max(count.unwrap_or(0)),
+        };
         Ok(SearchResult {
             uidvalidity: state.uidvalidity,
             uids: found.highest(limit),

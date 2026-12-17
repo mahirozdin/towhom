@@ -1,6 +1,6 @@
 # Self-hosted deployment and custom server address
 
-> Last updated: 2026-12-13 — P16.01, P16.02, P16.08
+> Last updated: 2026-12-17 — P16.10, P14.13, P14.12, P16.01, P16.02, P16.08, P10.13
 > Source: blueprint §15.2–15.3 · Owner of: the self-host deployment bundle, production compose requirements, official apps with a custom server address, self-hosted mobile push options
 
 Self-hosting is allowed by the [license](licensing.md) without feature or usage limits. A backend account is
@@ -58,8 +58,8 @@ The production compose must provide:
 - network separation;
 - backup/restore CLI (built: `towhom-backup`, P16.02, see [Backup and restore](#backup-and-restore));
 - model download with checksum verification (built: `models/image/Dockerfile` fetches the `models/registry` pins and fails the build on any size or SHA-256 difference, P9.02);
-- config schema;
-- one-time admin bootstrap credential;
+- config schema (built: [`config.schema.json`](../../infra/compose/config.schema.json) + `check-config.py`, P16.10, see [Config schema](#config-schema));
+- one-time admin bootstrap credential (built: P16.10, see [Admin bootstrap code](#admin-bootstrap-code));
 - no default passwords;
 - a fake provider for development without real mail.
 
@@ -82,8 +82,10 @@ web client bundle, `towhom-worker`, `towhom-migrate`), [`infra/images/proxy.Dock
 ```bash
 bash infra/compose/init-secrets.sh                      # once; never overwrites an existing file
 cp infra/compose/.env.example infra/compose/.env        # set TOWHOM_DOMAIN (and release image digests)
+python3 infra/compose/check-config.py --env-file infra/compose/.env   # settings + secret files, before start
 docker compose -f infra/compose/compose.yaml build      # unless TOWHOM_*_IMAGE name released images
 docker compose -f infra/compose/compose.yaml --env-file infra/compose/.env up -d
+docker compose -f infra/compose/compose.yaml logs migrate | grep TOWHOM_BOOTSTRAP_CODE   # fresh instance only
 ```
 
 Start order: `postgres` healthy → `decision-model` (verifies the pinned model files, exits 0) and `migrate`
@@ -103,8 +105,37 @@ Start order: `postgres` healthy → `decision-model` (verifies the pinned model 
 | Model checksum verification | `decision-model` must exit 0 before the worker starts |
 | No default passwords | No secret value in the compose or `.env`; every password and key is a random secret file. Non-secret defaults only: `TOWHOM_DOMAIN=localhost` (internal CA), local image tags |
 | Backup/restore CLI | `towhom-backup` (P16.02): [Backup and restore](#backup-and-restore) |
-| Config schema, one-time admin bootstrap credential | Not yet: P16.10 (configuration errors already exit 2 naming the variable) |
+| Config schema | [`config.schema.json`](../../infra/compose/config.schema.json), checked by `check-config.py` before start (P16.10, [Config schema](#config-schema)); the processes still exit 2 naming the variable on anything the schema cannot express |
+| One-time admin bootstrap credential | `towhom-migrate` prints a one-time code on a fresh instance; sign-in stays closed until the first sign-in that presents it (P16.10, [Admin bootstrap code](#admin-bootstrap-code)) |
 | Fake provider for development | The development stack (`infra/dev/compose.yaml`) and `towhom-api --fake-provider`; the production compose always runs `--real-providers` |
+
+### Config schema
+
+[`infra/compose/config.schema.json`](../../infra/compose/config.schema.json) (JSON Schema 2020-12) is the
+machine-readable schema of every setting the production compose reads from `infra/compose/.env` (the `TOWHOM_*`
+variables of `compose.yaml`, with the compose defaults), including which sign-in and MCP settings need each other,
+plus the secret files that must exist (`x-towhom-secret-files`). `python3 infra/compose/check-config.py [--env-file
+FILE]` checks the env file overridden by the shell environment (Compose's precedence; an empty value is unset)
+before start: an unknown `TOWHOM_*` name (typo), a malformed value, a partial sign-in/MCP configuration or a missing
+or empty secret file exits 2 with one line per problem, naming the variable or file, never its value. The boot test
+runs it first. Test: `infra/scripts/test_config_schema.py` (schema ↔ compose ↔ `init-secrets.sh` stay in step).
+
+### Admin bootstrap code
+
+Owner decision KR42 (P16.10): a fresh instance is claimed by its operator before anyone else can sign in. On a
+database without users, `towhom-migrate` generates a random 256-bit code, stores only its SHA-256
+(`instance_bootstrap`, [data model](../architecture/data-model.md#instance-bootstrap)) and prints it once, as the only
+stdout line `TOWHOM_BOOTSTRAP_CODE=twb_…` (read it with `docker compose logs migrate`). Until the instance is claimed,
+product sign-in refuses every identity of the identity provider (`error=access_denied`, nothing created) unless the
+sign-in presents the code: the operator enters it in the **Setup code** field of the sign-in screen (self-hosted
+servers only), the client forwards it as `bootstrap_code` to `GET /v1/auth/authorize`, and the first sign-in with it
+becomes the **instance admin** (`admin_user_id`) in the same transaction that creates its user; the hash is erased.
+From then on every user of the identity provider signs in freely, as before (the admin console that uses the role is
+post-MVP). A rerun prints nothing; a lost code is replaced with `towhom-migrate --new-bootstrap-code` (`docker compose
+run --rm migrate towhom-migrate --new-bootstrap-code`) while the instance is unclaimed. A database that already has
+users when this step first runs is adopted as claimed without an admin (no lock-out on upgrade); a database
+`towhom-migrate` never prepared (development, tests) is not gated. Tests: `backend/crates/auth/tests/bootstrap.rs`,
+`backend/bin/api/tests/bootstrap_code.rs`, `backend/crates/server-api/tests/sign_in.rs`.
 
 ### One-shot migration
 
@@ -113,7 +144,7 @@ migration as the database owner (under SQLx's advisory lock; a changed or dirty 
 provisions the process logins from their own URLs, so each password is written once: the role in
 `TOWHOM_APP_DATABASE_URL_FILE` becomes a `LOGIN NOINHERIT` member of `towhom_app` only, the role in
 `TOWHOM_VAULT_DATABASE_URL_FILE` a member of `towhom_vault` only (both `NOSUPERUSER NOBYPASSRLS NOCREATEROLE
-NOCREATEDB`). Rerunning is a no-op; editing a URL's password and rerunning rotates it. It refuses the owner, a
+NOCREATEDB`). Then it installs the [admin bootstrap code](#admin-bootstrap-code). Rerunning is a no-op; editing a URL's password and rerunning rotates it. It refuses the owner, a
 built-in, an existing `NOLOGIN` product role or a superuser as a login, and one role for both. Exit 2 =
 configuration error, 1 = database failure; messages never contain a value. Test: `backend/bin/api/tests/migrate.rs`.
 
@@ -168,6 +199,7 @@ its client is configured. `--fake-provider` refuses the mailbox variables; `--re
 | `TOWHOM_DB_MAX_CONNECTIONS` | Request pool size, 1–1000 (default 16); the change-feed listener uses one more, dedicated connection (plan `max_connections` + 1 per process) |
 | `TOWHOM_QUOTA_ORGANIZATION`, `TOWHOM_QUOTA_USER`, `TOWHOM_QUOTA_AGENT`, `TOWHOM_QUOTA_MAILBOX` | `<requests>/<seconds>` per subject; unset = unlimited (plan limits are an open item) |
 | `TOWHOM_BILLING` | `self_hosted` (default) or `official_cloud` (P15.07). Self-hosted: the local entitlement provider — every organization gets the `self_hosted` plan with everything unlocked, no billing record is read and no billing vendor is ever called (I-12). Official cloud: the plan matrix |
+| `TOWHOM_ABUSE_CONFIG_FILE` | `official_cloud` only: the free-tier abuse controls JSON (`plans`, `require_verified_account`, `connection_attempts` / `sends` / `send_burst` as `{"count", "window_s"}`; [commercial model](../product/commercial-model.md#free-tier-abuse-controls)) in front of mailbox connect and send; unset = no controls (amounts [TBD]); set on a self-hosted instance it is a configuration error, never enforced |
 | `TOWHOM_ENTITLEMENT_MATRIX_FILE` | `official_cloud` only: the plan matrix JSON (default: the §2.1 proposal, [commercial model](../product/commercial-model.md#entitlements)); set on a self-hosted instance it is a configuration error, never enforced |
 | `TOWHOM_INSTANCE_NAME` | Instance name in `GET /v1/capabilities` (default `ToWhom`) |
 | `TOWHOM_VAPID_PRIVATE_KEY_FILE`, `TOWHOM_VAPID_SUBJECT` | The instance's own Web Push identity (P16.05): a PKCS#8 PEM P-256 secret file and the operator contact (`mailto:` or `https:`), both or neither. Set → `GET /v1/capabilities` reports `push.web_push: true` with `push.vapid_public_key`; unset → no Web Push. See [push on a self-hosted instance](#push-on-a-self-hosted-instance) |
@@ -175,6 +207,8 @@ its client is configured. `--fake-provider` refuses the mailbox variables; `--re
 | `TOWHOM_CORS_ORIGINS` | Web origins granted cross-origin REST access (P16.03): comma-separated exact origins (`https://host[:port]`; plain `http` only on `localhost`, `127.0.0.1`, `[::1]`), `none` = off. Unset → the official web origin(s) (default on; the list is empty until the official domain is chosen, manual M03). Granted by name, never `*` or credentials; a preflight from another origin is `403` |
 | `TOWHOM_MCP_PUBLIC_ORIGIN` | `https://<api>` origin without a path; set → the remote MCP server is served at `/mcp` and `/mcp/read-only` with RFC 9728 metadata ([MCP](../api/mcp.md)); unset → no MCP endpoint |
 | `TOWHOM_MCP_AUTHORIZATION_SERVERS`, `TOWHOM_MCP_ALLOWED_ORIGINS` | With `TOWHOM_MCP_PUBLIC_ORIGIN`: `https://` authorization server URLs named in the metadata, and browser origins allowed to call the MCP endpoint (spaces or commas); default none |
+| `TOWHOM_MCP_CONSENT_URL` | With `TOWHOM_MCP_PUBLIC_ORIGIN`: the `https://` consent screen of the web client (no fragment); set → this API is also the OAuth authorization server for MCP clients (`/.well-known/oauth-authorization-server`, `/oauth/register`, `/oauth/authorize`, `/oauth/token`; issuer = the public origin; pending requests and codes live in the API process, so several replicas need sticky routing) (P14.12, [MCP](../api/mcp.md#transport-authorization-and-consent)); unset → MCP clients use tokens issued in Developer settings |
+| `TOWHOM_MCP_TOKEN_FILE`, `TOWHOM_MCP_TOKEN` | `towhom-api mcp-stdio` only (local stdio bridge, P14.12): the `mcp` agent token, as a secret file (preferred) or value, exactly one; the command needs the same database variables as the API process |
 | `TOWHOM_OIDC_ISSUER` | Identity provider of product sign-in (`/v1/auth/*`). Unset → sign-in answers `503` and every other `TOWHOM_OIDC_*` / `TOWHOM_SIGNIN_*` variable must be unset too |
 | `TOWHOM_OIDC_CLIENT_ID`, `TOWHOM_OIDC_CLIENT_SECRET_FILE` | The backend's client at the provider; the secret file is optional (without it a public client relying on PKCE) |
 | `TOWHOM_OIDC_AUTHORIZATION_ENDPOINT`, `TOWHOM_OIDC_TOKEN_ENDPOINT`, `TOWHOM_OIDC_JWKS_URI` | The provider's discovery values; token endpoint and JWKS must be HTTPS (certificate verified against the Mozilla roots) |
@@ -187,6 +221,8 @@ its client is configured. `--fake-provider` refuses the mailbox variables; `--re
 | `TOWHOM_STREAM_KEYS_FILE` | `--real-providers`: secret file of stream grant keys, cursor key format (first signs) |
 | `TOWHOM_TRUSTED_AUTHSERV_IDS` | `--real-providers`: authserv-ids whose topmost `Authentication-Results` the one-click unsubscribe trusts, space or comma separated (unset: none, fail closed) |
 | `TOWHOM_MAILBOX_OAUTH_MICROSOFT_*`, `TOWHOM_MAILBOX_OAUTH_CLIENT_REDIRECT_URIS` | Mailbox OAuth client (the worker's variables below) and the ToWhom clients' exact return addresses after an authorization; unset → the mailbox OAuth endpoints answer `503` |
+| `TOWHOM_WEBHOOK_ROOT_KEY_FILE` | `--real-providers` (endpoint URLs are field-encrypted): secret file holding the 32-byte webhook root key as 64 hex characters; every endpoint secret is derived from it, so replacing it changes all secrets. Set → `/v1/webhooks` is served and every API process runs the delivery loop (claims lease each delivery to one process) (P14.13, [webhooks](../api/webhooks.md#implementation-p1405-p1413)); unset → registering answers `503` and the other `TOWHOM_WEBHOOK_*` must be unset |
+| `TOWHOM_WEBHOOK_PRIVATE_NETWORKS`, `TOWHOM_WEBHOOK_ALLOW_HTTP` | Self-hosted only (refused with `TOWHOM_BILLING=official_cloud`): CIDRs of private networks endpoints may sit on (spaces or commas; metadata addresses stay refused) and `true` to accept plain `http` endpoints (default `false`) |
 
 TLS to PostgreSQL follows the URL's `sslmode` (e.g. `?sslmode=verify-full`; rustls with the Mozilla roots, `sslrootcert=<path>` for a private CA).
 An empty value counts as unset. A configuration error exits 2, an unreachable database 1; messages name the
@@ -209,9 +245,11 @@ account leases and drives each account through the IMAP + SMTP or JMAP adapter o
 | `TOWHOM_EGRESS` | `self_hosted` (default; private provider hosts allowed) or `official_cloud` (public addresses only) |
 | `TOWHOM_DB_MAX_CONNECTIONS` | Application pool size, 1–1000 (default 16); the vault pool has 4 more |
 | `TOWHOM_MAILBOX_OAUTH_MICROSOFT_CLIENT_ID` | ToWhom's mailbox OAuth client at Microsoft (the same client as the API process). Unset → OAuth mailboxes are unavailable and every other `TOWHOM_MAILBOX_OAUTH_MICROSOFT_*` must be unset |
+| `TOWHOM_VAPID_PRIVATE_KEY_FILE`, `TOWHOM_VAPID_SUBJECT` | The same Web Push identity as the API process (P10.13), both or neither. Set → the worker delivers wake-ups (due reminders; important new mail once a decision model is bound) through the Web Push sender; unset → nothing is pushed and due reminders wait. See [push on a self-hosted instance](#push-on-a-self-hosted-instance) |
 | `TOWHOM_MAILBOX_OAUTH_MICROSOFT_ISSUER`, `_AUTHORIZATION_ENDPOINT`, `_TOKEN_ENDPOINT`, `_JWKS_URI`, `_REDIRECT_URI`, `_CLIENT_SECRET_FILE` | Required with the client ID except the optional secret file: the issuer (one `{tenantid}` placeholder allowed), HTTPS endpoints and the backend's exact callback `https://<api>/v1/accounts/oauth/callback`; access tokens are refreshed single-flight through the token endpoint and kept in the vault |
 
-Not yet configurable (TODO P8.25): stored servers for presets whose servers the user names. A configuration error
+Servers of per-server presets (Stalwart, Thundermail, Other) are not process configuration: each account stores
+its own, named at connect (P8.25; [sync](../architecture/sync.md#sync-worker-wiring-p814)). A configuration error
 exits 2, an unreachable database 1; messages name the variable, never its value.
 
 ## Official apps with a custom server address

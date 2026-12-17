@@ -68,12 +68,14 @@ test('the Capacitor runtime ships its own privacy manifest for its native code',
   }
 });
 
-test('Play data safety: same inventory, nothing shared, encrypted in transit, deletion answer waits for P16.13', () => {
+test('Play data safety: same inventory, nothing shared, encrypted in transit, deletion requests answered yes', () => {
   const ds = pv.dataSafety();
   assert.equal(ds.collectsData, true);
   assert.equal(ds.sharesData, false);
   assert.equal(ds.encryptedInTransit, true);
-  assert.equal(ds.deletionRequest, 'P16.13');
+  // P16.13 (S-04): users can request deletion in the app (Settings → Your data) and through the public web link.
+  assert.equal(ds.deletionRequest, true);
+  assert.deepEqual(ds.accountDeletion, { inApp: true, webPath: '/delete-account' });
   assert.deepEqual(ds.types.map((t) => `${t.category} / ${t.type}`), [
     'Personal info / Email address', 'Messages / Emails', 'App activity / Other user-generated content',
     'Device or other IDs / Device or other IDs', 'Financial info / Purchase history',
@@ -122,4 +124,17 @@ test('Android permission check refuses store-restricted permissions and passes t
   assert.equal(pv.checkPermissions([xml(['android.permission.CAMERA']), xml(['android.permission.CAMERA'])]).length, 1, 'reported once');
   assert.equal(pv.checkPermissions(['<uses-permission-sdk-23 android:name="android.permission.READ_SMS"/>']).length, 1);
   assert.deepEqual(pv.checkPermissions(['', '<manifest/>']), []);
+});
+
+test('account deletion web link (S-04): the web client\'s public path, as an https URL of the official web origin', () => {
+  // The same path the web client answers (apps/client/src/features/settings/accountData.ts).
+  const client = fs.readFileSync(path.join(ROOT, '../client/src/features/settings/accountData.ts'), 'utf8');
+  assert.equal(/export const ACCOUNT_DELETION_PATH = '([^']+)'/.exec(client)?.[1], pv.ACCOUNT_DELETION_PATH);
+  assert.equal(pv.ACCOUNT_DELETION_PATH, '/delete-account');
+  assert.equal(pv.accountDeletionUrl('https://app.towhom.example'), 'https://app.towhom.example/delete-account');
+  assert.equal(pv.accountDeletionUrl('https://app.towhom.example/'), 'https://app.towhom.example/delete-account');
+  for (const bad of ['http://app.towhom.example', 'https://app.towhom.example/web', 'https://u:p@app.towhom.example',
+    'https://app.towhom.example?x=1', 'https://app.towhom.example#a', 'app.towhom.example', '', undefined]) {
+    assert.throws(() => pv.accountDeletionUrl(bad), /origin/, String(bad));
+  }
 });

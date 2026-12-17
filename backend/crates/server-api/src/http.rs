@@ -58,12 +58,22 @@
 //!   scheduled sends (`service::reminders`); provider state is never touched (I-07).
 //! * **Sessions** (P12.07) — `GET /v1/sessions` lists the caller's own live sessions (the requesting one marked
 //!   `current`), `DELETE /v1/sessions/{id}` revokes one (`current` = this device signs out) (`service::sessions`).
+//! * **Push** (P10.13) — `PUT`/`DELETE /v1/devices/{device_id}/push` store or remove the push subscription of one
+//!   of the caller's devices (`service::push`, field-encrypted, never echoed); `GET`/`PUT
+//!   /v1/me/notification-previews` read and record the caller's preview consent.
 //! * **Webhooks** (P14.05) — `GET`/`POST /v1/webhooks`, `DELETE /v1/webhooks/{id}`, `POST …/rotate-secret`,
 //!   `GET …/deliveries` and `POST …/deliveries/{id}/replay` (`service::webhooks`); the signing secret is moved into
 //!   the response body only, once.
 //! * **Custom server address** (P16.03) — a CORS layer grants the instance's allowlisted web origins
 //!   ([`InstanceConfig::cors_origins`], `crate::cors`); `GET /v1/capabilities` advertises the current and previous
 //!   API minor version ([`supported_api_minors`]).
+//! * **Privacy and BYOK** (P12.11) — `POST /v1/privacy/export` answers what ToWhom stores about the caller,
+//!   `DELETE /v1/me` records the step-up account deletion request and signs the caller out everywhere
+//!   (`service::privacy`); `GET /v1/ai/byok-keys`, `PUT`/`DELETE /v1/ai/byok-keys/{provider}` manage the caller's own
+//!   model keys (`service::byok`; the key is never answered).
+//! * **Memberships and audit** (P14.01, KR40) — `GET`/`POST /v1/memberships`, `PATCH`/`DELETE
+//!   /v1/memberships/{id}`, `POST …/accept`, `GET /v1/me/invitations` and `GET /v1/audit`
+//!   (`service::memberships`); members are product IDs only, audit events metadata only.
 //! * **Nothing is logged** here: no path, header, query or body (I-06, I-15).
 
 use std::sync::Arc;
@@ -76,14 +86,16 @@ use axum::extract::{DefaultBodyLimit, MatchedPath, Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, patch, post};
+use axum::routing::{delete, get, patch, post, put};
 use domain::error::ApiErrorCode;
 use domain::id::{DraftId, FolderId, MailboxAccountId, MessageId, OperationId, OrganizationId};
 use serde::Deserialize;
 use service::accounts::{ConnectNext, ConnectRequest, CredentialMethod, SecretBytes};
+use service::accounts::{ImapServer, JmapServer, ManualSettings, Security, SmtpServer};
 use service::actions::{ActionKind, ActionRequest};
 use service::backfill::{BackfillChoice, BackfillControl, BackfillView};
 use service::context::{ContextRequest, Representation};
+use service::discovery::{Discovered, DiscoverySource};
 use service::drafts::{DraftContent, DraftView, parse_rfc3339_ms};
 use service::mailbox_oauth::{MailboxCallback, OAuthPurpose};
 use service::overrides::OverrideRequest;
@@ -101,6 +113,16 @@ pub const MAX_BODY: usize = 64 * 1024;
 /// Largest draft request body (bytes): 1 MiB of subject and body (`service::drafts::MAX_CONTENT_BYTES`) with
 /// room for JSON escaping and 100 recipients.
 pub const MAX_DRAFT_BODY: usize = 4 * 1024 * 1024;
+/// Largest `POST /v1/ai/requests` body (bytes): a `draft_text` of `service::ai_requests::MAX_DRAFT_CHARS`
+/// characters at the JSON worst case of 6 bytes each (`\u0001`; a 4-byte UTF-8 character stays below that) plus
+/// the longest instruction and 20 message IDs, with headroom. The service's length rules decide past the transport.
+pub const MAX_AI_REQUEST_BODY: usize = 512 * 1024;
+const _: () = assert!(
+    MAX_AI_REQUEST_BODY
+        >= 6 * (service::ai_requests::MAX_DRAFT_CHARS
+            + service::ai_requests::MAX_INSTRUCTION_CHARS)
+            + 16 * 1024
+);
 /// Largest WebSocket message accepted (bytes; the session refuses frames above `events::live::MAX_FRAME`).
 pub const MAX_WS_MESSAGE: usize = 16 * 1024;
 /// WebSocket subprotocol of the live channel.
@@ -438,6 +460,73 @@ async fn create_agent_grant(
     run.await.map(Json).map_err(|e| fail(&rid, e))
 }
 
+/// `GET /v1/mcp-authorizations/{authorization_id}` (P14.12).
+async fn get_mcp_authorization(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Reply<Json<wire::McpAuthorization>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let v = state.service.mcp_authorization(&c, &id).await?;
+        Ok::<_, ServiceError>(wire::McpAuthorization {
+            client_name: v.client_name,
+            redirect_uri: v.redirect_uri,
+            requested_scopes: v.requested_scopes,
+            grantable_scopes: v.grantable_scopes,
+            resource: v.resource,
+            expires_at: service::streams::rfc3339_ms(v.expires_at_s.saturating_mul(1000)),
+        })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+/// `POST /v1/mcp-authorizations/{authorization_id}/decide` (P14.12).
+async fn decide_mcp_authorization(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    body: Result<Json<wire::McpAuthorizationDecision>, JsonRejection>,
+) -> Reply<Json<wire::McpAuthorizationRedirect>> {
+    use service::mcp_oauth::McpDecision;
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let key = idempotency_key(&headers)?;
+        let Json(body) = body.map_err(|_| ServiceError::BadRequest("malformed JSON body"))?;
+        let bad = ServiceError::BadRequest;
+        let decision = match body.decision {
+            wire::McpAuthorizationDecisionDecision::Deny => {
+                if body.scopes.is_some() || body.account_ids.is_some() || body.expires_at.is_some()
+                {
+                    return Err(bad("deny takes no scopes, account_ids or expires_at"));
+                }
+                McpDecision::Deny
+            }
+            wire::McpAuthorizationDecisionDecision::Approve => McpDecision::Approve {
+                scopes: body.scopes.ok_or(bad("approve needs scopes"))?,
+                accounts: body
+                    .account_ids
+                    .ok_or(bad("approve needs account_ids"))?
+                    .iter()
+                    .map(|a| a.parse().map_err(|_| bad("account_ids must hold IDs")))
+                    .collect::<Result<_, _>>()?,
+                expires_at_ms: body
+                    .expires_at
+                    .map(|e| parse_rfc3339_ms(&e).ok_or(bad("expires_at must be an RFC 3339 time")))
+                    .transpose()?,
+            },
+        };
+        let redirect_to = state
+            .service
+            .decide_mcp_authorization(&c, &key, Some(&rid.0), &id, &decision)
+            .await?;
+        Ok::<_, ServiceError>(wire::McpAuthorizationRedirect { redirect_to })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
 /// `DELETE /v1/agent-grants/{grant_id}` (P14.02).
 async fn revoke_agent_grant(
     State(state): State<AppState>,
@@ -454,6 +543,211 @@ async fn revoke_agent_grant(
             .revoke_agent_grant(&c, &key, Some(&rid.0), grant)
             .await?;
         Ok::<_, ServiceError>(agent_grant(g))
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+fn org_role(r: tenancy::authz::OrgRole) -> wire::OrganizationRole {
+    match r {
+        tenancy::authz::OrgRole::Owner => wire::OrganizationRole::Owner,
+        tenancy::authz::OrgRole::Admin => wire::OrganizationRole::Admin,
+        tenancy::authz::OrgRole::Member => wire::OrganizationRole::Member,
+    }
+}
+
+fn assignable_role(r: wire::AssignableRole) -> tenancy::authz::OrgRole {
+    match r {
+        wire::AssignableRole::Admin => tenancy::authz::OrgRole::Admin,
+        wire::AssignableRole::Member => tenancy::authz::OrgRole::Member,
+    }
+}
+
+fn membership(m: service::memberships::MembershipView) -> Result<wire::Membership, ServiceError> {
+    Ok(wire::Membership {
+        membership_id: m.id.to_string(),
+        user_id: m.user.to_string(),
+        role: org_role(m.role),
+        status: wire_enum(m.status.as_str())?,
+        invited_by_membership_id: m.invited_by.map(|i| i.to_string()),
+        created_at: service::streams::rfc3339_ms(m.created_at_ms),
+        revision: m.revision,
+    })
+}
+
+/// `GET /v1/memberships` (P14.01).
+async fn list_memberships(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+) -> Reply<Json<wire::MembershipList>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let list = state.service.list_memberships(&c).await?;
+        Ok::<_, ServiceError>(wire::MembershipList {
+            memberships: list.into_iter().map(membership).collect::<Result<_, _>>()?,
+        })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+/// `POST /v1/memberships` (P14.01, KR40).
+async fn invite_member(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    body: Result<Json<wire::MemberInvite>, JsonRejection>,
+) -> Reply<Json<wire::Membership>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let key = idempotency_key(&headers)?;
+        let Json(body) = body.map_err(|_| ServiceError::BadRequest("malformed JSON body"))?;
+        let user = body
+            .user_id
+            .parse()
+            .map_err(|_| ServiceError::BadRequest("user_id must be a user ID"))?;
+        let m = state
+            .service
+            .invite_member(&c, &key, Some(&rid.0), user, assignable_role(body.role))
+            .await?;
+        membership(m)
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+/// `PATCH /v1/memberships/{membership_id}` (P14.01).
+async fn change_membership_role(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    body: Result<Json<wire::MembershipRoleChange>, JsonRejection>,
+) -> Reply<Json<wire::Membership>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let key = idempotency_key(&headers)?;
+        let target = path_id(&id)?;
+        let Json(body) = body.map_err(|_| ServiceError::BadRequest("malformed JSON body"))?;
+        let m = state
+            .service
+            .change_membership_role(&c, &key, Some(&rid.0), target, assignable_role(body.role))
+            .await?;
+        membership(m)
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+/// `DELETE /v1/memberships/{membership_id}` (P14.01).
+async fn remove_membership(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Reply<Json<wire::Membership>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let key = idempotency_key(&headers)?;
+        let target = path_id(&id)?;
+        let m = state
+            .service
+            .remove_membership(&c, &key, Some(&rid.0), target)
+            .await?;
+        membership(m)
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+/// `POST /v1/memberships/{membership_id}/accept` (P14.01, KR40).
+async fn accept_membership(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Reply<Json<wire::OrganizationMembership>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let key = idempotency_key(&headers)?;
+        let target = path_id(&id)?;
+        let m = state
+            .service
+            .accept_membership(&c, &key, Some(&rid.0), target)
+            .await?;
+        Ok::<_, ServiceError>(wire::OrganizationMembership {
+            organization_id: m.organization.to_string(),
+            kind: wire_enum(m.kind.as_str())?,
+            name: m.name,
+            role: org_role(m.role),
+        })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+/// `GET /v1/me/invitations` (P14.01, KR40).
+async fn list_my_invitations(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+) -> Reply<Json<wire::InvitationList>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let list = state.service.list_my_invitations(&c).await?;
+        Ok::<_, ServiceError>(wire::InvitationList {
+            invitations: list
+                .into_iter()
+                .map(|i| wire::Invitation {
+                    membership_id: i.membership.to_string(),
+                    organization_id: i.organization.to_string(),
+                    organization_name: i.organization_name,
+                    role: org_role(i.role),
+                    invited_at: service::streams::rfc3339_ms(i.invited_at_ms),
+                })
+                .collect(),
+        })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+#[derive(Deserialize)]
+struct AuditQuery {
+    page_token: Option<String>,
+    limit: Option<String>,
+}
+
+/// `GET /v1/audit` (P14.01).
+async fn list_audit_events(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    query: Result<Query<AuditQuery>, QueryRejection>,
+) -> Reply<Json<wire::AuditEventList>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let Query(q) = query.map_err(|_| ServiceError::BadRequest("malformed query"))?;
+        let limit = query_limit(q.limit.as_deref())?;
+        let page = state
+            .service
+            .list_audit_events(&c, q.page_token.as_deref(), limit)
+            .await?;
+        Ok::<_, ServiceError>(wire::AuditEventList {
+            events: page
+                .events
+                .into_iter()
+                .map(|e| {
+                    Ok(wire::AuditEvent {
+                        event_id: e.id.to_string(),
+                        actor_type: wire_enum(&e.actor_type)?,
+                        actor_id: e.actor_id.map(|a| a.to_string()),
+                        action: e.action,
+                        target: e.target,
+                        outcome: wire_enum(&e.outcome)?,
+                        policy_version: e.policy_version,
+                        approval_id: e.approval.map(|a| a.to_string()),
+                        request_id: e.request_id,
+                        at: service::streams::rfc3339_ms(e.at_ms),
+                    })
+                })
+                .collect::<Result<_, ServiceError>>()?,
+            next_page_token: page.next_page_token,
+        })
     };
     run.await.map(Json).map_err(|e| fail(&rid, e))
 }
@@ -700,12 +994,7 @@ async fn request_approval(
             .draft_id
             .parse()
             .map_err(|_| ServiceError::BadRequest("draft_id must be an ID"))?;
-        let content = service::drafts::DraftContent {
-            to: body.content.to,
-            cc: body.content.cc,
-            subject: body.content.subject,
-            body_text: body.content.body_text,
-        };
+        let content = draft_content(body.content);
         let a = state
             .service
             .request_approval(
@@ -740,6 +1029,7 @@ async fn get_approval(
             content: wire::DraftContent {
                 to: p.content.to,
                 cc: p.content.cc,
+                bcc: (!p.content.bcc.is_empty()).then_some(p.content.bcc),
                 subject: p.content.subject,
                 body_text: p.content.body_text,
             },
@@ -825,26 +1115,186 @@ async fn me(
 ) -> Reply<Json<wire::Me>> {
     let run = async {
         let c = caller(&state, &headers, None, None).await?;
-        let me = state.service.me(&c).await?;
-        Ok::<_, ServiceError>(wire::Me {
-            user_id: me.user.to_string(),
-            locale: me.locale,
-            organization_id: me.organization.to_string(),
-            organizations: me
-                .organizations
-                .into_iter()
-                .map(|m| {
-                    Ok(wire::OrganizationMembership {
-                        organization_id: m.organization.to_string(),
-                        kind: wire_enum(m.kind.as_str())?,
-                        name: m.name,
-                        role: wire_enum(m.role.as_str())?,
-                    })
+        me_wire(state.service.me(&c).await?)
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+fn me_wire(me: service::Me) -> Result<wire::Me, ServiceError> {
+    Ok(wire::Me {
+        user_id: me.user.to_string(),
+        locale: me.locale,
+        organization_id: me.organization.to_string(),
+        organizations: me
+            .organizations
+            .into_iter()
+            .map(|m| {
+                Ok(wire::OrganizationMembership {
+                    organization_id: m.organization.to_string(),
+                    kind: wire_enum(m.kind.as_str())?,
+                    name: m.name,
+                    role: wire_enum(m.role.as_str())?,
                 })
-                .collect::<Result<_, ServiceError>>()?,
+            })
+            .collect::<Result<_, ServiceError>>()?,
+    })
+}
+
+fn byok_key_wire(k: service::byok::ByokKeyInfo) -> wire::ByokKey {
+    wire::ByokKey {
+        key_id: k.id.to_string(),
+        provider: k.provider,
+        base_url: k.base_url,
+        consent_version: k.consent_version,
+        consented_at: service::streams::rfc3339_ms(k.consented_at_ms),
+    }
+}
+
+/// `GET /v1/ai/byok-keys` (P12.11): metadata only, never a key.
+async fn list_byok_keys(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+) -> Reply<Json<wire::ByokKeyList>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let keys = state.service.list_byok_keys(&c).await?;
+        Ok::<_, ServiceError>(wire::ByokKeyList {
+            keys: keys.into_iter().map(byok_key_wire).collect(),
         })
     };
     run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+/// `PUT /v1/ai/byok-keys/{provider}` (P12.11): the key moves into a zeroizing buffer at once and is never answered.
+async fn put_byok_key(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path(provider): Path<String>,
+    body: Result<Json<wire::ByokKeyPut>, JsonRejection>,
+) -> Reply<Json<wire::ByokKey>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        idempotency_key(&headers)?;
+        let Json(body) = body.map_err(|_| ServiceError::BadRequest("malformed JSON body"))?;
+        let request = service::byok::ByokKeyRequest {
+            provider,
+            // Moved, not copied: the only copy of the key is the zeroizing buffer.
+            key: SecretBytes::new(body.key.into_bytes()),
+            base_url: body.base_url,
+            consent: service::byok::ByokConsent {
+                accepted: body.consent.accepted,
+                version: body.consent.version,
+            },
+        };
+        let info = state
+            .service
+            .put_byok_key(&c, &request, Some(&rid.0))
+            .await?;
+        Ok::<_, ServiceError>(byok_key_wire(info))
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+/// `DELETE /v1/ai/byok-keys/{provider}` (P12.11): always allowed; no key for the provider is `404`.
+async fn revoke_byok_key(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path(provider): Path<String>,
+) -> Reply<Json<wire::ByokKeyRevoked>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        idempotency_key(&headers)?;
+        if !state
+            .service
+            .revoke_byok_key(&c, &provider, Some(&rid.0))
+            .await?
+        {
+            return Err(ServiceError::NotFound);
+        }
+        Ok::<_, ServiceError>(wire::ByokKeyRevoked { provider })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+/// `POST /v1/privacy/export` (P12.11).
+async fn export_account_data(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+) -> Reply<Json<wire::AccountExport>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let key = idempotency_key(&headers)?;
+        let e = state.service.export_account(&c, &key, Some(&rid.0)).await?;
+        let rfc = service::streams::rfc3339_ms;
+        Ok::<_, ServiceError>(wire::AccountExport {
+            format: service::privacy::EXPORT_FORMAT.to_owned(),
+            generated_at: rfc(e.generated_at_ms),
+            profile: me_wire(e.profile)?,
+            accounts: e
+                .accounts
+                .into_iter()
+                .map(account_summary)
+                .collect::<Result<_, _>>()?,
+            consents: e
+                .consents
+                .into_iter()
+                .map(|r| {
+                    Ok(wire::ExportedConsent {
+                        purpose: r.purpose,
+                        policy_version: r.policy_version,
+                        status: wire_enum(&r.status)?,
+                        recorded_at: rfc(r.recorded_at_ms),
+                    })
+                })
+                .collect::<Result<_, ServiceError>>()?,
+            sessions: e
+                .sessions
+                .into_iter()
+                .map(|s| wire::DeviceSession {
+                    session_id: s.session.to_string(),
+                    device_id: s.device_id,
+                    platform: s.platform,
+                    authenticated_at: rfc(s.authenticated_at_s * 1000),
+                    last_used_at: s.last_used_at_s.map(|t| rfc(t * 1000)),
+                    expires_at: rfc(s.expires_at_s * 1000),
+                    current: s.current,
+                })
+                .collect(),
+            byok_keys: e.byok_keys.into_iter().map(byok_key_wire).collect(),
+        })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+/// `DELETE /v1/me` (P12.11): step-up, then the deletion request; `202`.
+async fn request_account_deletion(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+) -> Result<(StatusCode, Json<wire::AccountDeletion>), ApiError> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let key = idempotency_key(&headers)?;
+        let d = state
+            .service
+            .request_account_deletion(&c, &key, Some(&rid.0))
+            .await?;
+        let rfc = service::streams::rfc3339_ms;
+        Ok::<_, ServiceError>(wire::AccountDeletion {
+            deletion_id: d.deletion.to_string(),
+            state: wire_enum(d.state.as_str())?,
+            requested_at: rfc(d.requested_at_ms),
+            complete_by: rfc(d.complete_by_ms),
+            sessions_revoked: i64::try_from(d.sessions_revoked).unwrap_or(i64::MAX),
+        })
+    };
+    run.await
+        .map(|d| (StatusCode::ACCEPTED, Json(d)))
+        .map_err(|e| fail(&rid, e))
 }
 
 /// `GET /v1/entitlements` (P15.01): computed by the backend; nothing in the request can grant a plan.
@@ -915,6 +1365,15 @@ fn classification(
             service::sync::ScreenerState::Deny => wire::MessageClassificationScreener::Deny,
             service::sync::ScreenerState::None => wire::MessageClassificationScreener::None,
         }),
+        categories: c
+            .categories
+            .map(|list| list.iter().map(|l| wire_enum(l)).collect())
+            .transpose()?,
+        category_provenance: c
+            .category_provenance
+            .as_deref()
+            .map(wire_enum)
+            .transpose()?,
     })
 }
 
@@ -1086,6 +1545,7 @@ fn draft_content(c: wire::DraftContent) -> DraftContent {
     DraftContent {
         to: c.to,
         cc: c.cc,
+        bcc: c.bcc.unwrap_or_default(),
         subject: c.subject,
         body_text: c.body_text,
     }
@@ -1564,6 +2024,76 @@ fn account_summary(a: service::sync::AccountSummary) -> Result<wire::AccountSumm
     })
 }
 
+/// The wire servers of a connect (P8.25); the service checks policy and fit with the protocol.
+fn account_servers(s: wire::AccountServers) -> Result<ManualSettings, ServiceError> {
+    let port = |p: i64| {
+        u16::try_from(p)
+            .ok()
+            .filter(|p| *p != 0)
+            .ok_or(ServiceError::BadRequest("servers: port must be 1-65535"))
+    };
+    let security = |t: wire::TlsMode| match t {
+        wire::TlsMode::ImplicitTls => Security::ImplicitTls,
+        wire::TlsMode::Starttls => Security::StartTls,
+    };
+    let imap = s
+        .imap
+        .map(|m| {
+            Ok::<_, ServiceError>(ImapServer {
+                host: m.host,
+                port: port(m.port)?,
+                security: security(m.security),
+            })
+        })
+        .transpose()?;
+    let smtp = s
+        .smtp
+        .map(|m| {
+            Ok::<_, ServiceError>(SmtpServer {
+                host: m.host,
+                port: port(m.port)?,
+                security: security(m.security),
+            })
+        })
+        .transpose()?;
+    let jmap = match s.jmap {
+        None => None,
+        Some(j) => Some(match (j.session_url, j.host, j.port) {
+            (Some(url), None, None) => JmapServer::SessionUrl(url),
+            (None, Some(host), p) => JmapServer::WellKnown {
+                host,
+                port: p.map(port).transpose()?,
+            },
+            _ => {
+                return Err(ServiceError::BadRequest(
+                    "servers.jmap takes either session_url or host",
+                ));
+            }
+        }),
+    };
+    Ok(ManualSettings { imap, smtp, jmap })
+}
+
+/// `GET /v1/accounts` (P8 review r1): the request organization's accounts the caller can read.
+async fn list_accounts(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+) -> Reply<Json<wire::AccountList>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let accounts = state
+            .service
+            .list_accounts(&c)
+            .await?
+            .into_iter()
+            .map(account_summary)
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok::<_, ServiceError>(wire::AccountList { accounts })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
 async fn connect_account(
     State(state): State<AppState>,
     axum::Extension(rid): axum::Extension<RequestId>,
@@ -1586,6 +2116,7 @@ async fn connect_account(
             },
             // Moved, not copied: the only copy of the credential is the zeroizing buffer.
             secret: body.secret.map(|s| SecretBytes::new(s.into_bytes())),
+            servers: body.servers.map(account_servers).transpose()?,
         };
         let connected = state
             .service
@@ -1602,6 +2133,104 @@ async fn connect_account(
     run.await
         .map(|c| (StatusCode::CREATED, Json(c)))
         .map_err(|e| fail(&rid, e))
+}
+
+/// The wire form of a server pair the service found or was given (P12.12).
+fn wire_servers(s: &ManualSettings) -> wire::AccountServers {
+    let security = |t: Security| match t {
+        Security::ImplicitTls => wire::TlsMode::ImplicitTls,
+        Security::StartTls => wire::TlsMode::Starttls,
+    };
+    wire::AccountServers {
+        imap: s.imap.as_ref().map(|m| wire::MailServer {
+            host: m.host.clone(),
+            port: i64::from(m.port),
+            security: security(m.security),
+        }),
+        smtp: s.smtp.as_ref().map(|m| wire::MailServer {
+            host: m.host.clone(),
+            port: i64::from(m.port),
+            security: security(m.security),
+        }),
+        jmap: s.jmap.as_ref().map(|j| match j {
+            JmapServer::SessionUrl(url) => wire::JmapServerSetting {
+                session_url: Some(url.clone()),
+                host: None,
+                port: None,
+            },
+            JmapServer::WellKnown { host, port } => wire::JmapServerSetting {
+                session_url: None,
+                host: Some(host.clone()),
+                port: port.map(i64::from),
+            },
+        }),
+    }
+}
+
+/// `POST /v1/accounts/discovery` (P12.12): the proposed settings of an address for the "Other" preset.
+async fn discover_account_settings(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    body: Result<Json<wire::DiscoverAccountRequest>, JsonRejection>,
+) -> Reply<Json<wire::AccountDiscovery>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let key = idempotency_key(&headers)?;
+        let Json(body) = body.map_err(|_| ServiceError::BadRequest("malformed JSON body"))?;
+        let found = state
+            .service
+            .discover_account_settings(&c, &key, &body.email)
+            .await?;
+        let source = |s: DiscoverySource| match s {
+            DiscoverySource::KnownDomain => wire::DiscoverySource::KnownDomain,
+            DiscoverySource::MxRecord => wire::DiscoverySource::MxRecord,
+            DiscoverySource::Srv => wire::DiscoverySource::Srv,
+            DiscoverySource::WellKnown => wire::DiscoverySource::WellKnown,
+            DiscoverySource::Guess => wire::DiscoverySource::Guess,
+        };
+        Ok::<_, ServiceError>(match found {
+            Discovered::Preset { id, source: s } => wire::AccountDiscovery {
+                result: wire::DiscoveryResult::Preset,
+                provider_preset: Some(id.key().to_owned()),
+                source: source(s),
+                confirm: false,
+                servers: None,
+            },
+            Discovered::Jmap {
+                server,
+                source: s,
+                confirm,
+            } => wire::AccountDiscovery {
+                result: wire::DiscoveryResult::Jmap,
+                provider_preset: Some("other".to_owned()),
+                source: source(s),
+                confirm,
+                servers: Some(wire_servers(&ManualSettings {
+                    imap: None,
+                    smtp: None,
+                    jmap: Some(server),
+                })),
+            },
+            Discovered::Imap {
+                imap,
+                smtp,
+                source: s,
+                confirm,
+            } => wire::AccountDiscovery {
+                result: wire::DiscoveryResult::Imap,
+                provider_preset: Some("other".to_owned()),
+                source: source(s),
+                confirm,
+                servers: Some(wire_servers(&ManualSettings {
+                    imap: Some(imap),
+                    smtp,
+                    jmap: None,
+                })),
+            },
+        })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
 }
 
 async fn disconnect_account(
@@ -1654,6 +2283,7 @@ struct AuthorizeQuery {
     state: Option<String>,
     device_id: Option<String>,
     platform: Option<String>,
+    bootstrap_code: Option<String>,
 }
 
 /// A `302 Found` to `location`.
@@ -1679,6 +2309,7 @@ async fn authorize(
             state: q.state.unwrap_or_default(),
             device_id: q.device_id.unwrap_or_default(),
             platform: q.platform.unwrap_or_default(),
+            bootstrap_code: q.bootstrap_code.map(service::signin::BootstrapCode::new),
         })?;
         redirect(&url)
     };
@@ -2740,6 +3371,126 @@ async fn revoke_session(
     run.await.map(Json).map_err(|e| fail(&rid, e))
 }
 
+/// The push subscription of a `PUT /v1/devices/{device_id}/push` body; fields of another channel are refused.
+fn push_subscription(
+    s: wire::PushSubscription,
+) -> Result<events::push::Subscription, ServiceError> {
+    use events::push::Subscription;
+    let wire::PushSubscription {
+        channel,
+        endpoint,
+        p256dh,
+        auth,
+        token,
+    } = s;
+    match (channel, endpoint, p256dh, auth, token) {
+        (wire::PushChannel::WebPush, Some(endpoint), Some(p256dh), Some(auth), None) => {
+            Ok(Subscription::WebPush {
+                endpoint,
+                p256dh,
+                auth,
+            })
+        }
+        (wire::PushChannel::Apns, None, None, None, Some(token)) => {
+            Ok(Subscription::Apns { token })
+        }
+        (wire::PushChannel::Fcm, None, None, None, Some(token)) => Ok(Subscription::Fcm { token }),
+        _ => Err(ServiceError::BadRequest(
+            "subscription fields do not match the channel",
+        )),
+    }
+}
+
+fn push_channel(c: events::push::PushChannel) -> wire::PushChannel {
+    match c {
+        events::push::PushChannel::WebPush => wire::PushChannel::WebPush,
+        events::push::PushChannel::Apns => wire::PushChannel::Apns,
+        events::push::PushChannel::Fcm => wire::PushChannel::Fcm,
+    }
+}
+
+/// `PUT /v1/devices/{device_id}/push` (P10.13): the caller's own device only.
+async fn register_push(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path(device_id): Path<String>,
+    body: Result<Json<wire::PushRegistration>, JsonRejection>,
+) -> Reply<Json<wire::PushRegistered>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        idempotency_key(&headers)?;
+        let Json(body) = body.map_err(|_| ServiceError::BadRequest("malformed JSON body"))?;
+        let subscription = push_subscription(body.subscription)?;
+        state
+            .service
+            .register_push(&c, &device_id, &body.platform, &subscription)
+            .await?;
+        Ok::<_, ServiceError>(wire::PushRegistered {
+            device_id,
+            channel: push_channel(subscription.channel()),
+        })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+/// `DELETE /v1/devices/{device_id}/push` (P10.13).
+async fn unregister_push(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path(device_id): Path<String>,
+) -> Reply<Json<wire::PushUnregistered>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        idempotency_key(&headers)?;
+        state.service.unregister_push(&c, &device_id).await?;
+        Ok::<_, ServiceError>(wire::PushUnregistered { device_id })
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+fn notification_previews(p: service::push::PushPreviews) -> wire::NotificationPreviews {
+    wire::NotificationPreviews {
+        granted: p.granted,
+        allowed_by_policy: p.allowed_by_policy,
+        version: p.version.to_owned(),
+    }
+}
+
+/// `GET /v1/me/notification-previews` (P10.13).
+async fn get_notification_previews(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+) -> Reply<Json<wire::NotificationPreviews>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        Ok::<_, ServiceError>(notification_previews(
+            state.service.push_previews(&c).await?,
+        ))
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
+/// `PUT /v1/me/notification-previews` (P10.13): the caller's own choice only.
+async fn set_notification_previews(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    body: Result<Json<wire::NotificationPreviewsChange>, JsonRejection>,
+) -> Reply<Json<wire::NotificationPreviews>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        idempotency_key(&headers)?;
+        let Json(body) = body.map_err(|_| ServiceError::BadRequest("malformed JSON body"))?;
+        Ok::<_, ServiceError>(notification_previews(
+            state.service.set_push_previews(&c, body.granted).await?,
+        ))
+    };
+    run.await.map(Json).map_err(|e| fail(&rid, e))
+}
+
 #[derive(Deserialize)]
 struct LiveQuery {
     organization_id: Option<String>,
@@ -3010,10 +3761,12 @@ pub fn router(service: Service, instance: InstanceConfig) -> Router {
     Router::new()
         .route("/health", get(health))
         .route("/v1/capabilities", get(capabilities))
-        .route("/v1/me", get(me))
+        .route("/v1/me", get(me).delete(request_account_deletion))
+        .route("/v1/privacy/export", post(export_account_data))
         .route("/v1/entitlements", get(get_entitlements))
         .route("/v1/models", get(list_models))
-        .route("/v1/accounts", post(connect_account))
+        .route("/v1/accounts", get(list_accounts).post(connect_account))
+        .route("/v1/accounts/discovery", post(discover_account_settings))
         .route("/v1/accounts/{account_id}", delete(disconnect_account))
         .route(
             "/v1/accounts/{account_id}/oauth/authorize",
@@ -3086,10 +3839,37 @@ pub fn router(service: Service, instance: InstanceConfig) -> Router {
         .route("/v1/sessions", get(list_sessions))
         .route("/v1/sessions/{session_id}", delete(revoke_session))
         .route(
+            "/v1/devices/{device_id}/push",
+            put(register_push).delete(unregister_push),
+        )
+        .route(
+            "/v1/me/notification-previews",
+            get(get_notification_previews).put(set_notification_previews),
+        )
+        .route(
             "/v1/agent-grants",
             get(list_agent_grants).post(create_agent_grant),
         )
         .route("/v1/agent-grants/{grant_id}", delete(revoke_agent_grant))
+        .route(
+            "/v1/mcp-authorizations/{authorization_id}",
+            get(get_mcp_authorization),
+        )
+        .route(
+            "/v1/mcp-authorizations/{authorization_id}/decide",
+            post(decide_mcp_authorization),
+        )
+        .route("/v1/memberships", get(list_memberships).post(invite_member))
+        .route(
+            "/v1/memberships/{membership_id}",
+            patch(change_membership_role).delete(remove_membership),
+        )
+        .route(
+            "/v1/memberships/{membership_id}/accept",
+            post(accept_membership),
+        )
+        .route("/v1/me/invitations", get(list_my_invitations))
+        .route("/v1/audit", get(list_audit_events))
         .route("/v1/webhooks", get(list_webhooks).post(create_webhook))
         .route("/v1/webhooks/{webhook_id}", delete(delete_webhook))
         .route(
@@ -3110,9 +3890,17 @@ pub fn router(service: Service, instance: InstanceConfig) -> Router {
         .route("/v1/actions", post(create_action))
         .route("/v1/search", post(search_mail))
         .route("/v1/context", post(get_message_context))
-        .route("/v1/ai/requests", post(create_ai_request))
+        .route(
+            "/v1/ai/requests",
+            post(create_ai_request).layer(DefaultBodyLimit::max(MAX_AI_REQUEST_BODY)),
+        )
         .route("/v1/ai/search", post(ai_search))
         .route("/v1/ai/consent", get(get_ai_consent).put(set_ai_consent))
+        .route("/v1/ai/byok-keys", get(list_byok_keys))
+        .route(
+            "/v1/ai/byok-keys/{provider}",
+            put(put_byok_key).delete(revoke_byok_key),
+        )
         .route("/v1/credits", get(get_credits))
         .route("/v1/operations/{operation_id}", get(get_operation))
         .route(
