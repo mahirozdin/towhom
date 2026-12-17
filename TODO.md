@@ -20,7 +20,7 @@
 | P4 | DONE | Foundation: monorepo, gates | — |
 | P5 | DONE | Foundation: backend core | — |
 | P6 | DONE | Foundation: client core | — |
-| P7 | IN_PROGRESS | Providers: MIME, IMAP/SMTP | P7.14–P7.15 |
+| P7 | IN_PROGRESS | Providers: MIME, IMAP/SMTP | P7.15 |
 | P8 | IN_PROGRESS | Providers: JMAP, sync, send | P8.12 (⏸M05,M06), P8.35 |
 | P9 | IN_PROGRESS | Smart mail: decision engine | P9.08 (⏸M15), P9.10 (⏸M12,M15) |
 | P10 | IN_PROGRESS | Smart mail: boxes, push | P10.09 (⏸M15), P10.18–P10.19 (P10.09, P10.12–P10.14 bilinen sorun) |
@@ -198,7 +198,7 @@ Closed tasks keep their title here; full text: [docs/todo/archive.md](docs/todo/
 - [x] **P7.11 — Let a later CSS declaration override an earlier zero.**
 - [x] **P7.12 — Treat type-invalid function values as non-overriding in the CSS hiding check.** `backend/crates/mime/src/css.rs:443`: `<p style="opacity:0;opacity:calc(1px)">` is a valid non-zero last value for `is_value_function` (any calc/min/max/clamp body with a digit, any var()/env()), but browsers drop it (a length is not a number; `var()` without argument is invalid), so the zero stays and the text is hidden yet remains in AI context. Validate the result type or treat unverifiable function values as hiding; regression test. Kaynak: P7 faz review.
 - [x] **P7.13 — Tokenise quoted strings and parentheses when splitting style declarations.** `backend/crates/mime/src/css.rs:346`: `lower.split(';')` splits inside strings, so `<p style="opacity:0;font-family:'x;opacity:1;y'">` yields a fake `opacity:1` that overrides the zero while the browser sees one font-family string and hides the element. Split declarations on top-level `;` only (respect quotes, escapes, parentheses); regression test. Kaynak: P7 faz review.
-- [ ] **P7.14 — Evaluate zero for mixed-unit math functions in the CSS hiding check.** `backend/crates/mime/src/css.rs:524`: `font-size:calc(0px + 0em)`, `min(0px, 1em)`, `calc(0 * (1px + 1em))`, `max-height:calc(0px + 0%)` render at zero but `combine` drops the amount across units and yields `NonZero`, so hidden text reaches AI context; track zero across units; regression test. Kaynak: P7 faz review.
+- [x] **P7.14 — Evaluate zero for mixed-unit math functions in the CSS hiding check.** `backend/crates/mime/src/css.rs:524`: `font-size:calc(0px + 0em)`, `min(0px, 1em)`, `calc(0 * (1px + 1em))`, `max-height:calc(0px + 0%)` render at zero but `combine` drops the amount across units and yields `NonZero`, so hidden text reaches AI context; track zero across units; regression test. Kaynak: P7 faz review.
 - [ ] **P7.15 — Do not treat verifiable-by-browser later declarations as invalid in the CSS hiding check.** `backend/crates/mime/src/css.rs:429`: `--o:1;opacity:0;opacity:var(--o)`, `opacity:calc(1/0)`, `abs(1)`, `round()`, `sign(1)`, `-moz-calc` are visible in browsers but counted `Applied::Ignored` (hidden), dropping visible text from AI context; resolve same-element custom properties and support these functions, or record the deliberate direction in an ADR; regression test. Kaynak: P7 faz review.
 
 ### Kabul kriterleri

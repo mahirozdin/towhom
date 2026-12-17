@@ -519,8 +519,9 @@ fn is_length_percentage(value: &str) -> bool {
 /// math function whose result type the property does not accept (`opacity:calc(1px)`: a length is not a number),
 /// so the expression is type-checked here; a result that cannot be checked (`calc(1px * 2px)`, `sign(1)`, a
 /// division by zero) is ignored too, so neither ever overrides an earlier zero. A result known to be zero or
-/// negative (`calc(1 - 1)`; the browser clamps negatives to zero) hides; a mixed-unit result (`calc(1em - 16px)`)
-/// is taken as non-zero.
+/// negative (`calc(1 - 1)`; the browser clamps negatives to zero) hides. Mixed units are tracked per unit: every
+/// length unit and `%` is a non-negative scale, so `calc(0px + 0em)` or `min(0px, 1em)` hides, while a result that
+/// can be positive (`calc(1em - 16px)`) is taken as non-zero.
 fn function_value(prop: &str, value: &str) -> Applied {
     let mut parser = MathParser {
         s: value.as_bytes(),
@@ -540,7 +541,10 @@ fn function_value(prop: &str, value: &str) -> Applied {
                 // `fit-content(<length-percentage>)` clamps to the min-content size, never to zero.
                 MathTerm {
                     kind: arg.kind,
-                    amount: None,
+                    amount: Amount::Bounded {
+                        nonpos: false,
+                        nonneg: true,
+                    },
                 },
             )
         })
@@ -557,10 +561,10 @@ fn function_value(prop: &str, value: &str) -> Applied {
             MathKind::Length | MathKind::Percent | MathKind::LengthPercent
         ),
     };
-    match (accepted, term.amount) {
+    match (accepted, term.amount.nonpos()) {
         (false, _) => Applied::Ignored,
-        (true, Some((_, amount))) if amount.is_nan() || amount <= 0.0 => Applied::Zero,
-        (true, _) => Applied::NonZero,
+        (true, true) => Applied::Zero,
+        (true, false) => Applied::NonZero,
     }
 }
 
@@ -573,23 +577,132 @@ enum MathKind {
     LengthPercent,
 }
 
-/// A typed math value; `amount` (unit, value) is known only while every operand shares one unit.
-#[derive(Clone, Copy, Debug)]
+/// The value of a math expression: exact per unit while it stays linear, otherwise only its sign bounds.
+///
+/// Every length unit and `%` is a non-negative scale (a font size, a viewport or containing-block size), so a
+/// linear sum whose per-unit coefficients are all `<= 0` is never positive, whatever the units resolve to. A NaN
+/// coefficient counts as zero, as the browser renders a NaN length or opacity at zero.
+#[derive(Clone, Debug)]
+enum Amount<'a> {
+    /// `Σ coefficient × unit`, one entry per unit (`""` for a plain number), sorted by unit.
+    Linear(Vec<(&'a str, f64)>),
+    /// A `min()`/`max()` of incomparable mixed-unit operands: only whether it is surely `<= 0` / `>= 0`.
+    Bounded { nonpos: bool, nonneg: bool },
+}
+
+impl<'a> Amount<'a> {
+    /// Whether the value is never positive (the browser then renders it at zero).
+    fn nonpos(&self) -> bool {
+        match self {
+            Amount::Linear(terms) => terms.iter().all(|(_, c)| c.is_nan() || *c <= 0.0),
+            Amount::Bounded { nonpos, .. } => *nonpos,
+        }
+    }
+
+    /// Whether the value is never negative.
+    fn nonneg(&self) -> bool {
+        match self {
+            Amount::Linear(terms) => terms.iter().all(|(_, c)| c.is_nan() || *c >= 0.0),
+            Amount::Bounded { nonneg, .. } => *nonneg,
+        }
+    }
+
+    fn bounds(&self) -> (bool, bool) {
+        (self.nonpos(), self.nonneg())
+    }
+
+    fn scale(self, factor: f64) -> Self {
+        match self {
+            Amount::Linear(terms) => {
+                Amount::Linear(terms.into_iter().map(|(u, c)| (u, c * factor)).collect())
+            }
+            // A zero (or NaN) factor makes the value exactly zero; a negative one swaps the bounds.
+            Amount::Bounded { .. } if factor == 0.0 || factor.is_nan() => {
+                Amount::Linear(Vec::new())
+            }
+            Amount::Bounded { nonpos, nonneg } if factor < 0.0 => Amount::Bounded {
+                nonpos: nonneg,
+                nonneg: nonpos,
+            },
+            bounded => bounded,
+        }
+    }
+
+    fn add(self, other: Self) -> Self {
+        match (self, other) {
+            (Amount::Linear(a), Amount::Linear(b)) => {
+                // At most one entry per unit (a few dozen), so a sorted insert stays cheap.
+                let mut out = a;
+                for (unit, c) in b {
+                    match out.binary_search_by(|(u, _)| u.cmp(&unit)) {
+                        Ok(i) => out[i].1 += c,
+                        Err(i) => out.insert(i, (unit, c)),
+                    }
+                }
+                Amount::Linear(out)
+            }
+            (a, b) => Amount::Bounded {
+                nonpos: a.nonpos() && b.nonpos(),
+                nonneg: a.nonneg() && b.nonneg(),
+            },
+        }
+    }
+
+    /// `min()` (`want_min`) or `max()` of two values: exact when one side is always the smaller, else bounds.
+    fn extremum(self, other: Self, want_min: bool) -> Self {
+        if let (Amount::Linear(_), Amount::Linear(_)) = (&self, &other) {
+            let diff = self.clone().add(other.clone().scale(-1.0));
+            let (self_le, self_ge) = diff.bounds();
+            if self_le {
+                return if want_min { self } else { other };
+            }
+            if self_ge {
+                return if want_min { other } else { self };
+            }
+        }
+        let (ap, an) = self.bounds();
+        let (bp, bn) = other.bounds();
+        if want_min {
+            Amount::Bounded {
+                nonpos: ap || bp,
+                nonneg: an && bn,
+            }
+        } else {
+            Amount::Bounded {
+                nonpos: ap && bp,
+                nonneg: an || bn,
+            }
+        }
+    }
+
+    /// The value of a plain number (only the `""` unit), if it is known exactly.
+    fn number(&self) -> Option<f64> {
+        match self {
+            Amount::Linear(terms) => terms
+                .iter()
+                .try_fold(0.0, |acc, (u, c)| u.is_empty().then_some(acc + c)),
+            Amount::Bounded { .. } => None,
+        }
+    }
+}
+
+/// A typed math value.
+#[derive(Clone, Debug)]
 struct MathTerm<'a> {
     kind: MathKind,
-    amount: Option<(&'a str, f64)>,
+    amount: Amount<'a>,
 }
 
 impl<'a> MathTerm<'a> {
     fn number(value: f64) -> Self {
         MathTerm {
             kind: MathKind::Number,
-            amount: Some(("", value)),
+            amount: Amount::Linear(vec![("", value)]),
         }
     }
 
     /// `+`/`-` and the arguments of `min()`/`max()`/`clamp()`: the types must match (lengths and percentages mix).
-    fn add_kind(self, other: Self) -> Option<MathKind> {
+    fn add_kind(&self, other: &Self) -> Option<MathKind> {
         use MathKind::{Length, LengthPercent, Percent};
         if self.kind == other.kind {
             return Some(self.kind);
@@ -598,13 +711,28 @@ impl<'a> MathTerm<'a> {
         (lp(self.kind) && lp(other.kind)).then_some(LengthPercent)
     }
 
-    fn combine(self, other: Self, f: impl Fn(f64, f64) -> f64) -> Option<Self> {
-        let kind = self.add_kind(other)?;
-        let amount = match (self.amount, other.amount) {
-            (Some((u, a)), Some((v, b))) if u == v => Some((u, f(a, b))),
-            _ => None,
-        };
-        Some(MathTerm { kind, amount })
+    fn plus(self, other: Self) -> Option<Self> {
+        let kind = self.add_kind(&other)?;
+        Some(MathTerm {
+            kind,
+            amount: self.amount.add(other.amount),
+        })
+    }
+
+    fn minus(self, other: Self) -> Option<Self> {
+        let kind = self.add_kind(&other)?;
+        Some(MathTerm {
+            kind,
+            amount: self.amount.add(other.amount.scale(-1.0)),
+        })
+    }
+
+    fn extremum(self, other: Self, want_min: bool) -> Option<Self> {
+        let kind = self.add_kind(&other)?;
+        Some(MathTerm {
+            kind,
+            amount: self.amount.extremum(other.amount, want_min),
+        })
     }
 }
 
@@ -674,9 +802,9 @@ impl<'a> MathParser<'a> {
             self.skip_ws();
             let rhs = self.product()?;
             acc = if op == Some(b'+') {
-                acc.combine(rhs, |a, b| a + b)?
+                acc.plus(rhs)?
             } else {
-                acc.combine(rhs, |a, b| a - b)?
+                acc.minus(rhs)?
             };
         }
     }
@@ -695,25 +823,25 @@ impl<'a> MathParser<'a> {
             self.pos += 1;
             self.skip_ws();
             let rhs = self.unit()?;
-            let number = |t: MathTerm<'a>| match (t.kind, t.amount) {
-                (MathKind::Number, Some((_, n))) => Some(n),
+            let number = |t: &MathTerm<'a>| match t.kind {
+                MathKind::Number => t.amount.number(),
                 _ => None,
             };
             acc = if op == Some(b'*') {
-                let (factor, other) = match (number(acc), number(rhs)) {
+                let (factor, other) = match (number(&acc), number(&rhs)) {
                     (Some(n), _) => (n, rhs),
                     (None, Some(n)) => (n, acc),
                     (None, None) => return None,
                 };
                 MathTerm {
                     kind: other.kind,
-                    amount: other.amount.map(|(u, v)| (u, v * factor)),
+                    amount: other.amount.scale(factor),
                 }
             } else {
-                let divisor = number(rhs).filter(|n| *n != 0.0)?;
+                let divisor = number(&rhs).filter(|n| *n != 0.0)?;
                 MathTerm {
                     kind: acc.kind,
-                    amount: acc.amount.map(|(u, v)| (u, v / divisor)),
+                    amount: acc.amount.scale(1.0 / divisor),
                 }
             };
         }
@@ -750,7 +878,7 @@ impl<'a> MathParser<'a> {
             };
             return Some(MathTerm {
                 kind,
-                amount: Some((unit, value)),
+                amount: Amount::Linear(vec![(unit, value)]),
             });
         }
         let start = self.pos;
@@ -771,17 +899,18 @@ impl<'a> MathParser<'a> {
         }
         self.pos += 1;
         let args = self.args()?;
-        match (name, args.as_slice()) {
-            ("calc" | "-webkit-calc", [one]) => Some(*one),
-            ("min" | "max", [first, others @ ..]) => others.iter().try_fold(*first, |acc, t| {
-                if name == "min" {
-                    acc.combine(*t, f64::min)
-                } else {
-                    acc.combine(*t, f64::max)
-                }
-            }),
+        let mut args = args.into_iter();
+        match (name, args.len()) {
+            ("calc" | "-webkit-calc", 1) => args.next(),
+            ("min" | "max", 1..) => {
+                let first = args.next()?;
+                args.try_fold(first, |acc, t| acc.extremum(t, name == "min"))
+            }
             // `clamp(MIN, VAL, MAX)` = `max(MIN, min(VAL, MAX))`.
-            ("clamp", [lo, val, hi]) => lo.combine(val.combine(*hi, f64::min)?, f64::max),
+            ("clamp", 3) => {
+                let (lo, val, hi) = (args.next()?, args.next()?, args.next()?);
+                lo.extremum(val.extremum(hi, true)?, false)
+            }
             _ => None,
         }
     }
