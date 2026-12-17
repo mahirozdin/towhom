@@ -23,7 +23,8 @@
 // P8 review r1: a session that ended (sign-out, a device sign-out, a refused refresh) wipes its local store (ADR-0002
 // sign-out default); unmount or a session change only closes it. The runtimes module (sync engine, outbox, drafts)
 // is a separate chunk loaded once the app starts, so it stays out of the entry bundle budget (blueprint §16.1); a
-// failed load (no connection) is retried on the next `online` hint.
+// failed load (no connection) is retried on the next `online` hint. P8.35: the persistent profiles opened on this
+// device are recorded in `localStorage`, so a session that never learned its organization still wipes on sign-out.
 // P10.13: the onboarding "Turn on notifications" button subscribes this device to Web Push (the browser asks for
 // permission then) and registers the subscription in the session's organization when the server offers it; the
 // runtimes reconcile on every push wake-up the service worker forwards (`wakeUps`). A public computer never subscribes.
@@ -59,6 +60,7 @@ import { type KeyValueStorage, ServerAddressStore, addressText, endpointFor } fr
 import { beginSignIn, pendingServerAddress } from '../session/signIn';
 import { createTokenEndpoint } from '../session/tokenEndpoint';
 import { startLocalStoreWorker } from '../store/client';
+import { knownProfiles } from '../store/knownProfiles';
 import { createBackendClient } from '../sync/network';
 import type { ConnectivityEvents } from '../sync/runtime';
 import type { MailRuntimeStore, MailRuntimes } from './mailRuntimes';
@@ -280,6 +282,7 @@ export function App({ adapter, fetch: fetchFn, localStore, connectivity, appShel
           store: sessionStore,
           server: signedIn.server,
           publicComputer,
+          profiles: knownProfiles(storage('localStorage')),
           after,
           wakeUps: surface,
           onChange: () => setMailRefresh((k) => k + 1),

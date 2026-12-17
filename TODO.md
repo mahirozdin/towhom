@@ -21,7 +21,7 @@
 | P5 | DONE | Foundation: backend core | — |
 | P6 | DONE | Foundation: client core | — |
 | P7 | IN_PROGRESS | Providers: MIME, IMAP/SMTP | P7.16 |
-| P8 | IN_PROGRESS | Providers: JMAP, sync, send | P8.12 (⏸M05,M06), P8.35 |
+| P8 | IN_PROGRESS | Providers: JMAP, sync, send | P8.12 (⏸M05,M06) |
 | P9 | IN_PROGRESS | Smart mail: decision engine | P9.08 (⏸M15), P9.10 (⏸M12,M15) |
 | P10 | IN_PROGRESS | Smart mail: boxes, push | P10.09 (⏸M15), P10.20 (P10.09, P10.12–P10.14 bilinen sorun) |
 | P11 | DONE | Product UX: inbox, reader, search | — |
@@ -264,7 +264,7 @@ Closed tasks keep their title here; full text: [docs/todo/archive.md](docs/todo/
 - [x] **P8.32 — Provider search skips newly synced IMAP folders.** `backend/bin/worker/src/routing.rs:113`: after the API adapter is warm, a newly synced IMAP folder with a match is missing from the old folder map until the five-minute cache expires, yet the search reports complete. Invalidate or refresh the map when folders change, with a test. Kaynak: P8 faz review.
 - [x] **P8.33 — Bilinen sorun: the shipped app still leaves offline sends queued.** `apps/client/src/sync/runtime.ts:198`: the reconnect listener is attached only by `MailRuntime.start()`, which only tests and harnesses construct; the app entry point passes `session={null}` to AppShell, so a local `pending_send` draft makes no draft-create or send request after connectivity returns. Wire the runtime into the shipped app, with a test. Open after 1 fix round (major). Kaynak: P8 faz review.
 - [x] **P8.34 — Bilinen sorun: Gmail provider search drops matches for synced messages.** Detail: [archive](docs/todo/archive.md#closed-task-detail). Kaynak: P8 faz review.
-- [ ] **P8.35 — Sign-out wipe is skipped when the session never learned the organization.** `apps/client/src/app/mailRuntimes.ts:170`: reload offline with a restored session and an earlier persistent store on disk, `GET /v1/me` fails, then Sign out; `stop('signOut')` neither opens nor wipes the store, leaving cached mail and keys. Wipe the profile by its stored key or on next start, with a test. Kaynak: P8 faz review.
+- [x] **P8.35 — Sign-out wipe is skipped when the session never learned the organization.** `apps/client/src/app/mailRuntimes.ts:170`: reload offline with a restored session and an earlier persistent store on disk, `GET /v1/me` fails, then Sign out; `stop('signOut')` neither opens nor wipes the store, leaving cached mail and keys. Wipe the profile by its stored key or on next start, with a test. Kaynak: P8 faz review.
 
 ### Kabul kriterleri
 - Blueprint P2 exit gate: live suites green for all launch presets (unusable presets removed by ADR); chaos suite green.

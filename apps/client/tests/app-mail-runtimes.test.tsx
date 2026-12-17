@@ -11,7 +11,10 @@
 //     backend (`GET /v1/accounts`, P8 review r1): each listed account gets a runtime without anything pre-seeded,
 //     and a backend that cannot list (offline, older server) leaves the store's own accounts running;
 //   * sign-out stops it all: no listener is left and the store is wiped (P8 review r1, ADR-0002: the sign-out default
-//     deletes the local cache — rows and profile keys); unmount or a session change only closes it.
+//     deletes the local cache — rows and profile keys); unmount or a session change only closes it;
+//   * P8.35: a session that never learned its organization (`GET /v1/me` failed: offline after a reload) still wipes on
+//     sign-out: every persistent profile this device recorded for the server (its stored keys) is opened and deleted;
+//     a "public computer" session never records a profile and never wipes the persistent ones.
 import { StrictMode, act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -26,6 +29,7 @@ import { LocalStoreClient, type StorePort } from '../src/store/client';
 import { createStoreHost, type StoreRequest } from '../src/store/host';
 import { MemoryKeyStore } from '../src/store/keyStore';
 import { type LocalProfile, profileKey } from '../src/store/profile';
+import { knownProfiles } from '../src/store/knownProfiles';
 import type { ConnectivityEvents } from '../src/sync/runtime';
 import { account, memDb, wrapDb } from './store-support';
 
@@ -321,6 +325,128 @@ describe('mail runtimes of the shipped app (P8.33)', () => {
   });
 });
 
+describe('sign-out of a session that never learned its organization (P8.35)', () => {
+  /** An earlier online session on this device left ORG's persistent store (a queued draft) and recorded it. */
+  async function earlierSession(dev: Awaited<ReturnType<typeof storeDevice>>, profiles = knownProfiles(localStorage)) {
+    const b = api();
+    const first = startMailRuntimes({ api: b.client, store: dev.store, server: SERVER_ID, publicComputer: false, profiles, timers: noTimers });
+    await first.ready;
+    await queueSend(dev.client, DRAFT, ACC);
+    first.stop();
+    await first.closed;
+    dev.log.length = 0;
+    return profiles;
+  }
+
+  beforeEach(() => localStorage.clear());
+
+  it('wipes the recorded profile by its stored key: rows, keys and file are gone, the record is dropped', async () => {
+    const dev = await storeDevice();
+    const profiles = await earlierSession(dev);
+    expect(profiles.organizations(SERVER)).toEqual([ORG]);
+    const profile = { instanceId: SERVER, organizationId: ORG };
+    expect(await dev.keys.load(await profileKey(profile))).not.toBeNull();
+
+    // Reload offline: GET /v1/me fails, the session never learns its organization, then the user signs out.
+    const b = api();
+    b.net.online = false;
+    const running = startMailRuntimes({ api: b.client, store: dev.store, server: SERVER_ID, publicComputer: false, profiles, timers: noTimers });
+    await settle();
+    expect(running.organizationId).toBeNull();
+    expect(dev.log).toEqual([]);
+    running.stop('signOut');
+    await running.closed;
+
+    expect(dev.log).toEqual([`open ${SERVER} ${ORG} persistent`, 'signOut delete']);
+    expect(dev.deleted).toHaveLength(1);
+    expect(await dev.keys.load(await profileKey(profile))).toBeNull();
+    expect(profiles.organizations(SERVER)).toEqual([]);
+    await dev.client.open(profile, { persistent: true });
+    expect(await dev.client.call('getDraft', DRAFT)).toBeNull();
+    expect(await dev.client.call('listAccounts')).toEqual([]);
+  });
+
+  it('wipes every profile recorded for this server, none of another server', async () => {
+    const dev = await storeDevice();
+    const profiles = knownProfiles(localStorage);
+    const ORG2 = '01900000-0000-7000-8000-00000000a002';
+    const OTHER = 'https://other.example.net';
+    profiles.remember({ instanceId: SERVER, organizationId: ORG });
+    profiles.remember({ instanceId: SERVER, organizationId: ORG2 });
+    profiles.remember({ instanceId: OTHER, organizationId: ORG });
+    const b = api();
+    b.net.online = false;
+    const running = startMailRuntimes({ api: b.client, store: dev.store, server: SERVER_ID, publicComputer: false, profiles, timers: noTimers });
+    await settle();
+    running.stop('signOut');
+    await running.closed;
+    expect(dev.log).toEqual([
+      `open ${SERVER} ${ORG} persistent`, 'signOut delete',
+      `open ${SERVER} ${ORG2} persistent`, 'signOut delete',
+    ]);
+    expect(profiles.organizations(SERVER)).toEqual([]);
+    expect(profiles.organizations(OTHER)).toEqual([ORG]);
+  });
+
+  it('a session whose organization is known wipes only its own profile and drops only its record', async () => {
+    const dev = await storeDevice();
+    const profiles = knownProfiles(localStorage);
+    const ORG2 = '01900000-0000-7000-8000-00000000a002';
+    profiles.remember({ instanceId: SERVER, organizationId: ORG2 });
+    const running = startMailRuntimes({ api: api().client, store: dev.store, server: SERVER_ID, publicComputer: false, profiles, timers: noTimers });
+    await running.ready;
+    expect(profiles.organizations(SERVER)).toEqual([ORG2, ORG]);
+    running.stop('signOut');
+    await running.closed;
+    expect(dev.log).toEqual([`open ${SERVER} ${ORG} persistent`, 'signOut delete']);
+    expect(profiles.organizations(SERVER)).toEqual([ORG2]);
+  });
+
+  it('a "public computer" session records nothing and leaves the persistent profiles alone', async () => {
+    const dev = await storeDevice();
+    const profiles = await earlierSession(dev);
+    const shared = startMailRuntimes({ api: api().client, store: dev.store, server: SERVER_ID, publicComputer: true, profiles, timers: noTimers });
+    await shared.ready;
+    shared.stop('signOut');
+    await shared.closed;
+    expect(profiles.organizations(SERVER)).toEqual([ORG]);
+
+    dev.log.length = 0;
+    const b = api();
+    b.net.online = false;
+    const offline = startMailRuntimes({ api: b.client, store: dev.store, server: SERVER_ID, publicComputer: true, profiles, timers: noTimers });
+    await settle();
+    offline.stop('signOut');
+    await offline.closed;
+    expect(dev.log).toEqual([]);
+    expect(profiles.organizations(SERVER)).toEqual([ORG]);
+    expect(await dev.keys.load(await profileKey({ instanceId: SERVER, organizationId: ORG }))).not.toBeNull();
+  });
+
+  it('the record survives broken or foreign storage contents and holds no duplicates', () => {
+    for (const junk of ['{not json', '42', '{"a":1}', '[1,"x",{"instanceId":5}]', 'null']) {
+      localStorage.clear();
+      localStorage.setItem('towhom.localProfiles', junk);
+      const profiles = knownProfiles(localStorage);
+      expect(profiles.organizations(SERVER)).toEqual([]);
+      profiles.remember({ instanceId: SERVER, organizationId: ORG });
+      profiles.remember({ instanceId: SERVER, organizationId: ORG });
+      expect(profiles.organizations(SERVER)).toEqual([ORG]);
+    }
+    // No storage at all (blocked localStorage): nothing is recorded, nothing throws.
+    const none = knownProfiles(undefined);
+    none.remember({ instanceId: SERVER, organizationId: ORG });
+    expect(none.organizations(SERVER)).toEqual([]);
+    const throwing = knownProfiles({
+      getItem: () => { throw new Error('denied'); },
+      setItem: () => { throw new Error('quota'); },
+      removeItem: () => undefined,
+    });
+    throwing.remember({ instanceId: SERVER, organizationId: ORG });
+    expect(throwing.organizations(SERVER)).toEqual([]);
+  });
+});
+
 // ---- The App wiring: a completed product sign-in starts the runtimes over the session's backend client. ----
 
 interface Seen {
@@ -454,6 +580,43 @@ describe('the shipped app runs the mail runtimes (P8.33)', () => {
     expect(dev.log).not.toContain('close');
     expect(dev.deleted).toHaveLength(1);
     expect(await dev.keys.load(await profileKey({ instanceId: SERVER, organizationId: ORG }))).toBeNull();
+  });
+
+  it('sign-out of a session that came back offline wipes the profile an earlier session left (P8.35)', async () => {
+    const dev = await storeDevice();
+    const earlier = startMailRuntimes({ api: api().client, store: dev.store, server: SERVER_ID, publicComputer: false, profiles: knownProfiles(localStorage), timers: noTimers });
+    await earlier.ready;
+    await queueSend(dev.client, DRAFT, ACC);
+    earlier.stop();
+    await earlier.closed;
+    dev.log.length = 0;
+
+    const seen: Seen[] = [];
+    const net = { online: true };
+    const c = connectivity();
+    const start = surface('/');
+    const a = await mount(<App adapter={start.adapter} fetch={backend(seen, net)} localStore={() => dev.store} connectivity={c.events} />);
+    await a.click('Connect');
+    await a.settle();
+    await a.click('Continue in your browser');
+    await a.settle();
+    const state = new URL(start.assigned[0] ?? '').searchParams.get('state') ?? '';
+    await act(async () => root?.unmount());
+    root = undefined;
+
+    net.online = false;
+    const back = surface(`/auth/callback?code=twc_one-time&state=${encodeURIComponent(state)}`);
+    const b = await mount(<App adapter={back.adapter} fetch={backend(seen, net)} localStore={() => dev.store} connectivity={c.events} />);
+    await b.settle();
+    expect(b.el.querySelector('[data-session="signed-in"]')).not.toBeNull();
+    expect(dev.log).toEqual([]);
+
+    await b.click('Sign out');
+    await b.settle();
+    expect(dev.log).toEqual([`open ${SERVER} ${ORG} persistent`, 'signOut delete']);
+    expect(dev.deleted).toHaveLength(1);
+    expect(await dev.keys.load(await profileKey({ instanceId: SERVER, organizationId: ORG }))).toBeNull();
+    expect(knownProfiles(localStorage).organizations(SERVER)).toEqual([]);
   });
 
   it('a first sign-in on a fresh device seeds the store from GET /v1/accounts and syncs the listed account', async () => {
