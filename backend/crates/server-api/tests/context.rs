@@ -13,7 +13,10 @@
 //!   404 `not_found` (cross-tenant negatives; existence is never revealed);
 //! * malformed representation, out-of-range budgets and a missing Idempotency-Key are 400; an over-limit message is
 //!   413 before any fetch; a provider failure is a retryable 503;
-//! * nothing of the mail is stored (canary scan).
+//! * nothing of the mail is stored (canary scan);
+//! * an agent needs `mail:context` plus the representation's own data scope (P14.14, ADR-0011): `metadata` →
+//!   `mail:metadata`, `clean_text` / `relevant_text` → `mail:body`, `raw` → `mail:raw`; otherwise 403
+//!   `scope_required` before any fetch, and no scope stands in for another.
 //!
 //! Needs PostgreSQL: `TOWHOM_TEST_DATABASE_URL`, else a throwaway `postgres:18.6` container through Docker.
 
@@ -55,11 +58,15 @@ impl Reply {
 }
 
 async fn call(app: &Router, req: wire::Request, user: &str) -> Reply {
+    call_bearer(app, req, &token(user)).await
+}
+
+async fn call_bearer(app: &Router, req: wire::Request, bearer: &str) -> Reply {
     let mut b = Request::builder().method(req.method).uri(&req.path);
     for (k, v) in &req.headers {
         b = b.header(*k, v);
     }
-    b = b.header("authorization", format!("Bearer {}", token(user)));
+    b = b.header("authorization", format!("Bearer {bearer}"));
     let body = match req.body {
         Some(json) => {
             b = b.header("content-type", "application/json");
@@ -340,4 +347,117 @@ async fn malformed_requests_limits_and_provider_failures() {
     let bare = router(f.service.clone(), InstanceConfig::default());
     let r = context(&bare, U_OWNER_A, ORG_A, &ask(ACCT_A, MSG_A[0], rel)).await;
     assert_eq!((r.status, r.code().as_str()), (503, "provider_unavailable"));
+}
+
+/// Issues a REST agent grant of U_OWNER_A on ACCT_A with `scopes`; returns its token.
+async fn agent(app: &Router, key: &str, scopes: &[&str]) -> String {
+    let r = call(
+        app,
+        wire::create_agent_grant_request(
+            key,
+            None,
+            Some(ORG_A),
+            &wire::AgentGrantCreate {
+                principal_id: format!("Context agent — Bağlam {key}"),
+                audience: wire::AgentAudience::Rest,
+                scopes: scopes.iter().map(|s| (*s).to_owned()).collect(),
+                account_ids: vec![ACCT_A.to_owned()],
+                expires_at: None,
+            },
+        ),
+        U_OWNER_A,
+    )
+    .await;
+    assert!(
+        (200..300).contains(&r.status),
+        "{}",
+        String::from_utf8_lossy(&r.body)
+    );
+    wire::create_agent_grant_decode(&wire::Response {
+        status: r.status,
+        headers: &[],
+        body: &r.body,
+    })
+    .expect("grant")
+    .token
+}
+
+/// P14.14: an agent reads a representation only with `mail:context` and that representation's own data scope.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_needs_context_and_the_representation_scope() {
+    use wire::ContextRepresentation as R;
+    let f = ApiFixture::start().await.expect("fixture");
+    let mail = FakeMail::new();
+    mail.deliver(ORG_A, ACCT_A, "M0", reply());
+    let app = app_with(&f, &mail, |_| {});
+    let as_agent = |token: String, r: R| {
+        let app = app.clone();
+        async move {
+            call_bearer(
+                &app,
+                wire::get_message_context_request(
+                    "k-agent",
+                    None,
+                    Some(ORG_A),
+                    &ask(ACCT_A, MSG_A[0], r),
+                ),
+                &token,
+            )
+            .await
+        }
+    };
+
+    // Each representation with exactly mail:context + its own data scope is served; every other representation
+    // under that grant is refused before any fetch.
+    let cases = [
+        ("g-meta", "mail:metadata", vec![R::Metadata]),
+        ("g-body", "mail:body", vec![R::CleanText, R::RelevantText]),
+        ("g-raw", "mail:raw", vec![R::Raw]),
+    ];
+    let every = [R::Metadata, R::CleanText, R::RelevantText, R::Raw];
+    for (key, data, served) in &cases {
+        let token = agent(&app, key, &["mail:context", data]).await;
+        for r in every {
+            let reply = as_agent(token.clone(), r).await;
+            if served.contains(&r) {
+                assert_eq!(reply.context().representation, r, "{data} {r:?}");
+            } else {
+                assert_eq!(
+                    (reply.status, reply.code().as_str()),
+                    (403, "scope_required"),
+                    "{data} {r:?}"
+                );
+                assert!(!String::from_utf8_lossy(&reply.body).contains(BODY_CANARY));
+            }
+        }
+    }
+
+    // The data scope without mail:context, or mail:context alone, reads nothing.
+    let data_only = agent(&app, "g-data", &["mail:metadata", "mail:body", "mail:raw"]).await;
+    let context_only = agent(&app, "g-ctx", &["mail:context"]).await;
+    for r in every {
+        for token in [&data_only, &context_only] {
+            let reply = as_agent(token.clone(), r).await;
+            assert_eq!(
+                (reply.status, reply.code().as_str()),
+                (403, "scope_required"),
+                "{r:?}"
+            );
+        }
+    }
+    // A refused request fetched nothing: a provider failure armed now hits the next served request.
+    mail.fail_next_fetch(ORG_A, ACCT_A);
+    let reply = as_agent(context_only.clone(), R::Raw).await;
+    assert_eq!(reply.status, 403);
+    let full = agent(&app, "g-full", &["mail:context", "mail:body"]).await;
+    let reply = as_agent(full, R::RelevantText).await;
+    assert_eq!(
+        (reply.status, reply.code().as_str()),
+        (503, "provider_unavailable")
+    );
+
+    assert_eq!(
+        f.canary_hits(&[BODY_CANARY, QUOTE_CANARY]).await,
+        Vec::<String>::new()
+    );
 }

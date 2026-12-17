@@ -190,11 +190,12 @@ async fn every_mcp_tool_is_cross_tenant_safe() {
     assert_eq!(s, 200, "{b}");
     let smart_box = b["id"].as_str().expect("box").to_owned();
 
-    // Every scope a tool names, and `events:read`, which registering a webhook also needs (P14.05).
+    // Every scope a tool names, `events:read`, which registering a webhook also needs (P14.05), and
+    // `mail:metadata`, which `mail.context.get`'s metadata representation also needs (P14.14).
     let scopes: Vec<String> = agent_api::tools::contracts()
         .iter()
         .map(|c| c.scope.clone())
-        .chain(["events:read".to_owned()])
+        .chain(["events:read".to_owned(), "mail:metadata".to_owned()])
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
         .collect();

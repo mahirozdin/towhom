@@ -76,7 +76,7 @@ Contract choices (P4.06, [`contracts/openapi.yaml`](../../contracts/openapi.yaml
 | POST /v1/accounts/{id}/messages/{mid}/unsubscribe | RFC 8058 one-click unsubscribe, backend-checked (P8.20) | mail:modify |
 | GET /v1/threads/{id} | Conversation, paged | mail:metadata / body |
 | POST /v1/search | Scoped provider-side search (P8.21) | mail:search |
-| POST /v1/context | Token-budgeted representation (P13.01) | mail:context + body scope |
+| POST /v1/context | Token-budgeted representation (P13.01); an agent also needs the representation's scope (P14.14: `metadata` → `mail:metadata`, `clean_text`/`relevant_text` → `mail:body`, `raw` → `mail:raw`) | mail:context + representation scope |
 | GET /v1/accounts/{id}/snapshot, /changes | Initial/resync metadata, delta after cursor | sync:read |
 | GET/PUT/PATCH /v1/accounts/{id}/backfill | History backfill progress; plan (offline scope); pause/resume/cancel (P8.23) | sync:read / accounts:write |
 | POST /v1/actions | Idempotent read/star/archive/move/trash | mail:modify |
@@ -94,8 +94,8 @@ Contract choices (P4.06, [`contracts/openapi.yaml`](../../contracts/openapi.yaml
 | POST /v1/classifications/{message_id}/override | Manual correction, VIP, Screener decision (P10.01), task correction (P10.07) | boxes:write |
 | GET/POST /v1/approvals, POST /v1/approvals/{id}/decide | Approval queue | approvals:read / decide (first-party only) |
 | GET/POST /v1/automations, GET/PATCH /v1/automations/{id}, POST …/kill, GET …/dry-run | Draft-only explicit policies: strict definition ([policy schema](../../contracts/policy-schema/automation-policy.v1.schema.json)), send modes `422`, revision, expiry, pause, kill switch, dry run (P14.10, [automation policies](#automation-policies)) | automation:read/write (first-party only) |
-| POST /v1/ai/requests | Summary, draft, rewrite, translate (P13.05) | ai:invoke + mail scopes |
-| POST /v1/ai/search | AI search over lexical candidates with transient rerank, `searched_scope` + `coverage` (P13.07) | ai:invoke + mail scopes |
+| POST /v1/ai/requests | Summary, draft, rewrite, translate (P13.05); an agent naming `message_ids` also needs `mail:body` (P14.14) | ai:invoke + mail:body |
+| POST /v1/ai/search | AI search over lexical candidates with transient rerank, `searched_scope` + `coverage` (P13.07); an agent also needs `mail:body` (P14.14) | ai:invoke + mail:body |
 | GET, PUT /v1/ai/consent | The caller's own AI processing consent (P13.06; read: `ai:read`, record: `ai:invoke`) | ai:read / ai:invoke |
 | GET /v1/models, GET /v1/credits | Registry (`GET /v1/models`, P13.02: every model of the dynamic registry with capabilities, credit price for managed models, availability and the registry `revision`; empty without AI configured; P13.03: only the models the organization AI policy allows, empty with AI off) and ledger (`GET /v1/credits`, P15.02: the organization's `available` and `reserved` credit units; every member; stale holds released first; zero without credits) | ai:read |
 | GET/POST/DELETE /v1/agent-grants | Issue/revoke scoped, audience-bound agent access (P14.02, [agent grants and scopes](#agent-grants-and-scopes)) | grants:manage |

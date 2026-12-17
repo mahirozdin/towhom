@@ -376,6 +376,11 @@ impl Service {
         request: &AiTaskRequest,
     ) -> Result<AiOutcome, ServiceError> {
         let (model, schema) = validate(request)?;
+        // P14.14: an agent's request that reads mail needs a body scope besides `ai:invoke`; its own draft text
+        // reads none.
+        if !request.messages.is_empty() {
+            crate::agents::require_agent_scopes(&[tenancy::scopes::BODY_SCOPE])?;
+        }
         let account = request.account;
 
         let mut auth = self.begin(caller, Permission::MailboxRead).await?;
@@ -464,7 +469,7 @@ impl Service {
         let mut languages = Vec::new();
         for m in &request.messages {
             let c = self
-                .message_context(
+                .context_of(
                     caller,
                     request.account,
                     *m,

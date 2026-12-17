@@ -16,7 +16,9 @@
 //!   approved submits the draft, once;
 //! * email-derived output is labelled untrusted; transport rules: `202` for notifications, `405` for `GET`, `403` for a
 //!   foreign `Origin`, `400` for an unsupported `MCP-Protocol-Version`, version negotiation in `initialize`;
-//! * the stdio bridge runs the same checks (an MCP token works, a REST token is refused).
+//! * the stdio bridge runs the same checks (an MCP token works, a REST token is refused);
+//! * `mail.context.get` needs `mail:context` plus the representation's own data scope (P14.14): `metadata` →
+//!   `mail:metadata`, `clean_text` / `relevant_text` → `mail:body`, `raw` → `mail:raw`; otherwise `scope_required`.
 //!
 //! Needs PostgreSQL: `TOWHOM_TEST_DATABASE_URL`, else a throwaway `postgres:18.6` container through Docker.
 
@@ -531,4 +533,68 @@ async fn mcp_server_authorizes_every_call_and_stays_draft_only() {
         .await
         .is_empty()
     );
+}
+
+/// P14.14: `mail.context.get` serves a representation only with `mail:context` and that representation's data scope.
+#[tokio::test(flavor = "multi_thread")]
+async fn context_tool_needs_the_representation_scope() {
+    let f = ApiFixture::start().await.expect("fixture");
+    let mail = FakeMail::new();
+    mail.deliver(
+        ORG_A,
+        ACCT_A,
+        "M0",
+        b"From: Ayse <ayse@example.test>\r\nTo: team@example.test\r\nSubject: Rapor\r\n\r\nRapor ekte, \xc3\xa7ar\xc5\x9famba.\r\n"
+            .to_vec(),
+    );
+    let service = f
+        .service
+        .clone()
+        .with_streams(mail.streams(service::streams::StreamLimits::default()));
+    let config = McpConfig {
+        public_origin: ORIGIN.to_owned(),
+        authorization_servers: vec![],
+        allowed_origins: vec![APP_ORIGIN.to_owned()],
+    };
+    let app = mcp::router(service, config);
+    let ask = |token: String, representation: &'static str| {
+        let app = app.clone();
+        async move {
+            call(
+                &app,
+                mcp::MCP_PATH,
+                &token,
+                "mail.context.get",
+                json!({ "account_id": ACCT_A, "message_id": MSG_A[0], "representation": representation }),
+            )
+            .await
+        }
+    };
+    let every = ["metadata", "clean_text", "relevant_text", "raw"];
+    for (key, data_scope, served) in [
+        ("g-meta", "mail:metadata", &["metadata"][..]),
+        ("g-body", "mail:body", &["clean_text", "relevant_text"][..]),
+        ("g-raw", "mail:raw", &["raw"][..]),
+    ] {
+        let (token, _) = grant(&f, key, Audience::Mcp, &["mail:context", data_scope]).await;
+        for r in every {
+            let reply = ask(token.clone(), r).await;
+            if served.contains(&r) {
+                assert_eq!(data(&reply)["representation"], r, "{data_scope} {r}");
+            } else {
+                assert_eq!(tool_error(&reply), "scope_required", "{data_scope} {r}");
+            }
+        }
+    }
+    // Context alone reads nothing (the default representation, relevant_text, needs mail:body).
+    let (context_only, _) = grant(&f, "g-ctx", Audience::Mcp, &["mail:context"]).await;
+    let reply = call(
+        &app,
+        mcp::MCP_PATH,
+        &context_only,
+        "mail.context.get",
+        json!({ "account_id": ACCT_A, "message_id": MSG_A[0] }),
+    )
+    .await;
+    assert_eq!(tool_error(&reply), "scope_required");
 }

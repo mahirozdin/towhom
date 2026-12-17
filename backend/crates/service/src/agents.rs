@@ -100,6 +100,18 @@ pub fn audit_actor(user: UserId) -> AuditActor {
     current_agent().map_or(AuditActor::User(user), |a| AuditActor::Agent(a.grant))
 }
 
+/// The data-scope check of the current call (P14.14): a first-party call passes; an agent must hold every scope of
+/// `required` ([`scopes::check_agent_scopes`]), else `403 scope_required`. Used where one contract `x-scope` is not
+/// enough — the context representation and AI over mail — so REST and MCP share it through the service method.
+pub(crate) fn require_agent_scopes(required: &[&str]) -> Result<(), ServiceError> {
+    match current_agent() {
+        Some(a) => {
+            scopes::check_agent_scopes(&a.scopes, required).map_err(|_| ServiceError::ScopeRequired)
+        }
+        None => Ok(()),
+    }
+}
+
 /// Whether a bearer token is an agent token (by its type prefix).
 pub fn is_agent_token(token: &str) -> bool {
     token.starts_with(AGENT_PREFIX)

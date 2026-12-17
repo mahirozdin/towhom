@@ -189,6 +189,8 @@ impl Service {
         request: &AiSearchRequest,
     ) -> Result<AiSearchOutcome, ServiceError> {
         let model = validate(request)?;
+        // P14.14: a search reads its candidates' text, so an agent needs a body scope besides `ai:invoke`.
+        crate::agents::require_agent_scopes(&[tenancy::scopes::BODY_SCOPE])?;
         let account = request.account;
 
         let mut auth = self.begin(caller, Permission::MailboxRead).await?;
@@ -323,7 +325,7 @@ impl Service {
                 c.id.parse()
                     .map_err(|_| ServiceError::Internal("message_id"))?;
             match self
-                .message_context(
+                .context_of(
                     caller,
                     account,
                     message,

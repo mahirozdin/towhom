@@ -16,7 +16,9 @@
 //! * **no persistent embeddings or vector index**: the schema has no vector extension, type, embedding column or
 //!   vector index, and a search writes nothing to the database but its audit record (no content anywhere);
 //! * consent, AI policy and tenancy are checked before anything is searched or fetched; one account per search;
-//! * a search an agent makes is audited as the agent (its grant), a member's own as the member (P14.11, I-11).
+//! * a search an agent makes is audited as the agent (its grant), a member's own as the member (P14.11, I-11);
+//! * an agent's search reads mail and needs a body scope (`mail:body`) besides `ai:invoke` (P14.14): without it 403
+//!   `scope_required` before the provider is searched or anything is fetched or reserved.
 //!
 //! Needs PostgreSQL: `TOWHOM_TEST_DATABASE_URL`, else a throwaway `postgres:18.6` container through Docker.
 
@@ -526,7 +528,7 @@ async fn an_agents_search_is_audited_as_the_agent() {
             &wire::AgentGrantCreate {
                 principal_id: "Search agent — Arama".to_owned(),
                 audience: wire::AgentAudience::Rest,
-                scopes: vec!["ai:invoke".to_owned()],
+                scopes: vec!["ai:invoke".to_owned(), "mail:body".to_owned()],
                 account_ids: vec![ACCT_A.to_owned()],
                 expires_at: None,
             },
@@ -579,5 +581,120 @@ async fn an_agents_search_is_audited_as_the_agent() {
         f.count("SELECT count(*) FROM audit_events WHERE action = 'ai.search'")
             .await,
         2
+    );
+}
+
+/// P14.14: an agent's AI search needs `mail:body` besides `ai:invoke`; without it nothing is searched, fetched or
+/// reserved.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_needs_a_body_scope_for_ai_search() {
+    let f = ApiFixture::start().await.expect("fixture");
+    let mail = FakeMail::new();
+    deliver(&mail);
+    let ledger = Arc::new(MemoryLedger::new());
+    ledger.grant(ORG_A, 10_000);
+    let app = app(&f, &mail, &ledger);
+    consent(&f, "01900000-0000-7000-8000-0000000c0a01", U_OWNER_A).await;
+    let issue = |key: &'static str, scopes: &'static [&'static str]| {
+        let app = app.clone();
+        async move {
+            let r = call(
+                &app,
+                wire::create_agent_grant_request(
+                    key,
+                    None,
+                    Some(ORG_A),
+                    &wire::AgentGrantCreate {
+                        principal_id: format!("Search agent — Arama {key}"),
+                        audience: wire::AgentAudience::Rest,
+                        scopes: scopes.iter().map(|s| (*s).to_owned()).collect(),
+                        account_ids: vec![ACCT_A.to_owned()],
+                        expires_at: None,
+                    },
+                ),
+                U_OWNER_A,
+            )
+            .await;
+            assert!(
+                (200..300).contains(&r.status),
+                "{}",
+                String::from_utf8_lossy(&r.body)
+            );
+            wire::create_agent_grant_decode(&wire::Response {
+                status: r.status,
+                headers: &[],
+                body: &r.body,
+            })
+            .expect("grant")
+            .token
+        }
+    };
+    let searching = |token: String, key: &'static str| {
+        let app = app.clone();
+        async move {
+            call_bearer(
+                &app,
+                wire::ai_search_request(
+                    key,
+                    None,
+                    Some(ORG_A),
+                    &search(&[MSG_A[2]], Some("renewal"), false),
+                ),
+                &token,
+            )
+            .await
+        }
+    };
+
+    // Without mail:body (even with every other read scope): refused; the scripted provider failures stay pending.
+    mail.fail_next_search(ORG_A, ACCT_A);
+    mail.fail_next_fetch(ORG_A, ACCT_A);
+    for (key, scopes) in [
+        ("g-1", &["ai:invoke"][..]),
+        (
+            "g-2",
+            &[
+                "ai:invoke",
+                "mail:search",
+                "mail:metadata",
+                "mail:raw",
+                "mail:context",
+            ][..],
+        ),
+    ] {
+        let token = issue(key, scopes).await;
+        let r = searching(token, "k-refused").await;
+        assert_eq!(
+            (r.status, r.code().as_str()),
+            (403, "scope_required"),
+            "{scopes:?}"
+        );
+    }
+    assert!(
+        ledger.entries().iter().all(|e| e.kind == "grant"),
+        "{:?}",
+        ledger.entries()
+    );
+    assert_eq!(
+        f.count("SELECT count(*) FROM audit_events WHERE action = 'ai.search'")
+            .await,
+        0
+    );
+
+    // With mail:body the search runs (and meets the pending failures first).
+    let token = issue("g-3", &["ai:invoke", "mail:body"]).await;
+    let first = searching(token.clone(), "k-1").await;
+    assert_ne!(
+        first.status,
+        403,
+        "{}",
+        String::from_utf8_lossy(&first.body)
+    );
+    let again = searching(token, "k-2").await;
+    assert_eq!(
+        again.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&again.body)
     );
 }

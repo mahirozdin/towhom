@@ -26,7 +26,7 @@ The MCP server is one of the three surfaces (first-party UI, REST, MCP) that sha
 | `mail.accounts.list` | Granted mailboxes only | read metadata |
 | `mail.messages.list` / `mail.messages.get` | Paged; `relevant_text` by default | metadata / body scopes |
 | `mail.search` | Scoped search with coverage | search |
-| `mail.threads.get` / `mail.context.get` | Source refs + token budget | context / body |
+| `mail.threads.get` / `mail.context.get` | Source refs + token budget; `mail.context.get` needs `mail:context` plus the representation's scope (`mail:metadata`, `mail:body` for `clean_text`/`relevant_text`, `mail:raw`; P14.14) | context + representation scope |
 | `mail.attachments.get` | Metadata; explicit scoped download | attachments |
 | `mail.drafts.create` / `.update` | Provider draft | draft |
 | `mail.messages.reply` / `.send` | Creates a draft and an approval request; sends only after user approval | send (high-risk) + approval |
