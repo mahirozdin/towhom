@@ -198,7 +198,12 @@ transiently from the provider (RAM only), preprocessed (account address from the
 authentication facts unknown until the adapters expose them; per-user facts default) and submitted — mail received
 within the new-mail window (default 24 h) in the `NewMail` lane, older mail in `CatchUp`. Each outcome is settled
 (calibrated or `pending`; an unreadable message is `pending`) and committed for every member holding a live grant on
-the account, with that user's corrections, behind the account lease fence. After a committed classified **new-mail**
+the account, with that user's corrections, behind the account lease fence. The pass never outruns the lease (P10.18):
+before every provider fetch and every commit it renews the lease (or checks it) and fences at the current time, so a
+lease that expired mid-pass stops it with nothing committed; and it is bounded by time (`classify_budget`, default
+30 s, a third of the 90 s lease): once spent, no further message is fetched and answers are awaited only for the
+budget left — what is unanswered then stays uncommitted for the next cycle (never `pending`), so sends and actions
+are not held up. The first message always gets its full wait, so every pass makes progress. After a committed classified **new-mail**
 result the worker calls `Service::dispatch_push` (E07); history is never pushed and a failed or unconfigured push
 never undoes the commit. Last in the cycle it runs the account's `box.rescore` jobs ([smart boxes](../product/smart-boxes.md#scoring-and-api-p1004)).
 The only provider call is the read-only full fetch (I-07). The production process loads no model yet: the runtime

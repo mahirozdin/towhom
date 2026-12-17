@@ -15,6 +15,13 @@
 //!   member holding a live grant on the account, behind the account lease fence. After a committed new-mail
 //!   classification the worker calls `Service::dispatch_push` (P10.08): an opaque wake-up to the members it is
 //!   important for (E07). History is never pushed.
+//!   The pass never outruns the account lease (P10.18): before every provider fetch and every commit the lease is
+//!   renewed (or, without a renewal, checked) and the fence reads the clock afresh, so a worker whose lease expired
+//!   mid-pass stops instead of committing behind a stale `now`. The pass is bounded by time too
+//!   ([`DecisionConfig::classify_budget`]): once it is spent no further message is fetched and a model answer is
+//!   waited for only as long as the budget has left; what is not answered then is left uncommitted (`deferred`)
+//!   for the next cycle, so sends and actions of the cycle are not held up. The first message always gets its full
+//!   [`DecisionConfig::wait`], so every pass makes progress.
 //! * **Box rescoring** ([`run_box_rescore`]): claims the account's low-priority `box.rescore` jobs and runs
 //!   `Service::rescore_smart_box` with the production [`PoolBoxScorer`] (background lane). A pass that leaves
 //!   messages unscored hands the job back to the queue at once (bounded passes, re-queued at low priority until
@@ -48,7 +55,52 @@ use storage::jobs::{Failure, JobQueue, Lane, LeasedJob};
 
 use crate::WorkerError;
 use crate::jobs::{fence, tenant_tx, yield_job};
-use connection_manager::lease::AccountLease;
+use connection_manager::lease::{AccountLease, LeaseManager};
+
+/// How a classification pass keeps the account lease (P10.18): the clock every fence reads `now` from and, when
+/// configured, the renewal (manager, lease length) applied before each provider fetch and each commit.
+#[derive(Clone, Copy)]
+pub struct PassLease<'a> {
+    /// The worker's clock (ms since the epoch).
+    pub clock: &'a (dyn Fn() -> i64 + Send + Sync),
+    /// Renewal of the lease; `None` only checks it against the fence.
+    pub renewal: Option<(&'a LeaseManager, u64)>,
+}
+
+impl std::fmt::Debug for PassLease<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PassLease")
+            .field("renewal", &self.renewal.map(|(_, ms)| ms))
+            .finish_non_exhaustive()
+    }
+}
+
+impl PassLease<'_> {
+    fn now(&self) -> i64 {
+        (self.clock)()
+    }
+
+    /// Renews (or checks) `lease` at the current time; `Err(LeaseLost)` once it expired or was taken over.
+    /// Returns the time the lease was kept at.
+    async fn keep(
+        &self,
+        pool: &PgPool,
+        owner: &str,
+        lease: &AccountLease,
+    ) -> Result<i64, WorkerError> {
+        let now = self.now();
+        if let Some((leases, lease_ms)) = self.renewal {
+            // Only the expiry changes; the fence uses owner and epoch, so the held copy stays valid.
+            let mut held = lease.clone();
+            leases.renew(&mut held, lease_ms, now).await?;
+            return Ok(now);
+        }
+        let mut tx = tenant_tx(pool, lease.organization).await?;
+        fence(&mut tx, owner, lease, now).await?;
+        tx.rollback().await?;
+        Ok(now)
+    }
+}
 
 /// Bounds of the worker's decision passes. Engineering defaults; reference-server values come with M12.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,6 +109,9 @@ pub struct DecisionConfig {
     pub wait: Duration,
     /// Messages one classification pass takes at most.
     pub classify_limit: u32,
+    /// Time one classification pass may spend before it stops fetching and waiting (P10.18); the rest of its
+    /// messages are left for the next cycle.
+    pub classify_budget: Duration,
     /// `box.rescore` jobs one cycle runs at most.
     pub rescore_jobs: u32,
     /// Messages one rescoring pass of one box scores at most.
@@ -76,6 +131,8 @@ impl Default for DecisionConfig {
         Self {
             wait: Duration::from_secs(10),
             classify_limit: 50,
+            // A third of the default 90 s account lease (`ProcessConfig::lease_ms`).
+            classify_budget: Duration::from_secs(30),
             rescore_jobs: 4,
             rescore_limit: 50,
             new_mail_window_ms: 24 * 3_600_000,
@@ -143,6 +200,8 @@ pub struct ClassifyPass {
     pub stale: u64,
     /// New-mail messages handed to push dispatch.
     pub pushed: u64,
+    /// Messages left uncommitted because the pass spent its time budget (taken again on the next pass).
+    pub deferred: u64,
 }
 
 /// What one cycle's box rescoring did.
@@ -488,7 +547,8 @@ const CANDIDATES: &str = concat!(
      LIMIT $4"
 );
 
-/// Classifies up to [`DecisionConfig::classify_limit`] messages of the leased account (see the module docs).
+/// Classifies up to [`DecisionConfig::classify_limit`] messages of the leased account within
+/// [`DecisionConfig::classify_budget`], keeping the lease through `keeper` (see the module docs).
 #[allow(clippy::too_many_arguments)]
 pub async fn run_classification<A: ProviderAdapter + Sync>(
     pool: &PgPool,
@@ -497,12 +557,17 @@ pub async fn run_classification<A: ProviderAdapter + Sync>(
     adapter: &A,
     keys: &FieldKeyring,
     decisions: &Decisions,
-    now_ms: i64,
+    keeper: PassLease<'_>,
 ) -> Result<ClassifyPass, WorkerError> {
     let client = decisions.client.as_ref();
     let config = client.config;
     let active = client.active();
     let mut pass = ClassifyPass::default();
+    let now_ms = keeper.keep(pool, owner, lease).await?;
+    let budget_ms = i64::try_from(config.classify_budget.as_millis()).unwrap_or(i64::MAX);
+    let deadline = now_ms.saturating_add(budget_ms);
+    let remaining =
+        || Duration::from_millis(u64::try_from(deadline.saturating_sub(keeper.now())).unwrap_or(0));
     let mut tx = tenant_tx(pool, lease.organization).await?;
     fence(&mut tx, owner, lease, now_ms).await?;
     let rows = sqlx::query(CANDIDATES)
@@ -538,7 +603,13 @@ pub async fn run_classification<A: ProviderAdapter + Sync>(
     // New mail is submitted first and in the new-mail lane; the pool serves it before catch-up and background.
     candidates.sort_by_key(|c| !c.new_mail);
     let mut submitted = Vec::with_capacity(candidates.len());
-    for c in &candidates {
+    for (i, c) in candidates.iter().enumerate() {
+        // The budget bounds the fetching; the first message is always taken so every pass makes progress.
+        if i > 0 && remaining().is_zero() {
+            break;
+        }
+        // The fetch is a provider call: only while the lease is held (renewed).
+        keeper.keep(pool, owner, lease).await?;
         let state = match c.key.clone() {
             Some(key) => state_of(adapter, account, key, &addresses, &config.preprocess).await,
             None => None,
@@ -561,14 +632,31 @@ pub async fn run_classification<A: ProviderAdapter + Sync>(
         };
         submitted.push(ticket);
     }
+    pass.deferred = (candidates.len() - submitted.len()) as u64;
     let registry = TaskRegistry::taxonomy_v1();
-    for (c, ticket) in candidates.iter().zip(submitted) {
+    let total = submitted.len();
+    for (i, (c, ticket)) in candidates.iter().zip(submitted).enumerate() {
         let (outcome, truncated) = match ticket {
-            Ok((t, truncated)) => (answer(t, config.wait).await, truncated),
+            Ok((t, truncated)) => {
+                // The first answer gets the full wait; later ones only what the budget has left.
+                let wait = if i == 0 {
+                    config.wait
+                } else {
+                    config.wait.min(remaining())
+                };
+                let outcome = answer(t, wait).await;
+                if wait < config.wait && matches!(outcome, Err(ServingError::Delayed)) {
+                    // Budget spent, not a model timeout: this and the rest stay uncommitted for the next pass.
+                    pass.deferred += (total - i) as u64;
+                    break;
+                }
+                (outcome, truncated)
+            }
             Err(e) => (Err(e), false),
         };
+        let now = keeper.keep(pool, owner, lease).await?;
         let mut tx = tenant_tx(pool, lease.organization).await?;
-        fence(&mut tx, owner, lease, now_ms).await?;
+        fence(&mut tx, owner, lease, now).await?;
         let mut committed = false;
         let mut classified = false;
         for user in &users {
