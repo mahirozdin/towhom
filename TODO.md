@@ -25,7 +25,7 @@
 | P9 | IN_PROGRESS | Smart mail: decision engine | P9.08 (⏸M15), P9.10 (⏸M12,M15) |
 | P10 | IN_PROGRESS | Smart mail: boxes, push | P10.09 (⏸M15), P10.18–P10.19 (P10.09, P10.12–P10.14 bilinen sorun) |
 | P11 | DONE | Product UX: inbox, reader, search | — |
-| P12 | IN_PROGRESS | Product UX: compose, settings | P12.11–P12.21 |
+| P12 | IN_PROGRESS | Product UX: compose, settings | P12.14, P12.18–P12.24 |
 | P13 | IN_PROGRESS | AI | P13.10 (⏸M13) |
 | P14 | IN_PROGRESS | Agents | P14.01, P14.11–P14.17 |
 | P15 | IN_PROGRESS | Commerce | P15.04 (⏸M10), P15.05 (⏸M07), P15.09–P15.10 |
@@ -453,6 +453,9 @@ P12 completes compose and settings.
 - [ ] **P12.19 — Composer attachments.** Attach files in the composer (size against the mailbox limit, `composer/size.ts`), carried to the provider draft as MIME parts transiently (I-06: no attachment stored by the backend; streaming upload in `contracts/openapi.yaml`), forwarded originals keep their parts on the user's choice; offline the parts stay in the sealed local draft. Kaynak: P12.01. Kritik yol.
 - [ ] **P12.20 — Rich text composer (ADR-0004, Lexical).** The Lexical editor (pinned version, its own chunk, NOTICE entry) behind the existing paste policy (`composer/paste.ts`), `cid:` inline images, `dir="auto"` on outgoing blocks, plain-text alternative; the draft request gains an HTML part composed as `multipart/alternative`; quoted history stays outside the editable document; typing-latency check per G-04. Kaynak: P12.01. Bağımlılık: P12.19.
 - [ ] **P12.21 — From aliases (owner decision KR39).** JMAP identities (`Identity/get`) offered automatically, user-declared aliases for IMAP/SMTP accounts, each verified once (test submission / provider acceptance) before use; ADR (alias store, verification flow) + OpenAPI + a Settings entry + a From picker in the composer. Kaynak: P12.01, KR39. Kritik yol.
+- [ ] **P12.22 — Ignore a stale autodiscovery response after the address changed.** `apps/client/src/features/onboarding/ConnectMailbox.tsx:324`: Continue starts discovery for a@old.example, the email field stays editable, the user changes it to b@new.example, then the first response fills the form with old.example's servers (no confirm tick) and `submit` sends the new address plus password there; drop a response whose address no longer matches (request counter or AbortController), with a test. Kaynak: P12 faz review.
+- [ ] **P12.23 — Revoke sessions on every repeat account-deletion request.** `backend/crates/service/src/privacy.rs:307`: the `deletion_jobs` row commits before `revoke_everywhere`, which runs only when `new == true`; if the revoke fails the call answers 500, the retry finds the open job, answers 202 with `sessions_revoked: 0` and the other sessions stay signed in; revoke on every call while a request is open, with a test (failed revoke, retry). Kaynak: P12 faz review. Kritik yol.
+- [ ] **P12.24 — Keep Bcc recipients when an agent updates a draft.** `backend/crates/agent-api/src/mcp.rs:464`: `From<Content> for DraftContent` sets `bcc: Vec::new()` and `Service::update_draft` replaces the whole provider message, so an agent update silently drops the member's blind recipients; carry the existing Bcc over (or refuse updates to drafts that have one), with a test. Kaynak: P12 faz review. Kritik yol.
 
 ### Kabul kriterleri
 - Blueprint P4 exit gate: six-surface journeys (machine part green, devices in MV-03) and capability matrix.
