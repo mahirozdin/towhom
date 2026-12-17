@@ -4398,9 +4398,14 @@ pub fn router(service: Service, instance: InstanceConfig) -> Router {
         .with_state(state)
 }
 
-/// Serves `router` on `listener` until the process ends.
+/// Serves `router` on `listener` until the process ends. Handlers see the TCP peer as
+/// `ConnectInfo<SocketAddr>` (per-source limits, P14.23).
 pub async fn serve(listener: tokio::net::TcpListener, router: Router) -> std::io::Result<()> {
-    axum::serve(listener, router).await
+    axum::serve(
+        listener,
+        router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .await
 }
 
 /// Serves `router` on `listener` until `shutdown` resolves, then stops accepting and waits for in-flight requests
@@ -4410,7 +4415,10 @@ pub async fn serve_until(
     router: Router,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> std::io::Result<()> {
-    axum::serve(listener, router)
-        .with_graceful_shutdown(shutdown)
-        .await
+    axum::serve(
+        listener,
+        router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown)
+    .await
 }

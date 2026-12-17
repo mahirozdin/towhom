@@ -8,7 +8,9 @@
 //!   `iss` in the authorization response, the grantable scopes);
 //! * `POST /oauth/register` — RFC 7591 registration of a public client (`201`, stateless `client_id`);
 //! * `GET /oauth/authorize` — `302` to ToWhom's consent screen, or back to the client with an OAuth error; a bad
-//!   client or redirect URI is `400` and never redirects;
+//!   client or redirect URI is `400` and never redirects; a source over its pending-authorization cap is `429`
+//!   with `Retry-After` (P14.23). The source is the TCP peer ([`request_source`]); `X-Forwarded-For` counts only
+//!   when that peer is a proxy on a private or loopback address;
 //! * `POST /oauth/token` — `authorization_code` with the PKCE verifier; the answer (`Cache-Control: no-store`)
 //!   carries the agent grant's token once.
 //!
@@ -17,8 +19,11 @@
 
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::{RawQuery, State};
-use axum::http::{HeaderValue, StatusCode, header};
+use std::net::{IpAddr, SocketAddr};
+
+use axum::Extension;
+use axum::extract::{ConnectInfo, RawQuery, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use serde::Deserialize;
@@ -165,7 +170,38 @@ fn single<'a>(params: &'a [(String, String)], name: &str) -> Option<&'a str> {
     found.next().is_none().then_some(first.1.as_str())
 }
 
-async fn authorize(State(service): State<Service>, RawQuery(query): RawQuery) -> Response {
+/// Whether `ip` is where a reverse proxy in front of the API sits (loopback, private, unique-local or link-local).
+fn is_proxy_address(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
+        IpAddr::V6(v6) => v6.is_loopback() || v6.is_unique_local() || v6.is_unicast_link_local(),
+    }
+}
+
+/// The client address of a request for per-source limits: the TCP peer, or, when the peer is a proxy on a private
+/// or loopback address, the right-most `X-Forwarded-For` entry (the address that proxy saw; earlier entries are
+/// whatever the client sent). A public peer never chooses its source with the header. `None` without a peer.
+pub fn request_source(peer: Option<SocketAddr>, headers: &HeaderMap) -> Option<IpAddr> {
+    let peer = peer?.ip();
+    if !is_proxy_address(peer) {
+        return Some(peer);
+    }
+    let forwarded = headers
+        .get_all("x-forwarded-for")
+        .iter()
+        .next_back()
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.rsplit(',').next())
+        .and_then(|v| v.trim().parse::<IpAddr>().ok());
+    Some(forwarded.unwrap_or(peer))
+}
+
+async fn authorize(
+    State(service): State<Service>,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
+    RawQuery(query): RawQuery,
+) -> Response {
     if service.mcp_oauth_config().is_none() {
         return StatusCode::NOT_FOUND.into_response();
     }
@@ -180,6 +216,7 @@ async fn authorize(State(service): State<Service>, RawQuery(query): RawQuery) ->
         state: get("state"),
         scope: get("scope"),
         resource: get("resource"),
+        source: request_source(peer.map(|Extension(ConnectInfo(a))| a), &headers),
     };
     match service.begin_mcp_authorization(&request) {
         Ok(AuthorizeRedirect::Consent(to) | AuthorizeRedirect::Refused(to)) => {
@@ -196,6 +233,16 @@ async fn authorize(State(service): State<Service>, RawQuery(query): RawQuery) ->
         }
         Err(ServiceError::BadRequest(why)) => {
             oauth_error(StatusCode::BAD_REQUEST, "invalid_request", why)
+        }
+        Err(ServiceError::RateLimited { retry_after_s }) => {
+            let mut res = oauth_error(
+                StatusCode::TOO_MANY_REQUESTS,
+                "temporarily_unavailable",
+                "too many pending authorizations from this address; try again later",
+            );
+            res.headers_mut()
+                .insert(header::RETRY_AFTER, HeaderValue::from(retry_after_s));
+            res
         }
         Err(e) => oauth_error(
             StatusCode::SERVICE_UNAVAILABLE,

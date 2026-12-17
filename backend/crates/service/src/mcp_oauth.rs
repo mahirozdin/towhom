@@ -16,7 +16,10 @@
 //!    MCP endpoints). A bad client or redirect URI is `400` and never redirects; any later refusal redirects to the
 //!    client with an OAuth `error`. The pending authorization lives in this process ([`PENDING_TTL_S`], single use,
 //!    at most [`MAX_PENDING`]) keyed by the SHA-256 of a random request ID, and the browser goes to the consent
-//!    screen with that ID.
+//!    screen with that ID. The endpoint is unauthenticated and clients are free to register, so one source (the
+//!    request's [`McpAuthorizeRequest::source`]: an IPv4 address or an IPv6 `/64`) keeps at most
+//!    [`MAX_PENDING_PER_SOURCE`] of them; the next is `429` with `Retry-After` until its oldest one expires
+//!    (P14.23), so nobody fills the store and locks every other consent out.
 //! 3. **consent** (first-party only: [`Service::mcp_authorization`], [`Service::decide_mcp_authorization`]): the
 //!    signed-in member sees the client, its redirect host, the requested scopes (high-risk ones marked) and picks
 //!    the mailboxes, the scopes (a subset of the request; with no requested scope any non-high-risk scope; a
@@ -31,6 +34,7 @@
 //! memory of the API process (sticky routing with several replicas, as for sign-in).
 
 use std::collections::HashMap;
+use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 
 use auth::pkce;
@@ -52,6 +56,8 @@ pub const PENDING_TTL_S: i64 = 600;
 pub const CODE_TTL_S: i64 = 60;
 /// Most pending authorizations (and, separately, unredeemed codes) one process keeps.
 pub const MAX_PENDING: usize = 10_000;
+/// Most pending authorizations one source (an IPv4 address or an IPv6 `/64`) keeps (P14.23).
+pub const MAX_PENDING_PER_SOURCE: usize = 30;
 /// Most redirect URIs one client registers.
 pub const MAX_REDIRECT_URIS: usize = 5;
 /// Longest client name (characters).
@@ -102,6 +108,32 @@ pub struct McpAuthorizeRequest {
     pub scope: Option<String>,
     /// RFC 8707 resource indicator.
     pub resource: Option<String>,
+    /// The address the request came from (the transport's client address), for the per-source cap. `None` (no
+    /// address known, e.g. an in-process call) is one shared source.
+    pub source: Option<IpAddr>,
+}
+
+/// The unit [`MAX_PENDING_PER_SOURCE`] counts: an IPv4 address, or the `/64` of an IPv6 address (the smallest
+/// block one subscriber usually holds; IPv4-mapped addresses are IPv4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Source {
+    Unknown,
+    V4([u8; 4]),
+    V6Net([u8; 8]),
+}
+
+impl Source {
+    fn of(ip: Option<IpAddr>) -> Self {
+        match ip.map(|ip| ip.to_canonical()) {
+            None => Self::Unknown,
+            Some(IpAddr::V4(v4)) => Self::V4(v4.octets()),
+            Some(IpAddr::V6(v6)) => {
+                let mut net = [0u8; 8];
+                net.copy_from_slice(&v6.octets()[..8]);
+                Self::V6Net(net)
+            }
+        }
+    }
 }
 
 /// Where the browser goes after `GET /oauth/authorize` (both `302`).
@@ -189,6 +221,7 @@ struct Pending {
     state: Option<String>,
     requested: Vec<String>,
     resource: Option<String>,
+    source: Source,
     started_at: i64,
 }
 
@@ -387,6 +420,20 @@ impl Service {
             .lock()
             .map_err(|_| ServiceError::Internal("pending_mcp_authorizations"))?;
         pending.retain(|_, p| now - p.started_at <= PENDING_TTL_S);
+        let source = Source::of(request.source);
+        let (from_source, oldest) = pending
+            .values()
+            .filter(|p| p.source == source)
+            .fold((0usize, now), |(n, oldest), p| {
+                (n + 1, oldest.min(p.started_at))
+            });
+        if from_source >= MAX_PENDING_PER_SOURCE {
+            // Free again when the oldest one of this source expires.
+            let retry_after_s = (oldest + PENDING_TTL_S + 1 - now).max(1);
+            return Err(ServiceError::RateLimited {
+                retry_after_s: u64::try_from(retry_after_s).unwrap_or(1),
+            });
+        }
         if pending.len() >= MAX_PENDING {
             return Err(ServiceError::Unavailable);
         }
@@ -399,6 +446,7 @@ impl Service {
                 state: request.state.clone(),
                 requested,
                 resource: request.resource.clone(),
+                source,
                 started_at: now,
             },
         );
