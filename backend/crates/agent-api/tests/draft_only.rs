@@ -717,3 +717,129 @@ async fn e15_no_send_without_a_human_and_injected_mail_cannot_change_recipients(
         2
     );
 }
+
+/// One `createAction` body on `ACCT_A`.
+fn action(kind: wire::MailActionKind, messages: &[&str]) -> wire::MailActionRequest {
+    let folder = matches!(kind, wire::MailActionKind::Move).then(|| FOLDER_A_ARCHIVE.to_owned());
+    let value = matches!(
+        kind,
+        wire::MailActionKind::SetRead | wire::MailActionKind::SetFlagged
+    )
+    .then_some(true);
+    wire::MailActionRequest {
+        account_id: ACCT_A.to_owned(),
+        action: kind,
+        message_ids: messages.iter().map(|m| (*m).to_owned()).collect(),
+        value,
+        target_folder_id: folder,
+    }
+}
+
+/// P14.15 (I-08, P14-R0-2): "nothing is deleted or moved without a human action". An agent's trash or move needs the
+/// high-risk `mail:delete` scope plus a per-action approval; actions have no approval path, so an agent's trash or
+/// move is refused (`403`) whatever it holds — `mail:modify` alone, `mail:delete`, or every grantable scope — on any
+/// number of messages, and nothing is recorded. The non-destructive kinds (read, star, archive; blueprint §13.3)
+/// still run under `mail:modify`, and a human's own trash or move needs no approval.
+#[tokio::test(flavor = "multi_thread")]
+async fn e15_agent_trash_and_move_need_mail_delete_and_approval() {
+    let f = ApiFixture::start().await.expect("fixture");
+    let app = router(f.service.clone(), InstanceConfig::default());
+    let e = Env {
+        f,
+        mail: FakeMail::new(),
+        app,
+        owner: token(U_OWNER_A),
+    };
+    let modifier = e
+        .agent("g-modify", wire::AgentAudience::Rest, &["mail:modify"])
+        .await;
+    let deleter = e
+        .agent(
+            "g-delete",
+            wire::AgentAudience::Rest,
+            &["mail:modify", "mail:delete"],
+        )
+        .await;
+    let omni = e
+        .agent(
+            "g-omni-act",
+            wire::AgentAudience::Rest,
+            &every_grantable_scope(),
+        )
+        .await;
+    let destructive = || async {
+        e.f.count("SELECT count(*) FROM operation_dedupe WHERE action IN ('trash', 'move')")
+            .await
+    };
+    for (label, agent) in [("modify", &modifier), ("delete", &deleter), ("omni", &omni)] {
+        for kind in [wire::MailActionKind::Trash, wire::MailActionKind::Move] {
+            for (n, messages) in [&MSG_A[..1], &MSG_A[..]].into_iter().enumerate() {
+                let r = rest(
+                    &e.app,
+                    wire::create_action_request(
+                        &format!("a-{label}-{}-{n}", kind.as_str()),
+                        None,
+                        None,
+                        &action(kind, messages),
+                    ),
+                    agent,
+                )
+                .await;
+                assert_eq!(
+                    r.code(),
+                    (FORBIDDEN.0, FORBIDDEN.1.to_owned()),
+                    "{label} {} on {} messages: {}",
+                    kind.as_str(),
+                    messages.len(),
+                    String::from_utf8_lossy(&r.body)
+                );
+            }
+        }
+    }
+    assert_eq!(destructive().await, 0);
+    // The non-destructive kinds still run for an agent under `mail:modify`.
+    for (i, kind) in [
+        wire::MailActionKind::SetRead,
+        wire::MailActionKind::SetFlagged,
+        wire::MailActionKind::Archive,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let op = rest(
+            &e.app,
+            wire::create_action_request(&format!("ok-{i}"), None, None, &action(kind, &[MSG_A[0]])),
+            &modifier,
+        )
+        .await
+        .ok(wire::create_action_decode);
+        assert_eq!(
+            op.status,
+            wire::OperationStatus::Accepted,
+            "{}",
+            kind.as_str()
+        );
+    }
+    // A human's own trash and move are the human action.
+    for kind in [wire::MailActionKind::Trash, wire::MailActionKind::Move] {
+        let op = rest(
+            &e.app,
+            wire::create_action_request(
+                &format!("human-{}", kind.as_str()),
+                None,
+                ORG,
+                &action(kind, &[MSG_A[1]]),
+            ),
+            &e.owner,
+        )
+        .await
+        .ok(wire::create_action_decode);
+        assert_eq!(
+            op.status,
+            wire::OperationStatus::Accepted,
+            "{}",
+            kind.as_str()
+        );
+    }
+    assert_eq!(destructive().await, 2);
+}

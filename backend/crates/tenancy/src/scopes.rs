@@ -136,6 +136,9 @@ pub fn check_agent_scope(granted: &[String], required: &str) -> Result<(), Scope
 pub const CONTEXT_SCOPE: &str = "mail:context";
 /// The scope of message body text: every body representation and every AI call that reads mail needs it.
 pub const BODY_SCOPE: &str = "mail:body";
+/// The high-risk scope of destroying or relocating mail (P14.15, I-08): an agent's trash or move needs it plus a
+/// per-action approval, never `mail:modify` alone.
+pub const DELETE_SCOPE: &str = "mail:delete";
 
 /// The data scope a context representation needs on top of [`CONTEXT_SCOPE`] (P14.14): `metadata` →
 /// `mail:metadata`, `clean_text` and `relevant_text` → `mail:body`, `raw` → `mail:raw`. An unknown name has none

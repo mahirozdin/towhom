@@ -79,7 +79,7 @@ Contract choices (P4.06, [`contracts/openapi.yaml`](../../contracts/openapi.yaml
 | POST /v1/context | Token-budgeted representation (P13.01); an agent also needs the representation's scope (P14.14: `metadata` → `mail:metadata`, `clean_text`/`relevant_text` → `mail:body`, `raw` → `mail:raw`) | mail:context + representation scope |
 | GET /v1/accounts/{id}/snapshot, /changes | Initial/resync metadata, delta after cursor | sync:read |
 | GET/PUT/PATCH /v1/accounts/{id}/backfill | History backfill progress; plan (offline scope); pause/resume/cancel (P8.23) | sync:read / accounts:write |
-| POST /v1/actions | Idempotent read/star/archive/move/trash | mail:modify |
+| POST /v1/actions | Idempotent read/star/archive/move/trash; an agent's move/trash also needs `mail:delete` + per-action approval, so it is `403` (no action approvals yet, P14.15, **I-08**) | mail:modify |
 | POST /v1/drafts, GET/PATCH /v1/drafts/{id} | Provider draft create/read/edit (P8.16) | mail:draft |
 | POST /v1/drafts/{id}/send | Submit or schedule (P8.16) | mail:send + policy + approval |
 | POST /v1/operations/{id}/cancel | Cancel a send before submission (P8.16) | mail:send |
