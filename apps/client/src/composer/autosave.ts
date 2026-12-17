@@ -11,10 +11,13 @@
 //     `conflict`, it never overwrites that copy (sync-send rule: draft conflicts keep both and ask). A draft held by a
 //     send reports `held`.
 //   * Network failures and retryable errors report `failed`; the next edit tries again. Nothing here sends (I-08).
-import { ApiError, type ApiClient, type DraftContent } from '../generated/api';
-import type { DraftInput } from '../store/drafts';
+//   * Attachments (P12.19, composer/attachments.ts): a save names the parts the provider draft keeps, then the files
+//     it does not hold yet are streamed in; the result says where the provider draft holds each one.
+import { ApiError, type ApiClient, type Draft, type DraftContent } from '../generated/api';
+import type { DraftAttachment, DraftInput } from '../store/drafts';
+import { type AttachmentApi, attachmentsField, uploadMissing } from './attachments';
 
-export type AutosaveApi = Pick<ApiClient, 'createDraft' | 'getDraft' | 'updateDraft'>;
+export type AutosaveApi = Pick<ApiClient, 'createDraft' | 'getDraft' | 'updateDraft'> & Partial<AttachmentApi>;
 
 /** Idle time after the last edit before the composer autosaves. */
 export const AUTOSAVE_DELAY_MS = 2000;
@@ -25,6 +28,8 @@ export interface AutosaveResult {
   outcome: AutosaveOutcome;
   /** The provider draft revision this composer knows after the attempt (null = none yet). */
   revision: number | null;
+  /** P12.19: after a save, the draft's attachments with where the provider draft holds them. */
+  attachments?: DraftAttachment[];
 }
 
 export interface AutosaveOptions {
@@ -66,20 +71,32 @@ export async function autosaveProviderDraft(
   if (!isOnline(o)) return { outcome: 'offline', revision };
   const org = o.organizationId === undefined ? {} : { organizationId: o.organizationId };
   const key = () => `autosave-${draft.draftId}-${(o.newKey ?? (() => crypto.randomUUID()))()}`;
+  // The files the new copy does not hold yet are streamed in after the save (P12.19).
+  const saved = async (base: number | null, d: Draft): Promise<AutosaveResult> => {
+    const parts = await uploadMissing(
+      { addDraftAttachment: (x) => (api.addDraftAttachment ? api.addDraftAttachment(x) : Promise.reject(new Error('no upload'))) },
+      draft, base, d, { ...org, key: () => key() },
+    );
+    return { outcome: 'saved', revision: parts.revision, ...(parts.attachments ? { attachments: parts.attachments } : {}) };
+  };
   const update = async (base: number): Promise<AutosaveResult> => {
     const updated = await api.updateDraft({
-      ...org, draftId: draft.draftId, idempotencyKey: key(), body: { base_revision: base, content: content(draft), ...original(draft) },
+      ...org, draftId: draft.draftId, idempotencyKey: key(),
+      body: { base_revision: base, content: content(draft), ...original(draft), ...attachmentsField(draft, base) },
     });
-    return { outcome: 'saved', revision: updated.revision };
+    return saved(base, updated);
   };
   try {
     if (revision === null) {
       try {
         const created = await api.createDraft({
           ...org, idempotencyKey: key(),
-          body: { draft_id: draft.draftId, account_id: draft.accountId, content: content(draft), ...original(draft) },
+          body: {
+            draft_id: draft.draftId, account_id: draft.accountId, content: content(draft), ...original(draft),
+            ...attachmentsField(draft, null),
+          },
         });
-        return { outcome: 'saved', revision: created.revision };
+        return await saved(null, created);
       } catch (e) {
         if (!conflict(e)) throw e;
       }

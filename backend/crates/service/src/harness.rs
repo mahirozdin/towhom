@@ -1010,3 +1010,34 @@ impl crate::byok::ByokUrlGuard for ScriptedUrlGuard {
         })
     }
 }
+
+/// The attachment parts of a provider draft copy `raw` as the reader numbers them: (part ID, sanitized file name,
+/// declared type, decoded bytes). For the P12.19 acceptance test, which may not reach the MIME crate itself (I-11).
+pub fn draft_attachments(raw: &[u8]) -> Vec<(String, String, String, Vec<u8>)> {
+    let limits = mime::Limits::default();
+    let parsed = mime::parse(raw, &limits).expect("parse");
+    parsed
+        .attachments
+        .iter()
+        .map(|a| {
+            let c = mime::part_content(raw, &a.part_id, &limits, u64::MAX).expect("part");
+            (
+                a.part_id.clone(),
+                a.filename.clone().unwrap_or_default(),
+                a.mime_type.clone(),
+                c.bytes,
+            )
+        })
+        .collect()
+}
+
+/// The canonical text of every body part of a provider draft copy `raw`, joined with `|` (P12.19 test helper).
+pub fn draft_text(raw: &[u8]) -> String {
+    let parsed = mime::parse(raw, &mime::Limits::default()).expect("parse");
+    parsed
+        .body
+        .iter()
+        .map(|p| p.text.clone())
+        .collect::<Vec<_>>()
+        .join("|")
+}

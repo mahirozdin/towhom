@@ -368,6 +368,11 @@ pub const ROUTES: &[Declared] = &[
         id: "updateDraft",
         access: Access::Member(Permission::MailboxModify),
     },
+    // P12.19: a file streamed into a draft (same grants as updateDraft).
+    Declared {
+        id: "addDraftAttachment",
+        access: Access::Member(Permission::MailboxModify),
+    },
     Declared {
         id: "sendDraft",
         access: Access::Member(Permission::MailboxModify),

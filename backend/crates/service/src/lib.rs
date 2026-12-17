@@ -53,6 +53,7 @@ pub mod byok;
 pub mod context;
 pub mod credits;
 pub mod discovery;
+pub mod draft_parts;
 pub mod drafts;
 pub mod entitlements;
 #[cfg(feature = "harness")]

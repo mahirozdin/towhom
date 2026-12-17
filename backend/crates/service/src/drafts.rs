@@ -28,6 +28,11 @@
 //! * **Cancel** ([`Service::cancel_send`]): the engine's atomic claim; too late (submitting or finished) →
 //!   `conflict`. A non-send operation is `not_found`.
 //!
+//! * **Attachments** (P12.19, [`crate::draft_parts`]): a save names the attachment parts the draft keeps (of its
+//!   current provider copy or of a forward's original; an edit that names none keeps every part of the current copy)
+//!   and [`Service::add_draft_attachment`] streams one new file in as the next revision. The parts are copied from
+//!   the provider transiently into a `multipart/mixed` copy ([`compose_with_parts`]) and dropped (I-06).
+//!
 //! A draft or send of an ungranted account answers exactly like an unknown one (`not_found`, or for a scheduled
 //! send `waiting_for_sync`), so nothing reveals another account's drafts. Without a configured [`DraftsConfig`]
 //! (and the accounts configuration for the `From` address) every draft or send call is `provider_unavailable`:
@@ -52,6 +57,10 @@ use storage::field::FieldContext;
 use tenancy::authz::{Authorized, Permission};
 
 use crate::actions::{Operation, load_operation, validate_key};
+use crate::draft_parts::{
+    AttachmentInfo, AttachmentRef, AttachmentSource, DraftPart, MAX_DRAFT_BYTES, NewAttachment,
+    all_parts, base64_lines, check_refs, copy_part, describe, part_headers,
+};
 use crate::{Caller, READ_SCOPES, Service, ServiceError, has_grant, new_id, now_ms, require_read};
 
 /// Grant scopes that allow saving drafts (every scope that can write mail).
@@ -298,6 +307,22 @@ pub fn compose_threaded(
     message_id: &str,
     threading: &Threading,
 ) -> Vec<u8> {
+    compose_with_parts(from, content, date_ms, message_id, threading, &[], "")
+}
+
+/// [`compose_threaded`] with attachment parts (P12.19): without parts the message is exactly the plain-text one;
+/// with parts it is `multipart/mixed` (delimiter `boundary`, which never occurs in base64 text) whose part `1` is
+/// the `text/plain` body and whose parts `2…` are the attachments, each base64-encoded with its sanitized name
+/// ([`part_headers`]).
+pub fn compose_with_parts(
+    from: &str,
+    content: &DraftContent,
+    date_ms: i64,
+    message_id: &str,
+    threading: &Threading,
+    parts: &[DraftPart],
+    boundary: &str,
+) -> Vec<u8> {
     let mut out = String::new();
     out += &format!("From: {from}\r\n");
     for (name, list) in [
@@ -325,36 +350,192 @@ pub fn compose_threaded(
         out += &format!("References: {}\r\n", refs.join("\r\n "));
     }
     out += "MIME-Version: 1.0\r\n";
-    out += "Content-Type: text/plain; charset=utf-8\r\n";
-    out += "Content-Transfer-Encoding: base64\r\n\r\n";
     let body = content
         .body_text
         .replace("\r\n", "\n")
         .replace('\r', "\n")
         .replace('\n', "\r\n");
-    let encoded = base64::engine::general_purpose::STANDARD.encode(body.as_bytes());
-    for line in encoded.as_bytes().chunks(76) {
-        out += std::str::from_utf8(line).unwrap_or("");
-        out += "\r\n";
+    let text = format!(
+        "Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n{}",
+        base64_lines(body.as_bytes())
+    );
+    if parts.is_empty() {
+        out += &text;
+        return out.into_bytes();
     }
+    out += &format!("Content-Type: multipart/mixed; boundary=\"{boundary}\"\r\n\r\n");
+    out += &format!("--{boundary}\r\n{text}");
+    for part in parts {
+        out += &format!(
+            "--{boundary}\r\n{}\r\n{}",
+            part_headers(part),
+            base64_lines(&part.bytes)
+        );
+    }
+    out += &format!("--{boundary}--\r\n");
     out.into_bytes()
 }
 
-/// The provider copy of `content` from `from` (a fresh `Message-ID` in the account's domain) with `threading`.
+/// The provider copy of `content` from `from` (a fresh `Message-ID` in the account's domain) with `threading` and
+/// the attachment `parts`; a copy over [`MAX_DRAFT_BYTES`] is `too_large`.
 fn compose_from(
     from: &str,
     content: &DraftContent,
     threading: &Threading,
+    parts: &[DraftPart],
 ) -> Result<DraftMessage, ServiceError> {
     let domain = from.rsplit_once('@').map_or("towhom.invalid", |(_, d)| d);
     let message_id = format!("{}@{domain}", new_id()?);
-    Ok(DraftMessage::new(compose_threaded(
+    let boundary = format!("towhom-part-{}", new_id()?);
+    let raw = compose_with_parts(
         from,
         content,
         now_ms(),
         &message_id,
         threading,
-    )))
+        parts,
+        &boundary,
+    );
+    if raw.len() > MAX_DRAFT_BYTES {
+        return Err(ServiceError::TooLarge);
+    }
+    Ok(DraftMessage::new(raw))
+}
+
+/// One header field of a header block: its unfolded value (first match, case-insensitive name).
+fn header_value(head: &str, name: &str) -> Option<String> {
+    let mut found: Option<String> = None;
+    for line in head.split("\r\n") {
+        if line.starts_with([' ', '\t']) {
+            if let Some(v) = found.as_mut() {
+                v.push(' ');
+                v.push_str(line.trim());
+            }
+            continue;
+        }
+        if found.is_some() {
+            break;
+        }
+        if let Some((n, v)) = line.split_once(':')
+            && n.trim().eq_ignore_ascii_case(name)
+        {
+            found = Some(v.trim().to_owned());
+        }
+    }
+    found
+}
+
+/// The `boundary` parameter of a `multipart/*` content type.
+fn boundary_of(content_type: &str) -> Option<String> {
+    if !content_type
+        .trim_start()
+        .to_ascii_lowercase()
+        .starts_with("multipart/")
+    {
+        return None;
+    }
+    content_type.split(';').skip(1).find_map(|p| {
+        let (k, v) = p.split_once('=')?;
+        k.trim()
+            .eq_ignore_ascii_case("boundary")
+            .then(|| v.trim().trim_matches('"').to_owned())
+            .filter(|b| !b.is_empty())
+    })
+}
+
+/// The draft copy `raw` recomposed with exactly the attachment `parts` (P12.19, an upload): its header block is
+/// kept line for line except the MIME structure fields, its body part is kept byte for byte (the whole body of a
+/// single-part copy, or the first part of a multipart one) and a fresh boundary separates the parts; over
+/// [`MAX_DRAFT_BYTES`] is `too_large`.
+fn with_parts(raw: &[u8], parts: &[DraftPart]) -> Result<Vec<u8>, ServiceError> {
+    let split = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .ok_or(ServiceError::Unavailable)?;
+    let head = std::str::from_utf8(&raw[..split]).map_err(|_| ServiceError::Unavailable)?;
+    let body = &raw[split + 4..];
+    let content_type =
+        header_value(head, "Content-Type").unwrap_or_else(|| "text/plain".to_owned());
+    let first: Vec<u8> = match boundary_of(&content_type) {
+        Some(b) => {
+            let delimiter = format!("--{b}");
+            let mut framed = b"\r\n".to_vec();
+            framed.extend_from_slice(body);
+            let marker = format!("\r\n{delimiter}");
+            let find = |from: usize| {
+                framed[from..]
+                    .windows(marker.len())
+                    .position(|w| w == marker.as_bytes())
+                    .map(|i| i + from)
+            };
+            let open = find(0).ok_or(ServiceError::Unavailable)?;
+            let line_end = framed[open + marker.len()..]
+                .windows(2)
+                .position(|w| w == b"\r\n")
+                .ok_or(ServiceError::Unavailable)?
+                + open
+                + marker.len()
+                + 2;
+            let close = find(line_end).ok_or(ServiceError::Unavailable)?;
+            framed[line_end..close].to_vec()
+        }
+        None => {
+            let mut section = format!("Content-Type: {content_type}\r\n");
+            if let Some(cte) = header_value(head, "Content-Transfer-Encoding") {
+                section += &format!("Content-Transfer-Encoding: {cte}\r\n");
+            }
+            section += "\r\n";
+            let mut out = section.into_bytes();
+            out.extend_from_slice(body);
+            if !out.ends_with(b"\r\n") {
+                out.extend_from_slice(b"\r\n");
+            }
+            out
+        }
+    };
+    let mut kept = String::new();
+    let mut skip = false;
+    for line in head.split("\r\n") {
+        if !line.starts_with([' ', '\t']) {
+            let name = line.split(':').next().unwrap_or_default().trim();
+            skip = ["mime-version", "content-type", "content-transfer-encoding"]
+                .iter()
+                .any(|n| name.eq_ignore_ascii_case(n));
+        }
+        if !skip {
+            kept += line;
+            kept += "\r\n";
+        }
+    }
+    let boundary = format!("towhom-part-{}", new_id()?);
+    let mut out = kept.into_bytes();
+    out.extend_from_slice(b"MIME-Version: 1.0\r\n");
+    out.extend_from_slice(
+        format!("Content-Type: multipart/mixed; boundary=\"{boundary}\"\r\n\r\n--{boundary}\r\n")
+            .as_bytes(),
+    );
+    out.extend_from_slice(&first);
+    if !out.ends_with(b"\r\n") {
+        out.extend_from_slice(b"\r\n");
+    }
+    for part in parts {
+        out.extend_from_slice(
+            format!(
+                "--{boundary}\r\n{}\r\n{}",
+                part_headers(part),
+                base64_lines(&part.bytes)
+            )
+            .as_bytes(),
+        );
+        if out.len() > MAX_DRAFT_BYTES {
+            return Err(ServiceError::TooLarge);
+        }
+    }
+    out.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+    if out.len() > MAX_DRAFT_BYTES {
+        return Err(ServiceError::TooLarge);
+    }
+    Ok(out)
 }
 
 /// A boxed, sendable future of the draft port.
@@ -414,6 +595,10 @@ pub trait DraftPort: Send + Sync {
     /// The header block of `message` (the original of a reply, P12.18), fetched for transient use (never stored,
     /// I-06).
     fn original_headers<'a>(&'a self, message: &'a ProviderRef) -> DraftFuture<'a, Vec<u8>>;
+
+    /// The whole of `message` (the original of a forward whose attachments the draft keeps, P12.19), fetched for
+    /// transient use (never stored, I-06).
+    fn original_raw<'a>(&'a self, message: &'a ProviderRef) -> DraftFuture<'a, Vec<u8>>;
 }
 
 /// The production [`DraftPort`]: the send engine over one adapter (that serves every account it knows) and the
@@ -537,6 +722,17 @@ impl<A: ProviderAdapter + Send + Sync> DraftPort for EngineDrafts<A> {
             Ok(payload.raw().to_vec())
         })
     }
+
+    fn original_raw<'a>(&'a self, message: &'a ProviderRef) -> DraftFuture<'a, Vec<u8>> {
+        Box::pin(async move {
+            let payload = self
+                .adapter
+                .fetch_message(message, provider_core::FetchFields::Full)
+                .await
+                .map_err(SendError::Provider)?;
+            Ok(payload.raw().to_vec())
+        })
+    }
 }
 
 /// Draft configuration of the API process.
@@ -552,7 +748,7 @@ impl fmt::Debug for DraftsConfig {
 }
 
 /// A draft as returned to the caller (no content).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DraftView {
     /// The draft.
     pub id: DraftId,
@@ -562,6 +758,8 @@ pub struct DraftView {
     pub revision: i64,
     /// A live or possibly delivered send holds it.
     pub held: bool,
+    /// The attachment parts of the copy just composed (P12.19); `None` when nothing was composed (`get_draft`).
+    pub attachments: Option<Vec<AttachmentInfo>>,
 }
 
 fn view(record: &DraftRecord, held: bool) -> DraftView {
@@ -570,6 +768,14 @@ fn view(record: &DraftRecord, held: bool) -> DraftView {
         account: record.account.account(),
         revision: record.revision,
         held,
+        attachments: None,
+    }
+}
+
+fn composed(record: &DraftRecord, parts: &[DraftPart]) -> DraftView {
+    DraftView {
+        attachments: Some(describe(parts)),
+        ..view(record, false)
     }
 }
 
@@ -771,7 +977,7 @@ impl Service {
         content: &DraftContent,
     ) -> Result<DraftMessage, ServiceError> {
         let from = self.account_address(auth, account).await?;
-        compose_from(&from, content, &Threading::default())
+        compose_from(&from, content, &Threading::default(), &[])
     }
 
     /// The provider reference of `original` (a reply's original, P12.18): a live message of an account the caller can
@@ -820,7 +1026,9 @@ impl Service {
     }
 
     /// `POST /v1/drafts` with `Idempotency-Key: key` (format only: the client's draft ID is the natural key; an
-    /// existing ID is `conflict`). `original`: the message a reply or forward answers (P12.18, threading headers).
+    /// existing ID is `conflict`). `original`: the message a reply or forward answers (P12.18, threading headers);
+    /// `attachments`: the parts of that original the draft keeps (P12.19, a forward).
+    #[allow(clippy::too_many_arguments)]
     pub async fn create_draft(
         &self,
         caller: &Caller,
@@ -829,9 +1037,11 @@ impl Service {
         draft: DraftId,
         content: &DraftContent,
         original: Option<MessageId>,
+        attachments: &[AttachmentRef],
     ) -> Result<DraftView, ServiceError> {
         validate_key(key)?;
         content.validate()?;
+        check_refs(attachments, false, original.is_some())?;
         let config = self.drafts_config()?;
         let mut auth = self.begin(caller, Permission::MailboxModify).await?;
         Self::require_scopes(&mut auth, account, DRAFT_SCOPES, ServiceError::NotFound).await?;
@@ -844,14 +1054,83 @@ impl Service {
         let reference = AccountRef::new(auth.context.organization, account);
         let membership = auth.context.membership;
         drop(auth);
-        let threading = Self::threading(&config, original.as_ref()).await?;
-        let message = compose_from(&from, content, &threading)?;
+        let (threading, parts) =
+            Self::threading_and_parts(&config, original.as_ref(), None, attachments).await?;
+        let message = compose_from(&from, content, &threading, &parts)?;
         let record = config
             .port
             .create(&reference, draft, membership, &message)
             .await
             .map_err(send_error)?;
-        Ok(view(&record, false))
+        Ok(composed(&record, &parts))
+    }
+
+    /// The threading headers (P12.18) and the attachment parts (P12.19) of a save, read transiently from the
+    /// provider after the transaction: the original's whole message when a kept part comes from it (else only its
+    /// header block), and the parts named by `refs` from it and from `current` (the draft's current copy).
+    async fn threading_and_parts(
+        config: &DraftsConfig,
+        original: Option<&ProviderRef>,
+        current: Option<&[u8]>,
+        refs: &[AttachmentRef],
+    ) -> Result<(Threading, Vec<DraftPart>), ServiceError> {
+        let needs_original = refs.iter().any(|r| r.source == AttachmentSource::Original);
+        let (threading, original_raw) = match original {
+            Some(o) if needs_original => match config.port.original_raw(o).await {
+                Ok(raw) => (Threading::of_original(&raw), Some(raw)),
+                // The original is gone at the provider: its parts cannot be kept.
+                Err(SendError::Provider(e))
+                    if e.kind() == domain::error::ProviderErrorKind::NotFound =>
+                {
+                    return Err(ServiceError::BadRequest("unknown attachment part"));
+                }
+                Err(e) => return Err(send_error(e)),
+            },
+            other => (Self::threading(config, other).await?, None),
+        };
+        let mut parts = Vec::with_capacity(refs.len());
+        for r in refs {
+            let raw = match r.source {
+                AttachmentSource::Original => original_raw.as_deref(),
+                AttachmentSource::Draft => current,
+            }
+            .ok_or(ServiceError::BadRequest("unknown attachment part"))?;
+            parts.push(copy_part(raw, &r.part_id)?);
+        }
+        Ok((threading, parts))
+    }
+
+    /// The draft's current provider copy, read for an edit made from `base_revision` (P12.19): a stale revision is
+    /// `conflict` and a draft held by a send `conflict` (busy), both checked in the store before the provider is
+    /// read; a copy that moved meanwhile is `conflict` too.
+    async fn current_copy(
+        config: &DraftsConfig,
+        reference: &AccountRef,
+        draft: DraftId,
+        base_revision: i64,
+    ) -> Result<Vec<u8>, ServiceError> {
+        let (record, held) = config
+            .port
+            .draft(reference, draft)
+            .await
+            .map_err(send_error)?
+            .ok_or(ServiceError::NotFound)?;
+        if record.revision != base_revision {
+            return Err(ServiceError::DraftConflict);
+        }
+        if held {
+            return Err(ServiceError::DraftBusy);
+        }
+        let (record, raw) = config
+            .port
+            .fetch(reference, draft)
+            .await
+            .map_err(send_error)?
+            .ok_or(ServiceError::NotFound)?;
+        if record.revision != base_revision {
+            return Err(ServiceError::DraftConflict);
+        }
+        Ok(raw)
     }
 
     /// `GET /v1/drafts/{draft}`.
@@ -879,7 +1158,9 @@ impl Service {
     }
 
     /// `PATCH /v1/drafts/{draft}`: the edit made from `base_revision` (composed anew: `original` as in
-    /// [`Service::create_draft`]).
+    /// [`Service::create_draft`]), keeping exactly the attachment parts `attachments` (P12.19; `None` keeps every
+    /// attachment part of the current copy).
+    #[allow(clippy::too_many_arguments)]
     pub async fn update_draft(
         &self,
         caller: &Caller,
@@ -888,11 +1169,15 @@ impl Service {
         base_revision: i64,
         content: &DraftContent,
         original: Option<MessageId>,
+        attachments: Option<&[AttachmentRef]>,
     ) -> Result<DraftView, ServiceError> {
         validate_key(key)?;
         content.validate()?;
         if base_revision < 1 {
             return Err(ServiceError::BadRequest("base_revision must be at least 1"));
+        }
+        if let Some(refs) = attachments {
+            check_refs(refs, true, original.is_some())?;
         }
         let config = self.drafts_config()?;
         let mut auth = self.begin(caller, Permission::MailboxModify).await?;
@@ -908,14 +1193,74 @@ impl Service {
         let from = self.account_address(&mut auth, account).await?;
         let reference = AccountRef::new(auth.context.organization, account);
         drop(auth);
-        let threading = Self::threading(&config, original.as_ref()).await?;
-        let message = compose_from(&from, content, &threading)?;
+        let current_needed =
+            attachments.is_none_or(|refs| refs.iter().any(|r| r.source == AttachmentSource::Draft));
+        let current = if current_needed {
+            Some(Self::current_copy(&config, &reference, draft, base_revision).await?)
+        } else {
+            None
+        };
+        let (threading, mut parts) = Self::threading_and_parts(
+            &config,
+            original.as_ref(),
+            current.as_deref(),
+            attachments.unwrap_or(&[]),
+        )
+        .await?;
+        if attachments.is_none()
+            && let Some(raw) = current.as_deref()
+        {
+            parts = all_parts(raw, false)?;
+        }
+        drop(current);
+        let message = compose_from(&from, content, &threading, &parts)?;
         let record = config
             .port
             .update(&reference, draft, base_revision, &message)
             .await
             .map_err(send_error)?;
-        Ok(view(&record, false))
+        Ok(composed(&record, &parts))
+    }
+
+    /// `POST /v1/drafts/{draft}/attachments` (P12.19): the draft's current copy at `base_revision`, composed anew
+    /// with `file` as its last attachment part, saved as the next revision. The text, recipients and every other
+    /// header are taken from the current copy as they are; the bytes are dropped after the save (I-06).
+    pub async fn add_draft_attachment(
+        &self,
+        caller: &Caller,
+        key: &str,
+        draft: DraftId,
+        base_revision: i64,
+        file: NewAttachment,
+    ) -> Result<DraftView, ServiceError> {
+        validate_key(key)?;
+        if base_revision < 1 {
+            return Err(ServiceError::BadRequest("base_revision must be at least 1"));
+        }
+        let file = file.into_part()?;
+        let config = self.drafts_config()?;
+        let mut auth = self.begin(caller, Permission::MailboxModify).await?;
+        let account = Self::draft_account(&mut auth, draft)
+            .await?
+            .ok_or(ServiceError::NotFound)?;
+        Self::require_scopes(&mut auth, account, DRAFT_SCOPES, ServiceError::NotFound).await?;
+        self.charge(&auth, Some(account))?;
+        let reference = AccountRef::new(auth.context.organization, account);
+        drop(auth);
+        let current = Self::current_copy(&config, &reference, draft, base_revision).await?;
+        let mut parts = all_parts(&current, true)?;
+        if parts.len() >= crate::draft_parts::MAX_PARTS {
+            return Err(ServiceError::BadRequest("at most 100 attachments"));
+        }
+        parts.push(file);
+        let message = DraftMessage::new(with_parts(&current, &parts)?);
+        drop(current);
+        let record = config
+            .port
+            .update(&reference, draft, base_revision, &message)
+            .await
+            .map_err(send_error)?;
+        Ok(composed(&record, &parts))
     }
 
     /// `POST /v1/drafts/{draft}/send` with `Idempotency-Key: key`: Send of `revision` after the undo window, or

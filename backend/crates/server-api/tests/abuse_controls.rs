@@ -110,6 +110,7 @@ fn connect(key: &str, org: &str, email: &str) -> wire::Request {
 
 fn draft(id: &str, account: &str) -> wire::CreateDraftRequest {
     wire::CreateDraftRequest {
+        attachments: None,
         original_message_id: None,
         draft_id: id.to_owned(),
         account_id: account.to_owned(),

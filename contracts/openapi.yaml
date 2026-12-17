@@ -16,12 +16,14 @@
 # entitlements (`GET /v1/entitlements`). P15.02: the organization's managed AI credits (`GET /v1/credits`). P12.04:
 # snoozes and follow-ups (`/v1/reminders`), working hours (`/v1/me/working-hours`) and the scheduled-send list.
 # P8 review r1: the readable mailbox accounts (`GET /v1/accounts`) the client seeds its local store from.
-# P12.12: autodiscovery for the "Other" preset (`POST /v1/accounts/discovery`).
+# P12.12: autodiscovery for the "Other" preset (`POST /v1/accounts/discovery`). P12.19: composer attachments (a
+# streamed `application/octet-stream` upload into a draft, the parts a draft keeps, forwarded original parts).
 # Further endpoints of the map in
 # docs/api/rest.md are added here first, additively, by the task that builds them. `WS /v1/live` is not an
 # OpenAPI operation; its frames are specified in docs/architecture/sync.md#live-channel.
 # Generator subset (infra/scripts/openapi_gen.py): GET/POST/PUT/PATCH/DELETE operations with header, path and
-# query parameters by $ref, a required JSON request body by $ref, JSON responses by $ref and binary GET downloads
+# query parameters by $ref, a required JSON request body by $ref, a required binary POST upload body
+# (application/octet-stream, string/binary; P12.19), JSON responses by $ref and binary GET downloads
 # (application/octet-stream, string/binary); schemas of
 # object/string/integer/boolean/array/enum/$ref.
 openapi: 3.1.1
@@ -886,6 +888,64 @@ paths:
           $ref: '#/components/responses/Conflict'
         '429':
           $ref: '#/components/responses/RateLimited'
+        default:
+          $ref: '#/components/responses/Error'
+  /v1/drafts/{draft_id}/attachments:
+    post:
+      operationId: addDraftAttachment
+      summary: Stream one file into a draft as a new attachment part (next revision).
+      description: >-
+        P12.19. The request body is the file itself (`application/octet-stream`), streamed: the backend reads the
+        draft's current provider copy from `base_revision`, composes it anew with this file as one more
+        `attachment` part (base64, the sanitized file name from `X-Attachment-Name`), saves it as the next
+        revision and drops every byte (I-06: no attachment, part or name is written to a database, queue, log or
+        cache). A stale `base_revision` or a draft held by a send is 409 conflict before the provider is touched.
+        A file or a composed draft over the size limit (engineering default: 25 MiB per file, 48 MiB per composed
+        draft; the provider's own limit can be lower and its refusal is 503) is too_large; an empty file is 400.
+        The answer lists the parts of the new copy, this file last. Same grants as createDraft.
+      tags: [drafts]
+      x-scope: mail:draft
+      parameters:
+        - $ref: '#/components/parameters/XRequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XOrganizationId'
+        - $ref: '#/components/parameters/DraftIdPath'
+        - $ref: '#/components/parameters/BaseRevisionQuery'
+        - $ref: '#/components/parameters/XAttachmentName'
+        - $ref: '#/components/parameters/XAttachmentType'
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      responses:
+        '200':
+          description: The draft at its next revision, with its attachment parts.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Draft'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ScopeRequired'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/ProviderUnavailable'
         default:
           $ref: '#/components/responses/Error'
   /v1/search:
@@ -3734,6 +3794,36 @@ components:
       schema:
         type: string
         maxLength: 64
+    BaseRevisionQuery:
+      name: base_revision
+      in: query
+      required: true
+      description: The draft revision the change is made from (P12.19); a stale one is 409 conflict.
+      schema:
+        type: integer
+        format: int64
+        minimum: 1
+    XAttachmentName:
+      name: X-Attachment-Name
+      in: header
+      required: true
+      description: >-
+        The file name of an uploaded attachment (P12.19), UTF-8 percent-encoded (RFC 3986); sanitized before it
+        is written into the draft (path, control and bidi characters removed). Never logged.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 1024
+    XAttachmentType:
+      name: X-Attachment-Type
+      in: header
+      required: false
+      description: >-
+        The declared media type of an uploaded attachment (`type/subtype`, P12.19); absent or malformed =
+        `application/octet-stream`.
+      schema:
+        type: string
+        maxLength: 255
     MessageIdPath:
       name: message_id
       in: path
@@ -5929,6 +6019,16 @@ components:
             and writes `In-Reply-To` and `References` into the draft, so the reply threads at the recipient. It must
             be a live message of an account the caller can read (else not_found); an original without a `Message-ID`
             gives no threading headers. Omitted = a new conversation.
+        attachments:
+          type: array
+          description: >-
+            P12.19: the attachment parts the composed draft keeps, in order: parts of the draft's current provider
+            copy (`draft`, an update only) and parts of the original (`original`, a forward; needs
+            `original_message_id`), copied byte for byte transiently (I-06). New files are added afterwards with
+            addDraftAttachment. Omitted: a new draft has none, an edit keeps every attachment part of the current
+            copy. An unknown part is 400; at most 100.
+          items:
+            $ref: '#/components/schemas/DraftAttachmentRef'
     UpdateDraftRequest:
       type: object
       required: [base_revision, content]
@@ -5949,6 +6049,49 @@ components:
             and writes `In-Reply-To` and `References` into the draft, so the reply threads at the recipient. It must
             be a live message of an account the caller can read (else not_found); an original without a `Message-ID`
             gives no threading headers. Omitted = a new conversation.
+        attachments:
+          type: array
+          description: >-
+            P12.19: the attachment parts the composed draft keeps, in order: parts of the draft's current provider
+            copy (`draft`, an update only) and parts of the original (`original`, a forward; needs
+            `original_message_id`), copied byte for byte transiently (I-06). New files are added afterwards with
+            addDraftAttachment. Omitted: a new draft has none, an edit keeps every attachment part of the current
+            copy. An unknown part is 400; at most 100.
+          items:
+            $ref: '#/components/schemas/DraftAttachmentRef'
+    DraftAttachmentRef:
+      type: object
+      description: One attachment part a composed draft keeps (P12.19).
+      required: [source, part_id]
+      properties:
+        source:
+          type: string
+          enum: [draft, original]
+          description: The draft's current provider copy, or the original named by `original_message_id`.
+        part_id:
+          type: string
+          maxLength: 64
+          description: The part's section number in that message (`2`, `2.1`, …).
+    DraftAttachment:
+      type: object
+      description: >-
+        One attachment part of a composed draft (P12.19), described from the copy the backend just composed (never
+        stored); `part_id` is its section number in that revision.
+      required: [part_id, filename, content_type, size]
+      properties:
+        part_id:
+          type: string
+          maxLength: 64
+        filename:
+          type: string
+          description: Sanitized file name.
+        content_type:
+          type: string
+        size:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Decoded size in bytes.
     Draft:
       type: object
       description: The backend's reference to a provider draft (no content).
@@ -5967,6 +6110,13 @@ components:
         held:
           type: boolean
           description: A send that is live or may have been delivered holds the draft (read-only until cancelled).
+        attachments:
+          type: array
+          description: >-
+            P12.19: the attachment parts of the copy just saved (createDraft, updateDraft, addDraftAttachment), in
+            order; absent from getDraft (the backend keeps no content to describe).
+          items:
+            $ref: '#/components/schemas/DraftAttachment'
     SendDraftRequest:
       type: object
       required: [draft_revision]

@@ -182,6 +182,7 @@ impl Env {
                 None,
                 ORG,
                 &wire::CreateDraftRequest {
+                    attachments: None,
                     original_message_id: None,
                     draft_id: id.to_owned(),
                     account_id: ACCT_A.to_owned(),
@@ -249,6 +250,7 @@ impl Env {
                 None,
                 None,
                 &wire::UpdateDraftRequest {
+                    attachments: None,
                     original_message_id: None,
                     base_revision: base,
                     content: content(to),

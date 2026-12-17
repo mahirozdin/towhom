@@ -170,6 +170,7 @@ impl Env {
                 None,
                 ORG,
                 &wire::CreateDraftRequest {
+                    attachments: None,
                     original_message_id: None,
                     draft_id: id.to_owned(),
                     account_id: ACCT_A.to_owned(),
@@ -527,6 +528,7 @@ async fn approval_queue_binds_previews_decides_and_redeems_once() {
             None,
             ORG,
             &wire::UpdateDraftRequest {
+                attachments: None,
                 original_message_id: None,
                 base_revision: 2,
                 content: content(&["başka@example.test"], SUBJECT, BODY),

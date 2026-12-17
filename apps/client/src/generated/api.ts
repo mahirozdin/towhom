@@ -10,6 +10,8 @@ export const HEADERS = {
   idempotencyKey: 'Idempotency-Key',
   ifMatch: 'If-Match',
   retryAfter: 'Retry-After',
+  attachmentName: 'X-Attachment-Name',
+  attachmentType: 'X-Attachment-Type',
   organizationId: 'X-Organization-Id',
   requestId: 'X-Request-Id',
 } as const;
@@ -830,6 +832,8 @@ export interface CreateDraftRequest {
   content: DraftContent;
   /** The message this draft replies to or forwards (P12.18), by its canonical message ID. The backend reads the original's `Message-ID` and `References` from the provider when composing (transient, never stored) and writes `In-Reply-To` and `References` into the draft, so the reply threads at the recipient. It must be a live message of an account the caller can read (else not_found); an original without a `Message-ID` gives no threading headers. Omitted = a new conversation. */
   original_message_id?: string;
+  /** P12.19: the attachment parts the composed draft keeps, in order: parts of the draft's current provider copy (`draft`, an update only) and parts of the original (`original`, a forward; needs `original_message_id`), copied byte for byte transiently (I-06). New files are added afterwards with addDraftAttachment. Omitted: a new draft has none, an edit keeps every attachment part of the current copy. An unknown part is 400; at most 100. */
+  attachments?: DraftAttachmentRef[];
 }
 
 export interface UpdateDraftRequest {
@@ -838,6 +842,26 @@ export interface UpdateDraftRequest {
   content: DraftContent;
   /** The message this draft replies to or forwards (P12.18), by its canonical message ID; an edit names it again (the draft is composed anew). The backend reads the original's `Message-ID` and `References` from the provider when composing (transient, never stored) and writes `In-Reply-To` and `References` into the draft, so the reply threads at the recipient. It must be a live message of an account the caller can read (else not_found); an original without a `Message-ID` gives no threading headers. Omitted = a new conversation. */
   original_message_id?: string;
+  /** P12.19: the attachment parts the composed draft keeps, in order: parts of the draft's current provider copy (`draft`, an update only) and parts of the original (`original`, a forward; needs `original_message_id`), copied byte for byte transiently (I-06). New files are added afterwards with addDraftAttachment. Omitted: a new draft has none, an edit keeps every attachment part of the current copy. An unknown part is 400; at most 100. */
+  attachments?: DraftAttachmentRef[];
+}
+
+/** One attachment part a composed draft keeps (P12.19). */
+export interface DraftAttachmentRef {
+  /** The draft's current provider copy, or the original named by `original_message_id`. */
+  source: 'draft' | 'original';
+  /** The part's section number in that message (`2`, `2.1`, …). */
+  part_id: string;
+}
+
+/** One attachment part of a composed draft (P12.19), described from the copy the backend just composed (never stored); `part_id` is its section number in that revision. */
+export interface DraftAttachment {
+  part_id: string;
+  /** Sanitized file name. */
+  filename: string;
+  content_type: string;
+  /** Decoded size in bytes. */
+  size: number;
 }
 
 /** The backend's reference to a provider draft (no content). */
@@ -847,6 +871,8 @@ export interface Draft {
   revision: number;
   /** A send that is live or may have been delivered holds the draft (read-only until cancelled). */
   held: boolean;
+  /** P12.19: the attachment parts of the copy just saved (createDraft, updateDraft, addDraftAttachment), in order; absent from getDraft (the backend keeps no content to describe). */
+  attachments?: DraftAttachment[];
 }
 
 export interface SendDraftRequest {
@@ -1653,6 +1679,17 @@ async function callBinary(
   };
 }
 
+/** A raw upload body (P12.19), as opposed to a JSON body. */
+interface Upload {
+  binary: Blob | ArrayBuffer | Uint8Array;
+}
+
+function isUpload(b: unknown): b is Upload {
+  return typeof b === 'object' && b !== null && Object.keys(b).length === 1 && 'binary' in b
+    && (b.binary instanceof Uint8Array || b.binary instanceof ArrayBuffer
+      || (typeof Blob !== 'undefined' && b.binary instanceof Blob));
+}
+
 async function call<T>(
   options: ApiClientOptions,
   method: string,
@@ -1670,7 +1707,10 @@ async function call<T>(
     if (token) h.set('Authorization', `Bearer ${token}`);
   }
   const init: RequestInit = { method, headers: h };
-  if (requestBody !== undefined) {
+  if (isUpload(requestBody)) {
+    h.set('Content-Type', 'application/octet-stream');
+    init.body = requestBody.binary as BodyInit;
+  } else if (requestBody !== undefined) {
     h.set('Content-Type', 'application/json');
     init.body = JSON.stringify(requestBody);
   }
@@ -1988,6 +2028,28 @@ export interface SendDraftOptions {
   organizationId?: string;
   /** JSON request body. */
   body: SendDraftRequest;
+  /** Aborts the request. */
+  signal?: AbortSignal;
+}
+
+/** Options of addDraftAttachment. */
+export interface AddDraftAttachmentOptions {
+  /** Draft ID (UUID, chosen by the client). A draft of an ungranted or foreign account is not_found. */
+  draftId: string;
+  /** The draft revision the change is made from (P12.19); a stale one is 409 conflict. */
+  baseRevision: number;
+  /** Required on every mutation. The same key with the same payload replays the first result; the same key with a different payload is 409 conflict. */
+  idempotencyKey: string;
+  /** The file name of an uploaded attachment (P12.19), UTF-8 percent-encoded (RFC 3986); sanitized before it is written into the draft (path, control and bidi characters removed). Never logged. */
+  attachmentName: string;
+  /** Request correlation ID; the server generates one when absent and echoes it on every response. */
+  requestId?: string;
+  /** Organization the request acts in (UUID); absent = the caller's personal organization. A foreign, unknown or malformed organization is not_found. */
+  organizationId?: string;
+  /** The declared media type of an uploaded attachment (`type/subtype`, P12.19); absent or malformed = `application/octet-stream`. */
+  attachmentType?: string;
+  /** Raw request body (sent as `application/octet-stream`). */
+  body: Blob | ArrayBuffer | Uint8Array;
   /** Aborts the request. */
   signal?: AbortSignal;
 }
@@ -2973,6 +3035,8 @@ export interface ApiClient {
   updateDraft(options: UpdateDraftOptions): Promise<Draft>;
   /** Send a draft after the undo window, or schedule it (human action). `POST /v1/drafts/{draft_id}/send` · scope `mail:send`. */
   sendDraft(options: SendDraftOptions): Promise<Operation>;
+  /** Stream one file into a draft as a new attachment part (next revision). `POST /v1/drafts/{draft_id}/attachments` · scope `mail:draft`. */
+  addDraftAttachment(options: AddDraftAttachmentOptions): Promise<Draft>;
   /** Provider-side search completing the client's local search. `POST /v1/search` · scope `mail:search`. */
   searchMail(options: SearchMailOptions): Promise<SearchResult>;
   /** Token-budgeted representation of one message for AI and agents. `POST /v1/context` · scope `mail:context`. */
@@ -3265,6 +3329,16 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
       if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
       return call<Operation>(options, 'POST', `/v1/drafts/${encodeURIComponent(opts.draftId)}/send`, headers, true, opts.signal, opts.body);
+    },
+    addDraftAttachment(opts) {
+      const headers: Record<string, string> = {
+        [HEADERS.requestId]: opts.requestId ?? newRequestId(),
+      };
+      headers[HEADERS.idempotencyKey] = opts.idempotencyKey;
+      headers[HEADERS.attachmentName] = opts.attachmentName;
+      if (opts.organizationId !== undefined) headers[HEADERS.organizationId] = opts.organizationId;
+      if (opts.attachmentType !== undefined) headers[HEADERS.attachmentType] = opts.attachmentType;
+      return call<Draft>(options, 'POST', `/v1/drafts/${encodeURIComponent(opts.draftId)}/attachments` + query([['base_revision', opts.baseRevision]]), headers, true, opts.signal, { binary: opts.body });
     },
     searchMail(opts) {
       const headers: Record<string, string> = {

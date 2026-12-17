@@ -215,6 +215,7 @@ fn create_draft(key: &str, draft: &str, account: &str) -> wire::Request {
         None,
         Some(ORG_A),
         &wire::CreateDraftRequest {
+            attachments: None,
             original_message_id: None,
             draft_id: draft.to_owned(),
             account_id: account.to_owned(),
@@ -230,6 +231,7 @@ fn update_draft(key: &str, draft: &str, base: i64) -> wire::Request {
         None,
         Some(ORG_A),
         &wire::UpdateDraftRequest {
+            attachments: None,
             original_message_id: None,
             base_revision: base,
             content: content(&[RECIPIENT]),

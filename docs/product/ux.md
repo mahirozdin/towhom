@@ -212,8 +212,11 @@ text. Locked by `apps/client/tests/composer-guards.test.ts`, `composer-paste.tes
 Reply / Reply all and the Bcc field are wired (P12.01: "Add Bcc" opens the field, a reopened draft with blind
 recipients shows it; the Bcc list goes to `sendReview` and to the backend draft as `bcc`; the approval preview lists
 Bcc when a draft has it); a reply or forward keeps its original's message ID with the draft so the backend writes
-`In-Reply-To` / `References` (P12.18); the rich editor and attachments are P12.20 / P12.19 (they pass the HTML and parts to these
-functions); the mailbox's message limit is not in the client API yet
+`In-Reply-To` / `References` (P12.18); **attachments** (P12.19): "Attach files" adds files (at most 25 MiB each, 35 MiB
+together), each removable while editing, kept sealed in the local draft (offline drafts and queued sends carry them)
+and streamed to the provider draft through the backend; a Forward lists the original's attachments, all kept at
+first, and the user unticks the ones to leave out (a Reply carries none); attachment sizes count in the size estimate;
+the rich editor is P12.20 (it passes the HTML to these functions); the mailbox's message limit is not in the client API yet
 (`attachment_size_limit` stays in the backend capabilities), so `messageLimitBytes` is unset in the workspace and only
 the 1 MiB local draft bound applies. Typing ≤ 30 ms stays a `[TARGET]` measured by E19 (P17): the composer does no
 store work while typing (tested), no reference-device measurement in this task.

@@ -669,6 +669,7 @@ async fn run(
                     id(&a.draft_id, "draft_id")?,
                     &a.content.into(),
                     None,
+                    &[],
                 )
                 .await?;
             Ok(draft_json(&d))
@@ -682,6 +683,7 @@ async fn run(
                     id(&a.draft_id, "draft_id")?,
                     a.base_revision,
                     &a.content.into(),
+                    None,
                     None,
                 )
                 .await?;

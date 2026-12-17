@@ -25,7 +25,10 @@ operations: a public GET browser navigation whose only success is `302` with a `
 (TypeScript: a `<operationId>Url(baseUrl, opts)` builder instead of a fetch method; Rust: `<op>_decode` returns
 the `Location`). P8.15 adds binary downloads: a GET whose only 2xx response is `application/octet-stream` with a
 `{type: string, format: binary}` schema (TypeScript: the method resolves to a `BinaryResponse` with the bytes, the
-served type and disposition; Rust: `<op>_decode` returns the body bytes).
+served type and disposition; Rust: `<op>_decode` returns the body bytes). P12.19 adds binary uploads: a POST whose
+required request body is `application/octet-stream` with a `{type: string, format: binary}` schema (TypeScript: the
+`body` option is a `Blob | ArrayBuffer | Uint8Array` sent as is; Rust: `<op>_request` takes `body: &[u8]` and the
+`Request` carries it in `bytes`).
 Requires PyYAML.
 """
 import os
@@ -248,6 +251,12 @@ def lint(spec):
                                 .get('$ref'), 'schemas')
                 if method not in BODY_METHODS:
                     problems.append(f'{where}: requestBody only on POST/PUT/PATCH')
+                elif set(body.get('content') or {}) == {BINARY}:
+                    if method != 'post' or not binary_content(body):
+                        problems.append(f'{where}: a binary upload is a POST whose only body content is {BINARY} '
+                                        f'with schema {{type: string, format: binary}}')
+                    elif body.get('required') is not True:
+                        problems.append(f'{where}: requestBody must be required (optional bodies are unsupported)')
                 elif set(body.get('content') or {}) != {'application/json'} or bref not in schemas:
                     problems.append(f'{where}: requestBody must be application/json with a schema $ref')
                 elif (schemas[bref] or {}).get('type') != 'object':
@@ -367,7 +376,9 @@ def operations(spec):
                 'params': [p for p in ordered if p['in'] == 'header'],
                 'path_params': [p for p in allp if p['in'] == 'path'],
                 'query': [p for p in ordered if p['in'] == 'query'],
-                'body': ref_name(body['content']['application/json']['schema']['$ref'], 'schemas') if body else None,
+                'body': (None if not body or BINARY in body['content']
+                         else ref_name(body['content']['application/json']['schema']['$ref'], 'schemas')),
+                'upload': bool(body) and BINARY in body['content'],
             }
 
 
@@ -429,7 +440,7 @@ def render_ts(spec):
     for op in operations(spec):
         oname = f'{pascal(op["id"])}Options'
         required = (any(p.get('required') for p in op['params'] + op['query']) or bool(op['path_params'])
-                    or op['body'] is not None)
+                    or op['body'] is not None or op['upload'])
         opts_names.append((op, oname, required))
         out.append(f'/** Options of {op["id"]}. */')
         out.append(f'export interface {oname} {{')
@@ -445,6 +456,8 @@ def render_ts(spec):
             out.append(f'  {header_key_ts(p["name"])}{"" if p.get("required") else "?"}: string;')
         if op['body']:
             out += ['  /** JSON request body. */', f'  body: {op["body"]};']
+        if op['upload']:
+            out += ['  /** Raw request body (sent as `application/octet-stream`). */', '  body: Blob | ArrayBuffer | Uint8Array;']
         out += ['  /** Aborts the request. */', '  signal?: AbortSignal;', '}', '']
     for op, oname, _ in [o for o in opts_names if o[0]['redirect']]:
         # P6.11: a browser navigation is never fetched — the client opens this URL in the system browser.
@@ -480,7 +493,7 @@ def render_ts(spec):
                       op['path'])
         qs = ', '.join(f"['{p['name']}', opts.{camel(p['name'])}]" for p in op['query'])
         url = f'`{path}`' + (f' + query([{qs}])' if op['query'] else '')
-        body = 'opts.body' if op['body'] else 'undefined'
+        body = ('{ binary: opts.body }' if op['upload'] else 'opts.body' if op['body'] else 'undefined')
         if op['binary']:
             out.append(f"      return callBinary(options, '{op['method']}', {url}, headers, "
                        f"{'false' if op['public'] else 'true'}, opts.signal);")
@@ -625,6 +638,17 @@ async function callBinary(
   };
 }
 
+/** A raw upload body (P12.19), as opposed to a JSON body. */
+interface Upload {
+  binary: Blob | ArrayBuffer | Uint8Array;
+}
+
+function isUpload(b: unknown): b is Upload {
+  return typeof b === 'object' && b !== null && Object.keys(b).length === 1 && 'binary' in b
+    && (b.binary instanceof Uint8Array || b.binary instanceof ArrayBuffer
+      || (typeof Blob !== 'undefined' && b.binary instanceof Blob));
+}
+
 async function call<T>(
   options: ApiClientOptions,
   method: string,
@@ -642,7 +666,10 @@ async function call<T>(
     if (token) h.set('Authorization', `Bearer ${token}`);
   }
   const init: RequestInit = { method, headers: h };
-  if (requestBody !== undefined) {
+  if (isUpload(requestBody)) {
+    h.set('Content-Type', 'application/octet-stream');
+    init.body = requestBody.binary as BodyInit;
+  } else if (requestBody !== undefined) {
     h.set('Content-Type', 'application/json');
     init.body = JSON.stringify(requestBody);
   }
@@ -807,6 +834,8 @@ def render_rust(spec):
         sig += [f'{a}: &str' if p.get('required') else f'{a}: Option<&str>' for a, p in args]
         if op['body']:
             sig.append(f'body: &{op["body"]}')
+        if op['upload']:
+            sig.append('body: &[u8]')
         out += ['', f'/// {op["summary"]} `{op["method"]} {op["path"]}` · scope `{op["scope"]}`.']
         if len(sig) > 7:  # one argument per contract parameter (P6.11 authorize has eight)
             out.append('#[allow(clippy::too_many_arguments)]')
@@ -838,6 +867,7 @@ def render_rust(spec):
                      if op['body'] else 'None')
         out += ['    Request {', f'        method: "{op["method"]}",', f'        path: {path_expr},',
                 '        headers: hdrs,', f'        body: {body_expr},',
+                f'        bytes: {"Some(body.to_vec())" if op["upload"] else "None"},',
                 f'        authenticated: {"false" if op["public"] else "true"},', '    }',
                 '}', '', f'/// Decodes the response of [`{fn}_request`].',
                 f'pub fn {fn}_decode(response: &Response<\'_>) -> Result<{rs_result(op)}, ClientError> {{',
@@ -874,6 +904,8 @@ pub struct Request {
     pub headers: Vec<(&'static str, String)>,
     /// JSON request body (send with `Content-Type: application/json`), if the operation has one.
     pub body: Option<String>,
+    /// Raw upload body (send with `Content-Type: application/octet-stream`), if the operation takes one (P12.19).
+    pub bytes: Option<Vec<u8>>,
     /// Whether the bearer product token must be attached.
     pub authenticated: bool,
 }

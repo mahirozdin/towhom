@@ -28,6 +28,11 @@ export interface ReplyOriginal extends OriginalAddresses {
    * `In-Reply-To` / `References` from the original's headers. Absent = no threading headers.
    */
   readonly messageId?: string;
+  /**
+   * P12.19: the original's attachments (not inline parts), by section number. A forward offers to keep them (the
+   * user's choice, all chosen at first); the backend copies the chosen parts from the original. Absent = none known.
+   */
+  readonly attachments?: readonly { readonly partId: string; readonly filename: string; readonly mimeType: string; readonly size: number }[];
 }
 
 export interface ReplyContext {

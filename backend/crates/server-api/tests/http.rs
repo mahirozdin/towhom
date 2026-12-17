@@ -106,12 +106,16 @@ async fn send(app: &Router, req: wire::Request, token: Option<&str>) -> Reply {
     if let Some(t) = token {
         b = b.header("authorization", format!("Bearer {t}"));
     }
-    let body = match req.body {
-        Some(json) => {
+    let body = match (req.body, req.bytes) {
+        (Some(json), _) => {
             b = b.header("content-type", "application/json");
             Body::from(json)
         }
-        None => Body::empty(),
+        (None, Some(bytes)) => {
+            b = b.header("content-type", "application/octet-stream");
+            Body::from(bytes)
+        }
+        (None, None) => Body::empty(),
     };
     let res = app
         .clone()
@@ -252,6 +256,7 @@ fn draft_content() -> wire::DraftContent {
 
 fn create_draft_body(account: &str, draft: &str) -> wire::CreateDraftRequest {
     wire::CreateDraftRequest {
+        attachments: None,
         original_message_id: None,
         draft_id: draft.to_owned(),
         account_id: account.to_owned(),
@@ -359,10 +364,22 @@ fn request_for(
             None,
             org,
             &wire::UpdateDraftRequest {
+                attachments: None,
                 original_message_id: None,
                 base_revision: 1,
                 content: draft_content(),
             },
+        ),
+        // P12.19: after updateDraft (revision 2) in contract order.
+        "addDraftAttachment" => wire::add_draft_attachment_request(
+            EDIT_DRAFT,
+            2,
+            key,
+            "rapor.pdf",
+            None,
+            org,
+            Some("application/pdf"),
+            b"%PDF-1.7",
         ),
         "sendDraft" => wire::send_draft_request(
             SEND_DRAFT,
@@ -867,6 +884,7 @@ async fn every_operation_is_served_and_cross_tenant_safe() {
             None,
             Some(ORG_A),
             &wire::CreateDraftRequest {
+                attachments: None,
                 original_message_id: None,
                 draft_id: grants.approval_draft.clone(),
                 account_id: ACCT_A.to_owned(),

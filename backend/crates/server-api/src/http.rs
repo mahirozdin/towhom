@@ -31,7 +31,9 @@
 //!   decoded bytes with the download-only headers of `provider_sync::stream::AttachmentStream`. Both still need the
 //!   bearer token: the grant is checked against the authenticated caller. Bytes pass through memory only (I-06).
 //! * **Drafts and send** (P8.16) — `POST /v1/drafts`, `GET`/`PATCH /v1/drafts/{id}` (draft content up to
-//!   [`MAX_DRAFT_BODY`], passed to the service and never kept), `POST /v1/drafts/{id}/send` (optional RFC 3339
+//!   [`MAX_DRAFT_BODY`], passed to the service and never kept), `POST /v1/drafts/{id}/attachments` (P12.19: the
+//!   file as an `application/octet-stream` body, read into memory up to [`MAX_UPLOAD_BODY`] and never written
+//!   anywhere; name and type from `X-Attachment-Name` / `X-Attachment-Type`), `POST /v1/drafts/{id}/send` (optional RFC 3339
 //!   `send_at`) and `POST /v1/operations/{id}/cancel`; operations of sends carry their §8.5 send state.
 //! * **Remote content** (P8.20) — `GET …/messages/{id}/remote-images/{index}` answers one proxied image under its
 //!   sniffed type with `nosniff`, a sandbox CSP and same-origin resource policy; `POST …/messages/{id}/unsubscribe`
@@ -96,6 +98,7 @@ use service::actions::{ActionKind, ActionRequest};
 use service::backfill::{BackfillChoice, BackfillControl, BackfillView};
 use service::context::{ContextRequest, Representation};
 use service::discovery::{Discovered, DiscoverySource};
+use service::draft_parts::{AttachmentRef, AttachmentSource, NewAttachment};
 use service::drafts::{DraftContent, DraftView, parse_rfc3339_ms};
 use service::mailbox_oauth::{MailboxCallback, OAuthPurpose};
 use service::overrides::OverrideRequest;
@@ -113,6 +116,9 @@ pub const MAX_BODY: usize = 64 * 1024;
 /// Largest draft request body (bytes): 1 MiB of subject and body (`service::drafts::MAX_CONTENT_BYTES`) with
 /// room for JSON escaping and 100 recipients.
 pub const MAX_DRAFT_BODY: usize = 4 * 1024 * 1024;
+/// Largest attachment upload body (bytes, P12.19): one file of `service::draft_parts::MAX_FILE_BYTES`; a larger
+/// body is `too_large` as soon as it is seen.
+pub const MAX_UPLOAD_BODY: usize = service::draft_parts::MAX_FILE_BYTES;
 /// Largest `POST /v1/ai/requests` body (bytes): a `draft_text` of `service::ai_requests::MAX_DRAFT_CHARS`
 /// characters at the JSON worst case of 6 bytes each (`\u0001`; a 4-byte UTF-8 character stays below that) plus
 /// the longest instruction and 20 message IDs, with headroom. The service's length rules decide past the transport.
@@ -1550,6 +1556,44 @@ fn original_message(id: Option<&str>) -> Result<Option<MessageId>, ServiceError>
     .transpose()
 }
 
+/// The kept attachment parts of a draft request (P12.19).
+fn attachment_refs(
+    refs: Option<Vec<wire::DraftAttachmentRef>>,
+) -> Result<Option<Vec<AttachmentRef>>, ServiceError> {
+    refs.map(|list| {
+        list.into_iter()
+            .map(|r| {
+                let source = match r.source {
+                    wire::DraftAttachmentRefSource::Draft => AttachmentSource::Draft,
+                    wire::DraftAttachmentRefSource::Original => AttachmentSource::Original,
+                };
+                AttachmentRef::new(source, &r.part_id).ok_or(ServiceError::BadRequest(
+                    "part_id must be a section number such as 2 or 2.1",
+                ))
+            })
+            .collect()
+    })
+    .transpose()
+}
+
+/// Percent-decodes an `X-Attachment-Name` (UTF-8, RFC 3986).
+fn percent_decode(raw: &str) -> Option<String> {
+    let b = raw.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' {
+            let hex = raw.get(i + 1..i + 3)?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
 fn draft_content(c: wire::DraftContent) -> DraftContent {
     DraftContent {
         to: c.to,
@@ -1566,6 +1610,16 @@ fn draft(d: DraftView) -> wire::Draft {
         account_id: d.account.to_string(),
         revision: d.revision,
         held: d.held,
+        attachments: d.attachments.map(|list| {
+            list.into_iter()
+                .map(|a| wire::DraftAttachment {
+                    part_id: a.part_id,
+                    filename: a.filename,
+                    content_type: a.content_type,
+                    size: i64::try_from(a.size).unwrap_or(i64::MAX),
+                })
+                .collect()
+        }),
     }
 }
 
@@ -1587,6 +1641,7 @@ async fn create_draft(
             .draft_id
             .parse()
             .map_err(|_| ServiceError::BadRequest("draft_id must be an ID"))?;
+        let refs = attachment_refs(body.attachments)?.unwrap_or_default();
         state
             .service
             .create_draft(
@@ -1596,6 +1651,7 @@ async fn create_draft(
                 id,
                 &draft_content(body.content),
                 original_message(body.original_message_id.as_deref())?,
+                &refs,
             )
             .await
     };
@@ -1630,6 +1686,7 @@ async fn update_draft(
         let key = idempotency_key(&headers)?;
         let id: DraftId = path_id(&id)?;
         let Json(body) = body.map_err(|_| ServiceError::BadRequest("malformed JSON body"))?;
+        let refs = attachment_refs(body.attachments)?;
         state
             .service
             .update_draft(
@@ -1639,6 +1696,61 @@ async fn update_draft(
                 body.base_revision,
                 &draft_content(body.content),
                 original_message(body.original_message_id.as_deref())?,
+                refs.as_deref(),
+            )
+            .await
+    };
+    run.await.map(|d| Json(draft(d))).map_err(|e| fail(&rid, e))
+}
+
+#[derive(Deserialize)]
+struct UploadQuery {
+    base_revision: i64,
+}
+
+/// `POST /v1/drafts/{draft_id}/attachments` (P12.19): the body is the file, read up to [`MAX_UPLOAD_BODY`] into
+/// memory only, handed to the service and dropped.
+async fn add_draft_attachment(
+    State(state): State<AppState>,
+    axum::Extension(rid): axum::Extension<RequestId>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    query: Result<Query<UploadQuery>, QueryRejection>,
+    body: axum::body::Body,
+) -> Reply<Json<wire::Draft>> {
+    let run = async {
+        let c = caller(&state, &headers, None, None).await?;
+        let key = idempotency_key(&headers)?;
+        let id: DraftId = path_id(&id)?;
+        let Query(q) =
+            query.map_err(|_| ServiceError::BadRequest("base_revision must be an integer"))?;
+        let filename = headers
+            .get(wire::headers::ATTACHMENT_NAME)
+            .and_then(|v| v.to_str().ok())
+            .and_then(percent_decode)
+            .filter(|n| !n.trim().is_empty())
+            .ok_or(ServiceError::BadRequest(
+                "X-Attachment-Name must be a percent-encoded UTF-8 file name",
+            ))?;
+        let content_type = headers
+            .get(wire::headers::ATTACHMENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        let bytes = axum::body::to_bytes(body, MAX_UPLOAD_BODY)
+            .await
+            .map_err(|_| ServiceError::TooLarge)?;
+        state
+            .service
+            .add_draft_attachment(
+                &c,
+                &key,
+                id,
+                q.base_revision,
+                NewAttachment {
+                    filename,
+                    content_type,
+                    bytes: bytes.to_vec(),
+                },
             )
             .await
     };
@@ -3931,6 +4043,10 @@ pub fn router(service: Service, instance: InstanceConfig) -> Router {
         .route(
             "/v1/drafts/{draft_id}",
             get(get_draft).merge(patch(update_draft).layer(DefaultBodyLimit::max(MAX_DRAFT_BODY))),
+        )
+        .route(
+            "/v1/drafts/{draft_id}/attachments",
+            post(add_draft_attachment).layer(DefaultBodyLimit::disable()),
         )
         .route("/v1/drafts/{draft_id}/send", post(send_draft))
         .route("/v1/live", get(live))

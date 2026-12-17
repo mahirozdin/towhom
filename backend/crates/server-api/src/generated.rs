@@ -22,6 +22,10 @@ pub mod headers {
     pub const IF_MATCH: &str = "If-Match";
     /// `Retry-After`
     pub const RETRY_AFTER: &str = "Retry-After";
+    /// `X-Attachment-Name`
+    pub const ATTACHMENT_NAME: &str = "X-Attachment-Name";
+    /// `X-Attachment-Type`
+    pub const ATTACHMENT_TYPE: &str = "X-Attachment-Type";
     /// `X-Organization-Id`
     pub const ORGANIZATION_ID: &str = "X-Organization-Id";
     /// `X-Request-Id`
@@ -2116,6 +2120,9 @@ pub struct CreateDraftRequest {
     /// The message this draft replies to or forwards (P12.18), by its canonical message ID. The backend reads the original's `Message-ID` and `References` from the provider when composing (transient, never stored) and writes `In-Reply-To` and `References` into the draft, so the reply threads at the recipient. It must be a live message of an account the caller can read (else not_found); an original without a `Message-ID` gives no threading headers. Omitted = a new conversation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub original_message_id: Option<String>,
+    /// P12.19: the attachment parts the composed draft keeps, in order: parts of the draft's current provider copy (`draft`, an update only) and parts of the original (`original`, a forward; needs `original_message_id`), copied byte for byte transiently (I-06). New files are added afterwards with addDraftAttachment. Omitted: a new draft has none, an edit keeps every attachment part of the current copy. An unknown part is 400; at most 100.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachments: Option<Vec<DraftAttachmentRef>>,
 }
 
 /// `UpdateDraftRequest` object.
@@ -2128,6 +2135,31 @@ pub struct UpdateDraftRequest {
     /// The message this draft replies to or forwards (P12.18), by its canonical message ID; an edit names it again (the draft is composed anew). The backend reads the original's `Message-ID` and `References` from the provider when composing (transient, never stored) and writes `In-Reply-To` and `References` into the draft, so the reply threads at the recipient. It must be a live message of an account the caller can read (else not_found); an original without a `Message-ID` gives no threading headers. Omitted = a new conversation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub original_message_id: Option<String>,
+    /// P12.19: the attachment parts the composed draft keeps, in order: parts of the draft's current provider copy (`draft`, an update only) and parts of the original (`original`, a forward; needs `original_message_id`), copied byte for byte transiently (I-06). New files are added afterwards with addDraftAttachment. Omitted: a new draft has none, an edit keeps every attachment part of the current copy. An unknown part is 400; at most 100.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachments: Option<Vec<DraftAttachmentRef>>,
+}
+
+/// One attachment part a composed draft keeps (P12.19).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DraftAttachmentRef {
+    /// The draft's current provider copy, or the original named by `original_message_id`.
+    pub source: DraftAttachmentRefSource,
+    /// The part's section number in that message (`2`, `2.1`, …).
+    pub part_id: String,
+}
+
+/// One attachment part of a composed draft (P12.19), described from the copy the backend just composed (never stored); `part_id` is its section number in that revision.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DraftAttachment {
+    /// `part_id`
+    pub part_id: String,
+    /// Sanitized file name.
+    pub filename: String,
+    /// `content_type`
+    pub content_type: String,
+    /// Decoded size in bytes.
+    pub size: i64,
 }
 
 /// The backend's reference to a provider draft (no content).
@@ -2141,6 +2173,9 @@ pub struct Draft {
     pub revision: i64,
     /// A send that is live or may have been delivered holds the draft (read-only until cancelled).
     pub held: bool,
+    /// P12.19: the attachment parts of the copy just saved (createDraft, updateDraft, addDraftAttachment), in order; absent from getDraft (the backend keeps no content to describe).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachments: Option<Vec<DraftAttachment>>,
 }
 
 /// `SendDraftRequest` object.
@@ -3883,6 +3918,27 @@ impl McpAuthorizationDecisionDecision {
     }
 }
 
+/// The draft's current provider copy, or the original named by `original_message_id`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum DraftAttachmentRefSource {
+    /// `draft`
+    #[serde(rename = "draft")]
+    Draft,
+    /// `original`
+    #[serde(rename = "original")]
+    Original,
+}
+
+impl DraftAttachmentRefSource {
+    /// The wire value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            DraftAttachmentRefSource::Draft => "draft",
+            DraftAttachmentRefSource::Original => "original",
+        }
+    }
+}
+
 /// The list endpoint answered the one-click POST with a 2xx status.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum UnsubscribeResultStatus {
@@ -4047,6 +4103,8 @@ pub struct Request {
     pub headers: Vec<(&'static str, String)>,
     /// JSON request body (send with `Content-Type: application/json`), if the operation has one.
     pub body: Option<String>,
+    /// Raw upload body (send with `Content-Type: application/octet-stream`), if the operation takes one (P12.19).
+    pub bytes: Option<Vec<u8>>,
     /// Whether the bearer product token must be attached.
     pub authenticated: bool,
 }
@@ -4408,6 +4466,13 @@ pub const OPERATIONS: &[OperationSpec] = &[
         method: "POST",
         path: "/v1/drafts/{draft_id}/send",
         scope: "mail:send",
+        public: false,
+    },
+    OperationSpec {
+        id: "addDraftAttachment",
+        method: "POST",
+        path: "/v1/drafts/{draft_id}/attachments",
+        scope: "mail:draft",
         public: false,
     },
     OperationSpec {
@@ -4906,6 +4971,7 @@ pub fn get_health_request(request_id: Option<&str>) -> Request {
         path: "/health".to_string(),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: false,
     }
 }
@@ -4926,6 +4992,7 @@ pub fn get_capabilities_request(request_id: Option<&str>) -> Request {
         path: "/v1/capabilities".to_string(),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: false,
     }
 }
@@ -4949,6 +5016,7 @@ pub fn get_me_request(request_id: Option<&str>, organization_id: Option<&str>) -
         path: "/v1/me".to_string(),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -4977,6 +5045,7 @@ pub fn request_account_deletion_request(
         path: "/v1/me".to_string(),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -5005,6 +5074,7 @@ pub fn get_entitlements_request(
         path: "/v1/entitlements".to_string(),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -5028,6 +5098,7 @@ pub fn list_accounts_request(request_id: Option<&str>, organization_id: Option<&
         path: "/v1/accounts".to_string(),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -5057,6 +5128,7 @@ pub fn connect_account_request(
         path: "/v1/accounts".to_string(),
         headers: hdrs,
         body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
         authenticated: true,
     }
 }
@@ -5086,6 +5158,7 @@ pub fn discover_account_settings_request(
         path: "/v1/accounts/discovery".to_string(),
         headers: hdrs,
         body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
         authenticated: true,
     }
 }
@@ -5117,6 +5190,7 @@ pub fn disconnect_account_request(
         path: format!("/v1/accounts/{}", encode_component(account_id)),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -5159,6 +5233,7 @@ pub fn get_account_snapshot_request(
         ),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -5196,6 +5271,7 @@ pub fn get_account_changes_request(
         ),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -5223,6 +5299,7 @@ pub fn get_backfill_request(
         path: format!("/v1/accounts/{}/backfill", encode_component(account_id)),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -5253,6 +5330,7 @@ pub fn set_backfill_plan_request(
         path: format!("/v1/accounts/{}/backfill", encode_component(account_id)),
         headers: hdrs,
         body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
         authenticated: true,
     }
 }
@@ -5283,6 +5361,7 @@ pub fn control_backfill_request(
         path: format!("/v1/accounts/{}/backfill", encode_component(account_id)),
         headers: hdrs,
         body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
         authenticated: true,
     }
 }
@@ -5312,6 +5391,7 @@ pub fn create_action_request(
         path: "/v1/actions".to_string(),
         headers: hdrs,
         body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
         authenticated: true,
     }
 }
@@ -5339,6 +5419,7 @@ pub fn get_operation_request(
         path: format!("/v1/operations/{}", encode_component(operation_id)),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -5368,6 +5449,7 @@ pub fn cancel_operation_request(
         path: format!("/v1/operations/{}/cancel", encode_component(operation_id)),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -5397,6 +5479,7 @@ pub fn create_draft_request(
         path: "/v1/drafts".to_string(),
         headers: hdrs,
         body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
         authenticated: true,
     }
 }
@@ -5424,6 +5507,7 @@ pub fn get_draft_request(
         path: format!("/v1/drafts/{}", encode_component(draft_id)),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -5454,6 +5538,7 @@ pub fn update_draft_request(
         path: format!("/v1/drafts/{}", encode_component(draft_id)),
         headers: hdrs,
         body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
         authenticated: true,
     }
 }
@@ -5484,12 +5569,58 @@ pub fn send_draft_request(
         path: format!("/v1/drafts/{}/send", encode_component(draft_id)),
         headers: hdrs,
         body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
         authenticated: true,
     }
 }
 
 /// Decodes the response of [`send_draft_request`].
 pub fn send_draft_decode(response: &Response<'_>) -> Result<Operation, ClientError> {
+    decode(response)
+}
+
+/// Stream one file into a draft as a new attachment part (next revision). `POST /v1/drafts/{draft_id}/attachments` · scope `mail:draft`.
+#[allow(clippy::too_many_arguments)]
+pub fn add_draft_attachment_request(
+    draft_id: &str,
+    base_revision: i64,
+    idempotency_key: &str,
+    attachment_name: &str,
+    request_id: Option<&str>,
+    organization_id: Option<&str>,
+    attachment_type: Option<&str>,
+    body: &[u8],
+) -> Request {
+    let mut hdrs: Vec<(&'static str, String)> = vec![
+        (headers::IDEMPOTENCY_KEY, idempotency_key.to_string()),
+        (headers::ATTACHMENT_NAME, attachment_name.to_string()),
+    ];
+    if let Some(v) = request_id {
+        hdrs.push((headers::REQUEST_ID, v.to_string()));
+    }
+    if let Some(v) = organization_id {
+        hdrs.push((headers::ORGANIZATION_ID, v.to_string()));
+    }
+    if let Some(v) = attachment_type {
+        hdrs.push((headers::ATTACHMENT_TYPE, v.to_string()));
+    }
+    let q: Vec<(&'static str, String)> = vec![("base_revision", base_revision.to_string())];
+    Request {
+        method: "POST",
+        path: format!(
+            "/v1/drafts/{}/attachments{}",
+            encode_component(draft_id),
+            query_string(&q)
+        ),
+        headers: hdrs,
+        body: None,
+        bytes: Some(body.to_vec()),
+        authenticated: true,
+    }
+}
+
+/// Decodes the response of [`add_draft_attachment_request`].
+pub fn add_draft_attachment_decode(response: &Response<'_>) -> Result<Draft, ClientError> {
     decode(response)
 }
 
@@ -5513,6 +5644,7 @@ pub fn search_mail_request(
         path: "/v1/search".to_string(),
         headers: hdrs,
         body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
         authenticated: true,
     }
 }
@@ -5542,6 +5674,7 @@ pub fn get_message_context_request(
         path: "/v1/context".to_string(),
         headers: hdrs,
         body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
         authenticated: true,
     }
 }
@@ -5581,6 +5714,7 @@ pub fn get_stream_grant_request(
         ),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -5616,6 +5750,7 @@ pub fn get_message_body_request(
         ),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -5653,6 +5788,7 @@ pub fn get_attachment_request(
         ),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -5687,6 +5823,7 @@ pub fn get_remote_image_request(
         ),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -5721,6 +5858,7 @@ pub fn unsubscribe_message_request(
         ),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -5756,6 +5894,7 @@ pub fn change_classification_override_request(
         ),
         headers: hdrs,
         body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
         authenticated: true,
     }
 }
@@ -5784,6 +5923,7 @@ pub fn list_smart_boxes_request(
         path: "/v1/smart-boxes".to_string(),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -5813,6 +5953,7 @@ pub fn create_smart_box_request(
         path: "/v1/smart-boxes".to_string(),
         headers: hdrs,
         body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
         authenticated: true,
     }
 }
@@ -5840,6 +5981,7 @@ pub fn get_smart_box_request(
         path: format!("/v1/smart-boxes/{}", encode_component(box_id)),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -5870,6 +6012,7 @@ pub fn update_smart_box_request(
         path: format!("/v1/smart-boxes/{}", encode_component(box_id)),
         headers: hdrs,
         body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
         authenticated: true,
     }
 }
@@ -5899,6 +6042,7 @@ pub fn delete_smart_box_request(
         path: format!("/v1/smart-boxes/{}", encode_component(box_id)),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -5926,6 +6070,7 @@ pub fn preview_smart_box_request(
         path: format!("/v1/smart-boxes/{}/preview", encode_component(box_id)),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -5952,6 +6097,7 @@ pub fn list_automations_request(
         path: "/v1/automations".to_string(),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -5983,6 +6129,7 @@ pub fn create_automation_request(
         path: "/v1/automations".to_string(),
         headers: hdrs,
         body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
         authenticated: true,
     }
 }
@@ -6010,6 +6157,7 @@ pub fn get_automation_request(
         path: format!("/v1/automations/{}", encode_component(policy_id)),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -6040,6 +6188,7 @@ pub fn update_automation_request(
         path: format!("/v1/automations/{}", encode_component(policy_id)),
         headers: hdrs,
         body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
         authenticated: true,
     }
 }
@@ -6069,6 +6218,7 @@ pub fn kill_automation_request(
         path: format!("/v1/automations/{}/kill", encode_component(policy_id)),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -6096,6 +6246,7 @@ pub fn dry_run_automation_request(
         path: format!("/v1/automations/{}/dry-run", encode_component(policy_id)),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -6129,6 +6280,7 @@ pub fn authorize_account_o_auth_request(
         ),
         headers: hdrs,
         body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
         authenticated: true,
     }
 }
@@ -6171,6 +6323,7 @@ pub fn account_o_auth_callback_request(
         path: format!("/v1/accounts/oauth/callback{}", query_string(&q)),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: false,
     }
 }
@@ -6214,6 +6367,7 @@ pub fn authorize_sign_in_request(
         path: format!("/v1/auth/authorize{}", query_string(&q)),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: false,
     }
 }
@@ -6250,6 +6404,7 @@ pub fn sign_in_callback_request(
         path: format!("/v1/auth/callback{}", query_string(&q)),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: false,
     }
 }
@@ -6275,6 +6430,7 @@ pub fn request_token_request(
         path: "/v1/auth/token".to_string(),
         headers: hdrs,
         body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
         authenticated: false,
     }
 }
@@ -6298,6 +6454,7 @@ pub fn list_sessions_request(request_id: Option<&str>, organization_id: Option<&
         path: "/v1/sessions".to_string(),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -6327,6 +6484,7 @@ pub fn revoke_session_request(
         path: format!("/v1/sessions/{}", encode_component(session_id)),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -6357,6 +6515,7 @@ pub fn register_push_request(
         path: format!("/v1/devices/{}/push", encode_component(device_id)),
         headers: hdrs,
         body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
         authenticated: true,
     }
 }
@@ -6386,6 +6545,7 @@ pub fn unregister_push_request(
         path: format!("/v1/devices/{}/push", encode_component(device_id)),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -6412,6 +6572,7 @@ pub fn get_notification_previews_request(
         path: "/v1/me/notification-previews".to_string(),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -6443,6 +6604,7 @@ pub fn set_notification_previews_request(
         path: "/v1/me/notification-previews".to_string(),
         headers: hdrs,
         body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
         authenticated: true,
     }
 }
@@ -6471,6 +6633,7 @@ pub fn list_agent_grants_request(
         path: "/v1/agent-grants".to_string(),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -6500,6 +6663,7 @@ pub fn create_agent_grant_request(
         path: "/v1/agent-grants".to_string(),
         headers: hdrs,
         body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
         authenticated: true,
     }
 }
@@ -6529,6 +6693,7 @@ pub fn revoke_agent_grant_request(
         path: format!("/v1/agent-grants/{}", encode_component(grant_id)),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -6559,6 +6724,7 @@ pub fn get_mcp_authorization_request(
         ),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -6594,6 +6760,7 @@ pub fn decide_mcp_authorization_request(
         ),
         headers: hdrs,
         body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
         authenticated: true,
     }
 }
@@ -6619,6 +6786,7 @@ pub fn list_approvals_request(request_id: Option<&str>, organization_id: Option<
         path: "/v1/approvals".to_string(),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -6648,6 +6816,7 @@ pub fn request_approval_request(
         path: "/v1/approvals".to_string(),
         headers: hdrs,
         body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
         authenticated: true,
     }
 }
@@ -6675,6 +6844,7 @@ pub fn get_approval_request(
         path: format!("/v1/approvals/{}", encode_component(approval_id)),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -6705,6 +6875,7 @@ pub fn decide_approval_request(
         path: format!("/v1/approvals/{}/decide", encode_component(approval_id)),
         headers: hdrs,
         body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
         authenticated: true,
     }
 }
@@ -6728,6 +6899,7 @@ pub fn list_webhooks_request(request_id: Option<&str>, organization_id: Option<&
         path: "/v1/webhooks".to_string(),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -6757,6 +6929,7 @@ pub fn create_webhook_request(
         path: "/v1/webhooks".to_string(),
         headers: hdrs,
         body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
         authenticated: true,
     }
 }
@@ -6786,6 +6959,7 @@ pub fn delete_webhook_request(
         path: format!("/v1/webhooks/{}", encode_component(webhook_id)),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -6818,6 +6992,7 @@ pub fn rotate_webhook_secret_request(
         ),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -6847,6 +7022,7 @@ pub fn list_webhook_deliveries_request(
         path: format!("/v1/webhooks/{}/deliveries", encode_component(webhook_id)),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -6883,6 +7059,7 @@ pub fn replay_webhook_delivery_request(
         ),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -6908,6 +7085,7 @@ pub fn list_models_request(request_id: Option<&str>, organization_id: Option<&st
         path: "/v1/models".to_string(),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -6931,6 +7109,7 @@ pub fn get_credits_request(request_id: Option<&str>, organization_id: Option<&st
         path: "/v1/credits".to_string(),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -6960,6 +7139,7 @@ pub fn create_ai_request_request(
         path: "/v1/ai/requests".to_string(),
         headers: hdrs,
         body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
         authenticated: true,
     }
 }
@@ -6989,6 +7169,7 @@ pub fn ai_search_request(
         path: "/v1/ai/search".to_string(),
         headers: hdrs,
         body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
         authenticated: true,
     }
 }
@@ -7012,6 +7193,7 @@ pub fn get_ai_consent_request(request_id: Option<&str>, organization_id: Option<
         path: "/v1/ai/consent".to_string(),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -7041,6 +7223,7 @@ pub fn set_ai_consent_request(
         path: "/v1/ai/consent".to_string(),
         headers: hdrs,
         body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
         authenticated: true,
     }
 }
@@ -7069,6 +7252,7 @@ pub fn export_account_data_request(
         path: "/v1/privacy/export".to_string(),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -7092,6 +7276,7 @@ pub fn list_byok_keys_request(request_id: Option<&str>, organization_id: Option<
         path: "/v1/ai/byok-keys".to_string(),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -7122,6 +7307,7 @@ pub fn put_byok_key_request(
         path: format!("/v1/ai/byok-keys/{}", encode_component(provider)),
         headers: hdrs,
         body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
         authenticated: true,
     }
 }
@@ -7151,6 +7337,7 @@ pub fn revoke_byok_key_request(
         path: format!("/v1/ai/byok-keys/{}", encode_component(provider)),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -7174,6 +7361,7 @@ pub fn list_reminders_request(request_id: Option<&str>, organization_id: Option<
         path: "/v1/reminders".to_string(),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -7203,6 +7391,7 @@ pub fn create_reminder_request(
         path: "/v1/reminders".to_string(),
         headers: hdrs,
         body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
         authenticated: true,
     }
 }
@@ -7232,6 +7421,7 @@ pub fn cancel_reminder_request(
         path: format!("/v1/reminders/{}/cancel", encode_component(reminder_id)),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -7258,6 +7448,7 @@ pub fn get_working_hours_request(
         path: "/v1/me/working-hours".to_string(),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -7287,6 +7478,7 @@ pub fn set_working_hours_request(
         path: "/v1/me/working-hours".to_string(),
         headers: hdrs,
         body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
         authenticated: true,
     }
 }
@@ -7313,6 +7505,7 @@ pub fn list_scheduled_sends_request(
         path: "/v1/sends/scheduled".to_string(),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -7341,6 +7534,7 @@ pub fn list_memberships_request(
         path: "/v1/memberships".to_string(),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -7370,6 +7564,7 @@ pub fn invite_member_request(
         path: "/v1/memberships".to_string(),
         headers: hdrs,
         body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
         authenticated: true,
     }
 }
@@ -7400,6 +7595,7 @@ pub fn change_membership_role_request(
         path: format!("/v1/memberships/{}", encode_component(membership_id)),
         headers: hdrs,
         body: Some(serde_json::to_string(body).expect("generated request bodies serialize")),
+        bytes: None,
         authenticated: true,
     }
 }
@@ -7429,6 +7625,7 @@ pub fn remove_membership_request(
         path: format!("/v1/memberships/{}", encode_component(membership_id)),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -7458,6 +7655,7 @@ pub fn accept_membership_request(
         path: format!("/v1/memberships/{}/accept", encode_component(membership_id)),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -7486,6 +7684,7 @@ pub fn list_my_invitations_request(
         path: "/v1/me/invitations".to_string(),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }
@@ -7521,6 +7720,7 @@ pub fn list_audit_events_request(
         path: format!("/v1/audit{}", query_string(&q)),
         headers: hdrs,
         body: None,
+        bytes: None,
         authenticated: true,
     }
 }

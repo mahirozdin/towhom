@@ -288,6 +288,38 @@ class ContractLint(unittest.TestCase):
                       '    decode_binary(response)', rust)
 
 
+    def test_binary_upload_rules_are_red(self):
+        # P12.19: the draft attachment upload is the one binary request body — a POST whose only body content is
+        # application/octet-stream with a string/binary schema, required.
+        path = '/v1/drafts/{draft_id}/attachments'
+        body = lambda s: s['paths'][path]['post']['requestBody']  # noqa: E731
+        def with_json(s):
+            body(s)['content']['application/json'] = {'schema': {'$ref': '#/components/schemas/Draft'}}
+        self.assertTrue(has(lint(with_json), 'requestBody'))
+        def wrong_schema(s):
+            body(s)['content']['application/octet-stream']['schema'] = {'type': 'string'}
+        self.assertTrue(has(lint(wrong_schema), 'binary upload'))
+        def optional(s):
+            body(s)['required'] = False
+        self.assertTrue(has(lint(optional), 'must be required'))
+        def on_patch(s):
+            s['paths'][path]['patch'] = s['paths'][path].pop('post')
+        self.assertTrue(has(lint(on_patch), 'binary upload'))
+
+    def test_binary_uploads_send_raw_bytes(self):
+        ops = {o['id']: o for o in openapi_gen.operations(SPEC)}
+        self.assertTrue(ops['addDraftAttachment']['upload'])
+        self.assertIsNone(ops['addDraftAttachment']['body'])
+        self.assertFalse(ops['createDraft']['upload'])
+        ts = openapi_gen.render_ts(SPEC)
+        self.assertIn('  body: Blob | ArrayBuffer | Uint8Array;', ts)
+        self.assertIn("headers, true, opts.signal, { binary: opts.body });", ts)
+        self.assertIn("h.set('Content-Type', 'application/octet-stream');", ts)
+        rust = openapi_gen.render_rust(SPEC)
+        self.assertIn('body: &[u8],\n) -> Request {', rust)
+        self.assertIn('bytes: Some(body.to_vec()),', rust)
+
+
 class Generation(unittest.TestCase):
     def test_committed_clients_match_fresh_generation(self):
         outputs = openapi_gen.generate(SPEC)

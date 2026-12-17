@@ -26,6 +26,10 @@
 // `send_at`; a scheduled send has no Undo Send hold, it waits for its time and stays cancellable (here until the
 // backend took it, then in the Scheduled view). Until the backend has it the send waits on this device: the
 // composer and the Scheduled view say it is waiting for sync (`waiting_for_sync`).
+// P12.19 attachments (src/composer/attachments.ts): "Attach files" adds files (each at most 25 MiB, sealed with the
+// local draft until it is sent, so offline drafts keep them); each can be removed while editing. A forward lists the
+// original's attachments, all kept at first; the user chooses which to keep (the backend copies those from the
+// original). Their sizes count in the message size estimate against the mailbox limit.
 import { type ClipboardEvent, type FormEvent, useEffect, useRef, useState } from 'react';
 import { AiPanel } from '../ai/AiPanel';
 import type { AiApply, AiSource } from '../ai/aiPanel';
@@ -37,6 +41,7 @@ import {
 } from '../../composer/reply';
 import { type SuggestedSendTime, sendTimeSuggestions } from '../../composer/schedule';
 import { estimateMessageBytes, megabytes, sizeState, type SizeState } from '../../composer/size';
+import { attachFile, attachmentSizes } from '../../composer/attachments';
 import { customTime } from '../reminders/reminderTime';
 import type { WorkingHoursView } from '../../sync/reminders';
 import {
@@ -44,7 +49,9 @@ import {
 } from '../../composer/undoSend';
 import { useLocale, useT } from '../../i18n/I18nProvider';
 import type { MessageKey } from '../../i18n';
-import { type DraftProblem, type LocalDraft, checkDraft, holdRunning, parseRecipients } from '../../store/drafts';
+import {
+  type DraftAttachment, type DraftProblem, type LocalDraft, DraftError, checkAttachments, checkDraft, holdRunning, parseRecipients,
+} from '../../store/drafts';
 import { type MailStoreCaller, cancelSend, draftProblem, queueSend, saveDraft } from '../../store/mailbox';
 
 export interface ComposerFields {
@@ -107,6 +114,65 @@ export interface ComposerViewProps {
   autosave?: AutosaveNote | null;
   /** P12.10: Send later — the suggested times, the chosen one (null = send now) and its change. */
   schedule?: ComposerSchedule;
+  /** P12.19: the draft's attachments and their changes; omitted = no attachment controls. */
+  attachments?: ComposerAttachments;
+}
+
+export interface ComposerAttachments {
+  list: readonly DraftAttachment[];
+  /** A forward's original attachments the user may keep (by section number). */
+  original?: readonly { partId: string; filename: string; mimeType: string; size: number }[];
+  onAdd(files: readonly File[]): void;
+  onRemove(key: string): void;
+  onKeepOriginal(partId: string, keep: boolean): void;
+}
+
+/** Attach files, the attached ones (removable) and a forward's original attachments to keep (P12.19). */
+function AttachmentControls({ a, locked }: { a: ComposerAttachments; locked: boolean }) {
+  const t = useT();
+  const input = useRef<HTMLInputElement>(null);
+  const kept = new Set(a.list.flatMap((x) => (x.original !== undefined ? [x.original] : [])));
+  const files = a.list.filter((x) => x.original === undefined);
+  return (
+    <fieldset className="composer-attachments" data-part="attachments">
+      <legend>{t('mail.compose.attachments')}</legend>
+      {a.original?.length ? (
+        <ul className="composer-attachments-original" aria-label={t('mail.compose.attachments.original')}>
+          {a.original.map((o) => (
+            <li key={o.partId}>
+              <label>
+                <input type="checkbox" data-original-part={o.partId} checked={kept.has(o.partId)} disabled={locked}
+                  onChange={(e) => a.onKeepOriginal(o.partId, e.currentTarget.checked)} />
+                <span dir="auto">{o.filename}</span> <span>{t('mail.compose.attachments.size', { size: megabytes(o.size) })}</span>
+              </label>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {files.length ? (
+        <ul className="composer-attachments-files">
+          {files.map((f) => (
+            <li key={f.key} data-attachment={f.key}>
+              <span dir="auto">{f.name}</span> <span>{t('mail.compose.attachments.size', { size: megabytes(f.size) })}</span>
+              <button type="button" data-action="remove-attachment" disabled={locked} onClick={() => a.onRemove(f.key)}
+                aria-label={t('mail.compose.attachments.remove', { name: f.name })}>
+                {t('mail.compose.attachments.removeShort')}
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      <input ref={input} id="composer-attach" type="file" multiple hidden disabled={locked}
+        onChange={(e) => {
+          const picked = Array.from(e.currentTarget.files ?? []);
+          e.currentTarget.value = '';
+          if (picked.length) a.onAdd(picked);
+        }} />
+      <button type="button" data-action="attach" disabled={locked} onClick={() => input.current?.click()}>
+        {t('mail.compose.attachments.add')}
+      </button>
+    </fieldset>
+  );
 }
 
 export interface ComposerSchedule {
@@ -208,7 +274,7 @@ function Review({ review, onConfirm, onBack }: { review: SendReview; onConfirm: 
 
 export function ComposerView({
   fields, status, onChange, onSave, onSend, onCancelSend, onConfirmSend, onBackToEdit, onUndoSend, now, size = null,
-  undoSeconds, onUndoSecondsChange, mode = 'new', quote, signature, autosave = null, schedule,
+  undoSeconds, onUndoSecondsChange, mode = 'new', quote, signature, autosave = null, schedule, attachments,
 }: ComposerViewProps) {
   const t = useT();
   const time = useTimeText();
@@ -262,6 +328,7 @@ export function ComposerView({
       <input id="composer-subject" type="text" {...field('subject')} />
       <label htmlFor="composer-body">{t('mail.compose.body')}</label>
       <textarea id="composer-body" rows={12} {...field('body')} onPaste={pasteBody} />
+      {attachments ? <AttachmentControls a={attachments} locked={locked} /> : null}
       {signature ? (
         <details className="composer-signature" data-part="signature">
           <summary>{t('mail.compose.signature')}</summary>
@@ -433,6 +500,14 @@ export function Composer({
   const [status, setStatus] = useState<ComposerStatus>(() => startStatus(draft));
   const [sendAt, setSendAt] = useState<Date | null>(null);
   const clock = schedule?.now ?? (() => new Date());
+  // P12.19: a reopened draft keeps its attachments; a new forward starts with every original attachment kept.
+  const originalFiles = reply?.mode === 'forward' && !draft ? reply.original.attachments ?? [] : [];
+  const [attachments, setAttachments] = useState<DraftAttachment[] | undefined>(() => {
+    if (draft) return draft.attachments;
+    if (!originalFiles.length) return undefined;
+    return originalFiles.map((o) => ({ key: `original-${o.partId}`, name: o.filename, type: o.mimeType, size: o.size, original: o.partId }));
+  });
+  const [offered] = useState(originalFiles);
 
   useEffect(() => {
     if (ownProp) return;
@@ -507,9 +582,9 @@ export function Composer({
   };
   const fail = (e: unknown) => setStatus({ step: 'error', problem: draftProblem(e) ?? 'failed' });
   const editing = status.step === 'editing';
-  const latest = useRef({ fields, signature, editing });
+  const latest = useRef({ fields, signature, editing, attachments });
   useEffect(() => {
-    latest.current = { fields, signature, editing };
+    latest.current = { fields, signature, editing, attachments };
   });
   // The saved body: the user's text, then (new messages) the signature, then the quoted history.
   const bodyOf = (f: ComposerFields) => (signatureOn || quote
@@ -519,6 +594,7 @@ export function Composer({
   const inputOf = (f: ComposerFields) => ({
     draftId, accountId, to: parseRecipients(f.to), cc: parseRecipients(f.cc), bcc: parseRecipients(f.bcc ?? ''),
     subject: f.subject, body: bodyOf(f), ...(originalMessageId ? { originalMessageId } : {}),
+    ...(latest.current.attachments !== undefined ? { attachments: latest.current.attachments } : {}),
   });
   // The signature setting is written on leaving its field, on save and with the autosave, never per keystroke.
   const persistSignature = () => {
@@ -533,7 +609,7 @@ export function Composer({
   };
   const size: ComposerSize | null = messageLimitBytes
     ? (() => {
-      const bytes = estimateMessageBytes({ subject: fields.subject, text: bodyOf(fields) });
+      const bytes = estimateMessageBytes({ subject: fields.subject, text: bodyOf(fields), attachments: attachmentSizes(attachments) });
       return { state: sizeState(bytes, messageLimitBytes), bytes, limit: messageLimitBytes };
     })()
     : null;
@@ -589,6 +665,15 @@ export function Composer({
           ...(src.online ? { online: src.online() } : {}),
         });
         providerRevision.current = r.revision;
+        // Where the provider draft now holds each file (kept for the next save, so it is not uploaded again).
+        const placed = r.attachments;
+        if (placed) {
+          const at = new Map(placed.map((a) => [a.key, a.part] as const));
+          setAttachments((cur) => cur?.map((a) => {
+            const part = at.get(a.key);
+            return part ? { ...a, part } : a;
+          }));
+        }
         if (r.outcome === 'conflict' || r.outcome === 'held') providerStopped.current = true;
         setAutosaveNote(r.outcome);
       }, () => {
@@ -597,7 +682,7 @@ export function Composer({
     }, autosaveDelayMs);
     return () => clearTimeout(h);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [fields, signature, editing, autosaveOn, autosaveDelayMs, store]);
+  }, [fields, signature, editing, autosaveOn, autosaveDelayMs, store, attachments]);
 
   const queued = status.step === 'queued' || status.step === 'holding' || status.step === 'scheduled';
   const schedNow = clock();
@@ -619,6 +704,37 @@ export function Composer({
       } : {})}
       mode={reply?.mode ?? 'new'}
       quote={quote}
+      attachments={{
+        list: attachments ?? [],
+        ...(offered.length ? { original: offered } : {}),
+        onAdd: (files) => {
+          Promise.all(files.map((f) => attachFile(f, newId()))).then((added) => {
+            const next = checkAttachments([...(latest.current.attachments ?? []), ...added]);
+            dirty.current = true;
+            setAttachments(next);
+            setStatus({ step: 'editing' });
+          }).catch((e: unknown) => {
+            setStatus({ step: 'error', problem: e instanceof DraftError ? e.problem : 'bad_attachment' });
+          });
+        },
+        onRemove: (key) => {
+          dirty.current = true;
+          setAttachments((cur) => cur?.filter((a) => a.key !== key));
+          setStatus({ step: 'editing' });
+        },
+        onKeepOriginal: (partId, keep) => {
+          const o = offered.find((x) => x.partId === partId);
+          if (!o) return;
+          dirty.current = true;
+          setAttachments((cur) => {
+            const rest = (cur ?? []).filter((a) => a.original !== partId);
+            return keep
+              ? [...rest, { key: `original-${partId}`, name: o.filename, type: o.mimeType, size: o.size, original: partId }]
+              : rest;
+          });
+          setStatus({ step: 'editing' });
+        },
+      }}
       autosave={autosaveNote}
       {...(signatureOn ? {
         signature: {

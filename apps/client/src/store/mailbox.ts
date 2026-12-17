@@ -174,7 +174,7 @@ export const cancelSend = (store: MailStoreCaller, draftId: string) => store.cal
 export const listPendingSends = async (store: MailStoreCaller, accountId: string): Promise<LocalDraft[]> =>
   (await store.call('listDrafts', accountId)).filter((d) => d.status === 'pending_send');
 
-const PROBLEMS: readonly DraftProblem[] = ['no_recipient', 'bad_address', 'too_many_recipients', 'too_large', 'not_editable', 'unknown_draft', 'bad_send_time'];
+const PROBLEMS: readonly DraftProblem[] = ['no_recipient', 'bad_address', 'too_many_recipients', 'too_large', 'not_editable', 'unknown_draft', 'bad_send_time', 'bad_attachment'];
 
 /** The draft problem behind an error from the store (also across the Worker boundary), or null. */
 export function draftProblem(e: unknown): DraftProblem | null {
