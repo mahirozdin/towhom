@@ -63,7 +63,7 @@ without a session that receives one says it can be closed. Other: a provider's o
 the backend's autodiscovery (P12.12, `POST /v1/accounts/discovery`) proposes a preset (Workspace / Microsoft 365 by MX)
 or IMAP / JMAP servers that fill the manual settings form (host, port, SSL/TLS or STARTTLS; never port 25); hosts
 outside the address domain or guessed must be confirmed before the password field's value is sent; when nothing is
-found the form is filled in by hand ([ADR-0021](../adr/0021-onboarding-other-preset-and-journeys-deferred.md)). **Step 4** (`Onboarding.tsx`): the inbox can be opened at once; connection
+found the form is filled in by hand; an answer for an address the user has since edited is dropped (P12.22) ([ADR-0021](../adr/0021-onboarding-other-preset-and-journeys-deferred.md)). **Step 4** (`Onboarding.tsx`): the inbox can be opened at once; connection
 state and history coverage (`GET …/backfill`, never 100 % while running); the offline scope (surface default) saved as
 the backfill plan; notifications asked in context (only where the surface can show them); all skippable. **Step 5**:
 Important, All Inbox, categories, VIP, visible pending classification. **Step 6**: BYOK pointer, the plan's AI trial

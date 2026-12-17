@@ -392,6 +392,46 @@ describe('onboarding journey — Other (IMAP/JMAP)', () => {
     });
   });
 
+  it('a discovery answer for an address the user has since changed is dropped (P12.22)', async () => {
+    type Discovery = Awaited<ReturnType<OnboardingApi['discoverAccountSettings']>>;
+    const answers = new Map<string, (d: Discovery) => void>();
+    const api = fakeApi(['pending'], {
+      discoverAccountSettings: (o) => new Promise<Discovery>((resolve) => { answers.set(o.body.email, resolve); }),
+    });
+    const servers = (domain: string): Discovery => ({
+      result: 'imap', provider_preset: 'other', source: 'srv', confirm: false,
+      servers: { imap: { host: `imap.${domain}`, port: 993, security: 'implicit_tls' }, smtp: { host: `smtp.${domain}`, port: 465, security: 'implicit_tls' } },
+    });
+    await render(baseProps(api));
+    await click('Other (IMAP/JMAP)');
+    await type('#other-email', 'a@old.example');
+    await submit('#other-email');
+    expect(el().querySelector('[data-guide="other"]')?.getAttribute('data-result')).toBe('discovering');
+    // The address field stays editable while discovery runs; the user switches to another address.
+    await type('#other-email', 'b@new.example');
+    await act(async () => answers.get('a@old.example')?.(servers('old.example')));
+    expect(el().querySelector('[data-guide="other"]')?.getAttribute('data-result')).toBe('idle');
+    expect(el().querySelector('#other-imap-host')).toBeNull();
+
+    // A late answer for the old address after the new lookup started must not overwrite the new one either.
+    await type('#other-email', 'a@old.example');
+    await submit('#other-email');
+    await type('#other-email', 'b@new.example');
+    await submit('#other-email');
+    await act(async () => answers.get('b@new.example')?.(servers('new.example')));
+    await act(async () => answers.get('a@old.example')?.(servers('old.example')));
+    expect(el().querySelector('[data-guide="other"]')?.getAttribute('data-result')).toBe('found');
+    expect([value('#other-imap-host'), value('#other-smtp-host')]).toEqual(['imap.new.example', 'smtp.new.example']);
+
+    await type('#other-secret', 'parola');
+    await submit('#other-secret');
+    expect(api.connectAccount).toHaveBeenCalledTimes(1);
+    expect(api.connectAccount.mock.calls[0]?.[0].body).toMatchObject({
+      email: 'b@new.example',
+      servers: { imap: { host: 'imap.new.example' }, smtp: { host: 'smtp.new.example' } },
+    });
+  });
+
   it('an address the backend refuses asks for a full address; a failed connect keeps the form', async () => {
     const api = fakeApi(['pending'], { discoverAccountSettings: async () => { throw apiError(400); } });
     await render(baseProps(api));

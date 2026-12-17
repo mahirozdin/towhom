@@ -304,6 +304,9 @@ function OtherGuide({ api, busy, onPreset, onSubmit }: {
   const [secret, setSecret] = useState('');
   const [error, setError] = useState<{ field: FormField | 'secret' | 'confirm'; error: FormError | 'secret' | 'confirm' } | null>(null);
   const settingsHeading = useRef<HTMLHeadingElement>(null);
+  // Each lookup and each address edit takes a new number; an answer whose number is no longer current belongs to an
+  // address the user has since changed and is dropped (P12.22), so old servers never receive the new password.
+  const lookup = useRef(0);
   const showSettings = result === 'found' || result === 'manual';
   useEffect(() => {
     if (showSettings) settingsHeading.current?.focus();
@@ -316,12 +319,14 @@ function OtherGuide({ api, busy, onPreset, onSubmit }: {
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address)) return setResult('invalid');
     const known = presetForAddress(address);
     if (known) return onPreset(known, address);
+    const ticket = ++lookup.current;
     setResult('discovering');
     setProblem(null);
     setError(null);
     setConfirmed(false);
     try {
       const d = await discoverServers(api, address);
+      if (ticket !== lookup.current) return;
       if (d.result === 'preset') {
         const key = d.provider_preset as PresetKey | undefined;
         if (key && PICKER.some((p) => p.key === key && p.key !== 'other')) return onPreset(key, address);
@@ -333,6 +338,7 @@ function OtherGuide({ api, busy, onPreset, onSubmit }: {
       setForm(formFromDiscovery(d));
       setResult('found');
     } catch (e) {
+      if (ticket !== lookup.current) return;
       const p = discoveryProblem(e);
       if (p === 'address') return setResult('invalid');
       setProblem(p);
@@ -381,7 +387,7 @@ function OtherGuide({ api, busy, onPreset, onSubmit }: {
       <form onSubmit={(e) => void lookUp(e)}>
         <label htmlFor="other-email">{t('onboarding.connect.address')}</label>
         <input id="other-email" type="email" autoComplete="email" value={email} aria-invalid={result === 'invalid'}
-          onChange={(e) => { setEmail(e.target.value); setResult('idle'); setFound(null); }} />
+          onChange={(e) => { lookup.current += 1; setEmail(e.target.value); setResult('idle'); setFound(null); }} />
         <button type="submit" disabled={result === 'discovering'}>{t('onboarding.continue')}</button>
       </form>
       <div role="status" aria-live="polite">
