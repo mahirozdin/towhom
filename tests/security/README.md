@@ -1,6 +1,6 @@
 # Security suite
 
-> Last updated: 2026-12-18 — P17.05
+> Last updated: 2026-12-18 — P17.03
 > Source: blueprint §17.1 (security class), [security tests](../../docs/quality/testing.md#security-tests), [threat model](../../docs/security/threat-model.md) · Owner of: the security class registry, the SAST rules and the secret history scan
 
 One place that answers "is every §17.1 security class proven, and by what?" (TODO P17.05).
@@ -51,4 +51,4 @@ python3 tests/security/security.py run --offline   # without the network gates (
 python3 tests/security/security.py run --final     # GA (P17.10): fails while a class is pending or manual
 ```
 
-Open: backup leak scan of decrypted backups (P17.03), penetration test (P17.08, M18).
+Open: penetration test (P17.08, M18).

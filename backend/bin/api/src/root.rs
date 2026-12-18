@@ -6,7 +6,8 @@
 //! pool, a change-feed cursor keyring and request quotas read from the environment and secret files
 //! ([`RootConfig::from_env`]); the `LISTEN` task that feeds `WS /v1/live` ([`service::Service::run_live_listener`],
 //! restarted with backoff); the webhook delivery loop when configured ([`crate::webhooks::deliver_until`]); the
-//! webhook retention loop ([`crate::webhooks::prune_until`], always); and a
+//! webhook retention loop ([`crate::webhooks::prune_until`], always); the account erase loop
+//! ([`crate::privacy::erase_until`], always, P17.03); and a
 //! graceful shutdown on `SIGTERM`/`SIGINT` (stop accepting, drain in-flight requests
 //! for at most [`SHUTDOWN_GRACE`], stop the listener task, close the pool).
 //!
@@ -755,6 +756,11 @@ pub async fn run(
         stop_rx.clone(),
         crate::webhooks::PRUNE_EVERY,
     ));
+    let erase_task = tokio::spawn(crate::privacy::erase_until(
+        service.clone(),
+        stop_rx.clone(),
+        crate::privacy::ERASE_EVERY,
+    ));
     let mut drain = stop_rx;
     let mut server = tokio::spawn(server_api::http::serve_until(
         listener,
@@ -795,6 +801,7 @@ pub async fn run(
         let _ = tokio::time::timeout(SHUTDOWN_GRACE, task).await;
     }
     let _ = tokio::time::timeout(SHUTDOWN_GRACE, prune_task).await;
+    let _ = tokio::time::timeout(SHUTDOWN_GRACE, erase_task).await;
     let _ = tokio::time::timeout(SHUTDOWN_GRACE, listen_pool.close()).await;
     let _ = tokio::time::timeout(SHUTDOWN_GRACE, pool.close()).await;
     if let Some(vault) = vault_pool {

@@ -18,8 +18,10 @@
 //!   metadata (never the key); it is audited;
 //! * deletion with a stale authentication is `401 step_up_required`, audited `denied`, and changes nothing; a fresh
 //!   one is `202` with a recorded request whose `complete_by` is 30 days after `requested_at`, and every session of
-//!   the caller is revoked at once (their token is 401 afterwards); a repeat answers the same request and revokes
-//!   again every session signed in since, also after a failed revoke (P12.23);
+//!   the caller is revoked at once (their token is 401 afterwards); a retry after a failed revoke answers the same
+//!   request and revokes every session (P12.23); once accepted the account is pending deletion, so a session that
+//!   appears afterwards is refused too (P17.03); the owner of a team organization with other members is refused
+//!   with `409 owner_of_team` (owner decision KR44, P17.03), so the deleting member here is a member of A;
 //! * another tenant naming A is 404 on every one of these and changes nothing.
 //!
 //! Needs PostgreSQL: `TOWHOM_TEST_DATABASE_URL`, else a throwaway `postgres:18.6` container through Docker.
@@ -435,13 +437,34 @@ async fn byok_keys_export_and_deletion_over_http() {
     );
     assert_eq!(jobs().await, 0);
 
+    // KR44 (P17.03): the owner of a team organization with other members is refused; nothing recorded, nobody
+    // signed out. The rest of the flow is a member's request.
+    f.set_authenticated_ago(U_OWNER_A, 0).await;
+    assert_eq!(
+        call(
+            &app,
+            wire::request_account_deletion_request("del-owner", None, Some(ORG_A)),
+            &owner
+        )
+        .await
+        .code(),
+        (409, "owner_of_team".to_owned())
+    );
+    assert_eq!(jobs().await, 0);
+    assert_eq!(
+        call(&app, wire::get_me_request(None, Some(ORG_A)), &owner)
+            .await
+            .status,
+        200
+    );
+
     // Stale authentication: typed step-up, audited denied, nothing recorded, the session stays valid.
-    f.set_authenticated_ago(U_OWNER_A, 3600).await;
+    f.set_authenticated_ago(U_READER_A, 3600).await;
     assert_eq!(
         call(
             &app,
             wire::request_account_deletion_request("del-stale", None, Some(ORG_A)),
-            &owner
+            &reader
         )
         .await
         .code(),
@@ -453,22 +476,23 @@ async fn byok_keys_export_and_deletion_over_http() {
             "SELECT count(*) FROM audit_events WHERE action = 'privacy.deletion.request' AND outcome = 'denied'"
         )
         .await,
-        1
+        2,
+        "the refused owner and the stale member"
     );
     assert_eq!(
-        call(&app, wire::get_me_request(None, Some(ORG_A)), &owner)
+        call(&app, wire::get_me_request(None, Some(ORG_A)), &reader)
             .await
             .status,
         200
     );
 
-    // Fresh: accepted, recorded, every session of the owner revoked at once.
-    f.set_authenticated_ago(U_OWNER_A, 0).await;
-    let laptop = sign_in_again(&f, U_OWNER_A, "laptop").await;
+    // Fresh: accepted, recorded, every session of the member revoked at once.
+    f.set_authenticated_ago(U_READER_A, 0).await;
+    let laptop = sign_in_again(&f, U_READER_A, "laptop").await;
     let r = call(
         &app,
         wire::request_account_deletion_request("del-1", None, Some(ORG_A)),
-        &owner,
+        &reader,
     )
     .await;
     assert_eq!(r.status, 202, "{}", r.text());
@@ -484,7 +508,7 @@ async fn byok_keys_export_and_deletion_over_http() {
     assert_eq!(
         f.count(&format!(
             "SELECT count(*) FROM deletion_jobs WHERE id = '{}' AND organization_id = '{ORG_A}'
-                AND target_kind = 'user' AND target_id = '{U_OWNER_A}' AND requested_by = '{U_OWNER_A}'
+                AND target_kind = 'user' AND target_id = '{U_READER_A}' AND requested_by = '{U_READER_A}'
                 AND state = 'requested'",
             d.deletion_id
         ))
@@ -498,7 +522,7 @@ async fn byok_keys_export_and_deletion_over_http() {
         .await,
         1
     );
-    for t in [&owner, &laptop] {
+    for t in [&reader, &laptop] {
         assert_eq!(
             call(&app, wire::get_me_request(None, Some(ORG_A)), t)
                 .await
@@ -507,7 +531,7 @@ async fn byok_keys_export_and_deletion_over_http() {
         );
     }
     // Nobody else is signed out.
-    for (t, org) in [(&reader, ORG_A), (&other, ORG_B)] {
+    for (t, org) in [(&owner, ORG_A), (&other, ORG_B)] {
         assert_eq!(
             call(&app, wire::get_me_request(None, Some(org)), t)
                 .await
@@ -516,22 +540,17 @@ async fn byok_keys_export_and_deletion_over_http() {
         );
     }
 
-    // A repeat (signed in again) answers the same open request and signs that new session out too (P12.23).
-    let again = sign_in_again(&f, U_OWNER_A, "phone").await;
-    let r = call(
-        &app,
-        wire::request_account_deletion_request("del-2", None, Some(ORG_A)),
-        &again,
-    )
-    .await;
-    assert_eq!(r.status, 202, "{}", r.text());
-    let repeat = r.ok(wire::request_account_deletion_decode);
-    assert_eq!(repeat.deletion_id, d.deletion_id);
-    assert_eq!(repeat.sessions_revoked, 1);
+    // P17.03: while the request is pending the account is `deleting`, so even a session that appears afterwards
+    // (the sign-in itself is refused, privacy_lifecycle.rs) is refused and no second request can be made.
+    let again = sign_in_again(&f, U_READER_A, "phone").await;
     assert_eq!(
-        call(&app, wire::get_me_request(None, Some(ORG_A)), &again)
-            .await
-            .code(),
+        call(
+            &app,
+            wire::request_account_deletion_request("del-2", None, Some(ORG_A)),
+            &again,
+        )
+        .await
+        .code(),
         (401, "unauthorized".to_owned())
     );
     assert_eq!(jobs().await, 1);
@@ -560,11 +579,12 @@ async fn byok_keys_export_and_deletion_over_http() {
 async fn deletion_retry_after_failed_revoke_signs_every_device_out() {
     let f = ApiFixture::start().await.expect("fixture");
     let app = router(f.service.clone(), InstanceConfig::default());
-    let owner = token(U_OWNER_A);
-    let reader = token(U_READER_A);
+    // The member deletes (KR44 refuses the owner of a team with other members); the owner is the bystander.
+    let owner = token(U_READER_A);
+    let reader = token(U_OWNER_A);
     let jobs = || f.count("SELECT count(*) FROM deletion_jobs");
-    f.set_authenticated_ago(U_OWNER_A, 0).await;
-    let laptop = sign_in_again(&f, U_OWNER_A, "laptop").await;
+    f.set_authenticated_ago(U_READER_A, 0).await;
+    let laptop = sign_in_again(&f, U_READER_A, "laptop").await;
 
     // The revoke fails once (the session store refuses the sign-out update).
     f.exec(

@@ -35,7 +35,7 @@ pub mod headers {
 /// Opaque correlation ID, e.g. req_123.
 pub type RequestId = String;
 
-/// Machine-readable error code. Status mapping (§13.2): 403 scope_required, 409 conflict, 410 cursor_expired, 422 invalid_policy, 429 rate_limited (with Retry-After), 503 provider_unavailable; plus 400 bad_request, 401 unauthorized, 401 step_up_required (re-authenticate, the session stays valid), 404 not_found, 409 waiting_for_sync (a scheduled send whose draft is not at the provider yet), 413 too_large (stream size limit), 500 internal, and for AI requests 403 ai_unavailable (AI off, not configured or no model can serve), 403 consent_required (no AI consent), 402 insufficient_credits and 409 needs_permission (another provider or model needs the user's permission). New codes are additive; clients treat an unknown code by its status.
+/// Machine-readable error code. Status mapping (§13.2): 403 scope_required, 409 conflict, 410 cursor_expired, 422 invalid_policy, 429 rate_limited (with Retry-After), 503 provider_unavailable; plus 400 bad_request, 401 unauthorized, 401 step_up_required (re-authenticate, the session stays valid), 404 not_found, 409 waiting_for_sync (a scheduled send whose draft is not at the provider yet), 413 too_large (stream size limit), 500 internal, and for AI requests 403 ai_unavailable (AI off, not configured or no model can serve), 403 consent_required (no AI consent), 402 insufficient_credits and 409 needs_permission (another provider or model needs the user's permission), 409 owner_of_team (account deletion by the owner of a team organization that still has other members, KR44). New codes are additive; clients treat an unknown code by its status.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ErrorCode {
     /// `bad_request`
@@ -89,6 +89,9 @@ pub enum ErrorCode {
     /// `needs_permission`
     #[serde(rename = "needs_permission")]
     NeedsPermission,
+    /// `owner_of_team`
+    #[serde(rename = "owner_of_team")]
+    OwnerOfTeam,
 }
 
 impl ErrorCode {
@@ -112,6 +115,7 @@ impl ErrorCode {
             ErrorCode::ConsentRequired => "consent_required",
             ErrorCode::InsufficientCredits => "insufficient_credits",
             ErrorCode::NeedsPermission => "needs_permission",
+            ErrorCode::OwnerOfTeam => "owner_of_team",
         }
     }
 
@@ -135,6 +139,7 @@ impl ErrorCode {
             ErrorCode::ConsentRequired => 403,
             ErrorCode::InsufficientCredits => 402,
             ErrorCode::NeedsPermission => 409,
+            ErrorCode::OwnerOfTeam => 409,
         }
     }
 }

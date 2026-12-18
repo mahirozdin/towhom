@@ -19,6 +19,7 @@
 
 pub mod mail;
 pub mod migrate;
+pub mod privacy;
 pub mod root;
 pub mod webhooks;
 

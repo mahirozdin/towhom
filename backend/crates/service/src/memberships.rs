@@ -397,7 +397,7 @@ impl Service {
     /// accounts too), live agent grants are revoked (their tokens are refused from the next request) and the
     /// member's webhook endpoints — an agent's included — are deleted with their delivery log. Revoked grants stay
     /// as history; nothing at the provider changes.
-    async fn revoke_holdings(
+    pub(crate) async fn revoke_holdings(
         tx: &mut sqlx::PgConnection,
         membership: Uuid,
     ) -> Result<(), ServiceError> {

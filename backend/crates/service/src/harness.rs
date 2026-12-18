@@ -214,6 +214,7 @@ pub struct ApiFixture {
     _server: TestServer,
     admin: PgPool,
     app: PgPool,
+    backup_key: storage::backup::BackupKey,
     /// The service under test (unlimited quota unless built with [`ApiFixture::start_with`]).
     pub service: Service,
 }
@@ -266,6 +267,7 @@ impl ApiFixture {
             _server: server,
             admin,
             app,
+            backup_key: storage::backup::BackupKey::generate().map_err(|e| e.to_string())?,
             service,
         })
     }
@@ -282,6 +284,39 @@ impl ApiFixture {
             store: Box::new(storage::vault::byok::ByokWriter::new(vault, kek)),
             url_guard: Box::new(ScriptedUrlGuard),
         }))
+    }
+
+    /// A full encrypted backup of the fixture database now (`storage::backup::create`, the fixture's backup key;
+    /// P17.03 backup leak scan).
+    pub async fn backup(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        storage::backup::create(&self.admin, &self.backup_key, &mut out)
+            .await
+            .unwrap_or_else(|e| panic!("fixture backup failed: {e}"));
+        out
+    }
+
+    /// The replay set of the fixture database now (`storage::backup::export_replay`).
+    pub async fn replay(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        storage::backup::export_replay(&self.admin, &self.backup_key, &mut out)
+            .await
+            .unwrap_or_else(|e| panic!("fixture replay export failed: {e}"));
+        out
+    }
+
+    /// Restores `backup` (from [`ApiFixture::backup`]) with the later `replays` into a fresh database on the
+    /// fixture's server: the decrypted backup, for inspection.
+    pub async fn restore(&self, backup: &[u8], replays: &[&[u8]]) -> Result<RestoredDb, String> {
+        let sets = replays
+            .iter()
+            .map(|r| storage::backup::read_replay(&self.backup_key, *r).map_err(|e| e.to_string()))
+            .collect::<Result<Vec<_>, String>>()?;
+        let db = self._server.fresh_db().await.map_err(|e| e.to_string())?;
+        storage::backup::restore(&db, &self.backup_key, backup, &sets)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(RestoredDb(db))
     }
 
     /// The owner pool (superuser of the throwaway database; RLS does not apply). Setup and inspection only.
@@ -602,6 +637,26 @@ impl ApiFixture {
     /// Canary leak scan of the whole database as the owner (`storage::harness::canary_hits`; P5.14, E08).
     pub async fn canary_hits(&self, canaries: &[&str]) -> Vec<String> {
         harness::canary_hits(&self.admin, canaries)
+            .await
+            .expect("canary scan")
+    }
+}
+
+/// A database restored from a fixture backup (owner pool; inspection only, P17.03).
+pub struct RestoredDb(PgPool);
+
+impl RestoredDb {
+    /// Runs `sql` and returns the single `bigint` it selects.
+    pub async fn count(&self, sql: &str) -> i64 {
+        sqlx::query_scalar(AssertSqlSafe(sql.to_owned()))
+            .fetch_one(&self.0)
+            .await
+            .unwrap_or_else(|e| panic!("restored count failed: {e}"))
+    }
+
+    /// Canary leak scan of the whole restored database (`storage::harness::canary_hits`).
+    pub async fn canary_hits(&self, canaries: &[&str]) -> Vec<String> {
+        harness::canary_hits(&self.0, canaries)
             .await
             .expect("canary scan")
     }

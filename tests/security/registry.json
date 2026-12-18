@@ -115,12 +115,12 @@
     {
       "id": "backup-leaks",
       "title": "Backup leak scans (I-06)",
-      "status": "pending",
-      "open": ["P17.03"],
+      "status": "covered",
       "evidence": [
-        {"package": "backend/crates/storage", "target": "backup", "tests": ["backup_restore_replay_and_refusals"]}
+        {"package": "backend/crates/storage", "target": "backup", "tests": ["backup_restore_replay_and_refusals"]},
+        {"package": "backend/crates/server-api", "target": "privacy_lifecycle", "tests": ["e08_account_deletion_lifecycle"]}
       ],
-      "note": "Backups are encrypted dumps of a schema without body columns (INV-NO-BODY-COLS); the canary scan of a decrypted backup is part of P17.03's full leak scan."
+      "note": "Backups are encrypted dumps of a schema without body columns (INV-NO-BODY-COLS); P17.03 restores a backup taken after an account erase and scans it for the erased users' canaries, and restores a pre-erase backup with a later replay set: no erased account, membership, session or key comes back."
     },
     {
       "id": "pen-test",
@@ -142,7 +142,7 @@
     {"rule": "RS-RAW-SQL", "file": "backend/crates/service/src/reminders.rs", "max": 1, "reason": "The safe() wrapper: splices only a table name from ReminderKind::table or a fixed list, never input."},
     {"rule": "RS-RAW-SQL", "file": "backend/crates/service/src/smart_boxes.rs", "max": 1, "reason": "Only the constant BOX_COLUMNS and an optional FOR UPDATE are spliced; every value is bound."},
     {"rule": "RS-RAW-SQL", "file": "backend/crates/storage/src/backup.rs", "max": 9, "reason": "Backup/restore over every table: names come from the database catalog, fixed lists (REVOCATION_COLUMNS, HARD_DELETE_TABLES) or a replay set authenticated with the backup key; values are bound."},
-    {"rule": "RS-RAW-SQL", "file": "backend/crates/service/src/harness.rs", "max": 8, "reason": "Test harness behind the harness feature: its seed, constant role names and SQL text the tests themselves pass to fixture helpers; never compiled into a product binary."},
+    {"rule": "RS-RAW-SQL", "file": "backend/crates/service/src/harness.rs", "max": 9, "reason": "Test harness behind the harness feature: its seed, constant role names and SQL text the tests themselves pass to fixture helpers (also on a restored backup, P17.03); never compiled into a product binary."},
     {"rule": "RS-RAW-SQL", "file": "backend/crates/storage/src/harness.rs", "max": 6, "reason": "Test harness behind the harness feature: throwaway database names it generates and catalog snapshots; never compiled into a product binary."},
     {"rule": "RS-RAW-SQL", "file": "backend/crates/tenancy/src/harness.rs", "max": 3, "reason": "Test harness behind the harness feature: its seed and constant role names; never compiled into a product binary."},
     {"rule": "TS-HTML-SINK", "file": "apps/client/src/composer/lexicalEditor.ts", "max": 1, "reason": "Parsing into a detached <template> element: its content is inert (no script, no load) and only re-serialized by the composer, whose output is sanitized on paste and on send."}

@@ -160,8 +160,11 @@ paths:
         is signed out. The erase itself completes within the retention rule of ADR-0015 (within 30 days, subject
         to legal exceptions: the billing ledger keeps its statutory retention, audit events their retention
         window). A repeat while the request is open answers the same request and revokes every session of the
-        caller again. Provider mail is never touched: the
-        provider stays the source of truth.
+        caller again. From the request on the account is `deleting`: every token of the caller is refused and a
+        new sign-in is refused until the erase completes (a later sign-in with the same identity starts a new,
+        empty account). The owner of a team organization that still has other active or invited members is
+        refused with 409 owner_of_team and nothing is recorded (KR44: remove them first; no ownership transfer
+        in MVP). Provider mail is never touched: the provider stays the source of truth.
       tags: [privacy]
       x-scope: privacy:manage
       parameters:
@@ -186,6 +189,8 @@ paths:
           $ref: '#/components/responses/ScopeRequired'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/OwnerOfTeam'
         '429':
           $ref: '#/components/responses/RateLimited'
         default:
@@ -4684,6 +4689,18 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
+    OwnerOfTeam:
+      description: >-
+        The caller owns a team organization that still has other active or invited members: the account deletion
+        is refused and nothing is recorded; remove the other members first (KR44).
+      x-error-code: owner_of_team
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
     Error:
       description: >-
         Any other typed error (see ErrorCode). An ungranted or foreign account is not_found, never forbidden, so
@@ -4711,7 +4728,8 @@ components:
         waiting_for_sync (a scheduled send whose draft is not at the provider yet), 413 too_large (stream size
         limit), 500 internal, and for AI requests 403 ai_unavailable (AI off, not configured or no model can serve),
         403 consent_required (no AI consent), 402 insufficient_credits and 409 needs_permission (another provider or
-        model needs the user's permission). New codes are additive; clients treat an unknown code by
+        model needs the user's permission), 409 owner_of_team (account deletion by the owner of a team organization
+        that still has other members, KR44). New codes are additive; clients treat an unknown code by
         its status.
       enum:
         - bad_request
@@ -4731,6 +4749,7 @@ components:
         - consent_required
         - insufficient_credits
         - needs_permission
+        - owner_of_team
       x-status:
         bad_request: 400
         unauthorized: 401
@@ -4749,6 +4768,7 @@ components:
         consent_required: 403
         insufficient_credits: 402
         needs_permission: 409
+        owner_of_team: 409
     ErrorBody:
       type: object
       required: [code, message, retryable, request_id]

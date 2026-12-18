@@ -1,6 +1,6 @@
 # Data model and retention
 
-> Last updated: 2026-12-17 — P16.10, P14.01, P12.11, P10.11
+> Last updated: 2026-12-18 — P17.03, P16.10, P14.01, P12.11
 > Source: blueprint §9.1–§9.5 · Owner of: what data lives where (provider/backend/client), retention defaults, the tenancy model, the PostgreSQL logical schema and the client SQLite schema
 
 Related decisions: [ADR-0005 server-side sync, no body persistence, credential vault](../adr/0005-server-side-sync-and-credential-vault.md) ·
@@ -51,8 +51,25 @@ Limits of RAM-only processing: swap, core dumps, APM and request tracing of bodi
 - **Export and deletion request (P12.11, `service::privacy`):** `POST /v1/privacy/export` reads the caller's profile,
   memberships, granted accounts, consent records, live sessions and BYOK metadata; `DELETE /v1/me` (step-up) inserts
   one `deletion_jobs` row (`target_kind = 'user'`, the request organization, one open request per user and
-  organization), revokes every session of the user and answers `complete_by` = `requested_at` + 30 days. The erase
-  runner and the full E08 lifecycle are P17.03.
+  organization), revokes every session of the user and answers `complete_by` = `requested_at` + 30 days.
+- **Pending deletion and the erase runner (P17.03, `service::privacy`, migration `20261218120000_account_erase`).**
+  An accepted request makes the user `deleting`: `towhom_auth_resolve_access` and sign-in admit only `active` users,
+  so every token and a new sign-in are refused. KR44 ([ADR-0015](../adr/0015-retention-deletion-backup-region.md)):
+  the owner of a team organization with another `invited`, `active` or `suspended` member gets `409 owner_of_team`.
+  `Service::run_account_deletions` claims open user requests (`towhom_deletion_claim`, cross-tenant, owned by the
+  NOLOGIN role `towhom_eraser`; a `running` request untouched for 15 minutes is claimed again) and per membership
+  (`towhom_erase_memberships`) either erases the organization whole (personal, or no other member: every mailbox
+  account disconnected with its cascade, every other tenant row deleted, tombstoned or revoked, the organization
+  tombstoned) or removes only the membership (the P14.21 removal holdings, per-member rows, devices, membership
+  tombstone). BYOK keys go through the vault. `towhom_erase_finish` deletes the consent records, tombstones the user
+  with its OIDC identity replaced (the identity can sign up again as a new account) and completes every open
+  request; audited `privacy.deletion.complete`. Kept: billing (`subscriptions`, `entitlements`, `credit_ledger`),
+  `audit_events`, `deletion_jobs`; content-free `webhook_events` age out with the outbox retention. If an owner's
+  team has members again at run time the requests become `failed` (audited) for operations.
+- **Backups and an erase.** A restore re-applies the erase's tombstones, revocations and hard-delete live sets, so no
+  erased user, membership, session, key, mailbox account or organization comes back (E08 test); hard-deleted
+  per-member metadata and consent records of an erased user can come back from a backup older than the erase
+  (attached to a tombstoned user and membership, never reachable) until that backup ages out (30 days).
 
 Privacy lifecycle obligations beyond these defaults are owned by [privacy-compliance.md](../security/privacy-compliance.md).
 

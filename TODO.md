@@ -30,7 +30,7 @@
 | P14 | IN_PROGRESS | Agents | P14.22, P14.25–P14.29 |
 | P15 | IN_PROGRESS | Commerce | P15.04 (⏸M10), P15.05 (⏸M07) |
 | P16 | IN_PROGRESS | Self-hosting, distribution | P16.06 (⏸M17), P16.18–P16.28 |
-| P17 | IN_PROGRESS | Hardening, beta | P17.03–P17.18 (P17.08 ⏸M18, P17.09 ⏸M22) |
+| P17 | IN_PROGRESS | Hardening, beta | P17.08–P17.18 (P17.08 ⏸M18, P17.09 ⏸M22) |
 | P18 | NOT_STARTED | GA | P18.01 |
 | P19 | NOT_STARTED | Post-MVP | P19.01 |
 
@@ -644,7 +644,7 @@ P17 hardens the packaged builds.
 ### Alt işler
 - [x] **P17.01 — Load, capacity, chaos.** `tests/load` + `tests/chaos`: connections, inference, §16.1 backend budgets, restarts, outages; measurements replace §16.2 examples.
 - [x] **P17.02 — Performance budget (E19).** All §16.1 metrics with recorded setup; mobile gates in MV-07; regressions block release. Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
-- [ ] **P17.03 — Privacy lifecycle (E08).** Export, `DELETE /v1/me`, deletion jobs, consent records, §9.2 retention, disconnect cascade; full leak scan incl. backups. P12.11 records the requests (`deletion_jobs`, target `user`) and revokes sessions; the erase runner, its organization handling and sign-in while a request is pending are here.
+- [x] **P17.03 — Privacy lifecycle (E08).** Export, `DELETE /v1/me`, deletion jobs, consent records, §9.2 retention, disconnect cascade; full leak scan incl. backups. P12.11 records the requests (`deletion_jobs`, target `user`) and revokes sessions; the erase runner, its organization handling and sign-in while a request is pending are here.
 - [x] **P17.04 — Restore-with-purge drill.** Backup → delete user → restore → purge re-applied; RPO/RTO 1 h / 4 h [PROPOSED] measured.
 - [x] **P17.05 — Security suite.** §17.1 security class in `tests/security` (SAST, scans, scopes, SSRF, replay, vault, leaks); signatures verified.
 - [x] **P17.06 — Observability, telemetry, environments (I-15).** §18.3 redacted OTel metrics, alerts, cost kill switches, runbooks; opt-in §1.6 telemetry allowlist (violation fails); env isolation, canaries. Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).

@@ -913,6 +913,7 @@
   "settings.data.delete.working": "Deleting…",
   "settings.data.delete.requested": "Your account deletion is requested and will be complete by {date}. You are being signed out.",
   "settings.data.delete.problem.step_up": "For your security, sign in again, then delete your account.",
+  "settings.data.delete.problem.owner_of_team": "You own a team organization that still has other members. Remove them first, then delete your account.",
   "settings.data.delete.problem.failed": "Your account could not be deleted. Try again.",
   "accountDeletion.title": "Delete your ToWhom account",
   "accountDeletion.intro": "You can delete your ToWhom account and what ToWhom stores about you at any time, here on the web or in the ToWhom app.",

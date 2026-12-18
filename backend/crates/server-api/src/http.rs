@@ -274,6 +274,7 @@ fn wire_code(code: ApiErrorCode) -> wire::ErrorCode {
         ApiErrorCode::ConsentRequired => wire::ErrorCode::ConsentRequired,
         ApiErrorCode::InsufficientCredits => wire::ErrorCode::InsufficientCredits,
         ApiErrorCode::NeedsPermission => wire::ErrorCode::NeedsPermission,
+        ApiErrorCode::OwnerOfTeam => wire::ErrorCode::OwnerOfTeam,
     }
 }
 
