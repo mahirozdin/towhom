@@ -4,7 +4,8 @@
 // mailboxes (one disabled), the providers' folders (one Gmail folder literally called "Important"), message metadata,
 // envelopes and the decision model's results. Query parameters: `locale=tr`, `theme=light|dark`,
 // `density=compact|comfortable`, `dir=rtl` (layout mirroring; the strings stay EN/TR); P12.08 adds
-// `contrast=standard|more|system`, `motion=full|reduced|system`, `transparency=…` and `textScale=0.85…2`.
+// `contrast=standard|more|system`, `motion=full|reduced|system`, `transparency=…` and `textScale=0.85…2`; P17.07 adds
+// `commands=1` (the command layer: shortcuts, palette) for the keyboard-only journey of e2e/a11y.spec.ts.
 import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { MailWorkspace } from '../../src/features/mail/MailWorkspace';
@@ -79,6 +80,7 @@ Object.assign(globalThis, {
 
 const params = new URLSearchParams(globalThis.location.search);
 const locale: Locale = params.get('locale') === 'tr' ? 'tr' : 'en';
+const commands = params.get('commands') === '1' ? { device: 'web' as const } : undefined;
 const choice = <T extends string>(name: string, allowed: readonly T[], fallback: T): T =>
   (allowed as readonly string[]).includes(params.get(name) ?? '') ? (params.get(name) as T) : fallback;
 applyAppearance(document.documentElement, {
@@ -104,7 +106,7 @@ function Harness() {
   return (
     <main id="app-root" data-seeded={ready}>
       <I18nProvider locale={locale}>
-        {ready ? <MailWorkspace store={store} bodySource={unavailableBodySource} /> : null}
+        {ready ? <MailWorkspace store={store} bodySource={unavailableBodySource} {...(commands ? { commands } : {})} /> : null}
       </I18nProvider>
     </main>
   );

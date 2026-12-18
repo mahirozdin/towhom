@@ -4,6 +4,7 @@ export * from './tokens';
 export { contrastRatio } from './contrast';
 export { buildStylesheet } from './stylesheet';
 export { buildLayoutStylesheet } from './layout';
+export { type TabKey, tabStops, trapTab } from './focusTrap';
 export {
   type AppearancePrefs,
   type AppearanceRoot,

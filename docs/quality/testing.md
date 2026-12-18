@@ -1,6 +1,6 @@
 # Testing strategy
 
-> Last updated: 2026-12-18 — P17.05, P17.01
+> Last updated: 2026-12-18 — P17.07, P17.05
 > Source: blueprint §17.1 · Owner of: the test pyramid, test suites and fixtures every part of ToWhom must have
 
 End-to-end acceptance scenarios E01…E20 live in the [acceptance matrix](acceptance-matrix.md). Shared suites
@@ -190,6 +190,9 @@ and their records: [load and chaos](../benchmarks/load-and-chaos.md).
 - Visual regression for light/dark/RTL/density.
 - Accessibility audits; keyboard-only journeys. Today (P12.08): axe-core in Playwright (`apps/client/e2e/a11y.spec.ts`,
   Chromium in `verify:smoke`) and in jsdom (`apps/client/tests/accessibility.test.tsx`); see [ux.md](../product/ux.md).
+  P17.07 adds the full-coverage, keyboard-only and focus-trap checks (`apps/client/tests/accessibility-audit.test.tsx`,
+  the keyboard-only journey in `a11y.spec.ts`) and the screen-reader scripts of MV-04:
+  [accessibility-audit.md](accessibility-audit.md).
 - IME and large-paste composer tests.
 - Local DB migration.
 - Offline/online transitions.

@@ -14,6 +14,7 @@
 //     only inside them, and the presets start at the next working start).
 // Snooze and follow-up are view state on the backend: nothing here moves, flags or deletes mail at the provider (I-07).
 import { type ReactNode, useCallback, useEffect, useId, useState } from 'react';
+import { trapTab } from '../../design/focusTrap';
 import { useLocale, useT } from '../../i18n/I18nProvider';
 import type { StoredMessage } from '../../store/localStore';
 import type { LocalDraft } from '../../store/drafts';
@@ -211,6 +212,7 @@ export function ReminderPicker({ kind, count, hours, now, onPick, onClose }: Rem
   return (
     <div className="reminder-picker" role="dialog" aria-modal="true" aria-labelledby={title} data-reminder-picker={kind}
       onKeyDown={(e) => {
+        if (trapTab(e, e.currentTarget)) return;
         if (e.key === 'Escape') onClose();
       }}>
       <h3 id={title}>{kind === 'snooze' ? t('reminders.picker.snoozeTitle', { count }) : t('reminders.picker.followupTitle', { count })}</h3>

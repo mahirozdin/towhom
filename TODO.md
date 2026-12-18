@@ -647,7 +647,7 @@ P17 hardens the packaged builds.
 - [x] **P17.04 — Restore-with-purge drill.** Backup → delete user → restore → purge re-applied; RPO/RTO 1 h / 4 h [PROPOSED] measured.
 - [x] **P17.05 — Security suite.** §17.1 security class in `tests/security` (SAST, scans, scopes, SSRF, replay, vault, leaks); signatures verified.
 - [x] **P17.06 — Observability, telemetry, environments (I-15).** §18.3 redacted OTel metrics, alerts, cost kill switches, runbooks; opt-in §1.6 telemetry allowlist (violation fails); env isolation, canaries. Delivered: `domain::{metrics,telemetry,cost_guard}` (closed catalogue, typed labels with hashed tenants, OpenMetrics export + leak scan; opt-in allowlist rejecting the whole event; latched cap/spike/operator switches), `infra/observability/{metrics,alerts,environments}.json` checked by `ops:check`, [runbooks](docs/operations/runbooks.md). Wiring into the binaries: P17.15.
-- [ ] **P17.07 — Accessibility audit.** Full axe, keyboard-only and screen-reader scripts; fixes; VoiceOver/TalkBack/NVDA in MV-04.
+- [x] **P17.07 — Accessibility audit.** Full axe, keyboard-only and screen-reader scripts; fixes; VoiceOver/TalkBack/NVDA in MV-04. Delivered: every exported screen part reached by an axe audit (`tests/accessibility-audit.test.tsx`), on-demand panels/dialogs axe + pointer-only check EN/TR, five more browser harnesses, keyboard-only journey and modal focus trap (`e2e/a11y.spec.ts`); fixed focus lost to `<body>` on a view switch and Tab leaving modal dialogs; screen-reader scripts in [accessibility-audit](docs/quality/accessibility-audit.md). The VoiceOver/TalkBack/NVDA pass itself is MV-04 (OPEN, manual).
 - [ ] ⏸M18 **P17.08 — Penetration test.** Scope document, external test, fixes and retest; no open critical vulnerability.
 - [ ] ⏸M22 **P17.09 — Staged beta.** Cohort rollout, crash-free and override-burden metrics, findings triaged into TODO.
 - [ ] **P17.10 — E01–E20 run.** `docs/quality/acceptance-matrix.md` with pass/fail/approved exception; E19 passes only on a passing `perf:release --final` report (no unmeasured §16.1 metric); free-tier cost go/no-go data pack.
@@ -777,7 +777,7 @@ Scope creep into MVP.
 | MV-01 | P1.03 | G-01/G-02 kit on a physical older iPhone via the Mac mini: start-up (+ Instruments App Launch), scroll, OPFS, G-02 store + encrypted store (`G02_STORE`, P1.05), G-03 reader in Safari (`g03-engines.mjs --serve`, P1.06), G-04 composer in Safari + on-screen IME (`g04-engines.mjs --serve`, P1.07) — checklist in docs/benchmarks/g01-apple-run-kit.md (macOS + simulator done in P1.03) | iOS | OPEN |
 | MV-02 | P3.02 | Gmail app-password flow with a real person (`npm --prefix spikes/G-08 run serve`, EN + TR); script, observation sheet and results table in docs/benchmarks/g08-gmail-app-password.md; note friction | Web | OPEN |
 | MV-03 | P12.09 | Six-surface journeys on real iPhone, Android, macOS, Windows, Linux | all | OPEN |
-| MV-04 | P17.07 | VoiceOver, TalkBack, NVDA pass on key journeys | iOS, Android, Windows | OPEN |
+| MV-04 | P17.07 | VoiceOver, TalkBack, NVDA pass on key journeys: the nine scripts in docs/quality/accessibility-audit.md, EN + TR, result per step | iOS, Android, Windows | OPEN |
 | MV-05 | P15.05 | StoreKit / Play Billing sandbox purchase, restore, refund | iOS, Android | OPEN |
 | MV-06 | P10.08 | Real-device push: opaque lock screen, preview opt-in, delta on open | iOS, Android | OPEN |
 | MV-07 | P17.02 | Mobile scroll/start budgets on mid-range Android, older iPhone | iOS, Android | OPEN |

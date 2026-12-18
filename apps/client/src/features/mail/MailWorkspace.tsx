@@ -34,6 +34,9 @@
 // each action row has its one-action correction ("Doesn't need action" / "No reply needed"): the backend override
 // first (`task_correction`), then the store records the backend's answer and the row leaves only that view
 // (ActionViews.tsx). View state only (I-07).
+// P17.07 (accessibility audit): the keyboard focus is never dropped. When the focused element leaves the tree (a view
+// switched by a shortcut or the palette, an archived row), the focus moves to the heading of the list pane, so a
+// keyboard or screen-reader user stays in the workspace instead of restarting from the top of the document.
 import { memo, startTransition, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useT } from '../../i18n/I18nProvider';
 import {
@@ -313,6 +316,27 @@ export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width:
     else if (stage === 'reader') readerHeading.current?.focus();
     else treePane.current?.querySelector<HTMLElement>('.tree-item[aria-current="page"]')?.focus();
   }, [stage, layout, navigated]);
+  // P17.07: focus rescue. The last focused element inside the workspace is remembered; after a render that removed it
+  // while the document focus fell to <body>, the list heading (or, with no list pane, the reader heading) takes it.
+  const workspaceRoot = useRef<HTMLDivElement>(null);
+  const lastFocus = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    const root = workspaceRoot.current;
+    if (!root) return undefined;
+    const remember = (e: FocusEvent) => {
+      if (e.target instanceof HTMLElement) lastFocus.current = e.target;
+    };
+    root.addEventListener('focusin', remember);
+    return () => root.removeEventListener('focusin', remember);
+  }, []);
+  useEffect(() => {
+    const last = lastFocus.current;
+    if (!last || last.isConnected) return;
+    lastFocus.current = null;
+    const now = document.activeElement;
+    if (now !== null && now !== document.body) return;
+    (listHeading.current ?? readerHeading.current)?.focus();
+  });
   // only state setters inside: stable, so the memoized panes keep their props across an action
   const go = useCallback((next: PaneStage) => {
     setNavigated(true);
@@ -588,7 +612,7 @@ export function MailWorkspace({ store, bodySource, onArchive, refreshKey, width:
   const sidebarShown = layout === 'three' ? !collapsed : drawer;
 
   return (
-    <div className="workspace mail" data-mail="ready" data-layout={layout} data-stage={stage}
+    <div ref={workspaceRoot} className="workspace mail" data-mail="ready" data-layout={layout} data-stage={stage}
       data-sidebar={panes.sidebar ? 'open' : 'closed'}
       data-selection={current.kind === 'view' ? `view:${current.view}` : `folder:${current.folderId}`} data-filter={active ?? 'all'}
       data-search={searching ? 'active' : 'off'}>

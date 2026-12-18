@@ -1,6 +1,6 @@
 # Product and user experience
 
-> Last updated: 2026-12-17 — P12.20
+> Last updated: 2026-12-18 — P17.07
 > Source: blueprint §3.1–§3.4 · Owner of: ToWhom's design system, onboarding flow, screen acceptance criteria (UX-01…UX-16) and user workflows
 
 How the single component tree is built and shipped to six surfaces: [client architecture](../architecture/client.md) (I-01).
@@ -34,7 +34,10 @@ reduced transparency applied without an app setting, and no sideways scroll at t
 `apps/client/tests/accessibility.test.tsx` runs axe in jsdom (structure rules; contrast stays in the browser) on
 sign-in, onboarding, the workspace with the command palette open and the composer (EN/TR), and fails on any Turkish
 text left equal to English outside a reviewed list of names and formats, and (P12.13) on Settings with every
-delivered section (EN/TR). Appearance follows the OS and browser (contrast, motion, transparency, text size); there
+delivered section (EN/TR). P17.07 (accessibility audit): every screen part is reached by an axe audit, nothing reacts
+to the pointer alone, a modal dialog keeps Tab inside, and the keyboard focus never falls to `<body>` when the
+focused element leaves (it moves to the list heading); details, findings and the screen-reader scripts in
+[accessibility-audit.md](../quality/accessibility-audit.md). Appearance follows the OS and browser (contrast, motion, transparency, text size); there
 is no in-app appearance setting.
 
 <sub>Blueprint §3.1</sub>
