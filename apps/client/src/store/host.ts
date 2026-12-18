@@ -28,6 +28,7 @@ export type StoreRequest =
   | { id: number; op: 'open'; profile: LocalProfile; persistent: boolean }
   | { id: number; op: 'call'; method: StoreMethod; args: unknown[] }
   | { id: number; op: 'signOut'; mode: SignOutMode }
+  | { id: number; op: 'wipeProfiles'; keep: string[] }
   | { id: number; op: 'close' };
 
 export type StoreResponse =
@@ -45,9 +46,16 @@ export interface HostDeps {
   openDb(file: string, persistent: boolean): Promise<SqlDb>;
   /** Removes a persistent database file (sign-out delete). */
   deleteDb(file: string): Promise<void>;
+  /** Names of the persistent database files on the device (P8.36); without it `wipeProfiles` finds nothing. */
+  listDbs?(): Promise<string[]>;
   /** Key store for persistent profiles; ephemeral profiles always get a fresh memory store. */
   keyStore: KeyStore;
   memoryKeyStore(): KeyStore;
+}
+
+/** A profile database file name (`profileDbFile`): the profile key, or null for any other file of the pool. */
+function profileOfFile(name: string): string | null {
+  return /^\/?(p-[0-9a-f]{32})\.sqlite3$/.exec(name)?.[1] ?? null;
 }
 
 export function createStoreHost(deps: HostDeps): (req: StoreRequest) => Promise<StoreResponse> {
@@ -92,6 +100,26 @@ export function createStoreHost(deps: HostDeps): (req: StoreRequest) => Promise<
       case 'close':
         await closeCurrent();
         return null;
+      case 'wipeProfiles': {
+        // P8.36: crypto-erase and delete every persistent profile database not in `keep`, opened by nothing but its
+        // file name (the keys are stored under the profile key). One failure does not stop the others.
+        const keep = new Set(req.keep);
+        const wiped: string[] = [];
+        for (const name of (await deps.listDbs?.()) ?? []) {
+          const key = profileOfFile(name);
+          if (key === null || keep.has(key)) continue;
+          const file = profileDbFile(key);
+          try {
+            if (current?.persistent && current.file === file) await closeCurrent();
+            await deps.keyStore.drop(key);
+            await deps.deleteDb(file);
+            wiped.push(key);
+          } catch {
+            // Stays on the device; the next offline sign-out tries again.
+          }
+        }
+        return wiped;
+      }
     }
   };
 

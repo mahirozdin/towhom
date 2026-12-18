@@ -23,6 +23,8 @@ export interface KnownProfiles {
   forget(p: LocalProfile): void;
   /** The organizations recorded for a server instance, oldest first. */
   organizations(instanceId: string): string[];
+  /** Every recorded profile, of every server (P8.36: what an offline sign-out keeps besides its own server's). */
+  all(): LocalProfile[];
 }
 
 const isStr = (v: unknown): v is string => typeof v === 'string' && v.trim() !== '';
@@ -63,6 +65,9 @@ export function knownProfiles(storage: ProfileRecordStorage | undefined): KnownP
     },
     organizations(instanceId) {
       return read().filter((x) => x.instanceId === instanceId).map((x) => x.organizationId);
+    },
+    all() {
+      return read();
     },
   };
 }

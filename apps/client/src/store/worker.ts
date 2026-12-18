@@ -30,6 +30,9 @@ const handle = createStoreHost({
   async deleteDb(file) {
     (await opfs()).unlink(file);
   },
+  async listDbs() {
+    return (await opfs()).getFileNames();
+  },
   keyStore: new RemoteKeyStore(self as unknown as KeyPort),
   memoryKeyStore: () => new MemoryKeyStore(),
 });

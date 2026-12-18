@@ -265,7 +265,7 @@ Closed tasks keep their title here; full text: [docs/todo/archive.md](docs/todo/
 - [x] **P8.33 — Bilinen sorun: the shipped app still leaves offline sends queued.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
 - [x] **P8.34 — Bilinen sorun: Gmail provider search drops matches for synced messages.** Detail: [archive](docs/todo/archive.md#closed-task-detail). Kaynak: P8 faz review.
 - [x] **P8.35 — Sign-out wipe is skipped when the session never learned the organization.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
-- [ ] **P8.36 — Offline sign-out leaves the cache of profiles opened before the record existed.** `apps/client/src/app/mailRuntimes.ts:207`: `profiles.organizations()` is empty for a pre-record profile, so offline sign-out wipes nothing; reconcile unrecorded profiles at start-up or wipe them on sign-out, with a test. Kaynak: P8 faz review.
+- [x] **P8.36 — Offline sign-out leaves the cache of profiles opened before the record existed.** `apps/client/src/app/mailRuntimes.ts:207`: `profiles.organizations()` is empty for a pre-record profile, so offline sign-out wipes nothing; reconcile unrecorded profiles at start-up or wipe them on sign-out, with a test. Kaynak: P8 faz review.
 
 ### Kabul kriterleri
 - Blueprint P2 exit gate: live suites green for all launch presets (unusable presets removed by ADR); chaos suite green.
