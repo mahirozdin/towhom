@@ -30,7 +30,7 @@
 | P14 | IN_PROGRESS | Agents | P14.22, P14.25–P14.29 |
 | P15 | IN_PROGRESS | Commerce | P15.04 (⏸M10), P15.05 (⏸M07) |
 | P16 | IN_PROGRESS | Self-hosting, distribution | P16.06 (⏸M17), P16.18–P16.28 |
-| P17 | IN_PROGRESS | Hardening, beta | P17.08–P17.18 (P17.08 ⏸M18, P17.09 ⏸M22) |
+| P17 | IN_PROGRESS | Hardening, beta | P17.08–P17.19 (P17.08 ⏸M18, P17.09 ⏸M22) |
 | P18 | NOT_STARTED | GA | P18.01 |
 | P19 | NOT_STARTED | Post-MVP | P19.01 |
 
@@ -660,6 +660,7 @@ P17 hardens the packaged builds.
 - [ ] **P17.16 — Reminder dialog keeps focus against workspace shortcuts.** `apps/client/src/features/reminders/Reminders.tsx:214`: with shortcuts on, `/` in the open Snooze dialog moves focus to workspace search and the dialog trap stops receiving Tab; suppress document shortcuts while the modal is open. Kaynak: P17 faz review (P17-R0-7).
 - [ ] **P17.17 — Restore keeps deletion requests of users with zero membership rows.** `backend/crates/storage/src/backup.rs:1611`: a user in the backup without membership rows who later joins a new organization and requests deletion has the request silently dropped on restore, and verify misses it; resolve the organization without relying on a backup membership. Kaynak: P17 faz review (P17-R2-1).
 - [ ] **P17.18 — Load record binds binary to its build configuration.** `tests/load/api.rs:74`: `towhom-api.d` omits `backend/Cargo.toml`, so a profile-only change leaves an older API binary labeled with the release commit; include build-config inputs in the staleness check. Kaynak: P17 faz review (P17-R2-2).
+- [ ] **P17.19 — Account erase unmarks the user inside the same transaction as the failed jobs.** `backend/crates/service/src/privacy.rs:585`: in the KR44 branch `unmark_deleting` runs in its own transaction after the jobs are committed as `failed`, so a transient failure between the commits leaves the user locked in `deleting` with nothing to retry; do both in one per-org transaction, with a test. Kaynak: KARAR faz review (KARAR-R1-1).
 
 ### Kabul kriterleri
 - Blueprint P7 exit gate: E01–E20 passed or explicitly approved; no critical vulnerability; restore-with-purge drill done.
