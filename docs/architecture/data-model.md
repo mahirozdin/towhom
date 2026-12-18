@@ -65,7 +65,8 @@ Limits of RAM-only processing: swap, core dumps, APM and request tracing of bodi
   with its OIDC identity replaced (the identity can sign up again as a new account) and completes every open
   request; audited `privacy.deletion.complete`. Kept: billing (`subscriptions`, `entitlements`, `credit_ledger`),
   `audit_events`, `deletion_jobs`; content-free `webhook_events` age out with the outbox retention. If an owner's
-  team has members again at run time the requests become `failed` (audited) for operations.
+  team has members again at run time the requests become `failed` (audited) for operations and the user is `active`
+  again (signs in, removes the members and asks again), never locked in `deleting`.
 - **Backups and an erase.** A restore re-applies the erase's tombstones, revocations and hard-delete live sets, so no
   erased user, membership, session, key, mailbox account or organization comes back (E08 test); hard-deleted
   per-member metadata and consent records of an erased user can come back from a backup older than the erase

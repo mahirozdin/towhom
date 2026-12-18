@@ -22,6 +22,8 @@
 //! * once erased, the same identity signs up as a new, empty account;
 //! * when an owner's last other member (an invitation) is withdrawn, their request is accepted and the now
 //!   single-member team organization is erased whole;
+//! * when an owner's team gains a member again between the request and the runner, the requests fail and the
+//!   account is `active` again (the owner signs in), not locked in pending deletion;
 //! * leak scan: no canary of the erased users is in the database, and none is in a backup taken after the erase
 //!   (decrypted by restoring it); a backup taken before the erase, restored with a later replay set, does not
 //!   bring a session, key, membership or the account of an erased user back to life.
@@ -583,4 +585,73 @@ async fn e08_account_deletion_lifecycle() {
             "a restore brought back the erased organization {org}"
         );
     }
+}
+
+/// KR44 at run time: the owner's team gained a member between the request and the runner. The requests fail and
+/// the account is not left locked in `deleting`: the owner signs in again, removes the member and asks once more.
+#[tokio::test(flavor = "multi_thread")]
+async fn e08_runtime_owner_of_team_restores_the_account() {
+    let f = ApiFixture::start().await.expect("fixture");
+    let service = f.service.clone();
+    let app = router(service.clone(), InstanceConfig::default());
+    let owner_b = token(U_OWNER_B);
+    f.set_authenticated_ago(U_OWNER_B, 0).await;
+    // ORG_B without its other member: the owner's request is accepted.
+    f.exec(
+        "UPDATE memberships SET status = 'removed', deleted_at = now()
+          WHERE id = '01900000-0000-7000-8000-00000003b004'",
+    )
+    .await;
+    let r = call(
+        &app,
+        wire::request_account_deletion_request("del-b-rt", None, Some(ORG_B)),
+        &owner_b,
+    )
+    .await;
+    assert_eq!(r.status, 202, "{}", r.text());
+
+    // Before the runner claims it, an invitation reaches the team again.
+    f.exec(&format!(
+        "INSERT INTO memberships (id, organization_id, user_id, role, status)
+         VALUES ('{INVITE_B}', '{ORG_B}', '{U_OUTSIDER}', 'member', 'invited')"
+    ))
+    .await;
+    let run = service.run_account_deletions(100).await.expect("runner");
+    assert_eq!((run.completed, run.failed), (0, 1), "{run:?}");
+    assert_eq!(
+        f.count("SELECT count(*) FROM deletion_jobs WHERE state = 'failed'")
+            .await,
+        1
+    );
+    assert_eq!(
+        f.count(&format!(
+            "SELECT count(*) FROM users WHERE id = '{U_OWNER_B}' AND status = 'active' AND deleted_at IS NULL"
+        ))
+        .await,
+        1,
+        "a failed erase leaves the account active, not locked in deleting"
+    );
+    assert!(
+        !live_rows_of_org(&f, ORG_B).await.is_empty(),
+        "nothing of the team organization is erased"
+    );
+    let back = sign_in(&f, "owner_b", 1)
+        .await
+        .expect("the owner signs in again");
+    assert!(!back.created);
+    assert_eq!(back.user.to_string(), U_OWNER_B);
+
+    assert_eq!(
+        f.count(
+            "SELECT count(*) FROM audit_events WHERE action = 'privacy.deletion.complete' AND outcome = 'failed'"
+        )
+        .await,
+        1
+    );
+    let run = service.run_account_deletions(100).await.expect("idle");
+    assert_eq!(
+        (run.claimed, run.completed, run.failed),
+        (0, 0, 0),
+        "a failed request is not claimed again"
+    );
 }

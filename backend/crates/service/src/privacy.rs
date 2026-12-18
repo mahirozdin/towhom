@@ -367,6 +367,24 @@ async fn mark_deleting(
     Ok(())
 }
 
+/// Takes a user out of pending deletion again (`deleting` → `active`) when the erase is refused at run time
+/// (KR44): otherwise the account would stay locked forever, neither erased nor able to sign in and fix the cause.
+async fn unmark_deleting(
+    service: &Service,
+    organization: OrganizationId,
+    user: UserId,
+) -> Result<(), ServiceError> {
+    let mut tx = tenancy::scoped(&service.pool, organization, Some(user)).await?;
+    sqlx::query(
+        "UPDATE users SET status = 'active' WHERE id = $1::uuid AND status = 'deleting' AND deleted_at IS NULL",
+    )
+    .bind(user.to_string())
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
 /// Signs the user out on every device (every live session and its tokens).
 async fn revoke_everywhere(service: &Service, user: UserId) -> Result<u64, ServiceError> {
     auth::session::revoke_all(&service.pool, user, None, now_s())
@@ -478,7 +496,8 @@ impl Service {
     ///    its grants, team places, agent grants and webhook endpoints (as a removal, P14.21), its per-member rows
     ///    and devices, then the membership is tombstoned. The user's BYOK keys are deleted through the vault.
     ///    An owner of a team organization that has other members again is not erased: the requests become
-    ///    `failed` (audited) for operations, so nobody's data is lost (KR44);
+    ///    `failed` (audited) for operations and the user is active again (signs in, removes the members, asks
+    ///    again), so nobody's data is lost and nobody is locked out (KR44);
     /// 3. `towhom_erase_finish`: the consent records are deleted, the user becomes a tombstone without its OIDC
     ///    identity (the same identity later signs up as a new account) and every open request completes;
     ///    audited `privacy.deletion.complete` in each request's organization.
@@ -563,6 +582,7 @@ impl Service {
                     .await?;
                 tx.commit().await?;
             }
+            unmark_deleting(self, anchor, user).await?;
             return Ok(false);
         }
 
