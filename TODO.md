@@ -27,7 +27,7 @@
 | P11 | DONE | Product UX: inbox, reader, search | — |
 | P12 | IN_PROGRESS | Product UX: compose, settings | P12.25–P12.27 |
 | P13 | IN_PROGRESS | AI | P13.10 (⏸M13) |
-| P14 | IN_PROGRESS | Agents | P14.22, P14.25–P14.28 |
+| P14 | IN_PROGRESS | Agents | P14.22, P14.25–P14.29 |
 | P15 | IN_PROGRESS | Commerce | P15.04 (⏸M10), P15.05 (⏸M07) |
 | P16 | IN_PROGRESS | Self-hosting, distribution | P16.06 (⏸M17), P16.18–P16.28 |
 | P17 | IN_PROGRESS | Hardening, beta | P17.03–P17.18 (P17.08 ⏸M18, P17.09 ⏸M22) |
@@ -510,14 +510,15 @@ P14 reuses the context builder.
 - [x] **P14.18 — REST surface: mail, events.** Folders, messages, threads, events; tenancy → P14.25. Detail: [docs/todo/open-detail.md](docs/todo/open-detail.md#p1418). Kaynak: P14.01. Kritik yol.
 - [x] **P14.19 — MCP consent screen (EN+TR).** Web route at `TOWHOM_MCP_CONSENT_URL` (`request` kept across sign-in) over `getMcpAuthorization`/`decideMcpAuthorization`: client name (unverified), redirect host, scopes (high-risk marked), mailboxes, expiry, approve/deny → redirect; component tests. Kaynak: P14.12.
 - [x] **P14.20 — Remaining MCP tools.** `mail.messages.list`/`.get`, `mail.threads.get`, `mail.events.list` over P14.18 REST, `mail.attachments.get`, `mail.messages.reply` (threaded reply draft + approval); cross-tenant tests. Kaynak: P14.12. Bağımlılık: P14.18. Kritik yol.
-- [x] **P14.21 — Revoke a removed member's grants, agent tokens and webhook endpoints.** `DELETE /v1/memberships/{id}` only sets `status='removed'` (`service/src/memberships.rs:407`), so a re-invite of the same row restores old account grants, unrevoked agent grants and webhook endpoints; revoke them at removal (or re-invite), with a test. Kaynak: P14 faz review (P14-R1-1).
-- [x] **P14.22 — Stop webhook_events growth for tenants without endpoints.** `emit()` always inserts (`storage/src/webhook_outbox.rs:187`) and nothing prunes `webhook_events`/`webhook_deliveries`; skip the insert when no enabled endpoint subscribes and add a retention job, with a test. Kaynak: P14 faz review (P14-R1-2).
-- [x] **P14.23 — Bound unauthenticated /oauth/authorize pending store abuse.** Anyone can fill the 10,000-entry pending store (`service/src/mcp_oauth.rs:390`) and 503 every MCP consent; add per-IP/client rate limiting or per-source caps, with a test. Kaynak: P14 faz review (P14-R1-3).
-- [x] **P14.24 — Keep the MCP pending request on a recoverable grant failure.** `decide_mcp_authorization` removes the pending request (`service/src/mcp_oauth.rs:492`) before `create_agent_grant` (line 514), so a 404/400/transient error forces a full OAuth restart; validate or restore before consuming, with a test. Kaynak: P14 faz review (P14-R1-4).
+- [x] **P14.21 — Revoke a removed member's grants, agent tokens and webhook endpoints.** Kaynak: P14 faz review (P14-R1-1).
+- [x] **P14.22 — Stop webhook_events growth for tenants without endpoints.** Kaynak: P14 faz review (P14-R1-2).
+- [x] **P14.23 — Bound unauthenticated /oauth/authorize pending store abuse.** Kaynak: P14 faz review (P14-R1-3).
+- [x] **P14.24 — Keep the MCP pending request on a recoverable grant failure.** Kaynak: P14 faz review (P14-R1-4).
 - [ ] **P14.25 — REST surface: organizations, teams, mailbox grants, policies.** OpenAPI + clients, audited; scope + cross-tenant tests each. Detail: [docs/todo/open-detail.md](docs/todo/open-detail.md#p1425). Kaynak: P14.18. Kritik yol.
 - [ ] **P14.26 — Replay events that commit out of sequence order.** `mail_read.rs:415` replay returns sequence 101 and advances the cursor while sequence 100 is still uncommitted, so event 100 is skipped for good; hold the cursor behind in-flight sequences (or gap-safe visibility), with a two-transaction test. Kaynak: P14 faz review (P14-R0-3).
 - [ ] **P14.27 — Make a retried MCP reply recoverable.** `mcp.rs:1130` retry with the same draft ID and idempotency key stops at `create_draft` with a conflict when `request_approval` failed or the response was lost; resume at the approval step and return the same result, with a test. Kaynak: P14 faz review (P14-R0-4).
 - [ ] **P14.28 — Let the MCP consent screen authorize a team mailbox.** `mcpConsent.ts:102` lists accounts and decides without an organization ID, so a member with only a company mailbox sees none; list and decide for the organization of the grant, with a component test. Kaynak: P14 faz review (P14-R0-6).
+- [ ] **P14.29 — Let event replay return retained events without an active reader.** `GET /v1/events` with an earlier cursor omits retained events once the webhook is disabled and no events:read grant exists (`contracts/openapi.yaml:4077`), so a member must create a reader first; decide whether replay should serve retained events to an authorized member and align code and contract, with a test. Kaynak: KARAR faz review (KARAR-R1-1).
 
 ### Kabul kriterleri
 - Blueprint P5 exit gate (agent part): scope/security review done; E15, E16, E17 green in K2.
