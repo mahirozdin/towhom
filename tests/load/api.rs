@@ -299,7 +299,7 @@ async fn metadata_api_meets_the_p95_budget_under_concurrent_clients() {
         }));
     }
     let record = serde_json::json!({
-        "suite": "load_api.metadata", "setup": setup_json(&build),
+        "suite": "load_api.metadata", "metric": "metadata-api", "setup": setup_json(&build),
         "corpus": {"messages": messages, "changes": changes},
         "clients": clients, "seconds": ms(wall) / 1000.0,
         "requests": samples.len(),

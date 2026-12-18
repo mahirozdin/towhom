@@ -13,7 +13,8 @@
       under DIR, one per registry surface) and the backend LOAD_RECORD lines of the load logs, all of the release
       commit on a clean tree, with the gate corpus and every recording-rule field; any regression or budget
       verdict that failed, any backend p95 over its budget, a backend record of another build (`setup.build`)
-      or a missing record fails. Writes the report (kind towhom-perf-report/1) that `release.py assemble
+      or of another metric (its `metric` is not the registry entry's id), or a missing record fails; `check` also
+      fails a load suite or client metric that is the record of two metrics. Writes the report (kind towhom-perf-report/1) that `release.py assemble
       --perf-report` requires, pass or fail. The report lists every pending §16.1 metric under `unmeasured`; a
       beta release may pass with some, the E19 verdict may not: `--final` (P17.10, general availability) fails
       while any metric is pending or only asserted (a K2 test, no release record of the commit).
@@ -127,6 +128,17 @@ def check(root: str) -> list[str]:
     client = reg.get('client') or {}
     budgets = gate_budgets(read(root, client['gate'])) if client.get('gate') else {}
     live = open_items(todo)
+    owners: dict[tuple[str, str], str] = {}
+    for name, e in entries.items():
+        # One measurement is the evidence of one §16.1 metric only (P17 review r2).
+        record = e.get('record') or {}
+        sources = [('load suite', record['load'])] if record.get('load') else []
+        sources += [('client metric', m) for m in record.get('client') or []]
+        for src in sources:
+            if src in owners:
+                problems.append(f'{name}: {src[0]} {src[1]} is already the record of {owners[src]}')
+            else:
+                owners[src] = name
     for name, e in entries.items():
         status = e.get('status')
         if status not in STATUSES:
@@ -264,6 +276,10 @@ def release(root: str, results: str, logs: list[str], final: bool = False) -> di
                 problems.append(f'backend suite {suite}: no LOAD_RECORD in the load logs')
             else:
                 problems += same_build(suite, (rec.get('setup') or {}).get('build'), head)
+                # The record names the §16.1 metric it measures: another metric's record is no evidence (P17 r2).
+                if rec.get('metric') != e.get('id'):
+                    problems.append(f'{e["metric"]}: {suite} measures {rec.get("metric") or "no metric"}, '
+                                    f'not {e.get("id")}')
                 budget = float(rec.get('budget_p95_ms', e['budgetMs']))
                 for ep in rec.get('endpoints') or []:
                     if not float(ep.get('p95_ms', 'inf')) <= budget:

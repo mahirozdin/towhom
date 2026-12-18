@@ -186,6 +186,17 @@ class Check(Fixture):
         self.assertIn('Warm local inbox list: perf-gate.ts budget for list is 80 ms, registry 50 ms',
                       pb.check(self.root))
 
+    def test_one_record_source_belongs_to_one_metric(self):
+        # P17 review r2: a load suite or client metric claimed by two §16.1 metrics would count one measurement twice
+        self.registry['metrics'][2].update(status='gated', bench=['tests/load/api.rs'],
+                                           record={'load': 'load_api.metadata', 'client': ['list']})
+        self.save()
+        problems = pb.check(self.root)
+        self.assertIn('Mobile warm start to cached inbox: load suite load_api.metadata is already the record of '
+                      'Backend metadata API', problems)
+        self.assertIn('Mobile warm start to cached inbox: client metric list is already the record of '
+                      'Warm local inbox list', problems)
+
     def test_recording_fields_follow_the_doc(self):
         self.registry['recordingFields'] = FIELDS[:-1]
         self.save()
@@ -204,8 +215,8 @@ def client_record(surface, build, *, ok=True, rows=100000, drop=None):
             'verdicts': [verdict]}
 
 
-def load_record(build):
-    return {'suite': 'load_api.metadata',
+def load_record(build, *, suite='load_api.metadata', metric='metadata-api'):
+    return {'suite': suite, 'metric': metric,
             'setup': {'cpus': 4, 'os': 'linux', 'profile': 'release', 'build': build},
             'budget_p95_ms': 150.0,
             'endpoints': [{'endpoint': 'me', 'p95_ms': 4.7}, {'endpoint': 'page', 'p95_ms': 17.4}]}
@@ -343,17 +354,48 @@ class Release(Fixture):
         self.assertEqual(self.release().returncode, 0)
 
     def test_final_gate_passes_when_every_metric_is_measured(self):
+        # P17 review r2: each metric is gated by a record of its own (the earlier version pointed mobile warm start
+        # at the backend metadata record, which is exactly the unrelated evidence the gate must refuse)
         self.registry['metrics'][2].update(status='gated', bench=['tests/load/api.rs'],
-                                           record={'load': 'load_api.metadata'})
+                                           record={'load': 'mobile.warm_start'})
         self.save()
         sh(self.root, 'git', 'commit', '-q', '-am', 'chore: measured')
         head = sh(self.root, 'git', 'rev-parse', 'HEAD').strip()
         for s in ('chromium', 'electron'):
             self.write_client(s, build=f'{head[:7]} (Vite production build)')
-        self.write_load(self.load_ok(head))
+        self.write_load(self.load_ok(head),
+                        load_record(f'{head[:7]} (cargo test, release)', suite='mobile.warm_start',
+                                    metric='mobile-warm-start'))
         p = self.release('--final')
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual((self.report()['verdict'], self.report()['unmeasured']), ('pass', []))
+
+    def test_final_gate_refuses_a_record_of_another_metric(self):
+        # P17 review r2: mobile warm start pointed at the backend metadata record: no mobile measurement exists, so
+        # neither the release nor the E19 verdict may pass on it
+        self.registry['metrics'][2].update(status='gated', bench=['tests/load/api.rs'],
+                                           record={'load': 'load_api.metadata'})
+        self.save()
+        sh(self.root, 'git', 'commit', '-q', '-am', 'chore: borrowed record')
+        head = sh(self.root, 'git', 'rev-parse', 'HEAD').strip()
+        for s in ('chromium', 'electron'):
+            self.write_client(s, build=f'{head[:7]} (Vite production build)')
+        self.write_load(self.load_ok(head))
+        p = self.release('--final')
+        self.assertEqual(p.returncode, 1, p.stdout)
+        self.assertIn('Mobile warm start to cached inbox: load_api.metadata measures metadata-api, '
+                      'not mobile-warm-start', p.stderr)
+        self.assertEqual(self.report()['verdict'], 'fail')
+        self.assertEqual(self.release().returncode, 1)
+
+    def test_backend_record_without_its_metric_fails(self):
+        # a LOAD_RECORD that does not name the §16.1 metric it measures is no evidence for any metric
+        rec = self.load_ok()
+        del rec['metric']
+        self.write_load(rec)
+        p = self.release()
+        self.assertEqual(p.returncode, 1)
+        self.assertIn('Backend metadata API: load_api.metadata measures no metric, not metadata-api', p.stderr)
 
     def test_dirty_tree_fails(self):
         put(self.root, 'TODO.md', TODO + 'x\n')
