@@ -29,9 +29,9 @@ use service::harness::*;
 /// §16.1 "Backend metadata API" proposed p95 target.
 const METADATA_P95_BUDGET: Duration = Duration::from_millis(150);
 
-/// The measured build, as the release gate (`perf_budget.py release`) matches it against the release commit:
-/// `<short sha>[ + local changes] (cargo test, <profile>)`. Any uncommitted tracked change in the repository marks it.
-fn build_label() -> String {
+/// The checkout as the release gate (`perf_budget.py release`) matches it against the release commit:
+/// `<short sha>[ + local changes]`. Any uncommitted tracked change in the repository marks it.
+fn checkout() -> String {
     let repo = concat!(env!("CARGO_MANIFEST_DIR"), "/../../..");
     let git = |args: &[&str]| {
         std::process::Command::new("git")
@@ -48,17 +48,77 @@ fn build_label() -> String {
         Some(s) if s.is_empty() => "",
         _ => " + local changes",
     };
+    format!("{sha}{dirty}")
+}
+
+/// Whether `exe` may not be the build of the checkout's sources: one of its sources (cargo's dep-info `<exe>.d`
+/// next to it) is newer than the binary or gone, or the dep-info is missing or unreadable (provenance unproven). A
+/// checkout switched after the build rewrites the sources it changes, so they are newer than the binary.
+fn older_than_its_sources(exe: &std::path::Path) -> bool {
+    let modified = |p: &std::path::Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    let Some(built) = modified(exe) else {
+        return true;
+    };
+    let Ok(dep_info) = std::fs::read_to_string(exe.with_extension("d")) else {
+        return true;
+    };
+    // The first rule is `<exe>: <source> <source> …`; a space inside a path is escaped as `\ `.
+    let Some((_, deps)) = dep_info.lines().next().and_then(|l| l.split_once(": ")) else {
+        return true;
+    };
+    let deps = deps.replace("\\ ", "\u{0}");
+    let sources: Vec<String> = deps
+        .split_whitespace()
+        .map(|d| d.replace('\u{0}', " "))
+        .collect();
+    sources.is_empty()
+        || sources
+            .iter()
+            .any(|d| modified(std::path::Path::new(d)).is_none_or(|t| t > built))
+}
+
+/// The build label of a record: `<checkout> (cargo test, <profile>)` when the checkout at the start of the run
+/// (`start`, read before the API process starts) is still the checkout when the record is written (`end`) and the
+/// binary is not older than its sources (`stale`); otherwise `unknown (…)`, which the release gate never matches
+/// (P17 review r2: a checkout switched while the API process ran must not label the record with the new commit).
+fn measured_build(start: &str, end: &str, stale: bool) -> String {
     let profile = if cfg!(debug_assertions) {
         "debug"
     } else {
         "release"
     };
-    format!("{sha}{dirty} (cargo test, {profile})")
+    let build = if stale {
+        "unknown (towhom-api is older than its sources)".to_owned()
+    } else if start != end {
+        format!("unknown (the checkout changed during the run: {start} -> {end})")
+    } else {
+        start.to_owned()
+    };
+    format!("{build} (cargo test, {profile})")
 }
 
-fn setup_json() -> serde_json::Value {
+/// The build a run measures, captured before the API process starts.
+struct Build {
+    start: String,
+    stale: bool,
+}
+
+impl Build {
+    fn capture() -> Self {
+        Self {
+            start: checkout(),
+            stale: older_than_its_sources(std::path::Path::new(env!("CARGO_BIN_EXE_towhom-api"))),
+        }
+    }
+
+    fn label(&self) -> String {
+        measured_build(&self.start, &checkout(), self.stale)
+    }
+}
+
+fn setup_json(build: &Build) -> serde_json::Value {
     serde_json::json!({
-        "build": build_label(),
+        "build": build.label(),
         "cpus": std::thread::available_parallelism().map(|n| n.get()).unwrap_or(0),
         "os": std::env::consts::OS,
         "arch": std::env::consts::ARCH,
@@ -67,8 +127,76 @@ fn setup_json() -> serde_json::Value {
     })
 }
 
+/// P17 review r2: the record names the build the API process ran, not the checkout at the time it is written.
+#[test]
+fn a_record_names_the_measured_build_not_a_later_checkout() {
+    let ok = measured_build("abc1234", "abc1234", false);
+    assert!(ok.starts_with("abc1234 (cargo test, "), "{ok}");
+    for (start, end, stale) in [
+        ("abc1234", "def5678", false),
+        ("abc1234", "abc1234 + local changes", false),
+        ("abc1234", "abc1234", true),
+    ] {
+        let label = measured_build(start, end, stale);
+        assert!(
+            label.starts_with("unknown ("),
+            "{start} -> {end}, stale {stale}: {label}"
+        );
+    }
+}
+
+/// P17 review r2: a binary built before the checkout changed its sources is not the checkout's build.
+#[test]
+fn a_binary_older_than_one_of_its_sources_is_stale() {
+    let dir = std::env::temp_dir().join(format!("towhom-load-build-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("with space")).unwrap();
+    let (exe, src, spaced) = (
+        dir.join("towhom-api"),
+        dir.join("main.rs"),
+        dir.join("with space/lib.rs"),
+    );
+    let at = |p: &std::path::Path, secs: u64| {
+        std::fs::write(p, b"x").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(p)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(secs))
+            .unwrap();
+    };
+    at(&src, 1_000);
+    at(&spaced, 1_000);
+    at(&exe, 2_000);
+    assert!(
+        older_than_its_sources(&exe),
+        "no dep-info: provenance unproven"
+    );
+    std::fs::write(
+        exe.with_extension("d"),
+        format!(
+            "{}: {} {}\n\n{}:\n",
+            exe.display(),
+            src.display(),
+            spaced.display().to_string().replace(' ', "\\ "),
+            src.display()
+        ),
+    )
+    .unwrap();
+    assert!(!older_than_its_sources(&exe), "built after its sources");
+    at(&spaced, 3_000);
+    assert!(
+        older_than_its_sources(&exe),
+        "a source changed after the build"
+    );
+    at(&spaced, 1_000);
+    std::fs::remove_file(&src).unwrap();
+    assert!(older_than_its_sources(&exe), "a source is gone");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn metadata_api_meets_the_p95_budget_under_concurrent_clients() {
+    let build = Build::capture();
     let clients = knob("TOWHOM_LOAD_CLIENTS", 8) as usize;
     let seconds = knob("TOWHOM_LOAD_SECONDS", 5);
     let messages = knob("TOWHOM_LOAD_MESSAGES", 10_000);
@@ -171,7 +299,7 @@ async fn metadata_api_meets_the_p95_budget_under_concurrent_clients() {
         }));
     }
     let record = serde_json::json!({
-        "suite": "load_api.metadata", "setup": setup_json(),
+        "suite": "load_api.metadata", "setup": setup_json(&build),
         "corpus": {"messages": messages, "changes": changes},
         "clients": clients, "seconds": ms(wall) / 1000.0,
         "requests": samples.len(),
@@ -197,6 +325,7 @@ async fn metadata_api_meets_the_p95_budget_under_concurrent_clients() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn many_live_connections_stay_open_and_each_one_is_woken() {
+    let build = Build::capture();
     let n = knob("TOWHOM_LOAD_LIVE", 200) as usize;
     let f = ApiFixture::start().await.expect("fixture");
     let db_login = login(&f, "load_live", None).await;
@@ -260,7 +389,7 @@ async fn many_live_connections_stay_open_and_each_one_is_woken() {
         _ => None,
     };
     let record = serde_json::json!({
-        "suite": "load_api.live", "setup": setup_json(),
+        "suite": "load_api.live", "setup": setup_json(&build),
         "connections": n, "open_ms": ms(open_took),
         "rss_before_bytes": rss_before, "rss_after_bytes": rss_after,
         "rss_bytes_per_connection": per_conn,

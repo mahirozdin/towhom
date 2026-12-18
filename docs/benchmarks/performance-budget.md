@@ -120,7 +120,7 @@ npm run -s perf:release -- --client-results apps/client/test-results --load-log 
 `load.log` is the output of the load command in the registry (`LOAD_RECORD` lines). The gate fails on any client
 verdict that failed (regression, or budget with `PERF_ENFORCE_BUDGET=1`), a missing surface, a corpus other than
 100 000 rows, a record without one of the eight recording fields, a client or backend record of another commit or with local
-changes (the backend `LOAD_RECORD` carries `setup.build`), a backend p95 over its budget or a missing backend record. It writes `perf-report.json` either way;
+changes (the backend `LOAD_RECORD` carries `setup.build`: the checkout read before the API process starts, `unknown (…)` when the checkout changed during the run or `towhom-api` is older than one of its sources), a backend p95 over its budget or a missing backend record. It writes `perf-report.json` either way;
 `release.py assemble --perf-report` refuses a release without a passing report of the same commit and ships it in the
 release directory ([release contents](../self-hosting/distribution.md#release-contents)).
 
