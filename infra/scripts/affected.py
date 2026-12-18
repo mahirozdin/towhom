@@ -27,6 +27,10 @@ LOCKFILES = {'pnpm-lock.yaml', 'backend/Cargo.lock'}
 MANIFESTS = re.compile(r'(^|/)(package\.json|pnpm-workspace\.yaml|Cargo\.toml)$')
 # Inputs of `perf_budget.py check` (P17.02): its proof test_perf_budget.py checks the real repository.
 PERF_BUDGET_INPUTS = {'infra/perf/budget.json', 'docs/benchmarks/performance-budget.md', 'apps/client/e2e/perf-gate.ts'}
+# Inputs of `ops_check.py check` (P17.06): its proof test_ops_check.py checks the real repository; the metric mirror
+# is also compared with the Rust catalogue by the domain crate's tests (tests/observability.rs).
+OPS_INPUTS = {'infra/observability/metrics.json', 'infra/observability/alerts.json',
+              'infra/observability/environments.json', 'docs/operations/runbooks.md'}
 FULL_FILES = {'rust-toolchain.toml', '.node-version', 'infra/scripts/verify.sh', 'infra/scripts/affected.py',
               'infra/scripts/toolchain.py', 'package.json'}
 CLIENT_TEST_FILE = re.compile(r'(\.test\.[cm]?[jt]sx?$|^apps/client/tests/|^apps/client/e2e/)')
@@ -58,6 +62,10 @@ def classify(files, crate_dirs):
             continue
         if f in PERF_BUDGET_INPUTS:
             s['gates'].add('gates:test')  # perf_budget.py check reads it (P17.02); the path's own owner follows
+        if f in OPS_INPUTS:
+            s['gates'].add('gates:test')  # ops_check.py check reads it (P17.06); the path's own owner follows
+            if f == 'infra/observability/metrics.json' and 'backend/crates/domain' in crate_dirs:
+                s['rust'].add(crate_dirs['backend/crates/domain'])
         if f.endswith('.md'):
             s['gates'].add('blueprint:check' if f.startswith('docs/blueprint/') else 'docs:check')
             continue

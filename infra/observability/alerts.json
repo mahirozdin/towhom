@@ -1,0 +1,17 @@
+{
+  "_comment": "Alert rules over the §18.3 metric catalogue (infra/observability/metrics.json), P17.06. Thresholds are [PROPOSED] starting points until a production baseline exists (M12); every rule names its runbook in docs/operations/runbooks.md. Checked by `npm run ops:check`.",
+  "schema": "towhom.alerts/1",
+  "required_classes": ["queue_age", "quota_exhaustion", "security_anomaly", "budget_spike"],
+  "alerts": [
+    {"id": "queue_age_high", "class": "queue_age", "metric": "towhom.queue.age", "expr": "value", "by": ["queue"], "op": ">", "threshold": 300, "window_s": 60, "for_s": 600, "severity": "page", "runbook": "queue-age"},
+    {"id": "quota_exhaustion_burst", "class": "quota_exhaustion", "metric": "towhom.quota.exhausted", "expr": "rate", "by": ["operation"], "op": ">", "threshold": 1, "window_s": 300, "for_s": 600, "severity": "ticket", "runbook": "quota-exhaustion"},
+    {"id": "security_anomaly_burst", "class": "security_anomaly", "metric": "towhom.security.anomalies", "expr": "rate", "by": ["operation"], "op": ">", "threshold": 0.5, "window_s": 300, "for_s": 300, "severity": "page", "runbook": "security-anomaly"},
+    {"id": "ai_cost_kill_switch", "class": "budget_spike", "metric": "towhom.ai.kill_switch", "expr": "value", "by": ["scope"], "op": ">", "threshold": 0, "window_s": 60, "for_s": 0, "severity": "page", "runbook": "ai-cost-kill-switch"},
+    {"id": "stuck_credit_reservations", "class": "budget_spike", "metric": "towhom.credits.stuck_reservations", "expr": "value", "by": [], "op": ">", "threshold": 0, "window_s": 60, "for_s": 900, "severity": "ticket", "runbook": "stuck-credit-reservations"},
+    {"id": "error_rate_high", "class": "errors", "metric": "towhom.errors", "expr": "rate", "by": ["operation"], "op": ">", "threshold": 1, "window_s": 300, "for_s": 300, "severity": "page", "runbook": "error-rate"},
+    {"id": "sync_lag_high", "class": "sync", "metric": "towhom.sync.lag", "expr": "p95", "by": ["preset"], "op": ">", "threshold": 60000, "window_s": 900, "for_s": 900, "severity": "ticket", "runbook": "sync-lag"},
+    {"id": "provider_reconnect_storm", "class": "sync", "metric": "towhom.provider.reconnects", "expr": "rate", "by": ["preset"], "op": ">", "threshold": 1, "window_s": 300, "for_s": 600, "severity": "ticket", "runbook": "provider-reconnects"},
+    {"id": "webhook_dead_letters", "class": "delivery", "metric": "towhom.webhook.dead_letters", "expr": "rate", "by": [], "op": ">", "threshold": 0, "window_s": 900, "for_s": 0, "severity": "ticket", "runbook": "webhook-dead-letters"},
+    {"id": "telemetry_violation", "class": "privacy", "metric": "towhom.telemetry.rejected", "expr": "rate", "by": ["outcome"], "op": ">", "threshold": 0, "window_s": 900, "for_s": 0, "severity": "ticket", "runbook": "telemetry-violation"}
+  ]
+}

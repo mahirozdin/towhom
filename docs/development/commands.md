@@ -1,6 +1,6 @@
 # Commands
 
-> Last updated: 2026-12-18 — P17.05, P17.02
+> Last updated: 2026-12-18 — P17.06, P17.05, P17.02
 > Source: project system ([ADR-0016](../adr/0016-project-system.md)) · Owner of: every `npm run` entry point, its verification layer and its flags
 
 The root [`package.json`](../../package.json) holds the entry points; the scripts live in `infra/scripts/`
@@ -29,6 +29,7 @@ The root [`package.json`](../../package.json) holds the entry points; the script
 | `npm run perf:check` | K2 (via `gates:test`) | E19 coverage (P17.02, `perf_budget.py check`): `infra/perf/budget.json` covers every §16.1 target of [performance-budget.md](../benchmarks/performance-budget.md#e19-coverage-and-release-gate) with its bench, record source and open follow-ups. Proof: `infra/scripts/test_perf_budget.py`. |
 | `npm run perf:release -- --client-results DIR --load-log FILE --out FILE` | Release | The release gate: client bench records and backend `LOAD_RECORD`s of the release commit, no regression; writes the report `release.py assemble --perf-report` requires and lists pending metrics as `unmeasured`; `--final` (E19 verdict, P17.10) fails while any is pending. |
 | `npm run gates:test` | K1 (`infra/scripts/**`, `infra/perf/**`, `performance-budget.md` or `perf-gate.ts` touched), K2 | Runs every `infra/scripts/test_*.py` and `tests/security/test_*.py` — the proof-by-violation regression tests of the gates themselves. |
+| `npm run ops:check` | K1 (`infra/observability/**`, runbooks touched; via `gates:test`), K2 (via `gates:test`) | Operations config (P17.06, `ops_check.py check`): the metric mirror, alert rules (catalogued metric, expression fits the instrument, no tenant grouping, the four §18.3 alert classes, a runbook section naming each alert), environment isolation and the canary rollout — [observability](../operations/observability.md#alerts). Proof: `infra/scripts/test_ops_check.py`. |
 | `npm run security:check` | K1 (backend or client sources, `tests/security/**` touched), K2 (always) | Security suite check (P17.05, `tests/security/security.py check`): every §17.1 security class in `tests/security/registry.json` with existing evidence or an open follow-up, the SAST rules over product sources (reviewed exceptions in `sast_allow`) and the INV-SECRETS patterns over HEAD's whole history. Guide: [tests/security](../../tests/security/README.md). Proof: `tests/security/test_security.py`. |
 | `npm run security:suite` | K1 (`tests/security/**`) | The suite's proofs, then `security.py run`: check + scans, every class's gates and exactly its named cargo tests (fewer passed than named fails); pending/manual classes reported, `--final` fails on them. |
 | `npm run verify:task` | K1 | Change-driven narrow check: `npm run verify:task -- <path> [<path>…]`. Picks gates from the changed files and the narrowest component test for the given paths (`backend/crates/<name>/…` and `backend/bin/<name>/…` → `cargo test -p <name>`; `apps/client/…` → that vitest file; `apps/shell-<name>/…` → that shell package's `test` script). |

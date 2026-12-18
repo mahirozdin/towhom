@@ -14,7 +14,7 @@ import affected  # noqa: E402
 
 DIRS = {'backend/crates/mime': 'mime', 'backend/crates/storage': 'storage', 'backend/crates/service': 'service',
         'backend/bin/api': 'api', 'backend/crates/decision-engine': 'decision-engine',
-        'backend/crates/ai-gateway': 'ai-gateway'}
+        'backend/crates/ai-gateway': 'ai-gateway', 'backend/crates/domain': 'domain'}
 RDEPS = {'storage': {'service'}, 'service': {'api'}, 'mime': {'service'}, 'ai-gateway': {'service'}}
 
 
@@ -121,6 +121,17 @@ def test_perf_budget_inputs_run_the_gate_tests():
     for f in ['infra/perf/budget.json', 'docs/benchmarks/performance-budget.md', 'apps/client/e2e/perf-gate.ts']:
         assert 'gates:test' in scope(f)['gates'], f
     assert 'gates:test' not in scope('docs/benchmarks/client-perf.md')['gates']
+
+
+def test_ops_inputs_run_the_gate_tests():
+    # P17.06: ops_check.py check reads the metric mirror, alert rules, environments and runbooks; a change to any
+    # of them must run its proof (test_ops_check.py checks the real repository) in gates:test. The metric mirror
+    # is also checked against the Rust catalogue by the domain crate's tests.
+    for f in ['infra/observability/metrics.json', 'infra/observability/alerts.json',
+              'infra/observability/environments.json', 'docs/operations/runbooks.md']:
+        assert 'gates:test' in scope(f)['gates'], f
+    assert 'domain' in scope('infra/observability/metrics.json')['rust']
+    assert 'gates:test' not in scope('docs/operations/observability.md')['gates']
 
 
 def test_unknown_or_toolchain_paths_are_full():

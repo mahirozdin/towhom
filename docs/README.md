@@ -1,6 +1,6 @@
 # Documentation map
 
-> Last updated: 2026-12-18 — P17.01
+> Last updated: 2026-12-18 — P17.06, P17.01
 > Source: project system ([ADR-0016](adr/0016-project-system.md)) · Owner of: the "if you are asking X, look at Y" map of every project document and the source-priority order
 
 One topic lives in one file. Find your question below, open that file, and follow its links. Agents start
@@ -89,6 +89,7 @@ from the task slice (`npm run next`) and open only what the slice points to.
 | Which kinds of tests exist (unit, property, fuzz, contract, chaos, e2e, security, AI eval)? | [quality/testing.md](quality/testing.md) |
 | Which end-to-end acceptance scenarios (E01…E20) exist and what is each pass condition? | [quality/acceptance-matrix.md](quality/acceptance-matrix.md) |
 | What is observed, alerted and backed up; what never appears in observability? | [operations/observability.md](operations/observability.md) |
+| What does an operator do when an alert fires? | [operations/runbooks.md](operations/runbooks.md) |
 
 ## Development
 

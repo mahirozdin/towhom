@@ -241,6 +241,25 @@ def test_task_mode_runs_the_security_suite():
             assert calls.count('npm run -s security:suite') == 1 and 'npm run -s security:check' in calls, calls
 
 
+def test_task_mode_runs_the_ops_check_proof():
+    # P17.06: K1 for the observability config (metric mirror, alerts, environments) or the runbooks runs gates:test,
+    # whose test_ops_check.py checks the real repository; the observability guide alone does not.
+    with tempfile.TemporaryDirectory() as d:
+        bindir = make_repo(d)
+        env = {'PATH': bindir, 'HOME': d, 'TMPDIR': d, 'STUB_LOG': os.path.join(d, 'calls.log'),
+               'GIT_CEILING_DIRECTORIES': os.path.dirname(d)}
+        cmd = ['bash', os.path.join(d, 'infra', 'scripts', 'verify.sh'), 'task', '--']
+        for arg in ['infra/observability/alerts.json', 'docs/operations/runbooks.md']:
+            if os.path.exists(os.path.join(d, 'calls.log')):
+                os.remove(os.path.join(d, 'calls.log'))
+            r = subprocess.run(cmd + [arg], capture_output=True, text=True, env=env, cwd=d, timeout=60)
+            assert 'npm run -s gates:test' in open(os.path.join(d, 'calls.log')).read(), arg + '\n' + r.stdout
+        os.remove(os.path.join(d, 'calls.log'))
+        subprocess.run(cmd + ['docs/operations/observability.md'], capture_output=True, text=True, env=env, cwd=d,
+                       timeout=60)
+        assert 'gates:test' not in open(os.path.join(d, 'calls.log')).read()
+
+
 def test_task_mode_runs_the_shell_package_tests():
     # P6.08: K1 for a shell path (apps/shell-electron/…) runs that package's own test script, not the client's.
     with tempfile.TemporaryDirectory() as d:
@@ -346,6 +365,7 @@ def main():
     test_task_mode_runs_the_shell_package_tests()
     test_task_mode_runs_a_load_or_chaos_suite_target()
     test_task_mode_runs_the_security_suite()
+    test_task_mode_runs_the_ops_check_proof()
     test_planted_lint_error_fails_batch()
     test_each_step_can_fail_the_batch()
     test_rust_and_client_lanes_run_in_parallel()

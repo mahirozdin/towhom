@@ -24,6 +24,7 @@
     "vulns:check": "python3 infra/scripts/supply_chain.py vulns",
     "bundle:check": "python3 infra/scripts/supply_chain.py bundle",
     "perf:check": "python3 infra/scripts/perf_budget.py check",
+    "ops:check": "python3 infra/scripts/ops_check.py check",
     "perf:release": "python3 infra/scripts/perf_budget.py release",
     "toolchain:check": "python3 infra/scripts/toolchain.py check --fresh",
     "toolchain:install": "python3 infra/scripts/toolchain.py install",
