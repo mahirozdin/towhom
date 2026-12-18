@@ -61,6 +61,7 @@ import { type SenderChoices, fromChoices } from '../settings/senderAliases';
 import {
   UNDO_SEND_CHOICES, UNDO_SEND_DEFAULT_S, UNDO_SEND_SETTING, secondsLeft, undoSendSeconds,
 } from '../../composer/undoSend';
+import { newDraftId } from '../../composer/draftId';
 import { useLocale, useT } from '../../i18n/I18nProvider';
 import type { MessageKey } from '../../i18n';
 import {
@@ -481,6 +482,7 @@ export interface ComposerProps {
   initial?: Partial<ComposerFields>;
   /** P13.06: the AI panel over the draft; omitted = no AI. */
   ai?: AiSource;
+  /** ID source for a new draft and its attachments; default a UUIDv7 (backend IDs are UUIDv7, P16.04). */
   newId?: () => string;
   /** The send left the Undo Send hold (the runtime may dispatch it now). */
   onQueued?(draft: LocalDraft): void;
@@ -547,7 +549,7 @@ function startStatus(draft?: LocalDraft): ComposerStatus {
 }
 
 export function Composer({
-  store, accountId, draft, initial, ai, newId = () => crypto.randomUUID(), onQueued, own: ownProp, replyAllOf, messageLimitBytes,
+  store, accountId, draft, initial, ai, newId = newDraftId, onQueued, own: ownProp, replyAllOf, messageLimitBytes,
   undoSendSeconds: undoProp, reply, signature: signatureProp, autosave, autosaveDelayMs = AUTOSAVE_DELAY_MS, schedule,
   richEditor, senders,
 }: ComposerProps) {

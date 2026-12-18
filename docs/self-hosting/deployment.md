@@ -91,6 +91,13 @@ docker compose -f infra/compose/compose.yaml logs migrate | grep TOWHOM_BOOTSTRA
 Start order: `postgres` healthy → `decision-model` (verifies the pinned model files, exits 0) and `migrate`
 (one-shot, below) → `api` healthy and `worker` → `proxy`. The stack is checked statically by
 `infra/scripts/test_compose.py` (in `gates:test`) and booted from scratch by `bash infra/compose/boot-test.sh`.
+The fresh self-host e2e (P16.04, step 6 of `verify:smoke`) runs `bash infra/compose/e2e/run.sh`: this compose plus the
+test overlay `infra/compose/e2e/compose.e2e.yaml` (a test OpenID Connect provider and a Stalwart with a test-CA
+certificate, configured only through the settings below: `TOWHOM_OIDC_*` + `TOWHOM_OIDC_CA_FILE`,
+`TOWHOM_MAIL_CA_FILE`, `TOWHOM_EGRESS_PRIVATE_ALLOW` = the egress subnet, `TOWHOM_CORS_ORIGINS=app://towhom`); the
+official web client and the Electron shell sign in (the first one with the bootstrap code), connect Stalwart, read
+the seeded message and send one each, which is then found in the mailbox over IMAPS (static checks:
+`infra/scripts/test_selfhost_e2e.py`).
 
 | Requirement | How the compose meets it |
 |---|---|
@@ -206,7 +213,7 @@ its client is configured. `--fake-provider` refuses the mailbox variables; `--re
 | `TOWHOM_INSTANCE_NAME` | Instance name in `GET /v1/capabilities` (default `ToWhom`) |
 | `TOWHOM_VAPID_PRIVATE_KEY_FILE`, `TOWHOM_VAPID_SUBJECT` | The instance's own Web Push identity (P16.05): a PKCS#8 PEM P-256 secret file and the operator contact (`mailto:` or `https:`), both or neither. Set → `GET /v1/capabilities` reports `push.web_push: true` with `push.vapid_public_key`; unset → no Web Push. See [push on a self-hosted instance](#push-on-a-self-hosted-instance) |
 | `TOWHOM_WEB_ROOT` | Directory of the built web client (holds `index.html`; set in the `towhom-backend` image). Set → every `GET`/`HEAD` no API route answers is served from it: files with their type and `nosniff`, `/assets/*` cached immutably, extension-less paths get `index.html`; API paths (`/v1`, `/mcp`, `/api`, `/health`, `/.well-known/`) keep the JSON `404`; traversal, hidden files and symlinks out of the root are refused (P16.01, [`web.rs`](../../backend/crates/server-api/src/web.rs)). Unset → API only |
-| `TOWHOM_CORS_ORIGINS` | Web origins granted cross-origin REST access (P16.03): comma-separated exact origins (`https://host[:port]`; plain `http` only on `localhost`, `127.0.0.1`, `[::1]`), `none` = off. Unset → the official web origin(s) (default on; the list is empty until the official domain is chosen, manual M03). Granted by name, never `*` or credentials; a preflight from another origin is `403` |
+| `TOWHOM_CORS_ORIGINS` | Web origins granted cross-origin REST access (P16.03): comma-separated exact origins (`https://host[:port]`; plain `http` only on `localhost`, `127.0.0.1`, `[::1]`), and the desktop app's renderer origin `app://towhom` (exactly, P16.04: list it so the desktop app reaches this server), `none` = off. Unset → the official web origin(s) (default on; the list is empty until the official domain is chosen, manual M03). Granted by name, never `*` or credentials; a preflight from another origin is `403` |
 | `TOWHOM_MCP_PUBLIC_ORIGIN` | `https://<api>` origin without a path; set → the remote MCP server is served at `/mcp` and `/mcp/read-only` with RFC 9728 metadata ([MCP](../api/mcp.md)); unset → no MCP endpoint |
 | `TOWHOM_MCP_AUTHORIZATION_SERVERS`, `TOWHOM_MCP_ALLOWED_ORIGINS` | With `TOWHOM_MCP_PUBLIC_ORIGIN`: `https://` authorization server URLs named in the metadata, and browser origins allowed to call the MCP endpoint (spaces or commas); default none |
 | `TOWHOM_MCP_CONSENT_URL` | With `TOWHOM_MCP_PUBLIC_ORIGIN`: the `https://` consent screen of the web client, `https://<web client>/mcp/consent` (no fragment; the web server answers that path with the app like every other route, P14.19); set → this API is also the OAuth authorization server for MCP clients (`/.well-known/oauth-authorization-server`, `/oauth/register`, `/oauth/authorize`, `/oauth/token`; issuer = the public origin; pending requests and codes live in the API process, so several replicas need sticky routing) (P14.12, [MCP](../api/mcp.md#transport-authorization-and-consent)); unset → MCP clients use tokens issued in Developer settings |
@@ -291,7 +298,10 @@ its network in `TOWHOM_EGRESS_PRIVATE_ALLOW`.
   serving its own minor or the previous one.
 - Implementation (P16.03): the allowlist is `TOWHOM_CORS_ORIGINS` ([API process configuration](#api-process-configuration));
   E03 runs in `apps/client/tests/custom-server.test.tsx` (egress spy over every network primitive of the page) and
-  `backend/crates/server-api/tests/custom_server.rs`.
+  `backend/crates/server-api/tests/custom_server.rs`. P16.04 runs the official apps against a fresh stack
+  (`infra/compose/e2e/run.sh`, above): the Electron shell enters the server address and calls it from `app://towhom`.
+  Its test build names the server in the page CSP (`TOWHOM_BACKEND_ORIGIN`); a shipped desktop or mobile build's
+  `connect-src` lists only its build-time backend, so it cannot reach a custom address yet (TODO P16.21).
 - Anyone may also build the client with their own bundle ID, push credentials and OAuth clients, within the
   [license](licensing.md).
 

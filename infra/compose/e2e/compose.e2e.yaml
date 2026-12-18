@@ -1,0 +1,100 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Fresh self-host e2e overlay (P16.04): layered over infra/compose/compose.yaml by infra/compose/e2e/run.sh, never in
+# a deployment. It adds what a real operator brings — an identity provider and a mail server — as throwaway test
+# doubles, and configures the production services for them through their documented settings only:
+#
+#   * idp       test OpenID Connect provider (idp.mjs): HTTPS with a certificate from the run's test CA, published on
+#               loopback for the browser's authorization request; api redeems codes at https://idp.towhom.test:8443 (egress).
+#   * stalwart  Stalwart (IMAP 993 + SMTP submission 465, implicit TLS) named mail.towhom.test on the egress network;
+#               provision.py gives it the test-CA certificate, the synthetic accounts and a seeded message. Its admin
+#               and IMAP ports are published on loopback for provisioning only.
+#   * api       sign-in against idp (TOWHOM_OIDC_*; TOWHOM_OIDC_CA_FILE trusts the test CA, P16.17), the web and
+#               desktop redirect URIs, the desktop app's origin app://towhom on the CORS allowlist, mail TLS trust
+#               (TOWHOM_MAIL_CA_FILE) and the egress subnet on the private-network allow list (P16.16).
+#   * worker    the same mail TLS trust and egress allow list.
+#
+# Variables (run.sh sets them): TOWHOM_E2E_DIR (test CA + leaf files), TOWHOM_E2E_EGRESS_SUBNET, TOWHOM_HTTPS_PORT,
+# TOWHOM_E2E_IDP_PORT, TOWHOM_E2E_STALWART_ADMIN (admin:password).
+
+x-e2e-hardening: &e2e-hardening
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  restart: "no"
+
+services:
+  idp:
+    <<: *e2e-hardening
+    image: node:24.21.0-bookworm-slim@sha256:d6aa754f16b3197301076f047b5def2f02ea1dbbc2ca920407d46d7ec7f87b20
+    user: "1000:1000"
+    read_only: true
+    command: ["node", "/e2e/idp.mjs"]
+    environment:
+      IDP_ISSUER: https://idp.towhom.test:8443
+      IDP_CLIENT_ID: towhom-selfhost-e2e
+      IDP_REDIRECT_URI: https://localhost:${TOWHOM_HTTPS_PORT:?}/v1/auth/callback
+      IDP_CERT_FILE: /e2e/certs/idp.pem
+      IDP_KEY_FILE: /e2e/certs/idp.key
+      IDP_EMAIL: alice@towhom.test
+    volumes:
+      # relative paths resolve against the first compose file's directory (infra/compose)
+      - ./e2e/idp.mjs:/e2e/idp.mjs:ro
+      - ${TOWHOM_E2E_DIR:?}:/e2e/certs:ro
+    ports:
+      - "127.0.0.1:${TOWHOM_E2E_IDP_PORT:?}:8443"
+    networks:
+      egress:
+        aliases: [idp.towhom.test]
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('https').get({host:'127.0.0.1',port:8443,path:'/health',rejectUnauthorized:false},r=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  stalwart:
+    # the reference server as infra/dev/compose.yaml runs it (a test double: not hardened like the product services)
+    restart: "no"
+    image: stalwartlabs/stalwart:v1.2.4@sha256:df7bab393cf4cf35c66358cec777d8329049b523ec0a3846f79741f9136b4518
+    hostname: mail.towhom.test
+    environment:
+      STALWART_HOSTNAME: mail.towhom.test
+      STALWART_RECOVERY_ADMIN: ${TOWHOM_E2E_STALWART_ADMIN:?}
+    ulimits:
+      nofile: {soft: 65536, hard: 65536}
+    ports:
+      - "127.0.0.1::8080"
+      - "127.0.0.1::993"
+    networks:
+      egress:
+        aliases: [mail.towhom.test]
+
+  api:
+    environment:
+      TOWHOM_OIDC_ISSUER: https://idp.towhom.test:8443
+      TOWHOM_OIDC_CLIENT_ID: towhom-selfhost-e2e
+      TOWHOM_OIDC_AUTHORIZATION_ENDPOINT: https://localhost:${TOWHOM_E2E_IDP_PORT:?}/authorize
+      TOWHOM_OIDC_TOKEN_ENDPOINT: https://idp.towhom.test:8443/token
+      TOWHOM_OIDC_JWKS_URI: https://idp.towhom.test:8443/jwks
+      TOWHOM_OIDC_REDIRECT_URI: https://localhost:${TOWHOM_HTTPS_PORT:?}/v1/auth/callback
+      TOWHOM_OIDC_CA_FILE: /run/towhom-e2e/ca.pem
+      TOWHOM_SIGNIN_REDIRECT_URIS: https://localhost:${TOWHOM_HTTPS_PORT:?}/auth/callback towhom://auth/callback
+      TOWHOM_SIGNIN_DATA_REGION: e2e
+      TOWHOM_CORS_ORIGINS: app://towhom
+      TOWHOM_MAIL_CA_FILE: /run/towhom-e2e/ca.pem
+      TOWHOM_EGRESS_PRIVATE_ALLOW: ${TOWHOM_E2E_EGRESS_SUBNET:?}
+    volumes:
+      - ${TOWHOM_E2E_DIR:?}/ca.pem:/run/towhom-e2e/ca.pem:ro
+    depends_on:
+      idp: {condition: service_healthy}
+
+  worker:
+    environment:
+      TOWHOM_MAIL_CA_FILE: /run/towhom-e2e/ca.pem
+      TOWHOM_EGRESS_PRIVATE_ALLOW: ${TOWHOM_E2E_EGRESS_SUBNET:?}
+    volumes:
+      - ${TOWHOM_E2E_DIR:?}/ca.pem:/run/towhom-e2e/ca.pem:ro
+
+networks:
+  egress:
+    ipam:
+      config:
+        - subnet: ${TOWHOM_E2E_EGRESS_SUBNET:?}

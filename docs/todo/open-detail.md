@@ -55,3 +55,17 @@
 ## P14.25
 
 - `GET/POST /v1/organizations` (company organization, creator becomes owner), `GET/POST /v1/teams` (+ team members), `GET/POST/DELETE /v1/mailbox-grants` (member or team grantee, scopes read/draft/send_as/send_on_behalf/manage, needs a `manage` grant or owner/admin), `GET/PUT /v1/policies` (organization/team/user policy documents of the `policies` kinds); first-party only (`org:*`, `policy:manage` never grantable), every change audited; check `towhom_app` privileges and RLS for creating an organization row (tenancy rule: migration + fresh/upgrade tests if needed). Source: blueprint §13.2, ADR-0010, [data model](../architecture/data-model.md#tenancy-model).
+
+## P16.21
+
+- [ ] **P16.21 — Official desktop and mobile builds reach a custom server address.** `apps/client/src/sync/csp.ts`: a shipped build's `connect-src` lists only its build-time backend (`TOWHOM_BACKEND_ORIGIN`), so the official Electron/Capacitor app's page CSP blocks every call to a self-hosted address the user enters (the P16.04 e2e builds its desktop app with the server's origin); decide how the shell admits the chosen origin (e.g. the shell serving the CSP per profile) without opening `connect-src` to any host (I-03), with a test. Kaynak: P16.04 (2026-12-18).
+
+
+## P16.22
+
+- [ ] **P16.22 — Production source of message envelopes.** No production path fills sender, subject, snippet and attachment metadata of synced messages: snapshot/changes carry none (I-06) and only e2e harnesses call `putEnvelope` (`apps/client/src/store/host.ts:12`), so the shipped app lists every message as "(unknown sender)" / "(no subject)" and search/explorer have nothing to index (seen in the P16.04 e2e); choose the source (transient provider header fetch through the backend vs. the field-encrypted `subject_enc` / participants) in an ADR and wire it, with tests. Kaynak: P16.04 (2026-12-18). Kritik yol.
+
+## P16.04
+
+- [x] ⛓P16.01,P16.16,P16.17 **P16.04 — Fresh self-host e2e.** Clean compose up → official web client + Electron sign in, connect Stalwart, read, send; in `verify:smoke`. On top of P16.16/P16.17: compose overlay (test identity provider, Stalwart with a test-CA certificate, provisioning, a seeded message), web + Electron spec (towhom:// deep link, `app://towhom` CORS origin), `infra/smoke/run.sh` step. Since P16.10 the first sign-in of the fresh stack must present the `TOWHOM_BOOTSTRAP_CODE` that `migrate` prints (Setup code field / `bootstrap_code`).
+- Done (2026-12-18): `infra/compose/e2e/` (overlay, test identity provider, Stalwart provisioning, `run.sh`), `apps/client/e2e/selfhost.spec.ts`, step 6 of `infra/smoke/run.sh`; `app://towhom` accepted in `TOWHOM_CORS_ORIGINS`; client draft IDs are UUIDv7. Found and split out: P16.21, P16.22.

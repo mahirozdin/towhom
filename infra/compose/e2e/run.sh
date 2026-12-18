@@ -1,0 +1,161 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
+# infra/compose/e2e/run.sh — fresh self-host e2e (P16.04; blueprint P6 exit gate "fresh self-host works with official
+# apps"). Step 6 of verify:smoke (infra/smoke/run.sh); also runs alone:
+#
+#   bash infra/compose/e2e/run.sh                      # build the images, run, tear down, remove what it built
+#   SELFHOST_SKIP_BUILD=1 bash infra/compose/e2e/run.sh  # reuse towhom-*:local (or TOWHOM_*_IMAGE)
+#   SELFHOST_KEEP_IMAGES=1 …                           # keep the images it built
+#   SELFHOST_ARTIFACTS=<dir> …                         # keep Playwright output and service logs of a failed run
+#
+# Flow: a throwaway test CA with leaf certificates for the identity provider (idp.towhom.test, localhost) and the mail server
+# (mail.towhom.test) → fresh secrets (init-secrets.sh) → settings checked (check-config.py) → `compose up --wait` of
+# compose.yaml + e2e/compose.e2e.yaml on free loopback ports and a free egress subnet → Stalwart provisioned
+# (provision.py: certificate, users alice and bob, one seeded message) → the one-time admin bootstrap code read from
+# the migrate log (P16.10) → Playwright (apps/client/playwright.selfhost.config.ts, e2e/selfhost.spec.ts): the official
+# web client the api serves and the Electron shell sign in, connect Stalwart, read the seeded message and send one each
+# → both sent messages are found in alice's INBOX over IMAPS (provision.py find). Always `down -v`. Exit 0 = passed.
+set -euo pipefail
+
+HERE=$(cd "$(dirname "$0")" && pwd)
+COMPOSE_DIR=$(cd "$HERE/.." && pwd)
+ROOT=$(cd "$COMPOSE_DIR/../.." && pwd)
+CLIENT="$ROOT/apps/client"
+PROJECT=${SELFHOST_PROJECT:-towhom-selfhost-e2e}
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/towhom-selfhost.XXXXXX")
+export TOWHOM_SECRETS_DIR="$scratch/secrets"
+export TOWHOM_E2E_DIR="$scratch/pki"
+export TOWHOM_DOMAIN=localhost
+export TOWHOM_BIND_ADDRESS=127.0.0.1
+export TOWHOM_BACKEND_IMAGE=${TOWHOM_BACKEND_IMAGE:-towhom-backend:local}
+export TOWHOM_PROXY_IMAGE=${TOWHOM_PROXY_IMAGE:-towhom-proxy:local}
+export TOWHOM_DECISION_MODEL_IMAGE=${TOWHOM_DECISION_MODEL_IMAGE:-towhom-decision-model:local}
+free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()'; }
+TOWHOM_HTTP_PORT=$(free_port)
+TOWHOM_HTTPS_PORT=$(free_port)
+TOWHOM_E2E_IDP_PORT=$(free_port)
+export TOWHOM_HTTP_PORT TOWHOM_HTTPS_PORT TOWHOM_E2E_IDP_PORT
+rand() { python3 -c 'import secrets; print(secrets.token_hex(16))'; }
+export TOWHOM_E2E_STALWART_ADMIN="admin:$(rand)"
+export STALWART_ADMIN=$TOWHOM_E2E_STALWART_ADMIN
+export E2E_MAIL_PASSWORD="e2e-$(rand)"
+# A /24 in 10.231.0.0/16 no Docker network or host route uses.
+TOWHOM_E2E_EGRESS_SUBNET=$(python3 - <<'PY'
+import ipaddress, json, subprocess
+used = []
+for net in subprocess.run(['docker', 'network', 'ls', '-q'], capture_output=True, text=True).stdout.split():
+    info = json.loads(subprocess.run(['docker', 'network', 'inspect', net], capture_output=True, text=True).stdout or '[]')
+    for n in info:
+        for c in (n.get('IPAM') or {}).get('Config') or []:
+            if c.get('Subnet'):
+                used.append(ipaddress.ip_network(c['Subnet'], strict=False))
+routes = subprocess.run(['ip', '-4', 'route'], capture_output=True, text=True).stdout.split('\n')
+for line in routes:
+    head = line.split(' ')[0]
+    if '/' in head:
+        used.append(ipaddress.ip_network(head, strict=False))
+for i in range(1, 255):
+    cand = ipaddress.ip_network(f'10.231.{i}.0/24')
+    if not any(cand.overlaps(u) for u in used):
+        print(cand)
+        break
+else:
+    raise SystemExit('no free subnet in 10.231.0.0/16')
+PY
+)
+export TOWHOM_E2E_EGRESS_SUBNET
+dc() { docker compose -p "$PROJECT" -f "$COMPOSE_DIR/compose.yaml" -f "$HERE/compose.e2e.yaml" "$@"; }
+
+built=0
+cleanup() {
+  dc down -v --remove-orphans >/dev/null 2>&1 || true
+  if [ "$built" = 1 ] && [ "${SELFHOST_KEEP_IMAGES:-0}" != 1 ]; then
+    docker image rm "$TOWHOM_BACKEND_IMAGE" "$TOWHOM_PROXY_IMAGE" "$TOWHOM_DECISION_MODEL_IMAGE" >/dev/null 2>&1 || true
+  fi
+  rm -rf "$scratch"
+}
+trap cleanup EXIT
+
+fail() {
+  echo "FAIL selfhost-e2e — $1"
+  [ -n "${2:-}" ] && [ -f "$2" ] && { echo "── log (last 60 lines) ──"; tail -n 60 "$2"; }
+  dc ps -a || true
+  dc logs --no-color --tail 40 api worker idp stalwart || true
+  # SELFHOST_ARTIFACTS=<dir>: keep the Playwright output and the full service logs of a failed run
+  if [ -n "${SELFHOST_ARTIFACTS:-}" ]; then
+    mkdir -p "$SELFHOST_ARTIFACTS"
+    cp -r "$scratch/pw" "$scratch"/*.log "$SELFHOST_ARTIFACTS/" 2>/dev/null || true
+    dc logs --no-color >"$SELFHOST_ARTIFACTS/compose.log" 2>&1 || true
+  fi
+  exit 1
+}
+step() { echo "selfhost-e2e: $1"; }
+
+# 1. test CA and leaf certificates (EC P-256), the CA alone is what api and worker are told to trust
+step "test CA and certificates"
+mkdir -p "$TOWHOM_E2E_DIR"
+(
+  cd "$TOWHOM_E2E_DIR"
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 -subj '/CN=ToWhom self-host e2e test CA' \
+    -addext 'basicConstraints=critical,CA:TRUE' -addext 'keyUsage=critical,keyCertSign,cRLSign' -keyout ca.key -out ca.pem
+  leaf() {  # NAME SAN
+    openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/CN=$1" -keyout "$1.key" -out "$1.csr"
+    printf 'basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectAltName=%s\n' "$2" >"$1.ext"
+    openssl x509 -req -in "$1.csr" -CA ca.pem -CAkey ca.key -CAcreateserial -days 2 -extfile "$1.ext" -out "$1.crt"
+    cat "$1.crt" ca.pem >"$1.pem"
+  }
+  leaf idp 'DNS:idp.towhom.test,DNS:localhost'
+  leaf mail 'DNS:mail.towhom.test'
+  rm -f ca.key ./*.csr ./*.ext
+  chmod 0644 ./*
+) >"$scratch/pki.log" 2>&1 || fail "openssl" "$scratch/pki.log"
+chmod 0755 "$TOWHOM_E2E_DIR"
+
+bash "$COMPOSE_DIR/init-secrets.sh" "$TOWHOM_SECRETS_DIR" >/dev/null
+env -u TOWHOM_E2E_DIR -u TOWHOM_E2E_EGRESS_SUBNET -u TOWHOM_E2E_IDP_PORT -u TOWHOM_E2E_STALWART_ADMIN \
+  python3 "$COMPOSE_DIR/check-config.py" >"$scratch/check-config.log" 2>&1 ||
+  fail "the settings fail config.schema.json (check-config.py)" "$scratch/check-config.log"
+dc config -q || fail "compose config is invalid"
+if [ "${SELFHOST_SKIP_BUILD:-0}" != 1 ]; then
+  step "building images (first build is slow: Rust release build, client bundle, model download)"
+  built=1
+  dc build >"$scratch/build.log" 2>&1 || fail "docker compose build" "$scratch/build.log"
+fi
+
+# 2. fresh stack
+step "starting the stack on https://localhost:$TOWHOM_HTTPS_PORT (egress $TOWHOM_E2E_EGRESS_SUBNET)"
+dc up -d --wait --wait-timeout "${SELFHOST_WAIT_S:-300}" >"$scratch/up.log" 2>&1 || fail "compose up --wait" "$scratch/up.log"
+code=$(dc logs --no-color migrate | grep -o 'TOWHOM_BOOTSTRAP_CODE=twb_[A-Za-z0-9_-]*' | head -n 1 | cut -d= -f2)
+[ -n "$code" ] || fail "migrate printed no admin bootstrap code"
+
+# 3. mail server: leave bootstrap mode, certificate + users, one message
+host_port() { dc port stalwart "$1" | sed -n 's/^127\.0\.0\.1://p' | head -n 1; }
+admin() { echo "http://127.0.0.1:$(host_port 8080)"; }
+provision() { python3 -I "$HERE/provision.py" "$@" >>"$scratch/provision.log" 2>&1; }
+step "provisioning Stalwart (mail.towhom.test)"
+provision wait "$(admin)" || fail "stalwart admin" "$scratch/provision.log"
+provision bootstrap "$(admin)" || fail "stalwart bootstrap" "$scratch/provision.log"
+dc restart stalwart >/dev/null 2>&1
+provision wait "$(admin)" || fail "stalwart restart" "$scratch/provision.log"
+provision accounts "$(admin)" "$TOWHOM_E2E_DIR/mail.pem" "$TOWHOM_E2E_DIR/mail.key" || fail "stalwart accounts" "$scratch/provision.log"
+dc restart stalwart >/dev/null 2>&1
+provision wait "$(admin)" || fail "stalwart restart" "$scratch/provision.log"
+token="e2e-$(rand | cut -c1-12)"
+seed_subject="Kendi sunucumuz hazır $token"
+provision seed "$(host_port 993)" "$TOWHOM_E2E_DIR/ca.pem" "$seed_subject" "$token" || fail "seeding a message" "$scratch/provision.log"
+
+# 4. the official apps
+step "Playwright: web client + Electron shell sign in, connect, read, send"
+(cd "$CLIENT" && SELFHOST_URL="https://localhost:$TOWHOM_HTTPS_PORT" SELFHOST_BOOTSTRAP_CODE="$code" \
+  SELFHOST_MAIL_USER=alice@towhom.test SELFHOST_MAIL_PASSWORD="$E2E_MAIL_PASSWORD" SELFHOST_SEED_SUBJECT="$seed_subject" \
+  SELFHOST_SEED_TOKEN="$token" SELFHOST_OUTPUT_DIR="$scratch/pw" \
+  node_modules/.bin/playwright test -c playwright.selfhost.config.ts) >"$scratch/playwright.log" 2>&1 ||
+  fail "Playwright: the self-host e2e failed" "$scratch/playwright.log"
+grep -E '^selfhost ' "$scratch/playwright.log" || true
+
+# 5. both sends reached the mailbox over SMTP submission (checked over IMAPS, outside the apps)
+for surface in web electron; do
+  provision find "$(host_port 993)" "$TOWHOM_E2E_DIR/ca.pem" "Self-host $surface $token" ||
+    fail "the message sent from $surface is not in alice's INBOX" "$scratch/provision.log"
+done
+step "PASS (fresh stack; web + Electron signed in with the bootstrap code, connected Stalwart, read and sent)"

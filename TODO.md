@@ -29,7 +29,7 @@
 | P13 | IN_PROGRESS | AI | P13.10 (⏸M13) |
 | P14 | IN_PROGRESS | Agents | P14.22, P14.25–P14.28 |
 | P15 | IN_PROGRESS | Commerce | P15.04 (⏸M10), P15.05 (⏸M07) |
-| P16 | IN_PROGRESS | Self-hosting, distribution | P16.04, P16.06 (⏸M17), P16.18–P16.20 |
+| P16 | IN_PROGRESS | Self-hosting, distribution | P16.06 (⏸M17), P16.18–P16.22 |
 | P17 | NOT_STARTED | Hardening, beta | P17.01 |
 | P18 | NOT_STARTED | GA | P18.01 |
 | P19 | NOT_STARTED | Post-MVP | P19.01 |
@@ -588,7 +588,7 @@ P17 runs E13/E14/E18 fully.
 - [x] **P16.01 — Images and production compose.** Non-root pinned images (api serves web client) + §15.2 production compose; boot test.
 - [x] **P16.02 — Backup and restore CLI.** Encrypted metadata/secrets/billing backup; restore re-applies tombstones and revocations; tested drill script.
 - [x] **P16.03 — Custom server address (E03, I-12).** CORS allowlist, compat window (current + previous minor), egress spy; a deliberate official call fails.
-- [ ] ⛓P16.01,P16.16,P16.17 **P16.04 — Fresh self-host e2e.** Clean compose up → official web client + Electron sign in, connect Stalwart, read, send; in `verify:smoke`. On top of P16.16/P16.17: compose overlay (test identity provider, Stalwart with a test-CA certificate, provisioning, a seeded message), web + Electron spec (towhom:// deep link, `app://towhom` CORS origin), `infra/smoke/run.sh` step. Since P16.10 the first sign-in of the fresh stack must present the `TOWHOM_BOOTSTRAP_CODE` that `migrate` prints (Setup code field / `bootstrap_code`).
+- [x] ⛓P16.01,P16.16,P16.17 **P16.04 — Fresh self-host e2e.** Clean compose up → official web client + Electron sign in, connect Stalwart, read, send; in `verify:smoke`. Full text: [docs/todo/open-detail.md](docs/todo/open-detail.md#p1604).
 - [x] **P16.05 — Push degraded mode.** Capability flag + documented degraded notifications per surface (option C); Web Push with the instance's own VAPID keys.
 - [ ] ⏸M17 **P16.06 — Push relay.** Chosen relay option per ADR-0013 (A: consent, opaque wake-ups, scoped installation token, rate limits); tests.
 - [x] **P16.07 — Web and desktop packaging.** §15.4 web and Electron targets (macOS arch decision, Flatpak evaluated); signed auto-update + rollback.
@@ -605,6 +605,8 @@ P17 runs E13/E14/E18 fully.
 - [ ] **P16.18 — Worker passes MCP OAuth routes through.** `appShellWorker.ts:25` still omits `/oauth/`, so a 502/503 on `/oauth/authorize` navigation gets the cached shell instead of the server error; exclude it too (match web.rs `is_api_path`), with a test. Kaynak: P16 faz review.
 - [ ] **P16.19 — CA file parser rejects encrypted private keys.** `worker/src/config.rs:146`: a bundle with a valid CA followed by an `ENCRYPTED PRIVATE KEY` block passes startup because the PEM iterator skips that label; reject any non-certificate block for both CA variables, with a test. Kaynak: P16 faz review.
 - [ ] **P16.20 — CA file parser rejects non-CA trust anchors.** `worker/src/config.rs:154`: a leaf certificate (CA:FALSE) is accepted by `RootCertStore::add` and fails only at the TLS handshake; refuse it at startup with the documented configuration error, with a test. Kaynak: P16 faz review.
+- [ ] **P16.21 — Shipped desktop/mobile builds reach a custom server.** [Detail](docs/todo/open-detail.md#p1621). Kaynak: P16.04.
+- [ ] **P16.22 — Production source of message envelopes.** [Detail](docs/todo/open-detail.md#p1622). Kaynak: P16.04. Kritik yol.
 
 ### Kabul kriterleri
 - Blueprint P6 exit gate: fresh self-host works with official apps in `verify:smoke`; E03 green.

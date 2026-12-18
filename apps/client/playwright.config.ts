@@ -11,8 +11,9 @@ export default defineConfig({
   // these run on four surfaces with their own configs: the reader corpus gate (playwright.corpus.config.ts, P11.05)
   // and the optimistic actions, search, attachment explorer, sync health, E01 journeys and the UX-01/02/03 inbox,
   // workspace and reader scenarios (playwright.surfaces.config.ts, P11.06–P11.09, P12.09, P11.18; Android: playwright.mobile.config.ts, P12.14); the workspace's
-  // Chromium visual baselines stay here (e2e/workspace-visual.spec.ts)
-  testIgnore: [/html-corpus/, /(actions|search|explorer|health|journeys|perf|inbox|workspace|reader)(-electron|-android)?\.spec\.ts$/],
+  // Chromium visual baselines stay here (e2e/workspace-visual.spec.ts); the fresh self-host e2e needs its own stack
+  // (playwright.selfhost.config.ts, infra/compose/e2e/run.sh, P16.04)
+  testIgnore: [/html-corpus/, /selfhost\.spec\.ts$/, /(actions|search|explorer|health|journeys|perf|inbox|workspace|reader)(-electron|-android)?\.spec\.ts$/],
   forbidOnly: true,
   retries: 0,
   workers: 1,
