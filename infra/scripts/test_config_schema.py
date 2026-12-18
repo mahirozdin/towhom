@@ -105,7 +105,13 @@ def main():
                    'COMPOSE_PROJECT_NAME=towhom',  # not ours: ignored
                    'TOWHOM_INSTANCE_NAME=',  # empty = unset
                    'TOWHOM_EGRESS_PRIVATE_ALLOW="10.0.0.0/8, fd12:3456::/48 172.20.0.5,::ffff:10.0.0.0/104 0.0.0.0/0"',
+                   # the desktop app's origin and web origins, as the api parses them (P16 review r1)
+                   'TOWHOM_CORS_ORIGINS="app://towhom, https://Mail.Example.org:8443,http://localhost:5173 ,http://[::1]"',
                    ]
+        code, out = run(sign_in, secrets)
+        expect(code == 0, f'a complete sign-in configuration is valid: {out}')
+        code, out = run(['TOWHOM_CORS_ORIGINS=none'], secrets)
+        expect(code == 0, f'TOWHOM_CORS_ORIGINS=none is valid: {out}')
         code, out = run(sign_in, secrets)
         expect(code == 0, f'a complete sign-in configuration is valid: {out}')
 
@@ -150,6 +156,26 @@ def main():
                 ('10.0.0.0/8/8', 'two prefixes'),
                 ('1.2.3.4.5', 'five octets'),
             ]
+        ] + [
+            # Each origin must parse as the api parses it (server-api `parse_cors_origins`), or the api refuses to start.
+            ([f'TOWHOM_CORS_ORIGINS="app://towhom,{origin}"'], 'TOWHOM_CORS_ORIGINS', case)
+            for origin, case in [
+                (f'http://{MARK}.example.org', 'plain http off loopback'),
+                (f'https://{MARK}.example.org/', 'origin with a path'),
+                ('*', 'wildcard'),
+                (f'app://{MARK}', 'another app:// host'),
+                (f'https://user@{MARK}.org', 'credentials'),
+                (f'https://{MARK}.org:0', 'port 0'),
+                (f'https://{MARK}.org:65536', 'port over 65535'),
+                (f'https://{MARK}.org:', 'empty port'),
+                (f'https://-{MARK}.org', 'label starting with a hyphen'),
+                (f'https://{MARK}_x.org', 'underscore in a host'),
+                ('https://[fd00::1]', 'IPv6 host other than [::1]'),
+                (f'ftp://{MARK}.org', 'other scheme'),
+                (f'https://{MARK}.org?x', 'query'),
+            ]
+        ] + [
+            ([f'TOWHOM_CORS_ORIGINS=" , "'], 'TOWHOM_CORS_ORIGINS', 'only separators'),
         ]
         for lines, needle, case in bad:
             code, out = run(lines, secrets)

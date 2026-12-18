@@ -48,8 +48,9 @@ def free_port():
     return port
 
 
-def overlay_model(pki, secrets):
+def overlay_model(pki, secrets, extra=None):
     env = {k: v for k, v in os.environ.items() if not k.startswith('TOWHOM_')}
+    env.update(extra or {})
     env.update({'TOWHOM_SECRETS_DIR': secrets, 'TOWHOM_E2E_DIR': pki, 'TOWHOM_E2E_EGRESS_SUBNET': SUBNET,
                 'TOWHOM_HTTPS_PORT': '18443', 'TOWHOM_E2E_IDP_PORT': '19443', 'TOWHOM_E2E_STALWART_ADMIN': 'admin:x'})
     r = subprocess.run(['docker', 'compose', '-f', COMPOSE, '-f', OVERLAY, 'config', '--format', 'json'], env=env,
@@ -61,7 +62,11 @@ def overlay_model(pki, secrets):
 def test_overlay_configures_the_production_services():
     with tempfile.TemporaryDirectory() as pki, tempfile.TemporaryDirectory() as secrets:
         open(os.path.join(pki, 'ca.pem'), 'w').close()
-        m = overlay_model(pki, secrets)
+        m = overlay_model(pki, secrets, {'TOWHOM_CORS_ORIGINS': 'app://towhom'})
+        # The desktop origin reaches the api only through the production setting an operator uses (P16 review r1):
+        # without TOWHOM_CORS_ORIGINS in the environment the overlay adds nothing to the allowlist.
+        bare = overlay_model(pki, secrets)['services']['api']['environment']
+    assert bare.get('TOWHOM_CORS_ORIGINS', '') == '', 'the overlay must not set TOWHOM_CORS_ORIGINS itself'
     s = m['services']
     assert set(s) == {'postgres', 'decision-model', 'migrate', 'api', 'worker', 'proxy', 'idp', 'stalwart'}, sorted(s)
     api = s['api']['environment']
@@ -223,6 +228,9 @@ def test_smoke_runs_the_e2e_and_the_default_run_skips_it():
     run = open(os.path.join(E2E, 'run.sh')).read()
     for needle in ('TOWHOM_BOOTSTRAP_CODE', 'down -v', 'playwright.selfhost.config.ts', 'provision.py'):
         assert needle in run, needle
+    # the desktop origin is set as the operator sets it, before check-config.py validates the settings
+    export = run.find('export TOWHOM_CORS_ORIGINS=app://towhom')
+    assert 0 <= export < run.find('python3 "$COMPOSE_DIR/check-config.py"'), 'run.sh must export TOWHOM_CORS_ORIGINS before check-config.py'
 
 
 def main():

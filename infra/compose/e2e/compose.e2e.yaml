@@ -9,11 +9,12 @@
 #               provision.py gives it the test-CA certificate, the synthetic accounts and a seeded message. Its admin
 #               and IMAP ports are published on loopback for provisioning only.
 #   * api       sign-in against idp (TOWHOM_OIDC_*; TOWHOM_OIDC_CA_FILE trusts the test CA, P16.17), the web and
-#               desktop redirect URIs, the desktop app's origin app://towhom on the CORS allowlist, mail TLS trust
-#               (TOWHOM_MAIL_CA_FILE) and the egress subnet on the private-network allow list (P16.16).
+#               desktop redirect URIs, mail TLS trust (TOWHOM_MAIL_CA_FILE) and the egress subnet on the
+#               private-network allow list (P16.16). The desktop app's origin app://towhom reaches the CORS allowlist
+#               through the production setting itself (run.sh exports TOWHOM_CORS_ORIGINS, check-config.py checks it).
 #   * worker    the same mail TLS trust and egress allow list.
 #
-# Variables (run.sh sets them): TOWHOM_E2E_DIR (test CA + leaf files), TOWHOM_E2E_EGRESS_SUBNET, TOWHOM_HTTPS_PORT,
+# Variables (run.sh sets them): TOWHOM_CORS_ORIGINS (production compose), TOWHOM_E2E_DIR (test CA + leaf files), TOWHOM_E2E_EGRESS_SUBNET, TOWHOM_HTTPS_PORT,
 # TOWHOM_E2E_IDP_PORT, TOWHOM_E2E_STALWART_ADMIN (admin:password).
 
 x-e2e-hardening: &e2e-hardening
@@ -78,7 +79,6 @@ services:
       TOWHOM_OIDC_CA_FILE: /run/towhom-e2e/ca.pem
       TOWHOM_SIGNIN_REDIRECT_URIS: https://localhost:${TOWHOM_HTTPS_PORT:?}/auth/callback towhom://auth/callback
       TOWHOM_SIGNIN_DATA_REGION: e2e
-      TOWHOM_CORS_ORIGINS: app://towhom
       TOWHOM_MAIL_CA_FILE: /run/towhom-e2e/ca.pem
       TOWHOM_EGRESS_PRIVATE_ALLOW: ${TOWHOM_E2E_EGRESS_SUBNET:?}
     volumes:

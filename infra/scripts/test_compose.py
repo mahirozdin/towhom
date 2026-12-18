@@ -81,6 +81,14 @@ def test_config_validates_bare_and_defaults_to_local_images():
     with tempfile.TemporaryDirectory() as d:
         init_secrets(d)
         assert config(compose_env(d), '-q').returncode == 0
+        # TOWHOM_CORS_ORIGINS reaches the api (the desktop app's app://towhom, P16 review r1); unset stays empty
+        # (= the official web origins).
+        assert model(d)['services']['api']['environment']['TOWHOM_CORS_ORIGINS'] == ''
+        env = compose_env(d)
+        env['TOWHOM_CORS_ORIGINS'] = 'app://towhom'
+        r = config(env, '--format', 'json')
+        assert r.returncode == 0, r.stderr
+        assert json.loads(r.stdout)['services']['api']['environment']['TOWHOM_CORS_ORIGINS'] == 'app://towhom'
 
 
 def test_images_are_pinned_and_containers_hardened():

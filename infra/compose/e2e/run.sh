@@ -27,6 +27,8 @@ export TOWHOM_SECRETS_DIR="$scratch/secrets"
 export TOWHOM_E2E_DIR="$scratch/pki"
 export TOWHOM_DOMAIN=localhost
 export TOWHOM_BIND_ADDRESS=127.0.0.1
+# the desktop app's origin on the CORS allowlist, as an operator sets it in the env file (checked below)
+export TOWHOM_CORS_ORIGINS=app://towhom
 export TOWHOM_BACKEND_IMAGE=${TOWHOM_BACKEND_IMAGE:-towhom-backend:local}
 export TOWHOM_PROXY_IMAGE=${TOWHOM_PROXY_IMAGE:-towhom-proxy:local}
 export TOWHOM_DECISION_MODEL_IMAGE=${TOWHOM_DECISION_MODEL_IMAGE:-towhom-decision-model:local}
