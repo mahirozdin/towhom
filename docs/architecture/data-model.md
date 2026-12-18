@@ -40,7 +40,7 @@ Limits of RAM-only processing: swap, core dumps, APM and request tracing of bodi
 
 | Item | Default |
 |---|---|
-| Event replay | 7–30 days |
+| Event replay | 7–30 days (webhook outbox: 30 days, `towhom_webhook_prune`, P14.22) |
 | Redacted logs | 7–30 days |
 | Audit | 90 days (longer for organizations by policy) |
 | Backups | 30 days |

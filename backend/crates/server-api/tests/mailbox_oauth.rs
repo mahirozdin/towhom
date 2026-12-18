@@ -519,6 +519,15 @@ async fn mailbox_oauth_connect_and_reconnect_end_to_end() {
         InstanceConfig::default(),
     );
     let account = connect_oauth_account(&app, "oauth-connect-1", MAILBOX).await;
+    // An agent replays the organization's events (`events:read`): without a reader no webhook event is written
+    // (P14.22).
+    f.exec(&format!(
+        "INSERT INTO agent_grants (id, organization_id, grant_scope, membership_id, principal_id, scopes)
+         SELECT uuidv7(), m.organization_id, 'user', m.id, 'replay-agent', '{{events:read}}'
+           FROM mailbox_accounts a JOIN memberships m ON m.organization_id = a.organization_id
+          WHERE a.id = '{account}' ORDER BY m.created_at LIMIT 1"
+    ))
+    .await;
 
     // ── authorize: refusals change nothing and never return a URL ──
     let me = token(U_PERSONAL);

@@ -39,6 +39,10 @@ pub const BATCH: i32 = 100;
 pub const POLL: Duration = Duration::from_secs(2);
 /// Longest pause after a failed round (database down): doubles from [`POLL`].
 const BACKOFF_MAX: Duration = Duration::from_secs(60);
+/// Rows of each table one retention round deletes ([`prune_until`]).
+pub const PRUNE_BATCH: i32 = 1_000;
+/// Pause between retention passes ([`prune_until`]).
+pub const PRUNE_EVERY: Duration = Duration::from_secs(3_600);
 
 /// Every webhook variable; with `TOWHOM_WEBHOOK_ROOT_KEY_FILE` unset the others must be unset.
 const WEBHOOK_VARS: &[&str] = &[
@@ -198,6 +202,36 @@ pub async fn deliver_until(
                 backoff = (backoff * 2).min(BACKOFF_MAX);
                 pause
             }
+        };
+        if pause.is_zero() {
+            continue;
+        }
+        tokio::select! {
+            _ = stop.wait_for(|s| *s) => return,
+            _ = tokio::time::sleep(pause) => {}
+        }
+    }
+}
+
+/// The webhook retention loop (P14.22): deletes events and finished deliveries older than the replay window
+/// ([`Service::prune_webhook_history`], [`PRUNE_BATCH`] rows at a time, rounds back to back while a round fills
+/// its batch) every `every`, until `stop` turns `true`. Runs in every API process whether or not webhooks are
+/// configured (agents replay events without them); concurrent passes skip each other's locked rows. A failed
+/// round waits for the next pass.
+pub async fn prune_until(
+    service: Service,
+    mut stop: tokio::sync::watch::Receiver<bool>,
+    every: Duration,
+) {
+    loop {
+        if *stop.borrow() {
+            return;
+        }
+        let pause = match service.prune_webhook_history(PRUNE_BATCH).await {
+            Ok(r) if r.events >= PRUNE_BATCH as u64 || r.deliveries >= PRUNE_BATCH as u64 => {
+                Duration::ZERO
+            }
+            _ => every,
         };
         if pause.is_zero() {
             continue;

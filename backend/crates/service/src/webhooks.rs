@@ -14,7 +14,9 @@
 //! [`ROTATION_OVERLAP_S`]. Create, delete, rotate and replay are audited (never a URL or secret).
 //!
 //! **Events** ([`emit_event`]): written in the tenant transaction of the change (transactional outbox) with one
-//! pending delivery per enabled, verified endpoint whose event types (and account list) match. Wired: `grant.revoked`
+//! pending delivery per enabled, verified endpoint whose event types (and account list) match — or not at all when
+//! the organization has no enabled endpoint and no live `events:read` grant (P14.22); [`Service::prune_webhook_history`]
+//! deletes events and finished deliveries after the 30-day replay window. Wired: `grant.revoked`
 //! (P14.02 revoke), `approval.requested` and `approval.decided` (P14.03).
 //!
 //! **Delivery** ([`Service::deliver_due_webhooks`]): `towhom_webhook_claim` leases due deliveries across tenants;
@@ -267,7 +269,8 @@ macro_rules! own {
 /// Writes one webhook event in the caller's tenant transaction and queues a delivery for every enabled, verified
 /// endpoint of the organization subscribed to `event_type` (and, for an account event, not limited to other
 /// accounts; for an account-less event with `membership`, only that member's endpoints). Access is re-checked at
-/// delivery. `data` is metadata only (IDs, revisions, codes, flags, times; I-06).
+/// delivery. `data` is metadata only (IDs, revisions, codes, flags, times; I-06). `None`: the organization has no
+/// enabled endpoint and no live `events:read` grant, so nothing was written (P14.22).
 pub(crate) async fn emit_event(
     conn: &mut sqlx::PgConnection,
     organization: OrganizationId,
@@ -275,7 +278,7 @@ pub(crate) async fn emit_event(
     membership: Option<MembershipId>,
     event_type: &'static str,
     data: Value,
-) -> Result<Uuid, ServiceError> {
+) -> Result<Option<Uuid>, ServiceError> {
     debug_assert!(webhooks::is_event_type(event_type));
     let data = data.to_string();
     storage::webhook_outbox::emit(
@@ -308,13 +311,27 @@ pub(crate) async fn emit_data(
     membership: Option<MembershipId>,
     event_type: &'static str,
     data: &storage::webhook_outbox::WebhookData,
-) -> Result<Uuid, ServiceError> {
+) -> Result<Option<Uuid>, ServiceError> {
     storage::webhook_outbox::emit_data(conn, organization, account, membership, event_type, data)
         .await
         .map_err(outbox_err)
 }
 
 impl Service {
+    /// The webhook retention job (P14.22): deletes, across tenants, up to `limit` finished deliveries and events
+    /// older than the replay window ([`storage::webhook_outbox::RETENTION_DAYS`]); see
+    /// [`storage::webhook_outbox::prune`]. Needs no webhook configuration: replay-only events age out too.
+    pub async fn prune_webhook_history(
+        &self,
+        limit: i32,
+    ) -> Result<storage::webhook_outbox::PruneReport, ServiceError> {
+        Ok(storage::webhook_outbox::prune(
+            &self.pool,
+            limit.clamp(1, storage::webhook_outbox::MAX_PRUNE_BATCH),
+        )
+        .await?)
+    }
+
     /// Configures webhook delivery.
     pub fn with_webhooks(mut self, config: WebhookConfig) -> Self {
         self.webhooks = Some(Arc::new(config));

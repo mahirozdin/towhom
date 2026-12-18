@@ -924,7 +924,10 @@ async fn setup(db: &PgPool) {
              INSERT INTO mailbox_accounts (id, organization_id, kind, provider_preset, protocol,
                  external_identity_hash, identity_key_version, email_enc, connection_state)
              VALUES ('{a}', '{o}', 'personal', 'fastmail', 'imap', decode(lpad(to_hex({n}), 64, '0'), 'hex'), 1,
-                     decode('01' || repeat('ab', 48), 'hex'), 'connected');"
+                     decode('01' || repeat('ab', 48), 'hex'), 'connected');
+             -- An agent replaying events (`events:read`): without a reader no webhook event is written (P14.22).
+             INSERT INTO agent_grants (id, organization_id, grant_scope, membership_id, principal_id, scopes)
+             VALUES ('01900000-0000-7000-8000-0000000f{n:04}', '{o}', 'user', '{m}', 'replay-agent', '{{events:read}}');"
         );
     }
     db.execute(AssertSqlSafe(sql)).await.expect("fixture");
