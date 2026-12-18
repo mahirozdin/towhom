@@ -21,7 +21,7 @@
 | P5 | DONE | Foundation: backend core | — |
 | P6 | DONE | Foundation: client core | — |
 | P7 | DONE | Providers: MIME, IMAP/SMTP | — |
-| P8 | IN_PROGRESS | Providers: JMAP, sync, send | P8.12 (⏸M05,M06), P8.36 |
+| P8 | IN_PROGRESS | Providers: JMAP, sync, send | P8.12 (⏸M05,M06), P8.37, P8.38 |
 | P9 | IN_PROGRESS | Smart mail: decision engine | P9.08 (⏸M15), P9.10 (⏸M12,M15) |
 | P10 | IN_PROGRESS | Smart mail: boxes, push | P10.09 (⏸M15), P10.21–P10.23, P10.12–P10.14 bilinen sorun |
 | P11 | DONE | Product UX: inbox, reader, search | — |
@@ -260,12 +260,14 @@ Closed tasks keep their title here; full text: [docs/todo/archive.md](docs/todo/
 - [x] **P8.28 — Consecutive IMAP flag actions reconcile the wrong final state.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
 - [x] **P8.29 — New provider folders stay missing during normal sync.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
 - [x] **P8.30 — IMAP search silently drops matches and reports complete coverage.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
-- [x] **P8.31 — Completing a backfill drops its final progress counters.** `backend/bin/worker/src/account.rs:562`: a single-message backfill finishing in one cycle increments the in-memory fetched count but job completion updates only status and lease fields, so GET reports done with fetched=0. Persist the counters on completion, with a test. Kaynak: P8 faz review.
+- [x] **P8.31 — Completing a backfill drops its final progress counters.** Detail: [docs/todo/archive.md](docs/todo/archive.md#p8--closed-task-detail-moved-from-todomd-size-budget). Kaynak: P8 faz review.
 - [x] **P8.32 — Provider search skips newly synced IMAP folders.** `backend/bin/worker/src/routing.rs:113`: after the API adapter is warm, a newly synced IMAP folder with a match is missing from the old folder map until the five-minute cache expires, yet the search reports complete. Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
 - [x] **P8.33 — Bilinen sorun: the shipped app still leaves offline sends queued.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
 - [x] **P8.34 — Bilinen sorun: Gmail provider search drops matches for synced messages.** Detail: [archive](docs/todo/archive.md#closed-task-detail). Kaynak: P8 faz review.
 - [x] **P8.35 — Sign-out wipe is skipped when the session never learned the organization.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
-- [x] **P8.36 — Offline sign-out leaves the cache of profiles opened before the record existed.** `apps/client/src/app/mailRuntimes.ts:207`: `profiles.organizations()` is empty for a pre-record profile, so offline sign-out wipes nothing; reconcile unrecorded profiles at start-up or wipe them on sign-out, with a test. Kaynak: P8 faz review.
+- [x] **P8.36 — Offline sign-out leaves the cache of profiles opened before the record existed.** Detail: [docs/todo/archive.md](docs/todo/archive.md#p8--closed-task-detail-moved-from-todomd-size-budget). Kaynak: P8 faz review.
+- [ ] **P8.37 — Bilinen sorun: SQLite still caches the rejected OPFS install.** `apps/client/src/store/worker.ts:23`: a second tab fails the OPFS pool install while the first holds it, and after the first closes a sign-in in the second tab still fails because SQLite WASM returns its cached rejection (`forceReinitIfPreviouslyFailed` defaults to false); pass it on retry, with a test. Kaynak: P8 faz review.
+- [ ] **P8.38 — Bilinen sorun: offline sign-out retains the current server's legacy cache when it holds a draft.** `apps/client/src/store/host.ts:133`: an unrecorded profile of the current server with unsynced drafts or a queued send is skipped whole, so its database and keys stay despite the default sign-out wipe; wipe or re-key it per the sign-out policy, with a test using the same server for the retained profile and the sign-out. Kaynak: P8 faz review.
 
 ### Kabul kriterleri
 - Blueprint P2 exit gate: live suites green for all launch presets (unusable presets removed by ADR); chaos suite green.
@@ -351,7 +353,7 @@ Closed tasks keep their title here; full text: [docs/todo/archive.md](docs/todo/
 - [x] **P10.10 — Classification to client.**
 - [x] **P10.11 — Box groups with consistent counts (§4.1).** Focus / Smart / Library / System groups with counts from one snapshot; Smart category boxes need the categories and the user's category corrections on the client (after P10.10) and a calibrated category cut-off in the calibration record (G-06), never a guessed threshold; after P10.10.
 - [x] **P10.12 — Worker runs classification and `box.rescore` jobs.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
-- [x] **P10.13 — Push registration API, real Web Push sender, client wake-up.** P10.08 built delivery (`events::push`: opaque wake-up, previews by consent, encrypted subscriptions, mock gateways) and `Service::register_push` / `unregister_push` / `set_push_previews`, but no REST façade or client uses them. Full text: [docs/todo/open-detail.md](docs/todo/open-detail.md#p1013).
+- [x] **P10.13 — Push registration API, real Web Push sender, client wake-up.** Detail: [docs/todo/archive.md](docs/todo/archive.md#p8--closed-task-detail-moved-from-todomd-size-budget).
 - [x] **P10.14 — Bilinen sorun: Smart Boxes and Screener have no shipped entry point.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
 - [x] **P10.15 — Clearing one sender override must not clear its opposite.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
 - [x] **P10.16 — Concurrent first push registrations must recover from the insert race.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
@@ -409,13 +411,13 @@ P11 surfaces Important and boxes.
 - [x] **P12.13 — Mount Settings in the app shell (ADR-0020).** The signed-in shell opens Settings with the production sources, the local store opened per ADR-0022, and every delivered section covered by component and axe tests. Full text: [docs/todo/open-detail.md](docs/todo/open-detail.md#p1213).
 - [x] **P12.12 — Other preset: autodiscovery + manual settings.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
 - [x] **P12.14 — Android journey in `verify:smoke mobile` (ADR-0023).** Optional mode: debug-only WebView-debuggable Capacitor build, backend over `adb reverse`, the P12.09 journeys in the app's WebView; FAIL with the reason when no device; never a merge gate. Detail: [docs/todo/archive.md](docs/todo/archive.md#closed-task-detail).
-- [x] **P12.15 — Reset the swipe flag on pointer down.** A recognised swipe leaves `swiped.current` true because touch devices fire no click after a 64 px drag, so the next tap in the list pane is swallowed (`apps/client/src/features/commands/useWorkspaceCommands.tsx:144`); reset it in `onPointerDown`, with a regression test (swipe, then tap another row). Kaynak: P12 faz review.
+- [x] **P12.15 — Reset the swipe flag on pointer down.** Detail: [docs/todo/archive.md](docs/todo/archive.md#p8--closed-task-detail-moved-from-todomd-size-budget).
 - [x] **P12.16 — Guard delayed sign-out against a newer session.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
 - [x] **P12.17 — Narrow the P12.06 step text to its delivered scope.** The P12.06 step list in `TODO.md:569` still names "Other IMAP/JMAP with autodiscovery" while the box is `[x]`; reword it to the delivered steps and point the Other part at P12.12 and ADR-0021. Kaynak: P12 faz review.
 - [x] **P12.18 — Threading headers in replies.** Detail: [docs/todo/archive.md](docs/todo/archive.md#p1218).
 - [x] **P12.19 — Composer attachments.** Detail: [docs/todo/archive.md](docs/todo/archive.md#p1219).
 - [x] **P12.20 — Rich text composer (ADR-0004, Lexical).** Detail: [docs/todo/archive.md](docs/todo/archive.md#p1220).
-- [x] **P12.21 — From aliases (owner decision KR39).** JMAP identities (`Identity/get`) offered automatically, user-declared aliases for IMAP/SMTP accounts, each verified once (test submission / provider acceptance) before use; ADR (alias store, verification flow) + OpenAPI + a Settings entry + a From picker in the composer. Kaynak: P12.01, KR39. Kritik yol.
+- [x] **P12.21 — From aliases (owner decision KR39).** Detail: [docs/todo/archive.md](docs/todo/archive.md#p8--closed-task-detail-moved-from-todomd-size-budget).
 - [x] **P12.22 — Ignore a stale autodiscovery response after the address changed.** Detail: [docs/todo/archive.md](docs/todo/archive.md#p1222).
 - [x] **P12.23 — Revoke sessions on every repeat account-deletion request.** Detail: [docs/todo/archive.md](docs/todo/archive.md#p1223).
 - [x] **P12.24 — Keep Bcc recipients when an agent updates a draft.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
@@ -462,9 +464,9 @@ Closed tasks keep their title here; full text: [docs/todo/archive.md](docs/todo/
 - [x] **P13.08 — Injection defense and red-team gate.**
 - [x] **P13.09 — AI eval suite.**
 - [ ] ⏸M13 **P13.10 — Managed AI vendors.** Adapters for approved vendors with no-training terms verified per model/region; opt-in live eval recorded. Kritik yol.
-- [x] **P13.11 — Raise the body limit on `POST /v1/ai/requests` to fit `MAX_DRAFT_CHARS`.** `backend/crates/server-api/src/http.rs:2055`: the route inherits the 64 KiB `MAX_BODY`, so a contract-valid 65,536-char or ~33,000-char multi-byte Turkish draft gets 400 `bad_request` before validation; add a route-specific `DefaultBodyLimit` with a test. Kaynak: P13 faz review (P13-R0-5).
+- [x] **P13.11 — Raise the body limit on `POST /v1/ai/requests` to fit `MAX_DRAFT_CHARS`.** Detail: [docs/todo/archive.md](docs/todo/archive.md#p8--closed-task-detail-moved-from-todomd-size-budget).
 - [x] **P13.12 — Record `policy_version` in the audit row when org AI policy denies.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
-- [x] **P13.13 — Stop an unclosed `<name` in prose from widening guard false positives.** `backend/crates/ai-gateway/src/guard.rs:209`: "If x<y then set data = 5" enters `State::Tag` with no `>` and a later `data=`/`src=`/`style=`/`on*=` anywhere rejects the candidate; bound the tag state (fail-closed stays) with a test. Kaynak: P13 faz review (P13-R1-1).
+- [x] **P13.13 — Stop an unclosed `<name` in prose from widening guard false positives.** Detail: [docs/todo/archive.md](docs/todo/archive.md#p8--closed-task-detail-moved-from-todomd-size-budget).
 
 ### Kabul kriterleri
 - Blueprint P5 exit gate (AI part): AI eval + injection suite green; nothing auto-sent (I-08); nothing persisted (I-06).
@@ -503,7 +505,7 @@ P14 reuses the context builder.
 - [x] **P14.08 — One-gateway test (I-11, E16).** UI/REST/MCP share service layer, authz, quotas; all plans within limits; replay works; a bypassing handler fails. Kritik yol.
 - [x] **P14.09 — Tenancy acceptance (E17).**
 - [x] **P14.10 — Automation policies (draft-only).**
-- [x] **P14.11 — Audit agent calls as the agent.** P14.02 runs agent requests through the shared service methods, whose audit events still record `AuditActor::User` (the grant's member); record `AuditActor::Agent(grant)` for every audited call an agent makes (one helper from `service::agents::current_agent`), with a test per audited endpoint. Kaynak: P14.02. Kritik yol.
+- [x] **P14.11 — Audit agent calls as the agent.** Detail: [docs/todo/archive.md](docs/todo/archive.md#p8--closed-task-detail-moved-from-todomd-size-budget).
 - [x] **P14.12 — MCP OAuth, stdio, 2 tools.** OAuth code flow + consent REST, `mcp-stdio`, `mail.accounts.list`/`.webhooks.create`; UI → P14.19, 6 tools → P14.20. Kritik yol.
 - [x] **P14.13 — Wire webhook delivery and the remaining emitters.** Composition root (webhook root key file, guarded transport, delivery loop) and `message.*`/`thread.*`/`account.*`/`box.updated` events via `webhooks::emit_event`, with tests. Kaynak: P14.05. Kritik yol.
 - [x] **P14.14 — Enforce body/raw scopes for agent context and AI.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
