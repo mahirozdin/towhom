@@ -216,6 +216,10 @@ export function createWebAdapter(scope: WebScope = globalThis as unknown as WebS
       };
     },
 
+    async admitBackend() {
+      return 'ready' as const;
+    },
+
     async openSystemBrowser(url) {
       const parsed = new URL(url);
       if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') throw new Error('system browser takes http(s) URLs only');

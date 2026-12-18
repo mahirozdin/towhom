@@ -12,6 +12,7 @@ What the hardening rules are and why: [client architecture → client rules](../
 | `src/main.cjs` | Entry point; `TOWHOM_CLIENT_DIST` points a development run at another client build directory (never a URL). |
 | `src/shell.cjs` | Main-process wiring: `app://towhom` protocol over the build directory, window, navigation/window/webview locks, permission handlers, IPC registration, single-instance + `towhom://` sign-in deep link. |
 | `src/policy.cjs` | The hardening rules as pure functions (window flags, app origin, file resolution, external links, permissions, deep link). |
+| `src/serverOrigin.cjs` | The server origin the user chose (IPC `server:admit`): validated (exact https origin, http only on loopback), kept per profile, added to `connect-src` of the served `index.html` (one reload). |
 | `src/ipc.cjs` | The IPC allowlist: invoke channels, argument validators, trusted-sender check. |
 | `src/preload.cjs` | `window.towhomShell` for the sandboxed page; mirrors the allowlist as named functions. |
 | `src/keyVault.cjs` | `safeStorage` key wrap of the local store's profile keys (ADR-0002). |

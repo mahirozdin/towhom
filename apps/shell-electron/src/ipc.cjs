@@ -25,6 +25,8 @@ const INVOKE_CHANNELS = Object.freeze({
   'shell:open-external': one(isUrl),
   'shell:open-system-browser': one(isUrl),
   'auth:take-callback': none,
+  // the server origin the user chose ('' = the official backend); serverOrigin.cjs validates the origin itself
+  'server:admit': one((v) => typeof v === 'string' && v.length <= MAX_URL),
 });
 
 /** main → renderer events (webContents.send). */

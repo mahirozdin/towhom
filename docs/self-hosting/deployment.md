@@ -300,9 +300,13 @@ its network in `TOWHOM_EGRESS_PRIVATE_ALLOW`.
 - Implementation (P16.03): the allowlist is `TOWHOM_CORS_ORIGINS` ([API process configuration](#api-process-configuration));
   E03 runs in `apps/client/tests/custom-server.test.tsx` (egress spy over every network primitive of the page) and
   `backend/crates/server-api/tests/custom_server.rs`. P16.04 runs the official apps against a fresh stack
-  (`infra/compose/e2e/run.sh`, above): the Electron shell enters the server address and calls it from `app://towhom`.
-  Its test build names the server in the page CSP (`TOWHOM_BACKEND_ORIGIN`); a shipped desktop or mobile build's
-  `connect-src` lists only its build-time backend, so it cannot reach a custom address yet (TODO P16.21).
+  (`infra/compose/e2e/run.sh`, above): the official desktop build (nothing about the server built in) enters the
+  server address and calls it from `app://towhom`. Desktop (P16 review r1): before the handshake the client asks the
+  shell to admit the chosen origin (IPC `server:admit`, `apps/shell-electron/src/serverOrigin.cjs`); the main process
+  accepts only an exact `https` origin (plain `http` only on loopback), keeps it in the profile directory and adds it,
+  over `https` and `wss` and nothing else, to `connect-src` of the `index.html` it serves; the page reloads once and
+  checks the server by itself. One admitted origin at a time; choosing the official backend drops it. A shipped
+  mobile build's `connect-src` still lists only its build-time backend (TODO P16.21).
 - Anyone may also build the client with their own bundle ID, push credentials and OAuth clients, within the
   [license](licensing.md).
 

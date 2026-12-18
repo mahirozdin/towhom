@@ -9,8 +9,10 @@
 //     connects Stalwart (Other → IMAP mail.towhom.test 993 / SMTP 465, implicit TLS, the test CA trusted by the
 //     server), the seeded message appears in the inbox and opens with its body, and a message sent to the same
 //     mailbox comes back into the inbox through the provider;
-//   * Electron — the real shell (app://towhom) with a custom server address: the server is checked cross-origin (the
-//     operator lists app://towhom in TOWHOM_CORS_ORIGINS), the sign-in opens in the system browser and returns as the
+//   * Electron — the real shell (app://towhom) on the official build (its page CSP names only the build's own backend,
+//     never this server) with a custom server address the user enters: the shell admits exactly that origin into the
+//     CSP of the page it serves, the page reloads once and checks the server by itself (P16 review r1); the server is
+//     checked cross-origin (the operator lists app://towhom in TOWHOM_CORS_ORIGINS), the sign-in opens in the system browser and returns as the
 //     towhom://auth/callback deep link (the instance is already claimed, no setup code), the mailbox connected on the
 //     web is there, the seeded message opens and a message sent from the desktop comes back the same way.
 // infra/compose/e2e/run.sh then finds both sent messages in the mailbox over IMAPS.
@@ -160,18 +162,19 @@ test('electron: the desktop shell signs in to the custom server through the deep
   let app: ElectronApplication | null = null;
   const browserSide = await request.newContext({ ignoreHTTPSErrors: true });
   try {
-    // The desktop build: its page CSP lets it reach this server (TOWHOM_BACKEND_ORIGIN); the official backend stays the
-    // build default and the user enters the server address, as a self-hosting user does.
+    // The official desktop build: nothing about this server is built in (no TOWHOM_BACKEND_ORIGIN, no
+    // VITE_TOWHOM_BACKEND); the user enters the server address, as a self-hosting user of the shipped app does.
     const dist = join(work, 'dist');
-    const prev = process.env['TOWHOM_BACKEND_ORIGIN'];
-    process.env['TOWHOM_BACKEND_ORIGIN'] = SERVER;
+    const prev = { o: process.env['TOWHOM_BACKEND_ORIGIN'], b: process.env['VITE_TOWHOM_BACKEND'] };
+    delete process.env['TOWHOM_BACKEND_ORIGIN'];
+    delete process.env['VITE_TOWHOM_BACKEND'];
     try {
       const { build } = await import('vite');
       await build({ configFile: join(CLIENT, 'vite.config.ts'), root: CLIENT, logLevel: 'warn',
         build: { outDir: dist, emptyOutDir: true, sourcemap: false } });
     } finally {
-      if (prev === undefined) delete process.env['TOWHOM_BACKEND_ORIGIN'];
-      else process.env['TOWHOM_BACKEND_ORIGIN'] = prev;
+      if (prev.o !== undefined) process.env['TOWHOM_BACKEND_ORIGIN'] = prev.o;
+      if (prev.b !== undefined) process.env['VITE_TOWHOM_BACKEND'] = prev.b;
     }
     app = await launchShell(shellEnv({ dist, userData: join(work, 'profile'), page: '/index.html', work, display: x?.display ?? null }));
     const serverOrigin = new URL(SERVER).origin;
@@ -191,9 +194,18 @@ test('electron: the desktop shell signs in to the custom server through the deep
     const errors: string[] = [];
     win.on('pageerror', (e) => errors.push(e.message));
 
+    // The page CSP of the official build: connect-src is the build's own backend only, never this server.
+    const connectSrc = () => win.evaluate(() => {
+      const policy = document.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute('content') ?? '';
+      return policy.split(';').map((d) => d.trim().split(/\s+/)).find((d) => d[0] === 'connect-src')?.slice(1) ?? [];
+    });
+    expect(await connectSrc()).toEqual(["'self'"]);
     await win.locator('#signin-server-address').fill(`${SERVER}/api`);
     await win.getByRole('button', { name: 'Connect', exact: true }).click();
+    // the shell admits the entered server's origin, the page reloads once and checks it by itself
     await expect(win.getByRole('button', { name: 'Continue in your browser', exact: true })).toBeVisible({ timeout: 30_000 });
+    expect(await connectSrc()).toEqual(["'self'", serverOrigin, serverOrigin.replace(/^https:/, 'wss:')]);
+    await expect(win.locator('#signin-server-address')).toHaveValue(`${SERVER}/api`);
     await win.getByRole('button', { name: 'Continue in your browser', exact: true }).click();
 
     // the system browser: server → identity provider → server callback → towhom://auth/callback

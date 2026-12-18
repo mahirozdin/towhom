@@ -56,7 +56,7 @@ import {
 import { type MailboxCallback, parseMailboxCallback } from '../features/onboarding/mailboxConnect';
 import { defaultOfflineScope } from '../store/offlineScope';
 import { type PlatformAdapter, platform } from '../platform';
-import { connectToServer } from '../session/connect';
+import { PageReloadRequired, connectToServer } from '../session/connect';
 import type { ServerIdentity } from '../session/handshake';
 import { type SignedIn, deviceIdentity, finishSignIn, signInProblem } from '../session/productSession';
 import { type KeyValueStorage, ServerAddressStore, addressText, endpointFor } from '../session/serverAddress';
@@ -134,7 +134,15 @@ export interface AppProps {
   appShell?: boolean;
   /** Sends the browser to an MCP client's redirect after the consent decision (tests); default `location.assign`. */
   navigate?: (url: string) => void;
+  /** Reloads the page once the surface admitted a server origin (tests); default `location.reload`. */
+  reload?: () => void;
 }
+
+/**
+ * The server address typed on the sign-in screen while the page reloads for it (P16 review r1, sessionStorage of the
+ * tab): the reloaded page puts it back in the field and checks it again by itself, once.
+ */
+export const CONNECT_RESUME_KEY = 'towhom.connect.resume';
 
 type RuntimesModule = typeof import('./mailRuntimes');
 let runtimesModule: Promise<RuntimesModule> | null = null;
@@ -153,7 +161,7 @@ function defaultLocalStore(surface: PlatformAdapter): MailRuntimeStore | undefin
 }
 
 export function App({
-  adapter, fetch: fetchFn, localStore, connectivity, appShell = import.meta.env.PROD, navigate,
+  adapter, fetch: fetchFn, localStore, connectivity, appShell = import.meta.env.PROD, navigate, reload,
 }: AppProps = {}) {
   const surface = useMemo(() => adapter ?? platform(), [adapter]);
   // P16.12: the app-shell cache lives in the push service worker; registering it is not a push subscription.
@@ -176,9 +184,41 @@ export function App({
   const deletionPage = isAccountDeletionPath(globalThis.location?.pathname);
   // P14.19: the pending MCP consent request of this tab (from the consent URL, or kept across the sign-in).
   const [consentRequest, setConsentRequest] = useState(() => captureConsentRequest(pending, globalThis.location?.href));
+  // P16 review r1: an address this tab reloaded for (read once; cleared after the first render).
+  const [resumeAddress] = useState(() => {
+    try {
+      return pending?.getItem(CONNECT_RESUME_KEY) ?? null;
+    } catch {
+      return null;
+    }
+  });
+  useEffect(() => {
+    try {
+      pending?.removeItem(CONNECT_RESUME_KEY);
+    } catch {
+      // storage refused: the address is only offered again
+    }
+  }, [pending]);
   const connect = useCallback(
-    (input: string) => connectToServer(input, { store: addresses, pageOrigin, ...(fetchFn ? { fetch: fetchFn } : {}) }),
-    [addresses, pageOrigin, fetchFn],
+    async (input: string) => {
+      try {
+        return await connectToServer(input, {
+          store: addresses, pageOrigin, admit: (origin) => surface.admitBackend(origin), ...(fetchFn ? { fetch: fetchFn } : {}),
+        });
+      } catch (e) {
+        // The surface admitted the origin for the next load: reload once and check it there. An address the page
+        // was already reloaded for fails here instead (no reload loop).
+        if (!(e instanceof PageReloadRequired) || input === resumeAddress || !pending) throw e;
+        try {
+          pending.setItem(CONNECT_RESUME_KEY, input);
+        } catch {
+          throw e;
+        }
+        (reload ?? (() => globalThis.location.reload()))();
+        return new Promise<never>(() => undefined);
+      }
+    },
+    [addresses, pageOrigin, fetchFn, surface, pending, resumeAddress, reload],
   );
 
   useEffect(() => {
@@ -459,7 +499,8 @@ export function App({
             mailboxReturned={mailboxReturned}
             signedIn={signedIn?.server ?? null}
             signInError={signInError}
-            initialAddress={addressText(addresses.load())}
+            initialAddress={resumeAddress ?? addressText(addresses.load())}
+            autoConnect={resumeAddress !== null}
             connect={connect}
             security={security}
             approvals={approvals}

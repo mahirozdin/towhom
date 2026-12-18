@@ -68,6 +68,27 @@ startShell({
   await page(`document.body.insertAdjacentHTML('beforeend', '<webview src="https://example.invalid/"></webview>'); 1`);
   await delay(300);
   out.webviewAttached = wc.mainFrame.framesInSubtree.some((f) => /example\.invalid/.test(f.url));
+  // Server admission (P16 review r1): the page's own CSP, read from the served document.
+  const connectSrc = () => page(`(() => {
+    const p = document.querySelector('meta[http-equiv="Content-Security-Policy"]').content;
+    return p.split(';').map((d) => d.trim().split(/\\s+/)).find((d) => d[0] === 'connect-src').slice(1);
+  })()`);
+  const reload = async () => {
+    const done = new Promise((r) => wc.once('did-finish-load', r));
+    wc.reload();
+    await done;
+  };
+  const admission = {};
+  admission.before = await connectSrc();
+  admission.refused = await page(`window.towhomShell.admitServer('http://mail.example.org').then(() => 'accepted', (e) => String(e.message))`);
+  admission.first = await page(`window.towhomShell.admitServer('https://mail.example.org:8443')`);
+  await reload();
+  admission.after = await connectSrc();
+  admission.again = await page(`window.towhomShell.admitServer('https://mail.example.org:8443')`);
+  admission.official = await page(`window.towhomShell.admitServer('')`);
+  await reload();
+  admission.cleared = await connectSrc();
+  out.admission = admission;
   process.stdout.write('SHELL_PROBE ' + JSON.stringify(out) + '\n');
   app.exit(0);
 }, fail);

@@ -100,6 +100,13 @@ export interface PlatformAdapter {
   /** The platform this device's sessions are recorded with. */
   devicePlatform(): DevicePlatform;
   /**
+   * Lets the page reach the backend the user chose (P16 review r1, ADR-0013, I-03): `origin` is a custom server's
+   * origin, null the build's official backend. 'ready' = the loaded page reaches it now; 'reload' = it does after one
+   * reload (Electron: the shell adds exactly that origin to connect-src of the page it serves). Web: the page served
+   * by the chosen server reaches it, so always 'ready'.
+   */
+  admitBackend(origin: string | null): Promise<'ready' | 'reload'>;
+  /**
    * Push wake-ups this surface received (P10.13): on the web the service worker forwards each push to open pages;
    * surfaces without Web Push never call the listener. Each wake-up is undecoded JSON (src/sync/push.ts decodes and
    * dedupes it). Returns unsubscribe.

@@ -21,6 +21,8 @@ contextBridge.exposeInMainWorld('towhomShell', {
   openExternal: invoke('shell:open-external'),
   openSystemBrowser: invoke('shell:open-system-browser'),
   takeAuthCallback: invoke('auth:take-callback'),
+  /** Admits the chosen server origin into the page CSP ('' = official): 'ready' now, or 'reload' first (P16 review r1). */
+  admitServer: invoke('server:admit'),
   /** Calls `listener` with each sign-in callback URL the OS hands the app; returns the unsubscribe function. */
   onAuthCallback(listener) {
     if (typeof listener !== 'function') return () => {};

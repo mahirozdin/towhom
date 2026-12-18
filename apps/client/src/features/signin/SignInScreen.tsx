@@ -5,7 +5,7 @@
 // P12.07: before continuing the user can say this is a public or shared computer ("public computer" mode, ADR-0002).
 // P16.10: on a self-hosted server an optional setup code field takes the one-time admin bootstrap code of a fresh
 // instance (owner decision KR42); it is passed to the server's sign-in only and never stored.
-import { type FormEvent, useRef, useState } from 'react';
+import { type FormEvent, useEffect, useRef, useState } from 'react';
 import { useT } from '../../i18n/I18nProvider';
 import type { MessageKey } from '../../i18n';
 import { HandshakeError, type ServerIdentity } from '../../session/handshake';
@@ -127,6 +127,8 @@ export function SignInView({
 
 export interface SignInScreenProps {
   initialAddress: string;
+  /** Check `initialAddress` once on mount (the page reloaded for it, P16 review r1). */
+  autoConnect?: boolean;
   connect(input: string): Promise<ServerIdentity>;
   /**
    * Continues in the system browser; `publicComputer` is the user's "public computer" choice (P12.07),
@@ -137,7 +139,7 @@ export interface SignInScreenProps {
   initialError?: MessageKey | undefined;
 }
 
-export function SignInScreen({ initialAddress, connect, signIn, initialError }: SignInScreenProps) {
+export function SignInScreen({ initialAddress, autoConnect = false, connect, signIn, initialError }: SignInScreenProps) {
   const [address, setAddress] = useState(initialAddress);
   const [publicComputer, setPublicComputer] = useState(false);
   const [setupCode, setSetupCode] = useState('');
@@ -159,6 +161,13 @@ export function SignInScreen({ initialAddress, connect, signIn, initialError }: 
       },
     );
   };
+  const started = useRef(false);
+  useEffect(() => {
+    if (!autoConnect || started.current) return;
+    started.current = true;
+    run();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once, for the address the page was reloaded for
+  }, []);
   return (
     <SignInView
       state={state}

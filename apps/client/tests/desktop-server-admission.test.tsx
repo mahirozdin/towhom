@@ -1,0 +1,216 @@
+// @vitest-environment jsdom
+// SPDX-License-Identifier: AGPL-3.0-only
+// P16 review r1 (P16.04 "fresh self-host works with official apps", ADR-0013, I-03): the shipped desktop app reaches
+// a server address the user enters. Its page CSP names only the build's backend, so before the capability handshake
+// the client asks the surface to admit the chosen origin (Electron: the shell adds exactly that origin to connect-src
+// of the page it serves, apps/shell-electron/src/serverOrigin.cjs). Expected behaviour:
+//
+// * connectToServer asks the surface first, with the custom server's origin (the official backend: null); 'reload'
+//   means the loaded page cannot reach it yet: nothing is fetched and nothing is remembered;
+// * the app then keeps the typed address for this tab, reloads once and, on the reloaded page, checks it again by
+//   itself (the address is in the field, the instance identity is shown); a second 'reload' for the same address is
+//   an error on the screen, never a reload loop;
+// * the Electron adapter passes the origin to the shell bridge ('' = official); surfaces whose page already reaches
+//   any server address the user can choose (web, Capacitor) answer 'ready'.
+import { StrictMode, act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { App, CONNECT_RESUME_KEY } from '../src/app/App';
+import { API_VERSION } from '../src/generated/api';
+import type { PlatformAdapter } from '../src/platform/adapter';
+import { createElectronAdapter, electronBridge, type ShellBridge } from '../src/platform/electron';
+import { createWebAdapter, type WebScope } from '../src/platform/web';
+import { PageReloadRequired, connectToServer } from '../src/session/connect';
+import { apiMinor } from '../src/session/handshake';
+import { SERVER_ADDRESS_KEY, ServerAddressStore } from '../src/session/serverAddress';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const PAGE = 'app://towhom';
+const SERVER = 'https://mail.selfhost.example:8443';
+const caps = {
+  instance: { name: 'Selfhost Mail', official: false },
+  api: { current: API_VERSION, supported: [apiMinor(API_VERSION) ?? ''] },
+  features: [],
+  push: { web_push: false, mobile: 'none' },
+};
+
+function recordingFetch() {
+  const seen: string[] = [];
+  const fetchFn = (async (input: RequestInfo | URL) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    seen.push(url);
+    if (url.endsWith('/v1/capabilities')) return new Response(JSON.stringify(caps), { status: 200 });
+    return new Response('{}', { status: 200 });
+  }) as typeof fetch;
+  return { seen, fetchFn };
+}
+
+class MemoryStorage {
+  readonly map = new Map<string, string>();
+  getItem(k: string) {
+    return this.map.get(k) ?? null;
+  }
+  setItem(k: string, v: string) {
+    this.map.set(k, v);
+  }
+  removeItem(k: string) {
+    this.map.delete(k);
+  }
+}
+
+describe('connectToServer admits the chosen origin before the handshake', () => {
+  it("'reload': no request and nothing remembered; 'ready': the handshake runs", async () => {
+    const storage = new MemoryStorage();
+    const store = new ServerAddressStore(storage);
+    const { seen, fetchFn } = recordingFetch();
+    const admit = vi.fn(async (): Promise<'ready' | 'reload'> => 'reload');
+    const deps = { store, pageOrigin: PAGE, official: 'https://official.example', fetch: fetchFn, admit };
+    await expect(connectToServer(`${SERVER}/api`, deps)).rejects.toBeInstanceOf(PageReloadRequired);
+    expect(admit).toHaveBeenCalledWith(SERVER);
+    expect(seen).toEqual([]);
+    expect(storage.getItem(SERVER_ADDRESS_KEY)).toBeNull();
+
+    admit.mockResolvedValue('ready');
+    const server = await connectToServer(`${SERVER}/api`, deps);
+    expect(server.name).toBe('Selfhost Mail');
+    expect(seen).toEqual([`${SERVER}/api/v1/capabilities`]);
+    expect(storage.getItem(SERVER_ADDRESS_KEY)).toBe(`${SERVER}/api`);
+
+    // the official backend is in the build's own policy: the surface is told so (null), never given its origin
+    admit.mockClear();
+    await connectToServer('', { ...deps, fetch: (async () => new Response(JSON.stringify({ ...caps, instance: { name: 'ToWhom', official: true } }))) as typeof fetch });
+    expect(admit).toHaveBeenCalledWith(null);
+  });
+});
+
+describe('surfaces', () => {
+  const scope: WebScope = { crypto: globalThis.crypto };
+  function bridge(answer: 'ready' | 'reload' = 'reload'): ShellBridge {
+    return {
+      kind: 'electron',
+      versions: { electron: '45', chrome: '1' },
+      vault: { status: vi.fn(), load: vi.fn(), create: vi.fn(), drop: vi.fn() },
+      openExternal: vi.fn(),
+      openSystemBrowser: vi.fn(),
+      takeAuthCallback: vi.fn(async () => null),
+      onAuthCallback: vi.fn(() => () => undefined),
+      admitServer: vi.fn(async () => answer),
+    } as unknown as ShellBridge;
+  }
+
+  it('Electron asks the shell (official = empty); a bridge without the call is not the ToWhom shell', async () => {
+    const b = bridge();
+    const a = createElectronAdapter(b, scope);
+    expect(await a.admitBackend(SERVER)).toBe('reload');
+    expect(b.admitServer).toHaveBeenCalledWith(SERVER);
+    await a.admitBackend(null);
+    expect(b.admitServer).toHaveBeenLastCalledWith('');
+    expect(electronBridge({ towhomShell: { ...b, admitServer: undefined } })).toBeNull();
+  });
+
+  it('the web page reaches any address it can choose: ready', async () => {
+    expect(await createWebAdapter(scope).admitBackend(SERVER)).toBe('ready');
+  });
+});
+
+let host: HTMLDivElement | undefined;
+let root: Root | undefined;
+
+beforeEach(() => {
+  localStorage.clear();
+  sessionStorage.clear();
+});
+
+afterEach(async () => {
+  if (root) await act(async () => root?.unmount());
+  host?.remove();
+  root = undefined;
+  host = undefined;
+});
+
+/** A desktop-like surface: the page reaches `admitted` only after a reload, as the Electron shell serves it. */
+function desktop(state: { loaded: string | null; admitted: string | null; neverApplies?: boolean }): PlatformAdapter {
+  const web = createWebAdapter({ crypto: globalThis.crypto, location: { origin: PAGE, href: `${PAGE}/index.html`, pathname: '/index.html', assign: () => undefined }, history: { replaceState: () => undefined } });
+  return {
+    ...web,
+    async admitBackend(origin) {
+      state.admitted = origin;
+      return origin === null || origin === state.loaded ? 'ready' : 'reload';
+    },
+  };
+}
+
+async function mount(adapter: PlatformAdapter, fetchFn: typeof fetch, reload: () => void) {
+  host = document.createElement('div');
+  document.body.append(host);
+  const r = createRoot(host);
+  root = r;
+  await act(async () => r.render(<StrictMode><App adapter={adapter} fetch={fetchFn} reload={reload} /></StrictMode>));
+  const el = host;
+  const settle = () => act(async () => {
+    for (let i = 0; i < 20; i++) await new Promise((res) => setTimeout(res, 0));
+  });
+  const type = (value: string) => act(async () => {
+    const input = el.querySelector('#signin-server-address') as HTMLInputElement;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, value);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  const click = (text: string) => act(async () => {
+    const b = [...el.querySelectorAll('button')].find((x) => x.textContent === text);
+    if (!b) throw new Error(`no button "${text}"`);
+    b.click();
+  });
+  return { el, settle, type, click };
+}
+
+async function unmount() {
+  await act(async () => root?.unmount());
+  root = undefined;
+  host?.remove();
+  host = undefined;
+}
+
+describe('the desktop app on a server address the user enters', () => {
+  it('admits it, reloads once and continues the check on the reloaded page', async () => {
+    const state = { loaded: null as string | null, admitted: null as string | null };
+    const { seen, fetchFn } = recordingFetch();
+    const reload = vi.fn();
+    const a = await mount(desktop(state), fetchFn, reload);
+    await a.settle();
+    seen.splice(0);
+    await a.type(`${SERVER}/api`);
+    await a.click('Connect');
+    await a.settle();
+    expect(state.admitted).toBe(SERVER);
+    expect(reload).toHaveBeenCalledTimes(1);
+    expect(seen.filter((u) => u.startsWith(SERVER))).toEqual([]);
+    expect(sessionStorage.getItem(CONNECT_RESUME_KEY)).toBe(`${SERVER}/api`);
+    expect(localStorage.getItem(SERVER_ADDRESS_KEY)).toBeNull();
+    await unmount();
+
+    // the reloaded page carries the admitted origin
+    state.loaded = state.admitted;
+    const b = await mount(desktop(state), fetchFn, reload);
+    await b.settle();
+    expect((b.el.querySelector('#signin-server-address') as HTMLInputElement).value).toBe(`${SERVER}/api`);
+    expect(b.el.textContent).toContain('Selfhost Mail');
+    expect(b.el.querySelector('[data-instance-official="false"]')).not.toBeNull();
+    expect(seen).toContain(`${SERVER}/api/v1/capabilities`);
+    expect(localStorage.getItem(SERVER_ADDRESS_KEY)).toBe(`${SERVER}/api`);
+    expect(sessionStorage.getItem(CONNECT_RESUME_KEY)).toBeNull();
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it('a page that still cannot reach the address after the reload shows an error, never reloads again', async () => {
+    const state = { loaded: null as string | null, admitted: null as string | null };
+    const { fetchFn } = recordingFetch();
+    const reload = vi.fn();
+    sessionStorage.setItem(CONNECT_RESUME_KEY, `${SERVER}/api`);
+    const a = await mount(desktop(state), fetchFn, reload);
+    await a.settle();
+    expect(reload).not.toHaveBeenCalled();
+    expect(a.el.querySelector('[role="alert"]')).not.toBeNull();
+    expect(localStorage.getItem(SERVER_ADDRESS_KEY)).toBeNull();
+  });
+});

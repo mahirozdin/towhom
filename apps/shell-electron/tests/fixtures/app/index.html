@@ -1,9 +1,10 @@
 <!doctype html>
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <!-- Fixture "client build" for tests/electron.test.cjs: a page with a same-origin subframe; the probe runs from the
-     main process (tests/fixtures/probe-main.cjs) against what the hardened shell gives this page. -->
+     main process (tests/fixtures/probe-main.cjs) against what the hardened shell gives this page. Its CSP meta is
+     written as the client build writes it, so the probe sees the shell admit a server origin into connect-src. -->
 <html>
-  <head><meta charset="utf-8"><title>shell probe</title></head>
+  <head><meta http-equiv="Content-Security-Policy" content="default-src &#39;self&#39;; connect-src &#39;self&#39;; frame-src &#39;self&#39; blob:"><meta charset="utf-8"><title>shell probe</title></head>
   <body>
     <p id="ready">fixture</p>
     <iframe id="sub" srcdoc="<p>sub</p>"></iframe>
