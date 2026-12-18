@@ -346,4 +346,46 @@ async fn webhook_events_are_written_only_when_read_and_pruned_after_the_replay_w
     // Out-of-range batch sizes are refused.
     assert!(webhook_outbox::prune(&app, 0).await.is_err());
     assert!(webhook_outbox::prune(&app, 100_001).await.is_err());
+
+    // --- 6. The database function enforces the window itself (KARAR review r1): the application role may execute
+    // it directly, so a cutoff inside the 30-day replay window, a missing cutoff and a missing batch size are all
+    // refused and delete nothing — not even another tenant's rows.
+    for (sql, case) in [
+        (
+            "SELECT * FROM towhom_webhook_prune(now() - interval '1 day', 10)",
+            "cutoff inside the window",
+        ),
+        (
+            "SELECT * FROM towhom_webhook_prune(now() - interval '29 days 23 hours', 10)",
+            "cutoff just inside the window",
+        ),
+        (
+            "SELECT * FROM towhom_webhook_prune(now() + interval '1 day', 10)",
+            "cutoff in the future",
+        ),
+        ("SELECT * FROM towhom_webhook_prune(NULL, 10)", "no cutoff"),
+        (
+            "SELECT * FROM towhom_webhook_prune(now() - interval '31 days', NULL)",
+            "no batch size",
+        ),
+    ] {
+        assert!(
+            sqlx::query(AssertSqlSafe(sql.to_owned()))
+                .execute(&app)
+                .await
+                .is_err(),
+            "{case}"
+        );
+    }
+    assert_eq!(events_of(&db, ORG_OLD).await, 3);
+    assert_eq!(events_of(&db, ORG_HOOK).await, 1);
+    assert_eq!(
+        count(&db, "SELECT count(*) FROM webhook_deliveries").await,
+        3
+    );
+    // A cutoff at or before the window's start is still accepted.
+    sqlx::query("SELECT * FROM towhom_webhook_prune(now() - interval '30 days', 10)")
+        .execute(&app)
+        .await
+        .expect("cutoff at the window start");
 }

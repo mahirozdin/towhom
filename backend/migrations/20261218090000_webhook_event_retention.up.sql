@@ -5,6 +5,7 @@
 --     `towhom_job_scheduler`): deletes up to `p_limit` finished deliveries (`delivered`, `dead`, `skipped`) created
 --     before `p_before`, then up to `p_limit` events created before it that no delivery points at any more. An
 --     event with an unfinished delivery (`pending`, `failed`, `delivering`) stays with it. Returns the counts.
+--     Refuses (22023) a NULL or out-of-range limit and a NULL cutoff or one inside the 30-day replay window.
 --     `towhom_app` executes it and still holds no `DELETE` on either table.
 --   * Indexes for the age scans and the delivery-per-event lookup.
 CREATE POLICY job_scheduler ON webhook_events TO towhom_job_scheduler USING (true) WITH CHECK (true);
@@ -23,7 +24,11 @@ DECLARE
     n_events bigint;
     n_deliveries bigint;
 BEGIN
-    IF p_limit < 1 OR p_limit > 100000 OR p_before IS NULL THEN
+    -- The function crosses tenants for a role that holds no DELETE itself, so it enforces its own bounds: a cutoff
+    -- at or before the start of the 30-day replay window (never inside it, never in the future) and a batch size of
+    -- 1–100000; NULL fails both checks.
+    IF p_limit IS NULL OR p_limit < 1 OR p_limit > 100000
+       OR p_before IS NULL OR p_before > now() - interval '30 days' THEN
         RAISE EXCEPTION 'invalid prune bounds' USING ERRCODE = '22023';
     END IF;
     WITH picked AS (
