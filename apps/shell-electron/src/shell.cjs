@@ -132,6 +132,7 @@ function startShell({ distDir = DEFAULT_DIST, userDataDir, registerDeepLinks = t
         await shell.openExternal(new URL(url).href);
       },
       'server:admit': (value) => admission.admit(value),
+      'server:commit': (value) => admission.commit(value),
       'auth:take-callback': () => {
         const cb = pendingCallback;
         pendingCallback = null;

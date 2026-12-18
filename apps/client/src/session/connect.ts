@@ -6,6 +6,7 @@
 // Tabs on the same origin have their own store objects but share the storage (P6.16): every remembering check
 // also claims a shared token there, so a slow check in one tab never saves over a newer check from another tab.
 // P16 review r1: the surface first admits the chosen origin (the desktop page CSP); 'reload' ends the check unsent.
+// P16 review r2: a remembered address is reported to the surface (`remembered`), which keeps its origin admitted.
 import { createBackendClient } from '../sync/network';
 import { type ServerIdentity, handshake } from './handshake';
 import { type ServerAddressStore, endpointFor, officialBackendAddress, parseServerAddress } from './serverAddress';
@@ -34,6 +35,11 @@ export interface ConnectDeps {
   remember?: boolean;
   /** Asks the surface to let the page reach the server first (PlatformAdapter.admitBackend); omitted = not asked. */
   admit?: AdmitBackend;
+  /**
+   * Told the origin (null = official) once the address was remembered (PlatformAdapter.rememberBackend, P16 review
+   * r2); best effort, a failure never fails the check.
+   */
+  remembered?: (origin: string | null) => Promise<void>;
 }
 
 /** Latest remembering check per address store; a check saves only while it is still the latest. */
@@ -48,12 +54,16 @@ export async function connectToServer(input: string, deps: ConnectDeps): Promise
   try {
     const address = parseServerAddress(input);
     const endpoint = endpointFor(address, deps.pageOrigin, deps.official ?? officialBackendAddress());
-    if (deps.admit && (await deps.admit(address.kind === 'custom' ? endpoint.origin : null)) === 'reload') {
+    const origin = address.kind === 'custom' ? endpoint.origin : null;
+    if (deps.admit && (await deps.admit(origin)) === 'reload') {
       throw new PageReloadRequired();
     }
     const client = createBackendClient(endpoint, deps.fetch ? { fetch: deps.fetch } : {});
     const server = await handshake(address, endpoint, client, deps.signal);
-    if (remember && latestCheck.get(deps.store) === check && deps.store.isLatestCheck(token)) deps.store.save(address);
+    if (remember && latestCheck.get(deps.store) === check && deps.store.isLatestCheck(token)) {
+      deps.store.save(address);
+      await deps.remembered?.(origin).catch(() => undefined);
+    }
     return server;
   } finally {
     deps.store.endCheck(token);

@@ -70,7 +70,7 @@ test('the running shell enforces the hardening contract', () => {
   assert.equal(r.bridge.kind, 'electron');
   assert.equal(r.bridge.hasIpc, false, 'no ipcRenderer / generic invoke on the bridge');
   assert.deepEqual(r.bridge.keys, [
-    'admitServer', 'kind', 'onAuthCallback', 'openExternal', 'openSystemBrowser', 'takeAuthCallback', 'vault.create',
+    'admitServer', 'commitServer', 'kind', 'onAuthCallback', 'openExternal', 'openSystemBrowser', 'takeAuthCallback', 'vault.create',
     'vault.drop', 'vault.load', 'vault.status', 'versions.chrome', 'versions.electron',
   ]);
   assert.equal(r.subframeBridge, 'undefined', 'subframes get no bridge');
@@ -93,6 +93,9 @@ test('the running shell enforces the hardening contract', () => {
   assert.equal(r.admission.first, 'reload');
   assert.deepEqual(r.admission.after, ["'self'", 'https://mail.example.org:8443', 'wss://mail.example.org:8443']);
   assert.equal(r.admission.again, 'ready');
+  // P16 review r2: an origin that was only checked is gone after a restart; a remembered one stays
+  assert.equal(r.admission.uncommitted, null, 'a check that never passed is not kept across a restart');
+  assert.equal(r.admission.committed, 'https://mail.example.org:8443', 'the remembered server is kept for the next start');
   assert.equal(r.admission.official, 'ready');
-  assert.deepEqual(r.admission.cleared, ["'self'"], 'choosing the official backend drops the admitted origin');
+  assert.deepEqual(r.admission.cleared, ["'self'"], 'remembering the official backend drops the admitted origin');
 });

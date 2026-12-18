@@ -68,17 +68,29 @@ describe('connectToServer admits the chosen origin before the handshake', () => 
     const store = new ServerAddressStore(storage);
     const { seen, fetchFn } = recordingFetch();
     const admit = vi.fn(async (): Promise<'ready' | 'reload'> => 'reload');
-    const deps = { store, pageOrigin: PAGE, official: 'https://official.example', fetch: fetchFn, admit };
+    const remembered = vi.fn(async () => undefined);
+    const deps = { store, pageOrigin: PAGE, official: 'https://official.example', fetch: fetchFn, admit, remembered };
     await expect(connectToServer(`${SERVER}/api`, deps)).rejects.toBeInstanceOf(PageReloadRequired);
     expect(admit).toHaveBeenCalledWith(SERVER);
     expect(seen).toEqual([]);
     expect(storage.getItem(SERVER_ADDRESS_KEY)).toBeNull();
+    expect(remembered).not.toHaveBeenCalled();
 
+    // P16 review r2: a failed handshake is never reported as remembered (the surface keeps the saved server)
     admit.mockResolvedValue('ready');
+    const failing = (async () => new Response('nope', { status: 503 })) as typeof fetch;
+    await expect(connectToServer(`${SERVER}/api`, { ...deps, fetch: failing })).rejects.toThrow();
+    expect(remembered).not.toHaveBeenCalled();
+
     const server = await connectToServer(`${SERVER}/api`, deps);
     expect(server.name).toBe('Selfhost Mail');
     expect(seen).toEqual([`${SERVER}/api/v1/capabilities`]);
     expect(storage.getItem(SERVER_ADDRESS_KEY)).toBe(`${SERVER}/api`);
+    expect(remembered).toHaveBeenCalledWith(SERVER);
+    // a check that only verifies (remember: false) reports nothing either
+    remembered.mockClear();
+    await connectToServer(`${SERVER}/api`, { ...deps, remember: false });
+    expect(remembered).not.toHaveBeenCalled();
 
     // the official backend is in the build's own policy: the surface is told so (null), never given its origin
     admit.mockClear();
@@ -99,6 +111,7 @@ describe('surfaces', () => {
       takeAuthCallback: vi.fn(async () => null),
       onAuthCallback: vi.fn(() => () => undefined),
       admitServer: vi.fn(async () => answer),
+      commitServer: vi.fn(async () => undefined),
     } as unknown as ShellBridge;
   }
 
@@ -110,6 +123,12 @@ describe('surfaces', () => {
     await a.admitBackend(null);
     expect(b.admitServer).toHaveBeenLastCalledWith('');
     expect(electronBridge({ towhomShell: { ...b, admitServer: undefined } })).toBeNull();
+    // P16 review r2: the remembered server is handed to the shell ('' = official)
+    await a.rememberBackend(SERVER);
+    expect(b.commitServer).toHaveBeenCalledWith(SERVER);
+    await a.rememberBackend(null);
+    expect(b.commitServer).toHaveBeenLastCalledWith('');
+    expect(electronBridge({ towhomShell: { ...b, commitServer: undefined } })).toBeNull();
   });
 
   it('the web page reaches any address it can choose: ready', async () => {
@@ -133,13 +152,16 @@ afterEach(async () => {
 });
 
 /** A desktop-like surface: the page reaches `admitted` only after a reload, as the Electron shell serves it. */
-function desktop(state: { loaded: string | null; admitted: string | null; neverApplies?: boolean }): PlatformAdapter {
+function desktop(state: { loaded: string | null; admitted: string | null; remembered?: string | null }): PlatformAdapter {
   const web = createWebAdapter({ crypto: globalThis.crypto, location: { origin: PAGE, href: `${PAGE}/index.html`, pathname: '/index.html', assign: () => undefined }, history: { replaceState: () => undefined } });
   return {
     ...web,
     async admitBackend(origin) {
       state.admitted = origin;
       return origin === null || origin === state.loaded ? 'ready' : 'reload';
+    },
+    async rememberBackend(origin) {
+      state.remembered = origin;
     },
   };
 }
@@ -176,7 +198,7 @@ async function unmount() {
 
 describe('the desktop app on a server address the user enters', () => {
   it('admits it, reloads once and continues the check on the reloaded page', async () => {
-    const state = { loaded: null as string | null, admitted: null as string | null };
+    const state = { loaded: null as string | null, admitted: null as string | null, remembered: null as string | null };
     const { seen, fetchFn } = recordingFetch();
     const reload = vi.fn();
     const a = await mount(desktop(state), fetchFn, reload);
@@ -203,6 +225,7 @@ describe('the desktop app on a server address the user enters', () => {
     expect(localStorage.getItem(SERVER_ADDRESS_KEY)).toBe(`${SERVER}/api`);
     expect(sessionStorage.getItem(CONNECT_RESUME_KEY)).toBeNull();
     expect(reload).toHaveBeenCalledTimes(1);
+    expect(state.remembered).toBe(SERVER); // P16 review r2: the shell keeps the saved server's origin
   });
 
   it('a build with an official https backend: the reloaded page never asks it (I-12), it probes the chosen server', async () => {

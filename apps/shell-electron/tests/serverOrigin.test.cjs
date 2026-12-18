@@ -51,7 +51,7 @@ test('index.html gets the admitted origin over https and wss in connect-src, not
   assert.equal(so.admitInCsp(HTML, 'https://a.example; script-src *'), HTML);
 });
 
-test('the choice is kept per profile: admit → reload once, then ready; official clears it', () => {
+test('the choice is kept per profile: admit → reload once, then ready; remembered once committed', () => {
   const dir = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'towhom-origin-'));
   try {
     const admission = so.createServerAdmission({ fs, dir });
@@ -60,19 +60,24 @@ test('the choice is kept per profile: admit → reload once, then ready; officia
     assert.equal(admission.admit('https://mail.example.org'), 'reload', 'still not served');
     assert.deepEqual(connectSrc(admission.serveIndex(HTML)), ["'self'", 'https://mail.example.org', 'wss://mail.example.org']);
     assert.equal(admission.admit('https://mail.example.org'), 'ready');
-    // a restart keeps it (another admission object over the same profile directory)
+    // P16 review r2: only a server the client remembered (its handshake passed) is kept across a restart
+    admission.commit('https://mail.example.org');
     const again = so.createServerAdmission({ fs, dir });
     assert.deepEqual(connectSrc(again.serveIndex(HTML)), ["'self'", 'https://mail.example.org', 'wss://mail.example.org']);
-    // another server replaces it: only one admitted origin at a time
+    // another server replaces it once committed: only one remembered origin at a time
     assert.equal(again.admit('https://other.example.org'), 'reload');
+    again.commit('https://other.example.org');
     assert.deepEqual(connectSrc(again.serveIndex(HTML)), ["'self'", 'https://other.example.org', 'wss://other.example.org']);
-    // the official backend ('' ) needs no admission and clears the custom one for the next load
+    // the official backend ('') needs no admission; remembering it clears the custom one for the next load
     assert.equal(again.admit(''), 'ready');
+    again.commit('');
     assert.deepEqual(connectSrc(again.serveIndex(HTML)), ["'self'"]);
     // refused values change nothing
     again.admit('https://keep.example.org');
+    again.commit('https://keep.example.org');
     for (const bad of ['http://mail.example.org', 'https://mail.example.org/x', '*']) {
       assert.throws(() => again.admit(bad), /server origin/);
+      assert.throws(() => again.commit(bad), /server origin/);
     }
     assert.deepEqual(connectSrc(again.serveIndex(HTML)), ["'self'", 'https://keep.example.org', 'wss://keep.example.org']);
     // a tampered profile file is ignored, never written into the policy
@@ -80,6 +85,33 @@ test('the choice is kept per profile: admit → reload once, then ready; officia
     assert.deepEqual(connectSrc(so.createServerAdmission({ fs, dir }).serveIndex(HTML)), ["'self'"]);
     fs.writeFileSync(path.join(dir, so.ORIGIN_FILE), 'not json');
     assert.deepEqual(connectSrc(so.createServerAdmission({ fs, dir }).serveIndex(HTML)), ["'self'"]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('P16 review r2: a server check that fails never displaces the working server from the policy', () => {
+  const dir = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'towhom-origin-'));
+  const A = 'https://a.example.org';
+  const B = 'https://b.example.org';
+  const both = ["'self'", A, 'wss://a.example.org', B, 'wss://b.example.org'];
+  try {
+    const first = so.createServerAdmission({ fs, dir });
+    first.serveIndex(HTML);
+    assert.equal(first.admit(A), 'reload');
+    first.serveIndex(HTML);
+    assert.equal(first.admit(A), 'ready');
+    first.commit(A); // A's handshake passed: the client remembered it
+    // the user tries unreachable B: the reloaded page reaches both A (still saved) and B (being checked)
+    assert.equal(first.admit(B), 'reload');
+    assert.deepEqual(connectSrc(first.serveIndex(HTML)), both);
+    assert.equal(first.admit(B), 'ready');
+    // B's handshake fails, nothing is committed; after a restart the page reaches A (the saved server), not B
+    const restarted = so.createServerAdmission({ fs, dir });
+    assert.deepEqual(connectSrc(restarted.serveIndex(HTML)), ["'self'", A, 'wss://a.example.org']);
+    // trying the official backend and failing keeps A as well
+    assert.equal(restarted.admit(''), 'ready');
+    assert.deepEqual(connectSrc(so.createServerAdmission({ fs, dir }).serveIndex(HTML)), ["'self'", A, 'wss://a.example.org']);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

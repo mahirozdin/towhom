@@ -107,6 +107,12 @@ export interface PlatformAdapter {
    */
   admitBackend(origin: string | null): Promise<'ready' | 'reload'>;
   /**
+   * The backend the user chose passed its handshake and is now this device's saved server (P16 review r2): `origin`
+   * as in admitBackend. Electron keeps exactly that origin in the page CSP across restarts, so a later check of
+   * another server that fails never displaces it. Surfaces that admit nothing ignore it.
+   */
+  rememberBackend(origin: string | null): Promise<void>;
+  /**
    * Push wake-ups this surface received (P10.13): on the web the service worker forwards each push to open pages;
    * surfaces without Web Push never call the listener. Each wake-up is undecoded JSON (src/sync/push.ts decodes and
    * dedupes it). Returns unsubscribe.

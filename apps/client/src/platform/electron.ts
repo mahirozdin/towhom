@@ -32,6 +32,8 @@ export interface ShellBridge {
   onAuthCallback(listener: (url: string) => void): () => void;
   /** Admits the chosen server origin into the page CSP ('' = the official backend; P16 review r1). */
   admitServer(origin: string): Promise<'ready' | 'reload'>;
+  /** Remembers the server the client saved after its handshake passed ('' = official; P16 review r2). */
+  commitServer(origin: string): Promise<void>;
 }
 
 export const ELECTRON_AUTH_REDIRECT_URI = 'towhom://auth/callback';
@@ -42,7 +44,7 @@ export function electronBridge(scope: unknown): ShellBridge | null {
   const s = (scope as { towhomShell?: Partial<ShellBridge> } | null | undefined)?.towhomShell;
   if (!s || s.kind !== 'electron' || !s.vault) return null;
   const fns = [s.vault.status, s.vault.load, s.vault.create, s.vault.drop, s.openExternal, s.openSystemBrowser,
-    s.takeAuthCallback, s.onAuthCallback, s.admitServer];
+    s.takeAuthCallback, s.onAuthCallback, s.admitServer, s.commitServer];
   return fns.every((f) => typeof f === 'function') ? (s as ShellBridge) : null;
 }
 
@@ -187,6 +189,10 @@ export function createElectronAdapter(
 
     async admitBackend(origin) {
       return (await bridge.admitServer(origin ?? '')) === 'ready' ? 'ready' : 'reload';
+    },
+
+    async rememberBackend(origin) {
+      await bridge.commitServer(origin ?? '');
     },
 
     devicePlatform(): DevicePlatform {

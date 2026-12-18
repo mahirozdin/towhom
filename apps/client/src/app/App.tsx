@@ -206,7 +206,11 @@ export function App({
     async (input: string) => {
       try {
         return await connectToServer(input, {
-          store: addresses, pageOrigin, admit: (origin) => surface.admitBackend(origin), ...(fetchFn ? { fetch: fetchFn } : {}),
+          store: addresses,
+          pageOrigin,
+          admit: (origin) => surface.admitBackend(origin),
+          remembered: (origin) => surface.rememberBackend(origin),
+          ...(fetchFn ? { fetch: fetchFn } : {}),
         });
       } catch (e) {
         // The surface admitted the origin for the next load: reload once and check it there. An address the page
@@ -415,9 +419,11 @@ export function App({
   // P12.13: Settings' server switch remembers the verified address, signs out here and starts sign-in there.
   const switchServer = useCallback((server: ServerIdentity) => {
     addresses.save(server.address);
+    // P16 review r2: the surface keeps the saved server's origin (Electron: the page CSP across restarts)
+    void surface.rememberBackend(server.address.kind === 'custom' ? server.endpoint.origin : null).catch(() => undefined);
     signOut();
     startSignIn(server, { publicComputer });
-  }, [addresses, signOut, startSignIn, publicComputer]);
+  }, [addresses, signOut, startSignIn, publicComputer, surface]);
   // P12.13: the session's part of Settings.
   const settings = useMemo<MailAreaSettings | undefined>(() => {
     if (!signedIn) return undefined;

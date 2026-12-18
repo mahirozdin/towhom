@@ -7,6 +7,8 @@
 // when it serves the page. A CSP cannot be widened in a loaded page, so a newly admitted origin takes effect after
 // one reload ('reload'); the page that already carries it gets 'ready'. One admitted origin at a time; '' (the
 // official backend, already in the build's policy) clears it.
+// P16 review r2: admitting is only for the check; the origin is remembered (IPC `server:commit`) once the client's
+// handshake passed and it saved the address, so a failed check never displaces the working server from the CSP.
 'use strict';
 const path = require('node:path');
 
@@ -49,13 +51,18 @@ function admitInCsp(html, origin) {
 }
 
 /**
- * Per-profile admission over the profile directory `dir`: `serveIndex(html)` gives the page to serve (and records
- * which origin it carries), `admit(value)` keeps the chosen origin ('' = none) and says whether the page loaded
- * now already reaches it ('ready') or needs one reload ('reload'). A refused value throws and changes nothing.
+ * Per-profile admission over the profile directory `dir`. Two origins at most reach the page: the remembered one
+ * (`commit(value)` after the client's handshake passed and it saved the address; kept in the profile directory, ''
+ * = the official backend, none) and the one being checked (`admit(value)`; in memory only, so a check that fails —
+ * nothing committed — never survives a restart and never displaces the remembered server, P16 review r2).
+ * `serveIndex(html)` gives the page to serve (and records which origins it carries); `admit` says whether the page
+ * loaded now already reaches the origin ('ready') or needs one reload ('reload'). A refused value throws and
+ * changes nothing.
  */
 function createServerAdmission({ fs, dir }) {
   const file = path.join(dir, ORIGIN_FILE);
-  let served = null;
+  let served = [];
+  let trial = null;
   const load = () => {
     try {
       const v = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -74,20 +81,30 @@ function createServerAdmission({ fs, dir }) {
     fs.writeFileSync(tmp, JSON.stringify({ origin }), { mode: 0o600 });
     fs.renameSync(tmp, file);
   };
+  const valid = (value) => {
+    const origin = serverOriginFrom(value);
+    if (origin === null) throw new Error('server origin must be an exact https origin (plain http only on loopback)');
+    return origin;
+  };
   return {
     serveIndex(html) {
-      served = load();
-      return served ? admitInCsp(html, served) : html;
+      const kept = load();
+      served = [...new Set([kept, trial].filter((o) => o !== null))];
+      return served.reduce((page, origin) => admitInCsp(page, origin), html);
     },
     admit(value) {
       if (value === '') {
-        save(null);
+        trial = null;
         return 'ready';
       }
-      const origin = serverOriginFrom(value);
-      if (origin === null) throw new Error('server origin must be an exact https origin (plain http only on loopback)');
+      const origin = valid(value);
+      trial = origin === load() ? null : origin;
+      return served.includes(origin) ? 'ready' : 'reload';
+    },
+    commit(value) {
+      const origin = value === '' ? null : valid(value);
       save(origin);
-      return origin === served ? 'ready' : 'reload';
+      if (trial === origin) trial = null;
     },
   };
 }
