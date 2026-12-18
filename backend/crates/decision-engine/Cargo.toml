@@ -8,6 +8,11 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+# P17.01: the serving-runtime load suite lives in the repository's `tests/load` (docs/benchmarks/load-and-chaos.md).
+[[test]]
+name = "load_inference"
+path = "../../../tests/load/inference.rs"
+
 [dependencies]
 # Deterministic preprocessing (P9.01): canonical MIME, HTML pass, segmentation and language tag.
 mime = { path = "../mime" }

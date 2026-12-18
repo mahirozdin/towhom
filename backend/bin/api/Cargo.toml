@@ -26,6 +26,16 @@ path = "src/migrate_main.rs"
 name = "towhom-backup"
 path = "src/backup_main.rs"
 
+# P17.01: the load and chaos suites of the API process live in the repository's `tests/load` and `tests/chaos`
+# (docs/benchmarks/load-and-chaos.md); they drive this package's `towhom-api` binary.
+[[test]]
+name = "load_api"
+path = "../../../tests/load/api.rs"
+
+[[test]]
+name = "chaos_api"
+path = "../../../tests/chaos/api.rs"
+
 [dependencies]
 # Composition root (P5.16): wires the layers; holds no request handler of its own.
 # P14.04: the remote MCP server router, merged next to the REST router when configured.

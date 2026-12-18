@@ -115,6 +115,18 @@ case "$mode" in
           elif ! python3 -c 'import json,sys; sys.exit(0 if "test" in (json.load(open(sys.argv[1])).get("scripts") or {}) else 1)' "$spike/package.json" 2>/dev/null; then
             broken "$kind test $spike" "$spike/package.json has no \"test\" script"
           else run "$kind test $spike" npm --prefix "$spike" run -s test; fi ;;
+        tests/load/*|tests/chaos/*)  # P17.01: a load/chaos suite is a [[test]] of the backend package declaring it
+          if ! rust_present; then skip "suite $p" "backend not present yet (TODO P4)"
+          elif ! have cargo; then broken "suite $p" "cargo is not installed"
+          elif ! suites=$(python3 infra/scripts/affected.py --suite "$p"); then
+            broken "suite $p" "no backend Cargo.toml declares a [[test]] for $p"
+          else
+            while IFS=$'\t' read -r dir name; do
+              case " ${suites_run:-} " in *" $dir:$name "*) continue ;; esac
+              suites_run="${suites_run:-} $dir:$name"
+              run "cargo test -p ${dir##*/} --test $name" cargo test --manifest-path backend/Cargo.toml -p "path+file://$PWD/$dir" --test "$name"
+            done <<<"$suites"
+          fi ;;
         *) : ;;  # docs/infra paths are covered by the gates above
       esac
     done

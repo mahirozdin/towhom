@@ -188,6 +188,27 @@ def test_task_mode_runs_the_bin_crate_tests():
         assert f'cargo test --manifest-path backend/Cargo.toml -p path+file://{d}/backend/bin/api' in calls, calls
 
 
+def test_task_mode_runs_a_load_or_chaos_suite_target():
+    # P17.01: K1 for tests/load or tests/chaos runs the [[test]] target of the backend package declaring the file
+    # (a shared support file runs every suite target); an undeclared suite with no target at all is a FAIL.
+    with tempfile.TemporaryDirectory() as d:
+        bindir = make_repo(d)
+        shutil.copy(os.path.join(HERE, 'affected.py'), os.path.join(d, 'infra', 'scripts', 'affected.py'))
+        write(d, 'backend/bin/api/Cargo.toml',
+              '[package]\nname = "api"\n\n[[test]]\nname = "chaos_api"\npath = "../../../tests/chaos/api.rs"\n')
+        write(d, 'tests/chaos/api.rs', '')
+        env = {'PATH': bindir, 'HOME': d, 'TMPDIR': d, 'STUB_LOG': os.path.join(d, 'calls.log')}
+        cmd = ['bash', os.path.join(d, 'infra', 'scripts', 'verify.sh'), 'task', '--']
+        r = subprocess.run(cmd + ['tests/chaos/api.rs', 'tests/chaos/support.rs'],
+                           capture_output=True, text=True, env=env, cwd=d, timeout=60)
+        assert r.returncode == 0 and 'PASS cargo test -p api --test chaos_api (' in r.stdout, r.stdout + r.stderr
+        calls = open(os.path.join(d, 'calls.log')).read()
+        assert calls.count(f'-p path+file://{d}/backend/bin/api --test chaos_api') == 1, calls
+        os.remove(os.path.join(d, 'backend', 'bin', 'api', 'Cargo.toml'))
+        r = subprocess.run(cmd + ['tests/chaos/api.rs'], capture_output=True, text=True, env=env, cwd=d, timeout=60)
+        assert r.returncode == 1 and 'FAIL suite tests/chaos/api.rs' in r.stdout, r.stdout
+
+
 def test_task_mode_runs_the_shell_package_tests():
     # P6.08: K1 for a shell path (apps/shell-electron/…) runs that package's own test script, not the client's.
     with tempfile.TemporaryDirectory() as d:
@@ -291,6 +312,7 @@ def main():
     test_since_runs_only_the_touched_scope()
     test_task_mode_runs_the_bin_crate_tests()
     test_task_mode_runs_the_shell_package_tests()
+    test_task_mode_runs_a_load_or_chaos_suite_target()
     test_planted_lint_error_fails_batch()
     test_each_step_can_fail_the_batch()
     test_rust_and_client_lanes_run_in_parallel()

@@ -1,13 +1,14 @@
 # Performance budget
 
-> Last updated: 2026-12-10 — P11.10
+> Last updated: 2026-12-18 — P17.01
 > Source: blueprint §16.1 · Owner of: client and backend latency/memory/stability targets, reference devices, benchmark recording rules, the mobile performance gate, the regression rule
 
 **Status: every value on this page is a [TARGET].** No target has been measured on a reference device yet.
 The first spike measurements (Android emulator, not a reference device) are in
 [G-01 mobile scroll and start-up](g01-mobile-scroll-startup.md) and, for the iOS simulator and macOS
 Electron, the [G-01/G-02 Apple run kit](g01-apple-run-kit.md); the client list, open, search and frame metrics on
-the development host (not a reference device) in [client performance benches](client-perf.md); measured results are
+the development host (not a reference device) in [client performance benches](client-perf.md); the backend metadata
+API and decision-runtime load runs on the development host in [load and chaos](load-and-chaos.md); measured results are
 recorded under `docs/benchmarks/` and in the relevant ADR, never on this page.
 
 ## Targets

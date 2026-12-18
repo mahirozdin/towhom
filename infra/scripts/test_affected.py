@@ -45,6 +45,35 @@ def test_injection_suite_runs_the_ai_gateway_and_its_dependents():
     assert not s['full'] and s['rust'] == {'ai-gateway', 'service', 'api'} and not s['client'], s
 
 
+def test_load_and_chaos_suites_run_their_owner_packages():
+    # P17.01: tests/load and tests/chaos are [[test]] targets of api and decision-engine; a change re-runs them.
+    s = scope('tests/load/api.rs')
+    assert not s['full'] and s['rust'] == {'api', 'decision-engine'} and not s['client'], s
+    s = scope('tests/chaos/api.rs')
+    assert not s['full'] and s['rust'] == {'api'}, s
+
+
+def test_suite_table_matches_the_real_cargo_declarations():
+    # P17.01 drift guard: every [[test]] a backend Cargo.toml declares under tests/load or tests/chaos belongs to a
+    # package SUITE_DIRS lists for that directory, and each suite file resolves to its declared target.
+    root = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..'))
+    found = 0
+    for suite, owners in affected.SUITE_DIRS.items():
+        for f in sorted(os.listdir(os.path.join(root, suite))):
+            if not f.endswith('.rs'):
+                continue
+            targets = affected.suite_tests(root, suite + f)
+            assert targets, f'{suite}{f}: no [[test]] target runs it'
+            for d, name in targets:
+                found += 1
+                assert any(d in o for o in affected.SUITE_DIRS.values()), (f, d)
+            exact = [t for t in targets if t[1] == suite.split('/')[1] + '_' + f[:-3]]
+            for d, _ in exact:
+                assert d in owners, f'{suite}{f} is declared by {d}, which SUITE_DIRS does not list for {suite}'
+    assert found, 'no load/chaos suite declared'
+    assert affected.suite_tests(root, 'tests/load/unknown.rs'), 'support files run every suite'
+
+
 def test_workspace_wide_rust_triggers():
     for f in ['backend/Cargo.lock', 'backend/Cargo.toml', 'backend/migrations/0001.sql', 'contracts/openapi.yaml']:
         assert scope(f)['rust_all'], f

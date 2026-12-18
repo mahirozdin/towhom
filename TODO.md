@@ -30,7 +30,7 @@
 | P14 | IN_PROGRESS | Agents | P14.22, P14.25–P14.28 |
 | P15 | IN_PROGRESS | Commerce | P15.04 (⏸M10), P15.05 (⏸M07) |
 | P16 | IN_PROGRESS | Self-hosting, distribution | P16.06 (⏸M17), P16.18–P16.28 |
-| P17 | NOT_STARTED | Hardening, beta | P17.01 |
+| P17 | IN_PROGRESS | Hardening, beta | P17.02 |
 | P18 | NOT_STARTED | GA | P18.01 |
 | P19 | NOT_STARTED | Post-MVP | P19.01 |
 
@@ -635,13 +635,13 @@ P17 hardens the packaged builds.
 ## P17 — Hardening + beta
 
 - **ID:** P17
-- **Durum:** NOT_STARTED
+- **Durum:** IN_PROGRESS
 - **Bağımlılık:** P15, P16
 - **Amaç:** Evidence brings E01–E20 to pass or approved exception.
 - **Blueprint:** P7 Hardening + beta · docs: [testing](docs/quality/testing.md), [observability](docs/operations/observability.md)
 
 ### Alt işler
-- [ ] **P17.01 — Load, capacity, chaos.** `tests/load` + `tests/chaos`: connections, inference, §16.1 backend budgets, restarts, outages; measurements replace §16.2 examples.
+- [x] **P17.01 — Load, capacity, chaos.** `tests/load` + `tests/chaos`: connections, inference, §16.1 backend budgets, restarts, outages; measurements replace §16.2 examples.
 - [ ] **P17.02 — Performance budget (E19).** All §16.1 metrics with recorded setup; mobile gates in MV-07; regressions block release.
 - [ ] **P17.03 — Privacy lifecycle (E08).** Export, `DELETE /v1/me`, deletion jobs, consent records, §9.2 retention, disconnect cascade; full leak scan incl. backups. P12.11 records the requests (`deletion_jobs`, target `user`) and revokes sessions; the erase runner, its organization handling and sign-in while a request is pending are here.
 - [ ] **P17.04 — Restore-with-purge drill.** Backup → delete user → restore → purge re-applied; RPO/RTO 1 h / 4 h [PROPOSED] measured.
@@ -651,6 +651,7 @@ P17 hardens the packaged builds.
 - [ ] ⏸M18 **P17.08 — Penetration test.** Scope document, external test, fixes and retest; no open critical vulnerability.
 - [ ] ⏸M22 **P17.09 — Staged beta.** Cohort rollout, crash-free and override-burden metrics, findings triaged into TODO.
 - [ ] **P17.10 — E01–E20 run.** `docs/quality/acceptance-matrix.md` with pass/fail/approved exception; free-tier cost go/no-go data pack.
+- [ ] **P17.11 — Message list at scale within the metadata budget.** `GET /v1/messages?folder_id=…` p95 172 ms (> 150 ms §16.1) at 100 000 messages and 32 clients on the development host, debug build ([load and chaos](docs/benchmarks/load-and-chaos.md#metadata-api-load_api)); re-measure in a release build with `TOWHOM_LOAD_MESSAGES=100000 TOWHOM_LOAD_CLIENTS=32`, then fix the list query or its index if still over; record the result. Kaynak: P17.01 measurement.
 
 ### Kabul kriterleri
 - Blueprint P7 exit gate: E01–E20 passed or explicitly approved; no critical vulnerability; restore-with-purge drill done.

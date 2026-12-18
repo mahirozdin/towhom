@@ -1,0 +1,245 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! P17.01 load suite of the API process (blueprint §16.1 "Backend metadata API ≤ 150 ms p95, same region, excludes
+//! provider calls"; §16.2 long-lived connections; docs/benchmarks/load-and-chaos.md). Built as the `load_api`
+//! integration test of `backend/bin/api` (`[[test]]` there), so it drives the real `towhom-api` binary.
+//!
+//! Expected behaviour comes from the blueprint budgets, not from the implementation:
+//!
+//! * **Metadata API under concurrency:** `TOWHOM_LOAD_CLIENTS` clients (default 8) call the metadata endpoints a
+//!   client uses (`/v1/me`, folders, a 50-message page, the change feed, a snapshot page) for `TOWHOM_LOAD_SECONDS`
+//!   (default 5) against a seeded corpus (`TOWHOM_LOAD_MESSAGES`, default 10 000 messages; 300 changes). Every
+//!   answer is `200` (no 5xx, no `429` with quotas unset) and each endpoint's p95 is within the §16.1 budget.
+//! * **Long-lived connections:** `TOWHOM_LOAD_LIVE` (default 200) `WS /v1/live` subscribers stay open together; one
+//!   committed change wakes every one of them (`changed`). The process RSS growth per held connection is measured
+//!   and printed (the §16.2 `memory = connections × measured bytes` input), not asserted: there is no budget for it.
+//!
+//! Each test prints one `LOAD_RECORD {json}` line with the setup (CPU count, OS, build profile, corpus, clients,
+//! duration) and the results; docs/benchmarks/load-and-chaos.md records them. Same host, loopback: no network cost.
+//! Needs PostgreSQL: `TOWHOM_TEST_DATABASE_URL`, else a throwaway `postgres:18.6` container through Docker.
+
+#[path = "process.rs"]
+mod process;
+
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use process::*;
+use service::harness::*;
+
+/// §16.1 "Backend metadata API" proposed p95 target.
+const METADATA_P95_BUDGET: Duration = Duration::from_millis(150);
+
+fn setup_json() -> serde_json::Value {
+    serde_json::json!({
+        "cpus": std::thread::available_parallelism().map(|n| n.get()).unwrap_or(0),
+        "os": std::env::consts::OS,
+        "arch": std::env::consts::ARCH,
+        "profile": if cfg!(debug_assertions) { "debug" } else { "release" },
+        "network": "loopback, same host",
+    })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn metadata_api_meets_the_p95_budget_under_concurrent_clients() {
+    let clients = knob("TOWHOM_LOAD_CLIENTS", 8) as usize;
+    let seconds = knob("TOWHOM_LOAD_SECONDS", 5);
+    let messages = knob("TOWHOM_LOAD_MESSAGES", 10_000);
+    let changes = 300;
+
+    let f = ApiFixture::start().await.expect("fixture");
+    seed_corpus(&f, messages, changes).await;
+    let url = login_url(&f, "load_api", None).await;
+    let files = ApiFiles::write("load", &url);
+    let addr = format!("127.0.0.1:{}", free_port());
+    let api = Api::start(&files, &addr, clients.max(4) as u32);
+
+    let cursor = keyring().issue(ORG_A.parse().unwrap(), ACCT_A.parse().unwrap(), 0);
+    let paths = metadata_paths(&cursor);
+    // The corpus is what the endpoints serve: a full message page and a full change page.
+    let page = get(&addr, &paths[2].1, U_OWNER_A).expect("messages page");
+    assert_eq!(page.status, 200, "{}", page.raw);
+    assert_eq!(
+        page.body["messages"].as_array().map(Vec::len),
+        Some(50),
+        "{}",
+        page.body
+    );
+    let feed = get(&addr, &paths[3].1, U_OWNER_A).expect("changes page");
+    assert_eq!(feed.status, 200, "{}", feed.raw);
+    assert!(
+        feed.body["changes"].as_array().map(Vec::len).unwrap_or(0) as u64 >= changes,
+        "{}",
+        feed.body
+    );
+    // Warm-up: every endpoint once per pooled connection (connection setup is not the steady state).
+    for _ in 0..clients.max(4) {
+        for (_, p) in &paths {
+            assert_eq!(get(&addr, p, U_OWNER_A).expect("warm-up").status, 200);
+        }
+    }
+
+    let samples: Arc<Mutex<Vec<(usize, Duration, u16)>>> = Arc::default();
+    let failures: Arc<Mutex<Vec<String>>> = Arc::default();
+    let until = Instant::now() + Duration::from_secs(seconds);
+    let t0 = Instant::now();
+    std::thread::scope(|s| {
+        for c in 0..clients {
+            let (samples, failures, paths, addr) = (&samples, &failures, &paths, &addr);
+            s.spawn(move || {
+                let mut mine = Vec::new();
+                let mut i = c;
+                while Instant::now() < until {
+                    let k = i % paths.len();
+                    let start = Instant::now();
+                    let reply = get(addr, &paths[k].1, U_OWNER_A);
+                    let took = start.elapsed();
+                    match reply {
+                        Some(r) => {
+                            if r.status != 200 {
+                                failures
+                                    .lock()
+                                    .unwrap()
+                                    .push(format!("{} → {}: {}", paths[k].0, r.status, r.body));
+                            }
+                            mine.push((k, took, r.status));
+                        }
+                        None => failures
+                            .lock()
+                            .unwrap()
+                            .push(format!("{} → no answer", paths[k].0)),
+                    }
+                    i += 1;
+                }
+                samples.lock().unwrap().extend(mine);
+            });
+        }
+    });
+    let wall = t0.elapsed();
+    let samples = samples.lock().unwrap().clone();
+    let failures = failures.lock().unwrap().clone();
+    drop(api);
+
+    let mut endpoints = Vec::new();
+    let mut over = Vec::new();
+    for (k, (name, _)) in paths.iter().enumerate() {
+        let mut v: Vec<Duration> = samples
+            .iter()
+            .filter(|(i, _, _)| *i == k)
+            .map(|(_, d, _)| *d)
+            .collect();
+        v.sort();
+        let (p50, p95, p99) = (
+            percentile(&v, 50.0),
+            percentile(&v, 95.0),
+            percentile(&v, 99.0),
+        );
+        if v.is_empty() || p95 > METADATA_P95_BUDGET {
+            over.push(format!("{name}: {} samples, p95 {} ms", v.len(), ms(p95)));
+        }
+        endpoints.push(serde_json::json!({
+            "endpoint": name, "requests": v.len(),
+            "p50_ms": ms(p50), "p95_ms": ms(p95), "p99_ms": ms(p99),
+            "max_ms": ms(v.last().copied().unwrap_or_default()),
+        }));
+    }
+    let record = serde_json::json!({
+        "suite": "load_api.metadata", "setup": setup_json(),
+        "corpus": {"messages": messages, "changes": changes},
+        "clients": clients, "seconds": ms(wall) / 1000.0,
+        "requests": samples.len(),
+        "throughput_per_s": (samples.len() as f64 / wall.as_secs_f64()).round(),
+        "budget_p95_ms": ms(METADATA_P95_BUDGET),
+        "endpoints": endpoints,
+    });
+    println!("LOAD_RECORD {record}");
+
+    assert!(
+        failures.is_empty(),
+        "{} failed requests, first: {:?}",
+        failures.len(),
+        &failures[..failures.len().min(5)]
+    );
+    assert!(
+        samples.len() >= clients * paths.len(),
+        "too few requests to measure: {}",
+        samples.len()
+    );
+    assert!(over.is_empty(), "§16.1 p95 budget exceeded: {over:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn many_live_connections_stay_open_and_each_one_is_woken() {
+    let n = knob("TOWHOM_LOAD_LIVE", 200) as usize;
+    let f = ApiFixture::start().await.expect("fixture");
+    let url = login_url(&f, "load_live", None).await;
+    let files = ApiFiles::write("live", &url);
+    let addr = format!("127.0.0.1:{}", free_port());
+    let api = Api::start(&files, &addr, 4);
+    let cursor = keyring().issue(ORG_A.parse().unwrap(), ACCT_A.parse().unwrap(), 0);
+
+    // A first subscriber proves the LISTEN session is up before the baseline is taken.
+    let mut probe = subscribe(&addr, &cursor).await;
+    let mut ready = false;
+    for _ in 0..10 {
+        f.append_change(ORG_A, ACCT_A, MSG_A[0]).await;
+        if let Some(frame) = next_frame(&mut probe, Duration::from_secs(2)).await {
+            assert_eq!(frame["type"], "changed", "{frame}");
+            ready = true;
+            break;
+        }
+    }
+    assert!(ready, "the live listener never woke the probe");
+    let fresh = get(
+        &addr,
+        &format!("/v1/accounts/{ACCT_A}/changes?cursor={cursor}"),
+        U_OWNER_A,
+    )
+    .expect("changes");
+    let cursor = fresh.body["next_cursor"]
+        .as_str()
+        .expect("next_cursor")
+        .to_owned();
+
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let rss_before = api.rss_bytes();
+    let t_open = Instant::now();
+    let mut subs = Vec::with_capacity(n);
+    for _ in 0..n {
+        subs.push(subscribe(&addr, &cursor).await);
+    }
+    let open_took = t_open.elapsed();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let rss_after = api.rss_bytes();
+
+    let t_wake = Instant::now();
+    f.append_change(ORG_A, ACCT_A, MSG_A[0]).await;
+    let waits = futures_util::future::join_all(subs.iter_mut().map(|ws| async move {
+        let frame = next_frame(ws, Duration::from_secs(10)).await;
+        (frame, t_wake.elapsed())
+    }))
+    .await;
+    let mut woken = Vec::new();
+    let mut missed = 0usize;
+    for (frame, at) in waits {
+        match frame {
+            Some(f) if f["type"] == "changed" => woken.push(at),
+            _ => missed += 1,
+        }
+    }
+    woken.sort();
+    let per_conn = match (rss_before, rss_after) {
+        (Some(b), Some(a)) => Some(a.saturating_sub(b) / n as u64),
+        _ => None,
+    };
+    let record = serde_json::json!({
+        "suite": "load_api.live", "setup": setup_json(),
+        "connections": n, "open_ms": ms(open_took),
+        "rss_before_bytes": rss_before, "rss_after_bytes": rss_after,
+        "rss_bytes_per_connection": per_conn,
+        "woken": woken.len(), "wake_p50_ms": ms(percentile(&woken, 50.0)),
+        "wake_p95_ms": ms(percentile(&woken, 95.0)), "wake_max_ms": ms(woken.last().copied().unwrap_or_default()),
+    });
+    println!("LOAD_RECORD {record}");
+    drop(api);
+    assert_eq!(missed, 0, "{missed} of {n} live subscribers were not woken");
+}

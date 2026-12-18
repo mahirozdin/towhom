@@ -1,6 +1,6 @@
 # Testing strategy
 
-> Last updated: 2026-12-12 — P13.09
+> Last updated: 2026-12-18 — P17.01
 > Source: blueprint §17.1 · Owner of: the test pyramid, test suites and fixtures every part of ToWhom must have
 
 End-to-end acceptance scenarios E01…E20 live in the [acceptance matrix](acceptance-matrix.md). Shared suites
@@ -167,7 +167,12 @@ second submission of a possibly delivered send, `accepted` ⇒ delivered, cancel
 scheduled sends cancelled. Red once each (mutations, reverted): fence ignored → zombie commit; ambiguous submission
 retried → duplicate send; snapshot sweep off → backend ≠ provider. The client projection follows the documented
 client rules; the TypeScript implementation of them is tested in `apps/client/tests/sync-engine.test.ts`.
-Downgrade/disconnect, two-device draft conflicts and load variants stay with TODO P17.
+Downgrade/disconnect and two-device draft conflicts stay with TODO P17.
+
+**Load and process chaos (P17.01):** `tests/load` (metadata API p95 under concurrent clients, many live sessions,
+decision serving runtime under a background flood) and `tests/chaos` (API SIGKILL and restart with cursor
+continuity, database outage and recovery) are `[[test]]` targets of `api` and `decision-engine`; what they assert
+and their records: [load and chaos](../benchmarks/load-and-chaos.md).
 
 <sub>Blueprint §17.1</sub>
 
