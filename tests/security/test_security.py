@@ -192,6 +192,30 @@ class SecretHistory(Repo):
         self.assertEqual(sorted(f.split(': ', 1)[1] for f in found),
                          ['GitHub token added in history', 'private key block added in history'], found)
 
+    def test_a_secret_added_while_resolving_a_merge_is_found(self):
+        # P17 review r1: `git log -p` omits merge diffs, so a credential typed into a conflict resolution and
+        # removed later would pass both the tree scan and the history scan
+        key = 'AKIA' + 'ZXCVBNMASDFGHJKL'
+        main = sh(self.root, 'git', 'rev-parse', '--abbrev-ref', 'HEAD').strip()
+        put(self.root, 'config/app.env', 'MODE=base\n')
+        self.commit('base')
+        sh(self.root, 'git', 'checkout', '-q', '-b', 'side')
+        put(self.root, 'config/app.env', 'MODE=side\n')
+        self.commit('side')
+        sh(self.root, 'git', 'checkout', '-q', main)
+        put(self.root, 'config/app.env', 'MODE=main\n')
+        self.commit('main')
+        subprocess.run(['git', 'merge', '-q', 'side'], cwd=self.root, capture_output=True, text=True)
+        put(self.root, 'config/app.env', f'MODE=merged\nAWS_KEY={key}\n')
+        self.commit('merge side')
+        self.assertEqual(len(sh(self.root, 'git', 'rev-list', '--parents', '-n', '1', 'HEAD').split()), 3,
+                         'the fixture commit is a merge')
+        put(self.root, 'config/app.env', 'MODE=merged\n')
+        self.commit('remove it')
+        found = security.secrets_history(self.root)
+        self.assertEqual(len(found), 1, found)
+        self.assertIn('config/app.env: AWS access key id added in history', found[0])
+
     def test_clean_history_passes(self):
         put(self.root, '.env.example', 'API_KEY=change-me\n')
         self.commit('example')

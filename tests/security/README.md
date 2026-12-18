@@ -9,7 +9,7 @@ One place that answers "is every §17.1 security class proven, and by what?" (TO
 |---|---|
 | [registry.json](registry.json) | the 12 classes (SAST, dependency and secret scanning, tenant and agent scopes, SSRF/rebinding, webhook replay, signatures, credential vault, log leaks, backup leaks, penetration test), each `covered` with evidence, or `pending` / `manual` with its open TODO task or manual row; plus `sast_allow`, the reviewed SAST exceptions |
 | [security.py](security.py) | `check` (registry + scans), `scan` (SAST + secret history), `run` (everything, then every class's evidence) |
-| [test_security.py](test_security.py) | the suite's proofs: each SAST rule red on its unsafe form and quiet on the safe one, the history scan finding a secret removed from the tree, every way a registry entry can lose its evidence, `run` failing when a named test does not run; the real repository passes `check` |
+| [test_security.py](test_security.py) | the suite's proofs: each SAST rule red on its unsafe form and quiet on the safe one, the history scan finding a secret removed from the tree (also one added while resolving a merge), every way a registry entry can lose its evidence, `run` failing when a named test does not run; the real repository passes `check` |
 
 ## Evidence
 

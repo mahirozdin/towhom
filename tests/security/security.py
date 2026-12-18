@@ -206,12 +206,14 @@ def secret_patterns(root: str):
 
 def secrets_history(root: str, patterns=None, allow=None) -> list[str]:
     """Every line added on HEAD's history checked against the INV-SECRETS patterns: a secret removed from the tree
-    is still published in history (rotate it, then rewrite history)."""
+    is still published in history (rotate it, then rewrite history). Merge commits are diffed against their first
+    parent (`git log -p` alone shows no merge diff), so a credential typed into a conflict resolution is found too;
+    a side-branch line then shows in its own commit and again in the merge, both of which publish it."""
     if patterns is None:
         patterns, allow = secret_patterns(root)
     allow = allow or set()
-    r = subprocess.run(['git', '-C', root, 'log', '-p', '--no-color', '--no-ext-diff', '-U0', '--format=commit %H',
-                        'HEAD'], capture_output=True, text=True, errors='replace')
+    r = subprocess.run(['git', '-C', root, 'log', '-p', '--diff-merges=first-parent', '--no-color', '--no-ext-diff',
+                        '-U0', '--format=commit %H', 'HEAD'], capture_output=True, text=True, errors='replace')
     if r.returncode != 0:
         raise InputError(f'git log failed: {r.stderr.strip()}')
     problems, commit, path = [], '?', '?'
