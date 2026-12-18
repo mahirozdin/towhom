@@ -25,6 +25,8 @@ GATE_ORDER = ['docs:check', 'blueprint:check', 'invariants:check', 'arch:check',
               'i18n:check', 'lockfiles:check', 'vulns:check', 'license-audit test']
 LOCKFILES = {'pnpm-lock.yaml', 'backend/Cargo.lock'}
 MANIFESTS = re.compile(r'(^|/)(package\.json|pnpm-workspace\.yaml|Cargo\.toml)$')
+# Inputs of `perf_budget.py check` (P17.02): its proof test_perf_budget.py checks the real repository.
+PERF_BUDGET_INPUTS = {'infra/perf/budget.json', 'docs/benchmarks/performance-budget.md', 'apps/client/e2e/perf-gate.ts'}
 FULL_FILES = {'rust-toolchain.toml', '.node-version', 'infra/scripts/verify.sh', 'infra/scripts/affected.py',
               'infra/scripts/toolchain.py', 'package.json'}
 CLIENT_TEST_FILE = re.compile(r'(\.test\.[cm]?[jt]sx?$|^apps/client/tests/|^apps/client/e2e/)')
@@ -53,6 +55,8 @@ def classify(files, crate_dirs):
         if f in FULL_FILES:
             full(s, f)
             continue
+        if f in PERF_BUDGET_INPUTS:
+            s['gates'].add('gates:test')  # perf_budget.py check reads it (P17.02); the path's own owner follows
         if f.endswith('.md'):
             s['gates'].add('blueprint:check' if f.startswith('docs/blueprint/') else 'docs:check')
             continue

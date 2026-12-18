@@ -7,7 +7,8 @@ Release metadata (blueprint §15.4) on a throwaway repository with two tagged re
   sbom        CycloneDX purls + lockfile hashes for npm and crates.io, workspace crates left out, deterministic
   changelog   commits grouped by type, breaking changes first, only the range since the previous tag
   migrations  only migrations added since the previous tag; a changed or removed released migration fails
-  assemble    refuses without the source tag, with the tag off HEAD or a dirty tree; writes a signed provenance
+  assemble    refuses without the source tag, with the tag off HEAD or a dirty tree; writes a signed provenance;
+              refuses without a passing performance report of the release commit (P17.02: regressions block release)
   verify      a changed artifact, a forged checksum list, a foreign key or an unlisted file fails
 Expected values come from the rules (docs/self-hosting/distribution.md#release-contents), not the tool's output.
 """
@@ -236,9 +237,17 @@ class Assemble(Base):
         put(self.arts, 'ToWhom-0.2.0-x86_64.AppImage', 'appimage')
         self.image = 'ghcr.io/x/towhom-backend@sha256:' + 'cd' * 32
 
-    def assemble(self, out='out', *extra):
+    def perf_report(self, verdict='pass', commit=None):
+        path = os.path.join(self.tmp, 'perf-report.json')
+        head = commit or sh(self.root, 'git', 'rev-parse', 'HEAD').strip()
+        put(self.tmp, 'perf-report.json', json.dumps({'kind': 'towhom-perf-report/1', 'verdict': verdict,
+                                                      'commit': head, 'metrics': [], 'problems': []}))
+        return path
+
+    def assemble(self, out='out', *extra, perf=True):
+        args = ['--perf-report', self.perf_report()] if perf else []
         return self.run_tool('assemble', '--version', '0.2.0', '--artifacts', self.arts, '--key', self.key,
-                             '--out', os.path.join(self.tmp, out), '--image', self.image, *extra)
+                             '--out', os.path.join(self.tmp, out), '--image', self.image, *args, *extra)
 
     def verify(self, out='out', pub=None):
         return self.run_tool('verify', '--dir', os.path.join(self.tmp, out), '--pubkey', pub or self.pub)
@@ -267,8 +276,8 @@ class Assemble(Base):
         self.assertEqual(p.returncode, 0, p.stderr)
         out = os.path.join(self.tmp, 'out')
         self.assertEqual(sorted(os.listdir(out)), sorted([
-            'CHANGELOG.md', 'IMAGES', 'MIGRATIONS.md', 'SHA256SUMS', 'ToWhom-0.2.0-x86_64.AppImage', 'platforms.json',
-            'provenance.intoto.dsse.json', 'release.json', 'sbom.cdx.json', 'towhom-web-0.2.0.tar.gz']))
+            'CHANGELOG.md', 'IMAGES', 'MIGRATIONS.md', 'SHA256SUMS', 'ToWhom-0.2.0-x86_64.AppImage', 'perf-report.json',
+            'platforms.json', 'provenance.intoto.dsse.json', 'release.json', 'sbom.cdx.json', 'towhom-web-0.2.0.tar.gz']))
         with open(os.path.join(out, 'SHA256SUMS')) as f:
             sums = f.read()
         self.assertIn(f'{hashlib.sha256(b"web").hexdigest()}  towhom-web-0.2.0.tar.gz\n', sums)
@@ -291,6 +300,24 @@ class Assemble(Base):
         for name in os.listdir(out):
             self.assertEqual(rel.sha256_file(os.path.join(out, name)),
                              rel.sha256_file(os.path.join(self.tmp, 'out2', name)), name)
+
+    def test_performance_regression_blocks_release(self):
+        self.tag('v0.2.0')
+        p = self.assemble(perf=False)
+        self.assertEqual(p.returncode, 1)
+        self.assertIn('no performance report', p.stderr)
+        p = self.run_tool('assemble', '--version', '0.2.0', '--artifacts', self.arts, '--key', self.key,
+                          '--out', os.path.join(self.tmp, 'out'), '--perf-report', self.perf_report('fail'))
+        self.assertEqual(p.returncode, 1)
+        self.assertIn('performance report verdict fail', p.stderr)
+        p = self.run_tool('assemble', '--version', '0.2.0', '--artifacts', self.arts, '--key', self.key,
+                          '--out', os.path.join(self.tmp, 'out'), '--perf-report', self.perf_report(commit='ab' * 20))
+        self.assertEqual(p.returncode, 1)
+        self.assertIn('performance report measured abababababab', p.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, 'out')))
+        self.assertEqual(self.assemble().returncode, 0)
+        with open(os.path.join(self.tmp, 'out', 'SHA256SUMS')) as f:
+            self.assertIn('  perf-report.json\n', f.read())
 
     def test_tampering_fails_verify(self):
         self.tag('v0.2.0')

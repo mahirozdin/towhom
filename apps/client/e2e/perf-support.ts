@@ -13,7 +13,7 @@
 //   frame       one scroll step of the list: new rows rendered and laid out (main-thread work of a frame)    ≤ 16.7 ms
 // The verdict (perf-gate.ts): a median over the baseline of e2e/perf-baseline.json × load factor × 2 + 5 ms fails (load
 // factor: an in-page CPU calibration timed between the scenarios, over the baseline run's, at least 1), a missing baseline
-// fails; the p95 is recorded against the budget and fails only with PERF_ENFORCE_BUDGET=1 (reference device, P17.02).
+// fails; the p95 is recorded against the budget and fails only with PERF_ENFORCE_BUDGET=1 (reference device, P17.14).
 // PERF_RECORD_BASELINE=1 writes this run's median and p95 as the surface's baseline (an explicit, reviewed change of
 // e2e/perf-baseline.json; never automatic). Each run writes perf-<surface>.json (setup + numbers) to its output dir.
 import { execFileSync } from 'node:child_process';

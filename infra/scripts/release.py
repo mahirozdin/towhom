@@ -12,12 +12,13 @@
   release.py migrations --to REF [--from REF]
                                              migration notes: the backend migrations added between two refs; a
                                              released migration that was changed or removed fails
-  release.py assemble --version X.Y.Z --artifacts DIR --out DIR --key KEY [--previous-tag TAG]
-                      [--image NAME@sha256:HEX]… [--builder-id URI]
+  release.py assemble --version X.Y.Z --artifacts DIR --out DIR --key KEY --perf-report FILE
+                      [--previous-tag TAG] [--image NAME@sha256:HEX]… [--builder-id URI]
                                              one release directory: the artifacts, SHA256SUMS, sbom.cdx.json,
-                                             CHANGELOG.md, MIGRATIONS.md, platforms.json, IMAGES, release.json and a
-                                             signed in-toto/SLSA provenance (DSSE). Refuses unless the tag vX.Y.Z
-                                             exists, names HEAD and the tree is clean
+                                             CHANGELOG.md, MIGRATIONS.md, platforms.json, IMAGES, release.json,
+                                             perf-report.json and a signed in-toto/SLSA provenance (DSSE). Refuses
+                                             unless the tag vX.Y.Z exists, names HEAD and the tree is clean, and the
+                                             performance report (`perf_budget.py release`, P17.02) passed on HEAD
   release.py verify --dir DIR --pubkey PEM   the DSSE signature, the provenance subjects == SHA256SUMS (+ IMAGES)
                                              and every file's SHA-256
 
@@ -49,7 +50,9 @@ PAYLOAD_TYPE = 'application/vnd.in-toto+json'
 STATEMENT_TYPE = 'https://in-toto.io/Statement/v1'
 PREDICATE_TYPE = 'https://slsa.dev/provenance/v1'
 BUILD_TYPE = 'https://github.com/mahirozdin/towhom/blob/main/docs/self-hosting/own-build.md#release-build-type-v1'
-METADATA = ('sbom.cdx.json', 'CHANGELOG.md', 'MIGRATIONS.md', 'platforms.json', 'IMAGES', 'release.json')
+METADATA = ('sbom.cdx.json', 'CHANGELOG.md', 'MIGRATIONS.md', 'platforms.json', 'IMAGES', 'release.json',
+            'perf-report.json')
+PERF_KIND = 'towhom-perf-report/1'
 SUMS, ENVELOPE = 'SHA256SUMS', 'provenance.intoto.dsse.json'
 SEMVER = re.compile(r'^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$')
 IMAGE = re.compile(r'^([a-z0-9][a-z0-9._/:-]*?)@sha256:([0-9a-f]{64})$')
@@ -445,6 +448,23 @@ def parse_sums(text: str) -> dict[str, str]:
     return out
 
 
+def perf_report(path: str | None, head: str) -> None:
+    """Regressions block release (blueprint §16.1, P17.02): the `perf_budget.py release` report of this commit passed."""
+    if not path:
+        raise Violation('no performance report: run `perf_budget.py release` on the release commit (--perf-report)')
+    try:
+        with open(path, encoding='utf-8') as f:
+            report = json.load(f)
+    except (OSError, ValueError) as e:
+        raise InputError(f'--perf-report {path}: {e}') from e
+    if not isinstance(report, dict) or report.get('kind') != PERF_KIND:
+        raise InputError(f'--perf-report {path}: not a {PERF_KIND} report')
+    if report.get('verdict') != 'pass':
+        raise Violation(f'performance report verdict {report.get("verdict")}: {"; ".join(report.get("problems") or [])}')
+    if report.get('commit') != head:
+        raise Violation(f'performance report measured {str(report.get("commit"))[:12]}, HEAD is {head[:12]}')
+
+
 def assemble(root: str, a) -> list[str]:
     if not SEMVER.match(a.version):
         raise InputError(f'--version {a.version}: not X.Y.Z')
@@ -456,6 +476,7 @@ def assemble(root: str, a) -> list[str]:
         raise Violation(f'source tag {tag} names {tagged[:12]}, HEAD is {head[:12]}')
     if git(root, 'status', '--porcelain', '--untracked-files=no').strip():
         raise Violation('the working tree has uncommitted changes: a release is built from the tag only')
+    perf_report(a.perf_report, head)
     images = []
     for ref in a.image or []:
         m = IMAGE.match(ref)
@@ -490,6 +511,7 @@ def assemble(root: str, a) -> list[str]:
     write(os.path.join(out, 'CHANGELOG.md'), changelog(root, prev or None, tag, f'ToWhom {a.version}'))
     write(os.path.join(out, 'MIGRATIONS.md'), notes)
     shutil.copyfile(os.path.join(root, PLATFORMS), os.path.join(out, 'platforms.json'))
+    shutil.copyfile(a.perf_report, os.path.join(out, 'perf-report.json'))
     write(os.path.join(out, 'IMAGES'), ''.join(f'{n}@sha256:{d}\n' for n, d in images))
     url = repo_url(root)
     write(os.path.join(out, 'release.json'), dump({
@@ -587,6 +609,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument('--artifacts', required=True)
     p.add_argument('--out', required=True)
     p.add_argument('--key', required=True)
+    p.add_argument('--perf-report')
     p.add_argument('--previous-tag')
     p.add_argument('--image', action='append')
     p.add_argument('--builder-id', default='urn:towhom:builder:local')

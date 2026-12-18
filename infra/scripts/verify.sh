@@ -72,7 +72,8 @@ case "$mode" in
     all=$(printf '%s\n' "$changed" "$@" | sed '/^$/d' | sort -u)
     grep -q '\.md$' <<<"$all" && run "docs:check" npm run -s docs:check
     grep -q '^docs/blueprint/' <<<"$all" && run "blueprint:check" npm run -s blueprint:check
-    grep -q '^infra/scripts/' <<<"$all" && run "gates:test" npm run -s gates:test
+    grep -qE '^infra/(scripts|perf)/|^docs/benchmarks/performance-budget\.md$|^apps/client/e2e/perf-gate\.ts$' <<<"$all" &&
+      run "gates:test" npm run -s gates:test
     grep -q '^\.github/' <<<"$all" && run "ci:guard" npm run -s ci:guard
     grep -qE '^(contracts/|apps/client/src/generated/|backend/crates/server-api/src/generated\.rs$|infra/scripts/openapi_gen\.py$)' <<<"$all" &&
       run "contracts:check" npm run -s contracts:check

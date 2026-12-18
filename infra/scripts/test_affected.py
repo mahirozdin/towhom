@@ -103,6 +103,14 @@ def test_gate_scripts_and_ci():
     assert 'license-audit test' in scope('tools/license-audit/license_audit.py')['gates']
 
 
+def test_perf_budget_inputs_run_the_gate_tests():
+    # P17.02: perf_budget.py check reads the registry, the §16.1 target table and the client gate's budgets; a
+    # change to any of them must run its proof (test_perf_budget.py checks the real repository) in gates:test
+    for f in ['infra/perf/budget.json', 'docs/benchmarks/performance-budget.md', 'apps/client/e2e/perf-gate.ts']:
+        assert 'gates:test' in scope(f)['gates'], f
+    assert 'gates:test' not in scope('docs/benchmarks/client-perf.md')['gates']
+
+
 def test_unknown_or_toolchain_paths_are_full():
     for f in ['mystery/file', 'rust-toolchain.toml', 'package.json', 'infra/scripts/verify.sh', 'backend/README.txt',
               'backend/crates/brand-new/src/lib.rs']:

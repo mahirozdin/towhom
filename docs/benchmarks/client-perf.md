@@ -1,6 +1,6 @@
 # Client performance benches
 
-> Last updated: 2026-12-12 — P11.11 review (browsers on a production build)
+> Last updated: 2026-12-18 — P17.02 (reference-device run is TODO P17.14)
 > Source: [performance budget](performance-budget.md) (blueprint §16.1), TODO P11.10/P11.11, E19 in the [acceptance matrix](../quality/acceptance-matrix.md) · Owner of: the client bench scenarios, their setup, the regression gate and its baseline, and the bench numbers measured on the development host
 
 **Question:** with 100,000 messages in the local store, how fast are the warm inbox list, opening a cached and an
@@ -38,7 +38,7 @@ this page holds measurements, never targets.
 
 Not covered here: the complex-search scope of the budget is a **1M-message desktop corpus**; seeding 1M through the
 Worker protocol would take over 20 minutes per surface, so `searchComplex` runs on the 100k corpus — the 1M
-measurement belongs to the reference-device run (TODO P17.02). Keyboard navigation frames and the 120 Hz track are not
+measurement belongs to the reference-device run (TODO P17.14). Keyboard navigation frames and the 120 Hz track are not
 measured. Mobile surfaces (Android WebView, iOS) are not part of this bench: [G-01](g01-mobile-scroll-startup.md) and MV-07.
 
 ## Gate
@@ -64,7 +64,7 @@ measured. Mobile surfaces (Android WebView, iOS) are not part of this bench: [G-
   (`e2e/actions-support.ts`) follows the same rule: an action over budget fails its scenario only when a fresh second
   run of the scenario is over budget too (`withSecondOpinion`); functional assertions fail at once.
 - **Budget:** every run records each p95 against its [TARGET] budget (`overBudget` in `perf-<surface>.json`); it fails
-  the run only with `PERF_ENFORCE_BUDGET=1`, i.e. on a reference device (TODO P17.02). The development host is not a
+  the run only with `PERF_ENFORCE_BUDGET=1`, i.e. on a reference device (TODO P17.14). The development host is not a
   reference device ([recording rules](performance-budget.md#benchmark-recording-rules)).
 - The baseline (per surface: calibration median, then median and p95 per metric) changes only by an explicit run with `PERF_RECORD_BASELINE=1` whose numbers are reviewed and recorded
   here; a baseline is never rewritten by a normal run.
@@ -119,7 +119,7 @@ with **every median and p95 within budget** — `openHtml` Chromium 66.9 / 69.8,
 everywhere — the same as Electron, so the earlier browser overrun was the React development build. The WebKit
 `openHtml` p95 (125 ms at load 10.6) and the loaded runs (at load 53–83 the same code gave Chromium `openHtml`
 176 / 257 and WebKit 172–196 / 268–299) are tail-with-load on this shared host, as in the earlier tables; whether the
-p95 budgets hold on reference devices is TODO P17.02.
+p95 budgets hold on reference devices is TODO P17.14.
 
 ## Results (2026-12-12, P11.11 baseline, development host, not a reference device)
 
@@ -149,7 +149,7 @@ frame number is within budget on this host at low load. Over budget: `openHtml` 
 median); `openCached` is 64–83 ms there but 17 ms in Electron, and `openHtml` 67 ms in Electron. Electron runs a
 Vite production build, the browsers the Vite dev server with React's development build, so the browser open numbers
 carry development-mode overhead; measured on a production build in the P11.11 review (table above). Earlier load-driven tails (P11.10 below) were not reproduced at low load; on a loaded host the tails still
-grow, which is why the gate compares medians. Reference devices: TODO P17.02.
+grow, which is why the gate compares medians. Reference devices: TODO P17.14.
 
 ## Results (2026-12-10, development host, not a reference device)
 
@@ -179,4 +179,4 @@ factor existed, a gated run at load average 57–123 failed unchanged code on Fi
 budget on every surface (117–178 ms) — that part grows with the corpus, not with the host load (a 10k-message
 Chromium run: 35 ms). Profiled in P11.11: it was the FTS match feeding a newest-first sort over all hits and
 the per-mailbox coverage counts that each search read over the whole mailbox. The budget work (search query and
-coverage counts, list/open tails, scroll-frame tail in the browsers) was TODO P11.11 (results above); whether the budgets hold on reference devices is TODO P17.02.
+coverage counts, list/open tails, scroll-frame tail in the browsers) was TODO P11.11 (results above); whether the budgets hold on reference devices is TODO P17.14.

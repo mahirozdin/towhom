@@ -1,6 +1,6 @@
 # Building your own release
 
-> Last updated: 2026-12-13 — P16.08
+> Last updated: 2026-12-18 — P17.02
 > Source: blueprint §15.4 · Owner of: how anyone builds ToWhom from a source tag and publishes a verifiable release with their own signing key
 
 ToWhom is AGPL-3.0-only ([licensing](licensing.md)): you may build, run and redistribute it, including modified
@@ -43,13 +43,25 @@ The desktop app is staged with `apps/shell-electron/packaging/stage.cjs` ([stagi
 installers and their platform signing are TODO P16.11. Put every file you publish in one flat directory
 (`../artifacts`); names may use letters, digits and `._+-`.
 
-## 3. Sign the release metadata
+## 3. Measure the performance budget
+
+Regressions block a release: run the client benches and the backend load suite on the tag and keep the report
+([release gate](../benchmarks/performance-budget.md#e19-coverage-and-release-gate)).
+
+```bash
+(cd apps/client && node_modules/.bin/playwright test -c playwright.perf.config.ts)   # ~17 min, four surfaces
+cargo test --manifest-path backend/Cargo.toml -p api --test load_api -- --nocapture | tee ../load.log
+npm run -s perf:release -- --client-results apps/client/test-results --load-log ../load.log --out ../perf-report.json
+```
+
+## 4. Sign the release metadata
 
 ```bash
 python3 infra/scripts/release.py keygen --out-dir ~/towhom-release-key   # once; keep the .key.pem offline
 python3 infra/scripts/release.py assemble --version X.Y.Z \
   --artifacts ../artifacts --out ../release-X.Y.Z \
   --key ~/towhom-release-key/release-signing.key.pem \
+  --perf-report ../perf-report.json \
   --image <registry>/towhom-backend@sha256:<digest> \
   --builder-id https://example.org/your-build-host
 ```
@@ -57,7 +69,7 @@ python3 infra/scripts/release.py assemble --version X.Y.Z \
 `--previous-tag` overrides the previous `v*` tag (the changelog and migration notes cover the commits since it).
 Publish the whole release directory and your public key (`release-signing.pub.pem`) on a separate channel.
 
-## 4. Verify (anyone)
+## 5. Verify (anyone)
 
 ```bash
 python3 infra/scripts/release.py verify --dir release-X.Y.Z --pubkey release-signing.pub.pem

@@ -3,7 +3,7 @@
 // the unit tests (tests/perf-gate.test.ts) prove it.
 //   * Budget: the [TARGET] p95 of docs/benchmarks/performance-budget.md. Every run records whether a metric's p95 is
 //     over it; it fails the run only with `enforceBudget` (PERF_ENFORCE_BUDGET=1: a run on a reference device, TODO
-//     P17.02), because a shared development host is not a reference device.
+//     P17.14), because a shared development host is not a reference device.
 //   * Regression (performance-budget.md "Regression rule"): once the baseline holds a metric, the run fails when the
 //     metric's median is over baseline median × load factor × 2 + 5 ms. The median, not the p95: on a shared host the
 //     tail follows the host's load, the median follows the code. The load factor scales for a busier host: this run's
