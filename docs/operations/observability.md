@@ -46,7 +46,9 @@ The catalogue is closed: `domain::metrics::Metric` (instrument, unit, labels), m
   environment's tenant-hash key. Only `towhom.quota.exhausted` carries a tenant label.
 - At most 1 000 series per metric; a write past the cap is refused.
 - Export is OpenMetrics text (counters `_total`, histograms in fixed millisecond buckets 5 ms – 60 s), which the
-  OpenTelemetry Collector's Prometheus receiver ingests. `scan_export` fails a line that is not this exposition
+  OpenTelemetry Collector's Prometheus receiver ingests. A family with a unit carries it as the suffix OpenMetrics
+  1.0 requires (`towhom.queue.age` → `towhom_queue_age_seconds`, `towhom.sync.lag` →
+  `towhom_sync_lag_milliseconds`). `scan_export` fails a line that is not this exposition
   (including any free-text `# HELP`), an unknown metric or label, an identifier-shaped value, or a planted canary
   (raw or encoded).
 

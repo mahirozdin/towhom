@@ -237,9 +237,14 @@ impl Metric {
         Self::ALL.iter().copied().find(|m| m.as_str() == name)
     }
 
-    /// OpenMetrics family name (dots → underscores).
+    /// OpenMetrics family name: dots → underscores, plus the `_<unit>` suffix OpenMetrics 1.0 requires of a family
+    /// that declares a unit (`towhom.queue.age` → `towhom_queue_age_seconds`).
     pub fn exposition_name(self) -> String {
-        self.as_str().replace('.', "_")
+        let base = self.as_str().replace('.', "_");
+        match self.openmetrics_unit() {
+            Some(unit) => format!("{base}_{unit}"),
+            None => base,
+        }
     }
 
     fn openmetrics_unit(self) -> Option<&'static str> {
@@ -582,6 +587,7 @@ pub fn scan_export(text: &str, canaries: &[&str]) -> Vec<MetricViolation> {
                 Metric::ALL
                     .iter()
                     .any(|m| m.exposition_name() == name && m.openmetrics_unit() == Some(unit))
+                    && name.ends_with(&format!("_{unit}"))
             });
             if !ok {
                 found.push(MetricViolation::NotExposition(n));

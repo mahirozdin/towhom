@@ -291,32 +291,80 @@ fn counters_add_gauges_set_histograms_bucket() {
         "{text}"
     );
     assert!(
-        text.contains("towhom_queue_age{queue=\"sync\"} 7\n"),
+        text.contains("towhom_queue_age_seconds{queue=\"sync\"} 7\n"),
         "{text}"
     );
-    assert!(text.contains("# UNIT towhom_queue_age seconds\n"), "{text}");
+    // OpenMetrics 1.0: a family that declares a unit must end in `_<unit>` (P17 review r1).
     assert!(
-        text.contains("towhom_sync_lag_bucket{preset=\"icloud\",le=\"5\"} 1\n"),
-        "{text}"
-    );
-    assert!(
-        text.contains("towhom_sync_lag_bucket{preset=\"icloud\",le=\"30000\"} 3\n"),
+        text.contains("# UNIT towhom_queue_age_seconds seconds\n"),
         "{text}"
     );
     assert!(
-        text.contains("towhom_sync_lag_bucket{preset=\"icloud\",le=\"+Inf\"} 4\n"),
+        text.contains("towhom_sync_lag_milliseconds_bucket{preset=\"icloud\",le=\"5\"} 1\n"),
         "{text}"
     );
     assert!(
-        text.contains("towhom_sync_lag_sum{preset=\"icloud\"} 1030033\n"),
+        text.contains("towhom_sync_lag_milliseconds_bucket{preset=\"icloud\",le=\"30000\"} 3\n"),
         "{text}"
     );
     assert!(
-        text.contains("towhom_sync_lag_count{preset=\"icloud\"} 4\n"),
+        text.contains("towhom_sync_lag_milliseconds_bucket{preset=\"icloud\",le=\"+Inf\"} 4\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("towhom_sync_lag_milliseconds_sum{preset=\"icloud\"} 1030033\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("towhom_sync_lag_milliseconds_count{preset=\"icloud\"} 4\n"),
         "{text}"
     );
     assert!(text.ends_with("# EOF\n"));
     assert_eq!(scan_export(&text, &[SUBJECT, SENDER, BODY, ORG]), vec![]);
+}
+
+/// P17 review r1: OpenMetrics 1.0 requires a family that declares `# UNIT` to end in `_<unit>`; a strict consumer
+/// rejects the exposition otherwise, so the export must comply and the scanner must refuse a family without it.
+#[test]
+fn every_unit_family_ends_in_its_unit_and_the_scan_refuses_one_that_does_not() {
+    let mut r = Registry::new();
+    let q = [(Label::Queue, code("sync"))];
+    r.set(Metric::QueueAge, &q, 3).unwrap();
+    r.observe(Metric::SyncLag, &[(Label::Preset, code("icloud"))], 12)
+        .unwrap();
+    r.observe(
+        Metric::DecisionLatency,
+        &[(Label::Operation, code("classify"))],
+        40,
+    )
+    .unwrap();
+    let text = r.export();
+    let units: Vec<&str> = text.lines().filter(|l| l.starts_with("# UNIT ")).collect();
+    assert_eq!(units.len(), 3, "{text}");
+    for line in &units {
+        let (name, unit) = line["# UNIT ".len()..].split_once(' ').unwrap();
+        assert!(name.ends_with(&format!("_{unit}")), "{line}");
+        let typed = format!("# TYPE {name} ");
+        assert!(
+            text.contains(&typed),
+            "TYPE and UNIT name one family: {text}"
+        );
+    }
+    for line in text.lines().filter(|l| !l.starts_with('#')) {
+        assert!(
+            line.starts_with("towhom_queue_age_seconds{")
+                || line.starts_with("towhom_sync_lag_milliseconds_")
+                || line.starts_with("towhom_decision_latency_milliseconds_"),
+            "a sample outside its unit family: {line}"
+        );
+    }
+    assert_eq!(scan_export(&text, &[]), vec![]);
+
+    let legacy = "# TYPE towhom_queue_age gauge\n# UNIT towhom_queue_age seconds\ntowhom_queue_age{queue=\"sync\"} 3\n# EOF\n";
+    assert!(
+        !scan_export(legacy, &[]).is_empty(),
+        "the scan accepts a unit family without its suffix"
+    );
 }
 
 #[test]
