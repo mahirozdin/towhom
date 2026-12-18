@@ -27,7 +27,7 @@ def scope(*files):
 
 def test_markdown_only_is_cheap_gates():
     s = scope('TODO.md', 'RUNLOG.md', 'docs/adr/0001-x.md')
-    assert not s['full'] and s['gates'] == {'docs:check', 'invariants:check', 'arch:check'}, s
+    assert not s['full'] and s['gates'] == {'docs:check', 'invariants:check', 'arch:check', 'security:check'}, s
     assert not s['rust'] and not s['rust_all'] and not s['client'], s
     assert affected.classify([], DIRS)['gates'] == set(affected.ALWAYS)  # nothing changed: still the cheap gates
 
@@ -54,6 +54,14 @@ def test_load_and_chaos_suites_run_their_owner_packages():
     # P17.04: the restore-with-purge drill is a [[test]] of api.
     s = scope('tests/drill/restore_purge.rs')
     assert not s['full'] and s['rust'] == {'api'}, s
+
+
+def test_security_suite_runs_its_proofs_and_check():
+    # P17.05: tests/security holds the suite's registry, runner and proofs (Python): a change runs the proofs in
+    # gates:test; security:check (SAST, secret history, registry) is always on; its evidence is the owning crates'.
+    s = scope('tests/security/registry.json', 'tests/security/security.py')
+    assert not s['full'] and {'gates:test', 'security:check'} <= s['gates'] and not s['rust'] and not s['client'], s
+    assert 'security:check' in scope('README.md')['gates']
 
 
 def test_suite_table_matches_the_real_cargo_declarations():

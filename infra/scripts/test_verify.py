@@ -44,7 +44,7 @@ exit 0
 
 EXPECTED_STEPS = ['docs:check', 'blueprint:check', 'invariants:check', 'arch:check', 'ci:guard', 'gates:test', 'contracts:check',
                   'i18n:check', 'lockfiles:check', 'vulns:check',
-                  'license-audit test',
+                  'license-audit test', 'security:check',
                   'cargo fmt --check', 'cargo clippy', 'cargo test', 'pnpm install', 'license:audit',
                   'pnpm lint', 'pnpm typecheck', 'pnpm test', 'pnpm build', 'bundle:check']
 
@@ -125,6 +125,7 @@ def test_each_step_can_fail_the_batch():
                          ('npm run -s lockfiles:check', 'lockfiles:check'),
                          ('npm run -s vulns:check', 'vulns:check'),
                          ('npm run -s bundle:check', 'bundle:check'),
+                         ('npm run -s security:check', 'security:check'),  # P17.05: SAST + secret history
                          ('cargo clippy', 'cargo clippy'), ('cargo test', 'cargo test'),
                          ('pnpm -r run typecheck', 'pnpm typecheck'), ('pnpm -r run build', 'pnpm build')]:
         with tempfile.TemporaryDirectory() as d:
@@ -209,6 +210,29 @@ def test_task_mode_runs_a_load_or_chaos_suite_target():
         assert r.returncode == 1 and 'FAIL suite tests/chaos/api.rs' in r.stdout, r.stdout
 
 
+def test_task_mode_runs_the_security_suite():
+    # P17.05: K1 for tests/security runs the suite (its proofs, then every class's evidence) once, however many of
+    # its files are named; a source change in backend or apps runs security:check, a docs-only change does not.
+    with tempfile.TemporaryDirectory() as d:
+        bindir = make_repo(d)
+        # not a git repository (nor inside the caller's): only the named paths count as changed
+        env = {'PATH': bindir, 'HOME': d, 'TMPDIR': d, 'STUB_LOG': os.path.join(d, 'calls.log'),
+               'GIT_CEILING_DIRECTORIES': os.path.dirname(d)}
+        cmd = ['bash', os.path.join(d, 'infra', 'scripts', 'verify.sh'), 'task', '--']
+        r = subprocess.run(cmd + ['tests/security/registry.json', 'tests/security/security.py'],
+                           capture_output=True, text=True, env=env, cwd=d, timeout=60)
+        assert r.returncode == 0 and 'PASS security:suite (' in r.stdout, r.stdout + r.stderr
+        calls = open(os.path.join(d, 'calls.log')).read()
+        assert calls.count('npm run -s security:suite') == 1 and 'npm run -s security:check' in calls, calls
+        os.remove(os.path.join(d, 'calls.log'))
+        r = subprocess.run(cmd + ['docs/x.md'], capture_output=True, text=True, env=env, cwd=d, timeout=60)
+        calls = open(os.path.join(d, 'calls.log')).read()
+        assert 'security:check' not in calls and 'security:suite' not in calls, calls
+        r = subprocess.run(cmd + ['backend/crates/a/src/lib.rs'], capture_output=True, text=True, env=env, cwd=d,
+                           timeout=60)
+        assert 'npm run -s security:check' in open(os.path.join(d, 'calls.log')).read(), r.stdout
+
+
 def test_task_mode_runs_the_shell_package_tests():
     # P6.08: K1 for a shell path (apps/shell-electron/…) runs that package's own test script, not the client's.
     with tempfile.TemporaryDirectory() as d:
@@ -276,7 +300,7 @@ def test_since_runs_only_the_touched_scope():
         r = run(d, bindir, '--since', base)
         assert r.returncode == 0, r.stdout + r.stderr
         assert r.stdout.startswith('SCOPE since '), r.stdout
-        for step in ['docs:check', 'invariants:check', 'arch:check']:
+        for step in ['docs:check', 'invariants:check', 'arch:check', 'security:check']:
             assert f'PASS {step} (' in r.stdout, (step, r.stdout)
         for step in ['cargo test', 'pnpm test', 'pnpm install', 'gates:test', 'vulns:check']:
             assert f'SKIP {step} — untouched since' in r.stdout, (step, r.stdout)
@@ -313,6 +337,7 @@ def main():
     test_task_mode_runs_the_bin_crate_tests()
     test_task_mode_runs_the_shell_package_tests()
     test_task_mode_runs_a_load_or_chaos_suite_target()
+    test_task_mode_runs_the_security_suite()
     test_planted_lint_error_fails_batch()
     test_each_step_can_fail_the_batch()
     test_rust_and_client_lanes_run_in_parallel()

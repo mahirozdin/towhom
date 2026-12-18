@@ -20,9 +20,9 @@ import sys
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..'))
 
 # Gates that are cheap and global: they always run, whatever changed.
-ALWAYS = ['docs:check', 'invariants:check', 'arch:check']
+ALWAYS = ['docs:check', 'invariants:check', 'arch:check', 'security:check']
 GATE_ORDER = ['docs:check', 'blueprint:check', 'invariants:check', 'arch:check', 'ci:guard', 'gates:test', 'contracts:check',
-              'i18n:check', 'lockfiles:check', 'vulns:check', 'license-audit test']
+              'i18n:check', 'lockfiles:check', 'vulns:check', 'license-audit test', 'security:check']
 LOCKFILES = {'pnpm-lock.yaml', 'backend/Cargo.lock'}
 MANIFESTS = re.compile(r'(^|/)(package\.json|pnpm-workspace\.yaml|Cargo\.toml)$')
 # Inputs of `perf_budget.py check` (P17.02): its proof test_perf_budget.py checks the real repository.
@@ -150,6 +150,9 @@ def classify(files, crate_dirs):
             continue
         if f.startswith('spikes/'):
             continue  # spikes are outside K2 (their own test scripts, run by their tasks)
+        if f.startswith('tests/security/'):
+            s['gates'].add('gates:test')  # the suite's proofs (P17.05); security:check is always on; its evidence
+            continue                      # is the owning crates' tests, re-run when those crates change
         if f.startswith('tests/injection-suite/'):
             pkg = crate_dirs.get('backend/crates/ai-gateway')  # red-team cases of ai-gateway's injection_suite (P13.08)
             if pkg:

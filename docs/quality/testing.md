@@ -1,6 +1,6 @@
 # Testing strategy
 
-> Last updated: 2026-12-18 — P17.01
+> Last updated: 2026-12-18 — P17.05, P17.01
 > Source: blueprint §17.1 · Owner of: the test pyramid, test suites and fixtures every part of ToWhom must have
 
 End-to-end acceptance scenarios E01…E20 live in the [acceptance matrix](acceptance-matrix.md). Shared suites
@@ -261,6 +261,17 @@ The prompt-injection suite is P13.08.
 
 SAST, dependency and secret scanning, tenant and agent scope tests, SSRF/rebinding, webhook replay,
 credential-vault access tests (I-10), log and backup leak scans (I-06), penetration test before GA.
+
+Suite (P17.05, [tests/security](../../tests/security/README.md)): `tests/security/registry.json` maps each of these
+twelve classes (plus "signatures verified") to its evidence — gates (`lockfiles:check`, `vulns:check`,
+`license:audit`, `invariants:check`, `arch:check`), the suite's own scans and the named crate tests — or to its open
+follow-up. Its scans: SAST rules over product sources (TLS verification off, run-time SQL text, sockets outside the
+egress guard, shell commands, weak hashes, library printing, eval, HTML sinks, Electron isolation, `postMessage('*')`)
+with reviewed per-file exceptions, and the INV-SECRETS patterns over every line added in HEAD's history.
+`npm run security:check` (registry + scans) runs in every K2; `npm run security:suite` runs the proofs and then every
+class's evidence (`security.py run`; `--final` for GA fails while a class is pending or manual). Pending: the canary
+scan of a decrypted backup (P17.03); manual: the penetration test (P17.08, M18). Billing webhook signatures are
+proven on the fake vendor until the real vendor adapter (M10).
 
 Product login (P5.07, `cargo test -p auth`): [`auth/tests/oidc.rs`](../../backend/crates/auth/tests/oidc.rs)
 (no database) — RFC 7636 PKCE vector; CSRF (missing, forged, another login's or stale `state`); RFC 9207 mix-up;

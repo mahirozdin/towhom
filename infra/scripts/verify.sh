@@ -85,6 +85,8 @@ case "$mode" in
       run "license:audit" npm run -s license:audit
     run "invariants:check" npm run -s invariants:check
     run "arch:check" npm run -s arch:check  # I-05/I-11 crate graph + client features (P4.11), cheap → always
+    grep -qE '^(backend/.+/src/|apps/|tests/security/)' <<<"$all" &&
+      run "security:check" npm run -s security:check  # P17.05: SAST + secret history + security registry
     if [ $# -eq 0 ]; then
       skip "narrow test" "no paths given (npm run verify:task -- <path>)"
     fi
@@ -128,6 +130,10 @@ case "$mode" in
               run "cargo test -p ${dir##*/} --test $name" cargo test --manifest-path backend/Cargo.toml -p "path+file://$PWD/$dir" --test "$name"
             done <<<"$suites"
           fi ;;
+        tests/security/*)  # P17.05: the suite's proofs, then every §17.1 security class's evidence (security.py run)
+          case " ${suites_run:-} " in *" security "*) continue ;; esac
+          suites_run="${suites_run:-} security"
+          run "security:suite" npm run -s security:suite ;;
         *) : ;;  # docs/infra paths are covered by the gates above
       esac
     done
@@ -177,6 +183,7 @@ case "$mode" in
       gate "lockfiles:check" npm run -s lockfiles:check  # I-13: lockfiles present, tracked and in sync (P4.10)
       gate "vulns:check" npm run -s vulns:check          # I-13: no known advisory (OSV) in a locked package (P4.10)
       gate "license-audit test" npm --prefix tools/license-audit run -s test  # I-13: the audit's own red proofs
+      gate "security:check" npm run -s security:check    # P17.05: SAST rules, secrets in history, security registry
       if scoped; then
         for t in ${AFF_TOOLS:-}; do run "tool test $t" npm --prefix "$t" run -s test; done
       fi
