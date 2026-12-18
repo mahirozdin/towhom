@@ -29,7 +29,7 @@
 | P13 | IN_PROGRESS | AI | P13.10 (⏸M13) |
 | P14 | IN_PROGRESS | Agents | P14.22, P14.25–P14.28 |
 | P15 | IN_PROGRESS | Commerce | P15.04 (⏸M10), P15.05 (⏸M07) |
-| P16 | IN_PROGRESS | Self-hosting, distribution | P16.04, P16.06 (⏸M17), P16.16, P16.17 |
+| P16 | IN_PROGRESS | Self-hosting, distribution | P16.04, P16.06 (⏸M17), P16.18–P16.20 |
 | P17 | NOT_STARTED | Hardening, beta | P17.01 |
 | P18 | NOT_STARTED | GA | P18.01 |
 | P19 | NOT_STARTED | Post-MVP | P19.01 |
@@ -602,6 +602,9 @@ P17 runs E13/E14/E18 fully.
 - [x] **P16.15 — Worker passes backend paths through.** `appShellWorker.ts:24,106` excludes only `/api/`; `/v1`, `/mcp`, `/health`, `/.well-known/` navigations get the cached `/` shell on 5xx/offline instead of the real error; exclude them too, with a test. Kaynak: P16 faz review.
 - [x] **P16.16 — Operator private-network allow list for egress.** `TOWHOM_EGRESS_PRIVATE_ALLOW` (CIDRs) read by api and worker; `EgressPolicy::self_hosted()` today opens no private network, so the SSRF guard refuses a mail server inside the compose network; fix the worker doc comment that claims the opposite; tests (allowed CIDR reaches, others still refused). Kaynak: P16.04 split (2026-12-17). Kritik yol.
 - [x] **P16.17 — Operator CA files for mail and OIDC.** `TOWHOM_MAIL_CA_FILE` (api + worker, IMAP/SMTP/JMAP via `TlsTrust::with_root`) and `TOWHOM_OIDC_CA_FILE` (api, `HttpsIdentityProvider` token endpoint + JWKS); added to the public roots, never replacing them; no plaintext mode; tests. Kaynak: P16.04 split (2026-12-17). Kritik yol.
+- [ ] **P16.18 — Worker passes MCP OAuth routes through.** `appShellWorker.ts:25` still omits `/oauth/`, so a 502/503 on `/oauth/authorize` navigation gets the cached shell instead of the server error; exclude it too (match web.rs `is_api_path`), with a test. Kaynak: P16 faz review.
+- [ ] **P16.19 — CA file parser rejects encrypted private keys.** `worker/src/config.rs:146`: a bundle with a valid CA followed by an `ENCRYPTED PRIVATE KEY` block passes startup because the PEM iterator skips that label; reject any non-certificate block for both CA variables, with a test. Kaynak: P16 faz review.
+- [ ] **P16.20 — CA file parser rejects non-CA trust anchors.** `worker/src/config.rs:154`: a leaf certificate (CA:FALSE) is accepted by `RootCertStore::add` and fails only at the TLS handshake; refuse it at startup with the documented configuration error, with a test. Kaynak: P16 faz review.
 
 ### Kabul kriterleri
 - Blueprint P6 exit gate: fresh self-host works with official apps in `verify:smoke`; E03 green.
