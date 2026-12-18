@@ -20,7 +20,7 @@
 | P4 | DONE | Foundation: monorepo, gates | — |
 | P5 | DONE | Foundation: backend core | — |
 | P6 | DONE | Foundation: client core | — |
-| P7 | IN_PROGRESS | Providers: MIME, IMAP/SMTP | — |
+| P7 | DONE | Providers: MIME, IMAP/SMTP | — |
 | P8 | IN_PROGRESS | Providers: JMAP, sync, send | P8.12 (⏸M05,M06), P8.36 |
 | P9 | IN_PROGRESS | Smart mail: decision engine | P9.08 (⏸M15), P9.10 (⏸M12,M15) |
 | P10 | IN_PROGRESS | Smart mail: boxes, push | P10.09 (⏸M15), P10.20 (P10.09, P10.12–P10.14 bilinen sorun) |
