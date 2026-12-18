@@ -115,9 +115,21 @@ use crate::generated as wire;
 
 /// Largest request body accepted (bytes).
 pub const MAX_BODY: usize = 64 * 1024;
-/// Largest draft request body (bytes): 1 MiB of subject and body (`service::drafts::MAX_CONTENT_BYTES`) with
-/// room for JSON escaping and 100 recipients.
-pub const MAX_DRAFT_BODY: usize = 4 * 1024 * 1024;
+/// Largest draft request body (bytes): 1 MiB of subject, body and HTML (`service::drafts::MAX_CONTENT_BYTES`) with
+/// room for JSON escaping and 100 recipients, plus the most inline images (`service::drafts::MAX_INLINE_PARTS`) at
+/// their largest base64 length with room for their Content-ID and type (P12.27): a draft the service accepts is
+/// never refused by the transport (about 20.7 MiB).
+pub const MAX_DRAFT_BODY: usize = 4 * 1024 * 1024
+    + service::drafts::MAX_INLINE_PARTS * (MAX_INLINE_DATA_CHARS + MAX_INLINE_OVERHEAD);
+/// Longest base64 `data` of one inline part `service::drafts::InlinePart::from_base64` accepts.
+const MAX_INLINE_DATA_CHARS: usize = service::drafts::MAX_INLINE_BYTES / 3 * 4 + 4;
+/// JSON of one inline part besides its data: keys, quotes, a 250-character Content-ID and the media type.
+const MAX_INLINE_OVERHEAD: usize = 1024;
+const _: () = assert!(
+    MAX_DRAFT_BODY
+        >= 2 * service::drafts::MAX_CONTENT_BYTES
+            + service::drafts::MAX_INLINE_PARTS * MAX_INLINE_DATA_CHARS
+);
 /// Largest attachment upload body (bytes, P12.19): one file of `service::draft_parts::MAX_FILE_BYTES`; a larger
 /// body is `too_large` as soon as it is seen.
 pub const MAX_UPLOAD_BODY: usize = service::draft_parts::MAX_FILE_BYTES;
