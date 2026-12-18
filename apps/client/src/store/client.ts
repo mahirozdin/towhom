@@ -66,7 +66,8 @@ export class LocalStoreClient {
   }
 
   /**
-   * Wipes (keys dropped, file deleted) every persistent profile on the device whose key is not in `keep` (P8.36);
+   * Wipes (keys dropped, file deleted) every persistent profile on the device whose key is not in `keep` (P8.36) and
+   * that holds no draft, queued send or outbox action (P8 review r1);
    * resolves to the wiped keys.
    */
   wipeProfiles(keep: readonly string[]): Promise<string[]> {

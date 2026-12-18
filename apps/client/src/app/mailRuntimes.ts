@@ -24,7 +24,8 @@
 // P8.36: a profile opened before that record existed is named nowhere, and its file name is a hash, so it cannot be
 // tied to a server; the same offline sign-out therefore also wipes every persistent profile on the device that no
 // record names (keys dropped, file deleted, `wipeProfiles`) — a recorded profile of another server stays. The local
-// store is a rebuildable cache (ADR-0002), so an unrecorded cache of another server is wiped rather than kept.
+// store is a rebuildable cache (ADR-0002), so an unrecorded cache of another server is wiped rather than kept; a
+// profile still holding a draft, a queued send or an outbox action is kept (P8 review r1: that work exists only here).
 import type { AccountSummary, ApiClient } from '../generated/api';
 import type { ServerIdentity } from '../session/handshake';
 import { profileFor } from '../session/handshake';

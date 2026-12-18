@@ -58,6 +58,23 @@ function profileOfFile(name: string): string | null {
   return /^\/?(p-[0-9a-f]{32})\.sqlite3$/.exec(name)?.[1] ?? null;
 }
 
+/**
+ * Whether a profile database holds work that exists only on this device: a draft or queued send (`local_drafts`) or
+ * an outbox action (`pending_actions`). Counted from plaintext row counts, so no key is needed. An unreadable file
+ * counts as holding work (it is kept, never wiped blind).
+ */
+async function holdsLocalWork(deps: HostDeps, file: string): Promise<boolean> {
+  const db = await deps.openDb(file, true);
+  try {
+    const n = Number(db.selectValue('SELECT (SELECT count(*) FROM local_drafts) + (SELECT count(*) FROM pending_actions)'));
+    return !Number.isFinite(n) || n > 0;
+  } catch {
+    return true;
+  } finally {
+    db.close();
+  }
+}
+
 export function createStoreHost(deps: HostDeps): (req: StoreRequest) => Promise<StoreResponse> {
   let current: { store: LocalStore; file: string; persistent: boolean } | null = null;
 
@@ -103,6 +120,8 @@ export function createStoreHost(deps: HostDeps): (req: StoreRequest) => Promise<
       case 'wipeProfiles': {
         // P8.36: crypto-erase and delete every persistent profile database not in `keep`, opened by nothing but its
         // file name (the keys are stored under the profile key). One failure does not stop the others.
+        // P8 review r1: a profile holding a draft, a queued send or an outbox action that has not left the device is
+        // kept — it may be another server's, and that work exists nowhere else (the rest of the cache is rebuildable).
         const keep = new Set(req.keep);
         const wiped: string[] = [];
         for (const name of (await deps.listDbs?.()) ?? []) {
@@ -111,6 +130,7 @@ export function createStoreHost(deps: HostDeps): (req: StoreRequest) => Promise<
           const file = profileDbFile(key);
           try {
             if (current?.persistent && current.file === file) await closeCurrent();
+            if (await holdsLocalWork(deps, file)) continue;
             await deps.keyStore.drop(key);
             await deps.deleteDb(file);
             wiped.push(key);

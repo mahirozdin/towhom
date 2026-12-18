@@ -469,10 +469,15 @@ describe('offline sign-out and profiles opened before the record existed (P8.36)
   const OTHER: LocalProfile = { instanceId: 'https://other.example.net', organizationId: ORG };
   const PRE: LocalProfile = { instanceId: SERVER, organizationId: ORG };
 
-  /** A build without the record (before P8.35) opened PRE and queued a Send; nothing names it in the record. */
-  async function preRecordProfile(dev: Awaited<ReturnType<typeof storeDevice>>) {
+  /**
+   * A build without the record (before P8.35) opened PRE and cached mail; nothing names it in the record. With
+   * `queued`, it also queued a Send that never left the device (P8 review r1: such a profile is kept, it may be another
+   * server's and the draft exists nowhere else).
+   */
+  async function preRecordProfile(dev: Awaited<ReturnType<typeof storeDevice>>, queued = false) {
     await dev.client.open(PRE, { persistent: true });
-    await queueSend(dev.client, DRAFT, ACC);
+    await dev.client.call('upsertAccount', account(ACC));
+    if (queued) await queueSend(dev.client, DRAFT, ACC);
     await dev.client.close();
     dev.log.length = 0;
   }
@@ -525,6 +530,25 @@ describe('offline sign-out and profiles opened before the record existed (P8.36)
     expect(await dev.keys.load(await profileKey(PRE))).toBeNull();
     expect(await dev.keys.load(await profileKey(REC))).toBeNull();
     expect(profiles.organizations(SERVER)).toEqual([]);
+  });
+
+  it('keeps an unrecorded profile whose queued Send has not left the device (P8 review r1)', async () => {
+    const dev = await storeDevice();
+    await preRecordProfile(dev, true);
+    const profiles = knownProfiles(localStorage);
+    const b = api();
+    b.net.online = false;
+    const running = startMailRuntimes({ api: b.client, store: dev.store, server: SERVER_ID, publicComputer: false, profiles, timers: noTimers });
+    await settle();
+    expect(running.organizationId).toBeNull();
+    running.stop('signOut');
+    await running.closed;
+
+    const pre = await profileKey(PRE);
+    expect(dev.deleted).toEqual([]);
+    expect(await dev.keys.load(pre)).not.toBeNull();
+    expect((await dev.client.open(PRE, { persistent: true })).outcome).toBe('reused');
+    expect(await dev.client.call('getDraft', DRAFT)).toMatchObject({ status: 'pending_send' });
   });
 
   it('a "public computer" offline sign-out leaves the unrecorded persistent profile alone', async () => {
