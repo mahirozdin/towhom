@@ -585,6 +585,83 @@ async fn a_deletion_request_of_an_organization_the_backup_lacks_is_not_lost() {
     );
 }
 
+/// P17 review r2: a restored user whose only membership in the backup was already removed (a company-only user who
+/// left) and who, after the backup, joins a new company and asks for deletion there. The restore holds the user and
+/// their identity data but neither the new company nor a live membership; the erase must still be carried (into the
+/// organization of their removed membership), and `verify` must count it as lost when it is missing.
+#[tokio::test]
+async fn a_deletion_request_of_a_user_without_a_live_membership_is_not_lost() {
+    let server = TestServer::start().await.expect("test database");
+    let source = seeded(&server).await;
+    source
+        .execute(AssertSqlSafe(format!(
+            "UPDATE memberships SET status = 'removed' WHERE user_id = '{USER_B}'"
+        )))
+        .await
+        .expect("user B leaves the company before the backup");
+    let key = BackupKey::generate().expect("key");
+    let file = backup_bytes(&source, &key).await;
+
+    source
+        .execute(AssertSqlSafe(format!(
+            "INSERT INTO organizations (id, kind, name, data_region) VALUES ('{NEW_TEAM_ORG}', 'company', 'New', 'eu');
+             INSERT INTO memberships (id, organization_id, user_id, role) VALUES
+                 ('01900000-0000-7000-8000-0000001b000a', '{NEW_TEAM_ORG}', '{USER_B}', 'member');
+             INSERT INTO deletion_jobs (id, organization_id, requested_by, target_kind, target_id, requested_at)
+             VALUES ('{TEAM_JOB_B}', '{NEW_TEAM_ORG}', '{USER_B}', 'user', '{USER_B}', now() - interval '2 days');"
+        )))
+        .await
+        .expect("new company and request after the backup");
+    let replay =
+        backup::read_replay(&key, replay_bytes(&source, &key).await.as_slice()).expect("replay");
+
+    let bare = server.fresh_db().await.expect("bare");
+    backup::restore(&bare, &key, file.as_slice(), &[])
+        .await
+        .expect("restore");
+    let failures = backup::verify(&bare, &replay).await.expect("verify");
+    assert!(
+        failures
+            .iter()
+            .any(|f| f == "deletion_jobs: 1 deletion requests are lost"),
+        "verify counts the request of a user without a live membership as lost: {failures:?}"
+    );
+
+    let restored = server.fresh_db().await.expect("restored");
+    let report = backup::restore(
+        &restored,
+        &key,
+        file.as_slice(),
+        std::slice::from_ref(&replay),
+    )
+    .await
+    .expect("restore with replay");
+    assert!(
+        exists(
+            &restored,
+            &format!("SELECT 1 FROM users WHERE id = '{USER_B}'")
+        )
+        .await,
+        "the user is in the restore"
+    );
+    assert_eq!(report.requests_restored, 1, "{report}");
+    assert!(
+        exists(
+            &restored,
+            &format!(
+                "SELECT 1 FROM deletion_jobs WHERE id = '{TEAM_JOB_B}' AND state = 'requested'
+                    AND organization_id = '{ORG}' AND target_kind = 'user' AND target_id = '{USER_B}'"
+            )
+        )
+        .await,
+        "the request is carried into the organization of the removed membership"
+    );
+    assert_eq!(
+        backup::verify(&restored, &replay).await.expect("verify"),
+        Vec::<String>::new()
+    );
+}
+
 #[test]
 fn key_hex_round_trip_and_rejects() {
     let k = BackupKey::generate().unwrap();

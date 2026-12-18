@@ -19,8 +19,8 @@
 //! * **Deletion requests (P17.04).** The replay set also carries every `deletion_jobs` row: a request made after
 //!   the backup is inserted again (its original `requested_at`, so the 30-day deadline keeps counting) and a
 //!   restored open request takes the newer state, so a restore never loses an erase a user asked for. A user's
-//!   request in an organization the restore lacks moves into one the user still belongs to (personal first). The
-//!   erase itself needs no replay: what it deleted comes back as deleted through the tombstones, revocations and live
+//!   request in an organization the restore lacks moves into one the user still belongs to (personal first; a
+//!   removed membership when the user has no live one). The erase itself needs no replay: what it deleted comes back as deleted through the tombstones, revocations and live
 //!   sets above.
 //! * **Encryption.** A 256-bit operator key that never enters the database ([`BackupKey`], hex in a 0600 file).
 //!   The file is a 48-byte header (magic, format version, kind, key ID = HMAC of the key, random 16-byte nonce
@@ -1601,15 +1601,17 @@ async fn apply_replay(
 /// its own organization when the restore has it; for a user erase whose organization the restore lacks (created
 /// after the backup) an organization the restored user still belongs to — their personal organization first, else
 /// their oldest membership — so the erase they asked for is never dropped with that organization (P17 review r1).
-/// `NULL` only when the restore holds nothing the request could apply to.
+/// A live membership wins; a user the restore holds only through removed or deleted memberships (left every
+/// organization before the backup, joined a new one after it) still gets the request, in the organization of such a
+/// membership (P17 review r2). `NULL` only when the restore holds nothing the request could apply to.
 macro_rules! request_home {
     () => {
         "CASE WHEN EXISTS (SELECT 1 FROM organizations o WHERE o.id = v.org) THEN v.org
                 WHEN v.kind = 'user' THEN (
                     SELECT m.organization_id FROM memberships m JOIN organizations o ON o.id = m.organization_id
-                     WHERE m.user_id = v.target AND m.status <> 'removed' AND m.deleted_at IS NULL
-                       AND o.deleted_at IS NULL
-                     ORDER BY (o.kind = 'personal' AND m.role = 'owner') DESC, m.created_at, m.organization_id
+                     WHERE m.user_id = v.target
+                     ORDER BY (m.status <> 'removed' AND m.deleted_at IS NULL AND o.deleted_at IS NULL) DESC,
+                              (o.kind = 'personal' AND m.role = 'owner') DESC, m.created_at, m.organization_id
                      LIMIT 1)
            END"
     };
