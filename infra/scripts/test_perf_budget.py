@@ -9,7 +9,8 @@
   release  the release gate passes only on complete, regression-free records of the release commit: a client
            regression verdict, a missing surface, a smaller corpus, a record without a recording-rule field, a
            build of another commit or with local changes, a backend p95 over its budget and a missing backend
-           suite each fail; the report names every §16.1 metric with its status and open follow-ups
+           suite each fail; the report names every §16.1 metric with its status and open follow-ups and lists
+           the pending ones as unmeasured; `--final` (the E19 verdict, P17.10) fails while any metric is pending
 Expected values come from the rules (docs/benchmarks/performance-budget.md), not the tool's output.
 """
 import json
@@ -230,8 +231,9 @@ class Release(Fixture):
         put(self.tmp, 'load.log', 'running 1 test\n' + ''.join(f'LOAD_RECORD {json.dumps(r)}\n' for r in records)
             + 'test result: ok\n')
 
-    def release(self):
-        return self.run_tool('release', '--client-results', self.results, '--load-log', self.log, '--out', self.out)
+    def release(self, *extra):
+        return self.run_tool('release', '--client-results', self.results, '--load-log', self.log, '--out', self.out,
+                             *extra)
 
     def report(self):
         with open(self.out, encoding='utf-8') as f:
@@ -288,6 +290,31 @@ class Release(Fixture):
     def test_missing_backend_suite_fails(self):
         self.write_load({**LOAD_OK, 'suite': 'load_api.live'})
         self.assertIn('backend suite load_api.metadata: no LOAD_RECORD', self.release().stderr)
+
+    def test_report_lists_pending_metrics_as_unmeasured(self):
+        # a beta release may ship with pending metrics, but the report must never read as "all measured"
+        p = self.release()
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(self.report()['unmeasured'], ['Mobile warm start to cached inbox'])
+        self.assertIn('1 unmeasured', p.stdout)
+
+    def test_final_gate_fails_while_a_metric_is_pending(self):
+        # E19 needs every §16.1 metric measured with recorded setup: pending is not a pass
+        p = self.release('--final')
+        self.assertEqual(p.returncode, 1)
+        self.assertIn('Mobile warm start to cached inbox: unmeasured (pending: MV-07)', p.stderr)
+        self.assertEqual(self.report()['verdict'], 'fail')
+
+    def test_final_gate_passes_when_every_metric_is_measured(self):
+        self.registry['metrics'][2].update(status='asserted', bench=['tests/load/api.rs'])
+        self.save()
+        sh(self.root, 'git', 'commit', '-q', '-am', 'chore: measured')
+        head = sh(self.root, 'git', 'rev-parse', 'HEAD').strip()
+        for s in ('chromium', 'electron'):
+            self.write_client(s, build=f'{head[:7]} (Vite production build)')
+        p = self.release('--final')
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual((self.report()['verdict'], self.report()['unmeasured']), ('pass', []))
 
     def test_dirty_tree_fails(self):
         put(self.root, 'TODO.md', TODO + 'x\n')

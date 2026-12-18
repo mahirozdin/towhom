@@ -8,12 +8,14 @@
       gated metric names its record source, a pending one an open follow-up, every follow-up is an open task or
       manual row of TODO.md, client budgets equal apps/client/e2e/perf-gate.ts and the recording fields follow
       the doc's recording rules.
-  perf_budget.py release --client-results DIR --load-log FILE [--load-log FILE]… --out FILE
+  perf_budget.py release --client-results DIR --load-log FILE [--load-log FILE]… --out FILE [--final]
       the release gate ("regressions block release"): the client bench records (perf-<surface>.json anywhere
       under DIR, one per registry surface) and the backend LOAD_RECORD lines of the load logs, all of the release
       commit on a clean tree, with the gate corpus and every recording-rule field; any regression or budget
       verdict that failed, any backend p95 over its budget or a missing record fails. Writes the report
-      (kind towhom-perf-report/1) that `release.py assemble --perf-report` requires, pass or fail.
+      (kind towhom-perf-report/1) that `release.py assemble --perf-report` requires, pass or fail. The report
+      lists every pending §16.1 metric under `unmeasured`; a beta release may pass with some, the E19 verdict
+      may not: `--final` (P17.10, general availability) fails while any metric is pending.
 
 Options: --root DIR (default: the repository). Exit: 0 pass · 1 violation · 2 input/tool error.
 """
@@ -195,7 +197,7 @@ def load_records(logs: list[str]) -> dict[str, dict]:
     return found
 
 
-def release(root: str, results: str, logs: list[str]) -> dict:
+def release(root: str, results: str, logs: list[str], final: bool = False) -> dict:
     reg = registry(root)
     head = git(root, 'rev-parse', 'HEAD').strip()
     problems = list(check(root))
@@ -225,8 +227,13 @@ def release(root: str, results: str, logs: list[str]) -> dict:
         for v in rec.get('verdicts') or []:
             if not v.get('ok'):
                 problems.append(f'{s} {v.get("metric")}: {v.get("reason")}')
-    metrics = []
+    metrics, unmeasured = [], []
     for e in reg['metrics']:
+        if e.get('status') == 'pending':
+            unmeasured.append(e['metric'])
+            if final:
+                ids = ', '.join(o.get('id', '?') for o in e.get('open') or []) or 'no follow-up'
+                problems.append(f'{e["metric"]}: unmeasured (pending: {ids})')
         record = e.get('record') or {}
         entry = {'metric': e['metric'], 'target': e['target'], 'status': e['status'],
                  'bench': e.get('bench') or [], 'open': e.get('open') or [], 'records': []}
@@ -253,7 +260,7 @@ def release(root: str, results: str, logs: list[str]) -> dict:
                 entry['records'].append({'suite': suite, 'endpoints': rec.get('endpoints'), 'setup': rec.get('setup')})
         metrics.append(entry)
     return {'kind': KIND, 'commit': head, 'verdict': 'fail' if problems else 'pass', 'problems': problems,
-            'metrics': metrics}
+            'final': final, 'unmeasured': unmeasured, 'metrics': metrics}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -265,13 +272,14 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument('--client-results', required=True)
     p.add_argument('--load-log', action='append', required=True)
     p.add_argument('--out', required=True)
+    p.add_argument('--final', action='store_true', help='E19 verdict: every §16.1 metric measured (no pending)')
     a = ap.parse_args(argv)
     root = os.path.abspath(a.root)
     try:
         if a.cmd == 'check':
             problems = check(root)
         else:
-            report = release(root, a.client_results, a.load_log)
+            report = release(root, a.client_results, a.load_log, a.final)
             with open(a.out, 'w', encoding='utf-8') as f:
                 f.write(json.dumps(report, indent=2, sort_keys=True, ensure_ascii=False) + '\n')
             problems = report['problems']
@@ -281,7 +289,9 @@ def main(argv: list[str] | None = None) -> int:
     for p in problems:
         print(f'perf-budget: FAIL {p}', file=sys.stderr)
     if not problems:
-        print(f'perf-budget: {a.cmd} PASS')
+        left = report['unmeasured'] if a.cmd == 'release' else []
+        note = f' ({len(left)} unmeasured: {", ".join(left)})' if left else ''
+        print(f'perf-budget: {a.cmd} PASS{note}')
     return 1 if problems else 0
 
 

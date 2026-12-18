@@ -123,3 +123,8 @@ verdict that failed (regression, or budget with `PERF_ENFORCE_BUDGET=1`), a miss
 a backend p95 over its budget or a missing backend record. It writes `perf-report.json` either way;
 `release.py assemble --perf-report` refuses a release without a passing report of the same commit and ships it in the
 release directory ([release contents](../self-hosting/distribution.md#release-contents)).
+
+**Unmeasured is not passed.** The report lists every pending metric under `unmeasured` (and the PASS line names
+them): a beta release may ship with pending metrics, the E19 verdict may not. `perf:release -- … --final` fails while
+any metric is pending; P17.10 judges E19 with `--final`, so E19 passes only once P17.12–P17.14, MV-07 and P17.09 have
+measured every §16.1 metric with recorded setup.

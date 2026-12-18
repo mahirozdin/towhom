@@ -34,7 +34,7 @@ Passing E01–E20, or explicitly approved exceptions, is the exit gate of the Ha
 | E16 | API / MCP / webhooks | Available on all plans within limits; cross-tenant denied; retries and replay work | I-11 |
 | E17 | Tenancy | Personal organization path equals team path; shared-mailbox grant via API enforces scopes; audit events recorded | I-09 |
 | E18 | Billing limits | Plan entitlements, upgrade/downgrade, grace behavior, verified receipts | — · on the fake vendor since P15.06: `backend/crates/billing/tests/limits.rs`, `apps/client/tests/plan-panel.test.tsx` (store receipts P15.05) |
-| E19 | Performance | Budgets measured reproducibly; mobile scroll/start gate passed. Coverage of every §16.1 target and the release gate (P17.02): [E19 coverage](../benchmarks/performance-budget.md#e19-coverage-and-release-gate) — `release.py assemble` refuses without a passing `perf_budget.py release` report; open: P17.12–P17.14, MV-07 | — |
+| E19 | Performance | Budgets measured reproducibly; mobile scroll/start gate passed. Coverage of every §16.1 target and the release gate (P17.02): [E19 coverage](../benchmarks/performance-budget.md#e19-coverage-and-release-gate) — `release.py assemble` refuses without a passing `perf_budget.py release` report; E19 pass needs `--final` (no unmeasured metric); open: P17.12–P17.14, MV-07, P17.09 | — |
 | E20 | Store and signing | Store approvals, disclosures, signing and notarization complete for all packaged surfaces | — |
 
 <sub>Blueprint §17.2</sub>
