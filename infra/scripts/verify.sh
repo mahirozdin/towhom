@@ -116,7 +116,7 @@ case "$mode" in
           elif ! python3 -c 'import json,sys; sys.exit(0 if "test" in (json.load(open(sys.argv[1])).get("scripts") or {}) else 1)' "$spike/package.json" 2>/dev/null; then
             broken "$kind test $spike" "$spike/package.json has no \"test\" script"
           else run "$kind test $spike" npm --prefix "$spike" run -s test; fi ;;
-        tests/load/*|tests/chaos/*)  # P17.01: a load/chaos suite is a [[test]] of the backend package declaring it
+        tests/load/*|tests/chaos/*|tests/drill/*)  # P17.01/P17.04: a suite is a [[test]] of the backend package declaring it
           if ! rust_present; then skip "suite $p" "backend not present yet (TODO P4)"
           elif ! have cargo; then broken "suite $p" "cargo is not installed"
           elif ! suites=$(python3 infra/scripts/affected.py --suite "$p"); then

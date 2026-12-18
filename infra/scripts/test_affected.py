@@ -51,6 +51,9 @@ def test_load_and_chaos_suites_run_their_owner_packages():
     assert not s['full'] and s['rust'] == {'api', 'decision-engine'} and not s['client'], s
     s = scope('tests/chaos/api.rs')
     assert not s['full'] and s['rust'] == {'api'}, s
+    # P17.04: the restore-with-purge drill is a [[test]] of api.
+    s = scope('tests/drill/restore_purge.rs')
+    assert not s['full'] and s['rust'] == {'api'}, s
 
 
 def test_suite_table_matches_the_real_cargo_declarations():
@@ -71,6 +74,7 @@ def test_suite_table_matches_the_real_cargo_declarations():
             for d, _ in exact:
                 assert d in owners, f'{suite}{f} is declared by {d}, which SUITE_DIRS does not list for {suite}'
     assert found, 'no load/chaos suite declared'
+    assert ('backend/bin/api', 'drill_restore_purge') in affected.suite_tests(root, 'tests/drill/restore_purge.rs')
     assert affected.suite_tests(root, 'tests/load/unknown.rs'), 'support files run every suite'
 
 

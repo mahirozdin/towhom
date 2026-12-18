@@ -21,6 +21,11 @@ live under `tests/` (`fixtures/`, `provider-contracts/`, `e2e/`, `security/`, `l
 Fresh and upgrade migrations, transactional outbox consistency, concurrent credit reservations, RLS
 cross-tenant negative tests (I-09), restore with purge of deleted users.
 
+Restore with purge (P16.02, P17.04): `backend/crates/storage/tests/backup.rs` (replay of tombstones, revocations,
+hard deletes and deletion requests) and the drill `tests/drill/restore_purge.rs` (`[[test]] drill_restore_purge` of
+`api`: backup → delete a user → `infra/deployment/backup_drill.sh` → purge re-applied, RPO/RTO measured against the
+proposed 1 h / 4 h; [observability → backup and recovery](../operations/observability.md#backup-and-recovery)).
+
 Migration harness (P5.02, `storage` feature `harness`, [`harness.rs`](../../backend/crates/storage/src/harness.rs);
 test [`tests/migrations.rs`](../../backend/crates/storage/tests/migrations.rs), part of `cargo test`):
 

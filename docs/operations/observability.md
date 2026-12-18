@@ -54,10 +54,18 @@ Backend logs and telemetry are allowlisted, not redacted after the fact (I-10, I
 
 ## Backup and recovery
 
-Backup-restore drills; proposed RPO/RTO 1 h / 4 h for metadata (to validate). Tooling: `towhom-backup` and the drill
-script `infra/deployment/backup_drill.sh`, which prints the measured restore time
-([deployment → backup and restore](../self-hosting/deployment.md#backup-and-restore), P16.02); RPO/RTO stay unmeasured
-until a drill runs on a real deployment.
+Backup-restore drills; proposed RPO/RTO 1 h / 4 h for metadata (to validate). Tooling: `towhom-backup` and the
+restore-with-purge drill `infra/deployment/backup_drill.sh`, which measures RPO (backup age at the replay capture) and
+RTO (inspect + restore + replay + verify) and fails when either misses its target
+([deployment → backup and restore](../self-hosting/deployment.md#backup-and-restore), P16.02, P17.04).
+
+| Drill | Setup | RPO | RTO |
+|---|---|---|---|
+| P17.04 `tests/drill/restore_purge.rs` | development host, seeded test database (61 tables, under 100 rows), debug build, backup taken just before the deletion | 0.25 s | 0.57 s |
+
+The development-host figures prove the drill and its measurement, not the targets: RPO on a deployment is the
+backup interval (an hourly `create` meets 1 h; a nightly one does not), and RTO
+grows with the database. Both stay [TARGET] until the drill runs against a production-sized deployment (M12).
 
 <sub>Blueprint §18.3</sub>
 

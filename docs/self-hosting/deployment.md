@@ -175,19 +175,23 @@ or `TOWHOM_BACKUP_KEY_FILE`; output is counts only.
 |---|---|
 | `keygen --out FILE` | New 256-bit backup key (64 hex digits, mode 0600). Keep it outside the database host and its backups; a key file readable by group or others is refused. |
 | `create --out FILE` | Full backup at one `REPEATABLE READ` snapshot: every `public` table (metadata, vault rows still sealed under the KEK, billing), sequence states, schema version and the replay set. Needs a superuser or `BYPASSRLS` role (forced RLS would hide tenant rows; refused, never partial). |
-| `tombstones --out FILE` | Replay set only: `deleted_at` tombstones, revocations (`revoked_at` + `revoke_reason`, `disabled_at` + `connection_state`) and the live ID sets of `mailbox_accounts`, `provider_secrets`, `byok_secrets`, `webhook_endpoints`. Small; run it often (more often than `create`). |
+| `tombstones --out FILE` | Replay set only: `deleted_at` tombstones, revocations (`revoked_at` + `revoke_reason`, `disabled_at` + `connection_state`) the live ID sets of `mailbox_accounts`, `provider_secrets`, `byok_secrets`, `webhook_endpoints`, and every `deletion_jobs` row (P17.04). Small; run it often (more often than `create`). |
 | `inspect --in FILE` | Authenticates the whole file and prints its summary, without a database. |
-| `restore --in FILE [--replay FILE]…` | Superuser, into a fresh database: migrates it to the backup's schema version (the release that wrote the backup), refuses any non-empty table, loads with triggers paused, then re-applies each newer replay set with triggers on: tombstones and revocations are set again, and accounts, credentials, BYOK keys and webhook endpoints a newer live set no longer lists are deleted again (accounts with the disconnect cascade, endpoints with their delivery log). A replay set older than the backup is refused. One transaction: a failure leaves the target empty. |
-| `verify --replay FILE` | Checks a restored database against a replay set: no deleted row live, no revoked row active, no hard-deleted ID back. |
+| `restore --in FILE [--replay FILE]…` | Superuser, into a fresh database: migrates it to the backup's schema version (the release that wrote the backup), refuses any non-empty table, loads with triggers paused, then re-applies each newer replay set with triggers on: tombstones and revocations are set again, and accounts, credentials, BYOK keys and webhook endpoints a newer live set no longer lists are deleted again (accounts with the disconnect cascade, endpoints with their delivery log); a deletion request made after the backup is inserted again with its original request time and a restored open request takes the newer state, so a restore never loses an erase a user asked for. A replay set older than the backup is refused. One transaction: a failure leaves the target empty. |
+| `verify --replay FILE` | Checks a restored database against a replay set: no deleted row live, no revoked row active, no hard-deleted ID back, no deletion request lost. |
 
 Files: 48-byte header (magic, version, kind, key ID, nonce prefix), then XChaCha20-Poly1305 chunks of ≤ 1 MiB
 bound to the header, their position and a last-chunk flag: a wrong key, any flipped, reordered, dropped or appended
 chunk and truncation fail before anything is applied. Files are written through `<out>.partial` and never overwrite.
 
-Drill: [`infra/deployment/backup_drill.sh`](../../infra/deployment/backup_drill.sh) (`SOURCE_DATABASE_URL`,
-`SCRATCH_DATABASE_URL`, `TOWHOM_BACKUP_KEY_FILE`, optional `BACKUP_FILE`) restores a backup into a scratch database,
-re-applies the source's current replay set, runs `verify` and prints the elapsed time; tested end to end by
-`backend/bin/api/tests/backup_drill.rs`. Scheduling, retention (backups 30 days [PROPOSED]) and off-host storage are
+Restore-with-purge drill: [`infra/deployment/backup_drill.sh`](../../infra/deployment/backup_drill.sh)
+(`SOURCE_DATABASE_URL`, `SCRATCH_DATABASE_URL`, `TOWHOM_BACKUP_KEY_FILE`, optional `BACKUP_FILE`,
+`DRILL_RPO_TARGET_S` default 3600, `DRILL_RTO_TARGET_S` default 14400) exports the source's current replay set,
+restores the backup into a scratch database with it and runs `verify`. It measures RPO (replay capture − backup
+capture: what restoring this backup loses, deletions excepted) and RTO (inspect + restore + replay + verify), prints
+`drill rpo_ms=… rto_ms=…` and fails (exit 1) when either misses its target, so drilling the latest scheduled backup
+also checks the backup interval. Tested end to end by `backend/bin/api/tests/backup_drill.rs` and the P17.04 drill
+`tests/drill/restore_purge.rs` (backup → delete a user → restore → purge re-applied). Scheduling, retention (backups 30 days [PROPOSED]) and off-host storage are
 the operator's.
 
 ## API process configuration

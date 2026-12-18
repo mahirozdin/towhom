@@ -36,6 +36,11 @@ path = "../../../tests/load/api.rs"
 name = "chaos_api"
 path = "../../../tests/chaos/api.rs"
 
+# P17.04: the restore-with-purge drill drives this package's `towhom-backup` binary and the drill script.
+[[test]]
+name = "drill_restore_purge"
+path = "../../../tests/drill/restore_purge.rs"
+
 [dependencies]
 # Composition root (P5.16): wires the layers; holds no request handler of its own.
 # P14.04: the remote MCP server router, merged next to the REST router when configured.

@@ -10,7 +10,9 @@
 //!   and fails on a restore without the replay set;
 //! * refused: a replay set older than the backup, a replay file as the backup, a wrong key, any flipped,
 //!   truncated or appended byte, a non-empty target (left untouched), a backup by a role under forced RLS, a
-//!   restore by a non-superuser; a failed restore leaves the target empty.
+//!   restore by a non-superuser; a failed restore leaves the target empty;
+//! * P17.04: a deletion request made after the backup is carried over by the replay set (a restore never loses
+//!   an erase the user asked for), a restored open request takes the newer state, and `verify` reports a lost one.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -31,6 +33,10 @@ const SECRET_2: &str = "01900000-0000-7000-8000-0000001b0002";
 const GRANT_2: &str = "01900000-0000-7000-8000-0000001b0003";
 const WEBHOOK_1: &str = "01900000-0000-7000-8000-0000000b0014";
 const WEBHOOK_2: &str = "01900000-0000-7000-8000-0000001b0004";
+const USER_A: &str = "01900000-0000-7000-8000-00000000a001";
+const PERSONAL_ORG: &str = "01900000-0000-7000-8000-00000000b001";
+const SEEDED_JOB: &str = "01900000-0000-7000-8000-0000000b001c";
+const NEW_JOB: &str = "01900000-0000-7000-8000-0000001b0005";
 
 async fn seeded(server: &TestServer) -> PgPool {
     let seeds =
@@ -387,6 +393,97 @@ async fn backup_restore_replay_and_refusals() {
     assert!(
         matches!(denied, Err(BackupError::Permission(_))),
         "{denied:?}"
+    );
+}
+
+/// P17.04: deletion requests (`deletion_jobs`) are rows created after a backup, so a restore alone would lose an
+/// erase the user asked for; the replay set carries them, and a restored open request moves on to its newer state.
+#[tokio::test]
+async fn deletion_requests_survive_a_restore() {
+    let server = TestServer::start().await.expect("test database");
+    let source = seeded(&server).await;
+    let key = BackupKey::generate().expect("key");
+    let file = backup_bytes(&source, &key).await;
+
+    // After the backup: the seeded request for user B completes, and user A asks for deletion.
+    source
+        .execute(AssertSqlSafe(format!(
+            "UPDATE deletion_jobs SET state = 'completed', completed_at = now() WHERE id = '{SEEDED_JOB}';
+             INSERT INTO deletion_jobs (id, organization_id, requested_by, target_kind, target_id)
+             VALUES ('{NEW_JOB}', '{PERSONAL_ORG}', '{USER_A}', 'user', '{USER_A}');"
+        )))
+        .await
+        .expect("requests after the backup");
+    let replay =
+        backup::read_replay(&key, replay_bytes(&source, &key).await.as_slice()).expect("replay");
+
+    // Without the replay set the new request is lost, and verify says so.
+    let bare = server.fresh_db().await.expect("bare");
+    backup::restore(&bare, &key, file.as_slice(), &[])
+        .await
+        .expect("restore");
+    let failures = backup::verify(&bare, &replay).await.expect("verify");
+    assert!(
+        failures.iter().any(|f| f.starts_with("deletion_jobs:")),
+        "verify catches a lost deletion request: {failures:?}"
+    );
+
+    let restored = server.fresh_db().await.expect("restored");
+    let report = backup::restore(
+        &restored,
+        &key,
+        file.as_slice(),
+        std::slice::from_ref(&replay),
+    )
+    .await
+    .expect("restore with replay");
+    assert_eq!(
+        (report.requests_restored, report.requests_advanced),
+        (1, 1),
+        "{report}"
+    );
+    assert!(
+        exists(
+            &restored,
+            &format!(
+                "SELECT 1 FROM deletion_jobs WHERE id = '{NEW_JOB}' AND state = 'requested'
+                    AND organization_id = '{PERSONAL_ORG}' AND requested_by = '{USER_A}'
+                    AND target_kind = 'user' AND target_id = '{USER_A}'"
+            )
+        )
+        .await,
+        "a request made after the backup is not lost"
+    );
+    assert!(
+        exists(
+            &restored,
+            &format!(
+                "SELECT 1 FROM deletion_jobs WHERE id = '{SEEDED_JOB}' AND state = 'completed'
+                    AND completed_at IS NOT NULL"
+            )
+        )
+        .await,
+        "a restored open request takes the newer state"
+    );
+    let at = |db: &PgPool| {
+        let db = db.clone();
+        async move {
+            sqlx::query_scalar::<_, String>(AssertSqlSafe(format!(
+                "SELECT requested_at::text FROM deletion_jobs WHERE id = '{NEW_JOB}'"
+            )))
+            .fetch_one(&db)
+            .await
+            .expect("requested_at")
+        }
+    };
+    assert_eq!(
+        at(&restored).await,
+        at(&source).await,
+        "the 30-day deadline keeps counting from the original request"
+    );
+    assert_eq!(
+        backup::verify(&restored, &replay).await.expect("verify"),
+        Vec::<String>::new()
     );
 }
 

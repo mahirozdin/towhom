@@ -1,11 +1,15 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
-# infra/deployment/backup_drill.sh — backup-restore drill (P16.02; ADR-0015, docs/self-hosting/deployment.md).
+# infra/deployment/backup_drill.sh — restore-with-purge drill (P16.02, P17.04; ADR-0015,
+# docs/self-hosting/deployment.md).
 #
 # Restores a backup into a scratch database, re-applies the live database's current replay set (tombstones,
-# revocations, hard deletes made since the backup) and verifies that nothing deleted came back. Prints the elapsed
-# time, the measured input for the proposed RTO (docs/operations/observability.md). Never touches the source
-# beyond reading it.
+# revocations, hard deletes and deletion requests made since the backup) and verifies that nothing deleted came
+# back. Measures and checks the proposed RPO/RTO (docs/operations/observability.md):
+#   RPO = replay capture − backup capture: what a restore of this backup loses (everything but deletions, which
+#         the replay set carries);
+#   RTO = wall time of inspect + restore + replay + verify.
+# Never touches the source beyond reading it. Output is counts and times only.
 #
 # Environment:
 #   SOURCE_DATABASE_URL   live database (superuser or BYPASSRLS role)                     required
@@ -13,13 +17,23 @@
 #   TOWHOM_BACKUP_KEY_FILE  backup key (64 hex digits, mode 0600)                          required
 #   BACKUP_FILE           backup to drill; unset → a new backup of the source is taken    optional
 #   TOWHOM_BACKUP_BIN     towhom-backup binary (default: towhom-backup on PATH)          optional
-# Exit: 0 PASS, 1 a step failed (the failing step is named), 2 missing configuration.
+#   DRILL_RPO_TARGET_S    RPO target in seconds (default 3600, 1 h [PROPOSED])            optional
+#   DRILL_RTO_TARGET_S    RTO target in seconds (default 14400, 4 h [PROPOSED])           optional
+# Exit: 0 PASS, 1 a step failed (the failing step is named) or a target was missed, 2 missing configuration.
 set -euo pipefail
 
 bin=${TOWHOM_BACKUP_BIN:-towhom-backup}
 for v in SOURCE_DATABASE_URL SCRATCH_DATABASE_URL TOWHOM_BACKUP_KEY_FILE; do
   if [ -z "${!v:-}" ]; then
     echo "FAIL backup drill — $v is not set" >&2
+    exit 2
+  fi
+done
+rpo_target=${DRILL_RPO_TARGET_S:-3600}
+rto_target=${DRILL_RTO_TARGET_S:-14400}
+for v in rpo_target rto_target; do
+  if ! [[ ${!v} =~ ^[0-9]+$ ]]; then
+    echo "FAIL backup drill — ${v%_target} target is not a whole number of seconds" >&2
     exit 2
   fi
 done
@@ -31,11 +45,26 @@ start=$SECONDS
 
 step() {  # name, command…
   local name=$1; shift
-  if ! "$@"; then
+  if ! "$@" >"$work/out"; then
     echo "FAIL backup drill — step: $name" >&2
     exit 1
   fi
+  cat "$work/out"
 }
+
+now_ms() { date -u +%s%3N; }
+
+# Snapshot time of the last step's summary ("…, captured <timestamp>: …") in ms since the epoch.
+captured_ms() {
+  local ts
+  ts=$(sed -n 's/.*, captured \(.*\): [0-9]* tables.*/\1/p' "$work/out" | head -n 1)
+  if [ -z "$ts" ] || ! date -u -d "$ts" +%s%3N; then
+    echo "FAIL backup drill — no snapshot time in the summary" >&2
+    exit 1
+  fi
+}
+
+seconds() { printf '%d.%03d' $(($1 / 1000)) $(($1 % 1000)); }
 
 # The URL goes to the binary in its environment only (a shell function, never an argv of a child process).
 db() {  # url, command…
@@ -48,8 +77,25 @@ if [ -z "$backup" ]; then
   backup=$work/backup.twb
   step create db "$SOURCE_DATABASE_URL" "$bin" create --out "$backup"
 fi
-step inspect "$bin" inspect --in "$backup"
 step tombstones db "$SOURCE_DATABASE_URL" "$bin" tombstones --out "$work/replay.twb"
+replay_ms=$(captured_ms)
+recovery=$(now_ms)
+step inspect "$bin" inspect --in "$backup"
+backup_ms=$(captured_ms)
 step restore db "$SCRATCH_DATABASE_URL" "$bin" restore --in "$backup" --replay "$work/replay.twb"
 step verify db "$SCRATCH_DATABASE_URL" "$bin" verify --replay "$work/replay.twb"
-echo "PASS backup drill — restore + replay + verify in $((SECONDS - start))s"
+rto_ms=$(($(now_ms) - recovery))
+rpo_ms=$((replay_ms - backup_ms))
+echo "drill rpo_ms=$rpo_ms rto_ms=$rto_ms rpo_target_s=$rpo_target rto_target_s=$rto_target"
+miss=0
+if [ "$rpo_ms" -gt $((rpo_target * 1000)) ]; then
+  echo "FAIL backup drill — RPO $(seconds "$rpo_ms")s over the ${rpo_target}s target: back up more often" >&2
+  miss=1
+fi
+if [ "$rto_ms" -gt $((rto_target * 1000)) ]; then
+  echo "FAIL backup drill — RTO $(seconds "$rto_ms")s over the ${rto_target}s target" >&2
+  miss=1
+fi
+[ "$miss" -eq 0 ] || exit 1
+echo "PASS backup drill — restore + replay + verify in $((SECONDS - start))s;" \
+  "RPO $(seconds "$rpo_ms")s (target ${rpo_target}s), RTO $(seconds "$rto_ms")s (target ${rto_target}s)"

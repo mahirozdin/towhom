@@ -30,9 +30,10 @@ PERF_BUDGET_INPUTS = {'infra/perf/budget.json', 'docs/benchmarks/performance-bud
 FULL_FILES = {'rust-toolchain.toml', '.node-version', 'infra/scripts/verify.sh', 'infra/scripts/affected.py',
               'infra/scripts/toolchain.py', 'package.json'}
 CLIENT_TEST_FILE = re.compile(r'(\.test\.[cm]?[jt]sx?$|^apps/client/tests/|^apps/client/e2e/)')
-# P17.01: the load and chaos suites are `[[test]]` targets of these backend packages (their Cargo.toml declares
-# the path); test_affected.py proves the table matches every declaration.
-SUITE_DIRS = {'tests/load/': ('backend/bin/api', 'backend/crates/decision-engine'), 'tests/chaos/': ('backend/bin/api',)}
+# P17.01: the load and chaos suites (P17.04: and the restore-with-purge drill) are `[[test]]` targets of these
+# backend packages (their Cargo.toml declares the path); test_affected.py proves the table matches every declaration.
+SUITE_DIRS = {'tests/load/': ('backend/bin/api', 'backend/crates/decision-engine'), 'tests/chaos/': ('backend/bin/api',),
+              'tests/drill/': ('backend/bin/api',)}
 
 
 def new_scope():
