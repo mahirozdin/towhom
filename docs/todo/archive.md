@@ -502,3 +502,26 @@ TODO.md bütçesi için taşınan kapalı işlerin tam metni.
 - [x] **P14.14 — Enforce body/raw scopes for agent context and AI.** `POST /v1/context`, `mail.context.get`, `createAiRequest` and `aiSearch` check only one `x-scope`; require `mail:context` plus `mail:metadata`/`mail:body`/`mail:raw` per representation (and a body scope for AI), with a test per representation. Kaynak: P14 faz review (P14-R0-1, `backend/crates/tenancy/src/scopes.rs:118`). Kritik yol.
 - [x] **P13.12 — Record `policy_version` in the audit row when org AI policy denies.** `backend/crates/service/src/ai_requests.rs:415` (and `ai_search.rs:233`): revision is read only from `result.as_ref().ok()`, so a denied request under `ai_models` revision 3 is audited with `policy_version = NULL`; take it from the evaluated `policy.refs()` with a test. Kaynak: P13 faz review (P13-R0-6).
 - [x] **P10.14 — Bilinen sorun: Smart Boxes and Screener have no shipped entry point.** `apps/client/src/features/boxes/SmartBoxes.tsx:46`: SmartBoxes, Screener and the P10.07 action views (`actionViews`) are not wired into the app shell or navigation, so users cannot reach them in the running client; wire them with a test. Open after 1 fix round (major, P10-R1-3). Kaynak: P10 faz review.
+
+## Closed task detail
+
+> Full text of closed tasks shortened in TODO.md to stay within the size budget.
+
+- [x] **P8.32 — Provider search skips newly synced IMAP folders.** `backend/bin/worker/src/routing.rs:113`: after the API adapter is warm, a newly synced IMAP folder with a match is missing from the old folder map until the five-minute cache expires, yet the search reports complete. Invalidate or refresh the map when folders change, with a test. Kaynak: P8 faz review.
+
+- [x] **P12.11 — Settings: BYOK keys and account export/delete.** P12.05 built Settings over the existing endpoints; BYOK has only the service layer (`Service::put_byok_key` / `list_byok_keys` / `revoke_byok_key`, P13.04) and account export / deletion have no endpoint. Full text: [docs/todo/open-detail.md](docs/todo/open-detail.md#p1211). Kritik yol.
+
+- [x] **P12.14 — Android journey in `verify:smoke mobile` (ADR-0023).** Optional mode: debug-only WebView-debuggable Capacitor build, backend over `adb reverse`, the P12.09 journeys in the app's WebView; FAIL with the reason when no device; never a merge gate. Kaynak: P12.09. Done 2026-12-17: PASS on an API 35 emulator; found and fixed the Keystore plugin-proxy hang (`MobileKeyStore`).
+
+- [x] **P14.15 — Gate agent trash/move behind `mail:delete` or approval.** `createAction` trash/move runs on `mail:modify` with no approval (up to 100 messages), against I-08; require the high-risk `mail:delete` scope plus approval, or drop those kinds for agents, with a test. Kaynak: P14 faz review (P14-R0-2, `backend/crates/tenancy/src/scopes.rs:141`). Kritik yol.
+
+- [x] **P14.16 — Key the approval recipients and payload hashes.** `recipients_hash` and `payload_hash` are unkeyed SHA-256, against the keyed-hash rule in data-model.md; use a per-tenant keyed hash like `keyed_lookup_hash`, with a migration-safe test. Kaynak: P14 faz review (P14-R0-3, `backend/crates/service/src/approvals.rs:176`).
+
+- [x] **P14.17 — Isolate webhook delivery failures per row.** `deliver_due_webhooks` aborts the claimed batch on the first `deliver_one` error, leaving the rest `delivering` with attempts spent; record the failure on that row and continue, with a corrupt-`url_enc` test. Kaynak: P14 faz review (P14-R0-4, `backend/crates/service/src/webhooks.rs:744`).
+
+- [x] **P17.02 — Performance budget (E19).** All §16.1 metrics with recorded setup; mobile gates in MV-07; regressions block release. Delivered: every §16.1 metric registered with bench, record source and status, regressions block release (`perf:release`), unmeasured metrics listed in the report and failing `perf:release --final`. Not yet measured (gated by `--final` in P17.10): web first load, warm start, desktop memory (P17.12), change → classified (P17.13), reference devices (P17.14), mobile (MV-07), stability (P17.09).
+
+- [x] **P17.06 — Observability, telemetry, environments (I-15).** §18.3 redacted OTel metrics, alerts, cost kill switches, runbooks; opt-in §1.6 telemetry allowlist (violation fails); env isolation, canaries. Delivered: `domain::{metrics,telemetry,cost_guard}` (closed catalogue, typed labels with hashed tenants, OpenMetrics export + leak scan; opt-in allowlist rejecting the whole event; latched cap/spike/operator switches), `infra/observability/{metrics,alerts,environments}.json` checked by `ops:check`, [runbooks](docs/operations/runbooks.md). Wiring into the binaries: P17.15.
+
+- [x] **P17.07 — Accessibility audit.** Full axe, keyboard-only and screen-reader scripts; fixes; VoiceOver/TalkBack/NVDA in MV-04. Delivered: every exported screen part reached by an axe audit (`tests/accessibility-audit.test.tsx`), on-demand panels/dialogs axe + pointer-only check EN/TR, five more browser harnesses, keyboard-only journey and modal focus trap (`e2e/a11y.spec.ts`); fixed focus lost to `<body>` on a view switch and Tab leaving modal dialogs; screen-reader scripts in [accessibility-audit](docs/quality/accessibility-audit.md). The VoiceOver/TalkBack/NVDA pass itself is MV-04 (OPEN, manual).
+
