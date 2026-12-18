@@ -20,7 +20,8 @@
 //!   mid-pass stops instead of committing behind a stale `now`. The pass is bounded by time too
 //!   ([`DecisionConfig::classify_budget`]): once it is spent no further message is fetched and a model answer is
 //!   waited for only as long as the budget has left; what is not answered then is left uncommitted (`deferred`)
-//!   for the next cycle, so sends and actions of the cycle are not held up. The first message always gets its full
+//!   for the next cycle and its model requests are cancelled, so nothing deferred stays queued in the pool
+//!   (P10.20), so sends and actions of the cycle are not held up. The first message always gets its full
 //!   [`DecisionConfig::wait`], so every pass makes progress.
 //! * **Box rescoring** ([`run_box_rescore`]): claims the account's low-priority `box.rescore` jobs and runs
 //!   `Service::rescore_smart_box` with the production [`PoolBoxScorer`] (background lane). A pass that leaves
@@ -253,6 +254,19 @@ async fn answer(ticket: Ticket, budget: Duration) -> Result<Classification, Serv
     tokio::task::spawn_blocking(move || ticket.wait_for(budget))
         .await
         .unwrap_or(Err(ServingError::ShuttingDown))
+}
+
+/// [`answer`] that hands the ticket back, so a caller that gives the answer up can still [`Ticket::cancel`] it.
+async fn answer_keeping(
+    ticket: Ticket,
+    budget: Duration,
+) -> (Result<Classification, ServingError>, Option<Ticket>) {
+    tokio::task::spawn_blocking(move || {
+        let reply = ticket.wait_for(budget);
+        (reply, Some(ticket))
+    })
+    .await
+    .unwrap_or((Err(ServingError::ShuttingDown), None))
 }
 
 /// The account's own address (identity), for the header facts (`to_me`, …).
@@ -660,7 +674,11 @@ pub async fn run_classification<A: ProviderAdapter + Sync>(
     pass.deferred = (candidates.len() - submitted.len()) as u64;
     let registry = TaskRegistry::taxonomy_v1();
     let total = submitted.len();
-    for (i, (c, ticket)) in candidates.iter().zip(submitted).enumerate() {
+    let mut submitted = submitted.into_iter();
+    for (i, c) in candidates.iter().enumerate() {
+        let Some(ticket) = submitted.next() else {
+            break;
+        };
         let (outcome, truncated) = match ticket {
             Ok((t, truncated)) => {
                 // The first answer gets the full wait; later ones only what the budget has left.
@@ -669,10 +687,16 @@ pub async fn run_classification<A: ProviderAdapter + Sync>(
                 } else {
                     config.wait.min(remaining())
                 };
-                let outcome = answer(t, wait).await;
+                let (outcome, ticket) = answer_keeping(t, wait).await;
                 if wait < config.wait && matches!(outcome, Err(ServingError::Delayed)) {
                     // Budget spent, not a model timeout: this and the rest stay uncommitted for the next pass.
+                    // Their tickets are cancelled (P10.20): what is still queued leaves the model pool instead of
+                    // running for nobody and being submitted again next cycle.
                     pass.deferred += (total - i) as u64;
+                    let rest = submitted.by_ref().flatten().map(|(t, _)| t);
+                    for t in ticket.into_iter().chain(rest) {
+                        t.cancel();
+                    }
                     break;
                 }
                 (outcome, truncated)

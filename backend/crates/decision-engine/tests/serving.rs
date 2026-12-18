@@ -361,6 +361,72 @@ fn a_full_queue_is_overload_not_a_silent_drop() {
     }
 }
 
+/// P10.20 (review P10-R1-1): a caller that gives an answer up for good cancels its ticket. Expected from the task
+/// text: a request still in the queue leaves it (no worker runs it for nobody, it frees its slot, the backlog
+/// counts it as cancelled), while a request a worker already holds cannot be stopped and the other queued
+/// requests are still answered.
+#[test]
+fn a_cancelled_ticket_leaves_the_queue_and_is_never_run() {
+    let shared = Shared::new();
+    let pool = start(
+        PoolConfig {
+            workers: 1,
+            max_batch: 1,
+            max_wait: Duration::ZERO,
+            queue_capacity: 3,
+        },
+        &shared,
+    )
+    .unwrap();
+    let warm = shared.calls().len();
+    shared.gate.set(true);
+    let busy = pool.submit(request("[SUBJECT] a", 1, vec![])).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while pool.queued() != 0 {
+        assert!(Instant::now() < deadline);
+        thread::yield_now();
+    }
+    let kept = pool.submit(request("[SUBJECT] b", 2, vec![])).unwrap();
+    let dropped = pool.submit(request("[SUBJECT] c", 3, vec![])).unwrap();
+    let dropped_too = pool.submit(request("[SUBJECT] d", 4, vec![])).unwrap();
+    assert_eq!(pool.queued(), 3);
+    assert!(dropped.cancel(), "a queued request is removed");
+    assert!(dropped_too.cancel());
+    assert_eq!(pool.queued(), 1);
+    assert_eq!(pool.backlog().cancelled, 2);
+    assert_eq!(pool.backlog().new_mail, 1);
+    // The freed slots take new requests again (capacity 3: kept + two more).
+    let late = pool.submit(request("[SUBJECT] e", 5, vec![])).unwrap();
+    let late_too = pool.submit(request("[SUBJECT] f", 6, vec![])).unwrap();
+    shared.gate.set(false);
+    assert_eq!(
+        busy.wait().expect("held request answered").message_revision,
+        1
+    );
+    assert_eq!(
+        kept.wait()
+            .expect("queued request answered")
+            .message_revision,
+        2
+    );
+    assert_eq!(late.wait().unwrap().message_revision, 5);
+    assert_eq!(late_too.wait().unwrap().message_revision, 6);
+    let runs = shared.calls()[warm..]
+        .iter()
+        .filter(|c| matches!(c, Call::Fixed { .. }))
+        .count();
+    assert_eq!(runs, 4, "the cancelled requests never reach the model");
+    // A ticket whose request was already answered (or is held by a worker) cannot be cancelled.
+    let answered = pool.submit(request("[SUBJECT] g", 7, vec![])).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while pool.queued() != 0 {
+        assert!(Instant::now() < deadline);
+        thread::yield_now();
+    }
+    assert!(!answered.cancel());
+    assert_eq!(pool.backlog().cancelled, 2);
+}
+
 #[test]
 fn malformed_model_output_is_an_error_never_a_zero_score() {
     for fault in [

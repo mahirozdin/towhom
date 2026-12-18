@@ -358,7 +358,7 @@ Closed tasks keep their title here; full text: [docs/todo/archive.md](docs/todo/
 - [x] **P10.17 — An exact threshold score must match a Smart Box.** `backend/crates/decision-engine/src/boxes.rs:113`: a score of 0.9000 stored as f32 widens to ~0.899999976 and fails `>= 0.9` (f64); compare on the stored precision (P10-R0-11). Kaynak: P10 faz review.
 - [x] **P10.18 — Classification pass must not outrun the account lease.** `backend/bin/worker/src/decide.rs:500`: `run_classification` (up to 50 messages, 10s wait each, stale `now_ms` fence) can run for minutes and delay sends and actions while the 90s lease expires; bound the pass by time and renew the lease (P10-R0-3). Kaynak: P10 faz review.
 - [x] **P10.19 — A model mismatch must not requeue `box.rescore` forever.** Ayrıntı: [archive](docs/todo/archive.md#kapanmis-is-ayrintilari).
-- [ ] **P10.20 — Do not leave deferred messages queued in the model pool.** `backend/bin/worker/src/decide.rs:675`: all candidates are submitted before answers are awaited, so messages dropped at the time budget still run in the pool for nobody and are resubmitted next cycle; submit lazily or cancel abandoned tickets (P10-R1-1, minor). Kaynak: P10 faz review.
+- [x] **P10.20 — Do not leave deferred messages queued in the model pool.** `backend/bin/worker/src/decide.rs:675`: all candidates are submitted before answers are awaited, so messages dropped at the time budget still run in the pool for nobody and are resubmitted next cycle; submit lazily or cancel abandoned tickets (P10-R1-1, minor). Kaynak: P10 faz review.
 
 ### Kabul kriterleri
 - Blueprint P3 exit gate: EN + TR quality/latency review recorded; E09 green (boxes never mutate the provider).

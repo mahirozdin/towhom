@@ -953,6 +953,160 @@ async fn classification_pass_keeps_the_lease_and_stops_at_its_time_budget() {
     );
 }
 
+/// A [`BodyModel`] whose fixed passes block while the gate is closed and that records every state it runs.
+struct GatedModel {
+    inner: BodyModel,
+    gate: Arc<(Mutex<bool>, std::sync::Condvar)>,
+    seen: Arc<Mutex<Vec<String>>>,
+}
+
+impl DecisionBackend for GatedModel {
+    fn model_version(&self) -> &str {
+        MODEL
+    }
+
+    fn fixed_pass(
+        &mut self,
+        registry: &TaskRegistry,
+        states: &[&str],
+    ) -> Result<Vec<TaskScores>, BackendError> {
+        let (closed, cv) = &*self.gate;
+        let mut c = closed.lock().unwrap();
+        while *c {
+            c = cv.wait(c).unwrap();
+        }
+        drop(c);
+        self.seen
+            .lock()
+            .unwrap()
+            .extend(states.iter().map(|s| (*s).to_owned()));
+        self.inner.fixed_pass(registry, states)
+    }
+
+    fn custom_pass(
+        &mut self,
+        labels: &[CustomLabel],
+        state: &str,
+    ) -> Result<Vec<f32>, BackendError> {
+        self.inner.custom_pass(labels, state)
+    }
+}
+
+/// Opens the gate when dropped, so a failing assertion never leaves the pool's worker blocked (its drop joins it).
+struct OpenOnDrop(Arc<(Mutex<bool>, std::sync::Condvar)>);
+
+impl Drop for OpenOnDrop {
+    fn drop(&mut self) {
+        *self.0.0.lock().unwrap_or_else(|p| p.into_inner()) = false;
+        self.0.1.notify_all();
+    }
+}
+
+/// P10.20 (review P10-R1-1): a pass whose budget runs out while it waits for model answers leaves those messages
+/// for the next cycle. Expected from the task text: their requests must not stay queued in the model pool (to run
+/// for nobody and be submitted again next cycle); the pool is left empty and the model never runs them.
+#[tokio::test(flavor = "multi_thread")]
+async fn messages_deferred_at_the_budget_do_not_stay_queued_in_the_model_pool() {
+    let f = ApiFixture::start().await.expect("fixture");
+    let pool = f.app_pool().clone();
+    let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (g, s) = (gate.clone(), seen.clone());
+    let model = Arc::new(
+        ModelPool::start(
+            PoolConfig {
+                workers: 1,
+                max_batch: 1,
+                max_wait: Duration::ZERO,
+                ..PoolConfig::default()
+            },
+            move |_| {
+                Ok(Box::new(GatedModel {
+                    inner: BodyModel {
+                        background: Arc::new(Mutex::new(0)),
+                    },
+                    gate: g.clone(),
+                    seen: s.clone(),
+                }) as Box<dyn DecisionBackend>)
+            },
+        )
+        .expect("model pool"),
+    );
+    let warm = seen.lock().unwrap().len();
+    // The model is busy: no answer comes during the pass.
+    *gate.0.lock().unwrap() = true;
+    let decisions = Decisions {
+        service: Arc::new(f.service.clone()),
+        client: Arc::new(DecisionClient::new(
+            model.clone(),
+            calibrator(),
+            DecisionConfig {
+                wait: Duration::from_millis(300),
+                classify_budget: Duration::from_secs(30),
+                ..DecisionConfig::default()
+            },
+        )),
+    };
+    let _open = OpenOnDrop(gate.clone());
+    let keys = FieldKeyring::derive(id(ORG_A), &[(1, FIELD_ROOT)], 1).expect("keyring");
+    let leases = connection_manager::lease::LeaseManager::new(pool.clone(), OWNER).unwrap();
+    let t0 = now_ms();
+    let time = Arc::new(AtomicI64::new(t0));
+    let t = time.clone();
+    let clock = move || t.load(Ordering::SeqCst);
+    let lease = leases
+        .claim(10, 90_000, t0)
+        .await
+        .expect("claim")
+        .into_iter()
+        .find(|l| l.account == id::<MailboxAccountId>(ACCT_A))
+        .expect("ACCT_A lease");
+    // Three fetches of 10 s within a 30 s budget: all three are submitted, then the budget is spent.
+    let provider = Provider::new().slow(time.clone(), 10_000);
+    deliver_m0_m2(&provider);
+    deliver_m1(&provider);
+    let pass = run_classification(
+        &pool,
+        OWNER,
+        &lease,
+        &provider,
+        &keys,
+        &decisions,
+        PassLease {
+            clock: &clock,
+            renewal: Some((&leases, 90_000)),
+        },
+    )
+    .await
+    .expect("a bounded pass");
+    assert_eq!(provider.calls().len(), 3, "every message was fetched");
+    assert_eq!(
+        (pass.classified, pass.pending, pass.deferred),
+        (0, 1, 2),
+        "the first message gets its full wait (visible pending), the rest is deferred: {pass:?}"
+    );
+    assert_eq!(
+        model.queued(),
+        0,
+        "nothing deferred stays queued in the pool"
+    );
+    assert_eq!(model.backlog().cancelled, 2);
+    // The busy request finishes; the deferred ones never reach the model (a sentinel after them proves it: FIFO).
+    *gate.0.lock().unwrap() = false;
+    gate.1.notify_all();
+    model
+        .classify(decision_engine::ClassifyRequest {
+            state: "[SUBJECT] sentinel".to_owned(),
+            message_revision: 1,
+            custom_labels: Vec::new(),
+            lane: decision_engine::Lane::CatchUp,
+        })
+        .expect("sentinel answered");
+    let ran = seen.lock().unwrap()[warm..].to_vec();
+    assert_eq!(ran.len(), 2, "the held message and the sentinel only");
+    assert!(ran[1].contains("sentinel"));
+}
+
 /// P10.19 (review P10-R0-4): when the worker's model pool is not the model the service counts scores of, every
 /// commit of a `box.rescore` pass would be discarded as stale. Expected from the task text: such a pass is no
 /// progress and must never hand the job straight back to the queue (an endless loop); the job ends (dead

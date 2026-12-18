@@ -128,7 +128,9 @@ fixed-set forward pass over the whole batch, then each message's custom labels i
 `taxonomy_version` and the echoed `message_revision`. Output is checked against the registry: a missing task or
 label, a wrong count or a score outside [0, 1] is `InvalidOutput`, never a zero. A full queue is `Overloaded`, no
 ready worker is `Unavailable`; a backend panic fails its batch with `Backend` and the worker reloads and re-warms
-it (or leaves the pool; the last one out answers the queue `Unavailable`). Defaults (engineering, not
+it (or leaves the pool; the last one out answers the queue `Unavailable`). A caller that gives an answer up for
+good calls `Ticket::cancel` (P10.20): a still-queued request leaves the queue (counted in `Backlog::cancelled`), so
+it never runs for nobody; the worker's classification pass cancels what its budget cut defers. Defaults (engineering, not
 entitlements): 2 workers, batch 8, wait 5 ms, queue 1,024. Serving-layer latency: [G-06 benchmark](../benchmarks/g06-decision-model.md#serving-pool-p903).
 No `DecisionBackend` binding to a real model ships yet: the interim GLiNER2 schema pass is not viable on CPU
 (P2.07), so the ONNX Runtime binding is written for the selected fine-tuned model (P2.08, pending M15).
