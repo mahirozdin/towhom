@@ -182,12 +182,17 @@ export interface ComposerAttachments {
   onKeepOriginal(partId: string, keep: boolean): void;
 }
 
-/** Attach files, the attached ones (removable) and a forward's original attachments to keep (P12.19). */
+/**
+ * Attach files, the attached ones (removable) and a forward's original attachments to keep (P12.19). A reopened
+ * forward draft has no offer list, so the original parts it still keeps are listed with the files, each removable
+ * (P12.26): nothing the draft carries is hidden.
+ */
 function AttachmentControls({ a, locked }: { a: ComposerAttachments; locked: boolean }) {
   const t = useT();
   const input = useRef<HTMLInputElement>(null);
   const kept = new Set(a.list.flatMap((x) => (x.original !== undefined ? [x.original] : [])));
-  const files = a.list.filter((x) => x.original === undefined);
+  const offered = new Set((a.original ?? []).map((o) => o.partId));
+  const files = a.list.filter((x) => x.original === undefined || !offered.has(x.original));
   return (
     <fieldset className="composer-attachments" data-part="attachments">
       <legend>{t('mail.compose.attachments')}</legend>
