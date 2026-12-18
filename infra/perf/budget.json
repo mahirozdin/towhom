@@ -1,6 +1,6 @@
 {
   "schema": "towhom.perf-budget/1",
-  "about": "E19 coverage of every blueprint §16.1 target (P17.02). Statuses: gated = a bench records it and its regression/budget verdict is required by `perf_budget.py release` (release.py assemble refuses without a passing report); asserted = a K2/smoke test fails over the budget, no release record; pending = not measured yet, see open. Checked by `npm run perf:check`. Guide: docs/benchmarks/performance-budget.md.",
+  "about": "E19 coverage of every blueprint §16.1 target (P17.02). Statuses: gated = a bench records it and its regression/budget verdict is required by `perf_budget.py release` (release.py assemble refuses without a passing report); asserted = a K2/smoke test fails over the budget, no release record (so `release --final` refuses it); pending = not measured yet, see open. Checked by `npm run perf:check`. Guide: docs/benchmarks/performance-budget.md.",
   "recordingFields": ["cpu", "os", "build", "power", "corpus", "cache", "network", "background"],
   "client": {
     "surfaces": ["chromium", "firefox", "webkit", "electron"],

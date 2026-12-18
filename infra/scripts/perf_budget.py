@@ -12,10 +12,11 @@
       the release gate ("regressions block release"): the client bench records (perf-<surface>.json anywhere
       under DIR, one per registry surface) and the backend LOAD_RECORD lines of the load logs, all of the release
       commit on a clean tree, with the gate corpus and every recording-rule field; any regression or budget
-      verdict that failed, any backend p95 over its budget or a missing record fails. Writes the report
-      (kind towhom-perf-report/1) that `release.py assemble --perf-report` requires, pass or fail. The report
-      lists every pending §16.1 metric under `unmeasured`; a beta release may pass with some, the E19 verdict
-      may not: `--final` (P17.10, general availability) fails while any metric is pending.
+      verdict that failed, any backend p95 over its budget, a backend record of another build (`setup.build`)
+      or a missing record fails. Writes the report (kind towhom-perf-report/1) that `release.py assemble
+      --perf-report` requires, pass or fail. The report lists every pending §16.1 metric under `unmeasured`; a
+      beta release may pass with some, the E19 verdict may not: `--final` (P17.10, general availability) fails
+      while any metric is pending or only asserted (a K2 test, no release record of the commit).
 
 Options: --root DIR (default: the repository). Exit: 0 pass · 1 violation · 2 input/tool error.
 """
@@ -197,6 +198,17 @@ def load_records(logs: list[str]) -> dict[str, dict]:
     return found
 
 
+def same_build(name: str, build, head: str) -> list[str]:
+    """A record counts only for the commit it measured: `<sha>[ + local changes] (…)` must be the clean release commit."""
+    build = str(build or '')
+    sha = build.split(' ', 1)[0]
+    if 'local changes' in build:
+        return [f'{name}: measured build has local changes']
+    if len(sha) < 7 or not head.startswith(sha):
+        return [f'{name}: measured build {sha or "?"}, the release commit is {head[:12]}']
+    return []
+
+
 def release(root: str, results: str, logs: list[str], final: bool = False) -> dict:
     reg = registry(root)
     head = git(root, 'rev-parse', 'HEAD').strip()
@@ -218,12 +230,7 @@ def release(root: str, results: str, logs: list[str], final: bool = False) -> di
         for fld in fields:
             if not str(env.get(fld, '')).strip():
                 problems.append(f'{s}: recorded setup lacks {fld}')
-        build = str(env.get('build', ''))
-        sha = build.split(' ', 1)[0]
-        if 'local changes' in build:
-            problems.append(f'{s}: measured build has local changes')
-        elif len(sha) < 7 or not head.startswith(sha):
-            problems.append(f'{s}: measured build {sha}, the release commit is {head[:12]}')
+        problems += same_build(s, env.get('build'), head)
         for v in rec.get('verdicts') or []:
             if not v.get('ok'):
                 problems.append(f'{s} {v.get("metric")}: {v.get("reason")}')
@@ -234,6 +241,9 @@ def release(root: str, results: str, logs: list[str], final: bool = False) -> di
             if final:
                 ids = ', '.join(o.get('id', '?') for o in e.get('open') or []) or 'no follow-up'
                 problems.append(f'{e["metric"]}: unmeasured (pending: {ids})')
+        if e.get('status') == 'asserted' and final:
+            # A K2 test checks it, but the release run carries no result of it: no E19 evidence for this commit.
+            problems.append(f'{e["metric"]}: asserted only, no release record of this commit (gate it with a record)')
         record = e.get('record') or {}
         entry = {'metric': e['metric'], 'target': e['target'], 'status': e['status'],
                  'bench': e.get('bench') or [], 'open': e.get('open') or [], 'records': []}
@@ -253,6 +263,7 @@ def release(root: str, results: str, logs: list[str], final: bool = False) -> di
             if rec is None:
                 problems.append(f'backend suite {suite}: no LOAD_RECORD in the load logs')
             else:
+                problems += same_build(suite, (rec.get('setup') or {}).get('build'), head)
                 budget = float(rec.get('budget_p95_ms', e['budgetMs']))
                 for ep in rec.get('endpoints') or []:
                     if not float(ep.get('p95_ms', 'inf')) <= budget:

@@ -29,8 +29,36 @@ use service::harness::*;
 /// §16.1 "Backend metadata API" proposed p95 target.
 const METADATA_P95_BUDGET: Duration = Duration::from_millis(150);
 
+/// The measured build, as the release gate (`perf_budget.py release`) matches it against the release commit:
+/// `<short sha>[ + local changes] (cargo test, <profile>)`. Any uncommitted tracked change in the repository marks it.
+fn build_label() -> String {
+    let repo = concat!(env!("CARGO_MANIFEST_DIR"), "/../../..");
+    let git = |args: &[&str]| {
+        std::process::Command::new("git")
+            .arg("-C")
+            .arg(repo)
+            .args(args)
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+    };
+    let sha = git(&["rev-parse", "--short", "HEAD"]).unwrap_or_else(|| "unknown".into());
+    let dirty = match git(&["status", "--porcelain", "--untracked-files=no"]) {
+        Some(s) if s.is_empty() => "",
+        _ => " + local changes",
+    };
+    let profile = if cfg!(debug_assertions) {
+        "debug"
+    } else {
+        "release"
+    };
+    format!("{sha}{dirty} (cargo test, {profile})")
+}
+
 fn setup_json() -> serde_json::Value {
     serde_json::json!({
+        "build": build_label(),
         "cpus": std::thread::available_parallelism().map(|n| n.get()).unwrap_or(0),
         "os": std::env::consts::OS,
         "arch": std::env::consts::ARCH,

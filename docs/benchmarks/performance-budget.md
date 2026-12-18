@@ -105,7 +105,7 @@ is not an open task or manual row. Status per metric:
 | Status | Meaning | Metrics |
 |---|---|---|
 | gated | a bench records it with the recording-rule setup; the release gate requires a passing record | warm list, open cached message (`openCached`, `openHtml`), simple and complex search, frame time — client benches on four surfaces; backend metadata API — `load_api.metadata` |
-| asserted | a K2 or smoke test fails over the budget; no release record | optimistic action feedback (UX e2e), composer typing (jsdom), decision end-to-end (runtime with a test double) |
+| asserted | a K2 or smoke test fails over the budget; no release record, so `--final` does not accept it | optimistic action feedback (UX e2e), composer typing (jsdom), decision end-to-end (runtime with a test double) |
 | pending | not measured yet | web first load, web/desktop warm start, desktop memory (P17.12); provider change → classified (P17.13); mobile warm start (MV-07, MV-01); stability (P17.09 staged beta) |
 
 Gated client metrics still owe the reference-device run (P17.14) and the mobile part (MV-07); the metadata page at
@@ -119,12 +119,13 @@ npm run -s perf:release -- --client-results apps/client/test-results --load-log 
 
 `load.log` is the output of the load command in the registry (`LOAD_RECORD` lines). The gate fails on any client
 verdict that failed (regression, or budget with `PERF_ENFORCE_BUDGET=1`), a missing surface, a corpus other than
-100 000 rows, a record without one of the eight recording fields, a record of another commit or with local changes,
-a backend p95 over its budget or a missing backend record. It writes `perf-report.json` either way;
+100 000 rows, a record without one of the eight recording fields, a client or backend record of another commit or with local
+changes (the backend `LOAD_RECORD` carries `setup.build`), a backend p95 over its budget or a missing backend record. It writes `perf-report.json` either way;
 `release.py assemble --perf-report` refuses a release without a passing report of the same commit and ships it in the
 release directory ([release contents](../self-hosting/distribution.md#release-contents)).
 
 **Unmeasured is not passed.** The report lists every pending metric under `unmeasured` (and the PASS line names
 them): a beta release may ship with pending metrics, the E19 verdict may not. `perf:release -- … --final` fails while
-any metric is pending; P17.10 judges E19 with `--final`, so E19 passes only once P17.12–P17.14, MV-07 and P17.09 have
-measured every §16.1 metric with recorded setup.
+any metric is pending or only asserted (an asserted metric has no release record of the commit, so it is no E19
+evidence until it is gated); P17.10 judges E19 with `--final`, so E19 passes only once P17.12–P17.14, MV-07, P9.10
+and P17.09 have measured every §16.1 metric with recorded setup.
